@@ -12,8 +12,9 @@
 #                                      kept); --infra: the main checkout's Postgres too
 #   ./stack teardown  --instance N     remove instance N: its Postgres and data, its network, its
 #                                      files (logs kept); refuses while a service still runs
-#   ./stack bootstrap [--instance N]   prepare a checkout: the env file (an instance: also the
-#                                      frontend's node_modules from the main checkout)
+#   ./stack bootstrap [--instance N]   prepare a checkout: the env file (an instance: also its own
+#                                      venv, the frontend's node_modules and the transcript copies
+#                                      from the main checkout)
 #   ./stack restart <api|dagster|frontend|all> [--instance N]
 #   ./stack logs <api|dagster|frontend|postgres> [--instance N]
 #
@@ -26,8 +27,11 @@
 # A process started by hand in the main checkout is recognised by its port and left alone.
 #
 # An instance's home (env file, PID files, logs, Dagster home) is JSW_INSTANCE_HOME, else
-# ~/.local/state/jsw/i<N>. Its Python, node_modules and the UI-check user come from the
-# main checkout: JSW_MAIN_CHECKOUT, else the repository's main worktree.
+# ~/.local/state/jsw/i<N>. Its venv is its own (venv/, made with uv). Its node_modules, its
+# transcript copies (hard links), the UI-check user and, at its first start, its database (a
+# copy of the main jsw, queued jobs marked failed) come from the main checkout:
+# JSW_MAIN_CHECKOUT, else the repository's main worktree. In the jira-sdlc workspace the
+# root ./stack sets JSW_MAIN_CHECKOUT (.jst/STACK.md).
 
 set -euo pipefail
 
@@ -41,6 +45,8 @@ SERVER="$BACKEND/server"
 FRONTEND="$ROOT/frontend"
 SERVICES="api dagster frontend"
 NODE_BIN="${JSW_NODE_BIN:-$HOME/.local/share/fnm/aliases/default/bin}"
+UV="${JSW_UV:-$HOME/.local/bin/uv}"
+PYTHON_VERSION=3.14
 HEALTH_PATH=/status/health/
 
 usage() {
@@ -91,7 +97,7 @@ use_instance() {
   RUN="$H/run" LOGS="$H/logs" ENV_FILE="$H/env" DAGSTER_HOME_DIR="$H/dagster_home"
   MAIN=${JSW_MAIN_CHECKOUT-$(main_worktree)}
   real_dir "$MAIN" || refuse "the main checkout is missing ('$MAIN'): set JSW_MAIN_CHECKOUT"
-  PY="$MAIN/venv/bin/python" DAGSTER_BIN="$MAIN/venv/bin/dagster"
+  PY="$ROOT/venv/bin/python" DAGSTER_BIN="$ROOT/venv/bin/dagster"
 }
 
 compose() {
@@ -105,6 +111,10 @@ compose() {
 }
 
 psql_cf() { compose exec -T postgres psql -U jsw -d jsw -tAqX -v ON_ERROR_STOP=1 -c "$1"; }
+
+# The main checkout's Postgres (read only: the source of an instance's first copy). Its compose
+# file supplies its own password default, so the instance's POSTGRES_PASSWORD is kept out.
+main_compose() { env -u POSTGRES_PASSWORD docker compose -f "$MAIN/ops/docker-compose.yml" "$@"; }
 
 # value of KEY in the env file (last assignment wins; empty if missing)
 env_get() {
@@ -161,11 +171,40 @@ write_instance_env() {
   chmod 600 "$ENV_FILE"
 }
 
+# The instance's own venv (.jst/STACK.md: a branch's requirements change stays in its branch).
+# uv hard-links from its cache, so this takes seconds. The stamp, written only after a
+# successful install, holds the requirements' hash: a changed file reinstalls.
+make_venv() {
+  local stamp="$ROOT/venv/.jsw-requirements" want
+  want=$(cat "$BACKEND/requirements.txt" "$ROOT/pipeline/requirements.txt" | sha256sum | cut -d' ' -f1)
+  if [ -x "$PY" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$want" ]; then log "  present"; return 0; fi
+  [ -x "$UV" ] || { log "  no uv at $UV (set JSW_UV)"; return 1; }
+  "$UV" venv --quiet --allow-existing --python "$PYTHON_VERSION" "$ROOT/venv" >&2
+  "$UV" pip install --quiet --python "$PY" -r "$BACKEND/requirements.txt" -r "$ROOT/pipeline/requirements.txt" >&2
+  printf '%s\n' "$want" >"$stamp"
+  log "  installed in $ROOT/venv"
+}
+
 copy_node_modules() {
   if [ -d "$FRONTEND/node_modules" ]; then log "  present"; return 0; fi
   [ -d "$MAIN/frontend/node_modules" ] || { log "  no node_modules in $MAIN/frontend"; return 1; }
   cp -a "$MAIN/frontend/node_modules" "$FRONTEND/node_modules"
   log "  copied from the main checkout"
+}
+
+# The transcript copies the copied database points at (Conversation.copy_path, relative to
+# JSW_DATA_ROOT = data/): hard links of the main checkout's data/conversations, into a temporary
+# name first. The syncs replace a file by unlink + link, never writing through a link, so the
+# main checkout's files stay as they are. data/backups is not copied.
+link_conversations() {
+  local src="$MAIN/data/conversations" dest="$ROOT/data/conversations" tmp
+  if [ -e "$dest" ]; then log "  present"; return 0; fi
+  if [ ! -d "$src" ]; then log "  none in the main checkout"; return 0; fi
+  mkdir -p "$ROOT/data"
+  tmp=$(mktemp -d "$ROOT/data/.conversations.XXXXXX")
+  cp -al "$src/." "$tmp/"
+  mv "$tmp" "$dest"
+  log "  hard-linked from $src"
 }
 
 make_network() {
@@ -185,6 +224,31 @@ make_dagster_db() {
     psql_cf "create database \"$db\"" >/dev/null
     log "  $db created"
   fi
+}
+
+# An instance's database at its first start: a copy of the main jsw (.jst/STACK.md), restored in
+# one transaction, then every StatusCheck and SetupAction the copy holds as queued or running is
+# marked failed, so the instance's setup_queue sensor never repeats a push or a Jira write the
+# main checkout asked for. A database that already has tables is the instance's own: kept.
+# jsw_dagster is never copied.
+copy_main_db() {
+  local n
+  if [ -n "$(psql_cf "select to_regclass('public.django_migrations')")" ]; then
+    log "  present (the instance's own, kept until teardown)"
+    return 0
+  fi
+  main_compose exec -T postgres pg_isready -U jsw -d jsw >/dev/null 2>&1 || {
+    log "  the main checkout's Postgres isn't running: start it there ($MAIN/stack start), then retry"
+    return 1
+  }
+  main_compose exec -T postgres pg_dump -U jsw -d jsw -Fc --no-owner --no-privileges \
+    | compose exec -T postgres pg_restore -U jsw -d jsw --no-owner --no-privileges --single-transaction --exit-on-error
+  n=$(psql_cf "with a as (update core_statuscheck set status = 'failed', finished = now(),
+      error = 'copied from the main checkout, not run in this instance' where status in ('queued', 'running') returning 1),
+    b as (update core_setupaction set status = 'failed', finished = now(),
+      error = 'copied from the main checkout, not run in this instance' where status in ('queued', 'running') returning 1)
+    select (select count(*) from a) + (select count(*) from b)")
+  log "  copied from the main checkout ($n queued or running job(s) marked failed)"
 }
 
 migrate() { ( cd "$SERVER" && "$PY" manage.py migrate --noinput ) >&2; }
@@ -306,8 +370,10 @@ bootstrap() {
   if [ "$MODE" = main ]; then
     step "Write backend/.env.local" write_main_env
   else
+    step "Make the venv" make_venv
     step "Write the instance's env file" write_instance_env
     step "Copy the frontend's node_modules" copy_node_modules
+    step "Link the transcript copies" link_conversations
   fi
 }
 
@@ -317,6 +383,7 @@ start() {
   [ "$MODE" = main ] || step "Create the network" make_network
   step "Start Postgres" start_postgres
   step "Create the Dagster database" make_dagster_db
+  [ "$MODE" = main ] || step "Copy the main database" copy_main_db
   step "Migrate the database" migrate
   [ "$MODE" = main ] || step "Create the UI-check staff user" ui_check_user
   step "Start the services" start_services
