@@ -32,9 +32,12 @@ To get there, onboarding has to learn two things about a project, then produce t
 | D2 | **The instance number comes from the issue key** (§5). It works without the web app. The web app checks it and records it, along with the ports across projects. |
 | D3 | **The executor starts the issue's instance** in step 1 (bootstrap + start), fail-soft as the hook is today. Teardown stays a human decision. |
 | D4 | **Files**: `.jst/STACK.md`; `./stack` + `stack.d/` at the repo root, as the contract requires. |
-| D5 | **The outputs land as a branch + PR to `development`**, reviewed like any change. They never go straight into the main checkout. |
+| D5 | **The outputs land as a branch + PR to `development`**, reviewed like any change. They never go straight into the main checkout. **No Jira issue** for a setup step: the branches are `chore/jst-survey` and `chore/jst-stack`, and you merge the PR yourself. |
 | D6 | **Order**: survey skill → stack skill + trial → the web's runs engine (setup runs first) → instances in the web → executor/assigner/reviewer runs from the web. Runs come before instances, which reverses the earlier build order in architecture.md §11. |
-| D7 | **Pilots**: jira-sdlc-web (survey only: it already follows contract v1) → CTA (stack) → THS (multi-repo with workers, the hard case). |
+| D7 | **Pilots** (revised): **survey** on jira-sdlc-web, CTA and THS, all three of which already have a contract v1 `./stack` (CTA's and THS's written through ControlFreak). Each survey must reach what that stack already does. **Stack from scratch** on SUB (sublimationapp: submodules, only a hand-written `.jst/bootstrap.sh`). The **trial** runs against CTA's and THS's existing stacks. |
+| D9 | **An instance's database starts empty + migrated** (plus the project's seed or fixtures command, if it has one), unless the survey records that you chose a copy of the main one. |
+| D10 | **Stale instances are reported, never removed automatically**: statuscheck and the web app's sweep list them, and you tear them down (§5). |
+| D11 | **Deferred**: Windows (contract v1 is bash; the hook's `.ps1` twin says "not supported", WSL works), and git-ignored member repos (the survey records the layout and recommends converting to submodules; none of the pilots needs it). |
 | D8 | **Two skills, `jst-survey` and `jst-stack`**, not one skill with phases (§4). |
 
 ## 3. What we take from where
@@ -100,7 +103,9 @@ in CF's order:
 
 It then asks only what the repo can't tell it: one `AskUserQuestion` call with at most 4
 questions, each with its evidence and a recommendation. Typical questions:
-- should an instance's database start empty and migrated, or as a copy of the main one?
+- should an instance's database start empty and migrated (the default, D9), or as a copy of
+  the main one? A copy brings the main DB's queued jobs with it (the old draft's warning), so
+  the stack must then clear them before the instance's workers start.
 - which shared services does the main checkout keep running?
 - where does a secret an instance needs come from?
 
@@ -117,7 +122,7 @@ questions, each with its evidence and a recommendation. Typical questions:
 | Repo layout (picks the plugin's flow) | Detected from | Plugin today |
 | -- | -- | -- |
 | `single` (a monorepo counts as single) | no `JST_MEMBERS` | supported |
-| `submodules` | `.gitmodules` with relative URLs; `JST_MEMBERS` set by jst-install 2e | supported (`repos.sh`) |
+| `submodules` | `JST_MEMBERS` (set by jst-install 2e), never `.gitmodules` alone: SUB's members have SSH URLs, which CF's relative-URL rule would call vendored | supported (`repos.sh`) |
 | `ignored-members` (git-ignored clones of other repos) | ignored top-level folders that are git repos | not supported: the survey records it and recommends converting to submodules (the draft's `MEMBER_LAYOUT=ignored` is the fallback) |
 
 | Run pattern (picks the shape of the stack) | Typical instance |
@@ -225,6 +230,11 @@ and `shellcheck`.
   home. A second worktree that maps to the same N gets exit 2 naming the first. The fix is to
   tear down the stale one, or to widen the range. The web app shows every claimed N per project
   and flags collisions before they happen.
+- **Stale instances are reported, not removed** (D10). An instance is stale when its owner
+  worktree is gone, or when containers, networks or volumes named `<prefix>-iN` have no
+  instance home. statuscheck's `instance` row (in the main checkout: `stale_instances`) lists
+  them with the command to run: `./stack teardown --instance N`. The web app's sweep
+  shows them with a teardown button.
 - **Ports and names** come only from `resources.conf` and N (a contract rule), so two
   projects never overlap. The web app checks this when a project is registered and whenever
   a `resources.conf` changes (architecture.md §7's table becomes data, not prose).
@@ -260,6 +270,9 @@ environment and scrubbed logs, and reads the URLs from the last line. The projec
 Instances tab, showing per worktree: N, state, URLs, the last op's log, buttons. The
 workspace gets a cross-project view of the claimed ports and subnets.
 
+The conversation sync learns one more provenance: `setup`, for transcripts from
+`worktree-jst-survey` and `worktree-jst-stack`. Today they would read as `unknown`.
+
 ### 6.3 Slice 6: skill runs from the web
 
 Assigner, executor and reviewer runs use the engine from slice 4. An executor run's instance
@@ -270,25 +283,14 @@ up as question cards (headless `AskUserQuestion` through `permit_mcp`).
 
 | Slice | Member | Done when |
 | -- | -- | -- |
-| 2. `jst-survey` | plugin | it writes a `.jst/STACK.md` for **jira-sdlc-web**, and that document matches the stack we already have (resources, ports, diagram); it opens a PR to `development`; skill-size and doc-link checks pass |
-| 3. `jst-stack`, `stack-trial.sh`, `instance.sh`, the executor/hook/statuscheck changes | plugin (+ web's checklist row map) | the trial passes on jira-sdlc-web's existing stack unchanged. For **CTA**: survey → stack → trial green; an executor run on a CTA issue comes up with its own instance and reports URLs; a second issue runs beside it; teardown leaves no leaks |
-| 4. Runs engine + setup runs + viewer | web | the survey and stack steps for CTA can be run, followed, answered and revised from the Setup tab; cancel works; the conversation shows in the viewer |
+| 2. `jst-survey` | plugin | it writes `.jst/STACK.md` for **jira-sdlc-web**, **CTA** and **THS**. Each document matches the stack the project already has (components, resources by place, ports, the diagram). It opens a PR to `development`. Skill-size and doc-link checks pass |
+| 3. `jst-stack`, `stack-trial.sh`, `instance.sh`, the executor/hook/statuscheck changes | plugin (+ web's checklist row map) | the trial passes on the existing stacks of jira-sdlc-web, CTA and THS, unchanged. For **SUB**, from scratch: survey → stack → trial green. An executor run on a SUB issue comes up with its own instance and reports its URLs; a second issue runs beside it; teardown leaves no leaks |
+| 4. Runs engine + setup runs + viewer | web | the survey step for CTA and the stack step for SUB can be run, followed, answered and revised from the Setup tab; cancel works; the conversation shows in the viewer |
 | 5. Instances | web | CTA's issue instances appear with N, state and URLs; start/stop/teardown work from the UI; a resource clash between two projects is flagged |
 | 6. Skill runs | web | an executor run started from the UI on a CTA issue ends with a PR and a running instance |
-| — THS | both | the `multi-repo-workers` pattern holds for Talking Head (broker shared and named per instance, GPU serialized) |
+| — THS | both | its survey describes the `multi-repo-workers` pattern its stack already follows (broker shared and named per instance, GPU serialized), and an executor run on a THS issue gets a working instance |
 
 ## 8. Open questions
 
-- [ ] **The setup branches have no Jira issue.** `chore/jst-survey` and `chore/jst-stack` break
-  the `feature/<KEY>-…` naming. Should they be issues in the project's own Jira instead (so
-  the reviewer lands them)?
-- [ ] **Seeding an instance's DB.** Empty + migrated, or a copy of the main one? The survey
-  asks per project. A copy brings queued jobs with it (the draft's warning); the stack must
-  clear them.
-- [ ] **Windows.** Contract v1 is bash. No `stack.ps1` for now; the hook's `.ps1` twin
-  says "not supported".
-- [ ] **Ignored-member layouts** (THS today?): convert to submodules first, or support
-  `MEMBER_LAYOUT=ignored`? The answer depends on what THS's survey finds.
-- [ ] **Stale instances.** When a worktree is removed without teardown, should the web app's
-  sweep report the leak (containers or ports named `<prefix>-iN` with no worktree), or tear
-  it down?
+None open. Answered on 2026-11-24: setup branches (D5), seeding (D9), stale instances (D10),
+Windows and ignored members (D11), pilots (D7), one or two skills (D8).
