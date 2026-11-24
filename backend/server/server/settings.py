@@ -125,6 +125,8 @@ JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
     "JSW_PLUGIN_ROOT",
     str(_WORKSPACE_PLUGIN) if _WORKSPACE_PLUGIN.is_dir() else "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
 JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
+# The Claude Code CLI setup runs launch (core/setup_runs.py), headless: `claude -p`.
+JSW_CLAUDE_BIN = os.environ.get("JSW_CLAUDE_BIN", "claude")
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
 # The Setup tab's checklist (core/statuscheck.py): needs a statuscheck from JST-331 on, never the

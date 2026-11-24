@@ -9,6 +9,7 @@ import { useIsStaff } from "../auth/AuthProvider";
 import { useLoad } from "../shared/useLoad";
 import SecretsForm from "./SecretsForm";
 import SetupChecklist from "./SetupChecklist";
+import SetupRunsPanel from "./SetupRunsPanel";
 import TeamConfigForm from "./TeamConfigForm";
 import WorkflowTrialPanel from "./WorkflowTrialPanel";
 
@@ -17,7 +18,8 @@ import WorkflowTrialPanel from "./WorkflowTrialPanel";
  * plugin's statuscheck, then the two `.jst/` files it checks — the team config (written
  * directly, as `jst-install` does) and the secrets (write-only). Reading needs no session;
  * every write needs a staff one. Then the steps the app does once asked (the base branch sits in
- * the team config; the workflow trial below it).
+ * the team config; the workflow trial below it), and the stack: the survey and stack skills run headless
+ * (docs/onboarding.md §6.1).
  */
 export default function SetupTab({ slug }: { slug: string }) {
   const { t } = useTranslation();
@@ -64,6 +66,7 @@ function SetupBody({ slug, setup, staff }: { slug: string; setup: Setup; staff: 
           projectKey={team?.values.PROJECT_KEY ?? ""}
         />
       )}
+      {setup.checkout_present && <SetupRunsPanel slug={slug} initial={setup.runs} staff={staff} />}
     </Box>
   );
 }

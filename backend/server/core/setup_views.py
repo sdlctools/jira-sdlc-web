@@ -11,6 +11,9 @@
 | ``GET projects/<slug>/setup/jira-projects/`` | staff | the Jira projects the read credential sees (jst-install 3b) |
 | ``GET projects/<slug>/setup/jira-statuses/?key=K`` | staff | that project's statuses and issue types |
 | ``GET/POST projects/<slug>/setup/actions/`` ``{kind}`` | anyone / staff | the latest of each action; queue one (2b, 3d) |
+| ``GET/POST projects/<slug>/setup/runs/`` ``{kind, note?}`` | anyone / staff | the latest survey and stack runs and the history; queue one (onboarding.md §6.1) |
+| ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, and the next offset |
+| ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 
 Reads are open like the rest of the API (the stack binds to 127.0.0.1); every write needs a staff
 session and its CSRF token. **A secret value never comes back**: not in an answer, an error, an
@@ -32,6 +35,8 @@ from .jira_board import board_projects, board_statuses
 from .jira_sync import JiraError
 from .models import Project
 from .setup_actions import ActionRefused, action_payload, latest_actions, queue_action, remote_branches
+from .setup_runs import RunRefused, cancel_run, latest_runs, queue_run, read_stream
+from .setup_runs import payload as run_payload
 from .statuscheck import check_payload, plugin_problem, queue_check
 
 
@@ -76,6 +81,7 @@ def setup_payload(project: Project) -> dict:
         "secrets": jst_config.local_env_state(checkout) if present else None,
         "check": check_payload(project.status_checks.order_by("-created").first()),
         "actions": latest_actions(project),
+        "runs": latest_runs(project),
         "plugin_problem": plugin_problem(),
     }
 
@@ -185,3 +191,44 @@ class ProjectSetupActions:
         except ActionRefused as exc:
             return _refused(exc)
         return Response(action_payload(queued), status=201 if created else 200)
+
+    @action(detail=True, methods=["get", "post"], url_path="setup/runs", authentication_classes=[SessionAuthentication])
+    def setup_runs(self, request, slug=None):
+        project = self.get_object()
+        if request.method == "GET":
+            return Response(latest_runs(project))
+        if (refused := _guard(request)) is not None:
+            return refused
+        try:
+            run = queue_run(project, request.data.get("kind"), by=request.user.get_username(),
+                            note=str(request.data.get("note") or ""))
+        except RunRefused as exc:
+            return _refused(exc)
+        return Response(run_payload(run), status=201)
+
+    def _run(self, run_id):
+        return self.get_object().setup_runs.filter(pk=run_id).first()
+
+    @action(detail=True, methods=["get"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/stream")
+    def setup_run_stream(self, request, slug=None, run_id=None):
+        run = self._run(run_id)
+        if run is None:
+            return Response({"error": f"no run {run_id} for this project"}, status=404)
+        try:
+            offset = int(request.query_params.get("offset", "0"))
+        except ValueError:
+            return Response({"error": "offset must be an integer"}, status=400)
+        return Response({**read_stream(run, offset), "run": run_payload(run)})
+
+    @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/cancel",
+            authentication_classes=[SessionAuthentication])
+    def setup_run_cancel(self, request, slug=None, run_id=None):
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        run = self._run(run_id)
+        if run is None:
+            return Response({"error": f"no run {run_id} for this project"}, status=404)
+        try:
+            return Response(run_payload(cancel_run(run, by=request.user.get_username())))
+        except RunRefused as exc:
+            return _refused(exc)

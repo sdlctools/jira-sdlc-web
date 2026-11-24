@@ -1,0 +1,192 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Link from "@mui/material/Link";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import { useTheme } from "@mui/material/styles";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import StopRoundedIcon from "@mui/icons-material/StopRounded";
+
+import type { RunEntry, SetupRun, SetupRunKind, SetupRuns } from "../../api/setup";
+import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
+import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
+import { TextInputField } from "../../design-system/components/forms";
+import { isLive, useSetupRun } from "./useSetupRun";
+
+const RUN: Record<SetupRun["status"], StateBadgeState> = {
+  queued: "waiting", running: "running", done: "done", failed: "failed", cancelled: "cancelled",
+};
+const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = { written: "done", skipped: "done", not_written: "waiting" };
+
+type Props = { slug: string; initial: SetupRuns; staff: boolean };
+
+/**
+ * **The stack** (docs/onboarding.md §6.1): the plugin's two onboarding skills, run headless from
+ * here — the survey writes `.jst/STACK.md`, the stack builds `./stack` from it once that is
+ * merged. Each opens a PR; merging it is the confirmation, on GitHub. One run at a time per
+ * project. Until the permission server (slice 4b), a run can't ask: the skill takes its
+ * recommended answers and lists them as assumed in its PR.
+ */
+export default function SetupRunsPanel({ slug, initial, staff }: Props) {
+  const { t } = useTranslation();
+  const survey = useSetupRun(slug, "survey", initial.survey);
+  const stack = useSetupRun(slug, "stack", initial.stack);
+  const anyLive = isLive(survey.run) || isLive(stack.run);
+  return (
+    <Box component="section" aria-labelledby="setup-runs-title" data-testid="setup-runs">
+      <Typography variant="h6" component="h2" id="setup-runs-title" sx={{ mb: 1 }}>{t("setup.runs.title")}</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t("setup.runs.intro")}</Typography>
+      <InlineAlert severity="info" testId="setup-runs-assumed">{t("setup.runs.assumed")}</InlineAlert>
+      <Stack sx={{ gap: 3, mt: 2 }}>
+        <RunStep kind="survey" follow={survey} staff={staff} othersLive={anyLive && !survey.live} />
+        <RunStep kind="stack" follow={stack} staff={staff} othersLive={anyLive && !stack.live} />
+      </Stack>
+    </Box>
+  );
+}
+
+type StepProps = { kind: SetupRunKind; follow: ReturnType<typeof useSetupRun>; staff: boolean; othersLive: boolean };
+
+function RunStep({ kind, follow, staff, othersLive }: StepProps) {
+  const { t, i18n } = useTranslation();
+  const [asking, setAsking] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [note, setNote] = useState("");
+  const { run, entries, live, error, busy, start, cancel } = follow;
+  const when = (v: string | null) => (v === null ? "" : new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)));
+  const id = `setup-run-${kind}`;
+
+  return (
+    <Box aria-labelledby={`${id}-title`} role="group" data-testid={id}>
+      <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap", mb: 0.5 }}>
+        <Typography variant="subtitle1" component="h3" id={`${id}-title`} sx={{ fontWeight: 600 }}>{t(`setup.runs.${kind}.title`)}</Typography>
+        {run !== null && <StateBadge state={RUN[run.status]} label={t(`setup.runs.status.${run.status}`)} testId={`${id}-status`} />}
+        {run !== null && run.outcome !== "" && (
+          <StateBadge state={OUTCOME[run.outcome]} label={t(`setup.runs.outcome.${run.outcome}`)} variant="text" testId={`${id}-outcome`} />
+        )}
+        <Box sx={{ flexGrow: 1 }} />
+        {staff && live && (
+          <Button variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={busy} data-testid={`${id}-cancel`}>
+            {t("setup.runs.cancel")}
+          </Button>
+        )}
+        {staff && !live && (
+          <Button variant="outlined" startIcon={<PlayArrowRoundedIcon />} onClick={() => setAsking(true)} disabled={busy || othersLive} data-testid={`${id}-run`}>
+            {t(`setup.runs.${kind}.run`)}
+          </Button>
+        )}
+      </Stack>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t(`setup.runs.${kind}.intro`)}</Typography>
+      {error !== null && (
+        <InlineAlert severity="error" title={t("setup.runs.refused")} testId={`${id}-refused`}>
+          <span dir="auto">{error}</span>
+        </InlineAlert>
+      )}
+      {run === null ? (
+        <Typography sx={{ color: "text.secondary" }} data-testid={`${id}-none`}>{t("setup.runs.none")}</Typography>
+      ) : (
+        <Stack sx={{ gap: 1 }}>
+          <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${id}-meta`}>
+            {run.finished !== null
+              ? t("setup.runs.finished", { when: when(run.finished) })
+              : run.status === "queued" || run.status === "running" ? t(`setup.runs.live.${run.status}`) : t("setup.runs.ending")}
+            {run.requested_by !== "" && ` · ${t("setup.runs.by", { who: run.requested_by })}`}
+            {run.cost_usd !== null && ` · ${new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(run.cost_usd)}`}
+          </Typography>
+          {run.note !== "" && <Typography variant="body2" dir="auto" data-testid={`${id}-note`}>{t("setup.runs.noteShown", { note: run.note })}</Typography>}
+          {run.pr_url !== "" && (
+            <Typography variant="body2" data-testid={`${id}-pr`}>
+              {t("setup.runs.pr")}{" "}
+              <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
+            </Typography>
+          )}
+          {run.marker !== "" && run.outcome === "not_written" && (
+            <InlineAlert severity="warning" title={t("setup.runs.notWritten")} testId={`${id}-marker`}>
+              <span dir="ltr">{run.marker}</span>
+            </InlineAlert>
+          )}
+          {run.error !== "" && run.status !== "cancelled" && (
+            <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${id}-error`}>
+              <span dir="auto">{run.error}</span>
+            </InlineAlert>
+          )}
+          <Transcript entries={entries} live={live} testId={`${id}-transcript`} />
+        </Stack>
+      )}
+      <FormDialog
+        open={asking}
+        onClose={() => setAsking(false)}
+        onSubmit={() => {
+          setAsking(false);
+          void start(note);
+          setNote("");
+        }}
+        title={t(`setup.runs.${kind}.confirmTitle`)}
+        submitLabel={t(`setup.runs.${kind}.confirmButton`)}
+        cancelLabel={t("register.cancel")}
+        testId={`${id}-confirm`}
+      >
+        <Typography variant="body2" sx={{ mb: 2 }}>{t(`setup.runs.${kind}.confirm`)}</Typography>
+        <TextInputField label={t("setup.runs.note")} helperText={t("setup.runs.noteHelp")} value={note} onChange={setNote} multiline dir="auto" testId={`${id}-note-input`} />
+      </FormDialog>
+      <ConfirmDialog
+        open={stopping}
+        onClose={() => setStopping(false)}
+        onConfirm={() => {
+          setStopping(false);
+          void cancel();
+        }}
+        title={t("setup.runs.cancelTitle")}
+        message={t("setup.runs.cancelConfirm")}
+        confirmLabel={t("setup.runs.cancel")}
+        cancelLabel={t("register.cancel")}
+        testId={`${id}-cancel-confirm`}
+      />
+    </Box>
+  );
+}
+
+/** The run's transcript as it streams: what the skill said, each tool it used, and the end. */
+function Transcript({ entries, live, testId }: { entries: RunEntry[]; live: boolean; testId: string }) {
+  const { t } = useTranslation();
+  const mono = useTheme().typography.fontFamilyMonospace;
+  if (entries.length === 0) {
+    return <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-empty`}>{live ? t("setup.runs.waiting") : t("setup.runs.noTranscript")}</Typography>;
+  }
+  return (
+    <Box
+      component="ol"
+      aria-label={t("setup.runs.transcript")}
+      aria-live={live ? "polite" : undefined}
+      data-testid={testId}
+      sx={{ listStyle: "none", m: 0, p: 1.5, maxHeight: 420, overflowY: "auto", bgcolor: "background.sunken", borderRadius: 1, display: "flex", flexDirection: "column", gap: 1 }}
+    >
+      {entries.map((entry, i) => (
+        <Box component="li" key={i} data-kind={entry.kind}>
+          {entry.kind === "text" && <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }}>{entry.text}</Typography>}
+          {entry.kind === "system" && <Typography variant="caption" dir="ltr" sx={{ color: "text.secondary" }}>{entry.text}</Typography>}
+          {entry.kind === "tool" && (
+            <Typography variant="body2" dir="ltr" sx={{ fontFamily: mono, color: "text.secondary", overflowWrap: "anywhere" }}>
+              <Box component="span" sx={{ fontWeight: 600, color: "text.primary" }}>{entry.name}</Box> {entry.summary}
+            </Typography>
+          )}
+          {entry.kind === "tool_result" && (
+            <Box component="details" sx={{ paddingInlineStart: 2 }}>
+              <Box component="summary" sx={{ cursor: "pointer", color: entry.is_error ? "error.main" : "text.secondary", typography: "caption" }}>
+                {entry.is_error ? t("setup.runs.toolError") : t("setup.runs.toolOutput")}
+              </Box>
+              <Box component="pre" dir="ltr" sx={{ m: 0, fontFamily: mono, fontSize: "caption.fontSize", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{entry.text}</Box>
+            </Box>
+          )}
+          {entry.kind === "result" && (
+            <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1 }}>
+              <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap", fontWeight: 600 }}>{entry.text}</Typography>
+            </Box>
+          )}
+        </Box>
+      ))}
+    </Box>
+  );
+}
