@@ -1,0 +1,256 @@
+# Onboarding, slices 2–6: survey, stack, runs, instances (design)
+
+Status: design, 2026-11-24. Nothing here is built yet. Slice 1 (registration, team config,
+secrets, the statuscheck checklist) is in [architecture.md §8](architecture.md#8-onboarding-replaces-running-jst-install-by-hand).
+Work branch: `feature/onboarding-survey-stack` in both members.
+
+## 1. The goal
+
+**Every new issue gets a worktree with a fully working environment.** It has its own
+database, ports and env files, and is started for the executor, so it can test against a
+running app. Several issues run side by side on one machine, together with every other
+managed project's instances.
+
+To get there, onboarding has to learn two things about a project, then produce three:
+
+| Learn | Why |
+| -- | -- |
+| **How to run more than one copy:** for each resource, whether it is shared, its own copy, copied in, or absent | so an issue's branch can't break the main checkout or another issue (a migration, a queue, a port) |
+| **What kind of project it is:** its *repo layout* and its *run pattern* | the layout picks the plugin's flow; the pattern picks the shape of the stack |
+
+| Produce | Where, in the target repo |
+| -- | -- |
+| the stack document: components, resources by place, a diagram, open questions | `.jst/STACK.md` |
+| the stack tool, against stack contract v1 | `./stack` + `stack.d/` at the root |
+| the hook the executor runs | `.jst/bootstrap.sh`, `.jst/teardown.sh` (thin wrappers around `./stack`) |
+
+## 2. Decisions (2026-11-24)
+
+| # | Decision |
+| -- | -- |
+| D1 | **One skill, two front ends.** The survey and the stack are plugin skills that work from a terminal in the project. The web app runs the same skills headless. The skills come first. |
+| D2 | **The instance number comes from the issue key** (§5). It works without the web app. The web app checks it and records it, along with the ports across projects. |
+| D3 | **The executor starts the issue's instance** in step 1 (bootstrap + start), fail-soft as the hook is today. Teardown stays a human decision. |
+| D4 | **Files**: `.jst/STACK.md`; `./stack` + `stack.d/` at the repo root, as the contract requires. |
+| D5 | **The outputs land as a branch + PR to `development`**, reviewed like any change. They never go straight into the main checkout. |
+| D6 | **Order**: survey skill → stack skill + trial → the web's runs engine (setup runs first) → instances in the web → executor/assigner/reviewer runs from the web. Runs come before instances, which reverses the earlier build order in architecture.md §11. |
+| D7 | **Pilots**: jira-sdlc-web (survey only: it already follows contract v1) → CTA (stack) → THS (multi-repo with workers, the hard case). |
+
+## 3. What we take from where
+
+| From | What | How |
+| -- | -- | -- |
+| ControlFreak `plugins/controlfreak/skills/space-init/survey/` (`method.md`, `template.md`) | how to read a repo, the share/own/copy/absent test, the document's sections, the Mermaid diagram | copied into the survey skill, adapted (§4.1); header `copied from controlfreak@7af306f` |
+| CF `space-init/instances/` (`stack-contract.md`, `spec.md`, `host.md`, `README.md`, `patterns/*`, `examples/vite-spa/`) and `space-init/stack.md` | stack contract v1, the rules for writing a stack, the five pattern pages, a tested example | copied into the stack skill's references |
+| CF `pipeline/trial.py` | the trial lifecycle and leak check | ported to a plugin script (§4.3), so a terminal user has it too |
+| CF `core/host_resources.py`, `core/stack_resources.py` | free-block finder, `resources.conf` validation | survey/stack skills: a plugin script; web: copied into `core/` |
+| CF `pipeline/adapters/claude.py`, `worker_proc.py`, `setup_run.py`, `permit_mcp.py` | headless `claude -p` launch, process group + heartbeat + cancel, the setup-run pattern, questions and permissions as UI cards | copied into the web (§6) |
+| CF `frontend/src/blocks/conversations/`, `core/transcript.py` (already here), `usePagedRead.ts` | the conversation viewer and the live follow | copied into the web (§6) |
+| plugin `docs/parallel-instances/` (`RUNNING-MULTIPLE-COPIES.md`, `python.md`, `react.md`, `docker-compose.md`) | the hook contract, the asset table, three worked stacks | already in the plugin; the skills cite them |
+| old checkout `drafts/parallel-instances-multi-repo-workers/` | multi-repo with a broker, host workers and a GPU lock; members as worktrees or symlinks; seeding the DB from a dump; the bugs its trials found | becomes the sixth pattern page, and its bug tables become the stack skill's checklist |
+
+**Left in ControlFreak:** the worker clone as a third place, the plan/task/attempt
+lifecycle, the `cf` CLI, `setup.yml` (commands, checks, network allowlist), and the adopt/merge
+step. D5 replaces the last one.
+
+## 4. The plugin side (slices 2–3)
+
+### 4.1 `jst-survey`: write `.jst/STACK.md`
+
+A new skill, interactive by default. It reads the repo "as a new team member would",
+in CF's order:
+1. README/docs
+2. manifests
+3. compose files and Dockerfiles
+4. settings and `.env.example`
+5. CI
+6. any existing stack, bootstrap or `.jst/` script (knowledge only)
+7. the git-ignored paths (paths only, never their contents)
+
+It then asks only what the repo can't tell it: one `AskUserQuestion` call with at most 4
+questions, each with its evidence and a recommendation. Typical questions:
+- should an instance's database start empty and migrated, or as a copy of the main one?
+- which shared services does the main checkout keep running?
+- where does a secret an instance needs come from?
+
+**Places.** CF has three. jira-sdlc has two, plus one for later:
+
+| Place | What it is |
+| -- | -- |
+| **Main checkout** | the human's checkout of `development`; the stack runs with no `--instance` |
+| **Issue worktree (instance N)** | `<WORKTREES_DIR>/worktree-<KEY>`: the executor writes code *and* runs the instance here |
+| *Playground* (later) | a worktree with no issue (`./stack clone`, architecture.md §7) |
+
+**Project type: two separate classifications.**
+
+| Repo layout (picks the plugin's flow) | Detected from | Plugin today |
+| -- | -- | -- |
+| `single` (a monorepo counts as single) | no `JST_MEMBERS` | supported |
+| `submodules` | `.gitmodules` with relative URLs; `JST_MEMBERS` set by jst-install 2e | supported (`repos.sh`) |
+| `ignored-members` (git-ignored clones of other repos) | ignored top-level folders that are git repos | not supported: the survey records it and recommends converting to submodules (the draft's `MEMBER_LAYOUT=ignored` is the fallback) |
+
+| Run pattern (picks the shape of the stack) | Typical instance |
+| -- | -- |
+| `toolchain` | no services: a venv or `node_modules` per worktree, no `./stack` (`STACK SKIPPED`) |
+| `vite-spa` | one dev server on `PORT_BASE + N`, `strictPort` |
+| `spa-api` | an API + an SPA with a dev proxy and relative URLs; its own DB |
+| `compose-services` | a compose project `<prefix>-iN`, a subnet, static IPs, its own volumes |
+| `submodule-workspace` | the above, across members provisioned by `repos.sh` |
+| `multi-repo-workers` | host workers, a shared broker with topics and groups named per instance, a serialized scarce resource (GPU) |
+
+**Document sections** (CF's template, adapted):
+- What it is
+- **Project type** (layout + pattern, and the evidence for each)
+- Components (component, what it does, runs as, listens on, ready when)
+- **Resources in two places** (resource, main checkout, instance N, why)
+- Diagram (a Mermaid `flowchart` with one subgraph per place)
+- What the stack needs from the host (ports per instance, subnet, names, prerequisites, shared services)
+- What the executor can check with nothing running (tests, lint, type checks)
+- Open questions
+- Changes
+
+**Lands as**: a worktree `<WORKTREES_DIR>/worktree-jst-survey` on branch
+`chore/jst-survey`. The skill commits only `.jst/STACK.md`, pushes, and opens a PR to
+`development` (D5). Its last line is `STACK DOC WRITTEN <PR url>`, the marker a headless run
+reports. It never writes in the main checkout. A later run (re-survey) updates the
+document and adds a line under Changes.
+
+### 4.2 `jst-stack`: write `./stack`, `stack.d/` and the hook
+
+A new skill. It reads the confirmed `.jst/STACK.md` from `development` and the pattern page
+that matches, then writes:
+
+- `./stack` with the marker on line 2, exactly as now:
+  `# controlfreak-stack-contract: 1`. We keep CF's contract number and marker
+  unchanged, so a project's stack serves both tools. Its verbs are `start`, `stop`,
+  `teardown`, `status` and `bootstrap`, each taking `[--instance N]`.
+  - `start` waits until everything answers and ends with `{"urls": {…}}` on the last
+    stdout line.
+  - Exit codes: 0 done, 1 a step failed, 2 refused before touching anything, 3 `teardown`
+    while running.
+  - Steps are reported as `::step::<name>` on stderr.
+- `stack.d/resources.conf`: `NAME_PREFIX`, `INSTANCE_MIN`/`MAX`, `SUBNET`, `PORT_BASE`,
+  `PORT_COUNT`, `PORTS_PER_INSTANCE`. A free block is proposed by the resource script
+  (§4.3), checked against every registered project's `resources.conf`, the host's listening
+  ports, docker networks and the ephemeral range.
+- `stack.d/README.md`: what the stack does and why (CF's `spec.md`).
+- `.jst/bootstrap.sh` / `.jst/teardown.sh`, as thin wrappers (§5).
+- The contract's environment (`CF_INSTANCE_HOME`, `CF_MAIN_CHECKOUT`) is optional and has
+  defaults (`~/.local/state/<prefix>/i<N>`, the main worktree). The plugin never sets these
+  variables; the web app may.
+
+The skill never runs `./stack` itself, only `bash -n` and `shellcheck`. Then it runs the
+trial (§4.3). When the trial fails, it fixes and re-runs, at most twice, then reports. It
+lands the same way as the survey: `chore/jst-stack`, a PR to `development`, with the trial
+report in the PR body. For a `toolchain` project it writes only the hook
+(`STACK SKIPPED`).
+
+### 4.3 New plugin scripts (`_shared/scripts/posix/`, with `win/` twins later)
+
+| Script | Does |
+| -- | -- |
+| `instance.sh number <KEY>` | N = `cksum(KEY) mod (MAX − MIN + 1) + MIN`, from `stack.d/resources.conf` (§5) |
+| `instance.sh claim <N>` / `owner <N>` | records which worktree owns N (`<instance home>/owner`). Refuses (exit 2) when another live worktree holds it, and names that worktree |
+| `stack-trial.sh [--instance N]` | CF's lifecycle, run in a throwaway detached worktree at the commit, with these steps: `bootstrap` → `start` (the URLs line) → each URL answers → `start` again (idempotent) → `teardown` while running must exit 3 → `stop` (ports free) → `start` → `stop` → `teardown` → `teardown` again → leak check (no processes, listeners, containers, networks or volumes named `<prefix>-iN`). Prints a markdown report |
+| `stack-resources.sh propose / check` | CF's `host_resources` + `stack_resources` checks, in shell, against the other projects' `resources.conf` (read from the web app's registry when available, else from paths passed in) |
+
+### 4.4 Changes to the existing skills and scripts
+
+- **Executor step 1a** (D3). Before the hook, it runs `instance.sh number <KEY>` and `claim`,
+  then passes a seventh variable, `JST_INSTANCE=<N>`. The generated `.jst/bootstrap.sh` is
+  `./stack start --instance "$JST_INSTANCE"`; `start` includes `bootstrap`. The executor
+  reports the URLs line in its final report. It stays fail-soft. A project with a
+  hand-written hook keeps working: the new variable is extra, nothing changes for it.
+- **The hook contract** (`_shared/project-config.md`, `RUNNING-MULTIPLE-COPIES.md`): add
+  `JST_INSTANCE`, and fix the "five variables" text (it is six today, seven after this).
+- **Teardown**: no skill runs it (D3). The reviewer's report, where it says the worktree
+  can go (`templates/review-report.md`), adds: run `.jst/teardown.sh` first (it stops the
+  instance and tears it down). Removing a worktree with a running instance leaks containers
+  and ports.
+- **statuscheck**: new INFO rows:
+  - `stack_doc`: `.jst/STACK.md` present, with its layout and pattern;
+  - `stack`: the contract marker, a valid `resources.conf`, the instance range;
+  - `instance` (in a worktree): N, its owner, `./stack status`.
+
+  The web app's checklist row map adds them (a contract change, made in the same issue).
+- **jst-install 4e** stops sending people to write the hook by hand. It offers
+  `/jira-sdlc:jst-survey`, then `/jira-sdlc:jst-stack`.
+
+## 5. Instances and their numbers (D2)
+
+- **N comes from the key.** Instance 0 is the main checkout. The range is
+  `INSTANCE_MIN..MAX` from `resources.conf` (the plugin's earlier docs use 1..250).
+- **Collisions are refused, not resolved.** `claim` writes the worktree path into the instance
+  home. A second worktree that maps to the same N gets exit 2 naming the first. The fix is to
+  tear down the stale one, or to widen the range. The web app shows every claimed N per project
+  and flags collisions before they happen.
+- **Ports and names** come only from `resources.conf` and N (a contract rule), so two
+  projects never overlap. The web app checks this when a project is registered and whenever
+  a `resources.conf` changes (architecture.md §7's table becomes data, not prose).
+
+## 6. The web side (slices 4–6)
+
+### 6.1 Slice 4: the runs engine, with setup runs as its first user
+
+| Piece | Copied from CF | Here |
+| -- | -- | -- |
+| `Run`, `RunTurn` (architecture.md §5) and a `SetupRun` | `SetupRun` | a run of `jst-survey` / `jst-stack` for a project; holds its PR url, the document draft, and the trial report |
+| launch | `adapters/claude.py:build_setup_command` | `claude -p --output-format stream-json --verbose --session-id <uuid> --plugin-dir $JSW_PLUGIN_ROOT`, the prompt on stdin (`/jira-sdlc:jst-survey RUN <id> …`), cwd = the project's main checkout (the skill makes its own worktree) |
+| process | `worker_proc.py` | its own process group, a heartbeat every 30 s, cancel kills the group, the timeout pauses while a question waits |
+| questions and permissions | `permit_mcp.py` (stdlib only) | `--permission-prompt-tool mcp__jsw__permit`; `AskUserQuestion` → a question card; tool prompts → permission cards; setup runs always ask the human |
+| follow | `usePagedRead.ts` (3 s), transcript endpoints | the stream file is the truth: `data/runs/<id>/stream.jsonl` |
+| viewer | `blocks/conversations/` (`TranscriptView`, `ConversationView`, `AskCard`, …) | also used for the synced history, so every worker conversation reads the same way |
+| follow-up | `--resume <session id>` | "Ask for changes" on a setup step queues a revision turn |
+
+**The Setup tab** gains two steps after the checklist:
+- **Survey**: run it, follow it live, answer its questions, then read the rendered
+  `STACK.md` with the Mermaid diagram (CF's `MermaidDiagram`).
+- **Stack**: run it, follow it, read the trial report.
+
+Each step offers "Ask for changes" (a revision turn). Its state comes from git: confirmed
+when its PR is merged into `development`. The app shows the PR and doesn't merge it (D5).
+
+### 6.2 Slice 5: instances
+
+`Instance` rows (architecture.md §5) are filled from the issue worktrees the git sync already
+knows about, plus `instance.sh owner` and `./stack status --instance N`. `instance_op`
+(CF's `instance_ops.py`) handles start, stop and teardown from the UI, with an allow-listed
+environment and scrubbed logs, and reads the URLs from the last line. The project page gets an
+Instances tab, showing per worktree: N, state, URLs, the last op's log, buttons. The
+workspace gets a cross-project view of the claimed ports and subnets.
+
+### 6.3 Slice 6: skill runs from the web
+
+Assigner, executor and reviewer runs use the engine from slice 4. An executor run's instance
+is the one from slice 5. The assigner's plan confirmation and the reviewer's questions come
+up as question cards (headless `AskUserQuestion` through `permit_mcp`).
+
+## 7. Slices, and when each is done
+
+| Slice | Member | Done when |
+| -- | -- | -- |
+| 2. `jst-survey` | plugin | it writes a `.jst/STACK.md` for **jira-sdlc-web**, and that document matches the stack we already have (resources, ports, diagram); it opens a PR to `development`; skill-size and doc-link checks pass |
+| 3. `jst-stack`, `stack-trial.sh`, `instance.sh`, the executor/hook/statuscheck changes | plugin (+ web's checklist row map) | the trial passes on jira-sdlc-web's existing stack unchanged. For **CTA**: survey → stack → trial green; an executor run on a CTA issue comes up with its own instance and reports URLs; a second issue runs beside it; teardown leaves no leaks |
+| 4. Runs engine + setup runs + viewer | web | the survey and stack steps for CTA can be run, followed, answered and revised from the Setup tab; cancel works; the conversation shows in the viewer |
+| 5. Instances | web | CTA's issue instances appear with N, state and URLs; start/stop/teardown work from the UI; a resource clash between two projects is flagged |
+| 6. Skill runs | web | an executor run started from the UI on a CTA issue ends with a PR and a running instance |
+| — THS | both | the `multi-repo-workers` pattern holds for Talking Head (broker shared and named per instance, GPU serialized) |
+
+## 8. Open questions
+
+- [ ] **Skill names and count.** I recommend `jst-survey` + `jst-stack`, two skills so each
+  stays under the skill-size limit. The alternative is one `jst-onboard` with modes, as CF's
+  `space-init` does.
+- [ ] **The setup branches have no Jira issue.** `chore/jst-survey` and `chore/jst-stack` break
+  the `feature/<KEY>-…` naming. Should they be issues in the project's own Jira instead (so
+  the reviewer lands them)?
+- [ ] **Seeding an instance's DB.** Empty + migrated, or a copy of the main one? The survey
+  asks per project. A copy brings queued jobs with it (the draft's warning); the stack must
+  clear them.
+- [ ] **Windows.** Contract v1 is bash. No `stack.ps1` for now; the hook's `.ps1` twin
+  says "not supported".
+- [ ] **Ignored-member layouts** (THS today?): convert to submodules first, or support
+  `MEMBER_LAYOUT=ignored`? The answer depends on what THS's survey finds.
+- [ ] **Stale instances.** When a worktree is removed without teardown, should the web app's
+  sweep report the leak (containers or ports named `<prefix>-iN` with no worktree), or tear
+  it down?
