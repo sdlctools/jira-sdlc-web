@@ -35,6 +35,7 @@ To get there, onboarding has to learn two things about a project, then produce t
 | D5 | **The outputs land as a branch + PR to `development`**, reviewed like any change. They never go straight into the main checkout. |
 | D6 | **Order**: survey skill → stack skill + trial → the web's runs engine (setup runs first) → instances in the web → executor/assigner/reviewer runs from the web. Runs come before instances, which reverses the earlier build order in architecture.md §11. |
 | D7 | **Pilots**: jira-sdlc-web (survey only: it already follows contract v1) → CTA (stack) → THS (multi-repo with workers, the hard case). |
+| D8 | **Two skills, `jst-survey` and `jst-stack`**, not one skill with phases (§4). |
 
 ## 3. What we take from where
 
@@ -54,6 +55,36 @@ lifecycle, the `cf` CLI, `setup.yml` (commands, checks, network allowlist), and 
 step. D5 replaces the last one.
 
 ## 4. The plugin side (slices 2–3)
+
+**Why two skills (D8).** The survey and the stack run one after the other, but they are two
+different jobs with a human gate between them:
+
+```
+jst-survey ──► .jst/STACK.md ──► PR merged (you confirm) ──► jst-stack ──► ./stack + trial ──► PR merged
+```
+
+- **The handoff is one confirmed document.** The two skills share nothing else, so
+  `.jst/STACK.md` must hold everything the stack needs: components and their ready-when
+  checks, ports, each resource's place, how an instance's database is seeded. When the stack
+  skill would have to guess, the template is missing something.
+- **They need different expertise.** The survey is a system architect's work: read a system,
+  name its parts, decide what is shared and what gets its own copy, ask the few questions
+  that matter. The stack is a shell scripter's work: idempotent bash, exit codes, process
+  groups, port blocks, compose projects, leak checks. Each skill carries its own playbook
+  (CF's survey method vs the contract, the pattern pages and the trial-found bugs).
+- **They need different tools.** Each skill's frontmatter has its own `allowed-tools`. The
+  survey reads, asks, and commits one file. The stack needs broad Bash and Docker access for
+  the trial. A single skill would run the survey with the stack's permissions.
+- **They trigger on different requests.** "Document this project's architecture" and "write
+  the stack scripts" are different descriptions; one combined description matches both less
+  precisely.
+- **Each is useful alone.** A survey is onboarding documentation even for a project that
+  never gets a stack. The stack can be built from a `STACK.md` written by hand.
+
+What two skills cost, and how the skills cover it: you have to know the order.
+- `jst-survey` ends by naming the next step.
+- `jst-stack` refuses to start without a confirmed document.
+- The shared pieces (`instance.sh`, the resource checks) live in `_shared/scripts/`.
 
 ### 4.1 `jst-survey`: write `.jst/STACK.md`
 
@@ -113,12 +144,19 @@ questions, each with its evidence and a recommendation. Typical questions:
 `chore/jst-survey`. The skill commits only `.jst/STACK.md`, pushes, and opens a PR to
 `development` (D5). Its last line is `STACK DOC WRITTEN <PR url>`, the marker a headless run
 reports. It never writes in the main checkout. A later run (re-survey) updates the
-document and adds a line under Changes.
+document and adds a line under Changes. Its final report names the next step:
+`/jira-sdlc:jst-stack`, once the PR is merged.
+
+`allowed-tools`: reading files, git (worktree, commit, push), `gh.sh` for the PR, and
+`AskUserQuestion`. It needs no Docker and doesn't start any services.
 
 ### 4.2 `jst-stack`: write `./stack`, `stack.d/` and the hook
 
-A new skill. It reads the confirmed `.jst/STACK.md` from `development` and the pattern page
-that matches, then writes:
+A new skill. **It starts only from a confirmed document.** When `.jst/STACK.md` isn't on
+`development` (its PR is unmerged, or there is no survey), it stops and sends you to
+`/jira-sdlc:jst-survey`. When the document's *Open questions* aren't all answered, it lists
+them and stops. Otherwise it reads the document and the pattern page that matches, then
+writes:
 
 - `./stack` with the marker on line 2, exactly as now:
   `# controlfreak-stack-contract: 1`. We keep CF's contract number and marker
@@ -144,6 +182,9 @@ trial (§4.3). When the trial fails, it fixes and re-runs, at most twice, then r
 lands the same way as the survey: `chore/jst-stack`, a PR to `development`, with the trial
 report in the PR body. For a `toolchain` project it writes only the hook
 (`STACK SKIPPED`).
+
+`allowed-tools`: what the survey has, plus Bash for the trial (Docker, ports, processes)
+and `shellcheck`.
 
 ### 4.3 New plugin scripts (`_shared/scripts/posix/`, with `win/` twins later)
 
@@ -238,9 +279,6 @@ up as question cards (headless `AskUserQuestion` through `permit_mcp`).
 
 ## 8. Open questions
 
-- [ ] **Skill names and count.** I recommend `jst-survey` + `jst-stack`, two skills so each
-  stays under the skill-size limit. The alternative is one `jst-onboard` with modes, as CF's
-  `space-init` does.
 - [ ] **The setup branches have no Jira issue.** `chore/jst-survey` and `chore/jst-stack` break
   the `feature/<KEY>-…` naming. Should they be issues in the project's own Jira instead (so
   the reviewer lands them)?
