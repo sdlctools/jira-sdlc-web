@@ -62,12 +62,18 @@ class JiraIssueSerializer(serializers.ModelSerializer):
 
 
 class ConversationSerializer(serializers.ModelSerializer):
+    """The figures every assistant has, and under ``assistant`` its own (``ASSISTANT_FIELDS``)."""
+
     project = serializers.SlugRelatedField(slug_field="slug", read_only=True)
     token_total = serializers.IntegerField(read_only=True, allow_null=True)
+    assistant = serializers.SerializerMethodField()
 
     class Meta:
         model = Conversation
         exclude = ["id"]
+
+    def get_assistant(self, obj) -> dict:
+        return obj.assistant_fields()
 
 
 class EventSerializer(serializers.ModelSerializer):

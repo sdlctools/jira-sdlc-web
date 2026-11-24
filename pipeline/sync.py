@@ -9,7 +9,7 @@ fails at the end if any project failed, so the Dagster UI shows it.
 | ``sync_git`` | every 15 min | commits, branches, worktrees (``core.git_sync``) |
 | ``sync_jira`` | every 15 min | issues updated since the last sync (``core.jira_sync``) |
 | ``sync_jira_full`` | 03:30 daily | every issue; drops what Jira no longer has |
-| ``sync_conversations`` | every 15 min | new or grown Claude Code transcripts (``core.conversation_sync``) |
+| ``sync_conversations`` | every 15 min | new or grown Claude Code transcripts (``core.conversation_sync``), then the Muse Code store (``core.muse_sync``) |
 """
 
 from dagster import DefaultScheduleStatus, Failure, OpExecutionContext, ScheduleDefinition, job, op
@@ -52,10 +52,15 @@ def sync_jira_all(context: OpExecutionContext) -> dict:
 
 @op
 def sync_conversations_all(context: OpExecutionContext) -> dict:
+    """Claude Code per project (each has its own folders), then the Muse store once (one tree for all)."""
     django_env.setup()
     from core.conversation_sync import sync_project_conversations
+    from core.muse_sync import sync_muse_conversations
 
-    return _each_project(context, sync_project_conversations, (OSError,))
+    claude = _each_project(context, sync_project_conversations, (OSError,))
+    muse = sync_muse_conversations()
+    context.log.info(f"muse: {muse}")
+    return {"claude-code": claude, "muse-code": muse}
 
 
 @job(tags={"jsw/kind": "sync-git"})

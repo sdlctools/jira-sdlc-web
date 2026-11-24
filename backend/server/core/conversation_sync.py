@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from .conversation_profile import profile
 from .events import emit
-from .models import Conversation, Project, SessionCost
+from .models import ClaudeConversation, Conversation, Project, SessionCost
 
 PROVIDER = "claude-code"
 KEY_RE = re.compile(r"^([A-Za-z][A-Za-z0-9]*-[0-9]+)")
@@ -79,9 +79,9 @@ def _mtime_iso(path: Path) -> str:
     return datetime.fromtimestamp(path.stat().st_mtime, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def keep_copy(project: Project, provenance: str, src: Path) -> str:
+def keep_copy(project: Project, provenance: str, src: Path, *, provider: str = PROVIDER, name: str | None = None) -> str:
     """Hard-link (else copy) the transcript into the data folder; the path relative to it."""
-    rel = Path("conversations") / project.slug / provenance / PROVIDER / src.name
+    rel = Path("conversations") / project.slug / provenance / provider / (name or src.name)
     dest = Path(settings.JSW_DATA_ROOT) / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
@@ -111,14 +111,12 @@ def sync_project_conversations(project: Project) -> dict:
         records, cost = profile(src, project_key=project.jira_key, known_key=key)
         with transaction.atomic():
             Conversation.objects.filter(project=project, provider=PROVIDER, session_id=src.stem).delete()
-            Conversation.objects.bulk_create(
-                Conversation(
+            for r in records:  # a subclass row each: bulk_create can't write multi-table inheritance
+                ClaudeConversation.objects.create(
                     project=project, provider=PROVIDER, provenance=provenance, source_path=str(src),
                     source_mtime=mtime, copy_path=copy_path, size_bytes=size,
                     models_used=r.pop("models"), **r,
                 )
-                for r in records
-            )
             if cost is not None:
                 SessionCost.objects.update_or_create(
                     project=project, session_id=cost.pop("session_id") or src.stem, defaults=cost

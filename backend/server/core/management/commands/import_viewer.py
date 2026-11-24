@@ -47,7 +47,20 @@ def _s(value) -> str:
 
 
 def _conversation(project, rec: dict) -> Conversation:
-    return Conversation(
+    """The record as its assistant's subclass row (unsaved). Muse's `tokensIn` includes its cached
+    tokens (also in `tokensCacheRead`): stored uncached, as every row's input is."""
+    muse = rec["provider"] == "muse-code"
+    tokens_in = rec.get("tokensIn")
+    if muse and tokens_in is not None and rec.get("tokensCacheRead"):
+        tokens_in = max(tokens_in - rec["tokensCacheRead"], 0)
+    own = (
+        {"tokens_reasoning": rec.get("tokensReasoning"), "parent_session_id": _s(rec.get("parentSessionId")),
+         "is_subagent": bool(rec.get("isSubagent"))}
+        if muse
+        else {"sidechain_turns": rec.get("sidechainTurns")}
+    )
+    return Conversation.class_for(rec["provider"])(
+        **own,
         project=project,
         provider=rec["provider"],
         session_id=rec["id"],
@@ -58,16 +71,12 @@ def _conversation(project, rec: dict) -> Conversation:
         source_path=_s(rec.get("sourcePath")),
         source_mtime=_s(rec.get("sourceMtime")),
         copy_path=_s(rec.get("copyPath")).removeprefix("data/"),
-        parent_session_id=_s(rec.get("parentSessionId")),
-        is_subagent=bool(rec.get("isSubagent")),
         models_used=rec.get("models"),
-        tokens_in=rec.get("tokensIn"),
+        tokens_in=tokens_in,
         tokens_out=rec.get("tokensOut"),
         tokens_cache_read=rec.get("tokensCacheRead"),
         tokens_cache_write=rec.get("tokensCacheWrite"),
-        tokens_reasoning=rec.get("tokensReasoning"),
         skill_turns=rec.get("skillTurns"),
-        sidechain_turns=rec.get("sidechainTurns"),
         tool_calls=rec.get("toolCalls"),
         tool_errors=rec.get("toolErrors"),
         tools=rec.get("tools"),
@@ -175,7 +184,8 @@ class Command(BaseCommand):
 
         records = [_conversation(project, r) for r in (convs or {}).get("conversations", [])]
         records += [_conversation(project, r) for r in (muse or {}).get("museConversations", [])]
-        Conversation.objects.bulk_create(records, batch_size=500)
+        for record in records:  # subclass rows: bulk_create can't write multi-table inheritance
+            record.save()
         costs = (convs or {}).get("sessionCosts", [])
         SessionCost.objects.bulk_create(
             SessionCost(

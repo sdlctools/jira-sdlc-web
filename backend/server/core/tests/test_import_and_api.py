@@ -44,6 +44,14 @@ def _viewer(tmp_path):
          "lastTs": "2026-11-02T08:10:00Z", "wallClockS": 600, "lastTurnTokens": 50, "clientVersion": "2.0",
          "sizeBytes": 123},
     ]}))
+    (export / "demo" / "muse-conversations.json").write_text(json.dumps({"project": "demo", "museConversations": [
+        {"id": "m1", "provider": "muse-code", "skill": "jira-task-assigner", "issueKey": "DEM-1", "keyStatus": "expected",
+         "provenance": "main-checkout", "sourcePath": "/m/session.jsonl", "sourceMtime": "", "copyPath": "",
+         "parentSessionId": None, "isSubagent": False, "models": ["muse-wonder-1.0"], "tokensIn": 1000,
+         "tokensOut": 10, "tokensCacheRead": 800, "tokensCacheWrite": 0, "tokensReasoning": 3, "skillTurns": 2,
+         "toolCalls": 1, "toolErrors": 0, "tools": [], "firstTs": "2026-11-02T09:00:00Z", "lastTs": "2026-11-02T09:01:00Z",
+         "wallClockS": 60, "lastTurnTokens": 600, "sizeBytes": 50},
+    ]}))
     transcript = tmp_path / "data" / "conversations" / "demo" / "worktree" / "claude-code" / "s1.jsonl"
     transcript.parent.mkdir(parents=True)
     transcript.write_text("{}\n")
@@ -61,7 +69,11 @@ def test_import_is_idempotent_and_links_transcripts(tmp_path, settings):
     assert Commit.objects.count() == 2 and JiraIssue.objects.count() == 1
     assert Commit.objects.filter(sha="b" * 40).exists()  # the full hash, from the export's `id`
     assert JiraIssue.objects.get().status_changes.count() == 1
-    conv = Conversation.objects.get()
+    conv = Conversation.objects.get(provider="claude-code")
+    assert conv.specific().sidechain_turns == 0
+    muse = Conversation.objects.get(provider="muse-code").specific()
+    # Muse's tokensIn includes its cached tokens: stored uncached, so the total counts the prompt once
+    assert (muse.tokens_in, muse.tokens_reasoning, muse.token_total) == (200, 3, 1010)
     assert conv.copy_path == "conversations/demo/worktree/claude-code/s1.jsonl"
     assert (settings.JSW_DATA_ROOT / conv.copy_path).is_file()
     assert conv.token_total == 116
@@ -78,9 +90,12 @@ def test_api_reads(tmp_path, settings):
     assert api.get("/api/v1/commits/?project=demo").json()["count"] == 2
     assert api.get("/api/v1/commits/").status_code == 400
     assert api.get("/api/v1/issues/?hide_done=1").json()["count"] == 0
-    assert api.get("/api/v1/conversations/?issue=DEM-1").json()["results"][0]["token_total"] == 116
+    claude = api.get("/api/v1/conversations/?issue=DEM-1&provider=claude-code").json()["results"][0]
+    assert (claude["token_total"], claude["assistant"]) == (116, {"sidechain_turns": 0})
+    muse = api.get("/api/v1/conversations/?provider=muse-code").json()["results"][0]
+    assert muse["assistant"] == {"tokens_reasoning": 3, "parent_session_id": "", "is_subagent": False}
     overview = api.get("/api/v1/overview/").json()
-    assert overview["totals"]["tokens"] == 116
+    assert overview["totals"]["tokens"] == 116 + 1010
     assert overview["commits_by_day"]["releases"][0]["tags"][0]["tag"] == "v0.1.0"
     events = api.get("/api/v1/events/?after=0&wait=0").json()
     assert events["results"][0]["type"] == "project.imported"

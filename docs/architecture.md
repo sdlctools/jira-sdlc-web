@@ -209,7 +209,7 @@ All free on 2026-11-24 (`ss -ltn`, docker networks, other projects'
 | `sync_git` | every 15 min | commits, branches, worktrees, from `git` in the main checkout (`core/git_sync.py`) |
 | `sync_jira` | every 15 min (:05) | issues updated since the last sync, less a day of overlap, with their status changelogs (`core/jira_sync.py`) |
 | `sync_jira_full` | 03:30 daily | every issue; an issue Jira no longer returns is deleted |
-| `sync_conversations` | every 15 min (:10) | new or grown Claude Code transcripts, profiled and hard-linked under `data/` (`core/conversation_sync.py`) |
+| `sync_conversations` | every 15 min (:10) | new or grown Claude Code transcripts, profiled and hard-linked under `data/` (`core/conversation_sync.py`); then the Muse Code store (`core/muse_sync.py`) |
 
 All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at a time.
 
@@ -230,7 +230,23 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
 - **Transcripts are kept**: Claude Code deletes old ones (most imported projects
   have none left on disk), so each is hard-linked into `data/conversations/`
   (a copy where a link can't be made) and its rows survive the source.
-- **Not yet:** Muse Code sessions (their 27 imported records stay as imported).
+- **Two assistants, two shapes** (ControlFreak's structure, CFR-1): `Conversation`
+  is a concrete parent with the figures both have; `ClaudeConversation` adds
+  sidechain turns, `MuseConversation` reasoning tokens and a subagent's parent
+  session (`ASSISTANT_FIELDS`, `specific()`; the API puts them under
+  `assistant`). **`tokens_in` is uncached input on every row**: Muse's own
+  `input_tokens` is the whole prompt, cached tokens included (verified on 6,078
+  calls), so its profiler subtracts them. The viewer added the two and counted
+  Muse's cache twice; migration 0004 corrected the 27 imported rows (113.0M →
+  2.76M input).
+- **Muse sessions are one store for every workspace**
+  (`~/.local/share/muse/sessions/YYYY/MM/DD/<id>/session.jsonl`, subagents
+  under `subagent/<id>/`); a session's workspace is in its first lines. The
+  sweep is store-wide; `MuseSessionFile` remembers each file's workspace and
+  owner by size and mtime, so an unchanged file is never opened again (1,513
+  files: 6.7 s cold, 1.0 s warm). It finds sessions of removed worktrees too:
+  140 records against the viewer's 27. Parity: the 27 imported records match
+  the port field for field.
 2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck.
 3. **Instances**: the contract, `instance_op`, the resource check, the
    instances page, the sweep; onboarding steps 5–6.

@@ -59,6 +59,16 @@ export type Issue = {
 
 export type ToolCount = { name: string; calls: number; errors: number };
 
+/** Claude Code's own figures (`ClaudeConversation.ASSISTANT_FIELDS`). */
+export type ClaudeFields = { sidechain_turns: number | null };
+
+/** Muse Code's own figures (`MuseConversation.ASSISTANT_FIELDS`): reasoning is part of its output. */
+export type MuseFields = { tokens_reasoning: number | null; parent_session_id: string; is_subagent: boolean };
+
+/**
+ * One session's share for one skill: the figures every assistant has, and under `assistant` its
+ * own. `tokens_in` is uncached input for both assistants (Muse's own count includes the cache).
+ */
 export type Conversation = {
   project: string;
   provider: "claude-code" | "muse-code";
@@ -70,16 +80,12 @@ export type Conversation = {
   source_path: string;
   source_mtime: string;
   copy_path: string;
-  parent_session_id: string;
-  is_subagent: boolean;
   models_used: string[] | null;
   tokens_in: number | null;
   tokens_out: number | null;
   tokens_cache_read: number | null;
   tokens_cache_write: number | null;
-  tokens_reasoning: number | null;
   skill_turns: number | null;
-  sidechain_turns: number | null;
   tool_calls: number | null;
   tool_errors: number | null;
   tools: ToolCount[] | null;
@@ -90,6 +96,7 @@ export type Conversation = {
   client_version: string;
   size_bytes: number | null;
   token_total: number | null;
+  assistant: ClaudeFields | MuseFields;
 };
 
 export type Page<T> = { count: number; next: string | null; previous: string | null; results: T[] };

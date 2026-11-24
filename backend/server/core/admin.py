@@ -2,7 +2,18 @@
 
 from django.contrib import admin
 
-from .models import Branch, Commit, Conversation, Event, ImportRun, JiraIssue, Project, SessionCost, Worktree
+from .models import (
+    Branch,
+    Commit,
+    Conversation,
+    Event,
+    ImportRun,
+    JiraIssue,
+    MuseSessionFile,
+    Project,
+    SessionCost,
+    Worktree,
+)
 
 
 class ReadOnly(admin.ModelAdmin):
@@ -43,5 +54,5 @@ class ConversationAdmin(ReadOnly):
     search_fields = ["session_id", "issue_key"]
 
 
-for model in (Branch, Worktree, SessionCost, ImportRun, Event):
+for model in (Branch, Worktree, SessionCost, ImportRun, Event, MuseSessionFile):
     admin.site.register(model, ReadOnly)

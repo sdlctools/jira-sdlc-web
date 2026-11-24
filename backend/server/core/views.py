@@ -77,7 +77,7 @@ class ConversationViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = ConversationSerializer
 
     def get_queryset(self):
-        qs = Conversation.objects.select_related("project").order_by("-first_ts")
+        qs = Conversation.objects.select_related("project", "claudeconversation", "museconversation").order_by("-first_ts")
         params = self.request.query_params
         for param, field in (("project", "project__slug"), ("issue", "issue_key"), ("skill", "skill"),
                              ("provider", "provider")):

@@ -131,7 +131,14 @@ class JiraStatusChange(models.Model):
 class Conversation(models.Model):
     """One assistant session's share for one skill (a session can run more than one skill).
 
-    The metrics are the profiler's; every one is null when it could not be measured.
+    A **concrete parent** with the figures every assistant has (ControlFreak's structure,
+    CFR-1): ``ClaudeConversation`` and ``MuseConversation`` add each assistant's own
+    (``ASSISTANT_FIELDS``); ``specific()`` gives the subclass row, ``class_for(provider)`` its
+    class. The figures are the profilers'; each one is null when it could not be measured.
+
+    **Input is uncached input on every row**, so totals compare across assistants: Claude
+    reports it that way; Muse's ``input_tokens`` is the whole prompt, cached tokens included, so
+    its profiler subtracts them (``muse_profile``).
     """
 
     PROVIDERS = [("claude-code", "Claude Code"), ("muse-code", "Muse Code")]
@@ -150,16 +157,12 @@ class Conversation(models.Model):
     source_mtime = models.CharField(max_length=40, blank=True)
     # relative to JSW_DATA_ROOT
     copy_path = models.CharField(max_length=600, blank=True)
-    parent_session_id = models.CharField(max_length=80, blank=True)
-    is_subagent = models.BooleanField(default=False)
     models_used = models.JSONField(null=True, blank=True)
-    tokens_in = models.BigIntegerField(null=True, blank=True)
+    tokens_in = models.BigIntegerField(null=True, blank=True, help_text="uncached input")
     tokens_out = models.BigIntegerField(null=True, blank=True)
     tokens_cache_read = models.BigIntegerField(null=True, blank=True)
     tokens_cache_write = models.BigIntegerField(null=True, blank=True)
-    tokens_reasoning = models.BigIntegerField(null=True, blank=True)
     skill_turns = models.IntegerField(null=True, blank=True)
-    sidechain_turns = models.IntegerField(null=True, blank=True)
     tool_calls = models.IntegerField(null=True, blank=True)
     tool_errors = models.IntegerField(null=True, blank=True)
     tools = models.JSONField(null=True, blank=True)
@@ -169,6 +172,8 @@ class Conversation(models.Model):
     last_turn_tokens = models.BigIntegerField(null=True, blank=True)
     client_version = models.CharField(max_length=40, blank=True)
     size_bytes = models.BigIntegerField(null=True, blank=True)
+
+    ASSISTANT_FIELDS: tuple[str, ...] = ()
 
     class Meta:
         ordering = ["project", "-first_ts"]
@@ -182,6 +187,28 @@ class Conversation(models.Model):
     def __str__(self):
         return f"{self.provider}:{self.session_id[:8]} {self.skill}"
 
+    @staticmethod
+    def class_for(provider: str) -> type["Conversation"]:
+        classes = {"claude-code": ClaudeConversation, "muse-code": MuseConversation}
+        try:
+            return classes[provider]
+        except (KeyError, TypeError):
+            raise ValueError(f"unknown provider: {provider!r}") from None
+
+    def specific(self) -> "Conversation":
+        """The subclass row (``ClaudeConversation`` / ``MuseConversation``), else this one."""
+        if type(self) is not Conversation:
+            return self
+        try:
+            cls = Conversation.class_for(self.provider)
+        except ValueError:
+            return self
+        return getattr(self, cls._meta.model_name, None) or self
+
+    def assistant_fields(self) -> dict:
+        obj = self.specific()
+        return {name: getattr(obj, name) for name in type(obj).ASSISTANT_FIELDS}
+
     @property
     def measured(self) -> bool:
         return self.skill_turns is not None
@@ -191,6 +218,44 @@ class Conversation(models.Model):
         if not self.measured:
             return None
         return sum(v or 0 for v in (self.tokens_in, self.tokens_out, self.tokens_cache_read, self.tokens_cache_write))
+
+
+class ClaudeConversation(Conversation):
+    """A Claude Code session's share: subagent (sidechain) turns are counted apart from the main ones."""
+
+    sidechain_turns = models.IntegerField(null=True, blank=True)
+
+    ASSISTANT_FIELDS = ("sidechain_turns",)
+
+
+class MuseConversation(Conversation):
+    """A Muse Code session's share: its reasoning tokens (part of its output), and, for a subagent's
+    own session, the session that spawned it."""
+
+    tokens_reasoning = models.BigIntegerField(null=True, blank=True)
+    parent_session_id = models.CharField(max_length=80, blank=True)
+    is_subagent = models.BooleanField(default=False)
+
+    ASSISTANT_FIELDS = ("tokens_reasoning", "parent_session_id", "is_subagent")
+
+
+class MuseSessionFile(models.Model):
+    """Where a Muse session file belongs, remembered so an unchanged file is never read again.
+
+    The Muse store holds every workspace's sessions in one tree; a session's workspace is inside
+    the file. ``project`` is null for a workspace no project owns.
+    """
+
+    path = models.CharField(max_length=600, unique=True)
+    size_bytes = models.BigIntegerField()
+    mtime = models.CharField(max_length=40)
+    workspace = models.CharField(max_length=600, blank=True)
+    branch = models.CharField(max_length=300, blank=True)
+    project = models.ForeignKey(Project, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    provenance = models.CharField(max_length=20, blank=True)
+
+    def __str__(self):
+        return self.path
 
 
 class SessionCost(models.Model):
