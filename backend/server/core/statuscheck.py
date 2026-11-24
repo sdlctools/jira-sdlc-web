@@ -52,7 +52,7 @@ SECTIONS = (
 )
 # Rows about running an issue, not installing: right as INFO/WARN in a main checkout on the base branch.
 ISSUE_ROWS = ("worktree", "branch", "branch_project", "issue_key", "parent_branch", "current_pr", "working_tree",
-              "bootstrap")
+              "bootstrap", "stack_doc", "stack", "instance")
 
 ROW_RE = re.compile(r"^\| (.+?) \| (OK|FAIL|WARN|INFO) \| (.*) \|$")
 REMEDY_RE = re.compile(r"^- `([^`]+)`: (.*)$")

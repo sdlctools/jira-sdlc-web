@@ -227,10 +227,12 @@ registration to copy).
 
 ### Later slices
 
+Designed in [onboarding.md](onboarding.md) (2026-11-24): slices 2–6.
+
 | Step | How | Gate |
 | -- | -- | -- |
-| Survey | a new plugin skill writes `ARCHITECTURE.md`: components, resources in main checkout / instance / worktree, a diagram | you confirm or edit |
-| Stack | a new plugin skill writes `./stack` against the contract; resources checked across projects (§7) | trial runs every verb; you grant |
+| Survey | the plugin skill `jst-survey` writes `.jst/STACK.md`: project type (repo layout + run pattern), components, resources in the main checkout / an issue worktree (instance N), a diagram | its PR to `development`, merged by you |
+| Stack | the plugin skill `jst-stack` writes `./stack` + `stack.d/` against contract v1 and the `.jst/bootstrap.sh` / `teardown.sh` wrappers; resources checked across projects (§7) | the trial runs every verb; its PR, merged by you |
 
 An already-onboarded project (`.jst/` present) lands on the checklist directly,
 like ControlFreak's "kept earlier init". `jst-install` stays as the CLI path for
@@ -332,12 +334,15 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
   the port field for field.
 2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck. *Slice 1 done*
    (§8: registration, team config, secrets, the checklist).
-3. **Instances**: the contract, `instance_op`, the resource check, the
-   instances page, the sweep; onboarding steps 5–6.
-4. **Runs**: `run_turn`, live transcript, chat turns, cancel.
-5. **Flow board**: playgrounds and issues together, next actions from the
+3. **Onboarding slices 2–3, in the plugin**: the `jst-survey` and `jst-stack` skills,
+   the trial, instance numbers from the issue key ([onboarding.md](onboarding.md)).
+4. **Runs** (onboarding slice 4): `run_turn`, live transcript, chat turns, cancel,
+   `permit_mcp`; setup runs are the first user.
+5. **Instances** (onboarding slice 5): `instance_op`, the resource check, the
+   instances page, the sweep. *Reordered 2026-11-24: runs before instances.*
+6. **Flow board**: playgrounds and issues together, next actions from the
    plugin's scripts, Promote to issue (needs JST-330).
-6. **Decisions**: permission cards, a "running now" strip, notifications.
+7. **Decisions**: permission cards, a "running now" strip, notifications.
 
 ## 12. Decisions
 
@@ -356,3 +361,7 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
 | 2026-11-24 | Slice 1's checklist is stored as `StatusCheck` rows (statuscheck's own output); `SetupStep` waits for the survey |
 | 2026-11-24 | Statuscheck runs as a Dagster run launched by a sensor on queued rows, not inside the request |
 | 2026-11-24 | jst-install 2b and 3d are `SetupAction` runs the human confirms first; 3b's lookups answer in the request (two read-only GETs) |
+| 2026-11-24 | Onboarding slices 2–6 ([onboarding.md](onboarding.md)): survey and stack skills usable from a terminal first, the web runs the same skills headless; runs before instances |
+| 2026-11-24 | A project's stack document is `.jst/STACK.md`; `./stack` + `stack.d/` at its root, contract v1 unchanged (CF's marker) |
+| 2026-11-24 | An instance's number comes from the issue key; the app checks and records it. The executor starts the issue's instance in step 1; teardown stays the human's |
+| 2026-11-24 | Setup outputs land as a branch + PR to `development` |
