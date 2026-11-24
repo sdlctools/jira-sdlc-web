@@ -32,5 +32,5 @@ from the plugin **checkout** at `JSW_PLUGIN_ROOT`: by default the sibling member
 `../jira-sdlc-plugin/plugins/jira-sdlc`, else (outside the workspace)
 `~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc`. Never the installed copy under
 `~/.claude/plugins/cache/`: it lags, and before 0.9.5 its statuscheck logs the machine's
-`gh` out and in (fixed by JST-331). Work on this app is tracked in Jira project JST, the
-workspace's (`.jst/` at the workspace root), as the plugin's is.
+`gh` out and in (fixed by JST-331). Work started in the workspace is tracked in Jira
+project JSW (the workspace's `.jst/`); the plugin repo on its own uses JST.
