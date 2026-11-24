@@ -32,7 +32,7 @@ To get there, onboarding has to learn two things about a project, then produce t
 | D2 | **The instance number comes from the issue key** (§5). It works without the web app. The web app checks it and records it, along with the ports across projects. |
 | D3 | **The executor starts the issue's instance** in step 1 (bootstrap + start), fail-soft as the hook is today. Teardown stays a human decision. |
 | D4 | **Files**: `.jst/STACK.md`; `./stack` + `stack.d/` at the repo root, as the contract requires. |
-| D5 | **The outputs land as a branch + PR to `development`**, reviewed like any change. They never go straight into the main checkout. **No Jira issue** for a setup step: the branches are `chore/jst-survey` and `chore/jst-stack`, and you merge the PR yourself. |
+| D5 | **The outputs land as a branch + PR to `development`**, reviewed like any change. They never go straight into the main checkout. **No Jira issue** for a setup step: the branches are `chore/jst-survey` and `chore/jst-stack`, and you merge the PR yourself. This is a choice, not a limit: by the survey, the tokens are set (secrets come before the checklist). |
 | D6 | **Order**: survey skill → stack skill + trial → the web's runs engine (setup runs first) → instances in the web → executor/assigner/reviewer runs from the web. Runs come before instances, which reverses the earlier build order in architecture.md §11. |
 | D7 | **Pilots** (revised): **survey** on jira-sdlc-web, CTA and THS, all three of which already have a contract v1 `./stack` (CTA's and THS's written through ControlFreak). Each survey must reach what that stack already does. **Stack from scratch** on SUB (sublimationapp: submodules, only a hand-written `.jst/bootstrap.sh`). The **trial** runs against CTA's and THS's existing stacks. |
 | D9 | **An instance's database starts empty + migrated** (plus the project's seed or fixtures command, if it has one), unless the survey records that you chose a copy of the main one. |
@@ -270,8 +270,8 @@ environment and scrubbed logs, and reads the URLs from the last line. The projec
 Instances tab, showing per worktree: N, state, URLs, the last op's log, buttons. The
 workspace gets a cross-project view of the claimed ports and subnets.
 
-The conversation sync learns one more provenance: `setup`, for transcripts from
-`worktree-jst-survey` and `worktree-jst-stack`. Today they would read as `unknown`.
+Setup runs' conversations (from `worktree-jst-survey` and `worktree-jst-stack`) read as
+provenance `unknown` for now. A `setup` provenance is a nice-to-have, not part of any slice.
 
 ### 6.3 Slice 6: skill runs from the web
 
