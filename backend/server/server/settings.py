@@ -118,8 +118,12 @@ SPECTACULAR_SETTINGS = {
 # The jira-sdlc plugin whose scripts the app runs (jira.sh, later statuscheck.sh): a checkout's
 # plugins/jira-sdlc, or an installed copy. Its scripts read each project's own credentials; the app
 # never does (docs/architecture.md, principle 5).
+# Default: the plugin member beside this one in the jira-sdlc workspace
+# (`<workspace>/jira-sdlc-plugin`); outside the workspace, the plugin checkout it used before.
+_WORKSPACE_PLUGIN = REPO_DIR.parent / "jira-sdlc-plugin" / "plugins" / "jira-sdlc"
 JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
-    "JSW_PLUGIN_ROOT", "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
+    "JSW_PLUGIN_ROOT",
+    str(_WORKSPACE_PLUGIN) if _WORKSPACE_PLUGIN.is_dir() else "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
 JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")

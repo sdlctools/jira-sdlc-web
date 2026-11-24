@@ -23,11 +23,14 @@ get wrong.
 
 ## The plugin this app runs
 
-The app runs the jira-sdlc plugin's own scripts (`jira.sh` today, `statuscheck.sh`
-next) from the plugin **checkout** at `JSW_PLUGIN_ROOT`, default
-`~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc`, its `development` branch.
-Never the installed copy under `~/.claude/plugins/cache/`: it lags, and before
-0.9.5 its statuscheck logs the machine's `gh` out and in (fixed by JST-331).
-That repo's `AGENTS.md` is binding for changes made there; plugin work is tracked
-in Jira project JST (JST-330: the assigner's retroactive mode, for Promote to
-issue). This repo has no `.jst/` and no Jira project of its own yet.
+This repository is a member of the **jira-sdlc workspace** (`sdlctools/jira-sdlc`), beside
+the plugin member `jira-sdlc-plugin/`; the workspace's `AGENTS.md` lists the scripts this
+app runs and parses (its contract with the plugin), which change together.
+
+The app runs the plugin's own scripts (`jira.sh`, `statuscheck.sh`, the `.env` templates)
+from the plugin **checkout** at `JSW_PLUGIN_ROOT`: by default the sibling member
+`../jira-sdlc-plugin/plugins/jira-sdlc`, else (outside the workspace)
+`~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc`. Never the installed copy under
+`~/.claude/plugins/cache/`: it lags, and before 0.9.5 its statuscheck logs the machine's
+`gh` out and in (fixed by JST-331). Work on this app is tracked in Jira project JST, the
+workspace's (`.jst/` at the workspace root), as the plugin's is.
