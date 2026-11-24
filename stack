@@ -30,8 +30,8 @@
 # ~/.local/state/jsw/i<N>. Its venv is its own (venv/, made with uv). Its node_modules, its
 # transcript copies (hard links), the UI-check user and, at its first start, its database (a
 # copy of the main jsw, queued jobs marked failed) come from the main checkout:
-# JSW_MAIN_CHECKOUT, else the repository's main worktree. In the jira-sdlc workspace the
-# root ./stack sets JSW_MAIN_CHECKOUT (.jst/STACK.md).
+# JSW_MAIN_CHECKOUT, else the repository's main worktree (found from git, inside the workspace
+# too). In the jira-sdlc workspace the root ./stack also sets JSW_MAIN_CHECKOUT (.jst/STACK.md).
 
 set -euo pipefail
 
@@ -67,11 +67,15 @@ use_main() {
   export DJANGO_SETTINGS_MODULE="${DJANGO_SETTINGS_MODULE:-server.settings_local}"
 }
 
-# The repository's main worktree (where venv/ and node_modules live), from git.
+# The repository's main worktree (where node_modules and the transcript copies live), from
+# git. A plain repo's git common dir is <main>/.git. As a member of the jira-sdlc workspace
+# it is <workspace>/.git/modules/jira-sdlc-web, whose parent is not a checkout: there the
+# checkout is core.worktree, relative to that gitdir (the stack contract's main_worktree).
 main_worktree() {
-  local common
+  local common wt
   common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
-  [ "$(basename "$common")" = .git ] && dirname "$common" || true
+  wt=$(git config --file "$common/config" core.worktree 2>/dev/null || true)
+  if [ -n "$wt" ]; then (cd "$common" && cd "$wt" && pwd); else dirname "$common"; fi
 }
 
 use_instance() {
