@@ -2,8 +2,8 @@
 
 The local web control plane for projects managed with the
 [jira-sdlc plugin](https://github.com/kantorv/jira-sdlc-tools): their history (commits, Jira
-issues, assistant conversations) today; starting and following skill runs, instances and
-onboarding next. Design and build order: [docs/architecture.md](docs/architecture.md).
+issues, assistant conversations) and onboarding (register a project, its `.jst/` config, the
+statuscheck checklist) today; starting and following skill runs and instances next. Design and build order: [docs/architecture.md](docs/architecture.md).
 
 Django + DRF (system of record, Postgres) and Dagster (execution only), as in ControlFreak; a
 React frontend from `react-mui-app-boilerplate-2026` with ControlFreak's design system
@@ -15,6 +15,9 @@ React frontend from `react-mui-app-boilerplate-2026` with ControlFreak's design 
 ./stack start      # Postgres (Docker) → backend/.env.local if missing → migrate → API + Dagster
 ./stack status
 ./stack stop       # --infra also stops Postgres (data kept)
+
+# one-time: the staff user every write needs (registering a project, the Setup tab's forms)
+cd backend/server && $PWD/../../venv/bin/python manage.py createsuperuser && cd ../..
 
 # one-time: the GitHub Web Viewer's history (reruns replace each project)
 cd backend/server && $PWD/../../venv/bin/python manage.py import_viewer <viewer checkout>
@@ -30,9 +33,11 @@ cd backend/server && $PWD/../../venv/bin/python manage.py import_viewer <viewer 
 Ports and the instance subnet are in `stack.d/resources.conf`.
 
 Four Dagster schedules keep the data current (git, Jira, Jira full nightly, conversations), on
-from the start; see `docs/architecture.md` → *The syncs*. Jira is read through the jira-sdlc
+from the start; see `docs/architecture.md` → *The syncs*. A sensor (`setup_queue`) runs the Setup
+tab's statuschecks and a newly registered project's first sync (§8). Jira is read through the jira-sdlc
 plugin's `jira.sh` (`JSW_PLUGIN_ROOT`, default the plugin checkout in
-`~/src/skills-dev/claude-code-plugins`).
+`~/src/skills-dev/claude-code-plugins`); the Setup tab's checklist runs its `statuscheck.sh`
+from the same place, and needs one from JST-331 on.
 
 ## Tests and lint
 

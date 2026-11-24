@@ -1,0 +1,69 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+
+import { getSetup, type Setup, type TeamConfig } from "../../api/setup";
+import { InlineAlert } from "../../design-system/components/feedback";
+import { LoadingLine } from "../../design-system/components/states";
+import { useIsStaff } from "../auth/AuthProvider";
+import { useLoad } from "../shared/useLoad";
+import SecretsForm from "./SecretsForm";
+import SetupChecklist from "./SetupChecklist";
+import TeamConfigForm from "./TeamConfigForm";
+import WorkflowTrialPanel from "./WorkflowTrialPanel";
+
+/**
+ * **A project's Setup tab** (docs/architecture.md §8, slice 1): the checklist, which is the
+ * plugin's statuscheck, then the two `.jst/` files it checks — the team config (written
+ * directly, as `jst-install` does) and the secrets (write-only). Reading needs no session;
+ * every write needs a staff one. Then the steps the app does once asked (the base branch sits in
+ * the team config; the workflow trial below it).
+ */
+export default function SetupTab({ slug }: { slug: string }) {
+  const { t } = useTranslation();
+  const staff = useIsStaff();
+  const loaded = useLoad(() => getSetup(slug), `setup:${slug}`);
+  if (loaded.loading) return <LoadingLine testId="setup-loading">{t("setup.loading")}</LoadingLine>;
+  const setup = loaded.data;
+  if (setup === undefined) return <InlineAlert severity="error" testId="setup-error">{t("setup.error")}</InlineAlert>;
+  return <SetupBody slug={slug} setup={setup} staff={staff} />;
+}
+
+/** Ready to try the workflow: the team file names the key and the four statuses. */
+const trialReady = (team: TeamConfig | null) =>
+  team !== null && team.exists && ["PROJECT_KEY", "STATUS_TODO", "STATUS_IN_PROGRESS", "STATUS_IN_REVIEW", "STATUS_DONE"]
+    .every((k) => team.values[k as keyof TeamConfig["values"]] !== "");
+
+function SetupBody({ slug, setup, staff }: { slug: string; setup: Setup; staff: boolean }) {
+  const { t } = useTranslation();
+  // The saved team config, as the form last wrote it: the trial follows it without a reload.
+  const [team, setTeam] = useState(setup.team_config);
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 3, maxWidth: 1100 }}>
+      {!staff && <InlineAlert severity="info" testId="setup-read-only">{t("setup.readOnly")}</InlineAlert>}
+      {setup.plugin_problem !== null && (
+        <InlineAlert severity="error" title={t("setup.pluginProblem")} testId="setup-plugin-problem">
+          <span dir="auto">{setup.plugin_problem}</span>
+        </InlineAlert>
+      )}
+      <SetupChecklist slug={slug} initial={setup.check} staff={staff} canRun={setup.plugin_problem === null} />
+      {!setup.checkout_present || setup.team_config === null || setup.secrets === null ? (
+        <InlineAlert severity="error" testId="setup-no-checkout">{t("setup.noCheckout")}</InlineAlert>
+      ) : (
+        <Box sx={{ display: "grid", gap: 3, gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" }, alignItems: "start" }}>
+          <TeamConfigForm slug={slug} initial={setup.team_config} branchAction={setup.actions.base_branch} staff={staff} onSaved={setTeam} />
+          <SecretsForm slug={slug} initial={setup.secrets} staff={staff} />
+        </Box>
+      )}
+      {setup.checkout_present && (
+        <WorkflowTrialPanel
+          slug={slug}
+          initial={setup.actions.workflow_trial}
+          staff={staff}
+          ready={trialReady(team)}
+          projectKey={team?.values.PROJECT_KEY ?? ""}
+        />
+      )}
+    </Box>
+  );
+}

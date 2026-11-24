@@ -1,0 +1,187 @@
+"""Onboarding's API (docs/architecture.md §8, slice 1), as actions on ``/projects/``.
+
+| endpoint | who | what |
+| -- | -- | -- |
+| ``POST projects/inspect/`` ``{path}`` | staff | what registering that path would propose (``registration.inspect_repo``) |
+| ``POST projects/register/`` ``{slug, name, repo_path, jira_key?}`` | staff | create the project, queue its first check |
+| ``GET projects/<slug>/setup/`` | anyone | the team config, which secrets are set, the latest check |
+| ``PUT projects/<slug>/setup/team-config/`` | staff | write ``.jst/jira-sdlc-tools.env`` |
+| ``POST projects/<slug>/setup/secrets/`` ``{KEY: value}`` | staff | write keys into ``.jst/jira-sdlc-tools.local.env``; answers which keys are set |
+| ``GET/POST projects/<slug>/setup/check/`` | anyone / staff | the latest statuscheck; queue a new one |
+| ``GET projects/<slug>/setup/jira-projects/`` | staff | the Jira projects the read credential sees (jst-install 3b) |
+| ``GET projects/<slug>/setup/jira-statuses/?key=K`` | staff | that project's statuses and issue types |
+| ``GET/POST projects/<slug>/setup/actions/`` ``{kind}`` | anyone / staff | the latest of each action; queue one (2b, 3d) |
+
+Reads are open like the rest of the API (the stack binds to 127.0.0.1); every write needs a staff
+session and its CSRF token. **A secret value never comes back**: not in an answer, an error, an
+event or a log line.
+"""
+
+import os
+
+from django.db import transaction
+from django.views.decorators.debug import sensitive_variables
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+from . import jst_config, registration
+from .auth_views import object_body_response, staff_required_response
+from .events import emit
+from .jira_board import board_projects, board_statuses
+from .jira_sync import JiraError
+from .models import Project
+from .setup_actions import ActionRefused, action_payload, latest_actions, queue_action, remote_branches
+from .statuscheck import check_payload, plugin_problem, queue_check
+
+
+def _refused(exc: Exception, status: int = 400) -> Response:
+    body = {"error": str(exc)}
+    if isinstance(exc, jst_config.ConfigError) and exc.fields:
+        body["fields"] = exc.fields
+    return Response(body, status=status)
+
+
+def _guard(request):
+    return staff_required_response(request) or object_body_response(request)
+
+
+def team_config_payload(project: Project) -> dict:
+    values = jst_config.read_team_config(project.repo_path)
+    return {
+        "path": f"{jst_config.JST_DIR}/{jst_config.TEAM_FILE}",
+        "exists": values is not None,
+        # A project without the file yet: the form starts from what the Project row knows.
+        "values": values or {
+            "PROJECT_KEY": project.jira_key, "DEFAULT_BASE_BRANCH": project.default_base_branch,
+            "PRODUCTION_BRANCH": project.production_branch,
+            **{k: (project.statuses[i] if i < len(project.statuses) else "") for i, k in enumerate(jst_config.STATUS_KEYS)},
+            "JST_MEMBERS": project.members,
+        },
+        "submodules": [m["path"] for m in registration.submodules(project.repo_path)],
+        "branches": registration.branches(project.repo_path),
+        # As last fetched: whether origin has a branch, without a network call.
+        "remote_branches": remote_branches(project.repo_path),
+        "uncommitted": jst_config.jst_git_status(project.repo_path),
+    }
+
+
+def setup_payload(project: Project) -> dict:
+    checkout = project.repo_path
+    present = os.path.isdir(checkout)
+    return {
+        "checkout_present": present,
+        "jst_present": present and jst_config.jst_dir(checkout).is_dir(),
+        "team_config": team_config_payload(project) if present else None,
+        "secrets": jst_config.local_env_state(checkout) if present else None,
+        "check": check_payload(project.status_checks.order_by("-created").first()),
+        "actions": latest_actions(project),
+        "plugin_problem": plugin_problem(),
+    }
+
+
+class ProjectSetupActions:
+    """Mixed into ``ProjectViewSet`` (``lookup_field = "slug"``)."""
+
+    @action(detail=False, methods=["post"], authentication_classes=[SessionAuthentication])
+    def inspect(self, request):
+        if (refused := _guard(request)) is not None:
+            return refused
+        try:
+            return Response(registration.inspect_repo(request.data.get("path")))
+        except registration.RepoPathError as exc:
+            return _refused(exc)
+
+    @action(detail=False, methods=["post"], authentication_classes=[SessionAuthentication])
+    def register(self, request):
+        if (refused := _guard(request)) is not None:
+            return refused
+        try:
+            project = registration.register_project(request.data, by=request.user.get_username())
+        except registration.RepoPathError as exc:
+            return _refused(exc)
+        return Response(self.get_serializer(project).data, status=201)
+
+    # Not `setup`: that is Django's View.setup().
+    @action(detail=True, methods=["get"], url_path="setup")
+    def setup_state(self, request, slug=None):
+        return Response(setup_payload(self.get_object()))
+
+    @action(detail=True, methods=["put"], url_path="setup/team-config", authentication_classes=[SessionAuthentication])
+    def team_config(self, request, slug=None):
+        if (refused := _guard(request)) is not None:
+            return refused
+        project = self.get_object()
+        submodule_paths = [m["path"] for m in registration.submodules(project.repo_path)]
+        try:
+            values = jst_config.checked_team_config(project.repo_path, request.data, submodule_paths)
+            made = jst_config.write_team_config(project.repo_path, values)
+        except jst_config.ConfigError as exc:
+            return _refused(exc)
+        fields = jst_config.config_fields(jst_config.read_team_config(project.repo_path))
+        with transaction.atomic():
+            for field, value in fields.items():
+                setattr(project, field, value)
+            project.save()
+            emit("project.team_config_written", project, {"by": request.user.get_username(), "created": made})
+        return Response(team_config_payload(project))
+
+    @action(detail=True, methods=["post"], url_path="setup/secrets", authentication_classes=[SessionAuthentication])
+    @sensitive_variables("updates")
+    def secrets(self, request, slug=None):
+        if (refused := _guard(request)) is not None:
+            return refused
+        project = self.get_object()
+        try:
+            updates = jst_config.checked_local_values(request.data)
+            written = jst_config.write_local_env(project.repo_path, updates)
+        except jst_config.ConfigError as exc:
+            return _refused(exc)
+        with transaction.atomic():
+            # The key names only: the event feed is readable without a session.
+            emit("project.secrets_written", project, {"by": request.user.get_username(), "keys": written})
+        return Response(jst_config.local_env_state(project.repo_path))
+
+    @action(detail=True, methods=["get", "post"], url_path="setup/check", authentication_classes=[SessionAuthentication])
+    def setup_check(self, request, slug=None):
+        project = self.get_object()
+        if request.method == "GET":
+            return Response(check_payload(project.status_checks.order_by("-created").first()))
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        check, created = queue_check(project, by=request.user.get_username())
+        return Response(check_payload(check), status=201 if created else 200)
+
+    # jst-install 3b: the board's own answers, read with the project's credentials (so staff only).
+    @action(detail=True, methods=["get"], url_path="setup/jira-projects", authentication_classes=[SessionAuthentication])
+    def jira_projects(self, request, slug=None):
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        try:
+            return Response({"projects": board_projects(self.get_object())})
+        except JiraError as exc:
+            return Response({"error": str(exc)}, status=502)
+
+    @action(detail=True, methods=["get"], url_path="setup/jira-statuses", authentication_classes=[SessionAuthentication])
+    def jira_statuses(self, request, slug=None):
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        try:
+            return Response(board_statuses(self.get_object(), request.query_params.get("key", "")))
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=400)
+        except JiraError as exc:
+            return Response({"error": str(exc)}, status=502)
+
+    @action(detail=True, methods=["get", "post"], url_path="setup/actions", authentication_classes=[SessionAuthentication])
+    def setup_actions(self, request, slug=None):
+        project = self.get_object()
+        if request.method == "GET":
+            return Response(latest_actions(project))
+        if (refused := _guard(request)) is not None:
+            return refused
+        try:
+            queued, created = queue_action(project, request.data.get("kind"), by=request.user.get_username())
+        except ActionRefused as exc:
+            return _refused(exc)
+        return Response(action_payload(queued), status=201 if created else 200)

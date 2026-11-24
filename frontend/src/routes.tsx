@@ -8,6 +8,7 @@ import OverviewMain from "./views/overview/OverviewMain";
 import IssuesMain from "./views/issues/IssuesMain";
 import ProjectsMain from "./views/projects/ProjectsMain";
 import ProjectMain from "./views/projects/ProjectMain";
+import LoginMain from "./views/auth/LoginMain";
 
 /**
  * **The Development section's routes** — dev-only (`yarn dev`), and this
@@ -53,6 +54,8 @@ export const appRoutes: RouteObject[] = [
       { path: "/projects/:slug", element: <ProjectMain />, handle: { title: "pages.project" } },
       { path: "/projects/:slug/:tab", element: <ProjectMain />, handle: { title: "pages.project" } },
       { path: "/about", element: <AboutMain />, handle: { title: "pages.about" } },
+      // Sign in (`?next=` the page to return to): every write needs a staff session.
+      { path: "/login", element: <LoginMain />, handle: { title: "pages.login" } },
       // Settings: one tab per segment. `/settings` and an unknown tab land on the first.
       { path: "/settings", element: <SettingsMain />, handle: { title: "pages.settings" } },
       { path: "/settings/:tab", element: <SettingsMain />, handle: { title: "pages.settings" } },

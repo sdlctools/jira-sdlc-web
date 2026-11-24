@@ -12,6 +12,8 @@ from .models import (
     MuseSessionFile,
     Project,
     SessionCost,
+    SetupAction,
+    StatusCheck,
     Worktree,
 )
 
@@ -54,5 +56,5 @@ class ConversationAdmin(ReadOnly):
     search_fields = ["session_id", "issue_key"]
 
 
-for model in (Branch, Worktree, SessionCost, ImportRun, Event, MuseSessionFile):
+for model in (Branch, Worktree, SessionCost, ImportRun, Event, MuseSessionFile, StatusCheck, SetupAction):
     admin.site.register(model, ReadOnly)

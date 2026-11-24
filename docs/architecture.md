@@ -82,7 +82,8 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | Entity | Key fields | Notes |
 |---|---|---|
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
-| `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8 |
+| `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
+| `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
 | `Instance` | `project`, `kind` (`playground` / `issue`), `name`, `n`, `worktree_path`, `branch`, `issue_key` (null for a playground), `state` (`requested` → `starting` → `running` → `stopped` → `torn_down` / `failed`), `urls` | promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action`, `status`, `dagster_run_id`, `log_path` | one short run per action |
 | `Run` | `project`, `instance` (nullable), `skill`, `issue_key`, `args`, `session_id` (chosen by us, `--session-id`), `status` | one skill invocation; the session id makes the run ↔ conversation link exact |
@@ -138,7 +139,7 @@ live conversation. Modelled on ControlFreak's space setup (register → survey �
 commands → stack → trial → grant; `core/repo_registration.py` there is the
 registration to copy).
 
-### Slice 1 (next to build)
+### Slice 1 (built 2026-11-24)
 
 1. **Register a project** (Projects page, staff session): a path on this
    machine. The server inspects it read-only (git never runs the repo's hooks or
@@ -167,6 +168,62 @@ registration to copy).
    `~/.claude/plugins/cache/` is older: never point `JSW_PLUGIN_ROOT` there.
    Safe to run on a schedule now; not scheduled in slice 1 (a button on the
    Setup tab, and once after registration).
+
+**As built**, and where it differs from the plan above:
+
+- **Code**: `core/registration.py` (ControlFreak's `inspect_repo`, copied),
+  `core/jst_config.py` (both env files), `core/statuscheck.py` (run, parse, group),
+  `core/setup_views.py` (the API, as actions on `/projects/`), `core/safe_git.py`;
+  `pipeline/setup.py`; the frontend's `views/projects/` (`RegisterProjectDialog`,
+  `SetupTab` and its `SetupChecklist`, `TeamConfigForm`, `SecretsForm`) and
+  `views/auth/` (the sign-in screen and the header's account menu, copied from ControlFreak:
+  every write needs the staff session).
+- **The env grammar is the plugin's**: `NAME = value`, the last line wins, `PROJECT_KEY`
+  also spelled `PROJECT-KEY`; values are written unquoted (`jira.sh` doesn't strip quotes).
+  A write changes the value in place, keeping the line's spelling, spacing and every
+  comment, and drops earlier duplicates.
+- **The plugin has no team-config template** (`skills/_shared/templates/` holds only the
+  local one): the app writes `jira-sdlc-tools.env` from the form, under a one-line header.
+  A missing local file starts from the plugin's `.local.env.example`, so its comments
+  explain each key to whoever opens it.
+- **Secrets: the three role emails too.** `jira.sh` needs each role's email and token, so
+  the form has nine keys. A key is reported `set`, `unset`, or `placeholder` (still the
+  template's value). The file is written `0600`, only after `.jst/.gitignore` ignores it
+  (checked with `git check-ignore`), and never while git tracks it. The form says when an
+  existing file is wider than `0600` (every imported project's is `0664`).
+- **The project's config fields mirror the team file**: on registration, after a write,
+  and on every git sync. A typed Jira key is kept only while there is no file.
+- **Checks run in Dagster**: the `setup_queue` sensor (every 5 s) launches a
+  `statuscheck` run per queued `StatusCheck`, and a `sync_project` run (git, Jira,
+  conversations) for a registered project never synced. A check queued for 10 min without
+  finishing counts as lost and may be replaced. A check is `failed` only when no role
+  printed a table; FAIL rows are the worklist. `JIRA_ACCOUNT_URL`'s row sets the
+  project's Jira site.
+- **The checklist groups rows by jst-install's row map** (its "Verification" table), with
+  `jira_auth` / `jira_project` once per role. Section 4 is each role's outcome. Rows about
+  running an issue (`branch`, `issue_key`, `current_pr`, …) sit apart, and a row the map
+  doesn't name goes under "Other rows" instead of being dropped. Remedies end with
+  "run the checks again from the Setup tab" (`STATUSCHECK_RERUN`).
+- **Reading the board** (jst-install 3b, `core/jira_board.py`): "Read from Jira" in the team
+  config lists the projects the read credential sees (`/project/search`, paged) and the chosen
+  one's statuses across its issue types, with their category (`/project/<KEY>/statuses`), through
+  `jira.sh` as the executor. They are suggestions ordered by the documented default and its
+  category; nothing is picked for the reader. Once the board is read, a key or a status it
+  doesn't have can't be saved. When Jira can't be read, the fields stay free text.
+- **Steps the app does once asked** (`SetupAction`, `core/setup_actions.py`, the `setup_action`
+  Dagster job from the same sensor): each asks in a dialog first, records what was confirmed
+  (`params`) and what happened, step by step (`results`).
+  - **The base branch** (2b), offered while the saved `DEFAULT_BASE_BRANCH` is missing here or
+    on origin (as last fetched). Unlike jst-install's `git switch -c` it never moves the main
+    checkout: `git branch <base> <production>`, then `git push --set-upstream`; when origin
+    has the branch already, it is fetched and tracked instead. The push is a plain one: the
+    repository's pre-push hook runs, credentials are the machine's, no prompt
+    (`GIT_TERMINAL_PROMPT=0`, no terminal).
+  - **The workflow trial** (3d): a scratch issue (`Task`, else the first standard type) is
+    created as the assigner, moved to each configured status as the executor (`already` when
+    it is there, `not_offered` on `jira.sh`'s exit 8: a fact about the board), deleted as the
+    assigner, and its deletion verified (a 404). Its key is saved the moment it exists; a run
+    that can't delete it fails naming it ("still on the board: delete it by hand").
 
 ### Later slices
 
@@ -273,7 +330,8 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
   files: 6.7 s cold, 1.0 s warm). It finds sessions of removed worktrees too:
   140 records against the viewer's 27. Parity: the 27 imported records match
   the port field for field.
-2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck.
+2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck. *Slice 1 done*
+   (§8: registration, team config, secrets, the checklist).
 3. **Instances**: the contract, `instance_op`, the resource check, the
    instances page, the sweep; onboarding steps 5–6.
 4. **Runs**: `run_turn`, live transcript, chat turns, cancel.
@@ -295,3 +353,6 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
 | 2026-11-24 | Muse conversations: ControlFreak's two-shape model; input stored uncached for both assistants |
 | 2026-11-24 | statuscheck becomes safe to run from the app: JST-331 (per-request `GH_TOKEN` through `gh.sh`), merged as plugin PR #300 |
 | 2026-11-24 | Secrets: the server may parse `.local.env` in memory to write a key, and reports only which keys are set |
+| 2026-11-24 | Slice 1's checklist is stored as `StatusCheck` rows (statuscheck's own output); `SetupStep` waits for the survey |
+| 2026-11-24 | Statuscheck runs as a Dagster run launched by a sensor on queued rows, not inside the request |
+| 2026-11-24 | jst-install 2b and 3d are `SetupAction` runs the human confirms first; 3b's lookups answer in the request (two read-only GETs) |

@@ -35,18 +35,30 @@ class JiraError(Exception):
     pass
 
 
-def jira_get(project: Project, path: str) -> dict:
-    """One GET under /rest/api/3 through the plugin's jira.sh, in the project's checkout."""
+def run_jira(project: Project, role: str, *args: str, timeout: int = TIMEOUT_S) -> subprocess.CompletedProcess:
+    """``jira.sh --role <role> <args…>`` in the project's checkout: its own credentials, never read here.
+
+    Its exit code is the answer's kind (0 ok, 3 auth, 4 not found, 5 validation, 8 no such
+    transition, …); its stderr names a failure and never prints a token.
+    """
     script = settings.JSW_JIRA_SH
     if not script.is_file():
         raise JiraError(f"jira.sh not found at {script} (set JSW_PLUGIN_ROOT or JSW_JIRA_SH)")
     try:
-        out = subprocess.run(
-            ["bash", str(script), "--role", settings.JSW_JIRA_ROLE, "raw", "GET", path],
-            cwd=project.repo_path, capture_output=True, text=True, timeout=TIMEOUT_S,
+        return subprocess.run(
+            ["bash", str(script), "--role", role, *args],
+            cwd=project.repo_path, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired as exc:
-        raise JiraError(f"jira.sh timed out after {TIMEOUT_S} s on {path.split('?')[0]}") from exc
+        raise JiraError(f"jira.sh {' '.join(args[:2])} timed out after {timeout} s") from exc
+
+
+def jira_get(project: Project, path: str, *, role: str | None = None) -> dict:
+    """One GET under /rest/api/3 through the plugin's jira.sh, in the project's checkout."""
+    try:
+        out = run_jira(project, role or settings.JSW_JIRA_ROLE, "raw", "GET", path)
+    except JiraError as exc:
+        raise JiraError(f"{exc} on {path.split('?')[0]}") from exc
     if out.returncode != 0:
         # jira.sh's stderr names the failure (HTTP status, missing config); it never prints a token.
         raise JiraError(f"jira.sh exited {out.returncode}: {out.stderr.strip()[-400:]}")

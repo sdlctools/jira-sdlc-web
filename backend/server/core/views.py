@@ -1,5 +1,5 @@
-"""The read API. Reads are open (the stack binds to 127.0.0.1); every human action will need a
-staff session (``auth_views.staff_required_response``)."""
+"""The read API. Reads are open (the stack binds to 127.0.0.1); every human action needs a staff
+session (``auth_views.staff_required_response``): onboarding's are in ``setup_views``."""
 
 import time
 
@@ -12,6 +12,8 @@ from rest_framework.views import APIView
 
 from .models import Commit, Conversation, Event, JiraIssue, Project
 from .overview import load_overview
+from .setup_views import ProjectSetupActions
+from .auth_views import CsrfErrorMixin
 from .serializers import (
     BranchSerializer,
     CommitSerializer,
@@ -23,7 +25,7 @@ from .serializers import (
 )
 
 
-class ProjectViewSet(viewsets.ReadOnlyModelViewSet):
+class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModelViewSet):
     queryset = Project.objects.all().order_by("slug")
     serializer_class = ProjectSerializer
     lookup_field = "slug"

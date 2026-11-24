@@ -1,5 +1,7 @@
-import { useState, useRef, useEffect, useCallback, useSyncExternalStore, type MouseEvent } from 'react';
+import { useContext, useState, useRef, useEffect, useCallback, useSyncExternalStore, type MouseEvent } from 'react';
 import AppBar from '@mui/material/AppBar';
+import Button from '@mui/material/Button';
+import AccountCircleRoundedIcon from '@mui/icons-material/AccountCircleRounded';
 import Box from '@mui/material/Box';
 import Stack from '@mui/material/Stack';
 import Toolbar from '@mui/material/Toolbar';
@@ -11,6 +13,8 @@ import { Link as RouterLink, Outlet, useLocation, useMatches } from 'react-route
 import { useTranslation } from 'react-i18next';
 import { NavDrawer } from '../../design-system/components/navigation';
 import { IconAction } from '../../design-system/components/toolbars';
+import { AnchoredMenu } from '../../design-system/components/menus';
+import { AuthContext } from '../auth/AuthProvider';
 import { visuallyHidden } from '../../design-system/components/a11y';
 import ColorModeIconDropdown from '../../theme/ColorModeIconDropdown';
 import LanguageSwitch from '../../theme/LanguageSwitch';
@@ -29,6 +33,38 @@ import { createPageTitleStore, PageTitleContext } from './pageTitle';
 const SIDEBAR_WIDTH_PX = 280;
 /** Collapsed: a rail of icons — one small icon button and the rail's padding. */
 const SIDEBAR_RAIL_WIDTH_PX = 56;
+
+/**
+ * The staff session (copied from controlfreak@f0ef543's header): the user's name opening a menu
+ * with Sign out, or a Sign in link that comes back to this page. Safe without a provider.
+ */
+const AccountMenu = () => {
+    const { t } = useTranslation();
+    const location = useLocation();
+    const auth = useContext(AuthContext);
+    const session = auth?.session ?? null;
+    const logout = auth?.logout ?? (async () => {});
+    const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+    if (session?.authenticated && session.is_staff) {
+        return (
+            <>
+                <Button size="small" startIcon={<AccountCircleRoundedIcon />} onClick={(e) => setAnchor(e.currentTarget)} data-testid="layout-account-button" aria-label={t('auth.signedInAs', { username: session.username })} sx={{ textTransform: 'none' }}>
+                    <span dir="auto">{session.username}</span>
+                </Button>
+                <AnchoredMenu anchorEl={anchor} onClose={() => setAnchor(null)} testId="layout-account-menu" entries={[
+                    { id: 'sign-out', label: t('auth.signOut'), onClick: () => { void logout(); } },
+                ]} />
+            </>
+        );
+    }
+    if (location.pathname === '/login') return null;
+    const next = `${location.pathname}${location.search}`;
+    return (
+        <Button size="small" component={RouterLink} to={`/login?next=${encodeURIComponent(next)}`} data-testid="layout-sign-in" sx={{ textTransform: 'none' }}>
+            {t('auth.signIn')}
+        </Button>
+    );
+};
 
 const Header = ({ compact, onOpenNav }: { compact: boolean; onOpenNav: () => void }) => {
     const onSettings = useLocation().pathname.startsWith('/settings');
@@ -114,6 +150,7 @@ const Header = ({ compact, onOpenNav }: { compact: boolean; onOpenNav: () => voi
 
                 <Stack direction="row" spacing={compact ? 0.5 : 1} sx={{ alignItems: 'center' }}>
                     {/* Under the breakpoint, the language's short code. */}
+                    <AccountMenu />
                     <LanguageSwitch compact={compact} />
                     <ColorModeIconDropdown />
                     {/* Settings: the app's own chrome, so here and not among the sidebar's screens. */}
