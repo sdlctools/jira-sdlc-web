@@ -1,0 +1,27 @@
+# Copied into DAGSTER_HOME (pipeline/.dagster_home) by ./stack on every start: edit this file,
+# not the copy. Values come from the environment (./stack exports backend/.env.local).
+run_coordinator:
+  module: dagster._core.run_coordinator
+  class: QueuedRunCoordinator
+  config:
+    max_concurrent_runs: 6
+    tag_concurrency_limits:
+      # One sync of a kind at a time (sync-git, sync-jira, sync-conversations).
+      - key: "jsw/kind"
+        value:
+          applyLimitPerUniqueValue: true
+        limit: 1
+
+storage:
+  postgres:
+    postgres_db:
+      username: {env: POSTGRES_USER}
+      password: {env: POSTGRES_PASSWORD}
+      hostname: {env: POSTGRES_HOST}
+      db_name: {env: DAGSTER_POSTGRES_DB}
+      port: {env: POSTGRES_PORT}
+
+run_monitoring:
+  enabled: true
+  start_timeout_seconds: 180
+  poll_interval_seconds: 30

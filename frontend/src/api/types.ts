@@ -1,0 +1,114 @@
+/**
+ * The API's shapes (`backend/server/core/serializers.py`, `core/overview.py`), as the screens
+ * read them. Unmeasured is not zero: a metric the profiler couldn't read is `null`.
+ */
+
+export type ProjectCounts = {
+  commits: number;
+  issues: number;
+  /** `null` when the project's sessions are not collected at all. */
+  conversations: number | null;
+  branches: number;
+  worktrees: number;
+};
+
+export type Project = {
+  id: number;
+  slug: string;
+  name: string;
+  repo_path: string;
+  jira_key: string;
+  jira_url: string;
+  statuses: string[];
+  remote: string;
+  default_base_branch: string;
+  production_branch: string;
+  current_branch: string;
+  tip_sha: string;
+  commit_count: number | null;
+  collects_conversations: boolean;
+  imported_at: string | null;
+  synced_at: string | null;
+  jira_synced_at: string | null;
+  jira_full_synced_at: string | null;
+  conversations_synced_at: string | null;
+  counts: ProjectCounts;
+};
+
+export type Branch = { name: string };
+
+export type Worktree = { path: string; head: string; branch: string; locked: boolean; prunable: boolean };
+
+export type Commit = { sha: string; author: string; date: string; subject: string; parents: string[]; refs: string[] };
+
+export type StatusChange = { at: string; from_status: string; to_status: string };
+
+export type Issue = {
+  key: string;
+  project: string;
+  summary: string;
+  type: string;
+  status: string;
+  assignee: string;
+  priority: string;
+  parent_key: string;
+  created: string;
+  updated: string;
+  status_changes: StatusChange[];
+};
+
+export type ToolCount = { name: string; calls: number; errors: number };
+
+export type Conversation = {
+  project: string;
+  provider: "claude-code" | "muse-code";
+  session_id: string;
+  skill: string;
+  issue_key: string;
+  key_status: string;
+  provenance: string;
+  source_path: string;
+  source_mtime: string;
+  copy_path: string;
+  parent_session_id: string;
+  is_subagent: boolean;
+  models_used: string[] | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  tokens_cache_read: number | null;
+  tokens_cache_write: number | null;
+  tokens_reasoning: number | null;
+  skill_turns: number | null;
+  sidechain_turns: number | null;
+  tool_calls: number | null;
+  tool_errors: number | null;
+  tools: ToolCount[] | null;
+  first_ts: string;
+  last_ts: string;
+  wall_clock_s: number | null;
+  last_turn_tokens: number | null;
+  client_version: string;
+  size_bytes: number | null;
+  token_total: number | null;
+};
+
+export type Page<T> = { count: number; next: string | null; previous: string | null; results: T[] };
+
+export type Trend = { days: string[]; values: number[]; total: number; change_pct: number | null };
+
+export type Series = { id: string; label: string; values: number[] };
+
+export type Share = { id: string; label: string; value: number; percent: number };
+
+export type Breakdown = { shares: Share[]; slices: { id: string; label: string; value: number }[] | null; total: number };
+
+export type Overview = {
+  projects: { slug: string; name: string; key: string }[];
+  totals: { projects: number; commits: number; issues: number; conversations: number | null; tokens: number | null };
+  window: { from: string; to: string } | null;
+  trends: { commits: Trend; issues: Trend; conversations: Trend; tokens: Trend };
+  commits_by_day: { days: string[]; series: Series[]; releases: { day: string; tags: { slug: string; project_name: string; tag: string }[] }[] };
+  tokens_by_day: { days: string[]; series: Series[] };
+  issues_by_project: Breakdown;
+  issues_by_status: Breakdown;
+};

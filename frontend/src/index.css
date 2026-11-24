@@ -1,0 +1,9 @@
+/*
+  CssBaseline owns the body reset and the font family (from
+  `theme.typography`), so overriding either here would just fight the theme.
+  What is left is the smoothing pair, which the baseline does not set.
+*/
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}

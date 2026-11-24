@@ -1,0 +1,93 @@
+"""Human session authentication: one staff user, Django session + CSRF.
+
+Copied from controlfreak@ada8bed (core/auth_views.py), then owned here.
+Every human action needs a staff session (``staff_required_response``).
+"""
+
+from django.contrib.auth import authenticate, login, logout
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+
+
+def session_payload(request):
+    user = getattr(request, "user", None)
+    authenticated = bool(user is not None and getattr(user, "is_authenticated", False))
+    return {
+        "authenticated": authenticated,
+        "username": user.get_username() if authenticated else "",
+        "is_staff": bool(user.is_staff) if authenticated else False,
+    }
+
+
+def staff_required_response(request):
+    """Return a 403 response unless ``request`` has a staff session user."""
+    user = getattr(request, "user", None)
+    if user is None or not getattr(user, "is_authenticated", False) or not user.is_staff:
+        return Response({"error": "staff session required"}, status=403)
+    return None
+
+
+def object_body_response(request):
+    """Return a 400 response unless the request body is a JSON object."""
+    if not isinstance(getattr(request, "data", None), dict):
+        return Response({"error": "body must be an object"}, status=400)
+    return None
+
+
+class CsrfErrorMixin:
+    """Map DRF's CSRF ``detail`` error onto the API's ``error`` shape."""
+
+    def handle_exception(self, exc):
+        if isinstance(exc, PermissionDenied):
+            detail = getattr(exc, "detail", "")
+            text = detail if isinstance(detail, str) else str(detail)
+            if "CSRF Failed" in text:
+                return Response({"error": text}, status=403)
+        return super().handle_exception(exc)
+
+
+@method_decorator(ensure_csrf_cookie, name="dispatch")
+class SessionView(CsrfErrorMixin, APIView):
+    authentication_classes = [SessionAuthentication]
+
+    def get(self, request):
+        return Response(session_payload(request), status=200)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class LoginView(CsrfErrorMixin, APIView):
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
+    def post(self, request):
+        error = object_body_response(request)
+        if error is not None:
+            return error
+        username = request.data.get("username")
+        password = request.data.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
+            return Response({"error": "invalid username or password"}, status=400)
+        user = authenticate(request._request, username=username, password=password)
+        if user is None:
+            return Response({"error": "invalid username or password"}, status=400)
+        if not user.is_staff:
+            return Response({"error": "staff only"}, status=403)
+        login(request._request, user)
+        request.user = user
+        return Response(session_payload(request), status=200)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class LogoutView(CsrfErrorMixin, APIView):
+    authentication_classes = [SessionAuthentication]
+
+    def post(self, request):
+        logout(request._request)
+        return Response(status=204)
+

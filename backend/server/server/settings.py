@@ -1,0 +1,125 @@
+"""Base Django settings for jira-sdlc-web (copied from controlfreak@ada8bed, then owned here).
+
+This module holds no database secrets and reads nothing from ``.env`` files.
+Environment-specific settings live in ``settings_local`` (Postgres) and
+``settings_pytest`` (tests).
+"""
+
+import os
+from pathlib import Path
+
+# backend/server/
+BASE_DIR = Path(__file__).resolve().parent.parent
+# backend/
+BACKEND_DIR = BASE_DIR.parent
+# Repository root.
+REPO_DIR = BACKEND_DIR.parent
+
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "django-insecure-jsw-dev-only-change-me")
+
+DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
+
+ALLOWED_HOSTS = []
+
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "rest_framework",
+    "django_filters",
+    "drf_spectacular",
+    "core",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+ROOT_URLCONF = "server.urls"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = "server.wsgi.application"
+ASGI_APPLICATION = "server.asgi.application"
+
+# Placeholder only: settings_local and settings_pytest override this.
+DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
+
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]
+
+LANGUAGE_CODE = "en-us"
+TIME_ZONE = "UTC"
+USE_I18N = True
+USE_TZ = True
+
+# Where the app keeps its own files: run streams, imported transcript copies.
+JSW_DATA_ROOT = Path(os.path.expanduser(os.environ.get("JSW_DATA_ROOT", str(REPO_DIR / "data"))))
+
+# The frontend dev server (127.0.0.1:8790) proxies to this API: Vite sends Django the target
+# host while the browser sends Origin http://127.0.0.1:8790, so that origin must be trusted.
+# An instance sets its own origins in JSW_CSRF_TRUSTED_ORIGINS (a comma list).
+CSRF_TRUSTED_ORIGINS = [
+    o.strip() for o in os.environ.get("JSW_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()
+] or ["http://127.0.0.1:8790", "http://localhost:8790"]
+
+SESSION_COOKIE_NAME = "jsw_sessionid"
+CSRF_COOKIE_NAME = "jsw_csrftoken"
+SESSION_COOKIE_AGE = 8 * 3600
+SESSION_EXPIRE_AT_BROWSER_CLOSE = True
+
+STATIC_URL = "static/"
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
+    "DEFAULT_FILTER_BACKENDS": ["django_filters.rest_framework.DjangoFilterBackend"],
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
+    "PAGE_SIZE": 50,
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_RATES": {"login": "10/min"},
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "jira-sdlc-web API",
+    "DESCRIPTION": "The local control plane for jira-sdlc managed projects.",
+    "VERSION": "0.1.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+}
+
+# The jira-sdlc plugin whose scripts the app runs (jira.sh, later statuscheck.sh): a checkout's
+# plugins/jira-sdlc, or an installed copy. Its scripts read each project's own credentials; the app
+# never does (docs/architecture.md, principle 5).
+JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
+    "JSW_PLUGIN_ROOT", "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
+JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
+# The role jira.sh authenticates as for reads (every project has the three roles).
+JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")

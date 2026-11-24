@@ -1,0 +1,71 @@
+import { readFileSync } from 'node:fs'
+import react from '@vitejs/plugin-react'
+import { configDefaults, defineConfig } from 'vitest/config'
+
+/*
+  An instance (./stack --instance N) binds its own address and proxies to its own API:
+  JSW_BIND_HOST and JSW_API_ORIGIN. Unset or empty: the main stack's.
+*/
+const bindHost = process.env.JSW_BIND_HOST || '127.0.0.1'
+const apiOrigin = process.env.JSW_API_ORIGIN || 'http://127.0.0.1:8590'
+
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+
+// https://vite.dev/config/
+export default defineConfig({
+  plugins: [react()],
+  // The footer's version (`src/globals.d.ts`). Vitest honours `define` too.
+  define: { __APP_VERSION__: JSON.stringify(version) },
+  /*
+    The dev server: 127.0.0.1:8790 (stack.d/resources.conf). The API and the admin are proxied to
+    Django on 8590, so the session cookie and the CSRF token are same-origin.
+  */
+  server: {
+    host: bindHost,
+    port: 8790,
+    strictPort: true,
+    proxy: { '/api': apiOrigin, '/admin': apiOrigin, '/static': apiOrigin },
+  },
+  /*
+    Pre-bundle what every screen imports, not only what `index.html` reaches:
+    the design gallery is a lazy, dev-only route, so without this its MUI
+    imports are found on its first visit, Vite re-optimises, and that first
+    load fails ("Outdated Optimize Dep") until a reload.
+  */
+  optimizeDeps: { entries: ["index.html", "src/**/*.tsx", "!src/**/*.test.tsx", "!src/test/**"] },
+  test: {
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: ['./src/test/setup.ts'],
+    /*
+      Vitest's default is 5 s per test; a screen rendered through the whole
+      shell under full parallelism can come close on a loaded machine. A real
+      hang still fails.
+    */
+    testTimeout: 20000,
+    /*
+      Two groups, split by file name so no test moves to join one:
+      - `unit`: every `*.test.ts` — pure logic; none renders (`yarn test:unit`).
+      - `ui`: every `*.test.tsx` — components and screens on jsdom (`yarn test:ui`).
+      `yarn test:run` runs both once; `yarn test` watches.
+    */
+    projects: [
+      { extends: true, test: { name: 'unit', include: ['src/**/*.test.ts'] } },
+      { extends: true, test: { name: 'ui', include: ['src/**/*.test.tsx'] } },
+    ],
+    exclude: [...configDefaults.exclude],
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: [
+        'src/**/*.test.{ts,tsx}',
+        'src/test/**',
+        // The bootstrap: nothing renders it, and a test that did would only be
+        // asserting that React mounts.
+        'src/main.tsx',
+        // Type-only modules emit no runtime code, so v8 would score them 0%.
+        'src/**/*.d.ts',
+      ],
+    },
+  },
+})

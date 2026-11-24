@@ -1,0 +1,131 @@
+"""The read API. Reads are open (the stack binds to 127.0.0.1); every human action will need a
+staff session (``auth_views.staff_required_response``)."""
+
+import time
+
+from django.shortcuts import get_object_or_404
+from rest_framework import viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import Commit, Conversation, Event, JiraIssue, Project
+from .overview import load_overview
+from .serializers import (
+    BranchSerializer,
+    CommitSerializer,
+    ConversationSerializer,
+    EventSerializer,
+    JiraIssueSerializer,
+    ProjectSerializer,
+    WorktreeSerializer,
+)
+
+
+class ProjectViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Project.objects.all().order_by("slug")
+    serializer_class = ProjectSerializer
+    lookup_field = "slug"
+    pagination_class = None
+
+    @action(detail=True)
+    def branches(self, request, slug=None):
+        project = self.get_object()
+        return Response(BranchSerializer(project.branches.all(), many=True).data)
+
+    @action(detail=True)
+    def worktrees(self, request, slug=None):
+        project = self.get_object()
+        return Response(WorktreeSerializer(project.worktrees.all(), many=True).data)
+
+
+class CommitViewSet(viewsets.ReadOnlyModelViewSet):
+    """A project's commits, newest first: ``?project=<slug>`` is required."""
+
+    serializer_class = CommitSerializer
+
+    def get_queryset(self):
+        slug = self.request.query_params.get("project")
+        if not slug:
+            raise ValidationError({"project": "required"})
+        project = get_object_or_404(Project, slug=slug)
+        return Commit.objects.filter(project=project).order_by("-date")
+
+
+class JiraIssueViewSet(viewsets.ReadOnlyModelViewSet):
+    """Every project's issues, newest first. Filters: ``project``, ``status``, ``hide_done``."""
+
+    serializer_class = JiraIssueSerializer
+    lookup_field = "key"
+
+    def get_queryset(self):
+        qs = JiraIssue.objects.select_related("project").prefetch_related("status_changes").order_by("-created")
+        params = self.request.query_params
+        if params.get("project"):
+            qs = qs.filter(project__slug=params["project"])
+        if params.get("status"):
+            qs = qs.filter(status=params["status"])
+        if params.get("hide_done") in ("1", "true"):
+            qs = qs.exclude(status__iexact="done")
+        return qs
+
+
+class ConversationViewSet(viewsets.ReadOnlyModelViewSet):
+    """Conversations, newest first. Filters: ``project``, ``issue``, ``skill``, ``provider``."""
+
+    serializer_class = ConversationSerializer
+
+    def get_queryset(self):
+        qs = Conversation.objects.select_related("project").order_by("-first_ts")
+        params = self.request.query_params
+        for param, field in (("project", "project__slug"), ("issue", "issue_key"), ("skill", "skill"),
+                             ("provider", "provider")):
+            if params.get(param):
+                qs = qs.filter(**{field: params[param]})
+        return qs
+
+
+class OverviewView(APIView):
+    def get(self, request):
+        return Response(load_overview())
+
+
+class EventViewSet(viewsets.ReadOnlyModelViewSet):
+    """Events after a cursor; ``?wait=N`` (0-60 s) long-polls until one exists (ControlFreak's)."""
+
+    serializer_class = EventSerializer
+
+    def get_queryset(self):
+        qs = Event.objects.all().order_by("id")
+        params = self.request.query_params
+        if params.get("project"):
+            qs = qs.filter(project__slug=params["project"])
+        after = params.get("after")
+        if after is not None:
+            try:
+                after_id = int(after)
+            except (TypeError, ValueError):
+                raise ValidationError({"after": "must be a non-negative integer"}) from None
+            if after_id < 0:
+                raise ValidationError({"after": "must be a non-negative integer"})
+            qs = qs.filter(id__gt=after_id)
+        return qs
+
+    def list(self, request, *args, **kwargs):
+        raw = request.query_params.get("wait")
+        if raw is None:
+            return super().list(request, *args, **kwargs)
+        try:
+            wait = int(raw)
+        except (TypeError, ValueError):
+            raise ValidationError({"wait": "must be an integer between 0 and 60"}) from None
+        if not 0 <= wait <= 60:
+            raise ValidationError({"wait": "must be an integer between 0 and 60"})
+        deadline = time.monotonic() + wait
+        while wait and not self.filter_queryset(self.get_queryset()).exists():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(1.0, remaining))
+        return super().list(request, *args, **kwargs)

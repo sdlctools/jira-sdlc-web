@@ -1,0 +1,35 @@
+/** The read API: projects, issues, commits, conversations and the overview. Screens call these, never `fetch`. */
+import { apiRequest } from "./client";
+import type { Branch, Commit, Conversation, Issue, Overview, Page, Project, Worktree } from "./types";
+
+const query = (params: Record<string, string | number | boolean | undefined>) => {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "" && value !== false) search.set(key, String(value === true ? 1 : value));
+  }
+  const text = search.toString();
+  return text === "" ? "" : `?${text}`;
+};
+
+export const getOverview = () => apiRequest<Overview>("/overview/");
+
+export const listProjects = () => apiRequest<Project[]>("/projects/");
+
+export const getProject = (slug: string) => apiRequest<Project>(`/projects/${encodeURIComponent(slug)}/`);
+
+export const listBranches = (slug: string) => apiRequest<Branch[]>(`/projects/${encodeURIComponent(slug)}/branches/`);
+
+export const listWorktrees = (slug: string) => apiRequest<Worktree[]>(`/projects/${encodeURIComponent(slug)}/worktrees/`);
+
+export type IssueFilter = { project?: string; status?: string; hideDone?: boolean; limit?: number; offset?: number };
+
+export const listIssues = ({ project, status, hideDone, limit = 2000, offset }: IssueFilter = {}) =>
+  apiRequest<Page<Issue>>(`/issues/${query({ project, status, hide_done: hideDone, limit, offset })}`);
+
+export const listCommits = (project: string, limit = 5000) =>
+  apiRequest<Page<Commit>>(`/commits/${query({ project, limit })}`);
+
+export type ConversationFilter = { project?: string; issue?: string; skill?: string; limit?: number };
+
+export const listConversations = ({ project, issue, skill, limit = 2000 }: ConversationFilter = {}) =>
+  apiRequest<Page<Conversation>>(`/conversations/${query({ project, issue, skill, limit })}`);

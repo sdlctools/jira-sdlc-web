@@ -1,0 +1,9 @@
+# Same pins as ControlFreak (copied 2026-11-24); new dependencies need the human's approval.
+Django==6.0.7
+djangorestframework==3.18.3
+drf-spectacular==0.30.0
+django-filter==26.2
+psycopg[binary]==3.3.9
+python-dotenv==1.2.2
+pytest==9.2.0
+pytest-django==4.14.0

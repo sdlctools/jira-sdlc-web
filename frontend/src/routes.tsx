@@ -1,0 +1,64 @@
+import type { RouteObject } from "react-router";
+
+import { DefaultLayout } from "./views/main/Layout";
+import NotFoundMain from "./views/main/NotFoundMain";
+import SettingsMain from "./views/settings/SettingsMain";
+import AboutMain from "./views/about/AboutMain";
+import OverviewMain from "./views/overview/OverviewMain";
+import IssuesMain from "./views/issues/IssuesMain";
+import ProjectsMain from "./views/projects/ProjectsMain";
+import ProjectMain from "./views/projects/ProjectMain";
+
+/**
+ * **The Development section's routes** — dev-only (`yarn dev`), and this
+ * array is the whole of the gate: the design gallery, every component of the
+ * design system (`docs/design/README.md`). One splat route, so moving between
+ * its pages keeps the gallery (and its switches) mounted.
+ *
+ * Each screen is loaded on demand through the route's own `lazy`, not a
+ * static import: with `import.meta.env.DEV` replaced by `false` in a
+ * production build there is no reference left, so no chunk is emitted.
+ */
+const devRoutes: RouteObject[] = import.meta.env.DEV
+  ? [
+      {
+        path: "/dev/design/*",
+        lazy: async () => ({ Component: (await import("./views/dev/design/DesignMain")).default }),
+        // Arriving at the address itself, nothing to show for the frame the screen takes to load.
+        hydrateFallbackElement: <></>,
+        // A wide screen with a navigation of its own: it opens with the sidebar narrowed to its rail.
+        handle: { title: "pages.designSystem", sidebar: "collapsed" },
+      },
+    ]
+  : [];
+
+/**
+ * **The app's routes** — the shell and every screen behind it. Each screen's
+ * route names it in its `handle` (`title`, a `pages.*` catalog key): the
+ * shell makes the page title, the `main` landmark's name and the page's `h1`
+ * of it (`views/main/routeHandle.ts`). `App.tsx` builds the browser router
+ * over this; a test can build a memory router over the same table.
+ *
+ * A screen in the sidebar is also an entry in `views/main/navItems.ts`.
+ */
+export const appRoutes: RouteObject[] = [
+  {
+    path: "/",
+    element: <DefaultLayout />,
+    children: [
+      { index: true, element: <OverviewMain />, handle: { title: "pages.overview" } },
+      { path: "/issues", element: <IssuesMain />, handle: { title: "pages.issues" } },
+      { path: "/projects", element: <ProjectsMain />, handle: { title: "pages.projects" } },
+      // A project's own page; its tab is a segment (`/projects/:slug/:tab`), the first when absent.
+      { path: "/projects/:slug", element: <ProjectMain />, handle: { title: "pages.project" } },
+      { path: "/projects/:slug/:tab", element: <ProjectMain />, handle: { title: "pages.project" } },
+      { path: "/about", element: <AboutMain />, handle: { title: "pages.about" } },
+      // Settings: one tab per segment. `/settings` and an unknown tab land on the first.
+      { path: "/settings", element: <SettingsMain />, handle: { title: "pages.settings" } },
+      { path: "/settings/:tab", element: <SettingsMain />, handle: { title: "pages.settings" } },
+      // The Development section — dev-only; see `devRoutes` above.
+      ...devRoutes,
+      { path: "*", element: <NotFoundMain />, handle: { title: "pages.notFound" } },
+    ],
+  },
+];

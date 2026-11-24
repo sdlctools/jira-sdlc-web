@@ -1,0 +1,252 @@
+# jira-sdlc-web: architecture (draft 1)
+
+Status: draft, 2026-11-24. Nothing is built yet. This file records the decisions
+made so far and the plan; open questions are at the end.
+
+## 1. What it is
+
+A local web control plane for every project managed with the
+[jira-sdlc plugin](https://github.com/kantorv/jira-sdlc-tools): it shows the
+projects' history (commits, Jira issues, assistant conversations), lets you
+**start skill runs** (assigner, executor, reviewer) and **follow them live**,
+answer them in a chat panel, and shows the whole feature flow, from playground
+or issue to merged PR.
+
+It replaces the GitHub Web Viewer spike
+(`~/src/lectures/github-101/gh-viewer-backend-app/github-web-viewer`): same
+views as a starting point, rewritten on a real backend instead of bash
+pipelines.
+
+## 2. Principles
+
+1. **Jira and git are the system of record for the work.** Issue statuses,
+   branches, worktrees and PRs are not modelled again. The plugin's skills move
+   them; this app reads them (a synced read model) and launches the skills.
+2. **Django/Postgres is the system of record for the app's own things**:
+   registered projects, instances, runs, turns, conversations and usage,
+   decisions, events.
+3. **Dagster only executes short steps.** It never holds a human wait (one
+   bounded exception: a permission answer, as in ControlFreak). Long-lived
+   things are rows with their own state; each action on them is one run.
+4. **The plugin holds the process logic.** Anything a skill also decides
+   (which phase a feature is in, what the next action is) comes from the
+   plugin's own scripts (`statuscheck.sh`, `repos.sh gate`), not from Python
+   that could disagree with them. Agent work is always a plugin skill run; the
+   web app supplies forms, gates, approvals and the live view.
+5. **Secrets are write-only.** Onboarding writes
+   `.jst/jira-sdlc-tools.local.env` from a form (file `0600`); the app never
+   reads it back, never shows a value, never logs one. What it needs to know
+   (is a role's token set, does it authenticate) comes from statuscheck's rows.
+6. **Local only, one staff user.** Every port binds to 127.0.0.1 or an
+   instance gateway; human actions need a Django session (CSRF included), as
+   in ControlFreak.
+
+## 3. Lineage: what comes from where
+
+**Copied from ControlFreak** (`~/projects/controlfreak`) once, then owned
+here. Each copied file starts with `# copied from controlfreak@<sha>: <path>`.
+
+| Area | What |
+|---|---|
+| Stack | `./stack` + `stack.d/` (stack contract v1), `ops/docker-compose.yml`, the settings split (`settings.py` / `settings_local.py` / `settings_pytest.py`), `.env.local` handling |
+| Backend | DRF + drf-spectacular, Django session auth, the `Event` outbox (`emit()` with the advisory lock) and long-poll `events/?after=&wait=` |
+| Execution | the `run_turn` op's `claude -p --output-format stream-json --verbose` argv and `--resume`, the growing-stream reader (`pipeline/limits.py`), the `instance_op` job (allow-listed env, scrubbed logs, URLs from the last line), the sweeps, later `permit_mcp.py` |
+| Reading | `core/transcript.py` (`cf.transcript/1`: one entry list for a stream-json file or a Claude Code session), the `Conversation` / `TurnUsage` usage model |
+| Frontend | start from `react-mui-app-boilerplate-2026`, then ControlFreak's blocks: `StateBadge`, `DataTable`, `TraceTimeline`, `ConversationView`, `EventsClient`, `CommitGraph`, the decision cards; the four tiers (base, patterns, blocks, screens) and their conventions tests |
+| Onboarding | the shape of the Setup tab (§8), the survey document, the stack contract |
+
+**Left in ControlFreak:** Space / Project / Plan / Task / Attempt / Turn as a
+lifecycle, the manager and `cf`, clones, the merge and landing flows,
+containment.
+
+**From the GitHub Web Viewer, knowledge not code:** the dashboard and its
+figures, the per-issue feature report, the conversation metrics (null is "not
+measured", never 0), the snapshot data itself (§9).
+
+## 4. Components
+
+```
+Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Postgres (:53190)
+     ▲  long-poll events,                │  rows: queued turns, instance ops
+     │  tail run streams                 ▼
+     │                          Dagster (:8690) daemon + sensors
+     │                            ├── instance_op   up / restart / stop / down
+     │                            ├── run_turn      claude -p … in an instance
+     │                            └── sync_*        Jira, git, gh, conversations
+     │                                   │
+     └──────── data/runs/<run>/turn-N.jsonl (the stream is the truth)
+```
+
+## 5. Entities (first cut)
+
+| Entity | Key fields | Notes |
+|---|---|---|
+| `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
+| `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8 |
+| `Instance` | `project`, `kind` (`playground` / `issue`), `name`, `n`, `worktree_path`, `branch`, `issue_key` (null for a playground), `state` (`requested` → `starting` → `running` → `stopped` → `torn_down` / `failed`), `urls` | promoting a playground fills `issue_key` and the branch |
+| `InstanceOp` | `instance`, `action`, `status`, `dagster_run_id`, `log_path` | one short run per action |
+| `Run` | `project`, `instance` (nullable), `skill`, `issue_key`, `args`, `session_id` (chosen by us, `--session-id`), `status` | one skill invocation; the session id makes the run ↔ conversation link exact |
+| `RunTurn` | `run`, `number`, `prompt`, `status`, `stream_path`, `pid`, `heartbeat_at`, `usage` | one `claude -p` call; turn 2+ is `--resume <session_id>` with your reply |
+| `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
+| `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
+| `Event` | as in ControlFreak | the UI's live feed |
+
+## 6. Runs
+
+- **Start**: a button queues a `Run` and its first `RunTurn`; a sensor launches
+  `run_turn`, which spawns `claude -p "/jira-sdlc:<skill> <args>"` in the
+  instance's worktree (the project root for the assigner), detached
+  (`setsid`), writing the stream to a file.
+- **Follow**: the UI tails that file by byte offset and renders it with the
+  transcript parser, so a server restart or a closed tab loses nothing.
+- **Answer**: your message in the chat queues the next turn (`--resume`).
+  This is how the assigner's plan confirmation and the reviewer's questions
+  work in headless mode.
+- **Permissions**: first a per-skill tool allow-list; later the permission MCP
+  with decision cards (ControlFreak's `permit_mcp.py`).
+- **Pools**: Dagster's concurrency limits cap parallel turns and instances.
+
+## 7. Instances
+
+Every place a run happens is an instance: a playground (`./stack clone
+<name>`, no issue) or an issue worktree (made by the assigner). Projects
+follow **stack contract v1** (`bootstrap`, `start`, `stop`, `teardown`,
+`status`, each `--instance N`; URLs as JSON on the last line). A project
+without services falls back to `.jst/bootstrap.sh` / `.jst/teardown.sh`.
+
+The app owns the **cross-project resource check**: instances of every project
+run on one PC, so each project's `stack.d/resources.conf` (name prefix, port
+block, subnet) is checked against all others and the host when registered.
+Already claimed today:
+
+| Project | Ports / block | Subnet |
+|---|---|---|
+| ControlFreak | 8290, 8390, 8490, 53090; 21000–21999 | 10.229.0.0/16 |
+| chessapp-analyze-v1 (CTA) | 20000– | — |
+| talking-head.dev (THS) | 22000– | — |
+| sublimationapp-v4 | — | 10.222.x.0/24 |
+
+**Promote to issue**: a playground's button runs the assigner's retroactive
+mode (JST-330) in it; when it ends, the instance gets its `issue_key`, branch
+and PRs, and joins the flow board.
+
+## 8. Onboarding (replaces running `jst-install` by hand)
+
+A project's page has a **Setup tab**: an ordered list of steps, each with a
+state, its last run and its live conversation. Modelled on ControlFreak's
+space setup (register → survey → commands → stack → trial → grant).
+
+| # | Step | How | Gate |
+|---|---|---|---|
+| 1 | Register | a path on this machine; values proposed from the repo (`.jst/` if present, branches, remote, `.gitmodules`) | form confirmed |
+| 2 | Local tooling + `.jst/` scaffold | `jst-install` section 1 | statuscheck rows |
+| 3 | GitHub preparation | section 2 | statuscheck rows |
+| 4 | Jira board preparation | section 3 | statuscheck rows |
+| 5 | Survey | a skill run writes `ARCHITECTURE.md`: components, resources in main checkout / instance / worktree, a diagram | you confirm or edit |
+| 6 | Stack | a skill run writes `./stack` against the contract; resources checked across projects | trial runs every verb; you grant |
+| 7 | Healthcheck | full statuscheck | all rows OK |
+
+An already-onboarded project (`.jst/` present) skips to verification, like
+ControlFreak's "kept earlier init". Steps 2–4 and 7 reuse statuscheck as the
+checklist, so the web and the CLI agree on "set up". Step 2's secrets come
+from a write-only form (principle 5). Steps 5–6 are **new skills in the
+plugin**, useful without the web app too.
+`jst-install` stays as the CLI path for people without the app.
+
+## 9. Import from the GitHub Web Viewer
+
+One-time, from the viewer's committed export (`src/data/projects/<slug>/*.json`:
+`project`, `history`, `jira-tasks`, `conversations`) plus the raw transcript
+copies under `data/conversations/<slug>/…` (gitignored there; 2.3 GB for 11
+projects on 2026-11-24, so moved or hard-linked into this app's data folder,
+not duplicated). The export is 4.3 MB of JSON for 10 projects.
+After the import, the sync jobs keep everything current; the old import
+scripts are not ported.
+
+**Built** (`manage.py import_viewer`, 2026-11-24): every count matches the
+viewer's database (3,596 commits, 996 issues, 2,724 status changes, 1,159
+conversations, 743 session costs); transcripts are hard links (no second copy).
+Two things to know: the export's `sha` is the short hash, its `id` the full
+one (stored as `Commit.sha`); and Muse's 27 conversations live in the same
+`Conversation` table as Claude's, so the dashboard's conversation and token
+figures include them (the viewer's left them out: 1,132 → 1,159 here).
+
+## 10. Ports and resources
+
+`stack.d/resources.conf`:
+
+```
+NAME_PREFIX=jsw
+DB_PORT=53190
+API_PORT=8590
+DAGSTER_PORT=8690
+FRONTEND_PORT=8790
+SUBNET=10.231.0.0/16
+INSTANCE_MIN=1
+INSTANCE_MAX=250
+PORT_BASE=23000
+PORT_COUNT=1000
+```
+
+All free on 2026-11-24 (`ss -ltn`, docker networks, other projects'
+`resources.conf`).
+
+## 11. Build order
+
+1. **Skeleton**: stack, models, project registry, the viewer import, the sync
+   jobs, the overview dashboard and project pages (parity with the viewer).
+   *Done:* stack, models, read API, overview API, import, git sync (Dagster,
+   every 15 min), login; the frontend (overview, issues, projects, a
+   project's Info / Commits / Jira / Conversations / Worktrees tabs) on
+   ControlFreak's design system, plus `Sparkline`, `StackedChart`,
+   `ShareBars` and a `series` palette token (the viewer's validated eight
+   project colours); the syncs (below). *Next:* step 2.
+
+### The syncs (built 2026-11-24)
+
+| Dagster job | Schedule | What |
+| -- | -- | -- |
+| `sync_git` | every 15 min | commits, branches, worktrees, from `git` in the main checkout (`core/git_sync.py`) |
+| `sync_jira` | every 15 min (:05) | issues updated since the last sync, less a day of overlap, with their status changelogs (`core/jira_sync.py`) |
+| `sync_jira_full` | 03:30 daily | every issue; an issue Jira no longer returns is deleted |
+| `sync_conversations` | every 15 min (:10) | new or grown Claude Code transcripts, profiled and hard-linked under `data/` (`core/conversation_sync.py`) |
+
+All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at a time.
+
+- **Jira goes through the plugin's own `jira.sh`** (`JSW_PLUGIN_ROOT`), run in the
+  project's checkout, so it authenticates with that project's credentials and the
+  app never reads them. Imported projects start incremental from their import date.
+- **Where a project's transcripts are, without reading `.local.env`.** The main
+  checkout's folder is the encoded `repo_path`; the worktree folders' prefix
+  (from `WORKTREES_DIR`, which lives in `.local.env`) is learned from the parent
+  folders of the project's git worktrees and from where its known conversations
+  came from. **Not from `statuscheck.sh`**: it prints `WORKTREES_DIR`, but it logs
+  the machine's `gh` session out whenever `GITHUB_PAT_TOKEN` is set, so a
+  background job must never run it.
+- **The profiler is the viewer's, ported** (`core/conversation_profile.py`), and
+  checked against all 1,132 imported Claude records: every token, turn, tool and
+  timing figure matches. One change on purpose: a line that isn't JSON is skipped,
+  not the whole file (a live session ends in a half-written line).
+- **Transcripts are kept**: Claude Code deletes old ones (most imported projects
+  have none left on disk), so each is hard-linked into `data/conversations/`
+  (a copy where a link can't be made) and its rows survive the source.
+- **Not yet:** Muse Code sessions (their 27 imported records stay as imported).
+2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck.
+3. **Instances**: the contract, `instance_op`, the resource check, the
+   instances page, the sweep; onboarding steps 5–6.
+4. **Runs**: `run_turn`, live transcript, chat turns, cancel.
+5. **Flow board**: playgrounds and issues together, next actions from the
+   plugin's scripts, Promote to issue (needs JST-330).
+6. **Decisions**: permission cards, a "running now" strip, notifications.
+
+## 12. Decisions
+
+| Date | Decision |
+|---|---|
+| 2026-11-24 | Rewrite on Django + Dagster, not on the viewer's Next.js; frontend from the boilerplate + ControlFreak's blocks |
+| 2026-11-24 | Dagster is in: instances make a run a multi-step pipeline (§7) |
+| 2026-11-24 | Import the viewer's history once (§9) |
+| 2026-11-24 | Retroactive issues are a plugin feature: JST-330 |
+| 2026-11-24 | Secrets: written from a write-only form |
+| 2026-11-24 | Survey and stack steps: new skills in the plugin |
+| 2026-11-24 | Login: one staff user, Django session auth |

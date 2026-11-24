@@ -1,0 +1,22 @@
+# Blocks
+
+`src/blocks/<family>/<Block>/` — the app-aware, presentational tier. A block
+knows the app's data shapes (a project, an issue, a conversation) and may use
+`src/lib/`'s types and pure helpers, MUI and every design-system tier; it never
+imports a screen (`src/views/`), the router (`react-router`) or an API module
+(`src/api/`) — only screens read routes and data (`src/blocks/boundary.test.ts`).
+Copied from ControlFreak's blocks tier (controlfreak@ada8bed).
+
+Each block is a folder of `Name.tsx`, `Name.test.tsx`, `Name.gallery.tsx`,
+`index.ts` and `fixtures.ts` (imported only by its gallery and its test),
+re-exported from its family's `index.ts`. Families are registered in
+`src/blocks/families.ts`; the gallery's Blocks tier
+(`src/views/dev/design/blocksTier.ts`) discovers every block's demos. Blocks
+word themselves through `useTranslation()`.
+
+| Block | Family | What it is |
+| --- | --- | --- |
+| `IssueStatusChip` | status | A Jira issue's status as a `StateBadge`: the board's own words, coloured by `jiraState` (`lib/workspace/jiraStatus.ts`, the one mapping: done, waiting for review, running, cancelled, idle). |
+| `ProjectKeyChip` | status | A project's board key as an outlined chip in the project's series colour (`projectSlots`, the same colour as its line in every chart), named by the project's name. |
+| `TrendTile` | charts | A headline figure with its trend: label, the figure (or "not collected", never 0), the last 30 days against the 30 before as a signed chip (green when the rise is good), and the window as a `Sparkline`. |
+| `IssuesTable` | tables | Jira issues on `DataTable`: key linking to the issue on its own project's site, project as its `ProjectKeyChip`, summary, type, `IssueStatusChip`, created, updated; sorted (newest first) and paged in place; the project column optional. |

@@ -1,0 +1,246 @@
+"""jira-sdlc-web's entities (docs/architecture.md §5).
+
+Two kinds of rows:
+
+- **The read model** (``Project``'s git and Jira facts, ``Branch``, ``Worktree``,
+  ``Commit``, ``JiraIssue``, ``JiraStatusChange``, ``Conversation``,
+  ``SessionCost``): what Jira, git and the assistants' transcripts say. Written
+  only by the import and the sync jobs; Jira and git stay the system of record.
+- **The app's own rows** (``Event``, later instances and runs): the system of
+  record for what the app itself does.
+
+Unmeasured is not zero: a conversation metric the profiler could not read is
+null, never 0 (the GitHub Web Viewer's rule, kept).
+"""
+
+from django.db import models
+
+
+class Project(models.Model):
+    """One repository managed with the jira-sdlc plugin."""
+
+    slug = models.SlugField(max_length=80, unique=True)
+    name = models.CharField(max_length=200)
+    repo_path = models.CharField(max_length=500, help_text="the main checkout on this machine")
+    # Jira (from the project's .jst/jira-sdlc-tools.env, never its .local.env)
+    jira_key = models.CharField(max_length=20, blank=True)
+    jira_url = models.CharField(max_length=300, blank=True, help_text="the site's browse host")
+    statuses = models.JSONField(default=list, blank=True, help_text="the board's workflow statuses")
+    # git
+    remote = models.CharField(max_length=500, blank=True)
+    default_base_branch = models.CharField(max_length=200, blank=True)
+    production_branch = models.CharField(max_length=200, blank=True)
+    current_branch = models.CharField(max_length=200, blank=True)
+    tip_sha = models.CharField(max_length=40, blank=True)
+    commit_count = models.PositiveIntegerField(null=True, blank=True)
+    # Whether the project's sessions are collected at all: False means "never swept", which is
+    # not the same as "swept and found nothing".
+    collects_conversations = models.BooleanField(default=False)
+    imported_at = models.DateTimeField(null=True, blank=True, help_text="the GitHub Web Viewer import")
+    synced_at = models.DateTimeField(null=True, blank=True)
+    jira_synced_at = models.DateTimeField(null=True, blank=True)
+    jira_full_synced_at = models.DateTimeField(null=True, blank=True)
+    conversations_synced_at = models.DateTimeField(null=True, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["slug"]
+
+    def __str__(self):
+        return self.slug
+
+
+class Branch(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="branches")
+    name = models.CharField(max_length=300)
+
+    class Meta:
+        ordering = ["project", "name"]
+        constraints = [models.UniqueConstraint(fields=["project", "name"], name="uniq_branch")]
+
+    def __str__(self):
+        return f"{self.project.slug}:{self.name}"
+
+
+class Worktree(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="worktrees")
+    path = models.CharField(max_length=500)
+    head = models.CharField(max_length=40, blank=True)
+    branch = models.CharField(max_length=300, blank=True)
+    locked = models.BooleanField(default=False)
+    prunable = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["project", "path"]
+        constraints = [models.UniqueConstraint(fields=["project", "path"], name="uniq_worktree")]
+
+    def __str__(self):
+        return self.path
+
+
+class Commit(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="commits")
+    sha = models.CharField(max_length=40)
+    author = models.CharField(max_length=200, blank=True)
+    # As git wrote it (with its own offset): a commit's day is the day its author saw.
+    date = models.CharField(max_length=40)
+    subject = models.TextField(blank=True)
+    parents = models.JSONField(default=list, blank=True)
+    refs = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ["project", "-date"]
+        constraints = [models.UniqueConstraint(fields=["project", "sha"], name="uniq_commit")]
+        indexes = [models.Index(fields=["project", "date"])]
+
+    def __str__(self):
+        return self.sha[:7]
+
+
+class JiraIssue(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="issues")
+    key = models.CharField(max_length=40, unique=True)
+    summary = models.TextField(blank=True)
+    type = models.CharField(max_length=60, blank=True)
+    status = models.CharField(max_length=80, blank=True)
+    assignee = models.CharField(max_length=200, blank=True)
+    priority = models.CharField(max_length=60, blank=True)
+    parent_key = models.CharField(max_length=40, blank=True)
+    # As Jira wrote them.
+    created = models.CharField(max_length=40, blank=True)
+    updated = models.CharField(max_length=40, blank=True)
+
+    class Meta:
+        ordering = ["project", "-created"]
+
+    def __str__(self):
+        return self.key
+
+
+class JiraStatusChange(models.Model):
+    issue = models.ForeignKey(JiraIssue, on_delete=models.CASCADE, related_name="status_changes")
+    at = models.CharField(max_length=40)
+    from_status = models.CharField(max_length=80, blank=True)
+    to_status = models.CharField(max_length=80, blank=True)
+
+    class Meta:
+        ordering = ["issue", "at"]
+
+
+class Conversation(models.Model):
+    """One assistant session's share for one skill (a session can run more than one skill).
+
+    The metrics are the profiler's; every one is null when it could not be measured.
+    """
+
+    PROVIDERS = [("claude-code", "Claude Code"), ("muse-code", "Muse Code")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="conversations")
+    provider = models.CharField(max_length=30, choices=PROVIDERS)
+    session_id = models.CharField(max_length=80)
+    skill = models.CharField(max_length=80, blank=True)
+    # Not always a key: an `unexpected` record can hold whatever the run named (80 chars seen).
+    issue_key = models.CharField(max_length=200, blank=True)
+    # expected | given | unexpected | stub | no-skill: how the issue key was found
+    key_status = models.CharField(max_length=20, blank=True)
+    # main-checkout | worktree | unknown
+    provenance = models.CharField(max_length=20, blank=True)
+    source_path = models.CharField(max_length=600, blank=True)
+    source_mtime = models.CharField(max_length=40, blank=True)
+    # relative to JSW_DATA_ROOT
+    copy_path = models.CharField(max_length=600, blank=True)
+    parent_session_id = models.CharField(max_length=80, blank=True)
+    is_subagent = models.BooleanField(default=False)
+    models_used = models.JSONField(null=True, blank=True)
+    tokens_in = models.BigIntegerField(null=True, blank=True)
+    tokens_out = models.BigIntegerField(null=True, blank=True)
+    tokens_cache_read = models.BigIntegerField(null=True, blank=True)
+    tokens_cache_write = models.BigIntegerField(null=True, blank=True)
+    tokens_reasoning = models.BigIntegerField(null=True, blank=True)
+    skill_turns = models.IntegerField(null=True, blank=True)
+    sidechain_turns = models.IntegerField(null=True, blank=True)
+    tool_calls = models.IntegerField(null=True, blank=True)
+    tool_errors = models.IntegerField(null=True, blank=True)
+    tools = models.JSONField(null=True, blank=True)
+    first_ts = models.CharField(max_length=40, blank=True)
+    last_ts = models.CharField(max_length=40, blank=True)
+    wall_clock_s = models.IntegerField(null=True, blank=True)
+    last_turn_tokens = models.BigIntegerField(null=True, blank=True)
+    client_version = models.CharField(max_length=40, blank=True)
+    size_bytes = models.BigIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["project", "-first_ts"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "provider", "session_id", "skill"], name="uniq_conversation"
+            )
+        ]
+        indexes = [models.Index(fields=["issue_key"])]
+
+    def __str__(self):
+        return f"{self.provider}:{self.session_id[:8]} {self.skill}"
+
+    @property
+    def measured(self) -> bool:
+        return self.skill_turns is not None
+
+    @property
+    def token_total(self):
+        if not self.measured:
+            return None
+        return sum(v or 0 for v in (self.tokens_in, self.tokens_out, self.tokens_cache_read, self.tokens_cache_write))
+
+
+class SessionCost(models.Model):
+    """Claude Code's own cost-state totals for one session."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="session_costs")
+    session_id = models.CharField(max_length=80)
+    total_cost_usd = models.DecimalField(max_digits=12, decimal_places=6, null=True, blank=True)
+    total_api_duration_ms = models.BigIntegerField(null=True, blank=True)
+    total_duration_ms = models.BigIntegerField(null=True, blank=True)
+    total_lines_added = models.IntegerField(null=True, blank=True)
+    total_lines_removed = models.IntegerField(null=True, blank=True)
+    start_time_ms = models.BigIntegerField(null=True, blank=True)
+    has_unknown_model_cost = models.BooleanField(default=False)
+    model_usage = models.JSONField(default=list, blank=True)
+    raw = models.JSONField(default=dict, blank=True, help_text="the record as collected")
+
+    class Meta:
+        ordering = ["project", "session_id"]
+        constraints = [models.UniqueConstraint(fields=["project", "session_id"], name="uniq_session_cost")]
+
+
+class ImportRun(models.Model):
+    source = models.CharField(max_length=600)
+    started = models.DateTimeField(auto_now_add=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    counts = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-started"]
+
+
+class Event(models.Model):
+    """Append-only outbox of every state change (ControlFreak's, copied at ada8bed).
+
+    Written only by ``core.events.emit``, last in its transaction: ids are commit-ordered, so
+    a reader at "after id N" never skips one.
+    """
+
+    type = models.CharField(max_length=60, db_index=True)
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, null=True, blank=True, related_name="events")
+    subject_type = models.CharField(max_length=30)
+    subject_id = models.BigIntegerField()
+    payload = models.JSONField(default=dict, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+        indexes = [models.Index(fields=["subject_type", "subject_id"])]
+
+    def __str__(self):
+        return f"{self.id} {self.type}"

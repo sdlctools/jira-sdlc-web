@@ -1,0 +1,22 @@
+name: jsw
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: jsw-postgres
+    environment:
+      POSTGRES_DB: jsw
+      POSTGRES_USER: jsw
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jsw-dev-password}
+    ports:
+      - "127.0.0.1:53190:5432"
+    volumes:
+      - jsw_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jsw -d jsw"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  jsw_pgdata:
+    name: jsw_pgdata

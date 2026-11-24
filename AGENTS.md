@@ -1,0 +1,22 @@
+# AGENTS.md
+
+Read [docs/architecture.md](docs/architecture.md) first; this file only lists what is easy to
+get wrong.
+
+- **Jira and git are the system of record for the work.** Their rows here (`Commit`,
+  `JiraIssue`, `Branch`, `Worktree`, `Conversation`, …) are a read model, written only by the
+  import and the sync jobs. Never model the issue lifecycle again in Django.
+- **The plugin holds the process logic.** What a skill also decides (a feature's phase, the next
+  action) comes from the plugin's scripts (`statuscheck.sh`, `repos.sh gate`), not from Python.
+- **Secrets are write-only.** Never read, print or log `.jst/jira-sdlc-tools.local.env`; learn
+  what you need from statuscheck's rows.
+- **Every status change emits an Event**, through `core.events.emit`, called last in its
+  transaction; never git or a subprocess between `emit` and the commit.
+- **Dagster only executes short steps**: no human waits inside a run. Ops call `core`
+  functions; they don't write rows themselves.
+- **Unmeasured is not zero**: a metric that couldn't be read is null.
+- **Copied code is owned here.** Files copied from ControlFreak say so in their first lines
+  (`controlfreak@<sha>`); don't try to keep them in sync.
+- **New dependencies need the human's approval.**
+- Run `manage.py` with the venv's absolute path (`$PWD/../../venv/bin/python`): Python 3.14
+  warns about a relative venv path.

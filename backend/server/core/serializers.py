@@ -1,0 +1,76 @@
+from rest_framework import serializers
+
+from .models import Branch, Commit, Conversation, Event, JiraIssue, JiraStatusChange, Project, Worktree
+
+
+class ProjectSerializer(serializers.ModelSerializer):
+    counts = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Project
+        fields = [
+            "id", "slug", "name", "repo_path", "jira_key", "jira_url", "statuses", "remote",
+            "default_base_branch", "production_branch", "current_branch", "tip_sha", "commit_count",
+            "collects_conversations", "imported_at", "synced_at", "jira_synced_at", "jira_full_synced_at",
+            "conversations_synced_at", "counts",
+        ]
+
+    def get_counts(self, obj):
+        return {
+            "commits": obj.commit_count if obj.commit_count is not None else obj.commits.count(),
+            "issues": obj.issues.count(),
+            "conversations": obj.conversations.count() if obj.collects_conversations else None,
+            "branches": obj.branches.count(),
+            "worktrees": obj.worktrees.count(),
+        }
+
+
+class BranchSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Branch
+        fields = ["name"]
+
+
+class WorktreeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Worktree
+        fields = ["path", "head", "branch", "locked", "prunable"]
+
+
+class CommitSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Commit
+        fields = ["sha", "author", "date", "subject", "parents", "refs"]
+
+
+class StatusChangeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = JiraStatusChange
+        fields = ["at", "from_status", "to_status"]
+
+
+class JiraIssueSerializer(serializers.ModelSerializer):
+    project = serializers.SlugRelatedField(slug_field="slug", read_only=True)
+    status_changes = StatusChangeSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = JiraIssue
+        fields = [
+            "key", "project", "summary", "type", "status", "assignee", "priority", "parent_key",
+            "created", "updated", "status_changes",
+        ]
+
+
+class ConversationSerializer(serializers.ModelSerializer):
+    project = serializers.SlugRelatedField(slug_field="slug", read_only=True)
+    token_total = serializers.IntegerField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = Conversation
+        exclude = ["id"]
+
+
+class EventSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Event
+        fields = ["id", "type", "project", "subject_type", "subject_id", "payload", "created"]

@@ -1,0 +1,49 @@
+# jira-sdlc-web
+
+The local web control plane for projects managed with the
+[jira-sdlc plugin](https://github.com/kantorv/jira-sdlc-tools): their history (commits, Jira
+issues, assistant conversations) today; starting and following skill runs, instances and
+onboarding next. Design and build order: [docs/architecture.md](docs/architecture.md).
+
+Django + DRF (system of record, Postgres) and Dagster (execution only), as in ControlFreak; a
+React frontend from `react-mui-app-boilerplate-2026` with ControlFreak's design system
+(`frontend/`, its own `CLAUDE.md` and `.claude/rules/` are binding there).
+
+## Quickstart
+
+```bash
+./stack start      # Postgres (Docker) → backend/.env.local if missing → migrate → API + Dagster
+./stack status
+./stack stop       # --infra also stops Postgres (data kept)
+
+# one-time: the GitHub Web Viewer's history (reruns replace each project)
+cd backend/server && $PWD/../../venv/bin/python manage.py import_viewer <viewer checkout>
+```
+
+| Service | URL |
+|---|---|
+| API | http://127.0.0.1:8590/api/v1/ (Swagger `/api/docs/`, admin `/admin/`) |
+| Dagster | http://127.0.0.1:8690 |
+| Frontend | http://127.0.0.1:8790 (Vite dev server; proxies `/api` and `/admin` to the API) |
+| Postgres | 127.0.0.1:53190, database `jsw`, user `jsw` |
+
+Ports and the instance subnet are in `stack.d/resources.conf`.
+
+Four Dagster schedules keep the data current (git, Jira, Jira full nightly, conversations), on
+from the start; see `docs/architecture.md` → *The syncs*. Jira is read through the jira-sdlc
+plugin's `jira.sh` (`JSW_PLUGIN_ROOT`, default the plugin checkout in
+`~/src/skills-dev/claude-code-plugins`).
+
+## Tests and lint
+
+```bash
+cd backend/server && ../../venv/bin/pytest -q
+ruff check . --exclude venv
+D=$(mktemp -d) && DAGSTER_HOME=$D venv/bin/dagster definitions validate -m pipeline.definitions; rm -rf "$D"
+
+# frontend (Yarn classic; Node from fnm)
+cd frontend && yarn test:run && yarn lint && yarn build
+```
+
+The venv is `venv/` at the root (Python 3.14, made with `uv venv`); its pins are
+`backend/requirements.txt` and `pipeline/requirements.txt`.

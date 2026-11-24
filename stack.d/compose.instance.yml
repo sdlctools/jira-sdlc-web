@@ -1,0 +1,30 @@
+# One jira-sdlc-web instance's Postgres (copied from controlfreak@ada8bed). Run only through
+# ./stack --instance N, which sets the compose project (<prefix>-iN) and every variable below
+# from stack.d/resources.conf. No host port: the container is reached at <subnet>.N.20:5432 on
+# the instance's network, which ./stack creates.
+services:
+  postgres:
+    image: postgres:17
+    container_name: ${JSW_NAME:?}-postgres
+    environment:
+      POSTGRES_DB: jsw
+      POSTGRES_USER: jsw
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      instance:
+        ipv4_address: ${JSW_PG_IP:?}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jsw -d jsw"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  pgdata:
+    name: ${JSW_NAME:?}_pgdata
+
+networks:
+  instance:
+    name: ${JSW_NET:?}
+    external: true

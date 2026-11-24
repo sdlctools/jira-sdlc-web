@@ -1,0 +1,117 @@
+# stack.d/lib.sh: the helpers ./stack uses (sourced, never run). Nothing here knows
+# the app's services: their names, ports and commands are in ./stack and
+# stack.d/resources.conf. Copied from controlfreak@ada8bed: stack.d/lib.sh, then owned here.
+
+if [ -t 2 ]; then C_B='\033[1m' C_OK='\033[32m' C_WARN='\033[33m' C_BAD='\033[31m' C_0='\033[0m'
+else C_B='' C_OK='' C_WARN='' C_BAD='' C_0=''; fi
+b() { printf "${C_B}%s${C_0}" "$*"; }
+ok() { printf "${C_OK}%s${C_0}" "$*"; }
+warn() { printf "${C_WARN}%s${C_0}" "$*"; }
+bad() { printf "${C_BAD}%s${C_0}" "$*"; }
+
+# Progress goes to stderr; stdout is kept for what a caller reads (the URLs line, a report).
+log() { printf '%s\n' "$*" >&2; }
+refuse() { log "refused: $*"; exit 2; }
+
+# step NAME COMMAND...: run one named step of a verb. The markers (stack contract 1) say which
+# step failed: "::step::NAME" before it, "::step-failed::NAME (exit CODE)" if it fails, and the
+# verb then ends with the step's exit code. The command runs in a subshell with `set -e`, so
+# any failing line inside it fails the step; a step can't set variables for the next one.
+step() {
+  local name=$1 rc
+  shift
+  printf '::step::%s\n' "$name" >&2
+  set +e
+  ( set -e; "$@" )
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    printf '::step-failed::%s (exit %s)\n' "$name" "$rc" >&2
+    exit "$rc"
+  fi
+}
+
+# read_conf FILE: set each KEY=value of FILE as a shell variable. Only comments, blank lines
+# and KEY=value lines (KEY in capitals; the value without spaces, quotes, `$` or backslashes)
+# are accepted; anything else refuses, so ./stack and the app always read the same values.
+read_conf() {
+  local file=$1 line n=0
+  [ -f "$file" ] || refuse "$file is missing"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    case $line in '' | '#'*) continue ;; esac
+    [[ $line =~ ^([A-Z][A-Z0-9_]*)=([^[:space:]\"\'\$\`\\]*)$ ]] \
+      || refuse "$file line $n is not a plain KEY=value: $line"
+    printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+  done <"$file"
+}
+
+# a directory that exists and is not a symlink
+real_dir() { [ -n "$1" ] && [ -d "$1" ] && [ ! -L "$1" ]; }
+
+# --- services by PID file -----------------------------------------------------------------------
+# Each service runs detached in its own process group (setsid), with $RUN/<name>.pid and
+# $LOGS/<name>.log, so stopping it reaches every child. ./stack sets RUN and LOGS.
+
+pid_of() { [ -f "$RUN/$1.pid" ] && cat "$RUN/$1.pid" || true; }
+alive() { local p; p=$(pid_of "$1"); [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; }
+
+# launch NAME DIR COMMAND...: start COMMAND detached in DIR, its output appended to its log
+launch() {
+  local name=$1 dir=$2
+  shift 2
+  mkdir -p "$RUN" "$LOGS"
+  ( cd "$dir" && exec setsid "$@" >>"$LOGS/$name.log" 2>&1 </dev/null ) &
+  echo $! >"$RUN/$name.pid"
+  log "  $name: started (pid $!)"
+}
+
+# stop_svc NAME: TERM its process group, KILL after 30 s
+stop_svc() {
+  local name=$1 pid i
+  if ! alive "$name"; then rm -f "$RUN/$name.pid"; log "  $name: not running"; return 0; fi
+  pid=$(pid_of "$name")
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  for i in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    log "  $name: killed (didn't stop in 30 s)"
+  else
+    log "  $name: stopped"
+  fi
+  rm -f "$RUN/$name.pid"
+}
+
+# --- ports and HTTP -----------------------------------------------------------------------------
+
+# port_lines ADDR PORT: listeners on PORT that clash with a service bound to ADDR (the same
+# address, or a wildcard; for 127.0.0.1 also the IPv6 loopback).
+port_lines() {
+  local addr=$1 port=$2
+  ss -ltnpH "sport = :$port" 2>/dev/null | awk -v want="$addr" '{
+    a = $4; sub(/:[0-9]+$/, "", a)
+    if (a == want || a ~ /^(0\.0\.0\.0|\*|\[::\])$/) print
+    else if (want == "127.0.0.1" && a ~ /^(\[::1\]|\[::ffff:127\.0\.0\.1\])$/) print
+  }'
+}
+port_pid() { { port_lines "$1" "$2" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2; } || true; }
+port_up() { port_lines "$1" "$2" | grep -q .; }
+cmd_of() { ps -p "$1" -o args= 2>/dev/null | cut -c1-90 || true; }
+
+http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$1" 2>/dev/null || true; }
+
+# wait_http NAME URL WANT: up to 60 s for an HTTP answer (WANT = a code, or "any")
+wait_http() {
+  local name=$1 url=$2 want=$3 code i
+  for i in $(seq 120); do
+    code=$(http_code "$url")
+    if { [ "$want" = any ] && [ -n "$code" ] && [ "$code" != 000 ]; } || [ "$code" = "$want" ]; then
+      log "  $name: answers ($code) $url"
+      return 0
+    fi
+    alive "$name" || { log "  $name: exited, see $LOGS/$name.log"; return 1; }
+    sleep 0.5
+  done
+  log "  $name: no HTTP answer on $url within 60 s, see $LOGS/$name.log"
+  return 1
+}
