@@ -1,0 +1,348 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { ApiError } from "../../api/client";
+import { expectNoAxeViolations } from "../../test/axe";
+import { renderApp } from "../../test/renderApp";
+
+vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
+vi.mock("../../api/workspace", () => ({ getProject: vi.fn(), listProjects: vi.fn() }));
+vi.mock("../../api/setup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/setup")>()),
+  inspectRepo: vi.fn(),
+  registerProject: vi.fn(),
+  getSetup: vi.fn(),
+  getCheck: vi.fn(),
+  requestCheck: vi.fn(),
+  writeTeamConfig: vi.fn(),
+  writeSecrets: vi.fn(),
+  getJiraProjects: vi.fn(),
+  getJiraStatuses: vi.fn(),
+  getActions: vi.fn(),
+  requestAction: vi.fn(),
+}));
+import * as authApi from "../../api/auth";
+import * as setupApi from "../../api/setup";
+import type { Secrets, Setup, SetupAction, StatusCheck } from "../../api/setup";
+import type { Project } from "../../api/types";
+import * as workspace from "../../api/workspace";
+import { CHECK_POLL_MS } from "./SetupChecklist";
+import { ACTION_POLL_MS } from "./useSetupAction";
+
+const STAFF = { authenticated: true, username: "ada", is_staff: true };
+const ANON = { authenticated: false, username: "", is_staff: false };
+
+const PROJECT: Project = {
+  id: 1, slug: "demo", name: "Demo", repo_path: "/src/demo", jira_key: "DEM", jira_url: "", statuses: [], kind: "single",
+  members: [], remote: "", default_base_branch: "development", production_branch: "main", current_branch: "development",
+  tip_sha: "", commit_count: 0, collects_conversations: false, imported_at: null, synced_at: null, jira_synced_at: null,
+  jira_full_synced_at: null, conversations_synced_at: null, counts: { commits: 0, issues: 0, conversations: null, branches: 0, worktrees: 0 },
+};
+
+const CHECK: StatusCheck = {
+  id: 7, status: "done", requested_by: "registration", created: "2026-11-24T10:00:00Z", started: "2026-11-24T10:00:01Z",
+  finished: "2026-11-24T10:00:30Z", plugin_root: "/plugin", plugin_sha: "f8f30ede9a00", error: "", titles: {},
+  sections: [
+    { id: "tooling", state: "ok", rows: [{ name: "jst_dir", status: "OK", detail: "/src/demo/.jst", remedy: "", role: null }] },
+    {
+      id: "github", state: "fail", rows: [
+        { name: "gh_auth", status: "FAIL", detail: "GET /user failed: 401", remedy: "set GITHUB_PAT_TOKEN, then run the checks again.", role: null },
+      ],
+    },
+    {
+      id: "jira", state: "ok", rows: [
+        { name: "jira_auth", status: "OK", detail: "executor authenticated", remedy: "", role: "executor" },
+        { name: "jira_auth", status: "OK", detail: "assigner authenticated", remedy: "", role: "assigner" },
+      ],
+    },
+    { id: "healthcheck", state: "fail", rows: [{ name: "executor", status: "FAIL", detail: "exit 1: 1 FAIL, 0 WARN", remedy: "", role: "executor" }] },
+  ],
+};
+
+const SECRETS: Secrets = {
+  path: ".jst/jira-sdlc-tools.local.env", exists: true, mode: "0600", private: true, ignored: true, tracked: false,
+  keys: setupApi.LOCAL_KEYS.map((key) => ({ key, state: key === "GITHUB_PAT_TOKEN" ? "placeholder" : "unset", secret: key.endsWith("TOKEN") })),
+};
+
+const SETUP: Setup = {
+  checkout_present: true,
+  jst_present: true,
+  plugin_problem: null,
+  check: CHECK,
+  actions: { base_branch: null, workflow_trial: null },
+  secrets: SECRETS,
+  team_config: {
+    path: ".jst/jira-sdlc-tools.env", exists: true, submodules: [], branches: ["development", "main"],
+    remote_branches: ["development", "main"], uncommitted: [],
+    values: {
+      PROJECT_KEY: "DEM", DEFAULT_BASE_BRANCH: "development", PRODUCTION_BRANCH: "main", STATUS_TODO: "To Do",
+      STATUS_IN_PROGRESS: "In Progress", STATUS_IN_REVIEW: "In Review", STATUS_DONE: "Done", JST_MEMBERS: [],
+    },
+  },
+};
+
+function arrange(session = STAFF, setup: Setup = SETUP) {
+  vi.mocked(authApi.getSession).mockResolvedValue(session);
+  vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
+  vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
+  vi.mocked(setupApi.getSetup).mockResolvedValue(setup);
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("the Setup tab", () => {
+  it("shows statuscheck's rows by section, a failing row's remedy open, and passes axe", async () => {
+    arrange();
+    renderApp("/projects/demo/setup");
+    const github = await screen.findByTestId("setup-section-github");
+    expect(screen.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true");
+    expect(within(github).getByTestId("setup-row-gh_auth-remedy")).toHaveTextContent("set GITHUB_PAT_TOKEN");
+    // A passing section starts folded; opening it shows each role's row.
+    await userEvent.click(screen.getByRole("button", { name: /3 · Jira/ }));
+    expect(screen.getByTestId("setup-row-jira_auth-assigner")).toHaveTextContent("as Assigner");
+    expect(screen.getByTestId("setup-check-meta")).toHaveTextContent("f8f30ede9a");
+    expect(screen.getByTestId("setup-secret-GITHUB_PAT_TOKEN-state")).toHaveTextContent("Template placeholder");
+    await expectNoAxeViolations(screen.getByTestId("setup-checklist").parentElement!);
+  });
+
+  it("is read-only without a staff session", async () => {
+    arrange(ANON);
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-read-only")).toBeInTheDocument();
+    expect(screen.queryByTestId("setup-run-check")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("setup-secrets-save")).not.toBeInTheDocument();
+    expect(screen.getByTestId("setup-secret-JIRA_EXECUTOR_TOKEN-input")).toBeDisabled();
+  });
+
+  it("queues a check and follows it until it is done", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    arrange(STAFF, { ...SETUP, check: null });
+    vi.mocked(setupApi.requestCheck).mockResolvedValue({ ...CHECK, status: "queued", finished: null, sections: [] });
+    vi.mocked(setupApi.getCheck).mockResolvedValue(CHECK);
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-check-none")).toBeInTheDocument();
+    await userEvent.click(await screen.findByTestId("setup-run-check"));
+    expect(await screen.findByTestId("setup-check-status")).toHaveTextContent("Queued");
+    expect(screen.getByTestId("setup-run-check")).toBeDisabled();
+    await act(async () => {
+      vi.advanceTimersByTime(CHECK_POLL_MS);
+    });
+    await waitFor(() => expect(screen.getByTestId("setup-check-status")).toHaveTextContent("Checked"));
+    expect(setupApi.getCheck).toHaveBeenCalledWith("demo");
+    expect(screen.getByTestId("setup-section-github")).toBeInTheDocument();
+  });
+
+  it("names the plugin problem and doesn't offer a run", async () => {
+    arrange(STAFF, { ...SETUP, plugin_problem: "the plugin predates JST-331 (no gh.sh)" });
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-plugin-problem")).toHaveTextContent("JST-331");
+    expect(screen.getByTestId("setup-run-check")).toBeDisabled();
+  });
+});
+
+describe("the secrets form", () => {
+  it("sends only the filled keys, then forgets the value and shows the key as set", async () => {
+    arrange();
+    vi.mocked(setupApi.writeSecrets).mockResolvedValue({
+      ...SECRETS, keys: SECRETS.keys.map((k) => (k.key === "JIRA_EXECUTOR_TOKEN" ? { ...k, state: "set" } : k)),
+    });
+    renderApp("/projects/demo/setup");
+    const input = await screen.findByTestId("setup-secret-JIRA_EXECUTOR_TOKEN-input");
+    expect(input).toHaveAttribute("type", "password");
+    expect(screen.getByTestId("setup-secrets-save")).toBeDisabled();
+    await userEvent.type(input, "tok-123");
+    await userEvent.click(screen.getByTestId("setup-secrets-save"));
+    expect(setupApi.writeSecrets).toHaveBeenCalledWith("demo", { JIRA_EXECUTOR_TOKEN: "tok-123" });
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(screen.getByTestId("setup-secret-JIRA_EXECUTOR_TOKEN-state")).toHaveTextContent("Set");
+    expect(document.body.innerHTML).not.toContain("tok-123");
+  });
+
+  it("shows a refusal under its field", async () => {
+    arrange();
+    vi.mocked(setupApi.writeSecrets).mockRejectedValue(
+      new ApiError(400, "some values were refused", { error: "some values were refused", fields: { WORKTREES_DIR: "must be an absolute path" } }),
+    );
+    renderApp("/projects/demo/setup");
+    await userEvent.type(await screen.findByTestId("setup-secret-WORKTREES_DIR-input"), "relative/dir");
+    await userEvent.click(screen.getByTestId("setup-secrets-save"));
+    expect(await screen.findByText("must be an absolute path")).toBeInTheDocument();
+    expect(screen.getByTestId("setup-secrets-error")).toHaveTextContent("some values were refused");
+  });
+});
+
+describe("the team config form", () => {
+  it("saves the edited values", async () => {
+    arrange();
+    vi.mocked(setupApi.writeTeamConfig).mockImplementation(async (_slug, values) => ({ ...SETUP.team_config!, values }));
+    renderApp("/projects/demo/setup");
+    const todo = await screen.findByRole("textbox", { name: "STATUS_TODO" });
+    expect(screen.getByTestId("setup-team-save")).toBeDisabled();
+    await userEvent.clear(todo);
+    await userEvent.type(todo, "Backlog");
+    await userEvent.click(screen.getByTestId("setup-team-save"));
+    expect(setupApi.writeTeamConfig).toHaveBeenCalledWith("demo", expect.objectContaining({ STATUS_TODO: "Backlog", PROJECT_KEY: "DEM" }));
+    await waitFor(() => expect(screen.getByTestId("setup-team-save")).toBeDisabled());
+  });
+});
+
+describe("registering a project", () => {
+  it("is offered to staff, inspects the path, then opens the new project's Setup tab", async () => {
+    arrange();
+    vi.mocked(setupApi.inspectRepo).mockResolvedValue({
+      repo_path: "/src/new-app", origin: "git@github.com:me/new-app.git", branches: ["development", "main"],
+      current_branch: "development", submodules: [], registered: null,
+      jst: { present: false, team_config: null, local_env_present: false },
+      suggested: { slug: "new-app", name: "New App", jira_key: "" },
+    });
+    vi.mocked(setupApi.registerProject).mockResolvedValue({ ...PROJECT, slug: "new-app", name: "New App" });
+    const { router } = renderApp("/projects");
+    await userEvent.click(await screen.findByTestId("projects-register"));
+    const dialog = await screen.findByRole("dialog", { name: "Register a project" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Path" }), "/src/new-app/");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Look at it" }));
+    expect(setupApi.inspectRepo).toHaveBeenCalledWith("/src/new-app/");
+    expect(await within(dialog).findByRole("textbox", { name: "Slug" })).toHaveValue("new-app");
+    expect(within(dialog).getByTestId("register-facts")).toHaveTextContent("absent: the Setup tab writes it");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Jira project key" }), "nap");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Register" }));
+    expect(setupApi.registerProject).toHaveBeenCalledWith({ slug: "new-app", name: "New App", repo_path: "/src/new-app", jira_key: "NAP" });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects/new-app/setup"));
+  });
+
+  it("says when the checkout is registered already, and asks the anonymous to sign in", async () => {
+    arrange();
+    vi.mocked(setupApi.inspectRepo).mockResolvedValue({
+      repo_path: "/src/demo", origin: "", branches: [], current_branch: "", submodules: [],
+      jst: { present: true, team_config: null, local_env_present: true },
+      registered: { slug: "demo", name: "Demo" }, suggested: { slug: "demo-2", name: "Demo", jira_key: "" },
+    });
+    renderApp("/projects");
+    await userEvent.click(await screen.findByTestId("projects-register"));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Path" }), "/src/demo");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Look at it" }));
+    expect(await within(dialog).findByTestId("register-taken")).toHaveTextContent("registered already");
+    expect(within(dialog).getByRole("button", { name: "Register" })).toBeDisabled();
+  });
+
+  it("asks an anonymous reader to sign in instead", async () => {
+    arrange(ANON);
+    renderApp("/projects");
+    expect(await screen.findByTestId("projects-sign-in")).toHaveAttribute("href", "/login?next=%2Fprojects");
+    expect(screen.queryByTestId("projects-register")).not.toBeInTheDocument();
+  });
+});
+
+describe("reading the board (jst-install 3b)", () => {
+  it("offers the board's statuses and won't save one the board lacks", async () => {
+    arrange();
+    vi.mocked(setupApi.getJiraProjects).mockResolvedValue({ projects: [{ key: "DEM", name: "Demo", type: "software/next-gen" }] });
+    vi.mocked(setupApi.getJiraStatuses).mockResolvedValue({
+      key: "DEM", issue_types: ["Task"],
+      statuses: [{ name: "Backlog", category: "new" }, { name: "In Progress", category: "indeterminate" },
+                 { name: "In Review", category: "indeterminate" }, { name: "Done", category: "done" }],
+    });
+    vi.mocked(setupApi.writeTeamConfig).mockImplementation(async (_slug, values) => ({ ...SETUP.team_config!, values }));
+    renderApp("/projects/demo/setup");
+    await userEvent.click(await screen.findByTestId("setup-team-read-jira"));
+    expect(await screen.findByTestId("setup-team-board-state")).toHaveTextContent("DEM's board: 4 statuses.");
+    expect(setupApi.getJiraStatuses).toHaveBeenCalledWith("demo", "DEM");
+    // "To Do" was the file's value, but this board has none.
+    expect(screen.getByText("Not a status on DEM's board (names match exactly).")).toBeInTheDocument();
+    const todo = screen.getByRole("combobox", { name: "STATUS_TODO" });
+    await userEvent.clear(todo);
+    await userEvent.click(todo);
+    await userEvent.click(await screen.findByRole("option", { name: "Backlog" }));
+    expect(screen.queryByText(/Not a status on/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("setup-team-save"));
+    expect(setupApi.writeTeamConfig).toHaveBeenCalledWith("demo", expect.objectContaining({ STATUS_TODO: "Backlog" }));
+  });
+
+  it("falls back to typing when Jira can't be read", async () => {
+    arrange();
+    vi.mocked(setupApi.getJiraProjects).mockRejectedValue(new ApiError(502, "jira.sh exited 3: HTTP 401", { error: "jira.sh exited 3: HTTP 401" }));
+    renderApp("/projects/demo/setup");
+    await userEvent.click(await screen.findByTestId("setup-team-read-jira"));
+    expect(await screen.findByTestId("setup-team-board-error")).toHaveTextContent("HTTP 401");
+    expect(screen.getByRole("textbox", { name: "STATUS_TODO" })).toBeEnabled();
+  });
+});
+
+const action = (over: Partial<SetupAction>): SetupAction => ({
+  id: 3, kind: "base_branch", status: "queued", requested_by: "ada", created: "2026-11-24T10:00:00Z", started: null,
+  finished: null, params: {}, results: {}, error: "", ...over,
+});
+
+describe("the base branch (jst-install 2b)", () => {
+  it("asks before pushing, then follows the run until the branch is there", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    arrange(STAFF, { ...SETUP, team_config: { ...SETUP.team_config!, remote_branches: ["main"] } });
+    vi.mocked(setupApi.requestAction).mockResolvedValue(action({ params: { base: "development", production: "main", remote: "origin" } }));
+    vi.mocked(setupApi.getActions).mockResolvedValue({
+      workflow_trial: null,
+      base_branch: action({
+        status: "done", finished: "2026-11-24T10:00:09Z", params: { base: "development", production: "main", remote: "origin" },
+        results: { steps: [{ id: "probe", outcome: "done", detail: "origin lacks development" }, { id: "push", outcome: "done", detail: "development pushed to origin" }] },
+      }),
+    });
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-branch")).toHaveTextContent("The base branch development is missing");
+    await userEvent.click(screen.getByRole("button", { name: "Push development to origin…" }));
+    const confirm = await screen.findByRole("dialog", { name: "Set up the branch development?" });
+    expect(confirm).toHaveTextContent("pre-push hook runs");
+    expect(setupApi.requestAction).not.toHaveBeenCalled();
+    await userEvent.click(within(confirm).getByRole("button", { name: "Go ahead" }));
+    expect(setupApi.requestAction).toHaveBeenCalledWith("demo", "base_branch");
+    await act(async () => {
+      vi.advanceTimersByTime(ACTION_POLL_MS);
+    });
+    await waitFor(() => expect(screen.getByTestId("setup-branch")).toHaveTextContent("development is ready, here and on origin"));
+    expect(screen.getByTestId("setup-branch-step-push")).toHaveTextContent("Pushed");
+  });
+
+  it("says nothing while the branch is there", async () => {
+    arrange();
+    renderApp("/projects/demo/setup");
+    await screen.findByTestId("setup-team");
+    expect(screen.queryByTestId("setup-branch")).not.toBeInTheDocument();
+  });
+});
+
+describe("the workflow trial (jst-install 3d)", () => {
+  it("asks first, then shows each status's outcome and the verified deletion", async () => {
+    arrange();
+    vi.mocked(setupApi.requestAction).mockResolvedValue(action({
+      kind: "workflow_trial", status: "done", finished: "2026-11-24T10:01:00Z",
+      results: {
+        issue_type: "Task", issue_key: "DEM-77", deleted: true,
+        steps: [
+          { key: "STATUS_TODO", status: "To Do", outcome: "already", detail: "" },
+          { key: "STATUS_IN_PROGRESS", status: "In Progress", outcome: "moved", detail: "" },
+          { key: "STATUS_IN_REVIEW", status: "In Review", outcome: "not_offered", detail: "jira: no transition" },
+          { key: "STATUS_DONE", status: "Done", outcome: "moved", detail: "" },
+        ],
+      },
+    }));
+    renderApp("/projects/demo/setup");
+    await userEvent.click(await screen.findByTestId("setup-trial-run"));
+    const confirm = await screen.findByRole("dialog", { name: "Try the workflow on DEM's board?" });
+    expect(confirm).toHaveTextContent("teammates may see it");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Run the trial" }));
+    expect(setupApi.requestAction).toHaveBeenCalledWith("demo", "workflow_trial");
+    expect(await screen.findByTestId("setup-trial-step-STATUS_IN_REVIEW")).toHaveAttribute("data-outcome", "not_offered");
+    expect(screen.getByTestId("setup-trial-meta")).toHaveTextContent("DEM-77");
+    expect(screen.getByTestId("setup-trial-deleted")).toHaveTextContent("Deleted, and checked gone");
+    expect(screen.getByTestId("setup-trial-not-offered")).toBeInTheDocument();
+  });
+
+  it("waits for a saved team config", async () => {
+    arrange(STAFF, { ...SETUP, team_config: { ...SETUP.team_config!, exists: false } });
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-trial-run")).toBeDisabled();
+    expect(screen.getByTestId("setup-trial")).toHaveTextContent("Save the team config");
+  });
+});

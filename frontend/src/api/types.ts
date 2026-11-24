@@ -20,6 +20,9 @@ export type Project = {
   jira_key: string;
   jira_url: string;
   statuses: string[];
+  /** `submodules` when the team config names members (`JST_MEMBERS`). */
+  kind: "single" | "submodules";
+  members: string[];
   remote: string;
   default_base_branch: string;
   production_branch: string;

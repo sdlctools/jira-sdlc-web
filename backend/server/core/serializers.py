@@ -9,7 +9,7 @@ class ProjectSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
         fields = [
-            "id", "slug", "name", "repo_path", "jira_key", "jira_url", "statuses", "remote",
+            "id", "slug", "name", "repo_path", "jira_key", "jira_url", "statuses", "kind", "members", "remote",
             "default_base_branch", "production_branch", "current_branch", "tip_sha", "commit_count",
             "collects_conversations", "imported_at", "synced_at", "jira_synced_at", "jira_full_synced_at",
             "conversations_synced_at", "counts",

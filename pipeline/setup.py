@@ -1,0 +1,116 @@
+"""Onboarding's runs: a queued statuscheck, and a newly registered project's first syncs.
+
+The app queues rows (``StatusCheck``, a ``Project`` never synced); the ``setup_queue`` sensor
+launches one run per row, its ``run_key`` making each launch happen once. Each op only calls a
+``core`` function.
+
+| job | launched by | what |
+| -- | -- | -- |
+| ``statuscheck`` | a queued ``StatusCheck`` | ``statuscheck.sh`` per role in the project's checkout (``core.statuscheck.run_check``) |
+| ``sync_project`` | a registered project with no sync yet | git, then Jira (with a key), then its Claude Code conversations |
+| ``setup_action`` | a queued ``SetupAction`` | a step a human confirmed: the base branch, the workflow trial (``core.setup_actions.run_action``) |
+"""
+
+from dagster import (
+    DefaultSensorStatus,
+    Failure,
+    OpExecutionContext,
+    RunRequest,
+    SensorEvaluationContext,
+    job,
+    op,
+    sensor,
+)
+
+from . import django_env
+
+
+@op(config_schema={"check_id": int})
+def run_statuscheck(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.statuscheck import run_check
+
+    result = run_check(context.op_config["check_id"])
+    context.log.info(str(result))
+    return result
+
+
+@op(config_schema={"slug": str})
+def sync_one_project(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.conversation_sync import sync_project_conversations
+    from core.git_sync import GitError, sync_project_git
+    from core.jira_sync import JiraError, sync_project_jira
+    from core.models import Project
+
+    project = Project.objects.get(slug=context.op_config["slug"])
+    steps = [("git", sync_project_git, GitError), ("conversations", sync_project_conversations, OSError)]
+    if project.jira_key:
+        steps.insert(1, ("jira", sync_project_jira, JiraError))
+    results, failed = {}, []
+    for name, sync, errors in steps:
+        try:
+            results[name] = sync(project)
+        except errors as exc:
+            context.log.warning(f"{project.slug} {name}: {exc}")
+            results[name] = {"error": str(exc)}
+            failed.append(name)
+        project.refresh_from_db()
+    context.log.info(str(results))
+    if failed:
+        raise Failure(f"{project.slug}: {', '.join(failed)} failed", metadata={"results": str(results)})
+    return results
+
+
+@op(config_schema={"action_id": int})
+def run_setup_action(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.setup_actions import run_action
+
+    result = run_action(context.op_config["action_id"])
+    context.log.info(str(result))
+    return result
+
+
+@job(tags={"jsw/kind": "setup-action"})
+def setup_action():
+    run_setup_action()
+
+
+@job(tags={"jsw/kind": "statuscheck"})
+def statuscheck():
+    run_statuscheck()
+
+
+@job(tags={"jsw/kind": "sync-project"})
+def sync_project():
+    sync_one_project()
+
+
+@sensor(jobs=[statuscheck, sync_project, setup_action], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
+def setup_queue(context: SensorEvaluationContext):
+    django_env.setup()
+    from django.db import close_old_connections
+
+    from core.models import Project, SetupAction, StatusCheck
+
+    close_old_connections()
+    try:
+        for check_id in StatusCheck.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
+            yield RunRequest(
+                run_key=f"statuscheck-{check_id}", job_name="statuscheck",
+                run_config={"ops": {"run_statuscheck": {"config": {"check_id": check_id}}}},
+            )
+        for action_id in SetupAction.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
+            yield RunRequest(
+                run_key=f"setup-action-{action_id}", job_name="setup_action",
+                run_config={"ops": {"run_setup_action": {"config": {"action_id": action_id}}}},
+            )
+        # Registered here and never synced (an imported project has its history already).
+        for pk, slug in Project.objects.filter(synced_at__isnull=True, imported_at__isnull=True).values_list("pk", "slug"):
+            yield RunRequest(
+                run_key=f"first-sync-{pk}", job_name="sync_project",
+                run_config={"ops": {"sync_one_project": {"config": {"slug": slug}}}},
+            )
+    finally:
+        close_old_connections()

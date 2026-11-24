@@ -123,3 +123,10 @@ JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
 JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
+# The Setup tab's checklist (core/statuscheck.py): needs a statuscheck from JST-331 on, never the
+# installed copy under ~/.claude/plugins/cache/ (it lags the checkout).
+JSW_STATUSCHECK_SH = Path(os.environ.get(
+    "JSW_STATUSCHECK_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/statuscheck.sh")))
+# The placeholder file a project's first .jst/jira-sdlc-tools.local.env starts from (core/jst_config.py).
+JSW_LOCAL_ENV_TEMPLATE = Path(os.environ.get(
+    "JSW_LOCAL_ENV_TEMPLATE", str(JSW_PLUGIN_ROOT / "skills/_shared/templates/jira-sdlc-tools.local.env.example")))

@@ -6,8 +6,8 @@ Two kinds of rows:
   ``Commit``, ``JiraIssue``, ``JiraStatusChange``, ``Conversation``,
   ``SessionCost``): what Jira, git and the assistants' transcripts say. Written
   only by the import and the sync jobs; Jira and git stay the system of record.
-- **The app's own rows** (``Event``, later instances and runs): the system of
-  record for what the app itself does.
+- **The app's own rows** (``Event``, ``StatusCheck``, ``SetupAction``, later instances and runs): the
+  system of record for what the app itself does.
 
 Unmeasured is not zero: a conversation metric the profiler could not read is
 null, never 0 (the GitHub Web Viewer's rule, kept).
@@ -17,7 +17,14 @@ from django.db import models
 
 
 class Project(models.Model):
-    """One repository managed with the jira-sdlc plugin."""
+    """One repository managed with the jira-sdlc plugin.
+
+    Its config fields (``jira_key``, the branches, ``statuses``, ``members``) mirror the project's
+    ``.jst/jira-sdlc-tools.env``: refreshed from that file on registration, after the app writes
+    it, and on every git sync (``core.jst_config.config_fields``).
+    """
+
+    KINDS = [("single", "single repository"), ("submodules", "submodules (JST_MEMBERS)")]
 
     slug = models.SlugField(max_length=80, unique=True)
     name = models.CharField(max_length=200)
@@ -26,6 +33,8 @@ class Project(models.Model):
     jira_key = models.CharField(max_length=20, blank=True)
     jira_url = models.CharField(max_length=300, blank=True, help_text="the site's browse host")
     statuses = models.JSONField(default=list, blank=True, help_text="the board's workflow statuses")
+    kind = models.CharField(max_length=20, choices=KINDS, default="single")
+    members = models.JSONField(default=list, blank=True, help_text="JST_MEMBERS: the member submodules' paths")
     # git
     remote = models.CharField(max_length=500, blank=True)
     default_base_branch = models.CharField(max_length=200, blank=True)
@@ -287,6 +296,76 @@ class ImportRun(models.Model):
 
     class Meta:
         ordering = ["-started"]
+
+
+class StatusCheck(models.Model):
+    """One run of the plugin's ``statuscheck.sh`` in a project's main checkout, once per role.
+
+    The Setup tab's checklist (docs/architecture.md §8): the app shows statuscheck's own rows and
+    remedies, it never decides a check itself. Queued by a human or by registration, run by
+    Dagster (``pipeline/setup.py``) through ``core.statuscheck.run_check``.
+
+    ``results`` holds, per role, the script's exit code, its rows (``name``, ``status``,
+    ``detail``, ``remedy``) and its title. A role whose run failed to produce a table carries an
+    ``error`` instead. ``status`` is ``failed`` only when no role produced a table; FAIL rows are
+    a finished check's worklist, not a failure of the check.
+    """
+
+    STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="status_checks")
+    status = models.CharField(max_length=20, choices=STATUSES, default="queued")
+    requested_by = models.CharField(max_length=40, blank=True, help_text="registration, or the staff user's name")
+    created = models.DateTimeField(auto_now_add=True)
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    plugin_root = models.CharField(max_length=500, blank=True)
+    plugin_sha = models.CharField(max_length=40, blank=True, help_text="the plugin checkout's HEAD, when it is one")
+    results = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["project", "-created"]
+        indexes = [models.Index(fields=["status"])]
+
+    def __str__(self):
+        return f"{self.project.slug} statuscheck {self.pk} {self.status}"
+
+
+class SetupAction(models.Model):
+    """A setup step the app does for a human who confirmed it (docs/architecture.md §8), run by Dagster.
+
+    - ``base_branch`` (jst-install 2b): create ``DEFAULT_BASE_BRANCH`` from ``PRODUCTION_BRANCH``
+      in the main checkout (never switching it) and push it to origin.
+    - ``workflow_trial`` (jst-install 3d): one scratch issue on the board, walked through the four
+      configured statuses, then deleted and the deletion verified.
+
+    ``params`` is what the human confirmed (the branch names, the key and statuses), so the run does
+    exactly that even if the team config changes meanwhile; ``results`` is what happened, step by
+    step. ``failed`` means it could not finish (and says what it left behind); a transition the
+    workflow doesn't offer is a finding, not a failure.
+    """
+
+    KINDS = [("base_branch", "create the base branch"), ("workflow_trial", "workflow trial")]
+    STATUSES = StatusCheck.STATUSES
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="setup_actions")
+    kind = models.CharField(max_length=30, choices=KINDS)
+    status = models.CharField(max_length=20, choices=STATUSES, default="queued")
+    requested_by = models.CharField(max_length=40, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    params = models.JSONField(default=dict, blank=True)
+    results = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["project", "-created"]
+        indexes = [models.Index(fields=["status"])]
+
+    def __str__(self):
+        return f"{self.project.slug} {self.kind} {self.pk} {self.status}"
 
 
 class Event(models.Model):

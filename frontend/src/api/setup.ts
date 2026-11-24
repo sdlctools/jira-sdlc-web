@@ -1,0 +1,177 @@
+/**
+ * Onboarding (docs/architecture.md §8, slice 1): register a project, its team config, its
+ * write-only secrets and the statuscheck checklist (`backend/server/core/setup_views.py`).
+ * Every write needs a staff session; a secret's value is sent, never received.
+ */
+import { ApiError, apiRequest } from "./client";
+import type { Project } from "./types";
+
+const send = (method: "POST" | "PUT", body?: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+const at = (slug: string, rest: string) => `/projects/${encodeURIComponent(slug)}/${rest}`;
+
+/** The team file's keys (`.jst/jira-sdlc-tools.env`); `JST_MEMBERS` is a list of submodule paths. */
+export const TEAM_KEYS = [
+  "PROJECT_KEY",
+  "DEFAULT_BASE_BRANCH",
+  "PRODUCTION_BRANCH",
+  "STATUS_TODO",
+  "STATUS_IN_PROGRESS",
+  "STATUS_IN_REVIEW",
+  "STATUS_DONE",
+] as const;
+export type TeamKey = (typeof TEAM_KEYS)[number];
+export type TeamConfigValues = Record<TeamKey, string> & { JST_MEMBERS: string[] };
+
+/** The local file's keys (`.jst/jira-sdlc-tools.local.env`), in the form's order. */
+export const LOCAL_KEYS = [
+  "WORKTREES_DIR",
+  "JIRA_ACCOUNT_URL",
+  "GITHUB_PAT_TOKEN",
+  "JIRA_ASSIGNER_EMAIL",
+  "JIRA_ASSIGNER_TOKEN",
+  "JIRA_EXECUTOR_EMAIL",
+  "JIRA_EXECUTOR_TOKEN",
+  "JIRA_REVIEWER_EMAIL",
+  "JIRA_REVIEWER_TOKEN",
+] as const;
+export type LocalKey = (typeof LOCAL_KEYS)[number];
+
+export type Submodule = { name: string; path: string; url: string; branch: string };
+
+export type Inspection = {
+  repo_path: string;
+  origin: string;
+  branches: string[];
+  current_branch: string;
+  submodules: Submodule[];
+  jst: { present: boolean; team_config: TeamConfigValues | null; local_env_present: boolean };
+  registered: { slug: string; name: string } | null;
+  suggested: { slug: string; name: string; jira_key: string };
+};
+
+export type TeamConfig = {
+  path: string;
+  exists: boolean;
+  values: TeamConfigValues;
+  submodules: string[];
+  branches: string[];
+  /** The branches origin has, as last fetched (`refs/remotes/origin/*`): no network call. */
+  remote_branches: string[];
+  /** `git status --porcelain` lines for `.jst/`: what is still uncommitted there. */
+  uncommitted: string[];
+};
+
+/** `set` (a value of the user's), `placeholder` (still the plugin template's), `unset`. Never the value. */
+export type SecretState = "set" | "placeholder" | "unset";
+
+export type Secrets = {
+  path: string;
+  exists: boolean;
+  /** Octal, `"0600"`; null without the file. */
+  mode: string | null;
+  private: boolean;
+  ignored: boolean;
+  tracked: boolean;
+  keys: { key: LocalKey; state: SecretState; secret: boolean }[];
+};
+
+export type CheckRowStatus = "OK" | "FAIL" | "WARN" | "INFO";
+export type CheckRow = { name: string; status: CheckRowStatus; detail: string; remedy: string; role: string | null };
+export type SectionId = "tooling" | "github" | "jira" | "healthcheck" | "issue" | "other";
+export type SectionState = "ok" | "warn" | "fail" | "unchecked" | "info";
+export type CheckSection = { id: SectionId; state: SectionState; rows: CheckRow[] };
+
+export type StatusCheck = {
+  id: number;
+  status: "queued" | "running" | "done" | "failed";
+  requested_by: string;
+  created: string;
+  started: string | null;
+  finished: string | null;
+  plugin_root: string;
+  plugin_sha: string;
+  error: string;
+  titles: Record<string, string>;
+  sections: CheckSection[];
+};
+
+/** A setup step the app does once a human confirms it (`core/setup_actions.py`), run by Dagster. */
+export type SetupActionKind = "base_branch" | "workflow_trial";
+
+export type BaseBranchStep = { id: "probe" | "track" | "create" | "push"; outcome: "done" | "failed"; detail: string };
+export type TrialStep = { key: string; status: string; outcome: "already" | "moved" | "not_offered" | "error"; detail: string };
+
+export type SetupAction = {
+  id: number;
+  kind: SetupActionKind;
+  status: "queued" | "running" | "done" | "failed";
+  requested_by: string;
+  created: string;
+  started: string | null;
+  finished: string | null;
+  /** What the human confirmed: `{base, production, remote}`, or `{key, statuses: [{key, name}]}`. */
+  params: { base?: string; production?: string; remote?: string; key?: string; statuses?: { key: string; name: string }[] };
+  /** What happened: the branch's steps, or the trial's issue, steps and deletion. */
+  results: { steps?: (BaseBranchStep | TrialStep)[]; issue_type?: string; issue_key?: string; deleted?: boolean; delete_detail?: string };
+  error: string;
+};
+
+export type SetupActions = Record<SetupActionKind, SetupAction | null>;
+
+/** jst-install 3b: the board's own answers (`core/jira_board.py`). */
+export type JiraProject = { key: string; name: string; type: string };
+export type BoardStatus = { name: string; category: string };
+export type Board = { key: string; statuses: BoardStatus[]; issue_types: string[] };
+
+export type Setup = {
+  checkout_present: boolean;
+  jst_present: boolean;
+  team_config: TeamConfig | null;
+  secrets: Secrets | null;
+  check: StatusCheck | null;
+  actions: SetupActions;
+  /** Why the plugin's statuscheck can't run here (missing, or before JST-331); null when it can. */
+  plugin_problem: string | null;
+};
+
+/** A refusal's per-field reasons (`{"error": …, "fields": {KEY: reason}}`); English, shown as data. */
+export type FieldErrors = Partial<Record<string, string>>;
+
+/** The per-field reasons a refusal carried, or none. */
+export function fieldErrors(cause: unknown): FieldErrors {
+  const body = cause instanceof ApiError ? (cause.body as { fields?: unknown } | null) : null;
+  const fields = body?.fields;
+  if (fields === null || typeof fields !== "object") return {};
+  return Object.fromEntries(Object.entries(fields).filter(([, v]) => typeof v === "string")) as FieldErrors;
+}
+
+export const inspectRepo = (path: string) => apiRequest<Inspection>("/projects/inspect/", send("POST", { path }));
+
+export const registerProject = (body: { slug: string; name: string; repo_path: string; jira_key: string }) =>
+  apiRequest<Project>("/projects/register/", send("POST", body));
+
+export const getSetup = (slug: string) => apiRequest<Setup>(at(slug, "setup/"));
+
+export const getCheck = (slug: string) => apiRequest<StatusCheck | null>(at(slug, "setup/check/"));
+
+export const requestCheck = (slug: string) => apiRequest<StatusCheck>(at(slug, "setup/check/"), send("POST"));
+
+export const writeTeamConfig = (slug: string, values: TeamConfigValues) =>
+  apiRequest<TeamConfig>(at(slug, "setup/team-config/"), send("PUT", values));
+
+export const writeSecrets = (slug: string, values: Partial<Record<LocalKey, string>>) =>
+  apiRequest<Secrets>(at(slug, "setup/secrets/"), send("POST", values));
+
+export const getJiraProjects = (slug: string) => apiRequest<{ projects: JiraProject[] }>(at(slug, "setup/jira-projects/"));
+
+export const getJiraStatuses = (slug: string, key: string) =>
+  apiRequest<Board>(at(slug, `setup/jira-statuses/?key=${encodeURIComponent(key)}`));
+
+export const getActions = (slug: string) => apiRequest<SetupActions>(at(slug, "setup/actions/"));
+
+export const requestAction = (slug: string, kind: SetupActionKind) =>
+  apiRequest<SetupAction>(at(slug, "setup/actions/"), send("POST", { kind }));

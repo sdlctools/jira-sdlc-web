@@ -1,0 +1,181 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+
+import { refusalText } from "../../api/client";
+import {
+  getCheck,
+  requestCheck,
+  type CheckRow,
+  type CheckRowStatus,
+  type CheckSection,
+  type SectionState,
+  type StatusCheck,
+} from "../../api/setup";
+import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
+import { ExpandableRow, type ExpandableRowTone } from "../../design-system/components/lists";
+
+/** How often a queued or running check is asked again. */
+export const CHECK_POLL_MS = 3000;
+
+const ROW_STATE: Record<CheckRowStatus, StateBadgeState> = { OK: "done", FAIL: "failed", WARN: "waiting", INFO: "idle" };
+const SECTION_STATE: Record<SectionState, StateBadgeState> = { ok: "done", fail: "failed", warn: "waiting", unchecked: "idle", info: "idle" };
+const SECTION_TONE: Record<SectionState, ExpandableRowTone> = { ok: "success", fail: "error", warn: "warning", unchecked: "neutral", info: "neutral" };
+const CHECK_STATE: Record<StatusCheck["status"], StateBadgeState> = { queued: "waiting", running: "running", done: "done", failed: "failed" };
+
+type Props = { slug: string; initial: StatusCheck | null; staff: boolean; canRun: boolean };
+
+/**
+ * **The checklist is statuscheck**: its rows, grouped into `jst-install`'s four sections (and the
+ * rows about running an issue, apart), each FAIL row with the script's own remedy under it. The app
+ * judges nothing itself. A check runs in Dagster; while it is queued or running this asks again.
+ */
+export default function SetupChecklist({ slug, initial, staff, canRun }: Props) {
+  const { t, i18n } = useTranslation();
+  const [check, setCheck] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const live = check?.status === "queued" || check?.status === "running";
+
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => {
+      getCheck(slug).then(setCheck, () => undefined);
+    }, CHECK_POLL_MS);
+    return () => clearInterval(timer);
+  }, [live, slug]);
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setCheck(await requestCheck(slug));
+    } catch (cause) {
+      setError(refusalText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const when = (v: string | null) => (v === null ? "" : new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)));
+
+  return (
+    <Box component="section" aria-labelledby="setup-checklist-title" data-testid="setup-checklist">
+      <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap", mb: 1 }}>
+        <Typography variant="h6" component="h2" id="setup-checklist-title">{t("setup.checklist.title")}</Typography>
+        {check !== null && (
+          <StateBadge state={CHECK_STATE[check.status]} label={t(`setup.checklist.status.${check.status}`)} testId="setup-check-status" />
+        )}
+        <Box sx={{ flexGrow: 1 }} />
+        {staff && (
+          <Button
+            variant="outlined"
+            startIcon={<PlayArrowRoundedIcon />}
+            onClick={() => void run()}
+            disabled={busy || live || !canRun}
+            data-testid="setup-run-check"
+          >
+            {t("setup.checklist.run")}
+          </Button>
+        )}
+      </Stack>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>{t("setup.checklist.intro")}</Typography>
+      {error !== null && (
+        <InlineAlert severity="error" title={t("setup.checklist.refused")} testId="setup-check-refused">
+          <span dir="auto">{error}</span>
+        </InlineAlert>
+      )}
+      {check === null ? (
+        <Typography sx={{ color: "text.secondary" }} data-testid="setup-check-none">{t("setup.checklist.none")}</Typography>
+      ) : (
+        <Stack sx={{ gap: 1 }}>
+          <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid="setup-check-meta">
+            {check.finished !== null
+              ? t("setup.checklist.finished", { when: when(check.finished) })
+              : live
+                ? t(`setup.checklist.live.${check.status}`)
+                : ""}
+            {check.plugin_sha !== "" && (
+              <>
+                {" · "}
+                {t("setup.checklist.plugin")}{" "}
+                <Box component="code" dir="ltr">{check.plugin_sha.slice(0, 10)}</Box>
+              </>
+            )}
+          </Typography>
+          {check.error !== "" && (
+            <InlineAlert severity="error" title={t("setup.checklist.failed")} testId="setup-check-error">
+              <span dir="auto">{check.error}</span>
+            </InlineAlert>
+          )}
+          {check.sections.map((section) => <Section key={section.id} section={section} />)}
+        </Stack>
+      )}
+    </Box>
+  );
+}
+
+function Section({ section }: { section: CheckSection }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(section.state === "fail" || section.state === "warn");
+  const counts = { fail: 0, warn: 0 };
+  for (const row of section.rows) {
+    if (row.status === "FAIL") counts.fail += 1;
+    if (row.status === "WARN") counts.warn += 1;
+  }
+  return (
+    <ExpandableRow
+      badge={<StateBadge state={SECTION_STATE[section.state]} label={t(`setup.checklist.state.${section.state}`)} variant="icon" testId={`setup-section-${section.id}-state`} />}
+      title={t(`setup.sections.${section.id}.title`)}
+      preview={t(`setup.sections.${section.id}.help`)}
+      trailing={
+        <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`setup-section-${section.id}-counts`}>
+          {section.rows.length === 0 ? t("setup.checklist.noRows") : t("setup.checklist.counts", { rows: section.rows.length, fail: counts.fail, warn: counts.warn })}
+        </Typography>
+      }
+      tone={SECTION_TONE[section.state]}
+      expanded={open}
+      onChange={setOpen}
+      headingLevel={3}
+      testId={`setup-section-${section.id}`}
+    >
+      <Box component="ul" sx={{ listStyle: "none", p: 0, m: 0, display: "flex", flexDirection: "column", gap: 1.5 }}>
+        {section.rows.map((row) => <Row key={`${row.name}:${row.role ?? ""}`} row={row} healthcheck={section.id === "healthcheck"} />)}
+      </Box>
+    </ExpandableRow>
+  );
+}
+
+function Row({ row, healthcheck }: { row: CheckRow; healthcheck: boolean }) {
+  const { t } = useTranslation();
+  const id = `setup-row-${row.name}${row.role && !healthcheck ? `-${row.role}` : ""}`;
+  return (
+    <Box component="li" data-testid={id} data-status={row.status}>
+      <Stack direction="row" sx={{ alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+        <StateBadge state={ROW_STATE[row.status]} label={t(`setup.checklist.row.${row.status}`)} variant="text" size="small" testId={`${id}-status`} />
+        {healthcheck ? (
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>{t(`setup.roles.${row.name}`, { defaultValue: row.name })}</Typography>
+        ) : (
+          <Box component="code" dir="ltr" sx={{ fontWeight: 600, fontSize: "body2.fontSize" }}>{row.name}</Box>
+        )}
+        {row.role !== null && !healthcheck && (
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("setup.checklist.asRole", { role: t(`setup.roles.${row.role}`, { defaultValue: row.role }) })}</Typography>
+        )}
+      </Stack>
+      {row.detail !== "" && (
+        <Typography variant="body2" dir="auto" sx={{ color: "text.secondary", paddingInlineStart: 3.5, overflowWrap: "anywhere" }}>{row.detail}</Typography>
+      )}
+      {row.remedy !== "" && (
+        <Box sx={{ paddingInlineStart: 3.5, mt: 0.5 }}>
+          <InlineAlert severity="warning" dense title={t("setup.checklist.remedy")} testId={`${id}-remedy`}>
+            <span dir="auto">{row.remedy}</span>
+          </InlineAlert>
+        </Box>
+      )}
+    </Box>
+  );
+}

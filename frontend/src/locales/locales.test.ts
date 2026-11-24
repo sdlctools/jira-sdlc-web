@@ -36,8 +36,9 @@ describe("translation catalogs", () => {
 
   it("leave no string untranslated in Hebrew", () => {
     // Language names are written in each catalog's language, so `language.*` differs anyway.
-    // The brand, product names (Git, Jira) and the dash for "not measured" read the same in every language.
-    const identicalOnPurpose = new Set<string>(["app.brandText", "project.tabs.issues", "project.git", "project.jira", "common.notMeasured"]);
+    // The brand, product names (Git, Jira, GitHub, the .jst/ folder) and the dash for "not measured" read the same in every language.
+    const identicalOnPurpose = new Set<string>(["app.brandText", "project.tabs.issues", "project.git", "project.jira", "common.notMeasured",
+      "register.jst", "setup.sections.github.title", "setup.sections.jira.title"]);
     const untranslated = leafKeys(en).filter((key) => !identicalOnPurpose.has(key) && read(en, key) === read(he, key));
     expect(untranslated).toEqual([]);
   });
