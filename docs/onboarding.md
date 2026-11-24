@@ -38,6 +38,7 @@ To get there, onboarding has to learn two things about a project, then produce t
 | D9 | **An instance's database starts empty + migrated** (plus the project's seed or fixtures command, if it has one), unless the survey records that you chose a copy of the main one. |
 | D10 | **Stale instances are reported, never removed automatically**: statuscheck and the web app's sweep list them, and you tear them down (§5). |
 | D11 | **Deferred**: Windows (contract v1 is bash; the hook's `.ps1` twin says "not supported", WSL works), and git-ignored member repos (the survey records the layout and recommends converting to submodules; none of the pilots needs it). |
+| D12 | **One `./stack` per project serves both ControlFreak and jira-sdlc**, with one instance range. The two tools never run at the same time, so they share `INSTANCE_MIN..MAX`; `instance.sh claim` refuses an N whose instance home another checkout still owns (a stopped, not torn-down instance of either tool). No rename, no sub-range. A hook's own instance kind (THS's `.instance.env`) retires when `jst-stack` makes the hook a wrapper. |
 | D8 | **Two skills, `jst-survey` and `jst-stack`**, not one skill with phases (§4). |
 
 ## 3. What we take from where
@@ -292,5 +293,6 @@ up as question cards (headless `AskUserQuestion` through `permit_mcp`).
 
 ## 8. Open questions
 
-None open. Answered on 2026-11-24: setup branches (D5), seeding (D9), stale instances (D10),
-Windows and ignored members (D11), pilots (D7), one or two skills (D8).
+Answered on 2026-11-24: setup branches (D5), seeding (D9), stale instances (D10),
+Windows and ignored members (D11), pilots (D7), one or two skills (D8), two tools on one
+stack (D12).
