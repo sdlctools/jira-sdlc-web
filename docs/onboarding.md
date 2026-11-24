@@ -1,6 +1,8 @@
 # Onboarding, slices 2–6: survey, stack, runs, instances (design)
 
-Status: design, 2026-11-24. Nothing here is built yet. Slice 1 (registration, team config,
+Status: slices 2–3 built 2026-11-24 in the plugin (`feature/onboarding-survey-stack`): `jst-survey`,
+`jst-stack`, `instance.sh`, `stack-resources.sh`, `stack-trial.sh`, the executor's instance claim, the
+statuscheck rows. Slices 4–6 (the web side) are not started. Slice 1 (registration, team config,
 secrets, the statuscheck checklist) is in [architecture.md §8](architecture.md#8-onboarding-replaces-running-jst-install-by-hand).
 Work branch: `feature/onboarding-survey-stack` in both members.
 
