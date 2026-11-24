@@ -132,26 +132,52 @@ and PRs, and joins the flow board.
 
 ## 8. Onboarding (replaces running `jst-install` by hand)
 
-A project's page has a **Setup tab**: an ordered list of steps, each with a
-state, its last run and its live conversation. Modelled on ControlFreak's
-space setup (register → survey → commands → stack → trial → grant).
+A project's page has a **Setup tab**: `jst-install`'s four sections as an
+ordered list, each with its state, and (for the steps an agent does) its run and
+live conversation. Modelled on ControlFreak's space setup (register → survey →
+commands → stack → trial → grant; `core/repo_registration.py` there is the
+registration to copy).
 
-| # | Step | How | Gate |
-|---|---|---|---|
-| 1 | Register | a path on this machine; values proposed from the repo (`.jst/` if present, branches, remote, `.gitmodules`) | form confirmed |
-| 2 | Local tooling + `.jst/` scaffold | `jst-install` section 1 | statuscheck rows |
-| 3 | GitHub preparation | section 2 | statuscheck rows |
-| 4 | Jira board preparation | section 3 | statuscheck rows |
-| 5 | Survey | a skill run writes `ARCHITECTURE.md`: components, resources in main checkout / instance / worktree, a diagram | you confirm or edit |
-| 6 | Stack | a skill run writes `./stack` against the contract; resources checked across projects | trial runs every verb; you grant |
-| 7 | Healthcheck | full statuscheck | all rows OK |
+### Slice 1 (next to build)
 
-An already-onboarded project (`.jst/` present) skips to verification, like
-ControlFreak's "kept earlier init". Steps 2–4 and 7 reuse statuscheck as the
-checklist, so the web and the CLI agree on "set up". Step 2's secrets come
-from a write-only form (principle 5). Steps 5–6 are **new skills in the
-plugin**, useful without the web app too.
-`jst-install` stays as the CLI path for people without the app.
+1. **Register a project** (Projects page, staff session): a path on this
+   machine. The server inspects it read-only (git never runs the repo's hooks or
+   fsmonitor, as ControlFreak's `inspect_repo`): the main checkout's top level
+   (a linked worktree is refused), origin, branches, members from
+   `.gitmodules`, and, when `.jst/` exists, `PROJECT_KEY`, the branch names,
+   the four statuses and `JST_MEMBERS` from `.jst/jira-sdlc-tools.env`. It
+   proposes slug, name and key; on confirm the Project row is created and the
+   git, Jira and conversation syncs run for it. A path already registered is
+   refused.
+2. **Team config** (`.jst/jira-sdlc-tools.env`, committed, secret-free): a form
+   the app writes directly, as `jst-install` does. A project with no `.jst/`
+   gets it from the plugin's own templates (`skills/_shared/templates/`), with
+   `.jst/.gitignore` covering the local file.
+3. **Secrets** (`.jst/jira-sdlc-tools.local.env`): the write-only form
+   (principle 5) for the three Jira role tokens, `GITHUB_PAT_TOKEN`,
+   `WORKTREES_DIR` and `JIRA_ACCOUNT_URL`. Writing one key keeps the others, so
+   the server parses the file in memory; it only ever reports *which* keys are
+   set (non-empty), never a value, and never logs one. File mode `0600`.
+4. **The checklist is statuscheck**, run by the app through the plugin
+   (`JSW_PLUGIN_ROOT`, `statuscheck.sh --role <role>` in the project's main
+   checkout) and shown as its table, rows grouped into the four sections, its
+   remedies under the FAIL rows. **It needs a statuscheck from JST-331 on**
+   (plugin `development` at `f8f30ed` or later): before it, every run logged the
+   machine's `gh` out and in with the project's PAT. The installed 0.9.4 in
+   `~/.claude/plugins/cache/` is older: never point `JSW_PLUGIN_ROOT` there.
+   Safe to run on a schedule now; not scheduled in slice 1 (a button on the
+   Setup tab, and once after registration).
+
+### Later slices
+
+| Step | How | Gate |
+| -- | -- | -- |
+| Survey | a new plugin skill writes `ARCHITECTURE.md`: components, resources in main checkout / instance / worktree, a diagram | you confirm or edit |
+| Stack | a new plugin skill writes `./stack` against the contract; resources checked across projects (§7) | trial runs every verb; you grant |
+
+An already-onboarded project (`.jst/` present) lands on the checklist directly,
+like ControlFreak's "kept earlier init". `jst-install` stays as the CLI path for
+people without the app; the survey and stack skills are useful without it too.
 
 ## 9. Import from the GitHub Web Viewer
 
@@ -266,3 +292,6 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
 | 2026-11-24 | Secrets: written from a write-only form |
 | 2026-11-24 | Survey and stack steps: new skills in the plugin |
 | 2026-11-24 | Login: one staff user, Django session auth |
+| 2026-11-24 | Muse conversations: ControlFreak's two-shape model; input stored uncached for both assistants |
+| 2026-11-24 | statuscheck becomes safe to run from the app: JST-331 (per-request `GH_TOKEN` through `gh.sh`), merged as plugin PR #300 |
+| 2026-11-24 | Secrets: the server may parse `.local.env` in memory to write a key, and reports only which keys are set |

@@ -20,3 +20,14 @@ get wrong.
 - **New dependencies need the human's approval.**
 - Run `manage.py` with the venv's absolute path (`$PWD/../../venv/bin/python`): Python 3.14
   warns about a relative venv path.
+
+## The plugin this app runs
+
+The app runs the jira-sdlc plugin's own scripts (`jira.sh` today, `statuscheck.sh`
+next) from the plugin **checkout** at `JSW_PLUGIN_ROOT`, default
+`~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc`, its `development` branch.
+Never the installed copy under `~/.claude/plugins/cache/`: it lags, and before
+0.9.5 its statuscheck logs the machine's `gh` out and in (fixed by JST-331).
+That repo's `AGENTS.md` is binding for changes made there; plugin work is tracked
+in Jira project JST (JST-330: the assigner's retroactive mode, for Promote to
+issue). This repo has no `.jst/` and no Jira project of its own yet.
