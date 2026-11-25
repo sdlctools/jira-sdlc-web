@@ -78,6 +78,14 @@ describe("the transcript viewer", () => {
     expect(user).toHaveTextContent(long);
   });
 
+  it("doesn't repeat the last message at the end, but keeps an end that says something else", () => {
+    const end = (text: string) => ({ kind: "result" as const, text, is_error: false, cost_usd: null, turns: 3 });
+    const same = joinResults([{ kind: "text", text: "Done.\n\nSTACK SKIPPED u" }, end("Done.\n\nSTACK SKIPPED u")]);
+    expect(same[1].entry).toMatchObject({ kind: "result", text: "" });
+    const other = joinResults([{ kind: "text", text: "Working." }, end("Done.")]);
+    expect(other[1].entry).toMatchObject({ kind: "result", text: "Done." });
+  });
+
   it("says when there is nothing, and keeps results of unknown calls", () => {
     renderView({ entries: [] });
     expect(screen.getByTestId("tv-empty")).toHaveTextContent("Nothing");

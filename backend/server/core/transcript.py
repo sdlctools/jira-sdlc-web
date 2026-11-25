@@ -8,7 +8,9 @@ One entry format for every source, so one viewer shows them all:
   same ``user`` / ``assistant`` messages among records of its own (skipped), ``isMeta`` messages
   skipped, a subagent's marked ``sidechain``;
 - a Muse Code session (``<store>/…/session.jsonl``, its events unwrapped and ordered by
-  ``core.muse_profile.read_events``).
+  ``core.muse_profile.read_events``): what the human typed is a run's ``started`` event's
+  ``prompt``; the assistant's text, its tool calls and their results (in batches, by order), and
+  the questions it asked come from their own events; Muse's own reminders are skipped.
 
 An entry is a dict with ``kind``:
 
@@ -145,7 +147,10 @@ def muse_entries(events: list[dict]) -> list[dict]:
         event = ((e.get("payload") or {}).get("event") or {}) if isinstance(e.get("payload"), dict) else {}
         kind = event.get("kind")
         base = {"at": _iso(e.get("recorded_at"))} if isinstance(e.get("recorded_at"), int) else {}
-        if kind == "model_user_messages":
+        if kind == "started" and isinstance(event.get("prompt"), str) and event["prompt"].strip():
+            # A run's start carries what the human typed (other ``started`` events, a task's, have no prompt).
+            out.append({**base, "kind": "user", "text": clip(event["prompt"])})
+        elif kind == "model_user_messages":
             for text in event.get("messages") or []:
                 # Muse hands the model its harness's reminders as user messages: not the human's.
                 if isinstance(text, str) and text.strip() and not text.lstrip().startswith("<system-reminder"):

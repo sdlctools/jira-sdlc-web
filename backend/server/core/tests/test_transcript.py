@@ -64,6 +64,8 @@ def test_a_muse_session_becomes_the_same_entries(tmp_path):
         {"retained_frame": 1, "children": [{"record_json": json.dumps(_muse(4, 1_793_472_081_000_000, {
             "kind": "tool_result_batch_committed", "batch_id": "m1",
             "results": [{"text": json.dumps({"terminal_status": "failed", "output": "boom"})}]}))}]},
+        _muse(0, 1_793_472_078_000_000, {"kind": "started", "prompt": "/jira-sdlc:jira-task-reviewer"}),
+        _muse(0, 1_793_472_078_000_001, {"kind": "started", "task_id": "t"}),
         _muse(1, 1_793_472_079_000_000, {"kind": "model_user_messages", "messages": [
             "<system-reminder>skill body</system-reminder>", "Plan THS-40"]}),
         _muse(2, 1_793_472_079_500_000, {"kind": "assistant_message_committed", "text": "Running the healthcheck."}),
@@ -73,12 +75,12 @@ def test_a_muse_session_becomes_the_same_entries(tmp_path):
     ]
     found = transcript.file_transcript(_write(tmp_path / "session.jsonl", records), "muse-code")
     assert [(e["kind"], e.get("text", e.get("summary"))) for e in found["entries"]] == [
-        ("user", "Plan THS-40"), ("text", "Running the healthcheck."), ("tool", "ls"),
+        ("user", "/jira-sdlc:jira-task-reviewer"), ("user", "Plan THS-40"), ("text", "Running the healthcheck."), ("tool", "ls"),
         ("tool_result", json.dumps({"terminal_status": "failed", "output": "boom"})),
         ("note", "Asked the human: Move to Done?"), ("note", "The human answered: Leave it")]
-    call, result = found["entries"][2], found["entries"][3]
+    call, result = found["entries"][3], found["entries"][4]
     assert call["id"] == result["id"] == "c1" and result["is_error"] is True
-    assert found["entries"][0]["at"] == "2026-10-31T18:41:19Z"
+    assert found["entries"][1]["at"] == "2026-10-31T18:41:19Z"
 
 
 @pytest.mark.django_db
