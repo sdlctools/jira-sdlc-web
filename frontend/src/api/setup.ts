@@ -122,6 +122,40 @@ export type SetupAction = {
 
 export type SetupActions = Record<SetupActionKind, SetupAction | null>;
 
+/** A plugin onboarding skill run headless for the project (`core/setup_runs.py`, docs/onboarding.md §6.1). */
+export type SetupRunKind = "survey" | "stack";
+
+export type SetupRun = {
+  id: number;
+  kind: SetupRunKind;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  requested_by: string;
+  note: string;
+  created: string;
+  started: string | null;
+  finished: string | null;
+  session_id: string;
+  exit_code: number | null;
+  /** What the skill's last line reported: its document or stack written, skipped, or not. */
+  outcome: "" | "written" | "skipped" | "not_written";
+  marker: string;
+  pr_url: string;
+  cost_usd: number | null;
+  error: string;
+};
+
+export type SetupRuns = Record<SetupRunKind, SetupRun | null> & { history: SetupRun[] };
+
+/** One line of a run's transcript, read from its stream-json file. */
+export type RunEntry =
+  | { kind: "system"; text: string }
+  | { kind: "text"; text: string }
+  | { kind: "tool"; id: string; name: string; summary: string }
+  | { kind: "tool_result"; id: string; is_error: boolean; text: string }
+  | { kind: "result"; text: string; is_error: boolean; cost_usd: number | null; turns: number | null };
+
+export type RunStream = { entries: RunEntry[]; offset: number; status: SetupRun["status"]; run: SetupRun };
+
 /** jst-install 3b: the board's own answers (`core/jira_board.py`). */
 export type JiraProject = { key: string; name: string; type: string };
 export type BoardStatus = { name: string; category: string };
@@ -134,6 +168,7 @@ export type Setup = {
   secrets: Secrets | null;
   check: StatusCheck | null;
   actions: SetupActions;
+  runs: SetupRuns;
   /** Why the plugin's statuscheck can't run here (missing, or before JST-331); null when it can. */
   plugin_problem: string | null;
 };
@@ -175,3 +210,13 @@ export const getActions = (slug: string) => apiRequest<SetupActions>(at(slug, "s
 
 export const requestAction = (slug: string, kind: SetupActionKind) =>
   apiRequest<SetupAction>(at(slug, "setup/actions/"), send("POST", { kind }));
+
+export const getRuns = (slug: string) => apiRequest<SetupRuns>(at(slug, "setup/runs/"));
+
+export const requestRun = (slug: string, kind: SetupRunKind, note: string) =>
+  apiRequest<SetupRun>(at(slug, "setup/runs/"), send("POST", { kind, note }));
+
+export const getRunStream = (slug: string, id: number, offset: number) =>
+  apiRequest<RunStream>(at(slug, `setup/runs/${id}/stream/?offset=${offset}`));
+
+export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `setup/runs/${id}/cancel/`), send("POST"));

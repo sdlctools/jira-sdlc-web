@@ -1,0 +1,82 @@
+import { useEffect, useRef, useState } from "react";
+
+import { refusalText } from "../../api/client";
+import { cancelRun, getRunStream, getRuns, requestRun, type RunEntry, type SetupRun, type SetupRunKind } from "../../api/setup";
+
+/** How often a live run's state and transcript are asked again. */
+export const RUN_POLL_MS = 2500;
+
+export const isLive = (run: SetupRun | null) => run !== null && (run.status === "queued" || run.status === "running");
+
+/**
+ * **One kind of setup run, followed** (docs/onboarding.md §6.1): the latest run of `kind`, its
+ * transcript read from the server's stream file by byte offset (so nothing is read twice and a
+ * reload loses nothing), `start(note)` and `cancel()`. While the run is live both are asked again;
+ * once it ends, the transcript's tail is read one last time.
+ */
+export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun | null) {
+  const [run, setRun] = useState(initial);
+  // The transcript belongs to one run: a new run starts with none (derived, not reset in an effect).
+  const [log, setLog] = useState<{ runId: number | null; entries: RunEntry[] }>({ runId: null, entries: [] });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Where the last read of which run ended: a new run's first read starts at byte 0.
+  const cursor = useRef<{ runId: number | null; offset: number }>({ runId: null, offset: 0 });
+  const runId = run?.id ?? null;
+  const live = isLive(run);
+  const entries = log.runId === runId ? log.entries : [];
+
+  useEffect(() => {
+    if (runId === null) return;
+    let stopped = false;
+    let read0 = cursor.current.runId === runId ? cursor.current.offset : 0;
+    const read = () =>
+      getRunStream(slug, runId, read0).then(
+        (stream) => {
+          if (stopped) return;
+          read0 = stream.offset;
+          cursor.current = { runId, offset: stream.offset };
+          setLog((before) => ({ runId, entries: before.runId === runId ? [...before.entries, ...stream.entries] : stream.entries }));
+          setRun(stream.run);
+        },
+        () => undefined,
+      );
+    void read();
+    if (!live) return () => { stopped = true; };
+    const timer = setInterval(() => void read(), RUN_POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [slug, runId, live]);
+
+  const start = async (note: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setRun(await requestRun(slug, kind, note));
+    } catch (cause) {
+      setError(refusalText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancel = async () => {
+    if (run === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setRun(await cancelRun(slug, run.id));
+    } catch (cause) {
+      setError(refusalText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Ask for the latest run again (another tab, or the other step, may have started one). */
+  const refresh = () => getRuns(slug).then((all) => setRun(all[kind]), () => undefined);
+
+  return { run, entries, live, error, busy, start, cancel, refresh };
+}

@@ -2,7 +2,9 @@
 
 Status: slices 2–3 built 2026-11-24 in the plugin (`feature/onboarding-survey-stack`): `jst-survey`,
 `jst-stack`, `instance.sh`, `stack-resources.sh`, `stack-trial.sh`, the executor's instance claim, the
-statuscheck rows. Slices 4–6 (the web side) are not started. Slice 1 (registration, team config,
+statuscheck rows. Slice 4a built 2026-11-25 (`feature/onboarding-runs`): `SetupRun`, the `setup_run` Dagster job,
+headless `claude -p` runs of `jst-survey` / `jst-stack` with their live transcript and cancel on the Setup tab; questions
+are answered with the skill's recommendations until 4b (`permit_mcp`). 4b, 4c, 5 and 6 are not started. Slice 1 (registration, team config,
 secrets, the statuscheck checklist) is in [architecture.md §8](architecture.md#8-onboarding-replaces-running-jst-install-by-hand).
 Work branch: `feature/onboarding-survey-stack` in both members.
 

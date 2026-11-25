@@ -368,6 +368,52 @@ class SetupAction(models.Model):
         return f"{self.project.slug} {self.kind} {self.pk} {self.status}"
 
 
+class SetupRun(models.Model):
+    """A headless run of one of the plugin's onboarding skills for a project (docs/onboarding.md §6.1).
+
+    - ``survey``: ``/jira-sdlc:jst-survey``, which writes ``.jst/STACK.md`` and opens its PR;
+    - ``stack``: ``/jira-sdlc:jst-stack``, which builds ``./stack`` from the merged document, runs
+      the trial and opens its PR.
+
+    One ``claude -p`` process in the project's main checkout (the skill makes its own worktree),
+    run by Dagster (``core.setup_runs.run_setup``). The stream is the truth: every event goes to
+    ``<JSW_DATA_ROOT>/runs/setup-<id>/stream.jsonl`` as it happens, and the UI tails that file.
+    ``marker`` is the skill's last line (``STACK DOC WRITTEN <url>``, ``STACK NOT WRITTEN: …``);
+    ``outcome`` and ``pr_url`` are read from it. ``status`` says how the process ended;
+    ``outcome`` what the skill reported.
+    """
+
+    KINDS = [("survey", "jst-survey"), ("stack", "jst-stack")]
+    STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
+                ("cancelled", "cancelled")]
+    OUTCOMES = [("", "unknown"), ("written", "written"), ("skipped", "skipped"), ("not_written", "not written")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="setup_runs")
+    kind = models.CharField(max_length=20, choices=KINDS)
+    status = models.CharField(max_length=20, choices=STATUSES, default="queued")
+    requested_by = models.CharField(max_length=40, blank=True)
+    note = models.TextField(blank=True, help_text="what the human asked for, passed to the skill")
+    created = models.DateTimeField(auto_now_add=True)
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True)
+    session_id = models.CharField(max_length=36, blank=True, help_text="chosen by us (--session-id)")
+    pid = models.IntegerField(null=True, blank=True)
+    exit_code = models.IntegerField(null=True, blank=True)
+    outcome = models.CharField(max_length=20, choices=OUTCOMES, blank=True)
+    marker = models.TextField(blank=True)
+    pr_url = models.CharField(max_length=300, blank=True)
+    cost_usd = models.FloatField(null=True, blank=True)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["project", "-created"]
+        indexes = [models.Index(fields=["status"])]
+
+    def __str__(self):
+        return f"{self.project.slug} setup run {self.pk} {self.kind} {self.status}"
+
+
 class Event(models.Model):
     """Append-only outbox of every state change (ControlFreak's, copied at ada8bed).
 

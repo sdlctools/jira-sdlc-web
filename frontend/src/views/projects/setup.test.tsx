@@ -21,10 +21,14 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   getJiraStatuses: vi.fn(),
   getActions: vi.fn(),
   requestAction: vi.fn(),
+  getRuns: vi.fn(),
+  requestRun: vi.fn(),
+  getRunStream: vi.fn(),
+  cancelRun: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
 import * as setupApi from "../../api/setup";
-import type { Secrets, Setup, SetupAction, StatusCheck } from "../../api/setup";
+import type { RunStream, Secrets, Setup, SetupAction, SetupRun, StatusCheck } from "../../api/setup";
 import type { Project } from "../../api/types";
 import * as workspace from "../../api/workspace";
 import { CHECK_POLL_MS } from "./SetupChecklist";
@@ -71,6 +75,7 @@ const SETUP: Setup = {
   plugin_problem: null,
   check: CHECK,
   actions: { base_branch: null, workflow_trial: null },
+  runs: { survey: null, stack: null, history: [] },
   secrets: SECRETS,
   team_config: {
     path: ".jst/jira-sdlc-tools.env", exists: true, submodules: [], branches: ["development", "main"],
@@ -344,5 +349,86 @@ describe("the workflow trial (jst-install 3d)", () => {
     renderApp("/projects/demo/setup");
     expect(await screen.findByTestId("setup-trial-run")).toBeDisabled();
     expect(screen.getByTestId("setup-trial")).toHaveTextContent("Save the team config");
+  });
+});
+
+const run = (over: Partial<SetupRun> = {}): SetupRun => ({
+  id: 41, kind: "survey", status: "running", requested_by: "ada", note: "", created: "2026-11-25T09:00:00Z",
+  started: "2026-11-25T09:00:02Z", finished: null, session_id: "1b2c", exit_code: null, outcome: "", marker: "", pr_url: "",
+  cost_usd: null, error: "", ...over,
+});
+
+const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100): RunStream => ({ entries, offset, status: r.status, run: r });
+
+describe("the stack's setup runs (jst-survey, jst-stack)", () => {
+  it("asks first, sends the note, then shows the transcript, the outcome and the PR", async () => {
+    arrange();
+    const live = run({ note: "the API moved" });
+    const ended = run({
+      note: "the API moved", status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written",
+      marker: "STACK DOC WRITTEN https://github.com/o/r/pull/7", pr_url: "https://github.com/o/r/pull/7", cost_usd: 0.42,
+    });
+    vi.mocked(setupApi.requestRun).mockResolvedValue(live);
+    vi.mocked(setupApi.getRunStream)
+      .mockResolvedValueOnce(stream(live, [
+        { kind: "text", text: "Reading the repo." },
+        { kind: "tool", id: "t1", name: "Bash", summary: "git status" },
+      ]))
+      .mockResolvedValue(stream(ended, [{ kind: "result", text: "STACK DOC WRITTEN https://github.com/o/r/pull/7", is_error: false, cost_usd: 0.42, turns: 9 }], 200));
+    renderApp("/projects/demo/setup");
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("setup-run-survey-run"));
+    const confirm = await screen.findByRole("dialog", { name: "Run the survey?" });
+    await user.type(within(confirm).getByRole("textbox", { name: /A note for the skill/ }), "the API moved");
+    await user.click(within(confirm).getByRole("button", { name: "Run the survey" }));
+    expect(setupApi.requestRun).toHaveBeenCalledWith("demo", "survey", "the API moved");
+    const transcript = await screen.findByRole("list", { name: "The run's transcript" });
+    expect(transcript).toHaveTextContent("Reading the repo.");
+    expect(transcript).toHaveTextContent("Bash git status");
+    // The stack step can't start while the survey runs.
+    expect(screen.getByTestId("setup-run-stack-run")).toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId("setup-run-survey-status")).toHaveTextContent("Finished"), { timeout: 6000 });
+    expect(setupApi.getRunStream).toHaveBeenCalledWith("demo", 41, 100);  // each read starts where the last ended
+    expect(screen.getByTestId("setup-run-survey-outcome")).toHaveTextContent("Written");
+    expect(screen.getByRole("link", { name: "https://github.com/o/r/pull/7" })).toHaveAttribute("href", "https://github.com/o/r/pull/7");
+    expect(screen.getByTestId("setup-run-survey-meta")).toHaveTextContent("$0.42");
+    await expectNoAxeViolations(screen.getByTestId("setup-runs"));
+  }, 20000);
+
+  it("stops a running run after asking", async () => {
+    const live = run({ kind: "stack" });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
+    const cancelled = run({ kind: "stack", status: "cancelled", error: "cancelled by ada" });
+    let now = live;  // what the server says the run is
+    vi.mocked(setupApi.getRunStream).mockImplementation(async () => stream(now, []));
+    vi.mocked(setupApi.cancelRun).mockImplementation(async () => (now = cancelled));
+    renderApp("/projects/demo/setup");
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("setup-run-stack-cancel"));
+    const confirm = await screen.findByRole("dialog", { name: "Stop this run?" });
+    await user.click(within(confirm).getByRole("button", { name: "Stop the run" }));
+    expect(setupApi.cancelRun).toHaveBeenCalledWith("demo", 41);
+    expect(await screen.findByTestId("setup-run-stack-status")).toHaveTextContent("Cancelled");
+    expect(screen.queryByTestId("setup-run-stack-error")).not.toBeInTheDocument();
+  });
+
+  it("shows a skill that stopped without writing, and a refusal", async () => {
+    const stopped = run({ kind: "stack", status: "done", finished: "2026-11-25T09:01:00Z", outcome: "not_written", marker: "STACK NOT WRITTEN: no confirmed .jst/STACK.md" });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: stopped, history: [stopped] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(stopped, []));
+    vi.mocked(setupApi.requestRun).mockRejectedValue(new ApiError(400, "a jst-survey run is running for this project (run 40)", { error: "a jst-survey run is running for this project (run 40)" }));
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-run-stack-marker")).toHaveTextContent("STACK NOT WRITTEN: no confirmed .jst/STACK.md");
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("setup-run-survey-run"));
+    await user.click(within(await screen.findByRole("dialog", { name: "Run the survey?" })).getByRole("button", { name: "Run the survey" }));
+    expect(await screen.findByTestId("setup-run-survey-refused")).toHaveTextContent("is running for this project");
+  });
+
+  it("offers no run without a staff session", async () => {
+    arrange(ANON);
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-run-survey-none")).toHaveTextContent("Not run yet.");
+    expect(screen.queryByTestId("setup-run-survey-run")).not.toBeInTheDocument();
   });
 });

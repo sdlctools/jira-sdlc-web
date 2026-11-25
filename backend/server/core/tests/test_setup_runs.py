@@ -1,0 +1,186 @@
+"""Setup runs (docs/onboarding.md §6.1): the plugin's jst-survey / jst-stack run headless.
+
+A fake ``claude`` (a script on ``JSW_CLAUDE_BIN``) stands in for the CLI: it records its argv and
+stdin, prints a stream-json transcript and ends as told (``FAKE_CLAUDE`` = ``ok`` / ``hang`` /
+``fail`` / ``not_written``).
+"""
+
+import json
+import sys
+import threading
+import time
+
+import pytest
+from django.contrib.auth.models import User
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from core import setup_runs
+from core.models import Event, Project, SetupRun
+from core.setup_runs import RunRefused, cancel_run, entries_of, marker_of, queue_run, read_stream, run_setup
+
+FAKE = r'''#!PYTHON
+import json, os, sys, time
+mode = os.environ.get("FAKE_CLAUDE", "ok")
+open(os.environ["FAKE_ARGS"], "w").write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd(),
+                                                   "claudecode": os.environ.get("CLAUDECODE")}))
+def say(event):
+    print(json.dumps(event), flush=True)
+say({"type": "system", "subtype": "init", "session_id": sys.argv[sys.argv.index("--session-id") + 1], "model": "fake"})
+say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the repo."},
+     {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git status"}}]}})
+say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "clean"}]}})
+if mode == "hang":
+    time.sleep(120)
+if mode == "fail":
+    print("boom", file=sys.stderr); sys.exit(3)
+last = ("STACK DOC NOT WRITTEN: no confirmed .jst/STACK.md" if mode == "not_written"
+        else "STACK DOC WRITTEN https://github.com/o/r/pull/7")
+say({"type": "result", "subtype": "success", "is_error": False, "result": "Done.\n\n" + last, "total_cost_usd": 0.42, "num_turns": 9})
+'''
+
+
+@pytest.fixture
+def fake_claude(tmp_path, settings, monkeypatch):
+    script = tmp_path / "claude"
+    script.write_text(FAKE.replace("#!PYTHON", "#!" + sys.executable))
+    script.chmod(0o755)
+    settings.JSW_CLAUDE_BIN = str(script)
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    args = tmp_path / "args.json"
+    monkeypatch.setenv("FAKE_ARGS", str(args))
+    monkeypatch.setenv("CLAUDECODE", "1")  # a stack started from a Claude Code session
+    return args
+
+
+@pytest.fixture
+def project(tmp_path):
+    repo = tmp_path / "app"
+    repo.mkdir()
+    return Project.objects.create(slug="app", name="App", repo_path=str(repo), jira_key="APP")
+
+
+@pytest.fixture
+def staff():
+    User.objects.create_user("s", password="pw-long-enough-1", is_staff=True)
+    api = APIClient()
+    api.login(username="s", password="pw-long-enough-1")
+    return api
+
+
+@pytest.mark.django_db
+def test_a_survey_run_launches_the_skill_headless_and_reads_its_marker(project, fake_claude, settings):
+    run = queue_run(project, "survey", by="s", note="the API moved to services/api")
+    assert run_setup(run.pk)["status"] == "done"
+    run.refresh_from_db()
+    assert (run.status, run.outcome, run.pr_url, run.cost_usd) == ("done", "written", "https://github.com/o/r/pull/7", 0.42)
+    assert run.marker == "STACK DOC WRITTEN https://github.com/o/r/pull/7"
+    called = json.loads(fake_claude.read_text())
+    argv = called["argv"]
+    assert argv[:4] == ["-p", "--output-format", "stream-json", "--verbose"]
+    assert argv[argv.index("--plugin-dir") + 1] == str(settings.JSW_PLUGIN_ROOT)
+    assert argv[argv.index("--session-id") + 1] == run.session_id
+    assert argv[argv.index("--allowedTools") + 1:] == ["Bash", "Read", "Grep", "Glob", "Write", "Edit"]
+    assert called["stdin"] == "/jira-sdlc:jst-survey the API moved to services/api\n"
+    assert called["cwd"] == project.repo_path  # the main checkout: the skill makes its own worktree
+    assert called["claudecode"] is None  # never looks nested
+    types = list(Event.objects.values_list("type", flat=True))
+    assert types == ["setup_run.queued", "setup_run.started", "setup_run.finished"]
+
+
+@pytest.mark.django_db
+def test_the_stream_reads_as_entries_from_an_offset(project, fake_claude):
+    run = queue_run(project, "stack", by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    first = read_stream(run, 0)
+    kinds = [e["kind"] for e in first["entries"]]
+    assert kinds == ["system", "text", "tool", "tool_result", "result"]
+    tool = first["entries"][2]
+    assert (tool["name"], tool["summary"]) == ("Bash", "git status")
+    assert read_stream(run, first["offset"])["entries"] == []  # nothing new past the end
+    # A half-written last line waits for the next read.
+    path = setup_runs.run_dir(run) / "stream.jsonl"
+    with open(path, "a") as f:
+        f.write('{"type": "assistant", "message": {"content": [{"type": "text", "text": "mor')
+    assert read_stream(run, first["offset"]) == {"entries": [], "offset": first["offset"], "status": "done"}
+
+
+@pytest.mark.django_db
+def test_a_not_written_marker_is_a_finished_run_with_that_outcome(project, fake_claude, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE", "not_written")
+    run = queue_run(project, "stack", by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.outcome, run.pr_url) == ("done", "not_written", "")
+
+
+@pytest.mark.django_db
+def test_an_exit_code_fails_the_run_with_its_stderr(project, fake_claude, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE", "fail")
+    run = queue_run(project, "survey", by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.exit_code) == ("failed", 3)
+    assert "boom" in run.error
+
+
+@pytest.mark.django_db(transaction=True)
+def test_cancel_kills_a_running_run(project, fake_claude, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE", "hang")
+    monkeypatch.setattr(setup_runs, "HEARTBEAT_S", 0.2)
+    run = queue_run(project, "survey", by="s")
+    worker = threading.Thread(target=run_setup, args=(run.pk,))
+    worker.start()
+    deadline = time.monotonic() + 10
+    while SetupRun.objects.get(pk=run.pk).pid is None and time.monotonic() < deadline:
+        time.sleep(0.1)
+    cancel_run(SetupRun.objects.get(pk=run.pk), by="s")
+    worker.join(timeout=30)
+    assert not worker.is_alive()
+    run.refresh_from_db()
+    assert (run.status, run.error) == ("cancelled", "cancelled by s")
+    assert run.finished is not None
+
+
+@pytest.mark.django_db
+def test_one_run_at_a_time_per_project_and_a_lost_one_expires(project, fake_claude):
+    first = queue_run(project, "survey", by="s")
+    with pytest.raises(RunRefused, match="run is queued"):
+        queue_run(project, "stack", by="s")
+    SetupRun.objects.filter(pk=first.pk).update(status="running", heartbeat_at=timezone.now() - timezone.timedelta(minutes=6))
+    second = queue_run(project, "stack", by="s")  # the lost one no longer blocks
+    first.refresh_from_db()
+    assert first.status == "failed" and "no heartbeat" in first.error
+    assert second.status == "queued"
+    with pytest.raises(RunRefused, match="kind must be"):
+        queue_run(project, "deploy", by="s")
+
+
+def test_marker_of_reads_only_the_last_line():
+    assert marker_of("x\nSTACK WRITTEN https://github.com/o/r/pull/3\n") == (
+        "STACK WRITTEN https://github.com/o/r/pull/3", "written", "https://github.com/o/r/pull/3")
+    assert marker_of("STACK SKIPPED https://github.com/o/r/pull/4")[1] == "skipped"
+    assert marker_of("`STACK NOT WRITTEN: Windows is not supported yet`")[1] == "not_written"
+    assert marker_of("STACK WRITTEN x\nthen some more prose") == ("", "", "")
+    assert entries_of({"type": "rate_limit_event"}) == []
+
+
+@pytest.mark.django_db
+def test_the_api_queues_streams_and_cancels(project, fake_claude, staff):
+    assert APIClient().post("/api/v1/projects/app/setup/runs/", {"kind": "survey"}, format="json").status_code in (401, 403)
+    made = staff.post("/api/v1/projects/app/setup/runs/", {"kind": "survey", "note": "hi"}, format="json")
+    assert made.status_code == 201 and made.json()["status"] == "queued"
+    run_id = made.json()["id"]
+    refused = staff.post("/api/v1/projects/app/setup/runs/", {"kind": "stack"}, format="json")
+    assert refused.status_code == 400 and "is queued" in refused.json()["error"]
+    latest = APIClient().get("/api/v1/projects/app/setup/runs/").json()
+    assert latest["survey"]["id"] == run_id and latest["stack"] is None and len(latest["history"]) == 1
+    assert APIClient().get("/api/v1/projects/app/setup/").json()["runs"]["survey"]["id"] == run_id
+    cancelled = staff.post(f"/api/v1/projects/app/setup/runs/{run_id}/cancel/")
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+    again = staff.post(f"/api/v1/projects/app/setup/runs/{run_id}/cancel/")
+    assert again.status_code == 400
+    stream = APIClient().get(f"/api/v1/projects/app/setup/runs/{run_id}/stream/?offset=0").json()
+    assert stream["entries"] == [] and stream["run"]["status"] == "cancelled"
+    assert APIClient().get("/api/v1/projects/app/setup/runs/999/stream/").status_code == 404
