@@ -7,6 +7,7 @@ import {
   getRunStream,
   getRuns,
   requestRun,
+  reviseRun,
   type AskDecision,
   type RunAsk,
   type RunEntry,
@@ -22,7 +23,8 @@ export const isLive = (run: SetupRun | null) => run !== null && (run.status === 
 /**
  * **One kind of setup run, followed** (docs/onboarding.md §6.1): the latest run of `kind`, its
  * transcript read from the server's stream file by byte offset (so nothing is read twice and a
- * reload loses nothing), what it asked (slice 4b), `start(note)`, `cancel()` and `answer(ask, …)`.
+ * reload loses nothing), what it asked (slice 4b), `start(note)`, `cancel()`, `answer(ask, …)` and
+ * `revise(note)` (ask for changes: a run that resumes this one's session, slice 4c).
  * While the run is live all of it is asked again; once it ends, the tail is read one last time.
  */
 export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun | null) {
@@ -76,6 +78,19 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
     }
   };
 
+  const revise = async (note: string) => {
+    if (run === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setRun(await reviseRun(slug, run.id, note));
+    } catch (cause) {
+      setError(refusalText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const cancel = async () => {
     if (run === null) return;
     setBusy(true);
@@ -100,5 +115,5 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
   /** Ask for the latest run again (another tab, or the other step, may have started one). */
   const refresh = () => getRuns(slug).then((all) => setRun(all[kind]), () => undefined);
 
-  return { run, entries, asks, live, error, busy, start, cancel, answer, refresh };
+  return { run, entries, asks, live, error, busy, start, cancel, answer, revise, refresh };
 }

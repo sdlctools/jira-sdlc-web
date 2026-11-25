@@ -13,6 +13,7 @@
 | ``GET/POST projects/<slug>/setup/actions/`` ``{kind}`` | anyone / staff | the latest of each action; queue one (2b, 3d) |
 | ``GET/POST projects/<slug>/setup/runs/`` ``{kind, note?}`` | anyone / staff | the latest survey and stack runs and the history; queue one (onboarding.md §6.1) |
 | ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, the next offset, the run and its asks |
+| ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note}`` | staff | ask for changes: a run that resumes this one's session (slice 4c) |
 | ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}``; decide a permission ``{allow, note?}`` (slice 4b) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 
@@ -37,7 +38,7 @@ from .jira_sync import JiraError
 from .models import Project
 from .setup_actions import ActionRefused, action_payload, latest_actions, queue_action, remote_branches
 from . import asks
-from .setup_runs import RunRefused, cancel_run, latest_runs, queue_run, read_follow
+from .setup_runs import RunRefused, cancel_run, latest_runs, queue_revision, queue_run, read_follow
 from .setup_runs import payload as run_payload
 from .statuscheck import check_payload, plugin_problem, queue_check
 
@@ -234,6 +235,20 @@ class ProjectSetupActions:
             return Response(run_payload(cancel_run(run, by=request.user.get_username())))
         except RunRefused as exc:
             return _refused(exc)
+
+    @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/revise",
+            authentication_classes=[SessionAuthentication])
+    def setup_run_revise(self, request, slug=None, run_id=None):
+        if (refused := _guard(request)) is not None:
+            return refused
+        run = self._run(run_id)
+        if run is None:
+            return Response({"error": f"no run {run_id} for this project"}, status=404)
+        try:
+            revision = queue_revision(run, by=request.user.get_username(), note=str(request.data.get("note") or ""))
+        except RunRefused as exc:
+            return _refused(exc)
+        return Response(run_payload(revision), status=201)
 
     @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/asks/(?P<ask_id>[0-9]+)/answer",
             authentication_classes=[SessionAuthentication])

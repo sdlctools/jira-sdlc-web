@@ -17,7 +17,17 @@ from rest_framework.test import APIClient
 
 from core import setup_runs
 from core.models import Event, Project, SetupRun
-from core.setup_runs import RunRefused, cancel_run, entries_of, marker_of, queue_run, read_stream, run_setup
+from core.setup_runs import (
+    REVISION_PROMPT,
+    RunRefused,
+    cancel_run,
+    entries_of,
+    marker_of,
+    queue_revision,
+    queue_run,
+    read_stream,
+    run_setup,
+)
 
 FAKE = r'''#!PYTHON
 import json, os, sys, time
@@ -26,7 +36,8 @@ open(os.environ["FAKE_ARGS"], "w").write(json.dumps({"argv": sys.argv[1:], "stdi
                                                    "claudecode": os.environ.get("CLAUDECODE")}))
 def say(event):
     print(json.dumps(event), flush=True)
-say({"type": "system", "subtype": "init", "session_id": sys.argv[sys.argv.index("--session-id") + 1], "model": "fake"})
+flag = "--resume" if "--resume" in sys.argv else "--session-id"
+say({"type": "system", "subtype": "init", "session_id": sys.argv[sys.argv.index(flag) + 1], "model": "fake"})
 say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the repo."},
      {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git status"}}]}})
 say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "clean"}]}})
@@ -186,3 +197,43 @@ def test_the_api_queues_streams_and_cancels(project, fake_claude, staff):
     stream = APIClient().get(f"/api/v1/projects/app/setup/runs/{run_id}/stream/?offset=0").json()
     assert stream["entries"] == [] and stream["run"]["status"] == "cancelled"
     assert APIClient().get("/api/v1/projects/app/setup/runs/999/stream/").status_code == 404
+
+
+@pytest.mark.django_db
+def test_ask_for_changes_resumes_the_same_session_with_the_note(project, fake_claude):
+    first = queue_run(project, "survey", by="s")
+    run_setup(first.pk)
+    first.refresh_from_db()
+    with pytest.raises(RunRefused, match="say what to change"):
+        queue_revision(first, by="s", note="  ")
+    revision = queue_revision(first, by="ada", note="Hard-link media/ too.")
+    with pytest.raises(RunRefused, match="is queued"):
+        queue_revision(first, by="s", note="again")  # one run at a time
+    assert run_setup(revision.pk)["status"] == "done"
+    revision.refresh_from_db()
+    assert (revision.revises_id, revision.session_id, revision.kind) == (first.pk, first.session_id, "survey")
+    called = json.loads(fake_claude.read_text())
+    argv = called["argv"]
+    assert argv[argv.index("--resume") + 1] == first.session_id and "--session-id" not in argv
+    assert called["stdin"] == REVISION_PROMPT.format(note="Hard-link media/ too.")
+    assert "Hard-link media/ too." in called["stdin"] and "same pull request" in called["stdin"]
+    with pytest.raises(RunRefused, match="only the latest"):
+        queue_revision(first, by="s", note="the old one")  # the revision is the step's latest now
+    assert setup_runs.payload(revision)["revises"] == first.pk and setup_runs.payload(revision)["revisable"]
+
+
+@pytest.mark.django_db
+def test_a_run_that_didnt_end_or_has_no_session_cant_be_revised(project, fake_claude, staff):
+    queued = queue_run(project, "stack", by="s")
+    assert not setup_runs.payload(queued)["revisable"]
+    with pytest.raises(RunRefused, match="is queued"):
+        queue_revision(queued, by="s", note="x")
+    cancel_run(queued, by="s")
+    assert APIClient().post(f"/api/v1/projects/app/setup/runs/{queued.pk}/revise/", {"note": "x"},
+                            format="json").status_code in (401, 403)
+    refused = staff.post(f"/api/v1/projects/app/setup/runs/{queued.pk}/revise/", {"note": "x"}, format="json")
+    assert refused.status_code == 400 and "only a run that ended with a session" in refused.json()["error"]
+    done = queue_run(project, "stack", by="s")
+    run_setup(done.pk)
+    made = staff.post(f"/api/v1/projects/app/setup/runs/{done.pk}/revise/", {"note": "Add SHARED_PORTS."}, format="json")
+    assert made.status_code == 201 and made.json()["revises"] == done.pk and made.json()["status"] == "queued"
