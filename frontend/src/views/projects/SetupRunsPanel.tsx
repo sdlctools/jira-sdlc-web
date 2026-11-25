@@ -1,20 +1,21 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import { useTheme } from "@mui/material/styles";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import EditNoteRoundedIcon from "@mui/icons-material/EditNoteRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
-import type { CheckRow, RunEntry, SetupRun, SetupRunKind, SetupRuns, StatusCheck } from "../../api/setup";
+import type { CheckRow, SetupRun, SetupRunKind, SetupRuns, StatusCheck } from "../../api/setup";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
-import RunAsks from "./AskCards";
+import TranscriptView from "../shared/TranscriptView";
+import RunAsks, { Decided } from "./AskCards";
+import SurveyDocument from "./SurveyDocument";
 import { isLive, useSetupRun } from "./useSetupRun";
 
 const RUN: Record<SetupRun["status"], StateBadgeState> = {
@@ -69,8 +70,19 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
   const [note, setNote] = useState("");
   const [revising, setRevising] = useState(false);
   const [changes, setChanges] = useState("");
-  const { run, entries, asks, live, error, busy, start, cancel, answer, revise } = follow;
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, slug } = follow;
   const waiting = run !== null && run.status === "running" && run.waiting > 0;
+  // A decided question or permission is drawn under the tool call that raised it.
+  const placed = useMemo(() => new Set(entries.flatMap((e) => (e.kind === "tool" && e.id !== "" ? [e.id] : []))), [entries]);
+  const afterTool = (toolId: string) => {
+    const decided = asks.filter((a) => a.tool_use_id === toolId && a.status !== "pending");
+    if (decided.length === 0) return null;
+    return (
+      <Box component="ul" sx={{ m: 0, mt: 0.5, paddingInlineStart: 2.5 }}>
+        {decided.map((a) => <Decided key={a.id} ask={a} testId={`${id}-asks-${a.id}`} />)}
+      </Box>
+    );
+  };
   const when = (v: string | null) => (v === null ? "" : new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)));
   const id = `setup-run-${kind}`;
 
@@ -106,6 +118,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
         )}
       </Stack>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t(`setup.runs.${kind}.intro`)}</Typography>
+      {kind === "survey" && <SurveyDocument slug={slug} testId={`${id}-document`} />}
       {repo !== null && (
         <Typography variant="body2" sx={{ mb: 1 }} data-testid={`${id}-repo`}>
           {t("setup.runs.inRepo")}{" "}
@@ -156,8 +169,17 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <span dir="auto">{run.error}</span>
             </InlineAlert>
           )}
-          <RunAsks asks={asks} staff={staff} onAnswer={answer} testId={`${id}-asks`} />
-          <Transcript entries={entries} live={live} testId={`${id}-transcript`} />
+          <RunAsks asks={asks} staff={staff} onAnswer={answer} placed={placed} testId={`${id}-asks`} />
+          <Box sx={{ maxHeight: 560, overflowY: "auto" }}>
+            <TranscriptView
+              entries={entries}
+              live={live}
+              label={t("setup.runs.transcript")}
+              emptyText={live ? t("setup.runs.waiting") : t("setup.runs.noTranscript")}
+              afterTool={afterTool}
+              testId={`${id}-transcript`}
+            />
+          </Box>
         </Stack>
       )}
       <FormDialog
@@ -206,49 +228,6 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
         cancelLabel={t("register.cancel")}
         testId={`${id}-cancel-confirm`}
       />
-    </Box>
-  );
-}
-
-/** The run's transcript as it streams: what the skill said, each tool it used, and the end. */
-function Transcript({ entries, live, testId }: { entries: RunEntry[]; live: boolean; testId: string }) {
-  const { t } = useTranslation();
-  const mono = useTheme().typography.fontFamilyMonospace;
-  if (entries.length === 0) {
-    return <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-empty`}>{live ? t("setup.runs.waiting") : t("setup.runs.noTranscript")}</Typography>;
-  }
-  return (
-    <Box
-      component="ol"
-      aria-label={t("setup.runs.transcript")}
-      aria-live={live ? "polite" : undefined}
-      data-testid={testId}
-      sx={{ listStyle: "none", m: 0, p: 1.5, maxHeight: 420, overflowY: "auto", bgcolor: "background.sunken", borderRadius: 1, display: "flex", flexDirection: "column", gap: 1 }}
-    >
-      {entries.map((entry, i) => (
-        <Box component="li" key={i} data-kind={entry.kind}>
-          {entry.kind === "text" && <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }}>{entry.text}</Typography>}
-          {entry.kind === "system" && <Typography variant="caption" dir="ltr" sx={{ color: "text.secondary" }}>{entry.text}</Typography>}
-          {entry.kind === "tool" && (
-            <Typography variant="body2" dir="ltr" sx={{ fontFamily: mono, color: "text.secondary", overflowWrap: "anywhere" }}>
-              <Box component="span" sx={{ fontWeight: 600, color: "text.primary" }}>{entry.name}</Box> {entry.summary}
-            </Typography>
-          )}
-          {entry.kind === "tool_result" && (
-            <Box component="details" sx={{ paddingInlineStart: 2 }}>
-              <Box component="summary" sx={{ cursor: "pointer", color: entry.is_error ? "error.main" : "text.secondary", typography: "caption" }}>
-                {entry.is_error ? t("setup.runs.toolError") : t("setup.runs.toolOutput")}
-              </Box>
-              <Box component="pre" dir="ltr" sx={{ m: 0, fontFamily: mono, fontSize: "caption.fontSize", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{entry.text}</Box>
-            </Box>
-          )}
-          {entry.kind === "result" && (
-            <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1 }}>
-              <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap", fontWeight: 600 }}>{entry.text}</Typography>
-            </Box>
-          )}
-        </Box>
-      ))}
     </Box>
   );
 }

@@ -2,7 +2,9 @@
 session (``auth_views.staff_required_response``): onboarding's are in ``setup_views``."""
 
 import time
+from pathlib import Path
 
+from django.conf import settings
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
 from rest_framework.decorators import action
@@ -14,6 +16,7 @@ from .models import Commit, Conversation, Event, JiraIssue, Project
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .auth_views import CsrfErrorMixin
+from .transcript import file_transcript
 from .serializers import (
     BranchSerializer,
     CommitSerializer,
@@ -86,6 +89,21 @@ class ConversationViewSet(viewsets.ReadOnlyModelViewSet):
             if params.get(param):
                 qs = qs.filter(**{field: params[param]})
         return qs
+
+    @action(detail=True, methods=["get"])
+    def transcript(self, request, pk=None):
+        """The conversation's session file as the viewer reads it (``core.transcript``, slice 4c):
+        the app's own copy under ``JSW_DATA_ROOT``. A session can run more than one skill: this is
+        the whole session."""
+        conversation = self.get_object()
+        root = Path(settings.JSW_DATA_ROOT).resolve()
+        path = (root / conversation.copy_path).resolve() if conversation.copy_path else None
+        if path is None or not path.is_relative_to(root):
+            return Response({"error": "no copy of this conversation's file"}, status=404)
+        found = file_transcript(path, conversation.provider)
+        if found is None:
+            return Response({"error": "this conversation's file is gone"}, status=404)
+        return Response({**found, "provider": conversation.provider, "session_id": conversation.session_id})
 
 
 class OverviewView(APIView):

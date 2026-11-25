@@ -48,8 +48,9 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import asks, worker_proc
+from . import asks, statuscheck, transcript, worker_proc
 from .events import emit
+from .safe_git import safe_git
 from .models import Project, SetupRun
 
 COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack"}
@@ -79,7 +80,6 @@ Make them where you made the rest (the same worktree and branch), commit and pus
 updates; open a new one only if that one was merged or closed. Ask (AskUserQuestion) if the request is unclear.
 End with your marker line, as before.
 """
-TEXT_MAX = 4000
 
 
 class RunRefused(ValueError):
@@ -324,43 +324,10 @@ def latest_runs(project: Project) -> dict:
     return latest
 
 
-def _clip(text: str) -> str:
-    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX] + f"… ({len(text) - TEXT_MAX} more characters)"
-
-
-def _tool_summary(name: str, data: dict) -> str:
-    for key in ("command", "file_path", "pattern", "path", "url", "description"):
-        if isinstance(data.get(key), str):
-            return data[key]
-    return json.dumps(data, ensure_ascii=False)[:300]
-
-
 def entries_of(event: dict) -> list[dict]:
-    """A stream-json event as the transcript's entries: ``system``, ``text``, ``tool``,
-    ``tool_result``, ``result``. Anything else (rate-limit notes, partial messages) yields none."""
-    kind = event.get("type")
-    if kind == "system" and event.get("subtype") == "init":
-        return [{"kind": "system", "text": f"session {event.get('session_id', '')} · {event.get('model', '')}"}]
-    if kind == "result":
-        return [{"kind": "result", "text": _clip(event.get("result") or ""), "is_error": bool(event.get("is_error")),
-                 "cost_usd": event.get("total_cost_usd"), "turns": event.get("num_turns")}]
-    out = []
-    if kind in ("assistant", "user"):
-        for block in (event.get("message") or {}).get("content") or []:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "text" and kind == "assistant" and block.get("text", "").strip():
-                out.append({"kind": "text", "text": _clip(block["text"])})
-            elif block.get("type") == "tool_use":
-                out.append({"kind": "tool", "id": block.get("id", ""), "name": block.get("name", ""),
-                            "summary": _tool_summary(block.get("name", ""), block.get("input") or {})})
-            elif block.get("type") == "tool_result":
-                content = block.get("content")
-                if isinstance(content, list):
-                    content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
-                out.append({"kind": "tool_result", "id": block.get("tool_use_id", ""),
-                            "is_error": bool(block.get("is_error")), "text": _clip(str(content or ""))})
-    return out
+    """A stream-json event as the transcript's entries (``core.transcript``, the one format every
+    viewer reads)."""
+    return transcript.claude_entries(event)
 
 
 def read_stream(run: SetupRun, offset: int) -> dict:
@@ -387,3 +354,42 @@ def read_stream(run: SetupRun, offset: int) -> dict:
 def read_follow(run: SetupRun, offset: int) -> dict:
     """What the Setup tab follows: the transcript from ``offset``, the run, and its asks."""
     return {**read_stream(run, offset), "run": payload(run), "asks": asks.run_asks(run.pk)}
+
+
+# --- the survey's document (slice 4c, JSW-5) -----------------------------------------------------
+
+SURVEY_BRANCH = "chore/jst-survey"
+DOCUMENT = ".jst/STACK.md"
+DOCUMENT_MAX = 400_000
+
+
+def _worktree_on(repo: str, branch: str) -> str | None:
+    """The checkout of ``repo`` (main or linked) that has ``branch`` checked out, if any."""
+    listed = safe_git(repo, "worktree", "list", "--porcelain")
+    path = None
+    for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}":
+            return path
+    return None
+
+
+def survey_document(project: Project) -> dict:
+    """``.jst/STACK.md`` as the survey's PR has it, read without the network: from the skill's
+    worktree on ``chore/jst-survey`` (what it pushed, or is about to), else that branch as last
+    fetched, else the base branch (the PR merged and its worktree removed). ``{text, source}``;
+    ``text`` is None when none has it."""
+    repo = project.repo_path
+    if (wt := _worktree_on(repo, SURVEY_BRANCH)) is not None:
+        path = Path(wt) / DOCUMENT
+        if path.is_file():
+            return {"text": path.read_text(encoding="utf-8", errors="replace")[:DOCUMENT_MAX],
+                    "source": f"the survey's worktree ({SURVEY_BRANCH})"}
+    base = statuscheck.base_branch(project)
+    for ref, source in ((f"refs/remotes/origin/{SURVEY_BRANCH}", f"origin/{SURVEY_BRANCH}, as last fetched"),
+                        (f"refs/heads/{base}", base)):
+        shown = safe_git(repo, "show", f"{ref}:{DOCUMENT}")
+        if shown.returncode == 0:
+            return {"text": shown.stdout[:DOCUMENT_MAX], "source": source}
+    return {"text": None, "source": ""}

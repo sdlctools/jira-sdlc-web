@@ -115,5 +115,5 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
   /** Ask for the latest run again (another tab, or the other step, may have started one). */
   const refresh = () => getRuns(slug).then((all) => setRun(all[kind]), () => undefined);
 
-  return { run, entries, asks, live, error, busy, start, cancel, answer, revise, refresh };
+  return { slug, run, entries, asks, live, error, busy, start, cancel, answer, revise, refresh };
 }

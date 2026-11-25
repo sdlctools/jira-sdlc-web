@@ -19,11 +19,18 @@ type Answer = (ask: RunAsk, decision: AskDecision) => Promise<void>;
  * cards to answer, then what was already decided. The run waits on a pending one (its clock
  * paused) until it is answered or expires; the answer goes back into the same session.
  */
-export default function RunAsks({ asks, staff, onAnswer, testId }: { asks: RunAsk[]; staff: boolean; onAnswer: Answer; testId: string }) {
+export default function RunAsks({ asks, staff, onAnswer, placed, testId }: {
+  asks: RunAsk[];
+  staff: boolean;
+  onAnswer: Answer;
+  /** The tool calls the transcript shows: a decided ask of one of them is drawn there, under its call. */
+  placed?: ReadonlySet<string>;
+  testId: string;
+}) {
   const { t } = useTranslation();
-  if (asks.length === 0) return null;
   const pending = asks.filter((a) => a.status === "pending");
-  const decided = asks.filter((a) => a.status !== "pending");
+  const decided = asks.filter((a) => a.status !== "pending" && !(placed?.has(a.tool_use_id) ?? false));
+  if (pending.length === 0 && decided.length === 0) return null;
   return (
     <Stack sx={{ gap: 1.5 }} data-testid={testId}>
       {pending.map((ask) =>
@@ -195,7 +202,8 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
   );
 }
 
-function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
+/** A decided ask in a word or a list: drawn in the step's list, or under its tool call in the transcript. */
+export function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
   const { t } = useTranslation();
   const who = ask.decided_by.startsWith("human:") ? ask.decided_by.slice("human:".length) : "";
   let what: string;

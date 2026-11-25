@@ -205,6 +205,7 @@ function ConversationsTab({ project }: { project: Project }) {
       columns={columns}
       rows={loaded.data?.results ?? []}
       rowId={(c) => `${c.provider}:${c.session_id}:${c.skill}`}
+      rowLink={(c) => ({ component: RouterLink, to: `/projects/${project.slug}/conversations/${c.id}` })}
       sort={sort}
       onSort={(column, direction) => setSort({ column, direction })}
       hint={t("common.sortHint")}

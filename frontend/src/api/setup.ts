@@ -4,7 +4,7 @@
  * Every write needs a staff session; a secret's value is sent, never received.
  */
 import { ApiError, apiRequest } from "./client";
-import type { Project } from "./types";
+import type { Project, TranscriptEntry } from "./types";
 
 const send = (method: "POST" | "PUT", body?: unknown): RequestInit => ({
   method,
@@ -162,6 +162,8 @@ export type RunAsk = {
   id: number;
   kind: "question" | "permission";
   status: "pending" | "answered" | "allowed" | "denied" | "expired";
+  /** The tool call that raised it, as the transcript names it. */
+  tool_use_id: string;
   tool_name: string;
   input: Record<string, unknown>;
   questions: AskQuestion[];
@@ -180,12 +182,8 @@ export type AskDecision = { answers: AskAnswer[] } | { allow: boolean; note: str
 export type SetupRuns = Record<SetupRunKind, SetupRun | null> & { history: SetupRun[] };
 
 /** One line of a run's transcript, read from its stream-json file. */
-export type RunEntry =
-  | { kind: "system"; text: string }
-  | { kind: "text"; text: string }
-  | { kind: "tool"; id: string; name: string; summary: string }
-  | { kind: "tool_result"; id: string; is_error: boolean; text: string }
-  | { kind: "result"; text: string; is_error: boolean; cost_usd: number | null; turns: number | null };
+/** A setup run's transcript entry: the one format every transcript has (`core/transcript.py`). */
+export type RunEntry = TranscriptEntry;
 
 export type RunStream = { entries: RunEntry[]; offset: number; status: SetupRun["status"]; run: SetupRun; asks: RunAsk[] };
 
@@ -251,6 +249,11 @@ export const requestRun = (slug: string, kind: SetupRunKind, note: string) =>
 
 export const getRunStream = (slug: string, id: number, offset: number) =>
   apiRequest<RunStream>(at(slug, `setup/runs/${id}/stream/?offset=${offset}`));
+
+/** The survey's `.jst/STACK.md` as its PR has it, and where it was read; `text` null when none has it (slice 4c). */
+export type SurveyDocument = { text: string | null; source: string };
+
+export const getSurveyDocument = (slug: string) => apiRequest<SurveyDocument>(at(slug, "setup/document/"));
 
 export const reviseRun = (slug: string, id: number, note: string) =>
   apiRequest<SetupRun>(at(slug, `setup/runs/${id}/revise/`), send("POST", { note }));

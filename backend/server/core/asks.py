@@ -274,7 +274,8 @@ def run_waiting(run_id: int) -> bool:
 
 def payload(ask: RunAsk) -> dict:
     return {
-        "id": ask.pk, "kind": ask.kind, "status": ask.status, "tool_name": ask.tool_name, "input": ask.input,
+        "id": ask.pk, "kind": ask.kind, "status": ask.status, "tool_use_id": ask.tool_use_id, "tool_name": ask.tool_name,
+        "input": ask.input,
         "questions": ask.questions, "answers": ask.answers, "reply": ask.reply, "note": ask.note,
         "decided_by": ask.decided_by, "decided_at": ask.decided_at, "expires_at": ask.expires_at,
         "created": ask.created,

@@ -70,7 +70,8 @@ class ConversationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Conversation
-        exclude = ["id"]
+        # ``id`` too: the viewer opens a conversation by it (``conversations/<id>/transcript/``, slice 4c).
+        fields = "__all__"
 
     def get_assistant(self, obj) -> dict:
         return obj.assistant_fields()

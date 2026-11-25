@@ -27,6 +27,10 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   cancelRun: vi.fn(),
   answerAsk: vi.fn(),
   reviseRun: vi.fn(),
+  getSurveyDocument: vi.fn(),
+}));
+vi.mock("mermaid", () => ({
+  default: { initialize: vi.fn(), parse: vi.fn(async () => ({})), render: vi.fn(async () => ({ svg: '<svg data-drawn="yes"></svg>' })) },
 }));
 import * as authApi from "../../api/auth";
 import * as setupApi from "../../api/setup";
@@ -381,7 +385,7 @@ const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100, asks: 
 });
 
 const ask = (over: Partial<RunAsk> = {}): RunAsk => ({
-  id: 5, kind: "question", status: "pending", tool_name: "AskUserQuestion", input: {}, answers: [], reply: "", note: "",
+  id: 5, kind: "question", status: "pending", tool_use_id: "toolu_q", tool_name: "AskUserQuestion", input: {}, answers: [], reply: "", note: "",
   decided_by: "", decided_at: null, expires_at: "2026-11-25T10:00:00Z", created: "2026-11-25T09:00:00Z",
   questions: [
     { id: "q1", header: "Ports", question: "Which port layout?", multi: false, options: [
@@ -424,7 +428,9 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     await waitFor(() => expect(screen.getByTestId("setup-run-survey-status")).toHaveTextContent("Finished"), { timeout: 6000 });
     expect(setupApi.getRunStream).toHaveBeenCalledWith("demo", 41, 100);  // each read starts where the last ended
     expect(screen.getByTestId("setup-run-survey-outcome")).toHaveTextContent("Written");
-    expect(screen.getByRole("link", { name: "https://github.com/o/r/pull/7" })).toHaveAttribute("href", "https://github.com/o/r/pull/7");
+    expect(within(screen.getByTestId("setup-run-survey-pr")).getByRole("link", { name: "https://github.com/o/r/pull/7" })).toHaveAttribute("href", "https://github.com/o/r/pull/7");
+    // The final message is Markdown: its PR address is a link too.
+    expect(within(screen.getByTestId("setup-run-survey-transcript")).getAllByRole("link", { name: "https://github.com/o/r/pull/7" })[0]).toHaveAttribute("target", "_blank");
     expect(screen.getByTestId("setup-run-survey-meta")).toHaveTextContent("$0.42");
     await expectNoAxeViolations(screen.getByTestId("setup-runs"));
   }, 20000);
@@ -593,6 +599,42 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     renderApp("/projects/demo/setup");
     expect(await screen.findByTestId("setup-run-survey-revise")).toBeInTheDocument();
     expect(screen.queryByTestId("setup-run-stack-revise")).not.toBeInTheDocument();
+  });
+
+  it("draws a decided question under the tool call that asked it, not in the list", async () => {
+    const ended = run({ status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written" });
+    arrange(STAFF, { ...SETUP, runs: { survey: ended, stack: null, history: [ended] } });
+    const answered = ask({ status: "answered", decided_by: "human:ada", answers: [
+      { id: "q1", pick: ["Keep the old bases"], text: "" }, { id: "q2", pick: ["Kafka"], text: "" }] });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(ended, [
+      { kind: "tool", id: "toolu_q", name: "AskUserQuestion", summary: "{}" },
+      { kind: "tool_result", id: "toolu_q", is_error: false, text: "Your questions have been answered" },
+    ], 100, [answered]));
+    renderApp("/projects/demo/setup");
+    const transcript = await screen.findByRole("list", { name: "The run's transcript" });
+    const decided = await within(transcript).findByTestId("setup-run-survey-asks-5-decided");
+    expect(decided).toHaveTextContent("Answered by ada:");
+    expect(within(decided).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Ports: Keep the old bases", "Shared: Kafka"]);
+    expect(screen.queryByRole("region", { name: "Asked during the run" })).not.toBeInTheDocument();
+  });
+
+  it("reads the survey's document, its diagram drawn, and says where it was read", async () => {
+    arrange();
+    vi.mocked(setupApi.getSurveyDocument)
+      .mockResolvedValueOnce({ text: null, source: "" })
+      .mockResolvedValue({ text: "# Stack\n\n| Run pattern | `toolchain` |\n|---|---|\n\n```mermaid\nflowchart LR\n  a --> b\n```\n", source: "the survey's worktree (chore/jst-survey)" });
+    renderApp("/projects/demo/setup");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Read the document" }));
+    expect(await screen.findByTestId("setup-run-survey-document-none")).toHaveTextContent("No .jst/STACK.md yet");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(await screen.findByRole("button", { name: "Read the document" }));
+    const dialog = await screen.findByRole("dialog", { name: "The survey's document" });
+    expect(await within(dialog).findByTestId("setup-run-survey-document-source")).toHaveTextContent("Read from the survey's worktree (chore/jst-survey)");
+    expect(within(dialog).getByRole("heading", { name: "Stack" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("table")).toHaveTextContent("toolchain");
+    expect(await within(dialog).findByRole("img", { name: "The stack's diagram" })).toBeInTheDocument();
+    expect(setupApi.getSurveyDocument).toHaveBeenCalledTimes(2);  // read again on each opening: a revision changes it
   });
 
   it("offers no run without a staff session", async () => {
