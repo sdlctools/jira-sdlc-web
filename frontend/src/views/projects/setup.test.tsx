@@ -474,6 +474,19 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(screen.queryByTestId("setup-run-stack-marker")).not.toBeInTheDocument();
   });
 
+  it("shows a stack whose trial didn't run, with the skill's reason", async () => {
+    const marker = "STACK WRITTEN, TRIAL NOT RUN: nothing listens on the main checkout's shared port(s) 29392 52790 https://github.com/o/r/pull/7";
+    const untried = run({ kind: "stack", status: "done", finished: "2026-11-25T11:00:00Z", outcome: "untried", marker, pr_url: "https://github.com/o/r/pull/7" });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: untried, history: [untried] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(untried, []));
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-run-stack-outcome")).toHaveTextContent("Written, not tried");
+    const alert = screen.getByTestId("setup-run-stack-marker");
+    expect(alert).toHaveTextContent("the trial didn't run");
+    expect(alert).toHaveTextContent("shared port(s) 29392 52790");
+    expect(screen.getByRole("link", { name: "https://github.com/o/r/pull/7" })).toBeInTheDocument();
+  });
+
   it("offers no run without a staff session", async () => {
     arrange(ANON);
     renderApp("/projects/demo/setup");

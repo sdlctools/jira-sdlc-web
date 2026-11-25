@@ -191,7 +191,10 @@ The skill never runs `./stack` itself, only `bash -n` and `shellcheck`. Then it 
 trial (§4.3). When the trial fails, it fixes and re-runs, at most twice, then reports. It
 lands the same way as the survey: `chore/jst-stack`, a PR to `development`, with the trial
 report in the PR body. For a `toolchain` project it writes only the hook
-(`STACK SKIPPED`).
+(`STACK SKIPPED`). When the trial can't run, because a service in `SHARED_PORTS` (the main
+checkout's broker or database) isn't running or the human said not to, it never starts it
+itself: it opens a draft PR and ends with `STACK WRITTEN, TRIAL NOT RUN: <reason> <PR url>`,
+which the Setup tab shows as "Written, not tried" (JSW-2).
 
 `allowed-tools`: what the survey has, plus Bash for the trial (Docker, ports, processes)
 and `shellcheck`.

@@ -386,7 +386,8 @@ class SetupRun(models.Model):
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
-    OUTCOMES = [("", "unknown"), ("written", "written"), ("skipped", "skipped"), ("not_written", "not written")]
+    OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
+                ("not_written", "not written")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="setup_runs")
     kind = models.CharField(max_length=20, choices=KINDS)

@@ -18,7 +18,9 @@ import { isLive, useSetupRun } from "./useSetupRun";
 const RUN: Record<SetupRun["status"], StateBadgeState> = {
   queued: "waiting", running: "running", done: "done", failed: "failed", cancelled: "cancelled",
 };
-const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = { written: "done", skipped: "done", not_written: "waiting" };
+const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
+  written: "done", untried: "waiting", skipped: "done", not_written: "waiting",
+};
 
 type Props = { slug: string; initial: SetupRuns; staff: boolean; check: StatusCheck | null };
 
@@ -117,8 +119,12 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
             </Typography>
           )}
-          {run.marker !== "" && run.outcome === "not_written" && (
-            <InlineAlert severity="warning" title={t("setup.runs.notWritten")} testId={`${id}-marker`}>
+          {run.marker !== "" && (run.outcome === "not_written" || run.outcome === "untried") && (
+            <InlineAlert
+              severity="warning"
+              title={t(run.outcome === "untried" ? "setup.runs.untried" : "setup.runs.notWritten")}
+              testId={`${id}-marker`}
+            >
               <span dir="ltr">{run.marker}</span>
             </InlineAlert>
           )}

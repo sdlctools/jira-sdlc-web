@@ -161,6 +161,8 @@ def test_marker_of_reads_only_the_last_line():
     assert marker_of("x\nSTACK WRITTEN https://github.com/o/r/pull/3\n") == (
         "STACK WRITTEN https://github.com/o/r/pull/3", "written", "https://github.com/o/r/pull/3")
     assert marker_of("STACK SKIPPED https://github.com/o/r/pull/4")[1] == "skipped"
+    untried = "STACK WRITTEN, TRIAL NOT RUN: nothing listens on port 29392 https://github.com/o/r/pull/7"
+    assert marker_of(f"done.\n`{untried}`") == (untried, "untried", "https://github.com/o/r/pull/7")
     assert marker_of("`STACK NOT WRITTEN: Windows is not supported yet`")[1] == "not_written"
     assert marker_of("STACK WRITTEN x\nthen some more prose") == ("", "", "")
     assert entries_of({"type": "rate_limit_event"}) == []
