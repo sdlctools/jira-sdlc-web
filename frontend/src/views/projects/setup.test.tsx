@@ -525,8 +525,8 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(setupApi.answerAsk).toHaveBeenCalledWith("demo", 41, 5, { answers: [
       { id: "q1", pick: ["Keep the old bases"], text: "" }, { id: "q2", pick: ["Kafka"], text: "and Redis" }] });
     const decided = await screen.findByTestId("setup-run-survey-asks-5-decided");
-    expect(decided).toHaveTextContent("Which port layout? → Keep the old bases");
-    expect(decided).toHaveTextContent("Which services share? → Kafka, and Redis (answered by ada)");
+    expect(decided).toHaveTextContent("Answered by ada:");
+    expect(within(decided).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Ports: Keep the old bases", "Shared: Kafka, and Redis"]);
     expect(screen.queryByRole("group", { name: "The run asks you" })).not.toBeInTheDocument();
   });
 

@@ -205,13 +205,26 @@ function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
     what = t(ask.status === "allowed" ? "setup.asks.allowedBy" : "setup.asks.deniedBy", { tool: ask.tool_name, who })
       + (ask.note !== "" ? ` · ${ask.note}` : "");
   } else {
-    const parts = ask.reply !== ""
-      ? [ask.reply]
+    // One line per question, named by its short header (the card showed the full text).
+    const lines = ask.reply !== ""
+      ? [{ key: "reply", name: "", value: ask.reply }]
       : ask.answers.map((a) => {
           const q = ask.questions.find((x) => x.id === a.id);
-          return `${q?.question ?? a.id} → ${[...a.pick, ...(a.text !== "" ? [a.text] : [])].join(", ")}`;
+          return { key: a.id, name: q?.header || q?.question || a.id, value: [...a.pick, ...(a.text !== "" ? [a.text] : [])].join(", ") };
         });
-    what = `${parts.join(" · ")} (${t("setup.asks.answeredBy", { who })})`;
+    return (
+      <Typography component="li" variant="body2" data-testid={`${testId}-decided`} data-status={ask.status}>
+        {t("setup.asks.answeredBy", { who })}
+        <Box component="ul" sx={{ m: 0, paddingInlineStart: 2.5 }}>
+          {lines.map((l) => (
+            <Box component="li" key={l.key} dir="auto">
+              {l.name !== "" && <Box component="span" sx={{ fontWeight: 600 }}>{l.name}: </Box>}
+              {l.value}
+            </Box>
+          ))}
+        </Box>
+      </Typography>
+    );
   }
   return (
     <Typography component="li" variant="body2" dir="auto" data-testid={`${testId}-decided`} data-status={ask.status}>

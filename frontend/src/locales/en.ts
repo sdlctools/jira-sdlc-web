@@ -260,7 +260,7 @@ const en = {
       refused: "Not sent",
       readOnly: "A staff member answers here.",
       until: "Waits until {{when}}, then takes its recommendation",
-      answeredBy: "answered by {{who}}",
+      answeredBy: "Answered by {{who}}:",
       allowedBy: "{{tool}} allowed by {{who}}",
       deniedBy: "{{tool}} denied by {{who}}",
       expiredQuestion: "Not answered ({{why}}): the run took its recommendation",

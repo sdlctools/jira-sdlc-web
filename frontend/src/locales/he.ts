@@ -250,7 +250,7 @@ const he: typeof en = {
       refused: "לא נשלח",
       readOnly: "חבר צוות מורשה עונה כאן.",
       until: "ממתינה עד {{when}}, ואז לוקחת את ההמלצה שלה",
-      answeredBy: "נענה על ידי {{who}}",
+      answeredBy: "נענה על ידי {{who}}:",
       allowedBy: "{{tool}} אושר על ידי {{who}}",
       deniedBy: "{{tool}} סורב על ידי {{who}}",
       expiredQuestion: "לא נענה ({{why}}): הריצה לקחה את ההמלצה שלה",
