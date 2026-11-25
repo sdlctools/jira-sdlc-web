@@ -48,9 +48,12 @@ QUEUED_STALE = timedelta(minutes=10)
 LOST_AFTER = timedelta(minutes=5)
 LIVE = ("queued", "running")
 MARKER_RE = re.compile(
-    r"^`?(STACK DOC WRITTEN|STACK DOC NOT WRITTEN|STACK WRITTEN|STACK SKIPPED|STACK NOT WRITTEN)\b:?\s*(.*?)`?\s*$")
+    r"^`?(STACK DOC WRITTEN|STACK DOC NOT WRITTEN|STACK WRITTEN, TRIAL NOT RUN|STACK WRITTEN|STACK SKIPPED|STACK NOT WRITTEN)"
+    r"\b:?\s*(.*?)`?\s*$")
 OUTCOME_OF = {
     "STACK DOC WRITTEN": "written", "STACK WRITTEN": "written", "STACK SKIPPED": "skipped",
+    # jst-stack wrote the stack but its trial didn't run (a shared service down, or declined): a draft PR.
+    "STACK WRITTEN, TRIAL NOT RUN": "untried",
     "STACK DOC NOT WRITTEN": "not_written", "STACK NOT WRITTEN": "not_written",
 }
 URL_RE = re.compile(r"https://github\.com/\S+/pull/\d+")
