@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 
-import { getSetup, type Setup, type TeamConfig } from "../../api/setup";
+import { getSetup, type Setup, type StatusCheck, type TeamConfig } from "../../api/setup";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
@@ -40,6 +40,8 @@ function SetupBody({ slug, setup, staff }: { slug: string; setup: Setup; staff: 
   const { t } = useTranslation();
   // The saved team config, as the form last wrote it: the trial follows it without a reload.
   const [team, setTeam] = useState(setup.team_config);
+  // The latest check, as the checklist follows it: the stack steps show its rows about the stack.
+  const [check, setCheck] = useState<StatusCheck | null>(setup.check);
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3, maxWidth: 1100 }}>
       {!staff && <InlineAlert severity="info" testId="setup-read-only">{t("setup.readOnly")}</InlineAlert>}
@@ -48,7 +50,7 @@ function SetupBody({ slug, setup, staff }: { slug: string; setup: Setup; staff: 
           <span dir="auto">{setup.plugin_problem}</span>
         </InlineAlert>
       )}
-      <SetupChecklist slug={slug} initial={setup.check} staff={staff} canRun={setup.plugin_problem === null} />
+      <SetupChecklist slug={slug} initial={setup.check} staff={staff} canRun={setup.plugin_problem === null} onChange={setCheck} />
       {!setup.checkout_present || setup.team_config === null || setup.secrets === null ? (
         <InlineAlert severity="error" testId="setup-no-checkout">{t("setup.noCheckout")}</InlineAlert>
       ) : (
@@ -66,7 +68,7 @@ function SetupBody({ slug, setup, staff }: { slug: string; setup: Setup; staff: 
           projectKey={team?.values.PROJECT_KEY ?? ""}
         />
       )}
-      {setup.checkout_present && <SetupRunsPanel slug={slug} initial={setup.runs} staff={staff} />}
+      {setup.checkout_present && <SetupRunsPanel slug={slug} initial={setup.runs} staff={staff} check={check} />}
     </Box>
   );
 }

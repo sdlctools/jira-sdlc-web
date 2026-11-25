@@ -97,6 +97,8 @@ export type StatusCheck = {
   error: string;
   titles: Record<string, string>;
   sections: CheckSection[];
+  /** The main checkout's base branch against origin's, as fetched when the check ran; null when either is missing. */
+  base_sync: { base: string; ahead: number; behind: number } | null;
 };
 
 /** A setup step the app does once a human confirms it (`core/setup_actions.py`), run by Dagster. */
