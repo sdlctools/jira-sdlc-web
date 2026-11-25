@@ -26,6 +26,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   getRunStream: vi.fn(),
   cancelRun: vi.fn(),
   answerAsk: vi.fn(),
+  reviseRun: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
 import * as setupApi from "../../api/setup";
@@ -372,7 +373,7 @@ describe("the workflow trial (jst-install 3d)", () => {
 const run = (over: Partial<SetupRun> = {}): SetupRun => ({
   id: 41, kind: "survey", status: "running", requested_by: "ada", note: "", created: "2026-11-25T09:00:00Z",
   started: "2026-11-25T09:00:02Z", finished: null, session_id: "1b2c", exit_code: null, outcome: "", marker: "", pr_url: "",
-  cost_usd: null, error: "", waiting: 0, ...over,
+  cost_usd: null, error: "", waiting: 0, revises: null, revisable: false, ...over,
 });
 
 const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100, asks: RunAsk[] = []): RunStream => ({
@@ -560,6 +561,38 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(within(card).queryByRole("button")).not.toBeInTheDocument();
     expect(within(card).getByRole("radio", { name: /Keep the old bases/ })).toBeDisabled();
     expect(screen.getByTestId("setup-run-survey-asks-4-decided")).toHaveTextContent("Not answered (timeout): the run took its recommendation");
+  });
+
+  it("asks for changes on a finished step, then follows the revision", async () => {
+    const ended = run({ status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written", revisable: true,
+      marker: "STACK DOC WRITTEN https://github.com/o/r/pull/17", pr_url: "https://github.com/o/r/pull/17" });
+    const revision = run({ id: 42, revises: 41, note: "Hard-link media/ too.\nAnd say why." });
+    arrange(STAFF, { ...SETUP, runs: { survey: ended, stack: null, history: [ended] } });
+    vi.mocked(setupApi.getRunStream).mockImplementation(async (_s, id) => stream(id === 42 ? revision : ended, []));
+    vi.mocked(setupApi.reviseRun).mockResolvedValue(revision);
+    renderApp("/projects/demo/setup");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Ask for changes…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Ask for changes?" });
+    const send = within(dialog).getByRole("button", { name: "Ask for the changes" });
+    expect(send).toBeDisabled();
+    await user.type(within(dialog).getByRole("textbox", { name: "What should change" }), "Hard-link media/ too.");
+    await user.click(send);
+    expect(setupApi.reviseRun).toHaveBeenCalledWith("demo", 41, "Hard-link media/ too.");
+    expect(await screen.findByTestId("setup-run-survey-revises")).toHaveTextContent("Continues run 41 with the changes asked for");
+    expect(screen.getByTestId("setup-run-survey-note")).toHaveTextContent("Changes asked: Hard-link media/ too. And say why.");
+    expect(screen.getByTestId("setup-run-survey-cancel")).toBeInTheDocument();  // the revision runs like any run
+    expect(screen.queryByRole("button", { name: "Ask for changes…" })).not.toBeInTheDocument();
+  });
+
+  it("offers changes only on a run that ended with a session", async () => {
+    const ended = run({ status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written", revisable: true });
+    const cancelled = run({ id: 43, kind: "stack", status: "cancelled", finished: "2026-11-25T09:04:00Z", revisable: false });
+    arrange(STAFF, { ...SETUP, runs: { survey: ended, stack: cancelled, history: [cancelled, ended] } });
+    vi.mocked(setupApi.getRunStream).mockImplementation(async (_s, id) => stream(id === 41 ? ended : cancelled, []));
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-run-survey-revise")).toBeInTheDocument();
+    expect(screen.queryByTestId("setup-run-stack-revise")).not.toBeInTheDocument();
   });
 
   it("offers no run without a staff session", async () => {

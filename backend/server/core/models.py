@@ -408,6 +408,9 @@ class SetupRun(models.Model):
     error = models.TextField(blank=True)
     ask_token_hash = models.CharField(
         max_length=64, blank=True, help_text="sha256 of the token its permit server files asks with (slice 4b)")
+    revises = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="revisions",
+        help_text="the run whose session this one resumes with the human's changes (slice 4c)")
 
     class Meta:
         ordering = ["project", "-created"]

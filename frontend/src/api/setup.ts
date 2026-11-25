@@ -146,6 +146,10 @@ export type SetupRun = {
   error: string;
   /** Its pending questions and permission requests: the run waits for the human (slice 4b). */
   waiting: number;
+  /** The run whose session this one resumed with the human's changes (slice 4c); null for a new run. */
+  revises: number | null;
+  /** It ended with a session: changes can be asked for (when it is its step's latest run). */
+  revisable: boolean;
 };
 
 /** One of `AskUserQuestion`'s questions, normalized by the server (`q1`…). */
@@ -247,6 +251,9 @@ export const requestRun = (slug: string, kind: SetupRunKind, note: string) =>
 
 export const getRunStream = (slug: string, id: number, offset: number) =>
   apiRequest<RunStream>(at(slug, `setup/runs/${id}/stream/?offset=${offset}`));
+
+export const reviseRun = (slug: string, id: number, note: string) =>
+  apiRequest<SetupRun>(at(slug, `setup/runs/${id}/revise/`), send("POST", { note }));
 
 export const answerAsk = (slug: string, runId: number, askId: number, decision: AskDecision) =>
   apiRequest<RunAsk>(at(slug, `setup/runs/${runId}/asks/${askId}/answer/`), send("POST", decision));

@@ -23,6 +23,12 @@ allowed ones reach ``core/permit_mcp.py`` (the MCP config, ``0600``, holds the r
 is removed when the run ends), which files a ``RunAsk`` the human answers on the Setup tab. The
 run's clock is paused while one waits; its pending asks expire when it ends or is cancelled.
 
+**Ask for changes** (slice 4c, ``queue_revision``): a finished step's latest run can be revised.
+The revision is a run of its own (``revises``) that resumes the same session (``--resume``, same
+session id), so the skill keeps its context, worktree and branch; its prompt is the human's note
+in ``REVISION_PROMPT``, a framing of the request, not process logic: what to do with it is the
+skill's. It asks and ends like any run.
+
 **The end**: the result event's text ends with the skill's marker line, which gives ``outcome``
 and the PR's URL. ``done`` = the process ended on its own with a result; ``failed`` = an exit
 code, a timeout or no result; ``cancelled`` = the human stopped it.
@@ -64,6 +70,15 @@ OUTCOME_OF = {
 }
 URL_RE = re.compile(r"https://github\.com/\S+/pull/\d+")
 NOTE_MAX = 2000
+REVISABLE = ("done", "failed")
+REVISION_PROMPT = """The human read what you did in this session and asks for changes:
+
+{note}
+
+Make them where you made the rest (the same worktree and branch), commit and push, so the same pull request
+updates; open a new one only if that one was merged or closed. Ask (AskUserQuestion) if the request is unclear.
+End with your marker line, as before.
+"""
 TEXT_MAX = 4000
 
 
@@ -91,7 +106,7 @@ def _expire_stale(project: Project) -> None:
             emit("setup_run.finished", run, {"status": "failed", "error": run.error})
 
 
-def queue_run(project: Project, kind: str, *, by: str, note: str = "") -> SetupRun:
+def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: SetupRun | None = None) -> SetupRun:
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     if not os.path.isdir(project.repo_path):
@@ -105,9 +120,22 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "") -> SetupR
         busy = project.setup_runs.filter(status__in=LIVE).first()
         if busy is not None:
             raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for this project (run {busy.pk})")
-        run = SetupRun.objects.create(project=project, kind=kind, requested_by=by[:40], note=note)
-        emit("setup_run.queued", run, {"kind": kind, "by": by})
+        if revises is not None:
+            latest = project.setup_runs.filter(kind=kind).order_by("-created").first()
+            if latest is None or latest.pk != revises.pk:
+                raise RunRefused(f"only the latest {revises.get_kind_display()} run can be revised")
+        run = SetupRun.objects.create(project=project, kind=kind, requested_by=by[:40], note=note, revises=revises)
+        emit("setup_run.queued", run, {"kind": kind, "by": by, "revises": revises.pk if revises else None})
     return run
+
+
+def queue_revision(run: SetupRun, *, by: str, note: str) -> SetupRun:
+    """Ask for changes: a run that resumes ``run``'s session with the human's note."""
+    if run.status not in REVISABLE or not run.session_id:
+        raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
+    if not (note or "").strip():
+        raise RunRefused("say what to change")
+    return queue_run(run.project, run.kind, by=by, note=note, revises=run)
 
 
 def cancel_run(run: SetupRun, *, by: str) -> SetupRun:
@@ -135,10 +163,12 @@ PERMIT_TOOL = "mcp__jsw__permit"
 
 
 def command(run: SetupRun, mcp_config: Path) -> list[str]:
+    # A revision resumes its run's session under the same id; a new run gets the id we chose.
+    session = ["--resume", run.session_id] if run.revises_id else ["--session-id", run.session_id]
     return [
         settings.JSW_CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose",
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
-        "--session-id", run.session_id,
+        *session,
         "--permission-mode", "default",
         "--disallowedTools", "NotebookEdit",
         "--mcp-config", str(mcp_config), "--strict-mcp-config",
@@ -160,6 +190,8 @@ def write_mcp_config(path: Path, run: SetupRun, token: str) -> None:
 
 
 def prompt(run: SetupRun) -> str:
+    if run.revises_id:
+        return REVISION_PROMPT.format(note=run.note)
     text = COMMANDS[run.kind]
     return f"{text} {run.note}".strip() + "\n"
 
@@ -177,7 +209,7 @@ def _claim(run_id: int) -> tuple[SetupRun, str] | None:
         if run is None or run.status != "queued":
             return None
         run.status, run.started, run.heartbeat_at = "running", timezone.now(), timezone.now()
-        run.session_id = str(uuid.uuid4())
+        run.session_id = run.revises.session_id if run.revises_id else str(uuid.uuid4())
         token = asks.new_token(run)
         run.save(update_fields=["status", "started", "heartbeat_at", "session_id", "ask_token_hash"])
         emit("setup_run.started", run, {"session_id": run.session_id})
@@ -280,6 +312,9 @@ def payload(run: SetupRun | None) -> dict | None:
         "cost_usd": run.cost_usd, "error": run.error,
         # A pending question or permission: the run waits for the human (slice 4b).
         "waiting": run.asks.filter(status="pending").count() if run.status == "running" else 0,
+        # Ask for changes (slice 4c): the run it revises, and whether it can be revised itself.
+        "revises": run.revises_id,
+        "revisable": run.status in REVISABLE and bool(run.session_id),
     }
 
 

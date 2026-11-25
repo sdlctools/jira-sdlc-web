@@ -7,6 +7,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import EditNoteRoundedIcon from "@mui/icons-material/EditNoteRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import type { CheckRow, RunEntry, SetupRun, SetupRunKind, SetupRuns, StatusCheck } from "../../api/setup";
@@ -66,7 +67,9 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [note, setNote] = useState("");
-  const { run, entries, asks, live, error, busy, start, cancel, answer } = follow;
+  const [revising, setRevising] = useState(false);
+  const [changes, setChanges] = useState("");
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise } = follow;
   const waiting = run !== null && run.status === "running" && run.waiting > 0;
   const when = (v: string | null) => (v === null ? "" : new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)));
   const id = `setup-run-${kind}`;
@@ -89,6 +92,11 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
         {staff && live && (
           <Button variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={busy} data-testid={`${id}-cancel`}>
             {t("setup.runs.cancel")}
+          </Button>
+        )}
+        {staff && !live && run !== null && run.revisable && (
+          <Button variant="outlined" startIcon={<EditNoteRoundedIcon />} onClick={() => setRevising(true)} disabled={busy || othersLive} data-testid={`${id}-revise`}>
+            {t("setup.runs.revise")}
           </Button>
         )}
         {staff && !live && (
@@ -120,7 +128,14 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
             {run.requested_by !== "" && ` · ${t("setup.runs.by", { who: run.requested_by })}`}
             {run.cost_usd !== null && ` · ${new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(run.cost_usd)}`}
           </Typography>
-          {run.note !== "" && <Typography variant="body2" dir="auto" data-testid={`${id}-note`}>{t("setup.runs.noteShown", { note: run.note })}</Typography>}
+          {run.revises !== null && (
+            <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${id}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
+          )}
+          {run.note !== "" && (
+            <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }} data-testid={`${id}-note`}>
+              {t(run.revises !== null ? "setup.runs.changesShown" : "setup.runs.noteShown", { note: run.note })}
+            </Typography>
+          )}
           {run.pr_url !== "" && (
             <Typography variant="body2" data-testid={`${id}-pr`}>
               {t("setup.runs.pr")}{" "}
@@ -160,6 +175,23 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
       >
         <Typography variant="body2" sx={{ mb: 2 }}>{t(`setup.runs.${kind}.confirm`)}</Typography>
         <TextInputField label={t("setup.runs.note")} helperText={t("setup.runs.noteHelp")} value={note} onChange={setNote} multiline dir="auto" testId={`${id}-note-input`} />
+      </FormDialog>
+      <FormDialog
+        open={revising}
+        onClose={() => setRevising(false)}
+        onSubmit={() => {
+          setRevising(false);
+          void revise(changes.trim());
+          setChanges("");
+        }}
+        title={t("setup.runs.reviseTitle")}
+        submitLabel={t("setup.runs.reviseButton")}
+        cancelLabel={t("register.cancel")}
+        submitDisabled={changes.trim() === ""}
+        testId={`${id}-revise-confirm`}
+      >
+        <Typography variant="body2" sx={{ mb: 2 }}>{t("setup.runs.reviseIntro")}</Typography>
+        <TextInputField label={t("setup.runs.changes")} value={changes} onChange={setChanges} multiline rows={4} dir="auto" testId={`${id}-changes-input`} />
       </FormDialog>
       <ConfirmDialog
         open={stopping}

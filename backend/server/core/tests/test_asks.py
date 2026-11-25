@@ -243,17 +243,23 @@ def test_a_run_asks_through_the_real_permit_server_and_gets_the_answers(project,
     thread.start()
 
     def pending(kind):
-        for _ in range(200):
+        deadline = time.monotonic() + 60  # a loaded machine starts python and the permit server slowly
+        while time.monotonic() < deadline:
             ask = RunAsk.objects.filter(setup_run=run, kind=kind, status="pending").first()
             if ask is not None:
                 return ask
             time.sleep(0.05)
         raise AssertionError(f"no pending {kind}")
 
-    asks.answer_question(pending("question"), by="ada", answers=[
-        {"id": "q1", "pick": ["Keep the old bases"]}, {"id": "q2", "pick": ["Kafka", "Postgres"]}])
-    asks.decide_permission(pending("permission"), by="ada", allow=True)
-    thread.join(30)
+    try:
+        asks.answer_question(pending("question"), by="ada", answers=[
+            {"id": "q1", "pick": ["Keep the old bases"]}, {"id": "q2", "pick": ["Kafka", "Postgres"]}])
+        asks.decide_permission(pending("permission"), by="ada", allow=True)
+    finally:
+        thread.join(60)
+        if thread.is_alive():  # never leave the run's thread running into the database's teardown
+            cancel_run(SetupRun.objects.get(pk=run.pk), by="test")
+            thread.join(30)
     assert result["status"] == "done"
     seen = json.loads(out.read_text())
     assert seen["mode"] == "0o600" and seen["tools"] == ["permit"] and seen["allowed"] == "mcp__jsw__permit"
