@@ -406,6 +406,8 @@ class SetupRun(models.Model):
     pr_url = models.CharField(max_length=300, blank=True)
     cost_usd = models.FloatField(null=True, blank=True)
     error = models.TextField(blank=True)
+    ask_token_hash = models.CharField(
+        max_length=64, blank=True, help_text="sha256 of the token its permit server files asks with (slice 4b)")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -413,6 +415,52 @@ class SetupRun(models.Model):
 
     def __str__(self):
         return f"{self.project.slug} setup run {self.pk} {self.kind} {self.status}"
+
+
+class RunAsk(models.Model):
+    """What a run asks the human while it runs (onboarding slice 4b, ``core.asks``).
+
+    ``claude -p --permission-prompt-tool mcp__jsw__permit``: every ``AskUserQuestion`` (a
+    ``question``) and every tool call outside the run's allowed tools (a ``permission``) reaches
+    ``core/permit_mcp.py``, which files a row here and waits for its answer, then hands it back
+    into the same session. ``pending``, then ``answered`` (a question), ``allowed`` or ``denied``
+    (a permission), or ``expired`` (no answer by ``expires_at``, or the run ended). ``questions``
+    is the normalized form of a question's input (``q1``…, its options); ``answers`` what the
+    human picked or typed per question; ``reply`` a free-form answer instead. ``message`` is what
+    the run is told when it is denied or expired.
+    """
+
+    KINDS = [("question", "question"), ("permission", "permission")]
+    STATUSES = [("pending", "pending"), ("answered", "answered"), ("allowed", "allowed"), ("denied", "denied"),
+                ("expired", "expired")]
+
+    setup_run = models.ForeignKey(SetupRun, on_delete=models.CASCADE, related_name="asks")
+    kind = models.CharField(max_length=20, choices=KINDS)
+    status = models.CharField(max_length=20, choices=STATUSES, default="pending")
+    tool_use_id = models.CharField(max_length=100, blank=True)
+    tool_name = models.CharField(max_length=200, blank=True)
+    input = models.JSONField(default=dict)
+    questions = models.JSONField(default=list)
+    answers = models.JSONField(default=list)
+    reply = models.TextField(blank=True)
+    note = models.TextField(blank=True, help_text="the human's note with a permission decision")
+    message = models.TextField(blank=True)
+    decided_by = models.CharField(max_length=100, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+        indexes = [models.Index(fields=["status"])]
+
+    def __str__(self):
+        return f"run {self.setup_run_id} {self.kind} {self.pk} {self.status}"
+
+    @property
+    def project_id(self) -> int:
+        """The run's project: its events (``core.events.emit``) belong to it."""
+        return self.setup_run.project_id
 
 
 class Event(models.Model):

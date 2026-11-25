@@ -3,8 +3,10 @@
 Status: slices 2–3 built 2026-11-24 in the plugin (`feature/onboarding-survey-stack`): `jst-survey`,
 `jst-stack`, `instance.sh`, `stack-resources.sh`, `stack-trial.sh`, the executor's instance claim, the
 statuscheck rows. Slice 4a built 2026-11-25 (`feature/onboarding-runs`): `SetupRun`, the `setup_run` Dagster job,
-headless `claude -p` runs of `jst-survey` / `jst-stack` with their live transcript and cancel on the Setup tab; questions
-are answered with the skill's recommendations until 4b (`permit_mcp`). 4b, 4c, 5 and 6 are not started. Slice 1 (registration, team config,
+headless `claude -p` runs of `jst-survey` / `jst-stack` with their live transcript and cancel on the Setup tab. Slice 4b
+built 2026-11-26 (JSW-3): `core/permit_mcp.py` and `RunAsk`; a run's questions and the tools it may not use alone come up
+as cards on its step, its clock pauses while one waits, and an unanswered one expires after an hour (the skill then takes
+its recommendation, marked assumed). 4c ("Ask for changes", the viewer), 5 and 6 are not started. Slice 1 (registration, team config,
 secrets, the statuscheck checklist) is in [architecture.md §8](architecture.md#8-onboarding-replaces-running-jst-install-by-hand).
 Work branch: `feature/onboarding-survey-stack` in both members.
 
@@ -256,10 +258,10 @@ and `shellcheck`.
 | `Run`, `RunTurn` (architecture.md §5) and a `SetupRun` | `SetupRun` | a run of `jst-survey` / `jst-stack` for a project; holds its PR url, the document draft, and the trial report |
 | launch | `adapters/claude.py:build_setup_command` | `claude -p --output-format stream-json --verbose --session-id <uuid> --plugin-dir $JSW_PLUGIN_ROOT`, the prompt on stdin (`/jira-sdlc:jst-survey RUN <id> …`), cwd = the project's main checkout (the skill makes its own worktree) |
 | process | `worker_proc.py` | its own process group, a heartbeat every 30 s, cancel kills the group, the timeout pauses while a question waits |
-| questions and permissions | `permit_mcp.py` (stdlib only) | `--permission-prompt-tool mcp__jsw__permit`; `AskUserQuestion` → a question card; tool prompts → permission cards; setup runs always ask the human |
+| questions and permissions (4b, built) | `permit_mcp.py` (stdlib only) | `--permission-prompt-tool mcp__jsw__permit`; `AskUserQuestion` → a question card; tool prompts → permission cards; setup runs always ask the human. The run's own token (in its `0600` MCP config, removed when it ends) files its asks at `setup-runs/<id>/asks/`; the human answers with a staff session. `JSW_ASK_TIMEOUT_S` (3600) |
 | follow | `usePagedRead.ts` (3 s), transcript endpoints | the stream file is the truth: `data/runs/<id>/stream.jsonl` |
 | viewer | `blocks/conversations/` (`TranscriptView`, `ConversationView`, `AskCard`, …) | also used for the synced history, so every worker conversation reads the same way |
-| follow-up | `--resume <session id>` | "Ask for changes" on a setup step queues a revision turn |
+| follow-up (4c) | `--resume <session id>` | "Ask for changes" on a setup step queues a revision turn |
 
 **The Setup tab** gains two steps after the checklist:
 - **Survey**: run it, follow it live, answer its questions, then read the rendered

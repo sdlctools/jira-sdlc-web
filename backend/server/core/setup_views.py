@@ -12,7 +12,8 @@
 | ``GET projects/<slug>/setup/jira-statuses/?key=K`` | staff | that project's statuses and issue types |
 | ``GET/POST projects/<slug>/setup/actions/`` ``{kind}`` | anyone / staff | the latest of each action; queue one (2b, 3d) |
 | ``GET/POST projects/<slug>/setup/runs/`` ``{kind, note?}`` | anyone / staff | the latest survey and stack runs and the history; queue one (onboarding.md §6.1) |
-| ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, and the next offset |
+| ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, the next offset, the run and its asks |
+| ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}``; decide a permission ``{allow, note?}`` (slice 4b) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 
 Reads are open like the rest of the API (the stack binds to 127.0.0.1); every write needs a staff
@@ -35,7 +36,8 @@ from .jira_board import board_projects, board_statuses
 from .jira_sync import JiraError
 from .models import Project
 from .setup_actions import ActionRefused, action_payload, latest_actions, queue_action, remote_branches
-from .setup_runs import RunRefused, cancel_run, latest_runs, queue_run, read_stream
+from . import asks
+from .setup_runs import RunRefused, cancel_run, latest_runs, queue_run, read_follow
 from .setup_runs import payload as run_payload
 from .statuscheck import check_payload, plugin_problem, queue_check
 
@@ -218,7 +220,7 @@ class ProjectSetupActions:
             offset = int(request.query_params.get("offset", "0"))
         except ValueError:
             return Response({"error": "offset must be an integer"}, status=400)
-        return Response({**read_stream(run, offset), "run": run_payload(run)})
+        return Response(read_follow(run, offset))
 
     @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/cancel",
             authentication_classes=[SessionAuthentication])
@@ -232,3 +234,24 @@ class ProjectSetupActions:
             return Response(run_payload(cancel_run(run, by=request.user.get_username())))
         except RunRefused as exc:
             return _refused(exc)
+
+    @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/asks/(?P<ask_id>[0-9]+)/answer",
+            authentication_classes=[SessionAuthentication])
+    def setup_run_answer(self, request, slug=None, run_id=None, ask_id=None):
+        if (refused := _guard(request)) is not None:
+            return refused
+        run = self._run(run_id)
+        ask = run.asks.filter(pk=ask_id).first() if run is not None else None
+        if ask is None:
+            return Response({"error": f"no ask {ask_id} in run {run_id} of this project"}, status=404)
+        by = request.user.get_username()
+        try:
+            if ask.kind == "question":
+                ask = asks.answer_question(ask, by=by, answers=request.data.get("answers"),
+                                           reply=request.data.get("reply") or "")
+            else:
+                ask = asks.decide_permission(ask, by=by, allow=request.data.get("allow"),
+                                             note=request.data.get("note") or "")
+        except asks.AskRefused as exc:
+            return _refused(exc)
+        return Response(asks.payload(ask))

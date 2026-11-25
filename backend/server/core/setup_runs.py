@@ -9,14 +9,19 @@ the project's main checkout, in its own process group (``worker_proc.run_in_grou
 
     claude -p --output-format stream-json --verbose --plugin-dir <JSW_PLUGIN_ROOT>
       --session-id <uuid> --permission-mode default --disallowedTools NotebookEdit
+      --mcp-config runs/setup-<id>/mcp.json --strict-mcp-config
+      --permission-prompt-tool mcp__jsw__permit
       --allowedTools Bash Read Grep Glob Write Edit          # the skills' own allowed-tools
     stdin: /jira-sdlc:jst-survey [the human's note]
 
 Its stdout goes to ``runs/setup-<id>/stream.jsonl`` line by line (the stream is the truth: a
 server restart or a closed tab loses nothing), stderr to ``stderr.txt``. Every 10 s the run
-heartbeats; a row the human cancelled stops it (the whole group is killed). No question can be
-answered yet (the permission server is slice 4b): ``AskUserQuestion`` is refused, and the skill
-then takes its recommended answers and marks them *assumed* in its report and PR.
+heartbeats; a row the human cancelled stops it (the whole group is killed).
+
+**Asking** (slice 4b, ``core.asks``): the skill's ``AskUserQuestion`` and any tool outside the
+allowed ones reach ``core/permit_mcp.py`` (the MCP config, ``0600``, holds the run's own token and
+is removed when the run ends), which files a ``RunAsk`` the human answers on the Setup tab. The
+run's clock is paused while one waits; its pending asks expire when it ends or is cancelled.
 
 **The end**: the result event's text ends with the skill's marker line, which gives ``outcome``
 and the PR's URL. ``done`` = the process ended on its own with a result; ``failed`` = an exit
@@ -28,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -36,7 +42,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import worker_proc
+from . import asks, worker_proc
 from .events import emit
 from .models import Project, SetupRun
 
@@ -117,21 +123,40 @@ def cancel_run(run: SetupRun, *, by: str) -> SetupRun:
         run.error = f"cancelled by {by}"
         run.save(update_fields=["status", "finished", "error"])
         emit("setup_run.cancelled", run, {"by": by, "was": was})
+    asks.expire_for_run(run.pk, "run cancelled")
     return run
 
 
 # --- running -------------------------------------------------------------------------------------
 
 
-def command(run: SetupRun) -> list[str]:
+PERMIT_MCP = Path(__file__).resolve().parent / "permit_mcp.py"
+PERMIT_TOOL = "mcp__jsw__permit"
+
+
+def command(run: SetupRun, mcp_config: Path) -> list[str]:
     return [
         settings.JSW_CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose",
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
         "--session-id", run.session_id,
         "--permission-mode", "default",
         "--disallowedTools", "NotebookEdit",
+        "--mcp-config", str(mcp_config), "--strict-mcp-config",
+        "--permission-prompt-tool", PERMIT_TOOL,
         "--allowedTools", *ALLOWED_TOOLS,  # variadic: last
     ]
+
+
+def write_mcp_config(path: Path, run: SetupRun, token: str) -> None:
+    """The run's permit server, ``python -I core/permit_mcp.py``, with its token: ``0600``."""
+    config = {"mcpServers": {"jsw": {
+        "command": sys.executable, "args": ["-I", str(PERMIT_MCP)],
+        "env": {"JSW_API_URL": settings.JSW_API_URL, "JSW_SETUP_RUN_ID": str(run.pk), "JSW_RUN_TOKEN": token,
+                "JSW_PERMIT_POLL_S": str(settings.JSW_PERMIT_POLL_S)},
+    }}}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(config, f)
 
 
 def prompt(run: SetupRun) -> str:
@@ -145,16 +170,18 @@ def _env() -> dict:
     return {k: v for k, v in os.environ.items() if not (k == "CLAUDECODE" or k.startswith("CLAUDE_CODE_"))}
 
 
-def _claim(run_id: int) -> SetupRun | None:
+def _claim(run_id: int) -> tuple[SetupRun, str] | None:
+    """The run, now running, and the token its permit server files asks with."""
     with transaction.atomic():
         run = SetupRun.objects.select_for_update().select_related("project").filter(pk=run_id).first()
         if run is None or run.status != "queued":
             return None
         run.status, run.started, run.heartbeat_at = "running", timezone.now(), timezone.now()
         run.session_id = str(uuid.uuid4())
-        run.save(update_fields=["status", "started", "heartbeat_at", "session_id"])
+        token = asks.new_token(run)
+        run.save(update_fields=["status", "started", "heartbeat_at", "session_id", "ask_token_hash"])
         emit("setup_run.started", run, {"session_id": run.session_id})
-    return run
+    return run, token
 
 
 def _heartbeat(run_id: int) -> bool:
@@ -191,13 +218,15 @@ def final_result(stream: Path) -> dict | None:
 
 def run_setup(run_id: int) -> dict:
     """Dagster's op: claim, run the skill, record how it ended."""
-    run = _claim(run_id)
-    if run is None:
+    claimed = _claim(run_id)
+    if claimed is None:
         return {"run": run_id, "skipped": "not queued"}
+    run, token = claimed
     folder = run_dir(run)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "prompt.md").write_text(prompt(run), encoding="utf-8")
-    stream, stderr = folder / "stream.jsonl", folder / "stderr.txt"
+    stream, stderr, mcp_config = folder / "stream.jsonl", folder / "stderr.txt", folder / "mcp.json"
+    write_mcp_config(mcp_config, run, token)
 
     def on_start(pid: int) -> None:
         SetupRun.objects.filter(pk=run.pk).update(pid=pid)
@@ -205,13 +234,17 @@ def run_setup(run_id: int) -> dict:
     try:
         with open(folder / "prompt.md", "rb") as stdin, open(stream, "wb") as out, open(stderr, "wb") as err:
             result = worker_proc.run_in_group(
-                command(run), timeout_s=TIMEOUTS[run.kind].total_seconds(),
+                command(run, mcp_config), timeout_s=TIMEOUTS[run.kind].total_seconds(),
                 heartbeat=lambda: _heartbeat(run.pk), heartbeat_s=HEARTBEAT_S, on_start=on_start,
+                paused=lambda: asks.run_waiting(run.pk),
                 cwd=run.project.repo_path, env=_env(), stdin=stdin, stdout=out, stderr=err,
             )
         exit_code, why = result.exit_code, ("timed out" if result.timed_out else "cancelled" if result.stopped else "")
     except OSError as exc:
         exit_code, why, result = None, f"could not start {settings.JSW_CLAUDE_BIN}: {exc}", None
+    finally:
+        mcp_config.unlink(missing_ok=True)
+    asks.expire_for_run(run.pk, "run ended")
 
     final = final_result(stream)
     text = (final or {}).get("result") or ""
@@ -245,6 +278,8 @@ def payload(run: SetupRun | None) -> dict | None:
         "created": run.created, "started": run.started, "finished": run.finished, "session_id": run.session_id,
         "exit_code": run.exit_code, "outcome": run.outcome, "marker": run.marker, "pr_url": run.pr_url,
         "cost_usd": run.cost_usd, "error": run.error,
+        # A pending question or permission: the run waits for the human (slice 4b).
+        "waiting": run.asks.filter(status="pending").count() if run.status == "running" else 0,
     }
 
 
@@ -312,3 +347,8 @@ def read_stream(run: SetupRun, offset: int) -> dict:
         if isinstance(event, dict):
             entries.extend(entries_of(event))
     return {"entries": entries, "offset": offset + end, "status": run.status}
+
+
+def read_follow(run: SetupRun, offset: int) -> dict:
+    """What the Setup tab follows: the transcript from ``offset``, the run, and its asks."""
+    return {**read_stream(run, offset), "run": payload(run), "asks": asks.run_asks(run.pk)}

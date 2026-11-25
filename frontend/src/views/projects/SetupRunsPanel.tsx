@@ -13,6 +13,7 @@ import type { CheckRow, RunEntry, SetupRun, SetupRunKind, SetupRuns, StatusCheck
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
+import RunAsks from "./AskCards";
 import { isLive, useSetupRun } from "./useSetupRun";
 
 const RUN: Record<SetupRun["status"], StateBadgeState> = {
@@ -34,8 +35,8 @@ const repoRow = (check: StatusCheck | null, kind: SetupRunKind): CheckRow | null
  * **The stack** (docs/onboarding.md §6.1): the plugin's two onboarding skills, run headless from
  * here — the survey writes `.jst/STACK.md`, the stack builds `./stack` from it once that is
  * merged. Each opens a PR; merging it is the confirmation, on GitHub. One run at a time per
- * project. Until the permission server (slice 4b), a run can't ask: the skill takes its
- * recommended answers and lists them as assumed in its PR.
+ * project. A run asks the human here (slice 4b): its questions and the tools it may not use
+ * without them come up as cards on its step, and it waits for the answer.
  *
  * What a step's skill left in the repo is statuscheck's say (its `stack_doc` and `stack` rows, as
  * of the latest check), not the app's: a skill run from a terminal counts as much as one run here.
@@ -49,7 +50,7 @@ export default function SetupRunsPanel({ slug, initial, staff, check }: Props) {
     <Box component="section" aria-labelledby="setup-runs-title" data-testid="setup-runs">
       <Typography variant="h6" component="h2" id="setup-runs-title" sx={{ mb: 1 }}>{t("setup.runs.title")}</Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t("setup.runs.intro")}</Typography>
-      <InlineAlert severity="info" testId="setup-runs-assumed">{t("setup.runs.assumed")}</InlineAlert>
+      <InlineAlert severity="info" testId="setup-runs-asks">{t("setup.runs.asks")}</InlineAlert>
       <Stack sx={{ gap: 3, mt: 2 }}>
         <RunStep kind="survey" follow={survey} staff={staff} othersLive={anyLive && !survey.live} repo={repoRow(check, "survey")} />
         <RunStep kind="stack" follow={stack} staff={staff} othersLive={anyLive && !stack.live} repo={repoRow(check, "stack")} />
@@ -65,7 +66,8 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [note, setNote] = useState("");
-  const { run, entries, live, error, busy, start, cancel } = follow;
+  const { run, entries, asks, live, error, busy, start, cancel, answer } = follow;
+  const waiting = run !== null && run.status === "running" && run.waiting > 0;
   const when = (v: string | null) => (v === null ? "" : new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)));
   const id = `setup-run-${kind}`;
 
@@ -73,7 +75,13 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
     <Box aria-labelledby={`${id}-title`} role="group" data-testid={id}>
       <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap", mb: 0.5 }}>
         <Typography variant="subtitle1" component="h3" id={`${id}-title`} sx={{ fontWeight: 600 }}>{t(`setup.runs.${kind}.title`)}</Typography>
-        {run !== null && <StateBadge state={RUN[run.status]} label={t(`setup.runs.status.${run.status}`)} testId={`${id}-status`} />}
+        {run !== null && (
+          <StateBadge
+            state={waiting ? "waiting" : RUN[run.status]}
+            label={waiting ? t("setup.runs.waitingForYou") : t(`setup.runs.status.${run.status}`)}
+            testId={`${id}-status`}
+          />
+        )}
         {run !== null && run.outcome !== "" && (
           <StateBadge state={OUTCOME[run.outcome]} label={t(`setup.runs.outcome.${run.outcome}`)} variant="text" testId={`${id}-outcome`} />
         )}
@@ -133,6 +141,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <span dir="auto">{run.error}</span>
             </InlineAlert>
           )}
+          <RunAsks asks={asks} staff={staff} onAnswer={answer} testId={`${id}-asks`} />
           <Transcript entries={entries} live={live} testId={`${id}-transcript`} />
         </Stack>
       )}
