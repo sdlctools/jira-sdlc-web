@@ -62,6 +62,7 @@ const CHECK: StatusCheck = {
     },
     { id: "healthcheck", state: "fail", rows: [{ name: "executor", status: "FAIL", detail: "exit 1: 1 FAIL, 0 WARN", remedy: "", role: "executor" }] },
   ],
+  base_sync: { base: "development", ahead: 0, behind: 0 },
 };
 
 const SECRETS: Secrets = {
@@ -138,6 +139,21 @@ describe("the Setup tab", () => {
     await waitFor(() => expect(screen.getByTestId("setup-check-status")).toHaveTextContent("Checked"));
     expect(setupApi.getCheck).toHaveBeenCalledWith("demo");
     expect(screen.getByTestId("setup-section-github")).toBeInTheDocument();
+  });
+
+  it("warns when the main checkout's base branch is behind origin's", async () => {
+    arrange(STAFF, { ...SETUP, check: { ...CHECK, base_sync: { base: "development", ahead: 1, behind: 2 } } });
+    renderApp("/projects/demo/setup");
+    const behind = await screen.findByTestId("setup-check-behind");
+    expect(behind).toHaveTextContent("The main checkout is behind origin");
+    expect(behind).toHaveTextContent("Its development is 2 commits behind origin/development");
+  });
+
+  it("says nothing about origin when the checkout is up to date", async () => {
+    arrange();
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-section-github")).toBeInTheDocument();
+    expect(screen.queryByTestId("setup-check-behind")).not.toBeInTheDocument();
   });
 
   it("names the plugin problem and doesn't offer a run", async () => {
@@ -425,10 +441,44 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(await screen.findByTestId("setup-run-survey-refused")).toHaveTextContent("is running for this project");
   });
 
+  it("shows what the repo has from the check's rows, whoever ran the skill, and follows a new check", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const issue = (stack: string) => ({
+      id: "issue" as const, state: "info" as const, rows: [
+        { name: "stack_doc", status: "INFO" as const, detail: ".jst/STACK.md (layout single, pattern toolchain)", remedy: "", role: null },
+        { name: "stack", status: "INFO" as const, detail: stack, remedy: "", role: null },
+      ],
+    });
+    const before = { ...CHECK, sections: [...CHECK.sections, issue("none needed (pattern toolchain), but no .jst/bootstrap.sh yet — /jira-sdlc:jst-stack writes .jst/bootstrap.sh")] };
+    const after = { ...CHECK, id: 8, sections: [...CHECK.sections, issue("none needed (pattern toolchain: nothing to run; .jst/bootstrap.sh sets up each worktree)")] };
+    arrange(STAFF, { ...SETUP, check: before });
+    vi.mocked(setupApi.requestCheck).mockResolvedValue({ ...before, status: "queued", finished: null });
+    vi.mocked(setupApi.getCheck).mockResolvedValue(after);
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-run-survey-repo")).toHaveTextContent("In the main checkout, at the last check: .jst/STACK.md (layout single, pattern toolchain)");
+    expect(screen.getByTestId("setup-run-stack-repo")).toHaveTextContent("but no .jst/bootstrap.sh yet");
+    expect(screen.getByTestId("setup-run-stack-none")).toHaveTextContent("Not run from here yet.");
+    await userEvent.click(screen.getByTestId("setup-run-check"));
+    await act(async () => {
+      vi.advanceTimersByTime(CHECK_POLL_MS);
+    });
+    await waitFor(() => expect(screen.getByTestId("setup-run-stack-repo")).toHaveTextContent(".jst/bootstrap.sh sets up each worktree"));
+  });
+
+  it("shows a hook-only stack as an outcome, not a skip", async () => {
+    const hook = run({ kind: "stack", status: "done", finished: "2026-11-25T09:15:00Z", outcome: "skipped", marker: "STACK SKIPPED https://github.com/o/r/pull/24", pr_url: "https://github.com/o/r/pull/24" });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: hook, history: [hook] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(hook, []));
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-run-stack-outcome")).toHaveTextContent("Hook only (no ./stack needed)");
+    expect(screen.queryByTestId("setup-run-stack-marker")).not.toBeInTheDocument();
+  });
+
   it("offers no run without a staff session", async () => {
     arrange(ANON);
     renderApp("/projects/demo/setup");
-    expect(await screen.findByTestId("setup-run-survey-none")).toHaveTextContent("Not run yet.");
+    expect(await screen.findByTestId("setup-run-survey-none")).toHaveTextContent("Not run from here yet.");
+    expect(screen.queryByTestId("setup-run-survey-repo")).not.toBeInTheDocument();
     expect(screen.queryByTestId("setup-run-survey-run")).not.toBeInTheDocument();
   });
 });

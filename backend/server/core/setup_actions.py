@@ -114,7 +114,7 @@ def _save_results(action: SetupAction) -> None:
     SetupAction.objects.filter(pk=action.pk).update(results=action.results)
 
 
-def _git_write(repo: str, *args: str) -> subprocess.CompletedProcess:
+def git_write(repo: str, *args: str) -> subprocess.CompletedProcess:
     """git that may change refs and reach origin: no terminal prompt, killed whole on a timeout."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -143,7 +143,7 @@ def run_base_branch(action: SetupAction) -> str | None:
         steps.append({"id": sid, "outcome": outcome, "detail": detail})
         _save_results(action)
 
-    probe = _git_write(repo, "ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{base}")
+    probe = git_write(repo, "ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{base}")
     if probe.returncode not in (0, 2):
         step("probe", "failed", _tail(probe.stderr) or f"git ls-remote exited {probe.returncode}")
         return f"could not ask {remote} whether it has {base}"
@@ -151,21 +151,21 @@ def run_base_branch(action: SetupAction) -> str | None:
     step("probe", "done", f"{remote} {'has' if on_remote else 'lacks'} {base}; this checkout {'has' if here else 'lacks'} it")
 
     if not here and on_remote:
-        fetched = _git_write(repo, "fetch", remote, f"refs/heads/{base}:refs/remotes/{remote}/{base}")
-        tracked = fetched if fetched.returncode else _git_write(repo, "branch", "--track", base, f"{remote}/{base}")
+        fetched = git_write(repo, "fetch", remote, f"refs/heads/{base}:refs/remotes/{remote}/{base}")
+        tracked = fetched if fetched.returncode else git_write(repo, "branch", "--track", base, f"{remote}/{base}")
         if tracked.returncode:
             step("track", "failed", _tail(tracked.stderr))
             return f"could not track {remote}/{base}"
         step("track", "done", f"{base} now tracks {remote}/{base}")
         return None
     if not here:
-        made = _git_write(repo, "branch", "--no-track", base, f"refs/heads/{production}")
+        made = git_write(repo, "branch", "--no-track", base, f"refs/heads/{production}")
         if made.returncode:
             step("create", "failed", _tail(made.stderr))
             return f"could not create {base} from {production}"
         step("create", "done", f"{base} created from {production} (the checkout stays on its branch)")
     if not on_remote:
-        pushed = _git_write(repo, "push", "--set-upstream", remote, f"refs/heads/{base}:refs/heads/{base}")
+        pushed = git_write(repo, "push", "--set-upstream", remote, f"refs/heads/{base}:refs/heads/{base}")
         if pushed.returncode:
             step("push", "failed", _tail(pushed.stderr))
             return f"could not push {base} to {remote}"
