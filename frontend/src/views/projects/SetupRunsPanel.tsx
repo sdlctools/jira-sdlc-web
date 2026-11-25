@@ -9,7 +9,7 @@ import { useTheme } from "@mui/material/styles";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
-import type { RunEntry, SetupRun, SetupRunKind, SetupRuns } from "../../api/setup";
+import type { CheckRow, RunEntry, SetupRun, SetupRunKind, SetupRuns, StatusCheck } from "../../api/setup";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
@@ -20,7 +20,13 @@ const RUN: Record<SetupRun["status"], StateBadgeState> = {
 };
 const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = { written: "done", skipped: "done", not_written: "waiting" };
 
-type Props = { slug: string; initial: SetupRuns; staff: boolean };
+type Props = { slug: string; initial: SetupRuns; staff: boolean; check: StatusCheck | null };
+
+/** The statuscheck row that says what each skill left in the main checkout. */
+const REPO_ROW: Record<SetupRunKind, string> = { survey: "stack_doc", stack: "stack" };
+
+const repoRow = (check: StatusCheck | null, kind: SetupRunKind): CheckRow | null =>
+  check?.sections.flatMap((s) => s.rows).find((r) => r.name === REPO_ROW[kind]) ?? null;
 
 /**
  * **The stack** (docs/onboarding.md §6.1): the plugin's two onboarding skills, run headless from
@@ -28,8 +34,11 @@ type Props = { slug: string; initial: SetupRuns; staff: boolean };
  * merged. Each opens a PR; merging it is the confirmation, on GitHub. One run at a time per
  * project. Until the permission server (slice 4b), a run can't ask: the skill takes its
  * recommended answers and lists them as assumed in its PR.
+ *
+ * What a step's skill left in the repo is statuscheck's say (its `stack_doc` and `stack` rows, as
+ * of the latest check), not the app's: a skill run from a terminal counts as much as one run here.
  */
-export default function SetupRunsPanel({ slug, initial, staff }: Props) {
+export default function SetupRunsPanel({ slug, initial, staff, check }: Props) {
   const { t } = useTranslation();
   const survey = useSetupRun(slug, "survey", initial.survey);
   const stack = useSetupRun(slug, "stack", initial.stack);
@@ -40,16 +49,16 @@ export default function SetupRunsPanel({ slug, initial, staff }: Props) {
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t("setup.runs.intro")}</Typography>
       <InlineAlert severity="info" testId="setup-runs-assumed">{t("setup.runs.assumed")}</InlineAlert>
       <Stack sx={{ gap: 3, mt: 2 }}>
-        <RunStep kind="survey" follow={survey} staff={staff} othersLive={anyLive && !survey.live} />
-        <RunStep kind="stack" follow={stack} staff={staff} othersLive={anyLive && !stack.live} />
+        <RunStep kind="survey" follow={survey} staff={staff} othersLive={anyLive && !survey.live} repo={repoRow(check, "survey")} />
+        <RunStep kind="stack" follow={stack} staff={staff} othersLive={anyLive && !stack.live} repo={repoRow(check, "stack")} />
       </Stack>
     </Box>
   );
 }
 
-type StepProps = { kind: SetupRunKind; follow: ReturnType<typeof useSetupRun>; staff: boolean; othersLive: boolean };
+type StepProps = { kind: SetupRunKind; follow: ReturnType<typeof useSetupRun>; staff: boolean; othersLive: boolean; repo: CheckRow | null };
 
-function RunStep({ kind, follow, staff, othersLive }: StepProps) {
+function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
   const { t, i18n } = useTranslation();
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -79,6 +88,12 @@ function RunStep({ kind, follow, staff, othersLive }: StepProps) {
         )}
       </Stack>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t(`setup.runs.${kind}.intro`)}</Typography>
+      {repo !== null && (
+        <Typography variant="body2" sx={{ mb: 1 }} data-testid={`${id}-repo`}>
+          {t("setup.runs.inRepo")}{" "}
+          <Box component="span" dir="ltr" sx={{ fontWeight: 600 }}>{repo.detail}</Box>
+        </Typography>
+      )}
       {error !== null && (
         <InlineAlert severity="error" title={t("setup.runs.refused")} testId={`${id}-refused`}>
           <span dir="auto">{error}</span>

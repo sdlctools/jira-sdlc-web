@@ -14,6 +14,11 @@ role-scoped: only the ``jira_*`` rows differ between roles), from the plugin at
   tail only when a role printed no table.
 - **Where it runs.** ``queue_check`` makes a ``StatusCheck`` row; the ``setup_queue`` sensor
   (``pipeline/setup.py``) launches a run that calls ``run_check``. Nothing here waits for a human.
+- **The checkout as against origin.** statuscheck reads the main checkout as it is, so a PR merged
+  on GitHub but not pulled doesn't show (JSW-1). A check first fetches origin's base branch into
+  ``refs/remotes/origin/<base>`` (best effort: offline keeps the last fetch), and the payload's
+  ``base_sync`` says how far the local base branch is behind it. Plain git state, not a skill's
+  decision; the fetch writes only that remote-tracking ref.
 """
 
 from __future__ import annotations
@@ -29,9 +34,11 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from . import jst_config
 from .events import emit
 from .models import Project, StatusCheck
 from .safe_git import safe_git
+from .setup_actions import git_write
 
 # executor first: its run supplies every row that doesn't depend on the role.
 ROLES = ("executor", "assigner", "reviewer")
@@ -135,6 +142,36 @@ def run_role(repo: str, role: str) -> dict:
     return {"exit_code": proc.returncode, **report}
 
 
+# --- the checkout against origin ---------------------------------------------------------------
+
+
+def base_branch(project: Project) -> str:
+    """The base branch as the team file names it now, else as the Project row last knew it."""
+    team = jst_config.read_team_config(project.repo_path) or {}
+    return team.get("DEFAULT_BASE_BRANCH") or project.default_base_branch
+
+
+def fetch_base(project: Project) -> None:
+    """Refresh ``refs/remotes/origin/<base>`` from origin; a failure keeps the last fetch."""
+    repo, base = project.repo_path, base_branch(project)
+    if base and safe_git(repo, "remote", "get-url", "origin").returncode == 0:
+        git_write(repo, "fetch", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
+
+
+def base_sync(project: Project) -> dict | None:
+    """``{base, ahead, behind}``: the local base branch against origin's, as last fetched; None
+    when either is missing."""
+    base = base_branch(project)
+    if not base or not os.path.isdir(project.repo_path):
+        return None
+    result = safe_git(project.repo_path, "rev-list", "--left-right", "--count",
+                      f"refs/heads/{base}...refs/remotes/origin/{base}")
+    if result.returncode != 0:
+        return None
+    ahead, behind = (int(n) for n in result.stdout.split())
+    return {"base": base, "ahead": ahead, "behind": behind}
+
+
 # --- the check ----------------------------------------------------------------------------------
 
 
@@ -185,6 +222,7 @@ def run_check(check_id: int) -> dict:
         if not os.path.isdir(project.repo_path):
             problem = f"the project's checkout is gone: {project.repo_path}"
         else:
+            fetch_base(project)
             for role in ROLES:
                 results[role] = run_role(project.repo_path, role)
     if problem is None and all("error" in r for r in results.values()):
@@ -280,4 +318,5 @@ def check_payload(check: StatusCheck | None) -> dict | None:
         "error": check.error,
         "titles": {role: r.get("title", "") for role, r in check.results.items()},
         "sections": checklist(check.results) if check.results else [],
+        "base_sync": base_sync(check.project),
     }

@@ -27,19 +27,26 @@ const SECTION_STATE: Record<SectionState, StateBadgeState> = { ok: "done", fail:
 const SECTION_TONE: Record<SectionState, ExpandableRowTone> = { ok: "success", fail: "error", warn: "warning", unchecked: "neutral", info: "neutral" };
 const CHECK_STATE: Record<StatusCheck["status"], StateBadgeState> = { queued: "waiting", running: "running", done: "done", failed: "failed" };
 
-type Props = { slug: string; initial: StatusCheck | null; staff: boolean; canRun: boolean };
+/** `onChange`: every new state of the check, for the parts of the tab that read its rows. */
+type Props = { slug: string; initial: StatusCheck | null; staff: boolean; canRun: boolean; onChange?: (check: StatusCheck | null) => void };
 
 /**
  * **The checklist is statuscheck**: its rows, grouped into `jst-install`'s four sections (and the
  * rows about running an issue, apart), each FAIL row with the script's own remedy under it. The app
  * judges nothing itself. A check runs in Dagster; while it is queued or running this asks again.
  */
-export default function SetupChecklist({ slug, initial, staff, canRun }: Props) {
+export default function SetupChecklist({ slug, initial, staff, canRun, onChange }: Props) {
   const { t, i18n } = useTranslation();
   const [check, setCheck] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const live = check?.status === "queued" || check?.status === "running";
+
+  useEffect(() => {
+    onChange?.(check);
+    // Only a new check matters, not a new callback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [check]);
 
   useEffect(() => {
     if (!live) return;
@@ -110,6 +117,11 @@ export default function SetupChecklist({ slug, initial, staff, canRun }: Props) 
           {check.error !== "" && (
             <InlineAlert severity="error" title={t("setup.checklist.failed")} testId="setup-check-error">
               <span dir="auto">{check.error}</span>
+            </InlineAlert>
+          )}
+          {check.base_sync !== null && check.base_sync.behind > 0 && (
+            <InlineAlert severity="warning" title={t("setup.checklist.behindTitle")} testId="setup-check-behind">
+              {t("setup.checklist.behind", { count: check.base_sync.behind, base: check.base_sync.base })}
             </InlineAlert>
           )}
           {check.sections.map((section) => <Section key={section.id} section={section} />)}

@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from core import jst_config
 from core.models import Event, Project, StatusCheck
 from core.registration import RepoPathError, inspect_repo
-from core.statuscheck import checklist, parse_output, queue_check, run_check
+from core.statuscheck import base_branch, check_payload, checklist, parse_output, queue_check, run_check
 
 SECRET = "ATATT3x-very-secret-token-value"
 
@@ -34,6 +34,14 @@ def repo(tmp_path):
     _git(r, "branch", "development")
     _git(r, "remote", "add", "origin", "git@github.com:me/my-app.git")
     return r
+
+
+@pytest.fixture(autouse=True)
+def no_fetch(monkeypatch):
+    """A check fetches origin's base branch first: never over the network in a test."""
+    calls = []
+    monkeypatch.setattr("core.statuscheck.fetch_base", lambda project: calls.append(project.slug))
+    return calls
 
 
 @pytest.fixture
@@ -306,6 +314,49 @@ def test_a_check_runs_every_role_in_the_checkout_and_groups_the_rows(tmp_path, s
     gh = next(r for r in sections["github"]["rows"] if r["name"] == "gh_auth")
     assert gh["remedy"].endswith("run the checks again from the Setup tab.")
     assert list(Event.objects.values_list("type", flat=True)) == ["statuscheck.queued", "statuscheck.started", "statuscheck.finished"]
+
+
+@pytest.mark.django_db
+def test_a_check_fetches_the_base_first_and_says_how_far_the_checkout_is_behind(tmp_path, settings, repo, no_fetch):
+    _fake_plugin(tmp_path, settings)
+    p = Project.objects.create(slug="app", name="App", repo_path=str(repo), default_base_branch="development")
+    check, _ = queue_check(p, by="s")
+    assert check_payload(check)["base_sync"] is None  # origin/development never fetched
+    run_check(check.pk)
+    assert no_fetch == ["app"]
+
+    # origin has two commits the checkout hasn't pulled (a merged PR), the checkout one of its own
+    _git(repo, "update-ref", "refs/remotes/origin/development", "development")
+    _git(repo, "checkout", "-q", "development")
+    for n in ("a", "b"):
+        _git(repo, "-c", "user.name=T", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", n)
+    _git(repo, "update-ref", "refs/remotes/origin/development", "development")
+    _git(repo, "reset", "-q", "--hard", "HEAD~2")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "local")
+    check.refresh_from_db()
+    assert check_payload(check)["base_sync"] == {"base": "development", "ahead": 1, "behind": 2}
+
+    # the team file's base wins over the row's
+    (repo / ".jst").mkdir()
+    (repo / ".jst" / "jira-sdlc-tools.env").write_text("DEFAULT_BASE_BRANCH=main\n")
+    assert base_branch(p) == "main"
+
+
+def test_fetch_base_fetches_only_origins_base_into_its_remote_ref(tmp_path, monkeypatch):
+    from core import statuscheck
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "development")
+    _git(upstream, "-c", "user.name=T", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "merged")
+    _git(upstream, "branch", "other")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "init", "-q", "-b", "development", str(clone))
+    _git(clone, "remote", "add", "origin", str(upstream))
+    p = Project(slug="c", name="C", repo_path=str(clone), default_base_branch="development")
+    monkeypatch.undo()  # the real fetch_base, against a local "origin"
+    statuscheck.fetch_base(p)
+    refs = subprocess.run(["git", "-C", str(clone), "for-each-ref", "--format=%(refname)"], capture_output=True, text=True).stdout.split()
+    assert refs == ["refs/remotes/origin/development"]
 
 
 @pytest.mark.django_db
