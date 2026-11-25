@@ -25,10 +25,11 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   requestRun: vi.fn(),
   getRunStream: vi.fn(),
   cancelRun: vi.fn(),
+  answerAsk: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
 import * as setupApi from "../../api/setup";
-import type { RunStream, Secrets, Setup, SetupAction, SetupRun, StatusCheck } from "../../api/setup";
+import type { RunAsk, RunStream, Secrets, Setup, SetupAction, SetupRun, StatusCheck } from "../../api/setup";
 import type { Project } from "../../api/types";
 import * as workspace from "../../api/workspace";
 import { CHECK_POLL_MS } from "./SetupChecklist";
@@ -371,10 +372,26 @@ describe("the workflow trial (jst-install 3d)", () => {
 const run = (over: Partial<SetupRun> = {}): SetupRun => ({
   id: 41, kind: "survey", status: "running", requested_by: "ada", note: "", created: "2026-11-25T09:00:00Z",
   started: "2026-11-25T09:00:02Z", finished: null, session_id: "1b2c", exit_code: null, outcome: "", marker: "", pr_url: "",
-  cost_usd: null, error: "", ...over,
+  cost_usd: null, error: "", waiting: 0, ...over,
 });
 
-const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100): RunStream => ({ entries, offset, status: r.status, run: r });
+const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100, asks: RunAsk[] = []): RunStream => ({
+  entries, offset, status: r.status, run: r, asks,
+});
+
+const ask = (over: Partial<RunAsk> = {}): RunAsk => ({
+  id: 5, kind: "question", status: "pending", tool_name: "AskUserQuestion", input: {}, answers: [], reply: "", note: "",
+  decided_by: "", decided_at: null, expires_at: "2026-11-25T10:00:00Z", created: "2026-11-25T09:00:00Z",
+  questions: [
+    { id: "q1", header: "Ports", question: "Which port layout?", multi: false, options: [
+      { label: "One block (Recommended)", description: "24000 + 3N" }, { label: "Keep the old bases", description: "" }] },
+    { id: "q2", header: "Shared", question: "Which services share?", multi: true, options: [
+      { label: "Kafka", description: "" }, { label: "Postgres", description: "" }] },
+  ],
+  ...over,
+});
+const permission = (over: Partial<RunAsk> = {}): RunAsk =>
+  ask({ id: 6, kind: "permission", tool_name: "WebFetch", input: { url: "https://example.com" }, questions: [], ...over });
 
 describe("the stack's setup runs (jst-survey, jst-stack)", () => {
   it("asks first, sends the note, then shows the transcript, the outcome and the PR", async () => {
@@ -485,6 +502,64 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(alert).toHaveTextContent("the trial didn't run");
     expect(alert).toHaveTextContent("shared port(s) 29392 52790");
     expect(screen.getByRole("link", { name: "https://github.com/o/r/pull/7" })).toBeInTheDocument();
+  });
+
+  it("shows the run's question, waits for every answer, and sends them back", async () => {
+    const live = run({ waiting: 1 });
+    arrange(STAFF, { ...SETUP, runs: { survey: live, stack: null, history: [live] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(live, [], 100, [ask()]));
+    vi.mocked(setupApi.answerAsk).mockImplementation(async (_s, _r, _a, decision) =>
+      ask({ status: "answered", decided_by: "human:ada", answers: "answers" in decision ? decision.answers : [] }));
+    renderApp("/projects/demo/setup");
+    const card = await screen.findByRole("group", { name: "The run asks you" });
+    expect(screen.getByTestId("setup-run-survey-status")).toHaveTextContent("Waiting for you");
+    await expectNoAxeViolations(card);
+    const send = within(card).getByRole("button", { name: "Send the answers" });
+    expect(send).toBeDisabled();
+    const user = userEvent.setup();
+    await user.click(within(card).getByRole("radio", { name: /Keep the old bases/ }));
+    expect(send).toBeDisabled();  // the second question still has no answer
+    await user.click(within(card).getByRole("checkbox", { name: "Kafka" }));
+    await user.type(within(card).getAllByRole("textbox", { name: "Your own answer (optional)" })[1], "and Redis");
+    await user.click(send);
+    expect(setupApi.answerAsk).toHaveBeenCalledWith("demo", 41, 5, { answers: [
+      { id: "q1", pick: ["Keep the old bases"], text: "" }, { id: "q2", pick: ["Kafka"], text: "and Redis" }] });
+    const decided = await screen.findByTestId("setup-run-survey-asks-5-decided");
+    expect(decided).toHaveTextContent("Which port layout? → Keep the old bases");
+    expect(decided).toHaveTextContent("Which services share? → Kafka, and Redis (answered by ada)");
+    expect(screen.queryByRole("group", { name: "The run asks you" })).not.toBeInTheDocument();
+  });
+
+  it("asks before a tool it may not use, and shows a refused decision", async () => {
+    const live = run({ kind: "stack", waiting: 1 });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(live, [], 100, [permission()]));
+    vi.mocked(setupApi.answerAsk)
+      .mockRejectedValueOnce(new ApiError(400, "ask 6 is expired", { error: "ask 6 is expired" }))
+      .mockResolvedValue(permission({ status: "denied", decided_by: "human:ada", note: "no network" }));
+    renderApp("/projects/demo/setup");
+    const card = await screen.findByRole("group", { name: "The run asks to use WebFetch" });
+    expect(within(card).getByLabelText("What it would run")).toHaveTextContent('"url": "https://example.com"');
+    const user = userEvent.setup();
+    await user.type(within(card).getByRole("textbox", { name: "A note for the run (optional)" }), "no network");
+    await user.click(within(card).getByRole("button", { name: "Deny" }));
+    expect(await within(card).findByTestId("setup-run-stack-asks-6-refused")).toHaveTextContent("ask 6 is expired");
+    await user.click(within(card).getByRole("button", { name: "Deny" }));
+    expect(setupApi.answerAsk).toHaveBeenLastCalledWith("demo", 41, 6, { allow: false, note: "no network" });
+    expect(await screen.findByTestId("setup-run-stack-asks-6-decided")).toHaveTextContent("WebFetch denied by ada · no network");
+  });
+
+  it("shows a pending question read-only without a staff session, and what expired", async () => {
+    const live = run({ waiting: 1 });
+    arrange(ANON, { ...SETUP, runs: { survey: live, stack: null, history: [live] } });
+    const expired = ask({ id: 4, status: "expired", decided_by: "timeout" });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(live, [], 100, [expired, ask()]));
+    renderApp("/projects/demo/setup");
+    const card = await screen.findByRole("group", { name: "The run asks you" });
+    expect(card).toHaveTextContent("A staff member answers here.");
+    expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(card).getByRole("radio", { name: /Keep the old bases/ })).toBeDisabled();
+    expect(screen.getByTestId("setup-run-survey-asks-4-decided")).toHaveTextContent("Not answered (timeout): the run took its recommendation");
   });
 
   it("offers no run without a staff session", async () => {

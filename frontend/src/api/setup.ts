@@ -144,7 +144,34 @@ export type SetupRun = {
   pr_url: string;
   cost_usd: number | null;
   error: string;
+  /** Its pending questions and permission requests: the run waits for the human (slice 4b). */
+  waiting: number;
 };
+
+/** One of `AskUserQuestion`'s questions, normalized by the server (`q1`…). */
+export type AskQuestion = { id: string; header: string; question: string; multi: boolean; options: { label: string; description: string }[] };
+/** The human's answer to one question: options picked, and/or their own text. */
+export type AskAnswer = { id: string; pick: string[]; text: string };
+
+/** What a run asked while it ran (`core/asks.py`): a question, or a tool it may not use without the human. */
+export type RunAsk = {
+  id: number;
+  kind: "question" | "permission";
+  status: "pending" | "answered" | "allowed" | "denied" | "expired";
+  tool_name: string;
+  input: Record<string, unknown>;
+  questions: AskQuestion[];
+  answers: AskAnswer[];
+  reply: string;
+  note: string;
+  /** `human:<user>`, `timeout`, `run ended`, `run cancelled`. */
+  decided_by: string;
+  decided_at: string | null;
+  expires_at: string | null;
+  created: string;
+};
+
+export type AskDecision = { answers: AskAnswer[] } | { allow: boolean; note: string };
 
 export type SetupRuns = Record<SetupRunKind, SetupRun | null> & { history: SetupRun[] };
 
@@ -156,7 +183,7 @@ export type RunEntry =
   | { kind: "tool_result"; id: string; is_error: boolean; text: string }
   | { kind: "result"; text: string; is_error: boolean; cost_usd: number | null; turns: number | null };
 
-export type RunStream = { entries: RunEntry[]; offset: number; status: SetupRun["status"]; run: SetupRun };
+export type RunStream = { entries: RunEntry[]; offset: number; status: SetupRun["status"]; run: SetupRun; asks: RunAsk[] };
 
 /** jst-install 3b: the board's own answers (`core/jira_board.py`). */
 export type JiraProject = { key: string; name: string; type: string };
@@ -220,5 +247,8 @@ export const requestRun = (slug: string, kind: SetupRunKind, note: string) =>
 
 export const getRunStream = (slug: string, id: number, offset: number) =>
   apiRequest<RunStream>(at(slug, `setup/runs/${id}/stream/?offset=${offset}`));
+
+export const answerAsk = (slug: string, runId: number, askId: number, decision: AskDecision) =>
+  apiRequest<RunAsk>(at(slug, `setup/runs/${runId}/asks/${askId}/answer/`), send("POST", decision));
 
 export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `setup/runs/${id}/cancel/`), send("POST"));

@@ -1,0 +1,286 @@
+"""What a setup run asks the human while it runs (onboarding slice 4b, docs/onboarding.md §6.1).
+
+A run's ``claude -p`` has ``--permission-prompt-tool mcp__jsw__permit``: its ``AskUserQuestion``
+calls and every tool call outside its allowed tools reach ``core/permit_mcp.py``, which files a
+``RunAsk`` here (``file_ask``, with the run's token) and polls it (``ask_for_permit``) until the
+human answers on the Setup tab (``answer_question``, ``decide_permission``). The answer goes back
+into the same session. The normalizing and the answer's shape follow ControlFreak's worker
+questions (controlfreak@4a5ca99 ``core/services``: ``normalize_questions``, ``answer_question``),
+trimmed to Claude and to one answerer, the human.
+
+An ask expires at ``expires_at`` (``JSW_ASK_TIMEOUT_S``, 60 min) or when its run ends; the run is
+then told to take its recommendation and say it assumed it, which is what the plugin's skills do
+when no answer can come. While one waits, the run's clock is paused (``run_waiting``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from .events import emit
+from .models import RunAsk, SetupRun
+
+QUESTION_TOOL = "AskUserQuestion"
+MAX_INPUT_BYTES = 64 * 1024
+MAX_DEPTH = 20
+TEXT_MAX = 4000
+
+# What the run is told. A denial says not to work around it; the skill then stops with its NOT
+# WRITTEN marker if it can't go on. An unanswered question falls back to the skills' own rule.
+DENY_SUFFIX = " Don't work around this (no other command, file or route to the same result); if you can't go on without it, stop and say why."
+DENIED_MESSAGE = "The human denied this."
+PERMISSION_EXPIRED_MESSAGE = "No answer to this permission request in time." + DENY_SUFFIX
+QUESTION_EXPIRED_MESSAGE = ("No answer to your question in time. Take your recommended answer, and mark it "
+                            "assumed in your report and PR.")
+RUN_ENDED_MESSAGE = "This run is no longer running."
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+class AskRefused(ValueError):
+    """The request is malformed or not allowed; its text is safe to show."""
+
+
+class RunNotRunning(AskRefused):
+    pass
+
+
+# --- the run's token ----------------------------------------------------------------------------
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def new_token(run: SetupRun) -> str:
+    """A fresh token for the run's permit server; only its hash is kept."""
+    token = secrets.token_urlsafe(32)
+    run.ask_token_hash = _hash(token)
+    return token
+
+
+def token_ok(run: SetupRun, token: str | None) -> bool:
+    return bool(run.ask_token_hash) and bool(token) and secrets.compare_digest(run.ask_token_hash, _hash(token))
+
+
+# --- normalizing ---------------------------------------------------------------------------------
+
+
+def _check_input(value) -> None:
+    if len(json.dumps(value, ensure_ascii=False)) > MAX_INPUT_BYTES:
+        raise AskRefused("input is too large")
+
+    def walk(v, depth):
+        if depth > MAX_DEPTH:
+            raise AskRefused("input is nested too deeply")
+        if isinstance(v, str) and "\x00" in v:
+            raise AskRefused("input contains a NUL character")
+        if isinstance(v, dict):
+            for k, item in v.items():
+                walk(k, depth + 1)
+                walk(item, depth + 1)
+        elif isinstance(v, list):
+            for item in v:
+                walk(item, depth + 1)
+
+    walk(value, 0)
+
+
+def _clean(text: str, limit: int) -> str:
+    return _CONTROL.sub("", text)[:limit]
+
+
+def normalize_questions(tool_input) -> list[dict]:
+    """``AskUserQuestion``'s input as ``[{id: q1, header, question, multi, options: [{label, description}]}]``."""
+    if not isinstance(tool_input, dict):
+        raise AskRefused("input must be an object")
+    raw = tool_input.get("questions")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 4:
+        raise AskRefused("questions must be a list of 1-4 questions")
+    out, seen = [], set()
+    for i, q in enumerate(raw):
+        if not isinstance(q, dict):
+            raise AskRefused("each question must be an object")
+        text = q.get("question")
+        if not isinstance(text, str) or not text.strip():
+            raise AskRefused("each question needs text")
+        text = _clean(text, 1000)
+        if text in seen:
+            raise AskRefused("duplicate question text")
+        seen.add(text)
+        options = q.get("options")
+        if not isinstance(options, list) or not 1 <= len(options) <= 6:
+            raise AskRefused("each question needs 1-6 options")
+        opts, labels = [], set()
+        for o in options:
+            label = o.get("label") if isinstance(o, dict) else None
+            if not isinstance(label, str) or not label.strip() or len(label) > 200 or _CONTROL.search(label):
+                raise AskRefused("each option needs a label of at most 200 characters")
+            if label in labels:
+                raise AskRefused(f"duplicate option label: {label!r}")
+            labels.add(label)
+            opts.append({"label": label, "description": _clean(str(o.get("description") or ""), 500)})
+        out.append({"id": f"q{i + 1}", "header": _clean(str(q.get("header") or ""), 60), "question": text,
+                    "multi": bool(q.get("multiSelect", False)), "options": opts})
+    return out
+
+
+def validate_answers(questions: list[dict], answers, reply) -> tuple[list[dict], str]:
+    """``answers`` ``[{id, pick: [labels], text}]`` covering every question, or a ``reply`` alone."""
+    reply = (reply or "").strip() if isinstance(reply, str) else ""
+    if reply:
+        if answers:
+            raise AskRefused("give answers or a reply, not both")
+        return [], _clean(reply, TEXT_MAX)
+    if not isinstance(answers, list) or not answers:
+        raise AskRefused("answer each question, or give a reply")
+    by_id = {q["id"]: q for q in questions}
+    out, done = [], set()
+    for a in answers:
+        if not isinstance(a, dict) or a.get("id") not in by_id or a["id"] in done:
+            raise AskRefused("each answer names one of the questions, once")
+        q = by_id[a["id"]]
+        pick = a.get("pick") or []
+        if not isinstance(pick, list) or not all(isinstance(p, str) for p in pick):
+            raise AskRefused("pick is a list of option labels")
+        labels = {o["label"] for o in q["options"]}
+        if any(p not in labels for p in pick):
+            raise AskRefused(f"{q['id']}: pick only from its options")
+        if len(pick) > 1 and not q["multi"]:
+            raise AskRefused(f"{q['id']}: pick one option")
+        text = a.get("text") or ""
+        if not isinstance(text, str):
+            raise AskRefused("text is a string")
+        text = _clean(text.strip(), TEXT_MAX)
+        if not pick and not text:
+            raise AskRefused(f"{q['id']}: pick an option or write an answer")
+        done.add(q["id"])
+        out.append({"id": q["id"], "pick": pick, "text": text})
+    if done != set(by_id):
+        raise AskRefused("answer every question")
+    return out, ""
+
+
+# --- the run's side (permit_mcp, with the run's token) -------------------------------------------
+
+
+def file_ask(run: SetupRun, data) -> RunAsk:
+    """A new pending ask of a running run: ``{tool_name, input, tool_use_id}``."""
+    if not isinstance(data, dict):
+        raise AskRefused("the body must be an object")
+    tool_name = data.get("tool_name")
+    tool_input = data.get("input") if isinstance(data.get("input"), dict) else {}
+    if not isinstance(tool_name, str) or not tool_name or len(tool_name) > 200:
+        raise AskRefused("tool_name is required")
+    _check_input(tool_input)
+    kind = "question" if tool_name == QUESTION_TOOL else "permission"
+    questions = normalize_questions(tool_input) if kind == "question" else []
+    with transaction.atomic():
+        run = SetupRun.objects.select_for_update().get(pk=run.pk)
+        if run.status != "running":
+            raise RunNotRunning(RUN_ENDED_MESSAGE)
+        ask = RunAsk.objects.create(
+            setup_run=run, kind=kind, tool_name=tool_name[:200], input=tool_input, questions=questions,
+            tool_use_id=str(data.get("tool_use_id") or "")[:100],
+            expires_at=timezone.now() + timedelta(seconds=settings.JSW_ASK_TIMEOUT_S))
+        emit("ask.created", ask, {"run": run.pk, "kind": kind, "tool_name": ask.tool_name})
+    return ask
+
+
+def ask_for_permit(ask: RunAsk) -> dict:
+    """What permit_mcp reads: the status and, once decided, what to hand back."""
+    expire_due(ask.setup_run_id)
+    ask.refresh_from_db()
+    return {"id": ask.pk, "status": ask.status, "expires_at": ask.expires_at, "questions": ask.questions,
+            "answers": ask.answers, "reply": ask.reply, "message": ask.message}
+
+
+# --- the human's side ----------------------------------------------------------------------------
+
+
+def _decide(ask_id: int, kind: str, fields: dict, by: str) -> RunAsk:
+    with transaction.atomic():
+        ask = RunAsk.objects.select_for_update().select_related("setup_run").get(pk=ask_id)
+        if ask.kind != kind:
+            raise AskRefused(f"ask {ask.pk} is a {ask.kind}")
+        if ask.status != "pending":
+            raise AskRefused(f"ask {ask.pk} is {ask.status}")
+        for name, value in fields.items():
+            setattr(ask, name, value)
+        ask.decided_by, ask.decided_at = f"human:{by}"[:100], timezone.now()
+        ask.save()
+        emit("ask.answered", ask, {"run": ask.setup_run_id, "kind": ask.kind, "status": ask.status, "by": by})
+    return ask
+
+
+def answer_question(ask: RunAsk, *, by: str, answers=None, reply="") -> RunAsk:
+    answers, reply = validate_answers(ask.questions, answers, reply)
+    return _decide(ask.pk, "question", {"status": "answered", "answers": answers, "reply": reply}, by)
+
+
+def decide_permission(ask: RunAsk, *, by: str, allow, note="") -> RunAsk:
+    if not isinstance(allow, bool):
+        raise AskRefused("allow must be true or false")
+    note = _clean((note or "").strip(), TEXT_MAX) if isinstance(note, str) else ""
+    message = "" if allow else DENIED_MESSAGE + (f" Their note: {note}" if note else "") + DENY_SUFFIX
+    return _decide(ask.pk, "permission", {"status": "allowed" if allow else "denied", "note": note,
+                                          "message": message}, by)
+
+
+# --- expiry and the clock ------------------------------------------------------------------------
+
+
+def _expire(asks, why: str) -> int:
+    n = 0
+    for ask in asks:
+        ask.status, ask.decided_by, ask.decided_at = "expired", why, timezone.now()
+        ask.message = QUESTION_EXPIRED_MESSAGE if ask.kind == "question" else PERMISSION_EXPIRED_MESSAGE
+        ask.save(update_fields=["status", "decided_by", "decided_at", "message"])
+        emit("ask.answered", ask, {"run": ask.setup_run_id, "kind": ask.kind, "status": "expired", "by": why})
+        n += 1
+    return n
+
+
+def expire_due(run_id: int) -> int:
+    """The run's pending asks past ``expires_at`` → ``expired``."""
+    with transaction.atomic():
+        due = RunAsk.objects.select_for_update().filter(setup_run_id=run_id, status="pending",
+                                                         expires_at__lte=timezone.now())
+        return _expire(list(due), "timeout")
+
+
+def expire_for_run(run_id: int, why: str) -> int:
+    """Every pending ask of a run that ended or was cancelled → ``expired``."""
+    with transaction.atomic():
+        return _expire(list(RunAsk.objects.select_for_update().filter(setup_run_id=run_id, status="pending")), why)
+
+
+def run_waiting(run_id: int) -> bool:
+    """A pending ask: the run waits for the human, and its clock is paused."""
+    expire_due(run_id)
+    return RunAsk.objects.filter(setup_run_id=run_id, status="pending").exists()
+
+
+# --- reading -------------------------------------------------------------------------------------
+
+
+def payload(ask: RunAsk) -> dict:
+    return {
+        "id": ask.pk, "kind": ask.kind, "status": ask.status, "tool_name": ask.tool_name, "input": ask.input,
+        "questions": ask.questions, "answers": ask.answers, "reply": ask.reply, "note": ask.note,
+        "decided_by": ask.decided_by, "decided_at": ask.decided_at, "expires_at": ask.expires_at,
+        "created": ask.created,
+    }
+
+
+def run_asks(run_id: int) -> list[dict]:
+    expire_due(run_id)
+    return [payload(a) for a in RunAsk.objects.filter(setup_run_id=run_id)]

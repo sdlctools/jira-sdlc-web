@@ -1,7 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 
 import { refusalText } from "../../api/client";
-import { cancelRun, getRunStream, getRuns, requestRun, type RunEntry, type SetupRun, type SetupRunKind } from "../../api/setup";
+import {
+  answerAsk,
+  cancelRun,
+  getRunStream,
+  getRuns,
+  requestRun,
+  type AskDecision,
+  type RunAsk,
+  type RunEntry,
+  type SetupRun,
+  type SetupRunKind,
+} from "../../api/setup";
 
 /** How often a live run's state and transcript are asked again. */
 export const RUN_POLL_MS = 2500;
@@ -11,13 +22,14 @@ export const isLive = (run: SetupRun | null) => run !== null && (run.status === 
 /**
  * **One kind of setup run, followed** (docs/onboarding.md §6.1): the latest run of `kind`, its
  * transcript read from the server's stream file by byte offset (so nothing is read twice and a
- * reload loses nothing), `start(note)` and `cancel()`. While the run is live both are asked again;
- * once it ends, the transcript's tail is read one last time.
+ * reload loses nothing), what it asked (slice 4b), `start(note)`, `cancel()` and `answer(ask, …)`.
+ * While the run is live all of it is asked again; once it ends, the tail is read one last time.
  */
 export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun | null) {
   const [run, setRun] = useState(initial);
   // The transcript belongs to one run: a new run starts with none (derived, not reset in an effect).
   const [log, setLog] = useState<{ runId: number | null; entries: RunEntry[] }>({ runId: null, entries: [] });
+  const [asked, setAsked] = useState<{ runId: number | null; asks: RunAsk[] }>({ runId: null, asks: [] });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Where the last read of which run ended: a new run's first read starts at byte 0.
@@ -25,6 +37,7 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
   const runId = run?.id ?? null;
   const live = isLive(run);
   const entries = log.runId === runId ? log.entries : [];
+  const asks = asked.runId === runId ? asked.asks : [];
 
   useEffect(() => {
     if (runId === null) return;
@@ -37,6 +50,7 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
           read0 = stream.offset;
           cursor.current = { runId, offset: stream.offset };
           setLog((before) => ({ runId, entries: before.runId === runId ? [...before.entries, ...stream.entries] : stream.entries }));
+          setAsked({ runId, asks: stream.asks });
           setRun(stream.run);
         },
         () => undefined,
@@ -75,8 +89,16 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
     }
   };
 
+  /** Answer one of the run's asks; a refusal is thrown for the card to show. */
+  const answer = async (ask: RunAsk, decision: AskDecision) => {
+    if (run === null) return;
+    const decided = await answerAsk(slug, run.id, ask.id, decision);
+    setAsked((before) => ({ runId: before.runId, asks: before.asks.map((a) => (a.id === decided.id ? decided : a)) }));
+    setRun((before) => (before === null ? before : { ...before, waiting: Math.max(0, before.waiting - 1) }));
+  };
+
   /** Ask for the latest run again (another tab, or the other step, may have started one). */
   const refresh = () => getRuns(slug).then((all) => setRun(all[kind]), () => undefined);
 
-  return { run, entries, live, error, busy, start, cancel, refresh };
+  return { run, entries, asks, live, error, busy, start, cancel, answer, refresh };
 }

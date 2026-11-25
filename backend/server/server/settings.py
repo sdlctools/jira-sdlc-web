@@ -127,6 +127,11 @@ JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
 JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
 # The Claude Code CLI setup runs launch (core/setup_runs.py), headless: `claude -p`.
 JSW_CLAUDE_BIN = os.environ.get("JSW_CLAUDE_BIN", "claude")
+# Onboarding slice 4b: a setup run's permit server (core/permit_mcp.py) files the run's questions and
+# permission prompts at this API; the human has JSW_ASK_TIMEOUT_S to answer one.
+JSW_API_URL = os.environ.get("JSW_API_URL", "http://127.0.0.1:8590/api/v1")
+JSW_ASK_TIMEOUT_S = int(os.environ.get("JSW_ASK_TIMEOUT_S", "3600"))
+JSW_PERMIT_POLL_S = float(os.environ.get("JSW_PERMIT_POLL_S", "3"))
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
 # The Setup tab's checklist (core/statuscheck.py): needs a statuscheck from JST-331 on, never the

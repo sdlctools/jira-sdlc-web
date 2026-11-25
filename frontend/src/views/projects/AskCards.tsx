@@ -1,0 +1,221 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import { useTheme } from "@mui/material/styles";
+
+import { refusalText } from "../../api/client";
+import type { AskAnswer, AskDecision, AskQuestion, RunAsk } from "../../api/setup";
+import { InlineAlert } from "../../design-system/components/feedback";
+import { CheckboxField, RadioGroupField, TextInputField } from "../../design-system/components/forms";
+
+type Answer = (ask: RunAsk, decision: AskDecision) => Promise<void>;
+
+/**
+ * **What a run asks** (onboarding slice 4b): its pending questions and permission requests as
+ * cards to answer, then what was already decided. The run waits on a pending one (its clock
+ * paused) until it is answered or expires; the answer goes back into the same session.
+ */
+export default function RunAsks({ asks, staff, onAnswer, testId }: { asks: RunAsk[]; staff: boolean; onAnswer: Answer; testId: string }) {
+  const { t } = useTranslation();
+  if (asks.length === 0) return null;
+  const pending = asks.filter((a) => a.status === "pending");
+  const decided = asks.filter((a) => a.status !== "pending");
+  return (
+    <Stack sx={{ gap: 1.5 }} data-testid={testId}>
+      {pending.map((ask) =>
+        ask.kind === "question" ? (
+          <QuestionCard key={ask.id} ask={ask} staff={staff} onAnswer={onAnswer} testId={`${testId}-${ask.id}`} />
+        ) : (
+          <PermissionCard key={ask.id} ask={ask} staff={staff} onAnswer={onAnswer} testId={`${testId}-${ask.id}`} />
+        ),
+      )}
+      {decided.length > 0 && (
+        <Box component="section" aria-label={t("setup.asks.decided")}>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("setup.asks.decided")}</Typography>
+          <Box component="ul" sx={{ m: 0, paddingInlineStart: 2.5 }}>
+            {decided.map((ask) => <Decided key={ask.id} ask={ask} testId={`${testId}-${ask.id}`} />)}
+          </Box>
+        </Box>
+      )}
+    </Stack>
+  );
+}
+
+function CardFrame({ title, testId, children }: { title: string; testId: string; children: React.ReactNode }) {
+  const headingId = `${testId}-title`;
+  return (
+    <Paper variant="outlined" role="group" aria-labelledby={headingId} data-testid={testId} sx={{ p: 2, borderColor: "warning.main" }}>
+      <Typography variant="subtitle2" component="h4" id={headingId} sx={{ mb: 1 }}>{title}</Typography>
+      {children}
+    </Paper>
+  );
+}
+
+function useSend(onAnswer: Answer, ask: RunAsk) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const send = async (decision: AskDecision) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onAnswer(ask, decision);
+    } catch (cause) {
+      setError(refusalText(cause));
+      setBusy(false);
+    }
+  };
+  return { busy, error, send };
+}
+
+const blank = (q: AskQuestion): AskAnswer => ({ id: q.id, pick: [], text: "" });
+const answered = (a: AskAnswer) => a.pick.length > 0 || a.text.trim() !== "";
+
+function QuestionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: boolean; onAnswer: Answer; testId: string }) {
+  const { t, i18n } = useTranslation();
+  const [answers, setAnswers] = useState<AskAnswer[]>(() => ask.questions.map(blank));
+  const { busy, error, send } = useSend(onAnswer, ask);
+  const set = (i: number, next: Partial<AskAnswer>) => setAnswers((all) => all.map((a, j) => (j === i ? { ...a, ...next } : a)));
+  const ready = answers.every(answered);
+  const until = ask.expires_at === null ? "" : new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }).format(new Date(ask.expires_at));
+  return (
+    <CardFrame title={t("setup.asks.questionTitle")} testId={testId}>
+      <Stack sx={{ gap: 2 }}>
+        {ask.questions.map((q, i) => (
+          <Box key={q.id} data-testid={`${testId}-${q.id}`}>
+            {q.header !== "" && <Typography variant="overline" dir="auto" sx={{ color: "text.secondary" }}>{q.header}</Typography>}
+            {q.multi ? (
+              <Box role="group" aria-label={q.question}>
+                <Typography variant="body2" dir="auto" sx={{ fontWeight: 600, mb: 0.5 }}>{q.question}</Typography>
+                {q.options.map((o, k) => (
+                  <CheckboxField
+                    key={o.label}
+                    label={<OptionLabel label={o.label} description={o.description} />}
+                    checked={answers[i].pick.includes(o.label)}
+                    onChange={(on) => set(i, { pick: on ? [...answers[i].pick, o.label] : answers[i].pick.filter((p) => p !== o.label) })}
+                    disabled={!staff || busy}
+                    testId={`${testId}-${q.id}-opt-${k}`}
+                  />
+                ))}
+              </Box>
+            ) : (
+              <RadioGroupField
+                label={<Typography component="span" variant="body2" dir="auto" sx={{ fontWeight: 600 }}>{q.question}</Typography>}
+                options={q.options.map((o) => ({ value: o.label, label: <OptionLabel label={o.label} description={o.description} /> }))}
+                value={answers[i].pick[0] ?? ""}
+                onChange={(v) => set(i, { pick: [v] })}
+                disabled={!staff || busy}
+                testId={`${testId}-${q.id}-choice`}
+              />
+            )}
+            {staff && (
+              <TextInputField
+                label={t("setup.asks.other")}
+                value={answers[i].text}
+                onChange={(text) => set(i, { text })}
+                disabled={busy}
+                dir="auto"
+                testId={`${testId}-${q.id}-text`}
+              />
+            )}
+          </Box>
+        ))}
+        {error !== null && (
+          <InlineAlert severity="error" title={t("setup.asks.refused")} testId={`${testId}-refused`}>
+            <span dir="auto">{error}</span>
+          </InlineAlert>
+        )}
+        <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap" }}>
+          {staff ? (
+            <Button variant="contained" disabled={!ready || busy} onClick={() => void send({ answers })} data-testid={`${testId}-send`}>
+              {t("setup.asks.send")}
+            </Button>
+          ) : (
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>{t("setup.asks.readOnly")}</Typography>
+          )}
+          {until !== "" && <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("setup.asks.until", { when: until })}</Typography>}
+        </Stack>
+      </Stack>
+    </CardFrame>
+  );
+}
+
+function OptionLabel({ label, description }: { label: string; description: string }) {
+  return (
+    <Box component="span" sx={{ display: "inline-flex", flexDirection: "column" }}>
+      <Box component="span" dir="auto">{label}</Box>
+      {description !== "" && (
+        <Typography component="span" variant="caption" dir="auto" sx={{ color: "text.secondary" }}>{description}</Typography>
+      )}
+    </Box>
+  );
+}
+
+function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: boolean; onAnswer: Answer; testId: string }) {
+  const { t } = useTranslation();
+  const mono = useTheme().typography.fontFamilyMonospace;
+  const [note, setNote] = useState("");
+  const { busy, error, send } = useSend(onAnswer, ask);
+  return (
+    <CardFrame title={t("setup.asks.permissionTitle", { tool: ask.tool_name })} testId={testId}>
+      <Typography variant="body2" sx={{ mb: 1 }}>{t("setup.asks.permissionIntro")}</Typography>
+      <Box
+        component="pre"
+        dir="ltr"
+        aria-label={t("setup.asks.input")}
+        data-testid={`${testId}-input`}
+        sx={{ m: 0, mb: 1.5, p: 1, bgcolor: "background.sunken", borderRadius: 1, fontFamily: mono, fontSize: "caption.fontSize", whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 240, overflowY: "auto" }}
+      >
+        {JSON.stringify(ask.input, null, 2)}
+      </Box>
+      {error !== null && (
+        <InlineAlert severity="error" title={t("setup.asks.refused")} testId={`${testId}-refused`}>
+          <span dir="auto">{error}</span>
+        </InlineAlert>
+      )}
+      {staff ? (
+        <Stack sx={{ gap: 1.5 }}>
+          <TextInputField label={t("setup.asks.note")} value={note} onChange={setNote} disabled={busy} dir="auto" testId={`${testId}-note`} />
+          <Stack direction="row" sx={{ gap: 1 }}>
+            <Button variant="contained" disabled={busy} onClick={() => void send({ allow: true, note })} data-testid={`${testId}-allow`}>
+              {t("setup.asks.allow")}
+            </Button>
+            <Button variant="outlined" color="error" disabled={busy} onClick={() => void send({ allow: false, note })} data-testid={`${testId}-deny`}>
+              {t("setup.asks.deny")}
+            </Button>
+          </Stack>
+        </Stack>
+      ) : (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>{t("setup.asks.readOnly")}</Typography>
+      )}
+    </CardFrame>
+  );
+}
+
+function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
+  const { t } = useTranslation();
+  const who = ask.decided_by.startsWith("human:") ? ask.decided_by.slice("human:".length) : "";
+  let what: string;
+  if (ask.status === "expired") {
+    what = t(ask.kind === "question" ? "setup.asks.expiredQuestion" : "setup.asks.expiredPermission", { why: ask.decided_by });
+  } else if (ask.kind === "permission") {
+    what = t(ask.status === "allowed" ? "setup.asks.allowedBy" : "setup.asks.deniedBy", { tool: ask.tool_name, who })
+      + (ask.note !== "" ? ` · ${ask.note}` : "");
+  } else {
+    const parts = ask.reply !== ""
+      ? [ask.reply]
+      : ask.answers.map((a) => {
+          const q = ask.questions.find((x) => x.id === a.id);
+          return `${q?.question ?? a.id} → ${[...a.pick, ...(a.text !== "" ? [a.text] : [])].join(", ")}`;
+        });
+    what = `${parts.join(" · ")} (${t("setup.asks.answeredBy", { who })})`;
+  }
+  return (
+    <Typography component="li" variant="body2" dir="auto" data-testid={`${testId}-decided`} data-status={ask.status}>
+      {what}
+    </Typography>
+  );
+}
