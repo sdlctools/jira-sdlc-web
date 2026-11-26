@@ -1,11 +1,37 @@
 # ruff: noqa: F403, F405
-"""Test settings: base settings with in-memory SQLite, no .env needed."""
+"""Test settings: base settings with a throwaway SQLite file, no .env needed.
+
+The database is a file, not ``:memory:`` (JSW-13). Several tests run the app in threads: a run's
+worker thread, and ``live_server``'s request threads (the permit server calls the API). An
+in-memory SQLite test database is Django's shared-cache ``file:memorydb_default?mode=memory&cache=shared``,
+and with it
+
+- ``live_server`` hands its threads the test thread's own connection object, so a request ending
+  its transaction ends the test thread's too: ``emit()`` then finds no open transaction;
+- the other threads' connections share one cache with table-level locks, which fail at once with
+  "database table is locked" (the busy timeout doesn't apply), and the thread that failed can be
+  left running into the next test.
+
+A file gives every thread its own connection to one database, WAL lets reads go on beside a write,
+and ``IMMEDIATE`` transactions with a busy timeout make a writer wait its turn instead of failing.
+The file is per process (concurrent suites in two worktrees don't share it); Django creates it and
+deletes it at the end of the run.
+"""
+
+import os
+import tempfile
 
 from .settings import *
 
 SECRET_KEY = "jsw-test-secret-key"
 
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}}
+_DB = os.path.join(tempfile.gettempdir(), f"jsw-pytest-{os.getpid()}")
+DATABASES = {"default": {
+    "ENGINE": "django.db.backends.sqlite3",
+    "NAME": f"{_DB}.sqlite3",  # never opened: the tests use TEST's
+    "TEST": {"NAME": f"{_DB}-test.sqlite3"},
+    "OPTIONS": {"timeout": 30, "transaction_mode": "IMMEDIATE", "init_command": "PRAGMA journal_mode=WAL;"},
+}}
 
 # The fake claude of the run tests takes its instructions from these (core/tests/test_setup_runs.py).
 JSW_RUN_ENV_PASS = "FAKE_CLAUDE,FAKE_ARGS,FAKE_OUT,FAKE_QUESTION"
