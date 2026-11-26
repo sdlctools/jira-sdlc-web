@@ -13,8 +13,9 @@ from rest_framework.test import APIClient
 from core.git_sync import sync_project_git
 from core.instance_ops import OpRefused, parse_urls, queue_op, refusal, run_op
 from core.instances import sync_project_instances
-from core.models import Event, Instance, InstanceOp, Project
-from core.tests.test_instances import home, make_repo, staff  # noqa: F401 - fixtures
+from core.models import Event, Instance, InstanceOp, JiraIssue, Project, Run
+from core.setup_runs import RunRefused, queue_executor
+from core.tests.test_instances import GIT, _git, home, make_repo, staff  # noqa: F401 - fixtures
 
 # Stack contract v1, in miniature: start writes the instance's env file (with a secret) and a
 # service marker in the home, says its URLs on the last line; stop stops; teardown refuses (3)
@@ -174,8 +175,115 @@ def test_the_api_queues_ops_for_staff_and_shows_their_log(project, staff):  # no
     body = APIClient().get("/api/v1/projects/demo/instances/").json()
     row = next(i for i in body["instances"] if i["issue_key"] == "DEM-1")
     assert row["last_op"]["status"] == "done" and row["last_op"]["has_log"] is True
-    assert row["refusals"] == {"start": "", "stop": "", "teardown": "stop it first: teardown refuses while a service runs"}
+    assert row["refusals"] == {"start": "", "stop": "", "teardown": "stop it first: teardown refuses while a service runs",
+                               "wipe": "stop it first: a wipe tears the instance down"}
+    assert row["issue"] == {"status": "", "done": False}  # the Jira sync hasn't seen DEM-1
     log = APIClient().get(f"{url}{r.json()['id']}/log/").json()
     assert "DB_PASSWORD=***" in log["text"] and log["truncated"] is False
     other = _row(project, "DEM-2")
     assert APIClient().get(f"/api/v1/projects/demo/instances/{other.pk}/ops/{r.json()['id']}/log/").status_code == 404
+
+
+# --- wipe (JSW-14) ------------------------------------------------------------------------------
+
+
+def _with_origin(project, tmp_path, key="DEM-1"):
+    """Give the repo a bare origin holding ``key``'s branch, as a pushed issue branch is."""
+    origin = tmp_path / "origin.git"
+    if not origin.exists():
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        _git(project.repo_path, "remote", "add", "origin", str(origin))
+    one = _row(project, key)
+    _git(one.worktree_path, "push", "-q", "origin", one.branch)
+    return one, origin
+
+
+def _branches(repo):
+    out = subprocess.run(["git", "-C", str(repo), "branch", "--format=%(refname:short)"], capture_output=True, text=True)
+    return out.stdout.split()
+
+
+@pytest.mark.django_db
+def test_a_wipe_removes_the_worktree_its_branch_and_its_home(project, home, tmp_path, settings):  # noqa: F811
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    one, origin = _with_origin(project, tmp_path)
+    assert _do(one, "start").status == "done" and _do(one, "stop").status == "done"
+    wt, branch, n, instance_home = one.worktree_path, one.branch, one.n, one.home
+    assert os.path.isdir(f"{instance_home}/run")
+    op = queue_op(one, "wipe", by="s")
+    summary = run_op(op.pk)
+    assert summary == {"action": "wipe", "status": "done", "error": "", "left": []}
+    assert not os.path.exists(wt) and branch not in _branches(project.repo_path)
+    assert not os.path.exists(instance_home)
+    assert branch in _branches(origin)  # never the remote branch
+    owner = subprocess.run(["bash", str(settings.JSW_INSTANCE_SH), "owner", str(n)], cwd=project.repo_path,
+                           capture_output=True, text=True).stdout
+    assert "owner=none" in owner
+    assert not Instance.objects.filter(pk=one.pk).exists() and not InstanceOp.objects.filter(pk=op.pk).exists()
+    gone = Event.objects.get(type="instance.gone")
+    assert gone.payload == {"key": "DEM-1", "n": n, "path": wt, "wiped_by": "s"}
+    finished = Event.objects.filter(type="instance_op.finished", subject_id=op.pk).get()
+    assert finished.payload["left"] == [] and finished.payload["status"] == "done"
+    project.refresh_from_db()
+    assert project.instances_requested_at is not None  # the syncs drop what's left of it
+    logs = list((tmp_path / "data" / "instance-ops").iterdir())
+    assert len(logs) == 1 and logs[0].name.startswith("demo-DEM-1-wipe-")
+    text = logs[0].read_text()
+    assert "remove-check" in text and "safe=yes" in text and "wiped" in text
+    assert "hunter2" not in text
+    assert stat.S_IMODE(os.stat(logs[0]).st_mode) == 0o600
+    # The next sync agrees: the worktree is gone.
+    sync_project_git(project)
+    sync_project_instances(project)
+    assert not Instance.objects.filter(project=project, issue_key="DEM-1").exists()
+
+
+@pytest.mark.django_db
+def test_a_wipe_refused_by_remove_check_changes_nothing(project, home, tmp_path, settings):  # noqa: F811
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    one, _ = _with_origin(project, tmp_path)
+    assert _do(one, "start").status == "done" and _do(one, "stop").status == "done"
+    _git(one.worktree_path, *GIT, "commit", "-q", "--allow-empty", "-m", "not pushed")
+    op = _do(one, "wipe")
+    assert op.status == "failed"
+    assert op.error.startswith("repos.sh remove-check: not safe to remove the worktree, nothing was removed: . unknown ")
+    assert os.path.isdir(one.worktree_path) and os.path.isdir(f"{one.home}/run")  # not even torn down
+    assert one.branch in _branches(project.repo_path) and one.state == "stopped"
+    assert op.log_path.startswith(str(tmp_path / "data" / "instance-ops"))
+    # Uncommitted work is refused the same way.
+    _git(one.worktree_path, "reset", "-q", "--hard", "HEAD~1")
+    open(os.path.join(one.worktree_path, "stray.txt"), "w").close()
+    op = _do(one, "wipe")
+    assert op.status == "failed" and "dirty 1 uncommitted or untracked path(s)" in op.error
+
+
+@pytest.mark.django_db
+def test_what_a_wipe_is_refused_for(project, tmp_path):
+    one = _row(project, "DEM-1")
+    assert refusal(one, "wipe") == ""
+    one.state = "running"
+    assert refusal(one, "wipe") == "stop it first: a wipe tears the instance down"
+    one.state = "stale"
+    assert refusal(one, "wipe") == "its worktree is gone: tear it down"
+    one.refresh_from_db()
+    run = Run.objects.create(project=project, kind="reviewer", status="running", checkout_path=one.worktree_path,
+                             instance=one, issue_key="DEM-1")
+    assert refusal(one, "wipe") == f"a jira-task-reviewer run is running in this worktree (run {run.pk})"
+    run.status = "done"
+    run.save()
+    # A worktree without a stack (DEM-3) can still be wiped: there is nothing to tear down.
+    assert refusal(_row(project, "DEM-3"), "wipe") == ""
+    # While a wipe is live, no skill run starts in the worktree.
+    queue_op(one, "wipe", by="s")
+    with pytest.raises(RunRefused, match="a wipe of this worktree is under way"):
+        queue_executor(one, by="s")
+
+
+@pytest.mark.django_db
+def test_the_issue_says_whether_it_is_done(project, staff):  # noqa: F811
+    JiraIssue.objects.create(project=project, key="DEM-1", status="Done")
+    JiraIssue.objects.create(project=project, key="DEM-2", status="In Review")
+    body = APIClient().get("/api/v1/projects/demo/instances/").json()
+    issues = {i["issue_key"]: i["issue"] for i in body["instances"]}
+    assert issues["DEM-1"] == {"status": "Done", "done": True}
+    assert issues["DEM-2"] == {"status": "In Review", "done": False}

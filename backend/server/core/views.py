@@ -93,7 +93,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         if (refused := staff_required_response(request)) is not None:
             return refused
         if not isinstance(request.data, dict) or not isinstance(request.data.get("action"), str):
-            return Response({"error": "body must be {\"action\": \"start\" | \"stop\" | \"teardown\"}"}, status=400)
+            return Response({"error": "body must be {\"action\": \"start\" | \"stop\" | \"teardown\" | \"wipe\"}"}, status=400)
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
         try:
             op = queue_op(instance, request.data["action"], by=request.user.get_username())

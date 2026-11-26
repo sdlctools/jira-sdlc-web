@@ -1,4 +1,4 @@
-"""Start, stop and tear down an instance from the Instances tab (docs/onboarding.md §6.2; slice 5b, JSW-7).
+"""Start, stop, tear down and wipe an instance from the Instances tab (docs/onboarding.md §6.2; slice 5b, JSW-7; wipe JSW-14).
 
 Adapted from ControlFreak's ``pipeline/instance_ops.py`` (controlfreak@6c535e6): one op per run, an
 environment built from an allow-list, the op's own log, the URLs from the last line.
@@ -8,10 +8,20 @@ environment built from an allow-list, the op's own log, the URLs from the last l
 | ``start`` | ``instance.sh claim N --checkout <worktree>`` (a refusal is the op's reason: held, stale, busy, unowned), then ``./stack start --instance N`` |
 | ``stop`` | ``./stack stop --instance N`` |
 | ``teardown`` | ``./stack teardown --instance N`` (the contract refuses, exit 3, while a service runs), then ``instance.sh release N`` if the stack left the claim |
+| ``wipe`` | ``repos.sh remove-check`` in the worktree, which must read ``safe=yes`` (else nothing is touched); the teardown (when the worktree has a stack and N) and the release; ``git worktree remove --force`` and ``git branch -D <issue branch>`` in the main checkout; the instance home removed. Never the remote branch |
 
 The checkout is the worktree; a stale instance's (its worktree gone) is the main checkout, whose
 stack acts on N alike. Which actions an instance allows is ``refusal``; the human confirms a
-teardown in the UI (D3: teardown stays a human decision).
+teardown or a wipe in the UI (D3: teardown stays a human decision).
+
+**A wipe** removes the instance for good, once its issue is done. ``remove-check`` (the plugin's
+own test, JSW-14) is its gate: nothing uncommitted, and every commit on a branch the removal loses
+is on a remote or covered by a merged PR, so the branch can go too; it runs first, so a refused
+wipe has changed nothing. A wipe is refused while a service runs or a skill run holds the
+worktree, and no skill run starts in it while a wipe is live. Its log is in the app's data dir
+(``<JSW_DATA_ROOT>/instance-ops/``), since the home goes with it; a step after the worktree's
+removal that can't finish (the branch, the home) is logged and named in the events (``left``),
+and the row goes: the instance is gone either way.
 
 **What runs, and with what.** The stack gets ``instances.stack_env`` only (never the Dagster
 process's database credentials, Django secrets or tokens), in its own process group, killed on
@@ -36,22 +46,26 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
 from . import instances
 from .events import emit
-from .instances import has_stack, instance_sh, read_instance, resources_conf, stack_env
+from .instances import has_stack, instance_sh, issue_key_of, read_instance, request_refresh, resources_conf, stack_env
 from .models import Instance, InstanceOp
 from .worker_proc import run_in_group
 
-ACTIONS = ("start", "stop", "teardown")
-TIMEOUT_S = {"start": 900, "stop": 300, "teardown": 600}
+ACTIONS = ("start", "stop", "teardown", "wipe")
+TIMEOUT_S = {"start": 900, "stop": 300, "teardown": 600, "wipe": 600}
+# Each git or repos.sh step of a wipe: under RUNNING_LOST_AFTER, since only the teardown beats.
+WIPE_STEP_TIMEOUT_S = 90
 HEARTBEAT_S = 10.0
 # A queued op Dagster never took, or a running one whose heartbeat stopped: taken as lost.
 QUEUED_LOST_AFTER = timedelta(minutes=10)
@@ -91,6 +105,8 @@ def refusal(instance: Instance, action: str) -> str:
     """Why ``action`` can't be asked for now ("" when it can)."""
     if action not in ACTIONS:
         return f"unknown action {action!r}"
+    if action == "wipe":
+        return wipe_refusal(instance)
     if instance.n is None:
         return "this worktree's N isn't known"
     if not checkout_for(instance):
@@ -99,6 +115,24 @@ def refusal(instance: Instance, action: str) -> str:
         return "its worktree is gone: tear it down"
     if action == "teardown" and instance.state == "running":
         return "stop it first: teardown refuses while a service runs"
+    return ""
+
+
+def wipe_refusal(instance: Instance) -> str:
+    from .setup_runs import LIVE, WORKTREE_KINDS
+
+    if instance.state == "stale":
+        return "its worktree is gone: tear it down"
+    if instance.state == "running":
+        return "stop it first: a wipe tears the instance down"
+    if not os.path.isdir(instance.worktree_path):
+        return "its worktree is gone"
+    if os.path.realpath(instance.worktree_path) == os.path.realpath(instance.project.repo_path):
+        return "this is the main checkout"
+    busy = instance.project.runs.filter(status__in=LIVE, kind__in=WORKTREE_KINDS,
+                                        checkout_path=instance.worktree_path).first()
+    if busy is not None:
+        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
     return ""
 
 
@@ -173,11 +207,15 @@ def open_log(home: str, action: str) -> tuple[int, Path]:
         raise OpError("the instance has no home (instance.sh owner gave none)")
     logs = Path(home) / "logs"
     _private_dir(Path(home), "the instance home")
-    _private_dir(logs, "the instance's logs")
+    return _new_log(logs, f"jsw-{action}")
+
+
+def _new_log(logs: Path, name: str) -> tuple[int, Path]:
+    _private_dir(logs, "the logs directory")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     for n in range(1, 100):
-        path = logs / f"jsw-{action}-{stamp}{'' if n == 1 else f'-{n}'}.log"
+        path = logs / f"{name}-{stamp}{'' if n == 1 else f'-{n}'}.log"
         try:
             return os.open(path, flags, 0o600), path
         except FileExistsError:
@@ -206,8 +244,8 @@ def secret_values(home: str) -> list[str]:
     return sorted(values, key=len, reverse=True)
 
 
-def scrub_log(path: Path, home: str) -> None:
-    secrets = secret_values(home)
+def scrub_log(path: Path, home: str, secrets: list[str] | None = None) -> None:
+    secrets = secret_values(home) if secrets is None else secrets
     if not secrets:
         return
     try:
@@ -254,6 +292,8 @@ def execute(op: InstanceOp) -> dict:
     instance, action = op.instance, op.action
     if reason := refusal(instance, action):
         raise OpError(reason)
+    if action == "wipe":
+        return wipe(op)
     checkout = checkout_for(instance)
     conf = resources_conf(checkout, instance.project.repo_path)
     n = str(instance.n)
@@ -273,13 +313,10 @@ def execute(op: InstanceOp) -> dict:
         home = values.get("home", home)
     fd, log_path = open_log(home, action)
 
-    def heartbeat() -> bool:
-        return InstanceOp.objects.filter(pk=op.pk, status="running").update(heartbeat_at=timezone.now()) == 1
-
     with os.fdopen(fd, "wb") as log:
         result = run_in_group(
             [str(Path(checkout) / "stack"), action, "--instance", n],
-            timeout_s=TIMEOUT_S[action], heartbeat=heartbeat, heartbeat_s=HEARTBEAT_S,
+            timeout_s=TIMEOUT_S[action], heartbeat=_heartbeat(op), heartbeat_s=HEARTBEAT_S,
             cwd=checkout, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
         )
     output = read_tail(log_path)  # the URLs are read before scrubbing: they are what the stack shows
@@ -301,6 +338,118 @@ def execute(op: InstanceOp) -> dict:
     return {**fields, "urls": parse_urls(output) if action == "start" else {}}
 
 
+def _heartbeat(op: InstanceOp):
+    def beat() -> bool:
+        return InstanceOp.objects.filter(pk=op.pk, status="running").update(heartbeat_at=timezone.now()) == 1
+    return beat
+
+
+def removable_home(home: str, n: int | None) -> str:
+    """Why ``home`` can't be removed ("" when it can): it must be the contract's own home for N,
+    ``~/.local/state/<prefix>/i<N>``, a real directory (never through a symlink)."""
+    if not home or n is None:
+        return "no home"
+    path = Path(home)
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return ""
+    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+        return f"{home} is not a directory"
+    state = Path(os.path.expanduser("~")) / ".local" / "state"
+    if path.name != f"i{n}" or os.path.realpath(path.parent.parent) != os.path.realpath(state):
+        return f"{home} is not the contract's home for N={n} (~/.local/state/<prefix>/i{n})"
+    return ""
+
+
+def wipe(op: InstanceOp) -> dict:
+    """Check, tear down, release, then remove the worktree, its branch and the home (the module's table)."""
+    instance = op.instance
+    project, wt, n = instance.project, instance.worktree_path, instance.n
+    main = project.repo_path
+    code, out, err = instances._run(["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                    wt, WIPE_STEP_TIMEOUT_S)
+    if code != 0 or os.path.realpath(out.strip()) != os.path.realpath(Path(main) / ".git"):
+        raise OpError(f"{wt} is not a worktree of the main checkout {main}: {(err or out).strip()[:300]}")
+    code, out, _ = instances._run(["git", "-C", wt, "branch", "--show-current"], wt, WIPE_STEP_TIMEOUT_S)
+    branch = out.strip() if code == 0 else ""
+    home = instance.home
+    secrets = secret_values(home) if home else []  # read before the teardown removes the env files
+    beat = _heartbeat(op)
+    fd, log_path = _new_log(Path(settings.JSW_DATA_ROOT) / "instance-ops",
+                            f"{project.slug}-{instance.issue_key or f'i{n}'}-wipe")
+    fields: dict = {"log_path": str(log_path)}
+    left: list[str] = []
+    try:
+        with os.fdopen(fd, "wb") as log:
+            def say(text: str) -> None:
+                log.write(text.encode("utf-8", errors="replace"))
+                log.flush()
+
+            def step(argv: list[str], cwd: str) -> tuple[int | None, str, str]:
+                say(f"$ {' '.join(argv)}\n")
+                code, out, err = instances._run(argv, cwd, WIPE_STEP_TIMEOUT_S)
+                say(out + err + ("" if code is not None else f"(timed out after {WIPE_STEP_TIMEOUT_S} s)\n"))
+                beat()
+                return code, out, err
+
+            code, out, err = step(["bash", str(settings.JSW_REPOS_SH), "remove-check"], wt)
+            if code != 0:
+                rows = [line.replace("\t", " ") for line in out.splitlines()[1:]
+                        if line.count("\t") == 2 and line.split("\t")[1] != "ok"]
+                said = "; ".join(rows) or err.strip()[:300] or ("timed out" if code is None else f"exit {code}")
+                raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
+            if n is not None and has_stack(wt):
+                say(f"$ ./stack teardown --instance {n}\n")
+                result = run_in_group(
+                    [str(Path(wt) / "stack"), "teardown", "--instance", str(n)],
+                    timeout_s=TIMEOUT_S["teardown"], heartbeat=beat, heartbeat_s=HEARTBEAT_S,
+                    cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                )
+                fields["exit_code"] = result.exit_code
+                if result.timed_out or result.stopped or result.exit_code != 0:
+                    why = ("timed out" if result.timed_out else "stopped: the op ended elsewhere" if result.stopped
+                           else f"exited {result.exit_code}" + (" (a service still runs)" if result.exit_code == 3 else ""))
+                    raise OpError(f"./stack teardown {why}: nothing was removed")
+            if n is not None:
+                conf = resources_conf(wt, main)
+                code, values, _ = instance_sh(wt, "owner", str(n), "--conf", conf)
+                owner = values.get("owner", "none")
+                if code == 0 and owner != "none" and os.path.realpath(owner) == os.path.realpath(wt):
+                    code, _, err = instance_sh(wt, "release", str(n), "--conf", conf)
+                    say(f"$ instance.sh release {n}: exit {code} {err}\n")
+                    if code != 0:
+                        raise OpError(f"instance.sh release {n} failed: {err or f'exit {code}'}")
+            code, _, err = step(["git", "-C", main, "worktree", "remove", "--force", wt], main)
+            if code != 0:
+                raise OpError(f"git worktree remove failed: {err.strip()[:300] or f'exit {code}'}")
+            if branch and instance.issue_key and issue_key_of(project, branch, wt) == instance.issue_key:
+                code, _, err = step(["git", "-C", main, "branch", "-D", branch], main)
+                if code != 0:
+                    left.append(f"the branch {branch}: {err.strip()[:200] or f'exit {code}'}")
+            elif branch:
+                left.append(f"the branch {branch}: not the issue's own, kept")
+            if home:
+                code, values, _ = instance_sh(main, "owner", str(n), "--conf", resources_conf(main, main)) \
+                    if n is not None else (0, {"owner": "none"}, "")
+                problem = removable_home(home, n) or (
+                    "" if values.get("owner", "none") == "none" else f"N={n} is claimed again by {values.get('owner')}")
+                if problem:
+                    left.append(f"the home {home}: {problem}")
+                elif os.path.isdir(home):
+                    say(f"$ rm -r {home}\n")
+                    shutil.rmtree(home, ignore_errors=True)
+                    if os.path.exists(home):
+                        left.append(f"the home {home}: could not be removed")
+            say("".join(f"left: {item}\n" for item in left) + "wiped\n")
+    except OpError as exc:
+        exc.fields = {**fields, **exc.fields}
+        raise
+    finally:
+        scrub_log(log_path, home, secrets)
+    return {**fields, "left": left}
+
+
 def run_op(op_id: int) -> dict:
     """Run a queued op once (one no longer queued is left alone); its summary."""
     with transaction.atomic():
@@ -318,10 +467,11 @@ def run_op(op_id: int) -> dict:
     except Exception as exc:  # the row must finish
         fields, error = {}, f"{type(exc).__name__}: {exc}"
     instance = op.instance
+    wiped = op.action == "wipe" and not error and not os.path.isdir(instance.worktree_path)
     seen = None
     try:
         seen = read_instance(instance.project, instance.worktree_path, instance.branch, instance.issue_key) \
-            if instance.state != "stale" else None
+            if instance.state != "stale" and not wiped else None
     except Exception:  # noqa: BLE001 - the op's outcome is kept even when the read fails
         seen = None
     with transaction.atomic():
@@ -334,23 +484,34 @@ def run_op(op_id: int) -> dict:
                 setattr(op, name, fields[name])
         op.save()
         row = Instance.objects.select_for_update().get(pk=instance.pk)
-        before = row.state
-        if seen is not None:
-            for name in instances.FIELDS:
-                if name != "conflicts":
-                    setattr(row, name, getattr(seen, name))
-            row.checked_at = timezone.now()
-        elif op.action == "teardown" and not error:
-            row.state = "absent"
-        if op.action == "start" and not error:
-            row.urls = op.urls
-        elif row.state != "running":
-            row.urls = {}
-        row.save()
-        summary = {"action": op.action, "status": op.status, "error": op.error}
-        emit("instance_op.finished", op, summary)
-        if row.state != before:
-            emit("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state})
+        if wiped:  # the row goes with its worktree (its ops with it); the events keep what happened
+            summary = {"action": op.action, "status": op.status, "error": op.error, "left": fields.get("left", [])}
+            emit("instance_op.finished", op, summary)  # first: its project is found through the row
+            pk = row.pk
+            row.delete()
+            row.pk = pk
+            emit("instance.gone", row, {"key": row.issue_key, "n": row.n, "path": row.worktree_path,
+                                        "wiped_by": op.requested_by})
+        else:
+            before = row.state
+            if seen is not None:
+                for name in instances.FIELDS:
+                    if name != "conflicts":
+                        setattr(row, name, getattr(seen, name))
+                row.checked_at = timezone.now()
+            elif op.action == "teardown" and not error:
+                row.state = "absent"
+            if op.action == "start" and not error:
+                row.urls = op.urls
+            elif row.state != "running":
+                row.urls = {}
+            row.save()
+            summary = {"action": op.action, "status": op.status, "error": op.error}
+            emit("instance_op.finished", op, summary)
+            if row.state != before:
+                emit("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state})
+    if wiped:
+        request_refresh(instance.project, by=op.requested_by or "wipe")  # the git sync drops the worktree's row
     return summary
 
 

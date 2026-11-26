@@ -44,11 +44,27 @@ class InstanceSerializer(serializers.ModelSerializer):
     refusals = serializers.SerializerMethodField()
     last_run = serializers.SerializerMethodField()
     last_review = serializers.SerializerMethodField()
+    issue = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
-                  "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review"]
+                  "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review",
+                  "issue"]
+
+    def get_issue(self, obj):
+        """The issue's Jira status as last synced, and whether it is the project's Done (``STATUS_DONE``):
+        a wipe's confirm warns when it isn't (JSW-14). ``status`` is "" when the sync hasn't seen the issue."""
+        from .jst_config import read_team_config
+        from .models import JiraIssue
+
+        if not obj.issue_key:
+            return None
+        done_of = self.context.setdefault("_done_status", {})
+        if obj.project_id not in done_of:
+            done_of[obj.project_id] = (read_team_config(obj.project.repo_path) or {}).get("STATUS_DONE") or "Done"
+        status = JiraIssue.objects.filter(key=obj.issue_key).values_list("status", flat=True).first() or ""
+        return {"status": status, "done": status != "" and status == done_of[obj.project_id]}
 
     def get_last_op(self, obj):
         from .instance_ops import op_payload

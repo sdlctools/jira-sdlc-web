@@ -141,6 +141,9 @@ JSW_STATUSCHECK_SH = Path(os.environ.get(
 # A project's instances (core/instances.py, onboarding slice 5): N for an issue key, its owner.
 JSW_INSTANCE_SH = Path(os.environ.get(
     "JSW_INSTANCE_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/instance.sh")))
+# A wipe's gate (core/instance_ops.py, JSW-14): repos.sh remove-check, in the worktree.
+JSW_REPOS_SH = Path(os.environ.get(
+    "JSW_REPOS_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/repos.sh")))
 # Stacks on this machine the registry doesn't hold (ControlFreak's, …): their resources.conf files,
 # colon-separated, which every project's resource check is compared against too (core/resources.py).
 JSW_STACK_CONFS_EXTRA = os.environ.get("JSW_STACK_CONFS_EXTRA", "")

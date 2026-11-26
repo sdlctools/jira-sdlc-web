@@ -9,7 +9,7 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 | ``statuscheck`` | a queued ``StatusCheck`` | ``statuscheck.sh`` per role in the project's checkout (``core.statuscheck.run_check``) |
 | ``sync_project`` | a registered project with no sync yet | git, then Jira (with a key), then its Claude Code conversations |
 | ``setup_action`` | a queued ``SetupAction`` | a step a human confirmed: the base branch, the workflow trial (``core.setup_actions.run_action``) |
-| ``instance_op`` | a queued ``InstanceOp`` | start, stop or tear down an instance (``core.instance_ops.run_op``): ``./stack <action> --instance N`` |
+| ``instance_op`` | a queued ``InstanceOp`` | start, stop, tear down or wipe an instance (``core.instance_ops.run_op``): ``./stack <action> --instance N`` |
 | ``sync_instances_project`` | a refresh asked from the Instances tab (``Project.instances_requested_at``) | git, then the project's instances (``core.instances``) |
 | ``setup_run`` | a queued ``Run`` | a plugin skill run headless: ``jst-survey`` or ``jst-stack`` in the main checkout, ``jira-task-executor`` in an issue's worktree (``core.setup_runs.run_setup``): minutes, not seconds, but no human waits inside it |
 """

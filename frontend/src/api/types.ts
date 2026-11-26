@@ -50,9 +50,9 @@ export type InstanceState = "running" | "stopped" | "absent" | "stale" | "no_sta
 /** `shares_n`: other worktrees of the project map to the same N; `held`: N's owner is another checkout. */
 export type InstanceConflict = { kind: "shares_n"; with: string[] } | { kind: "held"; with: string };
 
-export type InstanceAction = "start" | "stop" | "teardown";
+export type InstanceAction = "start" | "stop" | "teardown" | "wipe";
 
-/** One start, stop or teardown asked for from the Instances tab (slice 5b), run by Dagster. */
+/** One start, stop, teardown or wipe (JSW-14) asked for from the Instances tab (slice 5b), run by Dagster. */
 export type InstanceOp = {
   id: number;
   action: InstanceAction;
@@ -94,6 +94,8 @@ export type Instance = {
   last_run: SetupRun | null;
   /** Its worktree's latest reviewer run (slice 6c). */
   last_review: SetupRun | null;
+  /** The issue's Jira status as last synced ("" = not seen) and whether it is the project's Done (JSW-14). */
+  issue: { status: string; done: boolean } | null;
 };
 
 /** One row of the plugin's `stack-resources.sh check` (statuscheck's shape). */
