@@ -108,3 +108,26 @@ def test_the_api_runs_the_executor_for_staff_and_follows_it(project, instance, s
     row = next(i for i in APIClient().get("/api/v1/projects/app/instances/").json()["instances"] if i["issue_key"] == "APP-7")
     assert row["last_run"]["id"] == r.json()["id"]
     assert Run.objects.filter(kind="executor").count() == 1
+
+
+@pytest.mark.django_db
+def test_the_instances_urls_come_from_the_hooks_last_line_in_the_transcript(project, instance, synced, settings,  # noqa: F811
+                                                                           tmp_path):  # noqa: F811
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    run = queue_executor(instance, by="s")
+    folder = setup_runs.run_dir(run)
+    folder.mkdir(parents=True)
+    hook = 'bootstrap: ready\n{"urls": {"web app": "http://127.0.0.1:20120/", "bad": "javascript:x"}}\nbootstrap exit: 0'
+    (folder / "stream.jsonl").write_text("\n".join(json.dumps(e) for e in [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "bash .jst/bootstrap.sh"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": hook}]}},
+    ]) + "\n")
+    assert setup_runs.hook_urls(run) == {"web app": "http://127.0.0.1:20120/"}
+    Instance.objects.filter(pk=instance.pk).update(state="running")
+    setup_runs.after_executor(run)
+    instance.refresh_from_db()
+    assert instance.urls == {"web app": "http://127.0.0.1:20120/"}
+    Instance.objects.filter(pk=instance.pk).update(state="absent", urls={})
+    setup_runs.after_executor(run)  # not running: no URLs to show
+    instance.refresh_from_db()
+    assert instance.urls == {}

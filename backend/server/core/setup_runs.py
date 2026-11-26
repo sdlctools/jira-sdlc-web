@@ -359,6 +359,35 @@ def after_executor(run: Run) -> None:
             project.refresh_from_db()
         except errors:
             pass
+    # The hook started the instance, not the app: its URLs are the hook's last line, in the transcript.
+    urls = hook_urls(run)
+    if urls and run.instance_id:
+        from .models import Instance
+
+        Instance.objects.filter(pk=run.instance_id, state="running").update(urls=urls)
+
+
+def hook_urls(run: Run) -> dict:
+    """The URLs the bootstrap hook printed (``{"urls": …}``, its last line) in an executor run's
+    tool output, the latest such line; ``{}`` when there is none."""
+    from .instance_ops import parse_urls
+
+    found: dict = {}
+    try:
+        with open(run_dir(run) / "stream.jsonl", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "urls" not in line:  # cheap skip; inside a tool result its quotes are escaped
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                for entry in transcript.claude_entries(event) if isinstance(event, dict) else []:
+                    if entry.get("kind") == "tool_result":
+                        found = parse_urls(entry.get("text") or "") or found
+    except OSError:
+        return {}
+    return found
 
 
 # --- reading -------------------------------------------------------------------------------------
