@@ -110,7 +110,7 @@ def test_each_issue_worktree_gets_its_n_and_state(project, home):
 
     result = sync_project_instances(project)
 
-    assert result == {"instances": 3, "running": 1, "changed": 3}
+    assert result == {"instances": 3, "running": 1, "changed": 3, "resource_fails": []}
     one, two, three = _row(project, "DEM-1"), _row(project, "DEM-2"), _row(project, "DEM-3")
     assert (one.n, one.state, one.status_exit) == (n1, "running", 0)
     assert one.status_text == f"instance {n1} report"

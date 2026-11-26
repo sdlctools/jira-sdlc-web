@@ -7,6 +7,8 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``POST projects/<slug>/instances/`` | staff | read them again now (git first): 202, or 200 when a refresh is already waiting |
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action}`` | staff | start, stop or tear down (slice 5b): 201 with the op, 409 with the reason it can't now |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
+| ``GET resources/`` | anyone | every project's resources.conf and the plugin's check of it, with its claimed N's ports (slice 5c) |
+| ``POST resources/`` | staff | read every project with a resources.conf again (its instances, then its check) |
 """
 
 import time
@@ -27,6 +29,7 @@ from .setup_views import ProjectSetupActions
 from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
+from .resources import clash_rows, conf_path, workspace_payload
 from .transcript import file_transcript
 from .serializers import (
     BranchSerializer,
@@ -72,6 +75,8 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
             "synced_at": project.instances_synced_at,
             "requested_at": project.instances_requested_at,
             "refreshing": refreshing(project),
+            # The plugin's resource check's FAIL rows (slice 5c): a clash with another project, or the host.
+            "resource_clashes": clash_rows(project),
             "instances": InstanceSerializer(project.instances.all(), many=True).data,
         }, status=status)
 
@@ -95,6 +100,22 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         project = self.get_object()
         op = get_object_or_404(InstanceOp, pk=op_id, instance__pk=instance_id, instance__project=project)
         return Response(read_log(op))
+
+
+class ResourcesView(CsrfErrorMixin, APIView):
+    """The workspace's resources (slice 5c): what each project's stack claims, and whether it clashes."""
+
+    authentication_classes = [SessionAuthentication]
+
+    def get(self, request):
+        return Response(workspace_payload())
+
+    def post(self, request):
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        by = request.user.get_username()
+        asked = [p.slug for p in Project.objects.order_by("slug") if conf_path(p) and request_refresh(p, by=by)]
+        return Response({**workspace_payload(), "asked": asked}, status=202)
 
 
 class CommitViewSet(viewsets.ReadOnlyModelViewSet):

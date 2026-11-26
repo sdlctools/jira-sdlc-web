@@ -7,6 +7,7 @@ import AboutMain from "./views/about/AboutMain";
 import OverviewMain from "./views/overview/OverviewMain";
 import IssuesMain from "./views/issues/IssuesMain";
 import ProjectsMain from "./views/projects/ProjectsMain";
+import ResourcesMain from "./views/resources/ResourcesMain";
 import ProjectMain from "./views/projects/ProjectMain";
 import ConversationMain from "./views/projects/ConversationMain";
 import LoginMain from "./views/auth/LoginMain";
@@ -51,6 +52,7 @@ export const appRoutes: RouteObject[] = [
       { index: true, element: <OverviewMain />, handle: { title: "pages.overview" } },
       { path: "/issues", element: <IssuesMain />, handle: { title: "pages.issues" } },
       { path: "/projects", element: <ProjectsMain />, handle: { title: "pages.projects" } },
+      { path: "/resources", element: <ResourcesMain />, handle: { title: "pages.resources" } },
       // A project's own page; its tab is a segment (`/projects/:slug/:tab`), the first when absent.
       { path: "/projects/:slug", element: <ProjectMain />, handle: { title: "pages.project" } },
       { path: "/projects/:slug/:tab", element: <ProjectMain />, handle: { title: "pages.project" } },

@@ -10,6 +10,7 @@ from .views import (
     JiraIssueViewSet,
     OverviewView,
     ProjectViewSet,
+    ResourcesView,
 )
 
 router = DefaultRouter()
@@ -21,6 +22,7 @@ router.register("events", EventViewSet, basename="event")
 
 urlpatterns = [
     path("overview/", OverviewView.as_view(), name="overview"),
+    path("resources/", ResourcesView.as_view(), name="resources"),
     path("auth/session/", SessionView.as_view(), name="auth-session"),
     path("auth/login/", LoginView.as_view(), name="auth-login"),
     path("auth/logout/", LogoutView.as_view(), name="auth-logout"),
