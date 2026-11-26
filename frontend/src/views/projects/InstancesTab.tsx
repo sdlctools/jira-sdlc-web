@@ -20,6 +20,7 @@ import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
 import AssignerPanel from "./AssignerPanel";
 import ExecutorRunPanel from "./ExecutorRunPanel";
+import ReviewerRunPanel from "./ReviewerRunPanel";
 import { useLoad } from "../shared/useLoad";
 
 /** How often the tab asks again while a read or an op is still going. */
@@ -67,7 +68,7 @@ export default function InstancesTab({ slug }: { slug: string }) {
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const refreshing = data?.refreshing ?? false;
-  const live = refreshing || (data?.instances.some((i) => opLive(i.last_op) || opLive(i.last_run)) ?? false);
+  const live = refreshing || (data?.instances.some((i) => opLive(i.last_op) || opLive(i.last_run) || opLive(i.last_review)) ?? false);
 
   const reload = () => getInstances(slug).then((next) => setLatest({ slug, data: next }), () => undefined);
 
@@ -193,6 +194,14 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
               testId={`${testId}-run-live`}
             />
           )}
+          {instance.last_review !== null && opLive(instance.last_review) && (
+            <StateBadge
+              state={instance.last_review.waiting > 0 ? "waiting" : "running"}
+              label={instance.last_review.waiting > 0 ? t("setup.runs.waitingForYou") : t(`instances.review.live.${instance.last_review.status}`)}
+              size="small"
+              testId={`${testId}-review-live`}
+            />
+          )}
           {instance.conflicts.map((c) => (
             <StateBadge key={c.kind} state="waiting" label={t(`instances.conflict.${c.kind}`)} size="small" testId={`${testId}-conflict-${c.kind}`} />
           ))}
@@ -261,6 +270,7 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
           testId={`${testId}-facts`}
         />
         {open && <ExecutorRunPanel slug={slug} instance={instance} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />}
+        {open && <ReviewerRunPanel slug={slug} instance={instance} staff={staff} onChanged={onChanged} testId={`${testId}-review`} />}
         {instance.status_text !== "" && (
           <Box>
             <Typography variant="subtitle2" component="h4">

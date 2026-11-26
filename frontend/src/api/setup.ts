@@ -127,7 +127,7 @@ export type SetupActions = Record<SetupActionKind, SetupAction | null>;
 /** A plugin onboarding skill run headless for the project (`core/setup_runs.py`, docs/onboarding.md §6.1). */
 export type SetupRunKind = "survey" | "stack";
 /** Every kind of run: the Setup tab's steps, and the executor in an issue's worktree (slice 6a). */
-export type RunKind = SetupRunKind | "executor" | "assigner";
+export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer";
 
 export type SetupRun = {
   id: number;
@@ -141,7 +141,7 @@ export type SetupRun = {
   session_id: string;
   exit_code: number | null;
   /** What the skill's last line reported: its document or stack written, written but its trial not run, skipped, or not. */
-  outcome: "" | "written" | "untried" | "skipped" | "not_written";
+  outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested";
   marker: string;
   pr_url: string;
   cost_usd: number | null;
@@ -275,11 +275,12 @@ export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(s
 /** An instance's executor runs: the latest and its history (slice 6a). */
 export type InstanceRuns = { latest: SetupRun | null; history: SetupRun[] };
 
-export const getInstanceRuns = (slug: string, instanceId: number) => apiRequest<InstanceRuns>(at(slug, `instances/${instanceId}/runs/`));
+export const getInstanceRuns = (slug: string, instanceId: number, kind: "executor" | "reviewer" = "executor") =>
+  apiRequest<InstanceRuns>(at(slug, `instances/${instanceId}/runs/${kind === "reviewer" ? "?kind=reviewer" : ""}`));
 
 /** Run the executor in the instance's worktree (staff): the queued run, or a refusal saying why not. */
-export const requestExecutorRun = (slug: string, instanceId: number, note: string) =>
-  apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", { note }));
+export const requestExecutorRun = (slug: string, instanceId: number, note: string, kind: "executor" | "reviewer" = "executor") =>
+  apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", kind === "executor" ? { note } : { note, kind }));
 
 /** The project's assigner runs: the latest and its history (slice 6b). */
 export const getAssignerRuns = (slug: string) => apiRequest<InstanceRuns>(at(slug, "assigner/"));

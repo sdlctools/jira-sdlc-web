@@ -46,7 +46,7 @@ const instance = (over: Partial<Instance>): Instance => ({
   id: 1, kind: "issue", worktree_path: "/w/worktree-CTA-1", branch: "feature/CTA-1-a", issue_key: "CTA-1", n: 47,
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
-  last_op: null, refusals: { start: "", stop: "", teardown: "" }, last_run: null, ...over,
+  last_op: null, refusals: { start: "", stop: "", teardown: "" }, last_run: null, last_review: null, ...over,
 });
 
 const executorRun = (over: Partial<SetupRun>): SetupRun => ({
@@ -278,6 +278,28 @@ describe("the Instances tab", () => {
     renderApp("/projects/cta/instances");
     expect(await screen.findByTestId("assigner-run-issues")).toHaveTextContent("Planned: CTA-300, CTA-301");
     await expectNoAxeViolations(screen.getByTestId("assigner-run"));
+  });
+
+  it("runs the reviewer in the worktree for staff, and shows its verdict and a running review in the header", async () => {
+    const verdict = executorRun({ id: 30, kind: "reviewer", outcome: "changes_requested", marker: "CHANGES REQUESTED — the header still claims parity", pr_url: "https://github.com/pgntools/chess-trainer-app/pull/280", revisable: true });
+    const reviewing = executorRun({ id: 31, kind: "reviewer", status: "running", finished: null });
+    setUp(true, { ...INSTANCES, instances: [instance({ last_review: verdict }), instance({ id: 2, issue_key: "CTA-2", last_review: reviewing })] });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: verdict, asks: [] });
+    const queued = executorRun({ id: 32, kind: "reviewer", status: "queued", started: null, finished: null });
+    vi.mocked(setupApi.requestExecutorRun).mockResolvedValue(queued);
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("instance-CTA-2-review-live")).toHaveTextContent("Reviewer running");
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    expect(await screen.findByTestId("instance-CTA-1-review-verdict")).toHaveTextContent("Changes requested");
+    expect(screen.getByTestId("instance-CTA-1-review-verdict")).toHaveTextContent("CHANGES REQUESTED — the header still claims parity");
+    expect(screen.getByRole("button", { name: "Ask the reviewer…" })).toBeInTheDocument();
+
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "queued", run: queued, asks: [] });
+    await userEvent.click(screen.getByRole("button", { name: "Run the reviewer…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Review CTA-1's pull request?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Review it" }));
+    expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "", "reviewer");
+    await expectNoAxeViolations(screen.getByTestId("instance-CTA-1-review"));
   });
 
   it("shows a refused read as the server said it", async () => {

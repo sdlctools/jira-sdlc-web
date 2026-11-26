@@ -92,6 +92,8 @@ export type Instance = {
   refusals: Record<InstanceAction, string>;
   /** Its worktree's latest executor run (slice 6a). */
   last_run: SetupRun | null;
+  /** Its worktree's latest reviewer run (slice 6c). */
+  last_review: SetupRun | null;
 };
 
 /** One row of the plugin's `stack-resources.sh check` (statuscheck's shape). */

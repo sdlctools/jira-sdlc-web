@@ -23,6 +23,8 @@ const RUN: Record<SetupRun["status"], StateBadgeState> = {
 };
 const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   written: "done", untried: "waiting", skipped: "done", not_written: "waiting",
+  // A reviewer's verdicts (slice 6c): never a Setup step's outcome.
+  approved: "done", changes_requested: "failed",
 };
 
 type Props = { slug: string; initial: SetupRuns; staff: boolean; check: StatusCheck | null };

@@ -469,7 +469,10 @@ class Run(models.Model):
     - ``executor``: ``/jira-sdlc:jira-task-executor`` in an issue's worktree (slice 6a): it
       implements the issue, starts the worktree's instance, opens the PR, moves the issue to review;
     - ``assigner``: ``/jira-sdlc:jira-task-assigner <request>`` in the main checkout (slice 6b): it
-      plans the request into Jira issues, their branches and worktrees (``issue_keys``).
+      plans the request into Jira issues, their branches and worktrees (``issue_keys``);
+    - ``reviewer``: ``/jira-sdlc:jira-task-reviewer`` in an issue's worktree (slice 6c): it reviews the
+      issue's PR(s), posts its verdict to GitHub and Jira (``outcome`` approved / changes requested,
+      ``marker`` its verdict line), never merges.
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in
@@ -482,11 +485,11 @@ class Run(models.Model):
     """
 
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
-             ("assigner", "jira-task-assigner")]
+             ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
-                ("not_written", "not written")]
+                ("not_written", "not written"), ("approved", "approved"), ("changes_requested", "changes requested")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")
