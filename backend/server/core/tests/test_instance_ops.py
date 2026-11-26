@@ -1,9 +1,11 @@
 """Slice 5b (JSW-7): start, stop and teardown, with the plugin's real instance.sh and a contract-shaped ./stack."""
 
 import os
+import re
 import stat
 import subprocess
-from datetime import timedelta
+import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.conf import settings
@@ -11,11 +13,13 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core.git_sync import sync_project_git
-from core.instance_ops import OpRefused, parse_urls, queue_op, refusal, run_op
+from core.instance_ops import OpRefused, _new_log, parse_urls, queue_op, refusal, run_op
 from core.instances import sync_project_instances
 from core.models import Event, Instance, InstanceOp, JiraIssue, Project, Run
 from core.setup_runs import RunRefused, queue_executor
 from core.tests.test_instances import GIT, _git, home, make_repo, staff  # noqa: F401 - fixtures
+
+STAMP = r"\d{8}-\d{6}Z"  # an op log's UTC time, Z-marked (JSW-15)
 
 # Stack contract v1, in miniature: start writes the instance's env file (with a secret) and a
 # service marker in the home, says its URLs on the last line; stop stops; teardown refuses (3)
@@ -74,7 +78,8 @@ def test_start_stop_teardown(project, home):  # noqa: F811
     assert one.urls == start.urls == {"web": f"http://127.0.0.1:2000{one.n}/"}
     assert one.owner == one.worktree_path  # claimed through instance.sh
     log = start.log_path
-    assert log.startswith(f"{one.home}/logs/jsw-start-") and stat.S_IMODE(os.stat(log).st_mode) == 0o600
+    assert re.fullmatch(rf"{re.escape(one.home)}/logs/jsw-start-{STAMP}\.log", log), log
+    assert stat.S_IMODE(os.stat(log).st_mode) == 0o600
     text = open(log).read()
     assert "DB_PASSWORD=***" in text and "hunter2" not in text  # scrubbed by the env file in the home
     started_env = (home / "start-env").read_text()
@@ -160,6 +165,25 @@ def test_urls_come_from_the_last_line_that_has_them():
     assert parse_urls("nothing") == {}
 
 
+def test_log_names_are_stamped_in_utc_whatever_the_process_tz(tmp_path, monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Kathmandu")  # +05:45: never a whole hour off UTC
+    time.tzset()
+    try:
+        before = datetime.now(UTC).replace(microsecond=0)
+        fds = [_new_log(tmp_path / "logs", "jsw-start") for _ in range(2)]
+        after = datetime.now(UTC)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    for fd, _ in fds:
+        os.close(fd)
+    first, second = (path.name for _, path in fds)
+    stamp = re.fullmatch(rf"jsw-start-({STAMP})\.log", first).group(1)
+    assert before <= datetime.strptime(stamp, "%Y%m%d-%H%M%SZ").replace(tzinfo=UTC) <= after
+    # A clash within the second gets its suffix after the Z; a new second, a new stamp.
+    assert second == f"jsw-start-{stamp}-2.log" or re.fullmatch(rf"jsw-start-{STAMP}\.log", second), second
+
+
 @pytest.mark.django_db
 def test_the_api_queues_ops_for_staff_and_shows_their_log(project, staff):  # noqa: F811
     one = _row(project, "DEM-1")
@@ -227,7 +251,7 @@ def test_a_wipe_removes_the_worktree_its_branch_and_its_home(project, home, tmp_
     project.refresh_from_db()
     assert project.instances_requested_at is not None  # the syncs drop what's left of it
     logs = list((tmp_path / "data" / "instance-ops").iterdir())
-    assert len(logs) == 1 and logs[0].name.startswith("demo-DEM-1-wipe-")
+    assert len(logs) == 1 and re.fullmatch(rf"demo-DEM-1-wipe-{STAMP}\.log", logs[0].name), logs
     text = logs[0].read_text()
     assert "remove-check" in text and "safe=yes" in text and "wiped" in text
     assert "hunter2" not in text
