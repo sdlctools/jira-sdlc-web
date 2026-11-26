@@ -205,7 +205,7 @@ const en = {
   /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
   instances: {
     title: "Instances",
-    intro: "Each issue worktree's instance of the project's ./stack: its number N comes from the issue key, and its state from ./stack status. The app reads them every 15 minutes; staff can start, stop and tear one down.",
+    intro: "Each issue worktree's instance of the project's ./stack: its number N comes from the issue key, and its state from ./stack status. The app reads them every 15 minutes; staff can start, stop and tear one down, and wipe it (worktree, branch and home) once its work is done.",
     refresh: "Read them now",
     refreshing: "Reading…",
     refused: "Could not ask for a read",
