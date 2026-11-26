@@ -8,6 +8,7 @@ import OverviewMain from "./views/overview/OverviewMain";
 import IssuesMain from "./views/issues/IssuesMain";
 import ProjectsMain from "./views/projects/ProjectsMain";
 import ProjectMain from "./views/projects/ProjectMain";
+import ConversationMain from "./views/projects/ConversationMain";
 import LoginMain from "./views/auth/LoginMain";
 
 /**
@@ -53,6 +54,8 @@ export const appRoutes: RouteObject[] = [
       // A project's own page; its tab is a segment (`/projects/:slug/:tab`), the first when absent.
       { path: "/projects/:slug", element: <ProjectMain />, handle: { title: "pages.project" } },
       { path: "/projects/:slug/:tab", element: <ProjectMain />, handle: { title: "pages.project" } },
+      // A synced conversation, read (onboarding slice 4c).
+      { path: "/projects/:slug/conversations/:id", element: <ConversationMain />, handle: { title: "pages.conversation" } },
       { path: "/about", element: <AboutMain />, handle: { title: "pages.about" } },
       // Sign in (`?next=` the page to return to): every write needs a staff session.
       { path: "/login", element: <LoginMain />, handle: { title: "pages.login" } },

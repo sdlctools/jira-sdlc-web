@@ -7,8 +7,11 @@ headless `claude -p` runs of `jst-survey` / `jst-stack` with their live transcri
 built 2026-11-26 (JSW-3): `core/permit_mcp.py` and `RunAsk`; a run's questions and the tools it may not use alone come up
 as cards on its step, its clock pauses while one waits, and an unanswered one expires after an hour (the skill then takes
 its recommendation, marked assumed). Slice 4c's "Ask for changes" built 2026-11-26 (JSW-4): a finished step's latest
-run can be revised by a run that resumes its session (`--resume`) with the human's note. 4c's viewer (JSW-5), 5 and 6
-are not started. Slice 1 (registration, team config,
+run can be revised by a run that resumes its session (`--resume`) with the human's note. 4c's viewer built 2026-11-26
+(JSW-5): `core/transcript.py` gives setup runs and synced conversations (Claude and Muse) one entry format; the
+Setup step and a conversation's page (`/projects/<slug>/conversations/<id>`) read it in one viewer (Markdown,
+folded tool calls, a decided ask under its call); the Survey step renders `.jst/STACK.md` with its Mermaid diagram.
+Slice 4 is done; 5 and 6 are not started. Slice 1 (registration, team config,
 secrets, the statuscheck checklist) is in [architecture.md §8](architecture.md#8-onboarding-replaces-running-jst-install-by-hand).
 Work branch: `feature/onboarding-survey-stack` in both members.
 
@@ -262,7 +265,7 @@ and `shellcheck`.
 | process | `worker_proc.py` | its own process group, a heartbeat every 30 s, cancel kills the group, the timeout pauses while a question waits |
 | questions and permissions (4b, built) | `permit_mcp.py` (stdlib only) | `--permission-prompt-tool mcp__jsw__permit`; `AskUserQuestion` → a question card; tool prompts → permission cards; setup runs always ask the human. The run's own token (in its `0600` MCP config, removed when it ends) files its asks at `setup-runs/<id>/asks/`; the human answers with a staff session. `JSW_ASK_TIMEOUT_S` (3600) |
 | follow | `usePagedRead.ts` (3 s), transcript endpoints | the stream file is the truth: `data/runs/<id>/stream.jsonl` |
-| viewer | `blocks/conversations/` (`TranscriptView`, `ConversationView`, `AskCard`, …) | also used for the synced history, so every worker conversation reads the same way |
+| viewer (4c, built) | `blocks/conversations/` (`TranscriptView`, `ConversationView`, `AskCard`, …), `patterns/content` (`MarkdownText`, `MermaidDiagram`) | `views/shared/TranscriptView` over `core/transcript.py`'s entries, for setup runs and the synced history alike; `MarkdownText` on `react-markdown` (CF's MDX could evaluate expressions in model text); `MermaidDiagram` loaded on first use, strict mode |
 | follow-up (4c, built) | `--resume <session id>` | "Ask for changes" on a setup step queues a revision run (`SetupRun.revises`): the same session id, the human's note in `REVISION_PROMPT` (make the changes on the same branch so the same PR updates; ask if unclear; end with the marker). Only the step's latest run, once it ended with a session |
 
 **The Setup tab** gains two steps after the checklist:

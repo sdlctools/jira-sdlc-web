@@ -1,6 +1,6 @@
 /** The read API: projects, issues, commits, conversations and the overview. Screens call these, never `fetch`. */
 import { apiRequest } from "./client";
-import type { Branch, Commit, Conversation, Issue, Overview, Page, Project, Worktree } from "./types";
+import type { Branch, Commit, Conversation, ConversationTranscript, Issue, Overview, Page, Project, Worktree } from "./types";
 
 const query = (params: Record<string, string | number | boolean | undefined>) => {
   const search = new URLSearchParams();
@@ -33,3 +33,8 @@ export type ConversationFilter = { project?: string; issue?: string; skill?: str
 
 export const listConversations = ({ project, issue, skill, limit = 2000 }: ConversationFilter = {}) =>
   apiRequest<Page<Conversation>>(`/conversations/${query({ project, issue, skill, limit })}`);
+
+export const getConversation = (id: number) => apiRequest<Conversation>(`/conversations/${id}/`);
+
+/** The conversation's whole session as the viewer reads it (slice 4c). */
+export const getConversationTranscript = (id: number) => apiRequest<ConversationTranscript>(`/conversations/${id}/transcript/`);

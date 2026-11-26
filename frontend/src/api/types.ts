@@ -73,6 +73,7 @@ export type MuseFields = { tokens_reasoning: number | null; parent_session_id: s
  * own. `tokens_in` is uncached input for both assistants (Muse's own count includes the cache).
  */
 export type Conversation = {
+  id: number;
   project: string;
   provider: "claude-code" | "muse-code";
   session_id: string;
@@ -101,6 +102,25 @@ export type Conversation = {
   token_total: number | null;
   assistant: ClaudeFields | MuseFields;
 };
+
+/** Where an entry came from in its session, beside its kind (`core/transcript.py`). */
+type EntryMeta = { at?: string; sidechain?: boolean };
+
+/** One entry of a transcript, a setup run's or a synced conversation's (`core/transcript.py`). A call's result is its
+ *  own entry, joined to it by `id` in the viewer. */
+export type TranscriptEntry = EntryMeta & (
+  | { kind: "system"; text: string }
+  | { kind: "user"; text: string }
+  | { kind: "text"; text: string }
+  | { kind: "thinking"; text: string }
+  | { kind: "note"; text: string }
+  | { kind: "tool"; id: string; name: string; summary: string; input?: string }
+  | { kind: "tool_result"; id: string; is_error: boolean; text: string }
+  | { kind: "result"; text: string; is_error: boolean; cost_usd: number | null; turns: number | null }
+);
+
+/** A synced conversation's session, as the viewer reads it (`conversations/<id>/transcript/`). */
+export type ConversationTranscript = { entries: TranscriptEntry[]; total: number; truncated: boolean; provider: string; session_id: string };
 
 export type Page<T> = { count: number; next: string | null; previous: string | null; results: T[] };
 
