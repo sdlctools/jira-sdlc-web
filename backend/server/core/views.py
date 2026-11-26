@@ -32,6 +32,9 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
     queryset = Project.objects.all().order_by("slug")
     serializer_class = ProjectSerializer
     lookup_field = "slug"
+    # Any slug without a slash: the viewer import kept its own (talking-head.dev), and DRF's
+    # default ([^/.]+) would turn every URL of such a project into a 404 (JSW-9).
+    lookup_value_regex = r"[^/]+"
     pagination_class = None
 
     @action(detail=True)
