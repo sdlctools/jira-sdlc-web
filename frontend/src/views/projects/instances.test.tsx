@@ -46,7 +46,7 @@ const instance = (over: Partial<Instance>): Instance => ({
   id: 1, kind: "issue", worktree_path: "/w/worktree-CTA-1", branch: "feature/CTA-1-a", issue_key: "CTA-1", n: 47,
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
-  last_op: null, refusals: { start: "", stop: "", teardown: "" }, last_run: null, last_review: null, ...over,
+  last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null, ...over,
 });
 
 const executorRun = (over: Partial<SetupRun>): SetupRun => ({
@@ -148,7 +148,7 @@ describe("the Instances tab", () => {
 
   it("starts an instance, follows the op, and links its URLs", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const stopped = instance({ state: "absent", status_exit: 1, refusals: { start: "", stop: "", teardown: "" } });
+    const stopped = instance({ state: "absent", status_exit: 1, refusals: { start: "", stop: "", teardown: "", wipe: "" } });
     setUp(true, { ...INSTANCES, instances: [stopped] });
     vi.mocked(workspace.requestInstanceOp).mockResolvedValue(op({ status: "queued" }));
     renderApp("/projects/cta/instances");
@@ -170,8 +170,8 @@ describe("the Instances tab", () => {
   });
 
   it("asks before a teardown, and says why an action can't be asked for", async () => {
-    const stopped = instance({ state: "stopped", status_exit: 1, refusals: { start: "", stop: "", teardown: "" } });
-    const running = instance({ id: 2, issue_key: "CTA-2", refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs" } });
+    const stopped = instance({ state: "stopped", status_exit: 1, refusals: { start: "", stop: "", teardown: "", wipe: "" } });
+    const running = instance({ id: 2, issue_key: "CTA-2", refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" } });
     setUp(true, { ...INSTANCES, instances: [stopped, running] });
     vi.mocked(workspace.requestInstanceOp).mockResolvedValue(op({ action: "teardown", status: "queued" }));
     renderApp("/projects/cta/instances");
@@ -187,6 +187,43 @@ describe("the Instances tab", () => {
     expect(workspace.requestInstanceOp).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Tear down" }));
     expect(workspace.requestInstanceOp).toHaveBeenCalledWith("cta", 1, "teardown");
+  });
+
+  it("asks before a wipe, says what goes, and warns when the issue isn't Done", async () => {
+    const review = instance({ state: "stopped", status_exit: 1, issue: { status: "In Review", done: false } });
+    const done = instance({ id: 2, issue_key: "CTA-2", worktree_path: "/w/worktree-CTA-2", branch: "feature/CTA-2-b", n: 48, home: "/h/.local/state/cta/i48", state: "absent", issue: { status: "Done", done: true } });
+    setUp(true, { ...INSTANCES, instances: [review, done] });
+    vi.mocked(workspace.requestInstanceOp).mockResolvedValue(op({ action: "wipe", status: "queued" }));
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    await userEvent.click(screen.getByTestId("instance-CTA-1-wipe"));
+    const dialog = await screen.findByRole("dialog", { name: "Wipe instance 47 (CTA-1)?" });
+    const list = within(dialog).getByTestId("instance-CTA-1-wipe-list");
+    expect(list).toHaveTextContent("./stack teardown --instance 47");
+    expect(list).toHaveTextContent("the worktree /w/worktree-CTA-1");
+    expect(list).toHaveTextContent("the local branch (the remote one stays) feature/CTA-1-a");
+    expect(list).toHaveTextContent("the instance home and its logs /h/.local/state/cta/i47");
+    expect(within(dialog).getByTestId("instance-CTA-1-wipe-not-done")).toHaveTextContent("CTA-1 is In Review in Jira, not Done.");
+    await expectNoAxeViolations(dialog);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(workspace.requestInstanceOp).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByTestId("instance-CTA-2-summary"));
+    await userEvent.click(screen.getByTestId("instance-CTA-2-wipe"));
+    const second = await screen.findByRole("dialog", { name: "Wipe instance 48 (CTA-2)?" });
+    expect(within(second).queryByTestId("instance-CTA-2-wipe-not-done")).not.toBeInTheDocument();
+    await userEvent.click(within(second).getByRole("button", { name: "Wipe" }));
+    expect(workspace.requestInstanceOp).toHaveBeenCalledWith("cta", 2, "wipe");
+  });
+
+  it("says why a wipe can't be asked for", async () => {
+    const running = instance({ refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" } });
+    setUp(true, { ...INSTANCES, instances: [running] });
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    const wipe = screen.getByTestId("instance-CTA-1-wipe");
+    expect(wipe).toBeDisabled();
+    expect(wipe.parentElement).toHaveAttribute("title", "stop it first: a wipe tears the instance down");
   });
 
   it("shows a failed op's reason and its log on request, and a refusal as the server said it", async () => {

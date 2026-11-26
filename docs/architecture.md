@@ -85,7 +85,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
 | `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2), `owner`, `home`, the status report, `conflicts`, `urls` | a read model (slice 5a); the ops of 5b add what the app asked for. Promoting a playground fills `issue_key` and the branch |
-| `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
+| `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises` | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
@@ -344,7 +344,8 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
    instances page, the sweep. *Reordered 2026-11-24: runs before instances.*
    *5a built 2026-11-26 (JSW-6): the rows and the Instances tab, read only. 5b built 2026-11-26
    (JSW-7): start, stop and teardown from the tab. 5c built 2026-11-26 (JSW-8): the Resources page,
-   the plugin's check of every project's resources.conf, clashes flagged.*
+   the plugin's check of every project's resources.conf, clashes flagged. Wipe added 2026-11-26
+   (JSW-14): an instance removed with its worktree, branch and home, gated on `repos.sh remove-check`.*
 6. **Flow board**: playgrounds and issues together, next actions from the
    plugin's scripts, Promote to issue (needs JST-330).
 7. **Decisions**: permission cards, a "running now" strip, notifications.

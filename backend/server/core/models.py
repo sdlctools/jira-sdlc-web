@@ -141,7 +141,8 @@ class Instance(models.Model):
 
 
 class InstanceOp(models.Model):
-    """Start, stop or tear down an instance, asked for from the Instances tab (onboarding slice 5b, JSW-7).
+    """Start, stop, tear down or wipe an instance, asked for from the Instances tab (onboarding slice 5b, JSW-7;
+    wipe JSW-14: see ``core.instance_ops``).
 
     Run by Dagster (``core.instance_ops.run_op``): ``./stack <action> --instance N`` in the
     instance's worktree (a stale instance's teardown in the main checkout), a start first claiming
@@ -150,7 +151,7 @@ class InstanceOp(models.Model):
     marker; ``urls`` are a start's last line. ``prior_state`` is the instance's state when asked.
     """
 
-    ACTIONS = [("start", "start"), ("stop", "stop"), ("teardown", "teardown")]
+    ACTIONS = [("start", "start"), ("stop", "stop"), ("teardown", "teardown"), ("wipe", "wipe")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed")]
 
     instance = models.ForeignKey(Instance, on_delete=models.CASCADE, related_name="ops")

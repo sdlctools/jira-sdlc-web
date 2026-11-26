@@ -5,6 +5,7 @@ import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import DeleteForeverRoundedIcon from "@mui/icons-material/DeleteForeverRounded";
 import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
@@ -26,12 +27,15 @@ import { useLoad } from "../shared/useLoad";
 /** How often the tab asks again while a read or an op is still going. */
 export const INSTANCES_POLL_MS = 3000;
 
-const ACTIONS: InstanceAction[] = ["start", "stop", "teardown"];
+const ACTIONS: InstanceAction[] = ["start", "stop", "teardown", "wipe"];
 const ACTION_ICON: Record<InstanceAction, ReactNode> = {
   start: <PlayArrowRoundedIcon />,
   stop: <StopRoundedIcon />,
   teardown: <DeleteOutlineRoundedIcon />,
+  wipe: <DeleteForeverRoundedIcon />,
 };
+/** The actions that can't be undone, confirmed first. */
+const DESTRUCTIVE = new Set<InstanceAction>(["teardown", "wipe"]);
 const STATE_BADGE: Record<InstanceState, StateBadgeState> = {
   running: "done",
   stopped: "idle",
@@ -55,7 +59,8 @@ type When = (v: string) => string;
 /**
  * **A project's instances** (onboarding slices 5a, 5b): each issue worktree's instance of the project's `./stack`, its
  * N from the issue key (the plugin's `instance.sh`), and what `./stack status` said when it was last read. Staff can
- * ask for a read now, and start, stop or tear down an instance (Dagster runs the stack; teardown is confirmed first).
+ * ask for a read now, and start, stop, tear down or wipe an instance (Dagster runs the stack; a teardown or a wipe, which
+ * also removes the worktree, its branch and the instance home, is confirmed first).
  * While a read or an op is going, the tab asks again.
  */
 export default function InstancesTab({ slug }: { slug: string }) {
@@ -155,7 +160,7 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState<InstanceAction | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<InstanceAction | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   const testId = `instance-${instance.issue_key || instance.id}`;
   const urls = Object.entries(instance.urls);
@@ -172,7 +177,7 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
       setRefused(refusalText(cause));
     } finally {
       setAsking(null);
-      setConfirming(false);
+      setConfirming(null);
     }
   };
 
@@ -223,10 +228,10 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
                 <Box component="span" key={action} title={why || undefined}>
                   <Button
                     variant={action === "start" ? "contained" : "outlined"}
-                    color={action === "teardown" ? "error" : "primary"}
+                    color={DESTRUCTIVE.has(action) ? "error" : "primary"}
                     startIcon={ACTION_ICON[action]}
                     disabled={why !== "" || running || asking !== null}
-                    onClick={() => (action === "teardown" ? setConfirming(true) : void ask(action))}
+                    onClick={() => (DESTRUCTIVE.has(action) ? setConfirming(action) : void ask(action))}
                     data-testid={`${testId}-${action}`}
                   >
                     {t(`instances.op.do.${action}`)}
@@ -281,8 +286,8 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
         )}
       </Stack>
       <ConfirmDialog
-        open={confirming}
-        onClose={() => setConfirming(false)}
+        open={confirming === "teardown"}
+        onClose={() => setConfirming(null)}
         onConfirm={() => void ask("teardown")}
         title={t("instances.op.confirmTitle", { n: instance.n, key: instance.issue_key })}
         message={t("instances.op.confirmMessage", { n: instance.n })}
@@ -292,6 +297,32 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
         busy={asking === "teardown"}
         testId={`${testId}-confirm`}
       />
+      <ConfirmDialog
+        open={confirming === "wipe"}
+        onClose={() => setConfirming(null)}
+        onConfirm={() => void ask("wipe")}
+        title={t("instances.op.wipeTitle", { n: instance.n ?? "?", key: instance.issue_key || instance.worktree_path })}
+        message={t("instances.op.wipeMessage")}
+        confirmLabel={t("instances.op.do.wipe")}
+        cancelLabel={t("instances.op.cancel")}
+        tone="destructive"
+        busy={asking === "wipe"}
+        testId={`${testId}-wipe-confirm`}
+      >
+        <Box component="ul" sx={{ my: 1, paddingInlineStart: 3 }} data-testid={`${testId}-wipe-list`}>
+          {instance.n !== null && <li><span dir="ltr">{`./stack teardown --instance ${instance.n}`}</span>{t("instances.op.wipeTeardown")}</li>}
+          <li>{t("instances.op.wipeWorktree")} <span dir="ltr">{instance.worktree_path}</span></li>
+          {instance.branch !== "" && <li>{t("instances.op.wipeBranch")} <span dir="ltr">{instance.branch}</span></li>}
+          {instance.home !== "" && <li>{t("instances.op.wipeHome")} <span dir="ltr">{instance.home}</span></li>}
+        </Box>
+        {instance.issue !== null && !instance.issue.done && (
+          <InlineAlert severity="warning" testId={`${testId}-wipe-not-done`}>
+            {instance.issue.status === ""
+              ? t("instances.op.wipeNotSeen", { key: instance.issue_key })
+              : t("instances.op.wipeNotDone", { key: instance.issue_key, status: instance.issue.status })}
+          </InlineAlert>
+        )}
+      </ConfirmDialog>
     </ExpandableRow>
   );
 }

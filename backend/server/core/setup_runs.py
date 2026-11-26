@@ -170,6 +170,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         if busy is not None:
             where = "this worktree" if in_worktree else "this project"
             raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for {where} (run {busy.pk})")
+        if in_worktree and instance.ops.filter(action="wipe", status__in=LIVE).exists():
+            raise RunRefused("a wipe of this worktree is under way")
         if revises is not None:
             latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
             if latest is None or latest.pk != revises.pk:
