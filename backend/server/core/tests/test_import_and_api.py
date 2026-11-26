@@ -125,3 +125,16 @@ def test_login_is_staff_only():
     assert api.post("/api/v1/auth/login/", {"username": "u", "password": "pw-long-enough-1"}, format="json").status_code == 403
     r = api.post("/api/v1/auth/login/", {"username": "s", "password": "pw-long-enough-1"}, format="json")
     assert r.status_code == 200 and r.json()["is_staff"] is True
+
+
+@pytest.mark.django_db
+def test_a_slug_with_a_dot_is_found(tmp_path):
+    """The viewer import keeps its slugs (talking-head.dev); every project URL must still find it (JSW-9)."""
+    Project.objects.create(slug="talking-head.dev", name="THS", repo_path=str(tmp_path))
+    api = APIClient()
+    r = api.get("/api/v1/projects/talking-head.dev/")
+    assert r.status_code == 200 and r.json()["slug"] == "talking-head.dev"
+    assert api.get("/api/v1/projects/talking-head.dev/worktrees/").status_code == 200
+    assert api.get("/api/v1/projects/talking-head.dev/setup/check/").status_code == 200
+    assert api.get("/api/v1/projects/talking-head/").status_code == 404
+    assert api.get("/api/v1/projects/").status_code == 200  # the list still answers
