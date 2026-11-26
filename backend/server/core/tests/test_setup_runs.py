@@ -179,6 +179,30 @@ def test_one_run_at_a_time_per_project_and_a_lost_one_expires(project, fake_clau
         queue_run(project, "deploy", by="s")
 
 
+@pytest.mark.django_db
+def test_a_queued_run_dagster_holds_waits_and_one_it_never_received_expires(project, fake_claude):
+    ago = lambda minutes: timezone.now() - timezone.timedelta(minutes=minutes)  # noqa: E731
+    waiting = queue_run(project, "survey", by="s")
+    Run.objects.filter(pk=waiting.pk).update(created=ago(30))  # queued behind others for half an hour
+    assert setup_runs.note_held([waiting.pk]) == 1  # the sensor found its Dagster run queued
+    with pytest.raises(RunRefused, match="run is queued"):
+        queue_run(project, "stack", by="s")  # not expired: it still holds the project
+    waiting.refresh_from_db()
+    assert waiting.status == "queued" and waiting.dagster_seen_at is not None
+    # Dagster stopped holding it (its run ended before it started, or Dagster stopped): it expires.
+    Run.objects.filter(pk=waiting.pk).update(dagster_seen_at=ago(11))
+    queue_run(project, "stack", by="s").delete()
+    waiting.refresh_from_db()
+    assert waiting.status == "failed" and "Dagster hasn't held it for 10 min" in waiting.error
+    # Never received by Dagster: expires 10 min after it was queued, as before.
+    lost = queue_run(project, "survey", by="s")
+    Run.objects.filter(pk=lost.pk).update(created=ago(11))
+    queue_run(project, "stack", by="s")
+    lost.refresh_from_db()
+    assert lost.status == "failed" and "never started within 10 min" in lost.error
+    assert setup_runs.note_held([lost.pk]) == 0 and setup_runs.note_held([]) == 0  # only queued rows
+
+
 def test_marker_of_reads_only_the_last_line():
     assert marker_of("x\nSTACK WRITTEN https://github.com/o/r/pull/3\n") == (
         "STACK WRITTEN https://github.com/o/r/pull/3", "written", "https://github.com/o/r/pull/3")

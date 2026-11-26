@@ -1,10 +1,93 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import yaml
+from dagster import DagsterInstance
+from dagster._utils.tags import TagConcurrencyLimitsCounter
+
 from pipeline.definitions import defs
+from pipeline.setup import (
+    CHECKOUT_TAG,
+    INSTANCE_OP_KEY,
+    INSTANCE_TAG,
+    SETUP_RUN_KEY,
+    held_ids,
+    instance_op,
+    instance_op_request,
+    setup_run,
+    setup_run_request,
+)
+
+COORDINATOR = yaml.safe_load((Path(__file__).resolve().parents[1] / "dagster.yaml").read_text())["run_coordinator"]
+LIMITS = COORDINATOR["config"]["tag_concurrency_limits"]
+JOBS = {j.name: j for j in defs.resolve_all_job_defs()}
+OWN_SLOTS = ("setup-run", "instance-op")  # limited by jsw/checkout and jsw/instance, not one of a kind
 
 
 def test_every_sync_job_is_scheduled_and_running_by_default():
-    jobs = {j.name for j in defs.resolve_all_job_defs()}
     syncs = {"sync_git", "sync_jira", "sync_jira_full", "sync_conversations", "sync_instances"}
-    assert syncs | {"sync_instances_project", "instance_op"} <= jobs
+    assert syncs | {"sync_instances_project", "instance_op"} <= set(JOBS)
     schedules = {s.job_name: s for s in defs.schedules}
     assert set(schedules) == syncs
     assert all(s.default_status.value == "RUNNING" for s in schedules.values())
+
+
+def test_every_other_kind_runs_one_at_a_time_and_skill_runs_have_a_machine_cap():
+    one_each = {lim["value"]: lim["limit"] for lim in LIMITS if lim["key"] == "jsw/kind" and lim["value"] != "setup-run"}
+    kinds = {job.tags["jsw/kind"] for name, job in JOBS.items() if not name.startswith("__")}
+    assert kinds - set(OWN_SLOTS) == set(one_each) and set(one_each.values()) == {1}
+    # No per-value limit on jsw/kind: it would hold the skill runs and the ops to one too.
+    assert not any(lim["key"] == "jsw/kind" and isinstance(lim.get("value"), dict) for lim in LIMITS)
+    assert {"key": "jsw/kind", "value": "setup-run", "limit": 10} in LIMITS
+    per_value = {lim["key"]: lim["limit"] for lim in LIMITS if isinstance(lim.get("value"), dict)}
+    assert per_value == {CHECKOUT_TAG: 1, INSTANCE_TAG: 1}
+    assert COORDINATOR["config"]["max_concurrent_runs"] >= 10 + len(one_each)
+
+
+def test_the_sensor_tags_a_run_with_its_checkout_and_an_op_with_its_instance():
+    run = setup_run_request(7, "/w/worktree-APP-1")
+    assert (run.run_key, run.job_name, run.tags) == ("setup-run-7", "setup_run", {CHECKOUT_TAG: "/w/worktree-APP-1"})
+    assert run.run_config == {"ops": {"run_setup_run": {"config": {"run_id": 7}}}}
+    op = instance_op_request(3, 41)
+    assert (op.run_key, op.job_name, op.tags) == ("instance-op-3", "instance_op", {INSTANCE_TAG: "41"})
+
+
+def _run(job, request):
+    return SimpleNamespace(tags={**job.tags, **request.tags})
+
+
+def _blocked(in_progress, candidate) -> bool:
+    """What Dagster's queued-run coordinator decides, from the limits in dagster.yaml."""
+    return TagConcurrencyLimitsCounter(LIMITS, in_progress).is_blocked(candidate)
+
+
+def test_runs_in_other_checkouts_run_side_by_side_and_one_in_a_busy_checkout_waits():
+    a, b = _run(setup_run, setup_run_request(1, "/w/APP-1")), _run(setup_run, setup_run_request(2, "/w/APP-2"))
+    assert not _blocked([], a) and not _blocked([a], b)  # two worktrees of one project
+    other = _run(setup_run, setup_run_request(3, "/src/other-project"))  # another project's main checkout
+    assert not _blocked([a, b], other)
+    assert _blocked([a, b, other], _run(setup_run, setup_run_request(4, "/w/APP-1")))  # a third in a busy worktree
+    ten = [_run(setup_run, setup_run_request(i, f"/w/{i}")) for i in range(10)]
+    assert _blocked(ten, _run(setup_run, setup_run_request(11, "/w/11")))  # the machine's cap
+    sync = SimpleNamespace(tags=dict(JOBS["sync_git"].tags))
+    assert not _blocked(ten, sync) and _blocked([*ten, sync], sync)  # syncs: one of a kind, beside the runs
+
+
+def test_ops_on_other_instances_run_side_by_side():
+    one = _run(instance_op, instance_op_request(1, 41))
+    assert not _blocked([one], _run(instance_op, instance_op_request(2, 42)))
+    assert _blocked([one], _run(instance_op, instance_op_request(3, 41)))
+
+
+def test_held_ids_are_the_rows_whose_run_dagster_holds_unfinished():
+    instance = DagsterInstance.ephemeral()
+
+    def make(job, key, config):
+        return instance.create_run_for_job(job_def=job, run_config=config, tags={"dagster/run_key": key})
+
+    make(setup_run, f"{SETUP_RUN_KEY}5", {"ops": {"run_setup_run": {"config": {"run_id": 5}}}})
+    ended = make(setup_run, f"{SETUP_RUN_KEY}6", {"ops": {"run_setup_run": {"config": {"run_id": 6}}}})
+    instance.report_run_failed(ended)
+    make(instance_op, f"{INSTANCE_OP_KEY}9", {"ops": {"run_instance_op": {"config": {"op_id": 9}}}})
+    assert held_ids(instance, "setup_run", SETUP_RUN_KEY) == [5]
+    assert held_ids(instance, "instance_op", INSTANCE_OP_KEY) == [9]

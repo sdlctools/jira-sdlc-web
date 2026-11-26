@@ -2,7 +2,8 @@
 
 **Queue** (``queue_run``, the Setup tab's Run button): one run at a time per project, since both
 skills make a worktree, push a branch and open a PR. A run queued or running past its timeout
-(Dagster lost it) is marked failed, so it never blocks the next one.
+(Dagster lost it) is marked failed, so it never blocks the next one; a queued run Dagster holds
+(``note_held``, from the sensor) waits as long as Dagster's queue has it.
 
 **Run** (``run_setup``, Dagster's ``setup_run`` job): claim the row, then one ``claude -p`` in
 the project's main checkout, in its own process group (``worker_proc.run_in_group``):
@@ -133,15 +134,34 @@ def run_dir(run: Run) -> Path:
 # --- queueing ------------------------------------------------------------------------------------
 
 
+def note_held(run_ids: list[int]) -> int:
+    """The sensor found Dagster holding these rows' runs (JSW-18): their queued clock restarts."""
+    if not run_ids:
+        return 0
+    return Run.objects.filter(pk__in=run_ids, status="queued").update(dagster_seen_at=timezone.now())
+
+
+def queued_lost(created, seen, now, after: timedelta) -> str:
+    """Why a queued row counts as lost ("" while it doesn't): Dagster never received its run within
+    ``after``, or hasn't held it for ``after``. One waiting in Dagster's queue is seen every tick."""
+    if seen is None:
+        return f"never started within {after.seconds // 60} min (is Dagster running?)" if now - created > after else ""
+    if now - seen > after:
+        return f"Dagster hasn't held it for {after.seconds // 60} min (its run ended before it started, or Dagster stopped)"
+    return ""
+
+
 def _expire_stale(project: Project) -> None:
     now = timezone.now()
     for run in project.runs.filter(status__in=LIVE):
-        queued = run.status == "queued"
-        since = run.created if queued else (run.heartbeat_at or run.started or run.created)
-        if now - since > (QUEUED_STALE if queued else LOST_AFTER):
-            run.status, run.finished = "failed", now
-            run.error = ("never started within 10 min (is Dagster running?)" if queued
-                         else "lost: no heartbeat for 5 min (the Dagster run died?)")
+        if run.status == "queued":
+            error = queued_lost(run.created, run.dagster_seen_at, now, QUEUED_STALE)
+        elif now - (run.heartbeat_at or run.started or run.created) > LOST_AFTER:
+            error = "lost: no heartbeat for 5 min (the Dagster run died?)"
+        else:
+            error = ""
+        if error:
+            run.status, run.finished, run.error = "failed", now, error
             run.save(update_fields=["status", "finished", "error"])
             emit(event(run, "finished"), run, {"status": "failed", "error": run.error})
 

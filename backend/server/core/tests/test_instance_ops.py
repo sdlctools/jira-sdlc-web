@@ -12,6 +12,7 @@ from django.conf import settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from core import instance_ops
 from core.git_sync import sync_project_git
 from core.instance_ops import OpRefused, _new_log, parse_urls, queue_op, refusal, run_op
 from core.instances import sync_project_instances
@@ -121,6 +122,20 @@ def test_one_op_at_a_time_and_a_lost_one_is_given_up(project):
     again = queue_op(one, "start", by="s")
     op.refresh_from_db()
     assert op.status == "failed" and "never started" in op.error and again.status == "queued"
+
+
+@pytest.mark.django_db
+def test_a_queued_op_dagster_holds_is_not_given_up(project):
+    one = _row(project, "DEM-1")
+    op = queue_op(one, "start", by="s")
+    InstanceOp.objects.filter(pk=op.pk).update(created=timezone.now() - timedelta(minutes=30))
+    assert instance_ops.note_held([op.pk]) == 1
+    with pytest.raises(OpRefused, match="a start is already queued"):
+        queue_op(one, "stop", by="s")
+    InstanceOp.objects.filter(pk=op.pk).update(dagster_seen_at=timezone.now() - timedelta(minutes=11))
+    again = queue_op(one, "start", by="s")
+    op.refresh_from_db()
+    assert op.status == "failed" and "Dagster hasn't held it" in op.error and again.status == "queued"
 
 
 @pytest.mark.django_db

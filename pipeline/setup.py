@@ -11,14 +11,27 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 | ``setup_action`` | a queued ``SetupAction`` | a step a human confirmed: the base branch, the workflow trial (``core.setup_actions.run_action``) |
 | ``instance_op`` | a queued ``InstanceOp`` | start, stop, tear down or wipe an instance (``core.instance_ops.run_op``): ``./stack <action> --instance N`` |
 | ``sync_instances_project`` | a refresh asked from the Instances tab (``Project.instances_requested_at``) | git, then the project's instances (``core.instances``) |
-| ``setup_run`` | a queued ``Run`` | a plugin skill run headless: ``jst-survey`` or ``jst-stack`` in the main checkout, ``jira-task-executor`` in an issue's worktree (``core.setup_runs.run_setup``): minutes, not seconds, but no human waits inside it |
+| ``setup_run`` | a queued ``Run`` | a plugin skill run headless: ``jst-survey`` or ``jst-stack`` in the main checkout, ``jira-task-executor`` in an issue's worktree (``core.setup_runs.run_setup``): minutes to hours, and an ask holds it while the human answers (up to ``JSW_ASK_TIMEOUT_S``, an hour) |
+
+**Side by side** (``dagster.yaml``, JSW-18): skill runs and instance ops don't queue behind one
+another. Each skill run's request carries ``jsw/checkout`` (its worktree, or for a main-checkout
+kind the project's ``repo_path``): one per checkout, 10 on the machine. Each op's carries
+``jsw/instance`` (the ``Instance`` id): one per instance. The other jobs run one of a kind at a time.
+
+**Waiting in Dagster's queue**: each tick the sensor looks its in-progress runs up by run key and
+records, on the rows still queued, that Dagster holds them (``note_held``): a row's queued clock
+restarts then, so a run waiting behind others isn't expired, while one Dagster never received (or
+dropped before it started) still is.
 """
 
 from dagster import (
+    DagsterInstance,
+    DagsterRunStatus,
     DefaultSensorStatus,
     Failure,
     OpExecutionContext,
     RunRequest,
+    RunsFilter,
     SensorEvaluationContext,
     job,
     op,
@@ -26,6 +39,14 @@ from dagster import (
 )
 
 from . import django_env
+
+CHECKOUT_TAG = "jsw/checkout"
+INSTANCE_TAG = "jsw/instance"
+RUN_KEY_TAG = "dagster/run_key"  # set by Dagster on a run a sensor's RunRequest made
+SETUP_RUN_KEY = "setup-run-"
+INSTANCE_OP_KEY = "instance-op-"
+# A run Dagster holds whose op may not have claimed its row yet.
+HELD = [DagsterRunStatus.NOT_STARTED, DagsterRunStatus.QUEUED, DagsterRunStatus.STARTING, DagsterRunStatus.STARTED]
 
 
 @op(config_schema={"check_id": int})
@@ -109,6 +130,32 @@ def run_instance_op(context: OpExecutionContext) -> dict:
     return result
 
 
+def setup_run_request(run_id: int, checkout: str) -> RunRequest:
+    """A skill run's request: one per checkout (``CHECKOUT_TAG``)."""
+    return RunRequest(
+        run_key=f"{SETUP_RUN_KEY}{run_id}", job_name="setup_run", tags={CHECKOUT_TAG: checkout},
+        run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},
+    )
+
+
+def instance_op_request(op_id: int, instance_id: int) -> RunRequest:
+    """An instance op's request: one per instance (``INSTANCE_TAG``)."""
+    return RunRequest(
+        run_key=f"{INSTANCE_OP_KEY}{op_id}", job_name="instance_op", tags={INSTANCE_TAG: str(instance_id)},
+        run_config={"ops": {"run_instance_op": {"config": {"op_id": op_id}}}},
+    )
+
+
+def held_ids(instance: DagsterInstance, job_name: str, key_prefix: str) -> list[int]:
+    """The rows whose run Dagster holds, not finished: the ids in the run keys of ``job_name``'s runs."""
+    ids = []
+    for run in instance.get_runs(filters=RunsFilter(job_name=job_name, statuses=HELD)):
+        key = run.tags.get(RUN_KEY_TAG, "")
+        if key.startswith(key_prefix) and key[len(key_prefix):].isdigit():
+            ids.append(int(key[len(key_prefix):]))
+    return ids
+
+
 @job(tags={"jsw/kind": "instance-op"})
 def instance_op():
     run_instance_op()
@@ -145,10 +192,14 @@ def setup_queue(context: SensorEvaluationContext):
     from django.db import close_old_connections
     from django.db.models import F, Q
 
+    from core import instance_ops, setup_runs
     from core.models import InstanceOp, Project, SetupAction, Run, StatusCheck
 
     close_old_connections()
     try:
+        # Before the requests: a row Dagster already holds is never expired while it waits.
+        setup_runs.note_held(held_ids(context.instance, "setup_run", SETUP_RUN_KEY))
+        instance_ops.note_held(held_ids(context.instance, "instance_op", INSTANCE_OP_KEY))
         for check_id in StatusCheck.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
             yield RunRequest(
                 run_key=f"statuscheck-{check_id}", job_name="statuscheck",
@@ -159,16 +210,11 @@ def setup_queue(context: SensorEvaluationContext):
                 run_key=f"setup-action-{action_id}", job_name="setup_action",
                 run_config={"ops": {"run_setup_action": {"config": {"action_id": action_id}}}},
             )
-        for run_id in Run.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
-            yield RunRequest(
-                run_key=f"setup-run-{run_id}", job_name="setup_run",
-                run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},
-            )
-        for op_id in InstanceOp.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
-            yield RunRequest(
-                run_key=f"instance-op-{op_id}", job_name="instance_op",
-                run_config={"ops": {"run_instance_op": {"config": {"op_id": op_id}}}},
-            )
+        queued = Run.objects.filter(status="queued").order_by("id")
+        for run_id, checkout, repo in queued.values_list("id", "checkout_path", "project__repo_path"):
+            yield setup_run_request(run_id, checkout or repo)
+        for op_id, instance_id in InstanceOp.objects.filter(status="queued").order_by("id").values_list("id", "instance_id"):
+            yield instance_op_request(op_id, instance_id)
         # A refresh asked for and not done since: one launch per request (its time is in the key).
         asked = Project.objects.filter(instances_requested_at__isnull=False).filter(
             Q(instances_synced_at__isnull=True) | Q(instances_synced_at__lt=F("instances_requested_at")))

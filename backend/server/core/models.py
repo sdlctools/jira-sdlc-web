@@ -163,6 +163,8 @@ class InstanceOp(models.Model):
     started = models.DateTimeField(null=True, blank=True)
     finished = models.DateTimeField(null=True, blank=True)
     heartbeat_at = models.DateTimeField(null=True, blank=True)
+    dagster_seen_at = models.DateTimeField(
+        null=True, blank=True, help_text="queued: when the sensor last found Dagster holding its run (JSW-18)")
     exit_code = models.IntegerField(null=True, blank=True)
     failed_step = models.CharField(max_length=300, blank=True)
     log_path = models.CharField(max_length=500, blank=True)
@@ -508,6 +510,8 @@ class Run(models.Model):
     started = models.DateTimeField(null=True, blank=True)
     finished = models.DateTimeField(null=True, blank=True)
     heartbeat_at = models.DateTimeField(null=True, blank=True)
+    dagster_seen_at = models.DateTimeField(
+        null=True, blank=True, help_text="queued: when the sensor last found Dagster holding its run (JSW-18)")
     session_id = models.CharField(max_length=36, blank=True, help_text="chosen by us (--session-id)")
     pid = models.IntegerField(null=True, blank=True)
     exit_code = models.IntegerField(null=True, blank=True)
