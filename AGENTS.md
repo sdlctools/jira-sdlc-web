@@ -17,6 +17,10 @@ get wrong.
   (it holds its run until answered, up to `JSW_ASK_TIMEOUT_S`, an hour), which is why skill
   runs have their own slots in `pipeline/dagster.yaml`. Ops call `core` functions; they don't
   write rows themselves.
+- **A row a Dagster run claims heartbeats, and `core/liveness.py` owns when it is lost** (JSW-19):
+  never a timeout of a lifecycle's own. Beat through its subprocesses (`worker_proc.beating`, and
+  `worker_proc.communicate` for a new subprocess helper), finish the row whatever goes wrong after
+  the claim, and leave a row that liveness finished meanwhile as it is.
 - **Unmeasured is not zero**: a metric that couldn't be read is null.
 - **Copied code is owned here.** Files copied from ControlFreak say so in their first lines
   (`controlfreak@<sha>`); don't try to keep them in sync.

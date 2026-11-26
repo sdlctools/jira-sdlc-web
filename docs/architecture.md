@@ -115,6 +115,14 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   tagged `jsw/checkout` (its worktree, or the project's `repo_path`), one per value, and `jsw/kind=setup-run` caps them at
   10 on the machine. Instance ops are tagged `jsw/instance`, one per instance; the syncs and checks run one of a kind at a
   time. A queued row whose Dagster run the sensor still sees waiting isn't expired, however long the queue.
+- **Lost work** (JSW-19, `core/liveness.py`): one rule for the four lifecycles Dagster runs (`Run`, `InstanceOp`,
+  `StatusCheck`, `SetupAction`). A queued row is lost once Dagster hasn't received or held its run for 10 min; a
+  running one once it hasn't heartbeaten (every 10 s, through its subprocesses too) for 45 s; a run also once its
+  process is gone and it hasn't beaten for 30 s. A lost row finishes `failed` with the reason and its `*.finished`
+  event; a lost run's process group is killed first (only when its pid's command line still names the run's own
+  MCP config), its asks expire. The queue functions apply it to their own scope, and the `liveness` job sweeps every
+  project every minute, so a killed Dagster worker's run is failed within about two minutes with nothing new queued.
+  Cancelling a run whose worker is gone kills it and finishes it at once.
 - **Review** (JSW-17): each issue an assigner run created (`Run.issue_keys`) has a screen,
   `/projects/<slug>/issues/<KEY>`, linked from the assigner's result and from its instance's row.
   It reads the issue live through `jira.sh` (`issue view`, `issue comment list`), the description
@@ -212,8 +220,8 @@ registration to copy).
   and on every git sync. A typed Jira key is kept only while there is no file.
 - **Checks run in Dagster**: the `setup_queue` sensor (every 5 s) launches a
   `statuscheck` run per queued `StatusCheck`, and a `sync_project` run (git, Jira,
-  conversations) for a registered project never synced. A check queued for 10 min without
-  finishing counts as lost and may be replaced. A check is `failed` only when no role
+  conversations) for a registered project never synced. A check that Dagster never took, or
+  that stopped heartbeating, counts as lost and may be replaced (`core/liveness.py`). A check is `failed` only when no role
   printed a table; FAIL rows are the worklist. `JIRA_ACCOUNT_URL`'s row sets the
   project's Jira site.
 - **The checklist groups rows by jst-install's row map** (its "Verification" table), with
@@ -312,8 +320,9 @@ All free on 2026-11-24 (`ss -ltn`, docker networks, other projects'
 | `sync_jira` | every 15 min (:05) | issues updated since the last sync, less a day of overlap, with their status changelogs (`core/jira_sync.py`) |
 | `sync_jira_full` | 03:30 daily | every issue; an issue Jira no longer returns is deleted |
 | `sync_conversations` | every 15 min (:10) | new or grown Claude Code transcripts, profiled and hard-linked under `data/` (`core/conversation_sync.py`); then the Muse Code store (`core/muse_sync.py`) |
+| `liveness` | every minute, skipped while one is in progress | the lost runs, ops, checks and setup actions finished (`core/liveness.py`, JSW-19) |
 
-All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at a time.
+All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at a time.
 
 - **Jira goes through the plugin's own `jira.sh`** (`JSW_PLUGIN_ROOT`), run in the
   project's checkout, so it authenticates with that project's credentials and the
