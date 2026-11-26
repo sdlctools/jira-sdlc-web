@@ -144,6 +144,9 @@ JSW_INSTANCE_SH = Path(os.environ.get(
 # Stacks on this machine the registry doesn't hold (ControlFreak's, …): their resources.conf files,
 # colon-separated, which every project's resource check is compared against too (core/resources.py).
 JSW_STACK_CONFS_EXTRA = os.environ.get("JSW_STACK_CONFS_EXTRA", "")
+# A skill run's process gets an environment built from an allow-list (core/setup_runs.py, slice 6a);
+# these names (comma-separated) are passed through too.
+JSW_RUN_ENV_PASS = os.environ.get("JSW_RUN_ENV_PASS", "")
 # The placeholder file a project's first .jst/jira-sdlc-tools.local.env starts from (core/jst_config.py).
 JSW_LOCAL_ENV_TEMPLATE = Path(os.environ.get(
     "JSW_LOCAL_ENV_TEMPLATE", str(JSW_PLUGIN_ROOT / "skills/_shared/templates/jira-sdlc-tools.local.env.example")))

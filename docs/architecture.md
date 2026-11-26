@@ -86,26 +86,30 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
 | `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2), `owner`, `home`, the status report, `conflicts`, `urls` | a read model (slice 5a); the ops of 5b add what the app asked for. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
-| `Run` | `project`, `instance` (nullable), `skill`, `issue_key`, `args`, `session_id` (chosen by us, `--session-id`), `status` | one skill invocation; the session id makes the run ↔ conversation link exact |
-| `RunTurn` | `run`, `number`, `prompt`, `status`, `stream_path`, `pid`, `heartbeat_at`, `usage` | one `claude -p` call; turn 2+ is `--resume <session_id>` with your reply |
+| `Run` | `project`, `kind` (`survey` / `stack` / `executor`; the assigner and reviewer next), `issue_key`, `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises` | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
 | `Event` | as in ControlFreak | the UI's live feed |
 
 ## 6. Runs
 
-- **Start**: a button queues a `Run` and its first `RunTurn`; a sensor launches
-  `run_turn`, which spawns `claude -p "/jira-sdlc:<skill> <args>"` in the
-  instance's worktree (the project root for the assigner), detached
-  (`setsid`), writing the stream to a file.
+As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
+
+- **Start**: a button queues a `Run`; the `setup_queue` sensor launches the
+  `setup_run` job, which runs `claude -p` with `/jira-sdlc:<skill> <note>` on
+  stdin in its checkout (the main checkout for the setup skills and the
+  assigner, the issue's worktree for the executor), in its own process group,
+  writing the stream to a file. Its environment is an allow-list.
 - **Follow**: the UI tails that file by byte offset and renders it with the
   transcript parser, so a server restart or a closed tab loses nothing.
-- **Answer**: your message in the chat queues the next turn (`--resume`).
-  This is how the assigner's plan confirmation and the reviewer's questions
-  work in headless mode.
-- **Permissions**: first a per-skill tool allow-list; later the permission MCP
-  with decision cards (ControlFreak's `permit_mcp.py`).
-- **Pools**: Dagster's concurrency limits cap parallel turns and instances.
+- **Asks**: `AskUserQuestion` and any tool outside the skill's allowed ones
+  reach the permit MCP (`core/permit_mcp.py`), and come up as question and
+  permission cards; the run waits, its clock paused. This is how the
+  assigner's plan confirmation and the reviewer's questions work headless.
+- **Follow-up**: "Ask for changes" queues a run that `revises` the last one
+  (`--resume`, the same session and checkout) with your note.
+- **Pools**: one setup run per project, one executor run per worktree;
+  Dagster's concurrency limits cap the rest.
 
 ## 7. Instances
 

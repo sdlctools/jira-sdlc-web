@@ -18,6 +18,7 @@ import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-syst
 import { ExpandableRow, KeyValueList, type ExpandableRowTone } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
+import ExecutorRunPanel from "./ExecutorRunPanel";
 import { useLoad } from "../shared/useLoad";
 
 /** How often the tab asks again while a read or an op is still going. */
@@ -45,7 +46,7 @@ const STATE_TONE: Record<InstanceState, ExpandableRowTone> = {
   no_stack: "neutral",
   error: "error",
 };
-const opLive = (op: InstanceOp | null) => op !== null && (op.status === "queued" || op.status === "running");
+const opLive = (op: { status: string } | null) => op !== null && (op.status === "queued" || op.status === "running");
 
 type When = (v: string) => string;
 
@@ -65,7 +66,7 @@ export default function InstancesTab({ slug }: { slug: string }) {
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const refreshing = data?.refreshing ?? false;
-  const live = refreshing || (data?.instances.some((i) => opLive(i.last_op)) ?? false);
+  const live = refreshing || (data?.instances.some((i) => opLive(i.last_op) || opLive(i.last_run)) ?? false);
 
   const reload = () => getInstances(slug).then((next) => setLatest({ slug, data: next }), () => undefined);
 
@@ -180,6 +181,14 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
           {running && op !== null && (
             <StateBadge state={op.status === "queued" ? "waiting" : "running"} label={t(`instances.op.live.${op.action}`)} size="small" testId={`${testId}-op-live`} />
           )}
+          {instance.last_run !== null && opLive(instance.last_run) && (
+            <StateBadge
+              state={instance.last_run.waiting > 0 ? "waiting" : "running"}
+              label={instance.last_run.waiting > 0 ? t("setup.runs.waitingForYou") : t(`instances.run.live.${instance.last_run.status}`)}
+              size="small"
+              testId={`${testId}-run-live`}
+            />
+          )}
           {instance.conflicts.map((c) => (
             <StateBadge key={c.kind} state="waiting" label={t(`instances.conflict.${c.kind}`)} size="small" testId={`${testId}-conflict-${c.kind}`} />
           ))}
@@ -247,6 +256,7 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
           ]}
           testId={`${testId}-facts`}
         />
+        {open && <ExecutorRunPanel slug={slug} instance={instance} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />}
         {instance.status_text !== "" && (
           <Box>
             <Typography variant="subtitle2" component="h4">

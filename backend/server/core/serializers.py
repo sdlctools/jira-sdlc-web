@@ -42,16 +42,23 @@ class InstanceSerializer(serializers.ModelSerializer):
 
     last_op = serializers.SerializerMethodField()
     refusals = serializers.SerializerMethodField()
+    last_run = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
-                  "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals"]
+                  "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run"]
 
     def get_last_op(self, obj):
         from .instance_ops import op_payload
 
         return op_payload(obj.ops.order_by("-created").first())
+
+    def get_last_run(self, obj):
+        """Its worktree's latest executor run (slice 6a)."""
+        from .setup_runs import payload
+
+        return payload(obj.project.runs.filter(kind="executor", checkout_path=obj.worktree_path).order_by("-created").first())
 
     def get_refusals(self, obj):
         from .instance_ops import ACTIONS, refusal

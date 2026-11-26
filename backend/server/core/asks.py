@@ -26,7 +26,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .events import emit
-from .models import RunAsk, SetupRun
+from .models import RunAsk, Run
 
 QUESTION_TOOL = "AskUserQuestion"
 MAX_INPUT_BYTES = 64 * 1024
@@ -60,14 +60,14 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def new_token(run: SetupRun) -> str:
+def new_token(run: Run) -> str:
     """A fresh token for the run's permit server; only its hash is kept."""
     token = secrets.token_urlsafe(32)
     run.ask_token_hash = _hash(token)
     return token
 
 
-def token_ok(run: SetupRun, token: str | None) -> bool:
+def token_ok(run: Run, token: str | None) -> bool:
     return bool(run.ask_token_hash) and bool(token) and secrets.compare_digest(run.ask_token_hash, _hash(token))
 
 
@@ -172,7 +172,7 @@ def validate_answers(questions: list[dict], answers, reply) -> tuple[list[dict],
 # --- the run's side (permit_mcp, with the run's token) -------------------------------------------
 
 
-def file_ask(run: SetupRun, data) -> RunAsk:
+def file_ask(run: Run, data) -> RunAsk:
     """A new pending ask of a running run: ``{tool_name, input, tool_use_id}``."""
     if not isinstance(data, dict):
         raise AskRefused("the body must be an object")
@@ -184,7 +184,7 @@ def file_ask(run: SetupRun, data) -> RunAsk:
     kind = "question" if tool_name == QUESTION_TOOL else "permission"
     questions = normalize_questions(tool_input) if kind == "question" else []
     with transaction.atomic():
-        run = SetupRun.objects.select_for_update().get(pk=run.pk)
+        run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status != "running":
             raise RunNotRunning(RUN_ENDED_MESSAGE)
         ask = RunAsk.objects.create(

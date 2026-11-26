@@ -16,9 +16,9 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core import setup_runs
-from core.models import Event, Project, SetupRun
+from core.models import Event, Project, Run
 from core.setup_runs import (
-    REVISION_PROMPT,
+    REVISION_ENDING, REVISION_PROMPT,
     RunRefused,
     cancel_run,
     entries_of,
@@ -33,7 +33,7 @@ FAKE = r'''#!PYTHON
 import json, os, sys, time
 mode = os.environ.get("FAKE_CLAUDE", "ok")
 open(os.environ["FAKE_ARGS"], "w").write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd(),
-                                                   "claudecode": os.environ.get("CLAUDECODE")}))
+                                                   "claudecode": os.environ.get("CLAUDECODE"), "env": sorted(os.environ)}))
 def say(event):
     print(json.dumps(event), flush=True)
 flag = "--resume" if "--resume" in sys.argv else "--session-id"
@@ -46,6 +46,7 @@ if mode == "hang":
 if mode == "fail":
     print("boom", file=sys.stderr); sys.exit(3)
 last = ("STACK DOC NOT WRITTEN: no confirmed .jst/STACK.md" if mode == "not_written"
+        else "Builds on https://github.com/o/r/pull/3.\nPR: https://github.com/o/r/pull/9 (In Review)" if mode == "executor"
         else "STACK DOC WRITTEN https://github.com/o/r/pull/7")
 say({"type": "result", "subtype": "success", "is_error": False, "result": "Done.\n\n" + last, "total_cost_usd": 0.42, "num_turns": 9})
 '''
@@ -144,9 +145,9 @@ def test_cancel_kills_a_running_run(project, fake_claude, monkeypatch):
     worker = threading.Thread(target=run_setup, args=(run.pk,))
     worker.start()
     deadline = time.monotonic() + 10
-    while SetupRun.objects.get(pk=run.pk).pid is None and time.monotonic() < deadline:
+    while Run.objects.get(pk=run.pk).pid is None and time.monotonic() < deadline:
         time.sleep(0.1)
-    cancel_run(SetupRun.objects.get(pk=run.pk), by="s")
+    cancel_run(Run.objects.get(pk=run.pk), by="s")
     worker.join(timeout=30)
     assert not worker.is_alive()
     run.refresh_from_db()
@@ -159,7 +160,7 @@ def test_one_run_at_a_time_per_project_and_a_lost_one_expires(project, fake_clau
     first = queue_run(project, "survey", by="s")
     with pytest.raises(RunRefused, match="run is queued"):
         queue_run(project, "stack", by="s")
-    SetupRun.objects.filter(pk=first.pk).update(status="running", heartbeat_at=timezone.now() - timezone.timedelta(minutes=6))
+    Run.objects.filter(pk=first.pk).update(status="running", heartbeat_at=timezone.now() - timezone.timedelta(minutes=6))
     second = queue_run(project, "stack", by="s")  # the lost one no longer blocks
     first.refresh_from_db()
     assert first.status == "failed" and "no heartbeat" in first.error
@@ -215,7 +216,7 @@ def test_ask_for_changes_resumes_the_same_session_with_the_note(project, fake_cl
     called = json.loads(fake_claude.read_text())
     argv = called["argv"]
     assert argv[argv.index("--resume") + 1] == first.session_id and "--session-id" not in argv
-    assert called["stdin"] == REVISION_PROMPT.format(note="Hard-link media/ too.")
+    assert called["stdin"] == REVISION_PROMPT.format(note="Hard-link media/ too.", ending=REVISION_ENDING["survey"])
     assert "Hard-link media/ too." in called["stdin"] and "same pull request" in called["stdin"]
     with pytest.raises(RunRefused, match="only the latest"):
         queue_revision(first, by="s", note="the old one")  # the revision is the step's latest now

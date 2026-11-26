@@ -126,10 +126,12 @@ export type SetupActions = Record<SetupActionKind, SetupAction | null>;
 
 /** A plugin onboarding skill run headless for the project (`core/setup_runs.py`, docs/onboarding.md §6.1). */
 export type SetupRunKind = "survey" | "stack";
+/** Every kind of run: the Setup tab's steps, and the executor in an issue's worktree (slice 6a). */
+export type RunKind = SetupRunKind | "executor";
 
 export type SetupRun = {
   id: number;
-  kind: SetupRunKind;
+  kind: RunKind;
   status: "queued" | "running" | "done" | "failed" | "cancelled";
   requested_by: string;
   note: string;
@@ -150,6 +152,10 @@ export type SetupRun = {
   revises: number | null;
   /** It ended with a session: changes can be asked for (when it is its step's latest run). */
   revisable: boolean;
+  /** An executor run's issue, worktree and instance (slice 6a); empty for a Setup step's. */
+  issue_key: string;
+  checkout_path: string;
+  instance: number | null;
 };
 
 /** One of `AskUserQuestion`'s questions, normalized by the server (`q1`…). */
@@ -247,8 +253,9 @@ export const getRuns = (slug: string) => apiRequest<SetupRuns>(at(slug, "setup/r
 export const requestRun = (slug: string, kind: SetupRunKind, note: string) =>
   apiRequest<SetupRun>(at(slug, "setup/runs/"), send("POST", { kind, note }));
 
+// A run's own endpoints serve every kind (`projects/<slug>/runs/<id>/…`, slice 6a).
 export const getRunStream = (slug: string, id: number, offset: number) =>
-  apiRequest<RunStream>(at(slug, `setup/runs/${id}/stream/?offset=${offset}`));
+  apiRequest<RunStream>(at(slug, `runs/${id}/stream/?offset=${offset}`));
 
 /** The survey's `.jst/STACK.md` as its PR has it, and where it was read; `text` null when none has it (slice 4c). */
 export type SurveyDocument = { text: string | null; source: string };
@@ -256,9 +263,18 @@ export type SurveyDocument = { text: string | null; source: string };
 export const getSurveyDocument = (slug: string) => apiRequest<SurveyDocument>(at(slug, "setup/document/"));
 
 export const reviseRun = (slug: string, id: number, note: string) =>
-  apiRequest<SetupRun>(at(slug, `setup/runs/${id}/revise/`), send("POST", { note }));
+  apiRequest<SetupRun>(at(slug, `runs/${id}/revise/`), send("POST", { note }));
 
 export const answerAsk = (slug: string, runId: number, askId: number, decision: AskDecision) =>
-  apiRequest<RunAsk>(at(slug, `setup/runs/${runId}/asks/${askId}/answer/`), send("POST", decision));
+  apiRequest<RunAsk>(at(slug, `runs/${runId}/asks/${askId}/answer/`), send("POST", decision));
 
-export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `setup/runs/${id}/cancel/`), send("POST"));
+export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/cancel/`), send("POST"));
+
+/** An instance's executor runs: the latest and its history (slice 6a). */
+export type InstanceRuns = { latest: SetupRun | null; history: SetupRun[] };
+
+export const getInstanceRuns = (slug: string, instanceId: number) => apiRequest<InstanceRuns>(at(slug, `instances/${instanceId}/runs/`));
+
+/** Run the executor in the instance's worktree (staff): the queued run, or a refusal saying why not. */
+export const requestExecutorRun = (slug: string, instanceId: number, note: string) =>
+  apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", { note }));

@@ -297,6 +297,14 @@ Assigner, executor and reviewer runs use the engine from slice 4. An executor ru
 is the one from slice 5. The assigner's plan confirmation and the reviewer's questions come
 up as question cards (headless `AskUserQuestion` through `permit_mcp`).
 
+Three issues: 6a (JSW-10) the executor, 6b (JSW-11) the assigner, 6c (JSW-12) the reviewer.
+
+| Piece | Here |
+| -- | -- |
+| the engine (6a, built) | slice 4's `SetupRun` is now `Run` (the same table: kinds `survey`, `stack`, `executor`), with `issue_key`, `checkout_path` (where it runs; blank = the main checkout) and `instance`. A Setup step runs one at a time per project; an executor run, one at a time per worktree, beside the others. A run's own endpoints serve every kind: `projects/<slug>/runs/<id>/stream/`, `…/cancel/`, `…/revise/`, `…/asks/<ask>/answer/` (the `setup/runs/…` ones stay) |
+| the environment (6a, built) | every run's process gets an allow-list (the stacks' basics, `SSH_AUTH_SOCK` for git over SSH, `ANTHROPIC_*`, `CLAUDE_CONFIG_DIR`, proxies, plus `JSW_RUN_ENV_PASS`), never the app's database credentials or Django secrets: an executor runs the project's code, tests and `./stack` |
+| the executor (6a, built) | `/jira-sdlc:jira-task-executor [notes]` in the issue's worktree, from its row on the Instances tab: "Run the executor…" (staff, an optional note), followed live with its question and permission cards, "Stop the run", "Ask for changes…" (a revision in the same session and worktree). It has no marker line: its PR is the last pull request its report links; when it ends, the app syncs Jira, git and the instances, so the issue's status, the branch and the instance the hook started read as they are |
+
 ## 7. Slices, and when each is done
 
 | Slice | Member | Done when |

@@ -460,28 +460,38 @@ class SetupAction(models.Model):
         return f"{self.project.slug} {self.kind} {self.pk} {self.status}"
 
 
-class SetupRun(models.Model):
-    """A headless run of one of the plugin's onboarding skills for a project (docs/onboarding.md §6.1).
+class Run(models.Model):
+    """A headless run of one of the plugin's skills for a project (docs/onboarding.md §6.1, §6.3).
 
     - ``survey``: ``/jira-sdlc:jst-survey``, which writes ``.jst/STACK.md`` and opens its PR;
     - ``stack``: ``/jira-sdlc:jst-stack``, which builds ``./stack`` from the merged document, runs
-      the trial and opens its PR.
+      the trial and opens its PR;
+    - ``executor``: ``/jira-sdlc:jira-task-executor`` in an issue's worktree (slice 6a): it
+      implements the issue, starts the worktree's instance, opens the PR, moves the issue to review.
 
-    One ``claude -p`` process in the project's main checkout (the skill makes its own worktree),
-    run by Dagster (``core.setup_runs.run_setup``). The stream is the truth: every event goes to
+    One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
+    the project's main checkout (the skill makes its own worktree), the executor in
+    ``checkout_path``. The stream is the truth: every event goes to
     ``<JSW_DATA_ROOT>/runs/setup-<id>/stream.jsonl`` as it happens, and the UI tails that file.
-    ``marker`` is the skill's last line (``STACK DOC WRITTEN <url>``, ``STACK NOT WRITTEN: …``);
-    ``outcome`` and ``pr_url`` are read from it. ``status`` says how the process ended;
-    ``outcome`` what the skill reported.
+    ``marker`` is a setup skill's last line (``STACK DOC WRITTEN <url>``, ``STACK NOT WRITTEN: …``);
+    ``outcome`` and ``pr_url`` are read from it; an executor's ``pr_url`` is the PR its report links.
+    ``status`` says how the process ended; ``outcome`` what the skill reported. (Named ``SetupRun``
+    until slice 6a; its asks still point at it as ``RunAsk.setup_run``.)
     """
 
-    KINDS = [("survey", "jst-survey"), ("stack", "jst-stack")]
+    KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
                 ("not_written", "not written")]
 
-    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="setup_runs")
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
+    issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")
+    checkout_path = models.CharField(
+        max_length=500, blank=True, help_text="where it runs: an issue's worktree; blank = the main checkout")
+    instance = models.ForeignKey(
+        "Instance", on_delete=models.SET_NULL, null=True, blank=True, related_name="runs",
+        help_text="the instance of the worktree an executor run is for (slice 6a)")
     kind = models.CharField(max_length=20, choices=KINDS)
     status = models.CharField(max_length=20, choices=STATUSES, default="queued")
     requested_by = models.CharField(max_length=40, blank=True)
@@ -509,7 +519,7 @@ class SetupRun(models.Model):
         indexes = [models.Index(fields=["status"])]
 
     def __str__(self):
-        return f"{self.project.slug} setup run {self.pk} {self.kind} {self.status}"
+        return f"{self.project.slug} run {self.pk} {self.kind} {self.status}"
 
 
 class RunAsk(models.Model):
@@ -529,7 +539,7 @@ class RunAsk(models.Model):
     STATUSES = [("pending", "pending"), ("answered", "answered"), ("allowed", "allowed"), ("denied", "denied"),
                 ("expired", "expired")]
 
-    setup_run = models.ForeignKey(SetupRun, on_delete=models.CASCADE, related_name="asks")
+    setup_run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="asks")
     kind = models.CharField(max_length=20, choices=KINDS)
     status = models.CharField(max_length=20, choices=STATUSES, default="pending")
     tool_use_id = models.CharField(max_length=100, blank=True)
