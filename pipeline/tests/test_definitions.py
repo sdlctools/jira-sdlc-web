@@ -2,10 +2,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
-from dagster import DagsterInstance
+from dagster import DagsterInstance, RunRequest, SkipReason, build_schedule_context, instance_for_test
 from dagster._utils.tags import TagConcurrencyLimitsCounter
 
 from pipeline.definitions import defs
+from pipeline.sync import liveness, liveness_every_minute
 from pipeline.setup import (
     CHECKOUT_TAG,
     INSTANCE_OP_KEY,
@@ -24,12 +25,26 @@ JOBS = {j.name: j for j in defs.resolve_all_job_defs()}
 OWN_SLOTS = ("setup-run", "instance-op")  # limited by jsw/checkout and jsw/instance, not one of a kind
 
 
-def test_every_sync_job_is_scheduled_and_running_by_default():
+def test_every_sync_job_and_the_liveness_sweep_are_scheduled_and_running_by_default():
     syncs = {"sync_git", "sync_jira", "sync_jira_full", "sync_conversations", "sync_instances"}
-    assert syncs | {"sync_instances_project", "instance_op"} <= set(JOBS)
+    assert syncs | {"sync_instances_project", "instance_op", "liveness"} <= set(JOBS)
     schedules = {s.job_name: s for s in defs.schedules}
-    assert set(schedules) == syncs
+    assert set(schedules) == syncs | {"liveness"}
     assert all(s.default_status.value == "RUNNING" for s in schedules.values())
+    assert schedules["liveness"].cron_schedule == "* * * * *"  # JSW-19: every minute
+
+
+def test_the_liveness_sweep_never_piles_up_and_stays_outside_the_skill_runs_cap():
+    with instance_for_test() as instance:  # a schedule's context needs an instance with a ref
+        assert isinstance(liveness_every_minute(build_schedule_context(instance=instance)), RunRequest)
+        in_progress = instance.create_run_for_job(job_def=liveness)  # not started yet: still Dagster's
+        assert isinstance(liveness_every_minute(build_schedule_context(instance=instance)), SkipReason)
+        instance.report_run_failed(in_progress)
+        assert isinstance(liveness_every_minute(build_schedule_context(instance=instance)), RunRequest)
+    # One of a kind, beside a machine's worth of skill runs.
+    ten = [_run(setup_run, setup_run_request(i, f"/w/{i}")) for i in range(10)]
+    sweep = SimpleNamespace(tags=dict(JOBS["liveness"].tags))
+    assert not _blocked(ten, sweep) and _blocked([*ten, sweep], sweep)
 
 
 def test_every_other_kind_runs_one_at_a_time_and_skill_runs_have_a_machine_cap():

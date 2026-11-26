@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import os
 import re
-import signal
 import subprocess
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -43,6 +42,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from . import worker_proc
 from .events import emit
 from .models import Instance, Project
 
@@ -90,19 +90,16 @@ def stack_env(base=None) -> dict[str, str]:
 
 
 def _run(argv: list[str], cwd: str, timeout: int) -> tuple[int | None, str, str]:
-    """``(exit code, stdout, stderr)``; the exit code is None on a timeout (the group is killed)."""
+    """``(exit code, stdout, stderr)``; the exit code is None on a timeout (the group is killed).
+    Inside an op it heartbeats the op's row while it waits (``worker_proc.beating``, JSW-19)."""
     try:
-        proc = subprocess.Popen(argv, cwd=cwd, env=stack_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+        done = worker_proc.communicate(argv, timeout_s=timeout, cwd=cwd, env=stack_env(), stdin=subprocess.DEVNULL,
+                                       text=True, errors="replace")
     except OSError as exc:
         return 127, "", str(exc)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        out, err = proc.communicate()
-        return None, out, err
-    return proc.returncode, out, err
+    except subprocess.TimeoutExpired as exc:
+        return None, exc.output or "", exc.stderr or ""
+    return done.returncode, done.stdout, done.stderr
 
 
 def instance_sh(cwd: str, *args: str) -> tuple[int | None, dict[str, str], str]:

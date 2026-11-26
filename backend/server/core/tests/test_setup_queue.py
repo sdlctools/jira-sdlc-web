@@ -9,11 +9,14 @@ import pytest
 from dagster import DagsterInstance, build_sensor_context
 from django.utils import timezone
 
-from core.models import Instance, InstanceOp, Project, Run
+from core.models import Instance, InstanceOp, Project, Run, SetupAction, StatusCheck
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # the repository root, where pipeline/ is
 
-from pipeline.setup import INSTANCE_OP_KEY, SETUP_RUN_KEY, instance_op, setup_queue, setup_run  # noqa: E402
+from pipeline.setup import (  # noqa: E402
+    INSTANCE_OP_KEY, SETUP_ACTION_KEY, SETUP_RUN_KEY, STATUSCHECK_KEY, instance_op, setup_action, setup_queue, setup_run,
+    statuscheck,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -63,3 +66,21 @@ def test_a_row_whose_run_dagster_holds_is_noted_and_one_it_never_received_is_not
     held.refresh_from_db(), unseen.refresh_from_db(), op.refresh_from_db()
     assert held.dagster_seen_at is not None and op.dagster_seen_at is not None
     assert unseen.dagster_seen_at is None
+
+
+@pytest.mark.django_db
+def test_checks_and_actions_dagster_holds_are_noted_too(tmp_path):
+    app = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path / "app"), imported_at="2026-11-01T00:00Z")
+    check, waiting = StatusCheck.objects.create(project=app), StatusCheck.objects.create(project=app)
+    action = SetupAction.objects.create(project=app, kind="base_branch")
+    dagster = DagsterInstance.ephemeral()
+    dagster.create_run_for_job(job_def=statuscheck, tags={"dagster/run_key": f"{STATUSCHECK_KEY}{check.pk}"},
+                               run_config={"ops": {"run_statuscheck": {"config": {"check_id": check.pk}}}})
+    dagster.create_run_for_job(job_def=setup_action, tags={"dagster/run_key": f"{SETUP_ACTION_KEY}{action.pk}"},
+                               run_config={"ops": {"run_setup_action": {"config": {"action_id": action.pk}}}})
+
+    made = _requests(dagster)
+    assert {f"{STATUSCHECK_KEY}{waiting.pk}", f"{SETUP_ACTION_KEY}{action.pk}"} <= set(made)
+    check.refresh_from_db(), waiting.refresh_from_db(), action.refresh_from_db()
+    assert check.dagster_seen_at is not None and action.dagster_seen_at is not None
+    assert waiting.dagster_seen_at is None

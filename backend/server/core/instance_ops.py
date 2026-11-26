@@ -40,6 +40,11 @@ are replaced with ``***``. The app never reads the project's ``.jst/…local.env
 
 After the commands, the instance is read again (``instances.read_instance``) so the tab shows
 what ``./stack status`` says now. Every status change emits an event (``instance_op.*``).
+
+**Heartbeats** (JSW-19): a running op beats every ``HEARTBEAT_S`` through every step, the
+``./stack`` action, the git and ``instance.sh`` steps (``worker_proc.beating``) and the read after
+it, so ``core.liveness`` takes one that stopped beating for lost (its rule, also swept every
+minute) and the instance's buttons come back.
 """
 
 from __future__ import annotations
@@ -50,27 +55,24 @@ import re
 import shutil
 import stat
 import subprocess
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instances
+from . import instances, liveness
 from .events import emit
 from .instances import has_stack, instance_sh, issue_key_of, read_instance, request_refresh, resources_conf, stack_env
 from .models import Instance, InstanceOp
-from .worker_proc import run_in_group
+from .worker_proc import beating, run_in_group
 
 ACTIONS = ("start", "stop", "teardown", "wipe")
 TIMEOUT_S = {"start": 900, "stop": 300, "teardown": 600, "wipe": 600}
-# Each git or repos.sh step of a wipe: under RUNNING_LOST_AFTER, since only the teardown beats.
+# Each git or repos.sh step of a wipe (it beats while it waits, like every step of an op).
 WIPE_STEP_TIMEOUT_S = 90
-HEARTBEAT_S = 10.0
-# A queued op Dagster never took (or stopped holding), or a running one whose heartbeat stopped: lost.
-QUEUED_LOST_AFTER = timedelta(minutes=10)
-RUNNING_LOST_AFTER = timedelta(minutes=2)
+HEARTBEAT_S = liveness.HEARTBEAT_S
 TAIL_BYTES = 256 * 1024
 LOG_READ_BYTES = 64 * 1024
 STEP_FAILED_RE = re.compile(r"^::step-failed::(.+?)(?: \(exit \d+\))?\s*$", re.M)
@@ -143,34 +145,16 @@ def live_op(instance: Instance) -> InstanceOp | None:
 
 def note_held(op_ids: list[int]) -> int:
     """The sensor found Dagster holding these ops' runs (JSW-18): their queued clock restarts."""
-    if not op_ids:
-        return 0
-    return InstanceOp.objects.filter(pk__in=op_ids, status="queued").update(dagster_seen_at=timezone.now())
-
-
-def _lost(op: InstanceOp, now) -> str:
-    from .setup_runs import queued_lost
-
-    if op.status == "queued":
-        return queued_lost(op.created, op.dagster_seen_at, now, QUEUED_LOST_AFTER)
-    beat = op.heartbeat_at or op.started or op.created
-    if op.status == "running" and now - beat > RUNNING_LOST_AFTER:
-        return "its run stopped answering (Dagster restarted?)"
-    return ""
+    return liveness.note_held(InstanceOp, op_ids)
 
 
 def queue_op(instance: Instance, action: str, *, by: str) -> InstanceOp:
     """A new queued op, or :class:`OpRefused` (the action not allowed now, another op live)."""
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
-        now = timezone.now()
-        for op in instance.ops.filter(status__in=["queued", "running"]):
-            reason = _lost(op, now)
-            if not reason:
-                raise OpRefused(f"a {op.action} is already {op.status}")
-            op.status, op.finished, op.error = "failed", now, reason
-            op.save(update_fields=["status", "finished", "error"])
-            emit("instance_op.finished", op, {"action": op.action, "status": "failed", "error": reason})
+        liveness.expire(instance.ops.all())  # a lost op (core.liveness) never blocks the next one
+        if (live := live_op(instance)) is not None:
+            raise OpRefused(f"a {live.action} is already {live.status}")
         if reason := refusal(instance, action):
             raise OpRefused(reason)
         op = InstanceOp.objects.create(instance=instance, action=action, requested_by=by[:40],
@@ -349,9 +333,7 @@ def execute(op: InstanceOp) -> dict:
 
 
 def _heartbeat(op: InstanceOp):
-    def beat() -> bool:
-        return InstanceOp.objects.filter(pk=op.pk, status="running").update(heartbeat_at=timezone.now()) == 1
-    return beat
+    return liveness.beat(InstanceOp, op.pk)
 
 
 def removable_home(home: str, n: int | None) -> str:
@@ -470,20 +452,21 @@ def run_op(op_id: int) -> dict:
         op.heartbeat_at = op.started
         op.save(update_fields=["status", "started", "heartbeat_at"])
         emit("instance_op.started", op, {"action": op.action})
-    try:
-        fields, error = execute(op), ""
-    except OpError as exc:
-        fields, error = exc.fields, str(exc)
-    except Exception as exc:  # the row must finish
-        fields, error = {}, f"{type(exc).__name__}: {exc}"
-    instance = op.instance
-    wiped = op.action == "wipe" and not error and not os.path.isdir(instance.worktree_path)
-    seen = None
-    try:
-        seen = read_instance(instance.project, instance.worktree_path, instance.branch, instance.issue_key) \
-            if instance.state != "stale" and not wiped else None
-    except Exception:  # noqa: BLE001 - the op's outcome is kept even when the read fails
+    with beating(_heartbeat(op)):  # every step's subprocess beats the row while it waits (I-M7)
+        try:
+            fields, error = execute(op), ""
+        except OpError as exc:
+            fields, error = exc.fields, str(exc)
+        except Exception as exc:  # the row must finish
+            fields, error = {}, f"{type(exc).__name__}: {exc}"
+        instance = op.instance
+        wiped = op.action == "wipe" and not error and not os.path.isdir(instance.worktree_path)
         seen = None
+        try:
+            seen = read_instance(instance.project, instance.worktree_path, instance.branch, instance.issue_key) \
+                if instance.state != "stale" and not wiped else None
+        except Exception:  # noqa: BLE001 - the op's outcome is kept even when the read fails
+            seen = None
     with transaction.atomic():
         op = InstanceOp.objects.select_for_update().filter(pk=op.pk).first()
         if op is None or op.status != "running":  # gone with its worktree's row, or ended elsewhere

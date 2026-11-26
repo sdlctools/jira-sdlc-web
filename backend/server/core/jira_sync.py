@@ -22,6 +22,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from . import worker_proc
 from .events import emit
 from .models import JiraIssue, JiraStatusChange, Project
 
@@ -45,10 +46,9 @@ def run_jira(project: Project, role: str, *args: str, timeout: int = TIMEOUT_S) 
     if not script.is_file():
         raise JiraError(f"jira.sh not found at {script} (set JSW_PLUGIN_ROOT or JSW_JIRA_SH)")
     try:
-        return subprocess.run(
-            ["bash", str(script), "--role", role, *args],
-            cwd=project.repo_path, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-        )
+        # Its own session, killed whole on a timeout; inside a setup action it heartbeats the row.
+        return worker_proc.communicate(["bash", str(script), "--role", role, *args], timeout_s=timeout,
+                                       cwd=project.repo_path, text=True, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as exc:
         raise JiraError(f"jira.sh {' '.join(args[:2])} timed out after {timeout} s") from exc
 
