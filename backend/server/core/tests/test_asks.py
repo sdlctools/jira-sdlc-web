@@ -18,7 +18,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core import asks, permit_mcp
-from core.models import Event, Project, RunAsk, SetupRun
+from core.models import Event, Project, RunAsk, Run
 from core.setup_runs import cancel_run, queue_run, run_setup
 
 QUESTION = {"questions": [
@@ -76,7 +76,7 @@ def staff():
     return api
 
 
-def _running(project) -> tuple[SetupRun, str]:
+def _running(project) -> tuple[Run, str]:
     run = queue_run(project, "survey", by="s")
     token = asks.new_token(run)
     run.status = "running"
@@ -258,7 +258,7 @@ def test_a_run_asks_through_the_real_permit_server_and_gets_the_answers(project,
     finally:
         thread.join(60)
         if thread.is_alive():  # never leave the run's thread running into the database's teardown
-            cancel_run(SetupRun.objects.get(pk=run.pk), by="test")
+            cancel_run(Run.objects.get(pk=run.pk), by="test")
             thread.join(30)
     assert result["status"] == "done"
     seen = json.loads(out.read_text())

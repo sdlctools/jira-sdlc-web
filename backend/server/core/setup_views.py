@@ -17,6 +17,7 @@
 | ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note}`` | staff | ask for changes: a run that resumes this one's session (slice 4c) |
 | ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}``; decide a permission ``{allow, note?}`` (slice 4b) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
+| ``projects/<slug>/runs/<id>/stream/``, ``…/cancel/``, ``…/revise/``, ``…/asks/<ask>/answer/`` | as above | the same, for any run of the project: an executor's too (slice 6a) |
 
 Reads are open like the rest of the API (the stack binds to 127.0.0.1); every write needs a staff
 session and its CSRF token. **A secret value never comes back**: not in an answer, an error, an
@@ -215,7 +216,7 @@ class ProjectSetupActions:
         return Response(survey_document(self.get_object()))
 
     def _run(self, run_id):
-        return self.get_object().setup_runs.filter(pk=run_id).first()
+        return self.get_object().runs.filter(pk=run_id).first()
 
     @action(detail=True, methods=["get"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/stream")
     def setup_run_stream(self, request, slug=None, run_id=None):
@@ -254,6 +255,26 @@ class ProjectSetupActions:
         except RunRefused as exc:
             return _refused(exc)
         return Response(run_payload(revision), status=201)
+
+    # Any run of the project, a Setup step's or an executor's (slice 6a): the same handlers.
+    @action(detail=True, methods=["get"], url_path=r"runs/(?P<run_id>[0-9]+)/stream")
+    def run_stream(self, request, slug=None, run_id=None):
+        return self.setup_run_stream(request, slug=slug, run_id=run_id)
+
+    @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/cancel",
+            authentication_classes=[SessionAuthentication])
+    def run_cancel(self, request, slug=None, run_id=None):
+        return self.setup_run_cancel(request, slug=slug, run_id=run_id)
+
+    @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/revise",
+            authentication_classes=[SessionAuthentication])
+    def run_revise(self, request, slug=None, run_id=None):
+        return self.setup_run_revise(request, slug=slug, run_id=run_id)
+
+    @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/asks/(?P<ask_id>[0-9]+)/answer",
+            authentication_classes=[SessionAuthentication])
+    def run_answer(self, request, slug=None, run_id=None, ask_id=None):
+        return self.setup_run_answer(request, slug=slug, run_id=run_id, ask_id=ask_id)
 
     @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/asks/(?P<ask_id>[0-9]+)/answer",
             authentication_classes=[SessionAuthentication])

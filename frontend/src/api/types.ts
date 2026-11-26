@@ -3,6 +3,8 @@
  * read them. Unmeasured is not zero: a metric the profiler couldn't read is `null`.
  */
 
+import type { SetupRun } from "./setup";
+
 export type ProjectCounts = {
   commits: number;
   issues: number;
@@ -88,6 +90,8 @@ export type Instance = {
   last_op: InstanceOp | null;
   /** Why each action can't be asked for now ("" = it can), as the server decides. */
   refusals: Record<InstanceAction, string>;
+  /** Its worktree's latest executor run (slice 6a). */
+  last_run: SetupRun | null;
 };
 
 /** One row of the plugin's `stack-resources.sh check` (statuscheck's shape). */

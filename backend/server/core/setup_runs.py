@@ -48,13 +48,15 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import asks, statuscheck, transcript, worker_proc
+from . import asks, instances, statuscheck, transcript, worker_proc
 from .events import emit
 from .safe_git import safe_git
-from .models import Project, SetupRun
+from .models import Project, Run
 
-COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack"}
-TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90)}
+COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor"}
+# The Setup tab's steps; the executor's runs belong to an issue's worktree (slice 6a).
+SETUP_KINDS = ("survey", "stack")
+TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120)}
 ALLOWED_TOOLS = ["Bash", "Read", "Grep", "Glob", "Write", "Edit"]
 HEARTBEAT_S = 10
 QUEUED_STALE = timedelta(minutes=10)
@@ -78,15 +80,27 @@ REVISION_PROMPT = """The human read what you did in this session and asks for ch
 
 Make them where you made the rest (the same worktree and branch), commit and push, so the same pull request
 updates; open a new one only if that one was merged or closed. Ask (AskUserQuestion) if the request is unclear.
-End with your marker line, as before.
+{ending}
 """
+REVISION_ENDING = {"survey": "End with your marker line, as before.", "stack": "End with your marker line, as before.",
+                   "executor": "End with your run report, as before (in chat and as the issue's Jira comment)."}
+# What a run's process gets from the app's environment (core.instances.PASSTHROUGH_ENV, plus git over
+# SSH and Claude Code's own settings): never the app's database credentials, Django secrets or tokens,
+# since an executor run executes the project's code, its tests and its ./stack.
+RUN_ENV_EXTRA = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "TERM", "CLAUDE_CONFIG_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+                 "http_proxy", "https_proxy", "no_proxy")
 
 
 class RunRefused(ValueError):
     pass
 
 
-def run_dir(run: SetupRun) -> Path:
+def event(run: Run, what: str) -> str:
+    """The event's type: ``setup_run.<what>`` for a Setup tab step, ``run.<what>`` for an executor run."""
+    return f"{'setup_run' if run.kind in SETUP_KINDS else 'run'}.{what}"
+
+
+def run_dir(run: Run) -> Path:
     return Path(settings.JSW_DATA_ROOT) / "runs" / f"setup-{run.pk}"
 
 
@@ -95,7 +109,7 @@ def run_dir(run: SetupRun) -> Path:
 
 def _expire_stale(project: Project) -> None:
     now = timezone.now()
-    for run in project.setup_runs.filter(status__in=LIVE):
+    for run in project.runs.filter(status__in=LIVE):
         queued = run.status == "queued"
         since = run.created if queued else (run.heartbeat_at or run.started or run.created)
         if now - since > (QUEUED_STALE if queued else LOST_AFTER):
@@ -103,45 +117,65 @@ def _expire_stale(project: Project) -> None:
             run.error = ("never started within 10 min (is Dagster running?)" if queued
                          else "lost: no heartbeat for 5 min (the Dagster run died?)")
             run.save(update_fields=["status", "finished", "error"])
-            emit("setup_run.finished", run, {"status": "failed", "error": run.error})
+            emit(event(run, "finished"), run, {"status": "failed", "error": run.error})
 
 
-def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: SetupRun | None = None) -> SetupRun:
+def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
+              instance=None) -> Run:
+    """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
+    open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others."""
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     if not os.path.isdir(project.repo_path):
         raise RunRefused(f"the main checkout is missing: {project.repo_path}")
+    executor = kind == "executor"
+    if executor and (instance is None or not os.path.isdir(instance.worktree_path)):
+        raise RunRefused("an executor run needs an issue's worktree, and it is missing")
     note = (note or "").strip()
     if len(note) > NOTE_MAX:
         raise RunRefused(f"the note is longer than {NOTE_MAX} characters")
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
         _expire_stale(project)
-        busy = project.setup_runs.filter(status__in=LIVE).first()
+        live = project.runs.filter(status__in=LIVE)
+        busy = (live.filter(kind="executor", checkout_path=instance.worktree_path) if executor
+                else live.filter(kind__in=SETUP_KINDS)).first()
         if busy is not None:
-            raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for this project (run {busy.pk})")
+            where = "this worktree" if executor else "this project"
+            raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for {where} (run {busy.pk})")
         if revises is not None:
-            latest = project.setup_runs.filter(kind=kind).order_by("-created").first()
+            latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
             if latest is None or latest.pk != revises.pk:
                 raise RunRefused(f"only the latest {revises.get_kind_display()} run can be revised")
-        run = SetupRun.objects.create(project=project, kind=kind, requested_by=by[:40], note=note, revises=revises)
-        emit("setup_run.queued", run, {"kind": kind, "by": by, "revises": revises.pk if revises else None})
+        run = Run.objects.create(
+            project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
+            issue_key=instance.issue_key if executor else "", checkout_path=instance.worktree_path if executor else "",
+            instance=instance if executor else None)
+        emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
+                                         "key": run.issue_key})
     return run
 
 
-def queue_revision(run: SetupRun, *, by: str, note: str) -> SetupRun:
+def queue_executor(instance, *, by: str, note: str = "") -> Run:
+    """Run the executor in ``instance``'s worktree (slice 6a): the issue's key comes from its branch."""
+    if instance.state == "stale":
+        raise RunRefused("this instance's worktree is gone")
+    return queue_run(instance.project, "executor", by=by, note=note, instance=instance)
+
+
+def queue_revision(run: Run, *, by: str, note: str) -> Run:
     """Ask for changes: a run that resumes ``run``'s session with the human's note."""
     if run.status not in REVISABLE or not run.session_id:
         raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
     if not (note or "").strip():
         raise RunRefused("say what to change")
-    return queue_run(run.project, run.kind, by=by, note=note, revises=run)
+    return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance)
 
 
-def cancel_run(run: SetupRun, *, by: str) -> SetupRun:
+def cancel_run(run: Run, *, by: str) -> Run:
     """Queued → cancelled now; running → cancelled, and the run's next heartbeat kills it."""
     with transaction.atomic():
-        run = SetupRun.objects.select_for_update().get(pk=run.pk)
+        run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in LIVE:
             raise RunRefused(f"run {run.pk} is {run.status}")
         was = run.status
@@ -150,7 +184,7 @@ def cancel_run(run: SetupRun, *, by: str) -> SetupRun:
             run.finished = timezone.now()
         run.error = f"cancelled by {by}"
         run.save(update_fields=["status", "finished", "error"])
-        emit("setup_run.cancelled", run, {"by": by, "was": was})
+        emit(event(run, "cancelled"), run, {"by": by, "was": was})
     asks.expire_for_run(run.pk, "run cancelled")
     return run
 
@@ -162,7 +196,7 @@ PERMIT_MCP = Path(__file__).resolve().parent / "permit_mcp.py"
 PERMIT_TOOL = "mcp__jsw__permit"
 
 
-def command(run: SetupRun, mcp_config: Path) -> list[str]:
+def command(run: Run, mcp_config: Path) -> list[str]:
     # A revision resumes its run's session under the same id; a new run gets the id we chose.
     session = ["--resume", run.session_id] if run.revises_id else ["--session-id", run.session_id]
     return [
@@ -177,7 +211,7 @@ def command(run: SetupRun, mcp_config: Path) -> list[str]:
     ]
 
 
-def write_mcp_config(path: Path, run: SetupRun, token: str) -> None:
+def write_mcp_config(path: Path, run: Run, token: str) -> None:
     """The run's permit server, ``python -I core/permit_mcp.py``, with its token: ``0600``."""
     config = {"mcpServers": {"jsw": {
         "command": sys.executable, "args": ["-I", str(PERMIT_MCP)],
@@ -189,36 +223,40 @@ def write_mcp_config(path: Path, run: SetupRun, token: str) -> None:
         json.dump(config, f)
 
 
-def prompt(run: SetupRun) -> str:
+def prompt(run: Run) -> str:
     if run.revises_id:
-        return REVISION_PROMPT.format(note=run.note)
+        return REVISION_PROMPT.format(note=run.note, ending=REVISION_ENDING[run.kind])
     text = COMMANDS[run.kind]
     return f"{text} {run.note}".strip() + "\n"
 
 
 def _env() -> dict:
-    """The app's environment, minus a parent Claude Code session's markers (a stack started from
-    inside one must not make the run look nested)."""
-    return {k: v for k, v in os.environ.items() if not (k == "CLAUDECODE" or k.startswith("CLAUDE_CODE_"))}
+    """A run's environment, built from an allow-list (``RUN_ENV_EXTRA``): never the app's own
+    secrets, and never a parent Claude Code session's markers (a stack started from inside one
+    must not make the run look nested)."""
+    env = instances.stack_env()
+    extra = set(RUN_ENV_EXTRA) | {k.strip() for k in settings.JSW_RUN_ENV_PASS.split(",") if k.strip()}
+    env.update({k: v for k, v in os.environ.items() if k in extra or k.startswith("ANTHROPIC_")})
+    return env
 
 
-def _claim(run_id: int) -> tuple[SetupRun, str] | None:
+def _claim(run_id: int) -> tuple[Run, str] | None:
     """The run, now running, and the token its permit server files asks with."""
     with transaction.atomic():
-        run = SetupRun.objects.select_for_update().select_related("project").filter(pk=run_id).first()
+        run = Run.objects.select_for_update().select_related("project").filter(pk=run_id).first()
         if run is None or run.status != "queued":
             return None
         run.status, run.started, run.heartbeat_at = "running", timezone.now(), timezone.now()
         run.session_id = run.revises.session_id if run.revises_id else str(uuid.uuid4())
         token = asks.new_token(run)
         run.save(update_fields=["status", "started", "heartbeat_at", "session_id", "ask_token_hash"])
-        emit("setup_run.started", run, {"session_id": run.session_id})
+        emit(event(run, "started"), run, {"session_id": run.session_id})
     return run, token
 
 
 def _heartbeat(run_id: int) -> bool:
     """Still wanted? Records the heartbeat; False once the human cancelled it."""
-    return SetupRun.objects.filter(pk=run_id, status="running").update(heartbeat_at=timezone.now()) == 1
+    return Run.objects.filter(pk=run_id, status="running").update(heartbeat_at=timezone.now()) == 1
 
 
 def marker_of(text: str) -> tuple[str, str, str]:
@@ -261,7 +299,7 @@ def run_setup(run_id: int) -> dict:
     write_mcp_config(mcp_config, run, token)
 
     def on_start(pid: int) -> None:
-        SetupRun.objects.filter(pk=run.pk).update(pid=pid)
+        Run.objects.filter(pk=run.pk).update(pid=pid)
 
     try:
         with open(folder / "prompt.md", "rb") as stdin, open(stream, "wb") as out, open(stderr, "wb") as err:
@@ -269,7 +307,7 @@ def run_setup(run_id: int) -> dict:
                 command(run, mcp_config), timeout_s=TIMEOUTS[run.kind].total_seconds(),
                 heartbeat=lambda: _heartbeat(run.pk), heartbeat_s=HEARTBEAT_S, on_start=on_start,
                 paused=lambda: asks.run_waiting(run.pk),
-                cwd=run.project.repo_path, env=_env(), stdin=stdin, stdout=out, stderr=err,
+                cwd=run.checkout_path or run.project.repo_path, env=_env(), stdin=stdin, stdout=out, stderr=err,
             )
         exit_code, why = result.exit_code, ("timed out" if result.timed_out else "cancelled" if result.stopped else "")
     except OSError as exc:
@@ -280,9 +318,14 @@ def run_setup(run_id: int) -> dict:
 
     final = final_result(stream)
     text = (final or {}).get("result") or ""
-    marker, outcome, pr_url = marker_of(text)
+    if run.kind == "executor":
+        # No marker: its report links the PR (the last link to a pull request in it).
+        urls = URL_RE.findall(text)
+        marker, outcome, pr_url = "", "", urls[-1].rstrip(").,`") if urls else ""
+    else:
+        marker, outcome, pr_url = marker_of(text)
     with transaction.atomic():
-        run = SetupRun.objects.select_for_update().get(pk=run.pk)
+        run = Run.objects.select_for_update().get(pk=run.pk)
         run.exit_code, run.finished = exit_code, timezone.now()
         run.marker, run.outcome, run.pr_url = marker, outcome, pr_url
         run.cost_usd = (final or {}).get("total_cost_usd")
@@ -295,14 +338,33 @@ def run_setup(run_id: int) -> dict:
             tail = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
             run.error = why or (f"exit {exit_code}" + (f": {tail}" if tail else "")) or "no result"
         run.save()
-        emit("setup_run.finished", run, {"status": run.status, "outcome": run.outcome, "pr_url": run.pr_url})
+        emit(event(run, "finished"), run, {"status": run.status, "outcome": run.outcome, "pr_url": run.pr_url})
+    if run.kind == "executor":
+        after_executor(run)
     return {"run": run.pk, "status": run.status, "outcome": run.outcome, "marker": run.marker}
+
+
+def after_executor(run: Run) -> None:
+    """What an executor run changed, read back (best effort: a failure here keeps the run's outcome):
+    the issue's status from Jira, the worktree's instance (the hook started it), its branch and PR."""
+    from .git_sync import GitError, sync_project_git
+    from .instances import InstanceSyncError, sync_project_instances
+    from .jira_sync import JiraError, sync_project_jira
+
+    project = run.project
+    for sync, errors in ((sync_project_jira, (JiraError,)), (sync_project_git, (GitError,)),
+                         (sync_project_instances, (InstanceSyncError, OSError))):
+        try:
+            sync(project)
+            project.refresh_from_db()
+        except errors:
+            pass
 
 
 # --- reading -------------------------------------------------------------------------------------
 
 
-def payload(run: SetupRun | None) -> dict | None:
+def payload(run: Run | None) -> dict | None:
     if run is None:
         return None
     return {
@@ -315,12 +377,21 @@ def payload(run: SetupRun | None) -> dict | None:
         # Ask for changes (slice 4c): the run it revises, and whether it can be revised itself.
         "revises": run.revises_id,
         "revisable": run.status in REVISABLE and bool(run.session_id),
+        # An executor run (slice 6a): its issue, its worktree and its instance.
+        "issue_key": run.issue_key, "checkout_path": run.checkout_path, "instance": run.instance_id,
     }
 
 
+def instance_runs(instance) -> dict:
+    """An instance's executor runs: the latest, and its history."""
+    runs = instance.project.runs.filter(kind="executor", checkout_path=instance.worktree_path).order_by("-created")
+    return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
+
+
 def latest_runs(project: Project) -> dict:
-    latest = {kind: payload(project.setup_runs.filter(kind=kind).order_by("-created").first()) for kind in COMMANDS}
-    latest["history"] = [payload(r) for r in project.setup_runs.order_by("-created")[:10]]
+    setup = project.runs.filter(kind__in=SETUP_KINDS)
+    latest = {kind: payload(setup.filter(kind=kind).order_by("-created").first()) for kind in SETUP_KINDS}
+    latest["history"] = [payload(r) for r in setup.order_by("-created")[:10]]
     return latest
 
 
@@ -330,7 +401,7 @@ def entries_of(event: dict) -> list[dict]:
     return transcript.claude_entries(event)
 
 
-def read_stream(run: SetupRun, offset: int) -> dict:
+def read_stream(run: Run, offset: int) -> dict:
     """The transcript's entries from byte ``offset`` to the last complete line; the new offset."""
     path = run_dir(run) / "stream.jsonl"
     entries: list[dict] = []
@@ -351,7 +422,7 @@ def read_stream(run: SetupRun, offset: int) -> dict:
     return {"entries": entries, "offset": offset + end, "status": run.status}
 
 
-def read_follow(run: SetupRun, offset: int) -> dict:
+def read_follow(run: Run, offset: int) -> dict:
     """What the Setup tab follows: the transcript from ``offset``, the run, and its asks."""
     return {**read_stream(run, offset), "run": payload(run), "asks": asks.run_asks(run.pk)}
 

@@ -8,6 +8,15 @@ import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
+vi.mock("../../api/setup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/setup")>()),
+  getInstanceRuns: vi.fn(),
+  requestExecutorRun: vi.fn(),
+  getRunStream: vi.fn(),
+  cancelRun: vi.fn(),
+  reviseRun: vi.fn(),
+  answerAsk: vi.fn(),
+}));
 vi.mock("../../api/workspace", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/workspace")>()),
   getProject: vi.fn(),
@@ -18,6 +27,8 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   getInstanceOpLog: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
+import * as setupApi from "../../api/setup";
+import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
 
@@ -33,7 +44,14 @@ const instance = (over: Partial<Instance>): Instance => ({
   id: 1, kind: "issue", worktree_path: "/w/worktree-CTA-1", branch: "feature/CTA-1-a", issue_key: "CTA-1", n: 47,
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
-  last_op: null, refusals: { start: "", stop: "", teardown: "" }, ...over,
+  last_op: null, refusals: { start: "", stop: "", teardown: "" }, last_run: null, ...over,
+});
+
+const executorRun = (over: Partial<SetupRun>): SetupRun => ({
+  id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
+  started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
+  pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "CTA-1",
+  checkout_path: "/w/worktree-CTA-1", instance: 1, ...over,
 });
 
 const op = (over: Partial<InstanceOp>): InstanceOp => ({
@@ -182,6 +200,42 @@ describe("the Instances tab", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     expect(await screen.findByTestId("instance-CTA-1-op-refused")).toHaveTextContent("a start is already queued");
+    await expectNoAxeViolations(screen.getByTestId("instances"));
+  });
+
+  it("runs the executor in the worktree for staff, with a note, and follows it", async () => {
+    setUp(true, { ...INSTANCES, instances: [instance({ state: "absent", status_exit: 1 })] });
+    const queued = executorRun({ status: "queued", started: null, note: "keep the old API" });
+    vi.mocked(setupApi.requestExecutorRun).mockResolvedValue(queued);
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "queued", run: queued, asks: [] });
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    expect(screen.getByTestId("instance-CTA-1-run-none")).toHaveTextContent("The executor hasn't run here from the app.");
+    await userEvent.click(screen.getByRole("button", { name: "Run the executor…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Run the executor on CTA-1?" });
+    await userEvent.type(within(dialog).getByRole("textbox"), "keep the old API");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Run it" }));
+    expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "keep the old API");
+    expect(await screen.findByTestId("instance-CTA-1-run-status")).toHaveTextContent("Queued");
+    expect(screen.getByTestId("instance-CTA-1-run-note")).toHaveTextContent("keep the old API");
+    expect(await screen.findByRole("button", { name: "Stop the run" })).toBeInTheDocument(); // once the dialog has gone
+    expect(workspace.getInstances).toHaveBeenCalledTimes(2); // the tab read again: its header shows the run
+  });
+
+  it("shows a finished run's pull request and transcript, and an executor running in the row's header", async () => {
+    const done = executorRun({ pr_url: "https://github.com/pgntools/chess-trainer-app/pull/280", revisable: true });
+    const running = executorRun({ id: 9, status: "running", finished: null });
+    setUp(false, { ...INSTANCES, instances: [instance({ last_run: done }), instance({ id: 2, issue_key: "CTA-2", last_run: running })] });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({
+      entries: [{ kind: "text", text: "Implemented the board." }], offset: 10, status: "done", run: done, asks: [],
+    });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("instance-CTA-2-run-live")).toHaveTextContent("Executor running");
+    expect(screen.queryByTestId("instance-CTA-1-run-live")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    expect(await screen.findByTestId("instance-CTA-1-run-pr")).toHaveTextContent("https://github.com/pgntools/chess-trainer-app/pull/280");
+    expect(await screen.findByText("Implemented the board.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run the executor…" })).not.toBeInTheDocument(); // not staff
     await expectNoAxeViolations(screen.getByTestId("instances"));
   });
 

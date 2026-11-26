@@ -11,7 +11,7 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 | ``setup_action`` | a queued ``SetupAction`` | a step a human confirmed: the base branch, the workflow trial (``core.setup_actions.run_action``) |
 | ``instance_op`` | a queued ``InstanceOp`` | start, stop or tear down an instance (``core.instance_ops.run_op``): ``./stack <action> --instance N`` |
 | ``sync_instances_project`` | a refresh asked from the Instances tab (``Project.instances_requested_at``) | git, then the project's instances (``core.instances``) |
-| ``setup_run`` | a queued ``SetupRun`` | a plugin skill run headless, ``jst-survey`` or ``jst-stack`` (``core.setup_runs.run_setup``): minutes, not seconds, but no human waits inside it |
+| ``setup_run`` | a queued ``Run`` | a plugin skill run headless: ``jst-survey`` or ``jst-stack`` in the main checkout, ``jira-task-executor`` in an issue's worktree (``core.setup_runs.run_setup``): minutes, not seconds, but no human waits inside it |
 """
 
 from dagster import (
@@ -145,7 +145,7 @@ def setup_queue(context: SensorEvaluationContext):
     from django.db import close_old_connections
     from django.db.models import F, Q
 
-    from core.models import InstanceOp, Project, SetupAction, SetupRun, StatusCheck
+    from core.models import InstanceOp, Project, SetupAction, Run, StatusCheck
 
     close_old_connections()
     try:
@@ -159,7 +159,7 @@ def setup_queue(context: SensorEvaluationContext):
                 run_key=f"setup-action-{action_id}", job_name="setup_action",
                 run_config={"ops": {"run_setup_action": {"config": {"action_id": action_id}}}},
             )
-        for run_id in SetupRun.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
+        for run_id in Run.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
             yield RunRequest(
                 run_key=f"setup-run-{run_id}", job_name="setup_run",
                 run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},

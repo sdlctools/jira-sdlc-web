@@ -20,14 +20,26 @@ export const RUN_POLL_MS = 2500;
 
 export const isLive = (run: SetupRun | null) => run !== null && (run.status === "queued" || run.status === "running");
 
+/** How a run starts, and where its latest is read (another tab may have started one). */
+export type RunSource = { start: (note: string) => Promise<SetupRun>; latest: () => Promise<SetupRun | null> };
+
 /**
- * **One kind of setup run, followed** (docs/onboarding.md §6.1): the latest run of `kind`, its
- * transcript read from the server's stream file by byte offset (so nothing is read twice and a
- * reload loses nothing), what it asked (slice 4b), `start(note)`, `cancel()`, `answer(ask, …)` and
- * `revise(note)` (ask for changes: a run that resumes this one's session, slice 4c).
- * While the run is live all of it is asked again; once it ends, the tail is read one last time.
+ * **One kind of setup run, followed** (docs/onboarding.md §6.1): the latest run of `kind`, followed by `useRun`.
  */
 export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun | null) {
+  return useRun(slug, initial, {
+    start: (note) => requestRun(slug, kind, note),
+    latest: () => getRuns(slug).then((all) => all[kind]),
+  });
+}
+
+/**
+ * **A run, followed** (any kind: a Setup step's, an executor's in an issue's worktree): its transcript read from the
+ * server's stream file by byte offset (so nothing is read twice and a reload loses nothing), what it asked (slice 4b),
+ * `start(note)`, `cancel()`, `answer(ask, …)` and `revise(note)` (ask for changes: a run that resumes this one's
+ * session, slice 4c). While the run is live all of it is asked again; once it ends, the tail is read one last time.
+ */
+export function useRun(slug: string, initial: SetupRun | null, source: RunSource) {
   const [run, setRun] = useState(initial);
   // The transcript belongs to one run: a new run starts with none (derived, not reset in an effect).
   const [log, setLog] = useState<{ runId: number | null; entries: RunEntry[] }>({ runId: null, entries: [] });
@@ -70,7 +82,7 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
     setBusy(true);
     setError(null);
     try {
-      setRun(await requestRun(slug, kind, note));
+      setRun(await source.start(note));
     } catch (cause) {
       setError(refusalText(cause));
     } finally {
@@ -113,7 +125,7 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
   };
 
   /** Ask for the latest run again (another tab, or the other step, may have started one). */
-  const refresh = () => getRuns(slug).then((all) => setRun(all[kind]), () => undefined);
+  const refresh = () => source.latest().then(setRun, () => undefined);
 
   return { slug, run, entries, asks, live, error, busy, start, cancel, answer, revise, refresh };
 }
