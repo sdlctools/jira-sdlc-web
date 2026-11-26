@@ -5,6 +5,11 @@ Standard library only; no Django imports. The ``run_turn`` job uses these to
 start the worker (``muse``) so a timeout, a stale Turn, or a lost run can kill
 the whole worker tree, and to detect orphaned workers of dead runs.
 
+Here (JSW-19): ``run_in_group`` runs a skill's ``claude -p`` and an instance op's
+``./stack``; ``core.liveness`` kills a lost run's group with ``kill_group`` once
+``is_alive`` has matched its pid against the run's marker; ``communicate`` and
+``beating`` (added here) run a short step that heartbeats its row while it waits.
+
 Every function that changes process state states its preconditions and
 refuses everything else (see each docstring).
 """
@@ -13,11 +18,14 @@ import os
 import signal
 import subprocess
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 PID_FILE = "worker.pid"
+BEAT_S = 10.0  # communicate's heartbeat interval (core.liveness.HEARTBEAT_S)
 
 
 @dataclass
@@ -171,6 +179,64 @@ def run_in_group(
         except Exception:
             pass
         raise
+
+
+_BEAT: ContextVar[Callable[[], object] | None] = ContextVar("jsw_beat", default=None)
+
+
+@contextmanager
+def beating(beat: Callable[[], object] | None):
+    """Within the block, every :func:`communicate` that isn't given a ``beat`` calls this one
+    (JSW-19): a lifecycle's row heartbeats through whatever steps it runs, however deep."""
+    token = _BEAT.set(beat)
+    try:
+        yield
+    finally:
+        _BEAT.reset(token)
+
+
+def communicate(
+    command,
+    *,
+    timeout_s: float,
+    beat: Callable[[], object] | None = None,
+    beat_s: float | None = None,
+    **popen_kwargs,
+) -> subprocess.CompletedProcess:
+    """Run ``command`` to the end in its own session, its output captured; call ``beat`` (else
+    the one :func:`beating` set, if any) every ``beat_s`` (``BEAT_S``) while it runs (added here, JSW-19: a
+    short step that still heartbeats).
+
+    ``stdout``/``stderr`` default to pipes; ``beat``'s answer is ignored (a step this short is
+    never stopped halfway). When ``timeout_s`` elapses the whole group is killed and
+    :class:`subprocess.TimeoutExpired` is raised, carrying what it printed so far. ``OSError``
+    from starting it propagates.
+    """
+    if timeout_s is None or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
+        raise ValueError(f"timeout_s must be a positive number, not {timeout_s!r}")
+    beat = beat if beat is not None else _BEAT.get()
+    beat_s = BEAT_S if beat_s is None else beat_s
+    popen_kwargs.setdefault("stdout", subprocess.PIPE)
+    popen_kwargs.setdefault("stderr", subprocess.PIPE)
+    proc = subprocess.Popen(command, start_new_session=True, **popen_kwargs)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        remaining = deadline - time.monotonic()
+        try:
+            # Retrying after a TimeoutExpired loses no output (the documented contract).
+            out, err = proc.communicate(timeout=max(min(beat_s, remaining), 0.01))
+            return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            if time.monotonic() < deadline:
+                if beat is not None:
+                    beat()
+                continue
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            out, err = proc.communicate()
+            raise subprocess.TimeoutExpired(proc.args, timeout_s, output=out, stderr=err) from None
 
 
 def write_pid_file(run_dir, pid: int, marker: str) -> None:

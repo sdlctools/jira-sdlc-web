@@ -414,6 +414,9 @@ class StatusCheck(models.Model):
     created = models.DateTimeField(auto_now_add=True)
     started = models.DateTimeField(null=True, blank=True)
     finished = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True, help_text="running: its last heartbeat (JSW-19)")
+    dagster_seen_at = models.DateTimeField(
+        null=True, blank=True, help_text="queued: when the sensor last found Dagster holding its run (JSW-19)")
     plugin_root = models.CharField(max_length=500, blank=True)
     plugin_sha = models.CharField(max_length=40, blank=True, help_text="the plugin checkout's HEAD, when it is one")
     results = models.JSONField(default=dict, blank=True)
@@ -451,6 +454,9 @@ class SetupAction(models.Model):
     created = models.DateTimeField(auto_now_add=True)
     started = models.DateTimeField(null=True, blank=True)
     finished = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True, help_text="running: its last heartbeat (JSW-19)")
+    dagster_seen_at = models.DateTimeField(
+        null=True, blank=True, help_text="queued: when the sensor last found Dagster holding its run (JSW-19)")
     params = models.JSONField(default=dict, blank=True)
     results = models.JSONField(default=dict, blank=True)
     error = models.TextField(blank=True)

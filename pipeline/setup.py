@@ -21,7 +21,8 @@ kind the project's ``repo_path``): one per checkout, 10 on the machine. Each op'
 **Waiting in Dagster's queue**: each tick the sensor looks its in-progress runs up by run key and
 records, on the rows still queued, that Dagster holds them (``note_held``): a row's queued clock
 restarts then, so a run waiting behind others isn't expired, while one Dagster never received (or
-dropped before it started) still is.
+dropped before it started) still is. The same for the four lifecycles, checks and actions too
+(``core.liveness``, JSW-19, whose sweep runs every minute: ``pipeline/sync.py``).
 """
 
 from dagster import (
@@ -45,6 +46,8 @@ INSTANCE_TAG = "jsw/instance"
 RUN_KEY_TAG = "dagster/run_key"  # set by Dagster on a run a sensor's RunRequest made
 SETUP_RUN_KEY = "setup-run-"
 INSTANCE_OP_KEY = "instance-op-"
+STATUSCHECK_KEY = "statuscheck-"
+SETUP_ACTION_KEY = "setup-action-"
 # A run Dagster holds whose op may not have claimed its row yet.
 HELD = [DagsterRunStatus.NOT_STARTED, DagsterRunStatus.QUEUED, DagsterRunStatus.STARTING, DagsterRunStatus.STARTED]
 
@@ -192,7 +195,7 @@ def setup_queue(context: SensorEvaluationContext):
     from django.db import close_old_connections
     from django.db.models import F, Q
 
-    from core import instance_ops, setup_runs
+    from core import instance_ops, liveness, setup_runs
     from core.models import InstanceOp, Project, SetupAction, Run, StatusCheck
 
     close_old_connections()
@@ -200,14 +203,16 @@ def setup_queue(context: SensorEvaluationContext):
         # Before the requests: a row Dagster already holds is never expired while it waits.
         setup_runs.note_held(held_ids(context.instance, "setup_run", SETUP_RUN_KEY))
         instance_ops.note_held(held_ids(context.instance, "instance_op", INSTANCE_OP_KEY))
+        liveness.note_held(StatusCheck, held_ids(context.instance, "statuscheck", STATUSCHECK_KEY))
+        liveness.note_held(SetupAction, held_ids(context.instance, "setup_action", SETUP_ACTION_KEY))
         for check_id in StatusCheck.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
             yield RunRequest(
-                run_key=f"statuscheck-{check_id}", job_name="statuscheck",
+                run_key=f"{STATUSCHECK_KEY}{check_id}", job_name="statuscheck",
                 run_config={"ops": {"run_statuscheck": {"config": {"check_id": check_id}}}},
             )
         for action_id in SetupAction.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
             yield RunRequest(
-                run_key=f"setup-action-{action_id}", job_name="setup_action",
+                run_key=f"{SETUP_ACTION_KEY}{action_id}", job_name="setup_action",
                 run_config={"ops": {"run_setup_action": {"config": {"action_id": action_id}}}},
             )
         queued = Run.objects.filter(status="queued").order_by("id")

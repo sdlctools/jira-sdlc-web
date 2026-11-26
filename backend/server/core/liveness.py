@@ -1,0 +1,208 @@
+"""Liveness (JSW-19): one rule for work that died, for the four lifecycles Dagster runs.
+
+``Run`` (a skill run), ``InstanceOp``, ``StatusCheck`` and ``SetupAction`` are rows a Dagster run
+claims (``queued`` → ``running``) and finishes. When that run dies (the worker killed, Dagster
+restarted, the machine rebooted) the row would stay live for good: a run's ``claude -p`` lives on
+in its own process group, can still commit and push, keeps its asks pending and blocks the
+worktree; a lost op disables every button of its instance. This module notices, by one rule:
+
+| the row | lost when |
+| -- | -- |
+| ``queued`` | Dagster never received its run within ``QUEUED_LOST_AFTER``, or hasn't held it for that long (``dagster_seen_at``, the sensor's ``note_held``: a run waiting in Dagster's queue is seen every tick, however long the queue, JSW-18) |
+| ``running`` | no heartbeat for ``RUNNING_LOST_AFTER``: every lifecycle beats every ``HEARTBEAT_S`` while it works, through its subprocesses too (``worker_proc.beating``) |
+| a ``running`` ``Run`` | also: its process is gone (``Run.pid``, matched against the run's own marker) and it hasn't beaten for ``PROCESS_GONE_AFTER`` |
+| a ``cancelled`` ``Run`` with no ``finished`` | it hasn't beaten for ``RUNNING_LOST_AFTER``: the worker that should have stopped it is gone |
+
+A lost row finishes ``failed`` with the reason in ``error`` and its ``*.finished`` event (a
+cancelled one keeps its status and error, and gets ``finished``). A lost run's process group is
+killed first, but only when ``/proc/<pid>/cmdline`` still names the run's own MCP config (a pid
+on its own word could be anyone's by now); its asks expire and its MCP config (it holds the run's
+token) is removed.
+
+**Who calls it.** The queue functions (``queue_run``, ``queue_op``, ``queue_check``,
+``queue_action``) expire their own scope before deciding what is busy, and the ``liveness`` job
+(``pipeline/sync.py``, every minute) sweeps every project, so dead work is cleaned up without
+anything new being queued.
+
+**The bounds.** A run beats every 10 s, waiting on an ask or not (``worker_proc.run_in_group``),
+so 45 s without one is 4 missed beats; with the sweep every minute a dead run is failed within
+about two minutes. ``StatusCheck`` and ``SetupAction`` gained ``heartbeat_at`` for this rule
+(migration 0019) rather than a bound on their duration, so a dead check stops blocking the next
+one as quickly as a dead run.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from django.db import transaction
+from django.utils import timezone
+
+from . import asks, worker_proc
+from .events import emit
+from .models import InstanceOp, Project, Run, SetupAction, StatusCheck
+
+HEARTBEAT_S = 10
+QUEUED_LOST_AFTER = timedelta(minutes=10)
+RUNNING_LOST_AFTER = timedelta(seconds=45)
+PROCESS_GONE_AFTER = timedelta(seconds=30)
+KILL_GRACE_S = 5.0
+LIVE = ("queued", "running")
+
+
+def _span(after: timedelta) -> str:
+    seconds = int(after.total_seconds())
+    return f"{seconds // 60} min" if seconds % 60 == 0 else f"{seconds} s"
+
+
+def queued_lost(created, seen, now, after: timedelta = QUEUED_LOST_AFTER) -> str:
+    """Why a queued row counts as lost ("" while it doesn't): Dagster never received its run within
+    ``after``, or hasn't held it for ``after``. One waiting in Dagster's queue is seen every tick."""
+    if seen is None:
+        return f"never started within {_span(after)} (is Dagster running?)" if now - created > after else ""
+    if now - seen > after:
+        return f"Dagster hasn't held it for {_span(after)} (its run ended before it started, or Dagster stopped)"
+    return ""
+
+
+def note_held(model, pks: list[int]) -> int:
+    """The sensor found Dagster holding these rows' runs (JSW-18): their queued clock restarts."""
+    if not pks:
+        return 0
+    return model.objects.filter(pk__in=pks, status="queued").update(dagster_seen_at=timezone.now())
+
+
+def beat(model, pk: int):
+    """The heartbeat of a running row: records it; False once the row is no longer running (it was
+    cancelled, or found lost)."""
+    def beat_now() -> bool:
+        return model.objects.filter(pk=pk, status="running").update(heartbeat_at=timezone.now()) == 1
+    return beat_now
+
+
+def _quiet(row, now):
+    return now - (row.heartbeat_at or row.started or row.created)
+
+
+def run_marker(run: Run) -> str:
+    """What the run's ``claude -p`` command line carries that no other process's does: its own MCP
+    config's path (``--mcp-config runs/setup-<id>/mcp.json``)."""
+    from .setup_runs import run_dir
+
+    return str(run_dir(run) / "mcp.json")
+
+
+def process_alive(run: Run) -> bool | None:
+    """Whether the run's process still runs; None when it has no recorded pid."""
+    if not run.pid:
+        return None
+    return worker_proc.is_alive(run.pid, run_marker(run))
+
+
+def lost(row, now=None) -> str:
+    """Why a live row counts as lost ("" while it doesn't, or when it isn't live): the module's table."""
+    now = now or timezone.now()
+    if row.status == "queued":
+        return queued_lost(row.created, row.dagster_seen_at, now)
+    if row.status != "running":
+        return ""
+    quiet = _quiet(row, now)
+    if quiet > RUNNING_LOST_AFTER:
+        return f"lost: no heartbeat for {_span(RUNNING_LOST_AFTER)} (its Dagster run died?)"
+    if isinstance(row, Run) and quiet > PROCESS_GONE_AFTER and process_alive(row) is False:
+        return "lost: its process is gone and its Dagster run stopped answering"
+    return ""
+
+
+def unfinished_cancel(run: Run, now=None) -> bool:
+    """A run cancelled while it ran whose worker never stopped it (it would have, within a beat)."""
+    now = now or timezone.now()
+    return run.status == "cancelled" and run.finished is None and _quiet(run, now) > RUNNING_LOST_AFTER
+
+
+def kill(run: Run) -> bool:
+    """Kill the run's process group, when its pid still names the run's own process; whether it did."""
+    if not process_alive(run):
+        return False
+    return worker_proc.kill_group(run.pid, grace_s=KILL_GRACE_S)
+
+
+# --- finishing a lost row ------------------------------------------------------------------------
+
+
+def _finish_run(pk: int) -> str | None:
+    from .setup_runs import event, run_dir
+
+    with transaction.atomic():
+        run = Run.objects.select_for_update().filter(pk=pk).first()
+        if run is None:
+            return None
+        now = timezone.now()
+        reason = lost(run, now)
+        if not reason and not unfinished_cancel(run, now):
+            return None
+        killed = kill(run)
+        (run_dir(run) / "mcp.json").unlink(missing_ok=True)  # it holds the run's token
+        asks.expire_for_run(run.pk, "run lost" if reason else "run cancelled")
+        if reason:
+            run.status, run.error = "failed", reason
+        run.finished = timezone.now()
+        run.save(update_fields=["status", "error", "finished"])
+        emit(event(run, "finished"), run, {"status": run.status, "error": run.error, "lost": True, "killed": killed})
+    return reason or "cancelled"
+
+
+def _finish_simple(model, event: str, extra):
+    def finish(pk: int) -> str | None:
+        with transaction.atomic():
+            row = model.objects.select_for_update().filter(pk=pk).first()
+            if row is None or not (reason := lost(row)):
+                return None
+            row.status, row.finished, row.error = "failed", timezone.now(), reason
+            row.save(update_fields=["status", "finished", "error"])
+            emit(event, row, {**extra(row), "status": "failed", "error": reason, "lost": True})
+        return reason
+    return finish
+
+
+FINISH = {
+    Run: _finish_run,
+    InstanceOp: _finish_simple(InstanceOp, "instance_op.finished", lambda op: {"action": op.action}),
+    StatusCheck: _finish_simple(StatusCheck, "statuscheck.finished", lambda check: {}),
+    SetupAction: _finish_simple(SetupAction, "setup_action.finished", lambda action: {"kind": action.kind}),
+}
+
+
+def expire(rows) -> dict[int, str]:
+    """Finish every lost row of ``rows`` (a queryset of one of the four models); ``{pk: reason}``.
+
+    Each row is locked and judged again before it is touched, so a queue function and the sweep
+    racing on one row finish it once."""
+    model = rows.model
+    candidates = rows.filter(status__in=LIVE)
+    if model is Run:
+        candidates = rows.filter(status__in=(*LIVE, "cancelled"), finished__isnull=True)
+    done = {}
+    for pk in list(candidates.values_list("pk", flat=True)):
+        reason = FINISH[model](pk)
+        if reason:
+            done[pk] = reason
+    return done
+
+
+def sweep(project: Project) -> dict:
+    """Every lost row of ``project``'s four lifecycles finished (the ``liveness`` job, per project).
+
+    A lost op may have left its instance other than the row says (a start that got halfway): the
+    project's instances are read again."""
+    from .instances import request_refresh
+
+    found = {
+        "runs": expire(project.runs.all()),
+        "ops": expire(InstanceOp.objects.filter(instance__project=project)),
+        "checks": expire(project.status_checks.all()),
+        "actions": expire(project.setup_actions.all()),
+    }
+    if found["ops"]:
+        request_refresh(project, by="liveness")
+    return {kind: sorted(pks) for kind, pks in found.items() if pks}

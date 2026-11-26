@@ -1,9 +1,9 @@
 """Setup runs: the plugin's onboarding skills run headless for a project (docs/onboarding.md §6.1).
 
 **Queue** (``queue_run``, the Setup tab's Run button): one run at a time per project, since both
-skills make a worktree, push a branch and open a PR. A run queued or running past its timeout
-(Dagster lost it) is marked failed, so it never blocks the next one; a queued run Dagster holds
-(``note_held``, from the sensor) waits as long as Dagster's queue has it.
+skills make a worktree, push a branch and open a PR. A run Dagster lost is finished first by
+``core.liveness`` (its rule, also swept every minute), so it never blocks the next one; a queued run
+Dagster holds (``note_held``, from the sensor) waits as long as Dagster's queue has it.
 
 **Run** (``run_setup``, Dagster's ``setup_run`` job): claim the row, then one ``claude -p`` in
 the project's main checkout, in its own process group (``worker_proc.run_in_group``):
@@ -17,7 +17,8 @@ the project's main checkout, in its own process group (``worker_proc.run_in_grou
 
 Its stdout goes to ``runs/setup-<id>/stream.jsonl`` line by line (the stream is the truth: a
 server restart or a closed tab loses nothing), stderr to ``stderr.txt``. Every 10 s the run
-heartbeats; a row the human cancelled stops it (the whole group is killed).
+heartbeats; a row the human cancelled stops it (the whole group is killed). The process's pid is
+``Run.pid``: when the Dagster run dies, ``core.liveness`` kills the group by it.
 
 **Asking** (slice 4b, ``core.asks``): the skill's ``AskUserQuestion`` and any tool outside the
 allowed ones reach ``core/permit_mcp.py`` (the MCP config, ``0600``, holds the run's own token and
@@ -32,7 +33,8 @@ skill's. It asks and ends like any run.
 
 **The end**: the result event's text ends with the skill's marker line, which gives ``outcome``
 and the PR's URL. ``done`` = the process ended on its own with a result; ``failed`` = an exit
-code, a timeout or no result; ``cancelled`` = the human stopped it.
+code, a timeout or no result, or anything that went wrong after the claim; ``cancelled`` = the
+human stopped it. A row ``core.liveness`` finished meanwhile (lost) is left as it found it.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import asks, instances, statuscheck, transcript, worker_proc
+from . import asks, instances, liveness, statuscheck, transcript, worker_proc
 from .events import emit
 from .safe_git import safe_git
 from .models import Project, Run
@@ -65,10 +67,8 @@ WORKTREE_KINDS = ("executor", "reviewer")
 TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120),
             "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60)}
 ALLOWED_TOOLS = ["Bash", "Read", "Grep", "Glob", "Write", "Edit"]
-HEARTBEAT_S = 10
-QUEUED_STALE = timedelta(minutes=10)
-LOST_AFTER = timedelta(minutes=5)
-LIVE = ("queued", "running")
+HEARTBEAT_S = liveness.HEARTBEAT_S
+LIVE = liveness.LIVE
 MARKER_RE = re.compile(
     r"^`?(STACK DOC WRITTEN|STACK DOC NOT WRITTEN|STACK WRITTEN, TRIAL NOT RUN|STACK WRITTEN|STACK SKIPPED|STACK NOT WRITTEN)"
     r"\b:?\s*(.*?)`?\s*$")
@@ -136,34 +136,7 @@ def run_dir(run: Run) -> Path:
 
 def note_held(run_ids: list[int]) -> int:
     """The sensor found Dagster holding these rows' runs (JSW-18): their queued clock restarts."""
-    if not run_ids:
-        return 0
-    return Run.objects.filter(pk__in=run_ids, status="queued").update(dagster_seen_at=timezone.now())
-
-
-def queued_lost(created, seen, now, after: timedelta) -> str:
-    """Why a queued row counts as lost ("" while it doesn't): Dagster never received its run within
-    ``after``, or hasn't held it for ``after``. One waiting in Dagster's queue is seen every tick."""
-    if seen is None:
-        return f"never started within {after.seconds // 60} min (is Dagster running?)" if now - created > after else ""
-    if now - seen > after:
-        return f"Dagster hasn't held it for {after.seconds // 60} min (its run ended before it started, or Dagster stopped)"
-    return ""
-
-
-def _expire_stale(project: Project) -> None:
-    now = timezone.now()
-    for run in project.runs.filter(status__in=LIVE):
-        if run.status == "queued":
-            error = queued_lost(run.created, run.dagster_seen_at, now, QUEUED_STALE)
-        elif now - (run.heartbeat_at or run.started or run.created) > LOST_AFTER:
-            error = "lost: no heartbeat for 5 min (the Dagster run died?)"
-        else:
-            error = ""
-        if error:
-            run.status, run.finished, run.error = "failed", now, error
-            run.save(update_fields=["status", "finished", "error"])
-            emit(event(run, "finished"), run, {"status": "failed", "error": run.error})
+    return liveness.note_held(Run, run_ids)
 
 
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
@@ -183,7 +156,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         raise RunRefused(f"the {'request' if kind == 'assigner' else 'note'} is longer than {limit} characters")
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
-        _expire_stale(project)
+        liveness.expire(project.runs.all())
         live = project.runs.filter(status__in=LIVE)
         busy = (live.filter(kind__in=WORKTREE_KINDS, checkout_path=instance.worktree_path) if in_worktree
                 else live.filter(kind__in=MAIN_CHECKOUT_KINDS)).first()
@@ -232,18 +205,22 @@ def queue_revision(run: Run, *, by: str, note: str) -> Run:
 
 
 def cancel_run(run: Run, *, by: str) -> Run:
-    """Queued → cancelled now; running → cancelled, and the run's next heartbeat kills it."""
+    """Queued → cancelled now; running → cancelled, and the run's next heartbeat kills it. A running
+    run whose worker is gone (``core.liveness``) never beats again: its group is killed here, and it
+    is finished now."""
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in LIVE:
             raise RunRefused(f"run {run.pk} is {run.status}")
         was = run.status
+        dead = was == "running" and bool(liveness.lost(run))
+        killed = liveness.kill(run) if dead else False
         run.status = "cancelled"
-        if was == "queued":
+        if was == "queued" or dead:
             run.finished = timezone.now()
         run.error = f"cancelled by {by}"
         run.save(update_fields=["status", "finished", "error"])
-        emit(event(run, "cancelled"), run, {"by": by, "was": was})
+        emit(event(run, "cancelled"), run, {"by": by, "was": was, **({"lost": True, "killed": killed} if dead else {})})
     asks.expire_for_run(run.pk, "run cancelled")
     return run
 
@@ -318,8 +295,8 @@ def _claim(run_id: int) -> tuple[Run, str] | None:
 
 
 def _heartbeat(run_id: int) -> bool:
-    """Still wanted? Records the heartbeat; False once the human cancelled it."""
-    return Run.objects.filter(pk=run_id, status="running").update(heartbeat_at=timezone.now()) == 1
+    """Still wanted? Records the heartbeat; False once the human cancelled it (or it was found lost)."""
+    return liveness.beat(Run, run_id)()
 
 
 def marker_of(text: str) -> tuple[str, str, str]:
@@ -350,11 +327,36 @@ def final_result(stream: Path) -> dict | None:
 
 
 def run_setup(run_id: int) -> dict:
-    """Dagster's op: claim, run the skill, record how it ended."""
+    """Dagster's op: claim, run the skill, record how it ended. Whatever goes wrong after the claim,
+    the row finishes (R-H4)."""
     claimed = _claim(run_id)
     if claimed is None:
         return {"run": run_id, "skipped": "not queued"}
     run, token = claimed
+    try:
+        return _run_claimed(run, token)
+    except Exception as exc:  # noqa: BLE001 - the row must finish
+        return _fail(run, f"{type(exc).__name__}: {exc}")
+
+
+def _fail(run: Run, why: str) -> dict:
+    """Finish a claimed run that broke (an exception after the claim): ``failed`` with ``why``, its
+    asks expired, its MCP config gone. A run already finished is left as it is."""
+    (run_dir(run) / "mcp.json").unlink(missing_ok=True)
+    asks.expire_for_run(run.pk, "run ended")
+    with transaction.atomic():
+        run = Run.objects.select_for_update().get(pk=run.pk)
+        if run.status not in ("running", "cancelled") or run.finished is not None:
+            return {"run": run.pk, "status": run.status, "skipped": "ended elsewhere", "error": why}
+        if run.status == "running":
+            run.status, run.error = "failed", why[:2000]
+        run.finished = timezone.now()
+        run.save(update_fields=["status", "error", "finished"])
+        emit(event(run, "finished"), run, {"status": run.status, "error": run.error})
+    return {"run": run.pk, "status": run.status, "outcome": "", "marker": ""}
+
+
+def _run_claimed(run: Run, token: str) -> dict:
     folder = run_dir(run)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "prompt.md").write_text(prompt(run), encoding="utf-8")
@@ -398,6 +400,9 @@ def run_setup(run_id: int) -> dict:
         marker, outcome, pr_url = marker_of(text)
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
+        if run.status not in ("running", "cancelled") or run.finished is not None:
+            # core.liveness found it lost and finished it meanwhile (or a cancel took it for dead): kept.
+            return {"run": run.pk, "status": run.status, "skipped": "ended elsewhere"}
         run.exit_code, run.finished = exit_code, timezone.now()
         run.marker, run.outcome, run.pr_url, run.issue_keys = marker, outcome, pr_url, keys
         run.cost_usd = (final or {}).get("total_cost_usd")

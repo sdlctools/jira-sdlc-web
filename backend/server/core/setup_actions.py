@@ -16,20 +16,22 @@ delete. One scratch issue is created as the assigner, moved to each configured s
 the executor (a status the workflow doesn't offer from where the issue is is a finding, not an
 error), deleted as the assigner, and the deletion verified (a 404). The issue's key is saved the
 moment it exists, so a run that dies midway still says what it left on the board.
+
+**Liveness** (JSW-19): a running action heartbeats through every git and ``jira.sh`` call it makes
+(``worker_proc.beating``); one whose Dagster run died, or that Dagster never took, is lost by
+``core.liveness``'s rule, when another is queued and in the sweep every minute.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
-from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
 
-from . import jst_config, registration
+from . import jst_config, liveness, registration, worker_proc
 from .events import emit
 from .jira_board import board_statuses
 from .jira_sync import JiraError, run_jira
@@ -37,7 +39,6 @@ from .models import Project, SetupAction
 from .safe_git import safe_git
 
 KINDS = ("base_branch", "workflow_trial")
-STALE_AFTER = timedelta(minutes=10)
 PUSH_TIMEOUT_S = 120
 TRIAL_SUMMARY = "jira-sdlc-web workflow trial: safe to delete"
 EX_NOTFOUND, EX_NOTRANSITION = 4, 8
@@ -95,13 +96,10 @@ def queue_action(project: Project, kind: str, *, by: str) -> tuple[SetupAction, 
     params = _params(project, kind)
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
-        cutoff = timezone.now() - STALE_AFTER
-        for action in project.setup_actions.filter(kind=kind, status__in=["queued", "running"]):
-            if action.created >= cutoff:
-                return action, False
-            action.status, action.finished = "failed", timezone.now()
-            action.error = f"never finished within {STALE_AFTER.seconds // 60} min (is Dagster running?)"
-            action.save(update_fields=["status", "finished", "error"])
+        liveness.expire(project.setup_actions.filter(kind=kind))  # a lost one (core.liveness) may be replaced
+        live = project.setup_actions.filter(kind=kind, status__in=liveness.LIVE).order_by("-created").first()
+        if live is not None:
+            return live, False
         action = SetupAction.objects.create(project=project, kind=kind, params=params, requested_by=by[:40])
         emit("setup_action.queued", action, {"kind": kind, "by": by, "params": params})
     return action, True
@@ -115,18 +113,15 @@ def _save_results(action: SetupAction) -> None:
 
 
 def git_write(repo: str, *args: str) -> subprocess.CompletedProcess:
-    """git that may change refs and reach origin: no terminal prompt, killed whole on a timeout."""
+    """git that may change refs and reach origin: no terminal prompt, killed whole on a timeout;
+    inside an action or a check it heartbeats the row while it waits."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
-    proc = subprocess.Popen(["git", "-C", repo, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    argv = ["git", "-C", repo, *args]
     try:
-        out, err = proc.communicate(timeout=PUSH_TIMEOUT_S)
+        return worker_proc.communicate(argv, timeout_s=PUSH_TIMEOUT_S, env=env, stdin=subprocess.DEVNULL, text=True)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        return subprocess.CompletedProcess(proc.args, 124, "", f"timed out after {PUSH_TIMEOUT_S} s")
-    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+        return subprocess.CompletedProcess(argv, 124, "", f"timed out after {PUSH_TIMEOUT_S} s")
 
 
 def _tail(text: str) -> str:
@@ -238,11 +233,13 @@ def run_action(action_id: int) -> dict:
         if action is None or action.status != "queued":
             return {"skipped": True}
         action.status, action.started = "running", timezone.now()
-        action.save(update_fields=["status", "started"])
+        action.heartbeat_at = action.started
+        action.save(update_fields=["status", "started", "heartbeat_at"])
         emit("setup_action.started", action, {"kind": action.kind})
     action.results = {}
     try:
-        problem = RUNNERS[action.kind](action)
+        with worker_proc.beating(liveness.beat(SetupAction, action.pk)):
+            problem = RUNNERS[action.kind](action)
     except Exception as exc:  # the row must finish, saying how far it got (results so far are kept)
         problem = f"{type(exc).__name__}: {exc}"
         if action.results.get("issue_key") and not action.results.get("deleted"):
@@ -250,6 +247,8 @@ def run_action(action_id: int) -> dict:
     if problem is None and not os.path.isdir(action.project.repo_path):
         problem = "the project's checkout is gone"
     with transaction.atomic():
+        if SetupAction.objects.select_for_update().get(pk=action.pk).status != "running":
+            return {"kind": action.kind, "skipped": True}  # core.liveness found it lost meanwhile: kept
         action.status = "failed" if problem else "done"
         action.error, action.finished = problem or "", timezone.now()
         action.save(update_fields=["status", "error", "finished", "results"])

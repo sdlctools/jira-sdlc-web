@@ -14,6 +14,9 @@ role-scoped: only the ``jira_*`` rows differ between roles), from the plugin at
   tail only when a role printed no table.
 - **Where it runs.** ``queue_check`` makes a ``StatusCheck`` row; the ``setup_queue`` sensor
   (``pipeline/setup.py``) launches a run that calls ``run_check``. Nothing here waits for a human.
+  The check heartbeats while each role runs, and one that stopped (its Dagster run died) or that
+  Dagster never took is lost by ``core.liveness``'s rule (JSW-19): queueing finishes it, and so does
+  the sweep every minute. Whatever goes wrong after the claim, the row finishes (R-H4).
 - **The checkout as against origin.** statuscheck reads the main checkout as it is, so a PR merged
   on GitHub but not pulled doesn't show (JSW-1). A check first fetches origin's base branch into
   ``refs/remotes/origin/<base>`` (best effort: offline keeps the last fetch), and the payload's
@@ -25,16 +28,14 @@ from __future__ import annotations
 
 import os
 import re
-import signal
 import subprocess
-from datetime import timedelta
 from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import jst_config
+from . import jst_config, liveness, worker_proc
 from .events import emit
 from .models import Project, StatusCheck
 from .safe_git import safe_git
@@ -44,8 +45,6 @@ from .setup_actions import git_write
 ROLES = ("executor", "assigner", "reviewer")
 ROLE_ROWS = {"jira_auth", "jira_project"}
 TIMEOUT_S = 180
-# A check queued or running this long is taken as lost (Dagster down, a killed run): a new one may start.
-STALE_AFTER = timedelta(minutes=10)
 # Remedies end with "…then <this>." (statuscheck's STATUSCHECK_RERUN): the app's own way to rerun.
 RERUN_HINT = "run the checks again from the Setup tab"
 
@@ -125,21 +124,17 @@ def _env() -> dict:
 def run_role(repo: str, role: str) -> dict:
     """One ``statuscheck.sh --role <role>`` in ``repo``: ``{exit_code, title, rows}`` or ``{exit_code, error}``."""
     # Its own session, so a timeout kills gh and curl too, not only bash (their pipes would hold us).
-    proc = subprocess.Popen(
-        ["bash", str(script_path()), "--role", role], cwd=repo, env=_env(), stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-    )
     try:
-        stdout, stderr = proc.communicate(timeout=TIMEOUT_S)
+        done = worker_proc.communicate(["bash", str(script_path()), "--role", role], timeout_s=TIMEOUT_S, cwd=repo,
+                                       env=_env(), stdin=subprocess.DEVNULL, text=True)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
         return {"exit_code": None, "error": f"statuscheck --role {role} timed out after {TIMEOUT_S} s"}
-    report = parse_output(stdout)
+    report = parse_output(done.stdout)
     if not report["rows"]:
-        tail = stderr.strip()[-600:] or "no output"
-        return {"exit_code": proc.returncode, "error": f"statuscheck --role {role} printed no table (exit {proc.returncode}): {tail}"}
-    return {"exit_code": proc.returncode, **report}
+        tail = done.stderr.strip()[-600:] or "no output"
+        return {"exit_code": done.returncode,
+                "error": f"statuscheck --role {role} printed no table (exit {done.returncode}): {tail}"}
+    return {"exit_code": done.returncode, **report}
 
 
 # --- the checkout against origin ---------------------------------------------------------------
@@ -179,15 +174,10 @@ def queue_check(project: Project, *, by: str) -> tuple[StatusCheck, bool]:
     """A new queued check, or the one already queued or running (``created`` False)."""
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
-        live = list(project.status_checks.filter(status__in=["queued", "running"]))
-        cutoff = timezone.now() - STALE_AFTER
-        for check in live:
-            if check.created >= cutoff:
-                return check, False
-        for check in live:
-            check.status, check.finished = "failed", timezone.now()
-            check.error = f"never finished within {STALE_AFTER.seconds // 60} min (is Dagster running?)"
-            check.save(update_fields=["status", "finished", "error"])
+        liveness.expire(project.status_checks.all())  # a lost one (core.liveness) may be replaced
+        live = project.status_checks.filter(status__in=liveness.LIVE).order_by("-created").first()
+        if live is not None:
+            return live, False
         check = StatusCheck.objects.create(project=project, requested_by=by[:40])
         emit("statuscheck.queued", check, {"by": by})
     return check, True
@@ -209,28 +199,37 @@ def run_check(check_id: int) -> dict:
         if check is None or check.status != "queued":
             return {"skipped": True}
         check.status, check.started = "running", timezone.now()
+        check.heartbeat_at = check.started
         check.plugin_root = str(script_path().parent)
-        check.save(update_fields=["status", "started", "plugin_root"])
+        check.save(update_fields=["status", "started", "heartbeat_at", "plugin_root"])
         emit("statuscheck.started", check)
     project = check.project
 
-    problem = plugin_problem()
+    problem = None
     results: dict = {}
     sha = ""
-    if problem is None:
-        sha = plugin_sha()
-        if not os.path.isdir(project.repo_path):
-            problem = f"the project's checkout is gone: {project.repo_path}"
-        else:
-            fetch_base(project)
-            for role in ROLES:
-                results[role] = run_role(project.repo_path, role)
-    if problem is None and all("error" in r for r in results.values()):
-        problem = next(iter(results.values()))["error"]
+    try:
+        with worker_proc.beating(liveness.beat(StatusCheck, check.pk)):
+            problem = plugin_problem()
+            if problem is None:
+                sha = plugin_sha()
+                if not os.path.isdir(project.repo_path):
+                    problem = f"the project's checkout is gone: {project.repo_path}"
+                else:
+                    fetch_base(project)
+                    for role in ROLES:
+                        results[role] = run_role(project.repo_path, role)
+        if problem is None and all("error" in r for r in results.values()):
+            problem = next(iter(results.values()))["error"]
+        url = _account_url(results)
+    except Exception as exc:  # noqa: BLE001 - the row must finish (R-H4), with what it read so far
+        problem, url = f"{type(exc).__name__}: {exc}", None
 
-    url = _account_url(results)
     fails = sum(r["status"] == "FAIL" for result in results.values() for r in result.get("rows", []))
     with transaction.atomic():
+        check = StatusCheck.objects.select_for_update().select_related("project").get(pk=check.pk)
+        if check.status != "running":  # core.liveness found it lost meanwhile: kept as it is
+            return {"status": check.status, "skipped": True}
         check.results, check.plugin_sha, check.finished = results, sha, timezone.now()
         check.status = "failed" if problem else "done"
         check.error = problem or ""
