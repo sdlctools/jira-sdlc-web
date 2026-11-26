@@ -1,5 +1,6 @@
 import type { SvgIconComponent } from "@mui/icons-material";
 import FolderRoundedIcon from "@mui/icons-material/FolderRounded";
+import LanRoundedIcon from "@mui/icons-material/LanRounded";
 import SpaceDashboardRoundedIcon from "@mui/icons-material/SpaceDashboardRounded";
 import DashboardCustomizeRoundedIcon from "@mui/icons-material/DashboardCustomizeRounded";
 import InfoRoundedIcon from "@mui/icons-material/InfoRounded";
@@ -31,6 +32,7 @@ export const navItems = (): readonly NavItem[] => [
   { to: "/", labelKey: "nav.overview", icon: SpaceDashboardRoundedIcon, folder: "workspace" },
   { to: "/issues", labelKey: "nav.issues", icon: ViewListRoundedIcon, folder: "workspace" },
   { to: "/projects", labelKey: "nav.projects", icon: FolderRoundedIcon, folder: "workspace" },
+  { to: "/resources", labelKey: "nav.resources", icon: LanRoundedIcon, folder: "workspace" },
   { to: "/about", labelKey: "nav.about", icon: InfoRoundedIcon, folder: "about" },
   // Dev-only: the design gallery.
   ...(import.meta.env.DEV

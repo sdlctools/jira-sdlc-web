@@ -1,0 +1,86 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import type { ProjectResources, WorkspaceResources } from "../../api/types";
+import { expectNoAxeViolations } from "../../test/axe";
+import { renderApp } from "../../test/renderApp";
+
+vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
+vi.mock("../../api/workspace", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/workspace")>()),
+  getResources: vi.fn(),
+  refreshResources: vi.fn(),
+}));
+import * as authApi from "../../api/auth";
+import * as workspace from "../../api/workspace";
+import { RESOURCES_POLL_MS } from "./ResourcesMain";
+
+const project = (over: Partial<ProjectResources>): ProjectResources => ({
+  slug: "cta", name: "Chess Trainer App", jira_key: "CTA", conf: "/p/cta/stack.d/resources.conf", checked_at: "2026-11-26T09:00:00Z",
+  summary: { name_prefix: "cta", instances: [1, 100], block: [20000, 20999], ports_per_instance: 10, subnet: "", main_ports: { MAIN_WEB_PORT: 5173 } },
+  check: { exit_code: 0, rows: [{ name: "keys", status: "OK", detail: "NAME_PREFIX=cta" }, { name: "port_block", status: "OK", detail: "20000-20999" }] },
+  instances: [{ n: 47, issue_key: "CTA-271", state: "running", ports: [20460, 20469], conflicts: [] }],
+  ...over,
+});
+
+const DATA: WorkspaceResources = {
+  projects: [
+    project({}),
+    project({
+      slug: "scratch", name: "Scratch", jira_key: "SCR", instances: [],
+      summary: { name_prefix: "scratch", instances: [1, 100], block: [20500, 21499], ports_per_instance: 10, subnet: "10.231.0.0/16", main_ports: {} },
+      check: { exit_code: 1, rows: [{ name: "port_block", status: "FAIL", detail: "20500-21499 overlaps cta (20000-20999)" }, { name: "subnet", status: "FAIL", detail: "10.231.0.0/16 is also jsw's" }] },
+    }),
+    project({ slug: "plain", name: "Plain", conf: "", summary: null, check: null, instances: [] }),
+  ],
+  extra: [{ conf: "/home/u/controlfreak/stack.d/resources.conf", summary: { name_prefix: "controlfreak", instances: [1, 250], block: [21000, 21999], ports_per_instance: null, subnet: "10.229.0.0/16", main_ports: {} }, error: "" }],
+};
+
+const setUp = (staff: boolean) => {
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff });
+  vi.mocked(workspace.getResources).mockResolvedValue(DATA);
+};
+
+beforeEach(() => vi.clearAllMocks());
+afterEach(() => vi.useRealTimers());
+
+describe("the Resources screen", () => {
+  it("shows every project's claim and its N's, flags a clash as the check said it, and is in the sidebar", async () => {
+    setUp(false);
+    renderApp("/resources");
+    expect(await screen.findByRole("heading", { level: 1, name: "Resources" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Resources" })).toHaveAttribute("aria-current", "page");
+    const table = await screen.findByTestId("resources-table");
+    const cta = within(table).getByRole("row", { name: /Chess Trainer App/ });
+    expect(cta).toHaveTextContent("20000–20999");
+    expect(cta).toHaveTextContent("47 · CTA-271 20460–20469");
+    expect(cta).toHaveTextContent("main_web 5173");
+    expect(screen.getByTestId("resources-verdict-cta")).toHaveTextContent("No clash");
+    expect(screen.getByTestId("resources-verdict-scratch")).toHaveTextContent("Clash");
+    const clash = screen.getByTestId("resources-clash-scratch");
+    expect(clash).toHaveTextContent("port_block: 20500-21499 overlaps cta (20000-20999)");
+    expect(clash).toHaveTextContent("subnet: 10.231.0.0/16 is also jsw's");
+    expect(within(clash).getByRole("link", { name: "Open its instances" })).toHaveAttribute("href", "/projects/scratch/instances");
+    expect(screen.getByTestId("resources-extra")).toHaveTextContent("controlfreak · 21000–21999 · 10.229.0.0/16 · /home/u/controlfreak/stack.d/resources.conf");
+    expect(screen.getByTestId("resources-without-conf")).toHaveTextContent("Without a stack.d/resources.conf: Plain.");
+    expect(screen.queryByTestId("resources-refresh")).not.toBeInTheDocument();
+    await expectNoAxeViolations(document.documentElement);
+  });
+
+  it("lets staff check them now, and reads again while the checks run", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    setUp(true);
+    vi.mocked(workspace.refreshResources).mockResolvedValue({ ...DATA, asked: ["cta", "scratch"] });
+    renderApp("/resources");
+    const button = await screen.findByRole("button", { name: "Check them now" });
+    await userEvent.click(button);
+    expect(workspace.refreshResources).toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: "Checking…" })).toBeDisabled();
+    vi.mocked(workspace.getResources).mockResolvedValue({ ...DATA, projects: [project({})] });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RESOURCES_POLL_MS);
+    });
+    await waitFor(() => expect(screen.queryByTestId("resources-clash-scratch")).not.toBeInTheDocument());
+  });
+});

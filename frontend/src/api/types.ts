@@ -90,13 +90,49 @@ export type Instance = {
   refusals: Record<InstanceAction, string>;
 };
 
+/** One row of the plugin's `stack-resources.sh check` (statuscheck's shape). */
+export type ResourceCheckRow = { name: string; status: "OK" | "FAIL" | "WARN" | "INFO"; detail: string };
+
 /** A project's instances as last read, and whether a refresh a human asked for is still waiting. */
 export type Instances = {
   has_stack: boolean;
   synced_at: string | null;
   requested_at: string | null;
   refreshing: boolean;
+  /** The resource check's FAIL rows: the project's stack clashes with another's, or the host (slice 5c). */
+  resource_clashes: ResourceCheckRow[];
   instances: Instance[];
+};
+
+/** What a `resources.conf` claims (slice 5c): read to be shown; the plugin's check judges it. */
+export type ResourceSummary = {
+  name_prefix: string;
+  instances: [number, number] | null;
+  block: [number, number] | null;
+  ports_per_instance: number | null;
+  subnet: string;
+  /** The main checkout's own fixed ports (`DB_PORT`, `API_PORT`, …): shown, not checked. */
+  main_ports: Record<string, number>;
+};
+
+export type ResourceCheck = { exit_code: number | null; rows?: ResourceCheckRow[]; error?: string };
+
+export type ProjectResources = {
+  slug: string;
+  name: string;
+  jira_key: string;
+  /** The project's `stack.d/resources.conf`, "" when it has none. */
+  conf: string;
+  checked_at: string | null;
+  summary: ResourceSummary | null;
+  check: ResourceCheck | null;
+  instances: { n: number; issue_key: string; state: InstanceState; ports: [number, number] | null; conflicts: InstanceConflict[] }[];
+};
+
+export type WorkspaceResources = {
+  projects: ProjectResources[];
+  /** Stacks on this machine the registry doesn't hold (`JSW_STACK_CONFS_EXTRA`), compared against too. */
+  extra: { conf: string; summary: ResourceSummary | null; error: string }[];
 };
 
 export type Commit = { sha: string; author: string; date: string; subject: string; parents: string[]; refs: string[] };

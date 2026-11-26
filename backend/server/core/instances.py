@@ -20,7 +20,7 @@ Django secrets and tokens), in its own session so a timeout kills what it starte
 contract's optional ``CF_INSTANCE_HOME``/``CF_MAIN_CHECKOUT`` are not set: the stack, the executor
 and ``instance.sh`` then agree on the home (``~/.local/state/<NAME_PREFIX>/i<N>``).
 
-**When.** ``sync_project_instances`` runs every 15 minutes after the git sync (``pipeline/sync.py``)
+**When.** ``sync_project_instances`` (then ``resources.sync_project_resources``, slice 5c) runs every 15 minutes after the git sync (``pipeline/sync.py``)
 and when a human asks from the Instances tab (``request_refresh``: the ``setup_queue`` sensor
 launches ``sync_instances_project``, which syncs git first). Never on a page request: ``status``
 waits for services to answer.
@@ -282,7 +282,11 @@ def sync_project_instances(project: Project) -> dict:
         project.save(update_fields=["instances_synced_at"])
         for type_, subject, payload in events:
             emit(type_, subject, payload)
-    return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events)}
+    from .resources import sync_project_resources  # its check compares against every project's conf
+
+    resources = sync_project_resources(project)
+    return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events),
+            "resource_fails": resources["fails"]}
 
 
 def request_refresh(project: Project, *, by: str) -> bool:

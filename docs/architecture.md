@@ -117,15 +117,13 @@ without services falls back to `.jst/bootstrap.sh` / `.jst/teardown.sh`.
 
 The app owns the **cross-project resource check**: instances of every project
 run on one PC, so each project's `stack.d/resources.conf` (name prefix, port
-block, subnet) is checked against all others and the host when registered.
-Already claimed today:
-
-| Project | Ports / block | Subnet |
-|---|---|---|
-| ControlFreak | 8290, 8390, 8490, 53090; 21000–21999 | 10.229.0.0/16 |
-| chessapp-analyze-v1 (CTA) | 20000– | — |
-| talking-head.dev (THS) | 22000– | — |
-| sublimationapp-v4 | — | 10.222.x.0/24 |
+block, subnet) is checked against all others and the host by the plugin's
+`stack-resources.sh check`, every 15 minutes with the instance sync. What each
+project claims, and any clash, is the workspace's **Resources** page (slice 5c);
+stacks the registry doesn't hold (ControlFreak's) are listed in
+`JSW_STACK_CONFS_EXTRA`. The check covers instance port blocks and subnets, not
+the main checkouts' fixed ports (`DB_PORT`, `MAIN_WEB_PORT`, …), which the page
+shows beside them.
 
 **Promote to issue**: a playground's button runs the assigner's retroactive
 mode (JST-330) in it; when it ends, the instance gets its `issue_key`, branch
@@ -341,7 +339,8 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
 5. **Instances** (onboarding slice 5): `instance_op`, the resource check, the
    instances page, the sweep. *Reordered 2026-11-24: runs before instances.*
    *5a built 2026-11-26 (JSW-6): the rows and the Instances tab, read only. 5b built 2026-11-26
-   (JSW-7): start, stop and teardown from the tab.*
+   (JSW-7): start, stop and teardown from the tab. 5c built 2026-11-26 (JSW-8): the Resources page,
+   the plugin's check of every project's resources.conf, clashes flagged.*
 6. **Flow board**: playgrounds and issues together, next actions from the
    plugin's scripts, Promote to issue (needs JST-330).
 7. **Decisions**: permission cards, a "running now" strip, notifications.

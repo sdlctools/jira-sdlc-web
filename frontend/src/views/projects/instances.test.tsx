@@ -47,6 +47,7 @@ const INSTANCES: Instances = {
   synced_at: "2026-11-26T08:00:00Z",
   requested_at: null,
   refreshing: false,
+  resource_clashes: [],
   instances: [
     instance({}),
     instance({ id: 2, issue_key: "CTA-271", worktree_path: "/w/worktree-CTA-271", branch: "feature/CTA-271-library", n: 12, state: "no_stack", status_exit: null, status_text: "", owner: "" }),
@@ -190,6 +191,14 @@ describe("the Instances tab", () => {
     renderApp("/projects/cta/instances");
     await userEvent.click(await screen.findByRole("button", { name: "Read them now" }));
     expect(await screen.findByTestId("instances-refused")).toHaveTextContent("staff session required");
+  });
+
+  it("warns when the project's resources clash with another stack, as the check said it", async () => {
+    setUp(false, { ...INSTANCES, resource_clashes: [{ name: "port_block", status: "FAIL", detail: "20500-21499 overlaps ths (21000-21999)" }] });
+    renderApp("/projects/cta/instances");
+    const alert = await screen.findByTestId("instances-resource-clash");
+    expect(alert).toHaveTextContent("port_block: 20500-21499 overlaps ths (21000-21999)");
+    expect(within(alert).getByRole("link", { name: "See every project's resources" })).toHaveAttribute("href", "/resources");
   });
 
   it("says so when the instances can't be loaded", async () => {

@@ -12,6 +12,7 @@ load_dotenv(BACKEND_DIR / ".env.local")
 # Re-read after loading .env.local: the base settings consumed the environment before it.
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "django-insecure-jsw-dev-only-change-me")
 DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
+JSW_STACK_CONFS_EXTRA = os.environ.get("JSW_STACK_CONFS_EXTRA", "")
 
 # An instance (./stack --instance N) serves on its own address: JSW_ALLOWED_HOSTS, a comma list.
 ALLOWED_HOSTS = [

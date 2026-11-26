@@ -1,0 +1,170 @@
+"""The host resources every project's instances claim, side by side (docs/onboarding.md §5, §6.2; slice 5c, JSW-8).
+
+Every project's ``stack.d/resources.conf`` (stack contract v1) names its instances' ports and
+names: ``NAME_PREFIX``, ``INSTANCE_MIN``/``MAX``, the port block (``PORT_BASE``, ``PORT_COUNT``,
+``PORTS_PER_INSTANCE``) and an optional ``SUBNET``. All projects' instances run on this one
+machine, so no two may overlap. Whether they do is the plugin's to say, not the app's:
+
+    stack-resources.sh check <the project's resources.conf>
+
+with ``JST_STACK_CONFS`` set to every other registered project's ``resources.conf``, plus
+``JSW_STACK_CONFS_EXTRA`` (stacks on this machine the registry doesn't hold, e.g. ControlFreak's).
+It compares the name prefix, the port block and the subnet against those, the host's listening
+ports and its Docker networks, and prints statuscheck's table (``check | status | detail``); exit
+1 on any FAIL, 2 on a ``resources.conf`` it can't read. The app keeps the rows and shows them.
+
+The values are also read here (the contract's grammar: ``KEY=value`` lines and comments), only to
+show them: the block, the subnet, and each claimed N's ports (``PORT_BASE + (N - INSTANCE_MIN) *
+PORTS_PER_INSTANCE``, the contract's formula, as ``_stack.sh``'s ``stack_ports``).
+
+``sync_project_resources`` runs with the instance sync (every 15 minutes, and on a staff
+refresh) and keeps the result on ``Project.resources``; a page request only reads it.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from .events import emit
+from .instances import _run
+from .models import Project
+from .statuscheck import ROW_RE
+
+CONF_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=([^\s\"'$`\\]*)$")
+CHECK_TIMEOUT_S = 60
+
+
+def conf_path(project: Project) -> str:
+    path = Path(project.repo_path) / "stack.d" / "resources.conf"
+    return str(path) if path.is_file() else ""
+
+
+def extra_confs() -> list[str]:
+    """``JSW_STACK_CONFS_EXTRA``'s files that exist (colon-separated, ``~`` expanded)."""
+    paths = [os.path.expanduser(p.strip()) for p in settings.JSW_STACK_CONFS_EXTRA.split(":") if p.strip()]
+    return [p for p in paths if os.path.isfile(p)]
+
+
+def read_conf(path: str) -> tuple[dict[str, str], str]:
+    """``(values, problem)``: the file's ``KEY=value`` lines, or the first line the contract's grammar refuses."""
+    values = {}
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {}, f"can't read {path}: {exc.strerror}"
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = CONF_LINE_RE.match(line)
+        if not m:
+            return {}, f"{path}:{n} is not KEY=value"
+        values[m.group(1)] = m.group(2)
+    return values, ""
+
+
+def _int(values: dict, key: str) -> int | None:
+    v = values.get(key, "")
+    return int(v) if v.isdigit() else None
+
+
+def summary(values: dict) -> dict:
+    """What a conf claims, for the view: prefix, range, block, ports per instance, subnet, the main checkout's ports."""
+    base, count, per = _int(values, "PORT_BASE"), _int(values, "PORT_COUNT"), _int(values, "PORTS_PER_INSTANCE")
+    lo, hi = _int(values, "INSTANCE_MIN"), _int(values, "INSTANCE_MAX")
+    if base is not None and count is None and None not in (per, lo, hi):
+        count = (hi - lo + 1) * per
+    return {
+        "name_prefix": values.get("NAME_PREFIX", ""),
+        "instances": [lo, hi] if None not in (lo, hi) else None,
+        "block": [base, base + count - 1] if base is not None and count else None,
+        "ports_per_instance": per,
+        "subnet": values.get("SUBNET", ""),
+        # The main checkout's own fixed ports (DB_PORT, API_PORT, MAIN_WEB_PORT, …): shown, not checked.
+        "main_ports": {k: int(v) for k, v in sorted(values.items())
+                       if k.endswith("_PORT") and v.isdigit()},
+    }
+
+
+def instance_ports(values: dict, n: int) -> list[int] | None:
+    base, per, lo = _int(values, "PORT_BASE"), _int(values, "PORTS_PER_INSTANCE"), _int(values, "INSTANCE_MIN") or 1
+    if base is None or not per:
+        return None
+    first = base + (n - lo) * per
+    return [first, first + per - 1]
+
+
+def run_check(path: str, others: list[str], cwd: str) -> dict:
+    """``stack-resources.sh check <path>`` against ``others``: ``{exit_code, rows}`` or ``{exit_code, error}``."""
+    script = Path(settings.JSW_INSTANCE_SH).parent / "stack-resources.sh"
+    env_others = ":".join(o for o in others if os.path.realpath(o) != os.path.realpath(path))
+    code, out, err = _run(["env", f"JST_STACK_CONFS={env_others}", "bash", str(script), "check", path], cwd,
+                          CHECK_TIMEOUT_S)
+    rows = []
+    for line in out.splitlines():
+        if m := ROW_RE.match(line.rstrip()):
+            name, status, detail = m.groups()
+            if name.strip() != "check":
+                rows.append({"name": name.strip(), "status": status, "detail": detail.strip()})
+    if code is None:
+        return {"exit_code": None, "error": f"stack-resources.sh check timed out after {CHECK_TIMEOUT_S} s"}
+    if not rows:
+        return {"exit_code": code, "error": (err.strip() or out.strip() or f"exit {code}")[-600:]}
+    return {"exit_code": code, "rows": rows}
+
+
+def all_confs() -> list[str]:
+    return [p for p in (conf_path(p) for p in Project.objects.order_by("slug")) if p] + extra_confs()
+
+
+def sync_project_resources(project: Project) -> dict:
+    """Read the project's ``resources.conf``, check it against every other stack, keep the result."""
+    path = conf_path(project)
+    result: dict = {"conf": path, "checked_at": timezone.now().isoformat()}
+    if path:
+        values, problem = read_conf(path)
+        result["values"] = values
+        result["summary"] = summary(values)
+        result["check"] = {"exit_code": 2, "error": problem} if problem else run_check(path, all_confs(), project.repo_path)
+    fails = [r["name"] for r in result.get("check", {}).get("rows", []) if r["status"] == "FAIL"]
+    with transaction.atomic():
+        row = Project.objects.select_for_update().get(pk=project.pk)
+        before = [r["name"] for r in (row.resources or {}).get("check", {}).get("rows", []) if r["status"] == "FAIL"]
+        row.resources = result
+        row.save(update_fields=["resources"])
+        if fails != before:
+            emit("project.resources_checked", row, {"fails": fails, "before": before})
+    project.resources = result
+    return {"conf": bool(path), "fails": fails}
+
+
+def clash_rows(project: Project) -> list[dict]:
+    """The check's FAIL rows for the project as last checked."""
+    return [r for r in (project.resources or {}).get("check", {}).get("rows", []) if r["status"] == "FAIL"]
+
+
+def workspace_payload() -> dict:
+    """Every registered project's claim and check, its claimed N's with their ports, and the extra stacks."""
+    projects = []
+    for p in Project.objects.order_by("slug").prefetch_related("instances"):
+        res = p.resources or {}
+        values = res.get("values") or {}
+        projects.append({
+            "slug": p.slug, "name": p.name, "jira_key": p.jira_key, "conf": res.get("conf", ""),
+            "checked_at": res.get("checked_at"), "summary": res.get("summary"), "check": res.get("check"),
+            "instances": [
+                {"n": i.n, "issue_key": i.issue_key, "state": i.state, "ports": instance_ports(values, i.n),
+                 "conflicts": i.conflicts}
+                for i in p.instances.all() if i.n is not None
+            ],
+        })
+    extra = []
+    for path in extra_confs():
+        values, problem = read_conf(path)
+        extra.append({"conf": path, "summary": summary(values) if not problem else None, "error": problem})
+    return {"projects": projects, "extra": extra}

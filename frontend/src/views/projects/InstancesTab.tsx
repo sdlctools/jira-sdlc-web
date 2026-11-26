@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -112,6 +113,18 @@ export default function InstancesTab({ slug }: { slug: string }) {
       {refused !== null && (
         <InlineAlert severity="error" title={t("instances.refused")} testId="instances-refused">
           <span dir="auto">{refused}</span>
+        </InlineAlert>
+      )}
+      {data.resource_clashes.length > 0 && (
+        <InlineAlert severity="warning" title={t("instances.resourceClash")} testId="instances-resource-clash">
+          <Stack component="span" sx={{ gap: 0.5 }}>
+            {data.resource_clashes.map((r) => (
+              <span key={r.name} dir="ltr">{`${r.name}: ${r.detail}`}</span>
+            ))}
+            <span>
+              <RouterLink to="/resources">{t("instances.resourceClashLink")}</RouterLink>
+            </span>
+          </Stack>
         </InlineAlert>
       )}
       {!data.has_stack && (

@@ -13,6 +13,7 @@ import type {
   Overview,
   Page,
   Project,
+  WorkspaceResources,
   Worktree,
 } from "./types";
 
@@ -75,3 +76,14 @@ export const getConversation = (id: number) => apiRequest<Conversation>(`/conver
 
 /** The conversation's whole session as the viewer reads it (slice 4c). */
 export const getConversationTranscript = (id: number) => apiRequest<ConversationTranscript>(`/conversations/${id}/transcript/`);
+
+/** Every project's resources.conf and the plugin's check of it (slice 5c). */
+export const getResources = () => apiRequest<WorkspaceResources>("/resources/");
+
+/** Read every project with a resources.conf again (staff): its instances, then its check, in Dagster. */
+export const refreshResources = () =>
+  apiRequest<WorkspaceResources & { asked: string[] }>("/resources/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });

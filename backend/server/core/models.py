@@ -51,6 +51,8 @@ class Project(models.Model):
     jira_full_synced_at = models.DateTimeField(null=True, blank=True)
     conversations_synced_at = models.DateTimeField(null=True, blank=True)
     instances_synced_at = models.DateTimeField(null=True, blank=True)
+    resources = models.JSONField(
+        default=dict, blank=True, help_text="its stack.d/resources.conf and the plugin's check of it (slice 5c)")
     instances_requested_at = models.DateTimeField(
         null=True, blank=True, help_text="a human asked for the instances to be read again (slice 5a)")
     created = models.DateTimeField(auto_now_add=True)
