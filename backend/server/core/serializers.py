@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Branch, Commit, Conversation, Event, JiraIssue, JiraStatusChange, Project, Worktree
+from .models import Branch, Commit, Conversation, Event, Instance, JiraIssue, JiraStatusChange, Project, Worktree
 
 
 class ProjectSerializer(serializers.ModelSerializer):
@@ -35,6 +35,13 @@ class WorktreeSerializer(serializers.ModelSerializer):
     class Meta:
         model = Worktree
         fields = ["path", "head", "branch", "locked", "prunable"]
+
+
+class InstanceSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Instance
+        fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
+                  "status_text", "conflicts", "urls", "checked_at"]
 
 
 class CommitSerializer(serializers.ModelSerializer):

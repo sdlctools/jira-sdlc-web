@@ -10,6 +10,7 @@ fails at the end if any project failed, so the Dagster UI shows it.
 | ``sync_jira`` | every 15 min | issues updated since the last sync (``core.jira_sync``) |
 | ``sync_jira_full`` | 03:30 daily | every issue; drops what Jira no longer has |
 | ``sync_conversations`` | every 15 min | new or grown Claude Code transcripts (``core.conversation_sync``), then the Muse Code store (``core.muse_sync``) |
+| ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``) |
 """
 
 from dagster import DefaultScheduleStatus, Failure, OpExecutionContext, ScheduleDefinition, job, op
@@ -63,6 +64,14 @@ def sync_conversations_all(context: OpExecutionContext) -> dict:
     return {"claude-code": claude, "muse-code": muse}
 
 
+@op
+def sync_instances_all(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.instances import InstanceSyncError, sync_project_instances
+
+    return _each_project(context, sync_project_instances, (InstanceSyncError, OSError))
+
+
 @job(tags={"jsw/kind": "sync-git"})
 def sync_git():
     sync_git_all()
@@ -83,12 +92,19 @@ def sync_conversations():
     sync_conversations_all()
 
 
+@job(tags={"jsw/kind": "sync-instances"})
+def sync_instances():
+    sync_instances_all()
+
+
 # Running from the start (the read model follows the projects without anyone switching it on),
-# staggered so the three never start in the same minute.
+# staggered so no two start in the same minute.
 _ON = DefaultScheduleStatus.RUNNING
 schedules = [
     ScheduleDefinition(job=sync_git, cron_schedule="*/15 * * * *", default_status=_ON),
     ScheduleDefinition(job=sync_jira, cron_schedule="5-59/15 * * * *", default_status=_ON),
     ScheduleDefinition(job=sync_jira_full, cron_schedule="30 3 * * *", default_status=_ON),
     ScheduleDefinition(job=sync_conversations, cron_schedule="10-59/15 * * * *", default_status=_ON),
+    # Two minutes after sync_git, so new worktrees have their rows.
+    ScheduleDefinition(job=sync_instances, cron_schedule="2-59/15 * * * *", default_status=_ON),
 ]

@@ -42,6 +42,38 @@ export type Branch = { name: string };
 
 export type Worktree = { path: string; head: string; branch: string; locked: boolean; prunable: boolean };
 
+/** What was seen of an instance (slice 5a): `./stack status`'s exit code, then its home (`core/instances.py`). */
+export type InstanceState = "running" | "stopped" | "absent" | "stale" | "no_stack" | "error";
+
+/** `shares_n`: other worktrees of the project map to the same N; `held`: N's owner is another checkout. */
+export type InstanceConflict = { kind: "shares_n"; with: string[] } | { kind: "held"; with: string };
+
+export type Instance = {
+  id: number;
+  kind: "issue" | "playground";
+  worktree_path: string;
+  branch: string;
+  issue_key: string;
+  n: number | null;
+  state: InstanceState;
+  owner: string;
+  home: string;
+  status_exit: number | null;
+  status_text: string;
+  conflicts: InstanceConflict[];
+  urls: Record<string, string>;
+  checked_at: string;
+};
+
+/** A project's instances as last read, and whether a refresh a human asked for is still waiting. */
+export type Instances = {
+  has_stack: boolean;
+  synced_at: string | null;
+  requested_at: string | null;
+  refreshing: boolean;
+  instances: Instance[];
+};
+
 export type Commit = { sha: string; author: string; date: string; subject: string; parents: string[]; refs: string[] };
 
 export type StatusChange = { at: string; from_status: string; to_status: string };

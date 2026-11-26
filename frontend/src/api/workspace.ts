@@ -1,6 +1,6 @@
-/** The read API: projects, issues, commits, conversations and the overview. Screens call these, never `fetch`. */
+/** The read API: projects, issues, commits, conversations, instances and the overview. Screens call these, never `fetch`. */
 import { apiRequest } from "./client";
-import type { Branch, Commit, Conversation, ConversationTranscript, Issue, Overview, Page, Project, Worktree } from "./types";
+import type { Branch, Commit, Conversation, ConversationTranscript, Instances, Issue, Overview, Page, Project, Worktree } from "./types";
 
 const query = (params: Record<string, string | number | boolean | undefined>) => {
   const search = new URLSearchParams();
@@ -20,6 +20,17 @@ export const getProject = (slug: string) => apiRequest<Project>(`/projects/${enc
 export const listBranches = (slug: string) => apiRequest<Branch[]>(`/projects/${encodeURIComponent(slug)}/branches/`);
 
 export const listWorktrees = (slug: string) => apiRequest<Worktree[]>(`/projects/${encodeURIComponent(slug)}/worktrees/`);
+
+/** The issue worktrees' instances as last read (slice 5a). */
+export const getInstances = (slug: string) => apiRequest<Instances>(`/projects/${encodeURIComponent(slug)}/instances/`);
+
+/** Read them again now (staff): the server syncs git, then each instance, in Dagster. */
+export const refreshInstances = (slug: string) =>
+  apiRequest<Instances>(`/projects/${encodeURIComponent(slug)}/instances/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
 
 export type IssueFilter = { project?: string; status?: string; hideDone?: boolean; limit?: number; offset?: number };
 
