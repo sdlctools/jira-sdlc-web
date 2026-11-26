@@ -1,6 +1,20 @@
 /** The read API: projects, issues, commits, conversations, instances and the overview. Screens call these, never `fetch`. */
 import { apiRequest } from "./client";
-import type { Branch, Commit, Conversation, ConversationTranscript, Instances, Issue, Overview, Page, Project, Worktree } from "./types";
+import type {
+  Branch,
+  Commit,
+  Conversation,
+  ConversationTranscript,
+  InstanceAction,
+  InstanceOp,
+  InstanceOpLog,
+  Instances,
+  Issue,
+  Overview,
+  Page,
+  Project,
+  Worktree,
+} from "./types";
 
 const query = (params: Record<string, string | number | boolean | undefined>) => {
   const search = new URLSearchParams();
@@ -23,6 +37,18 @@ export const listWorktrees = (slug: string) => apiRequest<Worktree[]>(`/projects
 
 /** The issue worktrees' instances as last read (slice 5a). */
 export const getInstances = (slug: string) => apiRequest<Instances>(`/projects/${encodeURIComponent(slug)}/instances/`);
+
+/** Start, stop or tear down an instance (staff, slice 5b): the queued op, or a 409 saying why not now. */
+export const requestInstanceOp = (slug: string, instanceId: number, action: InstanceAction) =>
+  apiRequest<InstanceOp>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/ops/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+
+/** An op's log as the server keeps it (scrubbed; its last 64 KiB). */
+export const getInstanceOpLog = (slug: string, instanceId: number, opId: number) =>
+  apiRequest<InstanceOpLog>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/ops/${opId}/log/`);
 
 /** Read them again now (staff): the server syncs git, then each instance, in Dagster. */
 export const refreshInstances = (slug: string) =>

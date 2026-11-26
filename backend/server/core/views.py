@@ -5,6 +5,8 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | -- | -- | -- |
 | ``GET projects/<slug>/instances/`` | anyone | the issue worktrees' instances as last read, and whether a refresh is waiting (slice 5a) |
 | ``POST projects/<slug>/instances/`` | staff | read them again now (git first): 202, or 200 when a refresh is already waiting |
+| ``POST projects/<slug>/instances/<id>/ops/`` ``{action}`` | staff | start, stop or tear down (slice 5b): 201 with the op, 409 with the reason it can't now |
+| ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 """
 
 import time
@@ -19,10 +21,11 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Commit, Conversation, Event, JiraIssue, Project
+from .models import Commit, Conversation, Event, Instance, InstanceOp, JiraIssue, Project
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .auth_views import CsrfErrorMixin, staff_required_response
+from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .transcript import file_transcript
 from .serializers import (
@@ -71,6 +74,27 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
             "refreshing": refreshing(project),
             "instances": InstanceSerializer(project.instances.all(), many=True).data,
         }, status=status)
+
+    @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/ops",
+            authentication_classes=[SessionAuthentication])
+    def instance_ops(self, request, slug=None, instance_id=None):
+        project = self.get_object()
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        if not isinstance(request.data, dict) or not isinstance(request.data.get("action"), str):
+            return Response({"error": "body must be {\"action\": \"start\" | \"stop\" | \"teardown\"}"}, status=400)
+        instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        try:
+            op = queue_op(instance, request.data["action"], by=request.user.get_username())
+        except OpRefused as exc:
+            return Response({"error": str(exc)}, status=409)
+        return Response(op_payload(op), status=201)
+
+    @action(detail=True, methods=["get"], url_path=r"instances/(?P<instance_id>[0-9]+)/ops/(?P<op_id>[0-9]+)/log")
+    def instance_op_log(self, request, slug=None, instance_id=None, op_id=None):
+        project = self.get_object()
+        op = get_object_or_404(InstanceOp, pk=op_id, instance__pk=instance_id, instance__project=project)
+        return Response(read_log(op))
 
 
 class CommitViewSet(viewsets.ReadOnlyModelViewSet):

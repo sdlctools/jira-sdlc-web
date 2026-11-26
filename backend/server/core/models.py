@@ -138,6 +138,46 @@ class Instance(models.Model):
         return f"{self.project.slug} i{self.n} {self.issue_key} {self.state}"
 
 
+class InstanceOp(models.Model):
+    """Start, stop or tear down an instance, asked for from the Instances tab (onboarding slice 5b, JSW-7).
+
+    Run by Dagster (``core.instance_ops.run_op``): ``./stack <action> --instance N`` in the
+    instance's worktree (a stale instance's teardown in the main checkout), a start first claiming
+    N with ``instance.sh claim``. ``log_path`` is the op's own log in the instance home's ``logs/``
+    (``0600``, secret-named values scrubbed); ``failed_step`` is the stack's ``::step-failed::``
+    marker; ``urls`` are a start's last line. ``prior_state`` is the instance's state when asked.
+    """
+
+    ACTIONS = [("start", "start"), ("stop", "stop"), ("teardown", "teardown")]
+    STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed")]
+
+    instance = models.ForeignKey(Instance, on_delete=models.CASCADE, related_name="ops")
+    action = models.CharField(max_length=20, choices=ACTIONS)
+    status = models.CharField(max_length=20, choices=STATUSES, default="queued")
+    requested_by = models.CharField(max_length=40, blank=True)
+    prior_state = models.CharField(max_length=20, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True)
+    exit_code = models.IntegerField(null=True, blank=True)
+    failed_step = models.CharField(max_length=300, blank=True)
+    log_path = models.CharField(max_length=500, blank=True)
+    urls = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["instance", "-created"]
+        indexes = [models.Index(fields=["status"])]
+
+    def __str__(self):
+        return f"{self.instance} {self.action} {self.pk} {self.status}"
+
+    @property
+    def project_id(self):
+        return self.instance.project_id
+
+
 class Commit(models.Model):
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="commits")
     sha = models.CharField(max_length=40)

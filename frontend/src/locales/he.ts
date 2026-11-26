@@ -196,7 +196,7 @@ const he: typeof en = {
   /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
   instances: {
     title: "מופעים",
-    intro: "המופע של ה-./stack של הפרויקט בכל עץ עבודה של משימה: המספר N נגזר ממפתח המשימה, והמצב מ-./stack status. האפליקציה קוראת אותם כל 15 דקות.",
+    intro: "המופע של ה-./stack של הפרויקט בכל עץ עבודה של משימה: המספר N נגזר ממפתח המשימה, והמצב מ-./stack status. האפליקציה קוראת אותם כל 15 דקות; צוות יכול להפעיל, לעצור ולפרק מופע.",
     refresh: "קרא אותם עכשיו",
     refreshing: "קורא…",
     refused: "לא ניתן היה לבקש קריאה",
@@ -230,6 +230,26 @@ const he: typeof en = {
     conflictDetail: {
       shares_n: "N={{n}} הוא גם המספר של {{others}}: רק אחד מהם יכול לפעול. פרקו קודם את השני, או הרחיבו את INSTANCE_MIN..MAX ב-stack.d/resources.conf.",
       held: "N={{n}} נתפס על ידי עותק אחר: {{owner}}.",
+    },
+    op: {
+      do: { start: "הפעל", stop: "עצור", teardown: "פרק" },
+      name: { start: "הפעלה", stop: "עצירה", teardown: "פירוק" },
+      live: { start: "מופעל…", stop: "נעצר…", teardown: "מפורק…" },
+      status: {
+        queued: "{{action}} התבקשה על ידי {{by}}: ממתינה ל-Dagster…",
+        running: "{{action}} התבקשה על ידי {{by}}: רצה…",
+        done: "{{action}} הסתיימה {{when}}.",
+        failed: "{{action}} נכשלה {{when}}",
+      },
+      refused: "לא ניתן היה לבקש זאת",
+      confirmTitle: "לפרק את מופע {{n}} ({{key}})?",
+      confirmMessage: "‏./stack teardown --instance {{n}} מסיר את כל מה שמופע {{n}} יצר (קונטיינרים, volumes, נתונים, קבצים), מלבד הלוגים שלו. אי אפשר לבטל זאת.",
+      cancel: "ביטול",
+      showLog: "הצג את הלוג",
+      reloadLog: "קרא את הלוג שוב",
+      logError: "לא ניתן היה לטעון את הלוג.",
+      logTruncated: "64 ה-KiB האחרונים שלו:",
+      logEmpty: "(ריק)",
     },
     fields: { worktree: "עץ עבודה", branch: "ענף", home: "תיקיית המופע", owner: "נתפס על ידי", urls: "כתובות", checked: "נקרא ב" },
   },

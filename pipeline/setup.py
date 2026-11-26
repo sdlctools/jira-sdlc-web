@@ -9,6 +9,7 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 | ``statuscheck`` | a queued ``StatusCheck`` | ``statuscheck.sh`` per role in the project's checkout (``core.statuscheck.run_check``) |
 | ``sync_project`` | a registered project with no sync yet | git, then Jira (with a key), then its Claude Code conversations |
 | ``setup_action`` | a queued ``SetupAction`` | a step a human confirmed: the base branch, the workflow trial (``core.setup_actions.run_action``) |
+| ``instance_op`` | a queued ``InstanceOp`` | start, stop or tear down an instance (``core.instance_ops.run_op``): ``./stack <action> --instance N`` |
 | ``sync_instances_project`` | a refresh asked from the Instances tab (``Project.instances_requested_at``) | git, then the project's instances (``core.instances``) |
 | ``setup_run`` | a queued ``SetupRun`` | a plugin skill run headless, ``jst-survey`` or ``jst-stack`` (``core.setup_runs.run_setup``): minutes, not seconds, but no human waits inside it |
 """
@@ -98,6 +99,21 @@ def sync_one_project_instances(context: OpExecutionContext) -> dict:
     return result
 
 
+@op(config_schema={"op_id": int})
+def run_instance_op(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.instance_ops import run_op
+
+    result = run_op(context.op_config["op_id"])
+    context.log.info(str(result))
+    return result
+
+
+@job(tags={"jsw/kind": "instance-op"})
+def instance_op():
+    run_instance_op()
+
+
 @job(tags={"jsw/kind": "sync-instances"})
 def sync_instances_project():
     sync_one_project_instances()
@@ -123,13 +139,13 @@ def sync_project():
     sync_one_project()
 
 
-@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run, sync_instances_project], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
+@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run, sync_instances_project, instance_op], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
 def setup_queue(context: SensorEvaluationContext):
     django_env.setup()
     from django.db import close_old_connections
     from django.db.models import F, Q
 
-    from core.models import Project, SetupAction, SetupRun, StatusCheck
+    from core.models import InstanceOp, Project, SetupAction, SetupRun, StatusCheck
 
     close_old_connections()
     try:
@@ -147,6 +163,11 @@ def setup_queue(context: SensorEvaluationContext):
             yield RunRequest(
                 run_key=f"setup-run-{run_id}", job_name="setup_run",
                 run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},
+            )
+        for op_id in InstanceOp.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
+            yield RunRequest(
+                run_key=f"instance-op-{op_id}", job_name="instance_op",
+                run_config={"ops": {"run_instance_op": {"config": {"op_id": op_id}}}},
             )
         # A refresh asked for and not done since: one launch per request (its time is in the key).
         asked = Project.objects.filter(instances_requested_at__isnull=False).filter(

@@ -48,6 +48,28 @@ export type InstanceState = "running" | "stopped" | "absent" | "stale" | "no_sta
 /** `shares_n`: other worktrees of the project map to the same N; `held`: N's owner is another checkout. */
 export type InstanceConflict = { kind: "shares_n"; with: string[] } | { kind: "held"; with: string };
 
+export type InstanceAction = "start" | "stop" | "teardown";
+
+/** One start, stop or teardown asked for from the Instances tab (slice 5b), run by Dagster. */
+export type InstanceOp = {
+  id: number;
+  action: InstanceAction;
+  status: "queued" | "running" | "done" | "failed";
+  requested_by: string;
+  prior_state: string;
+  created: string;
+  started: string | null;
+  finished: string | null;
+  exit_code: number | null;
+  /** The stack's `::step-failed::` marker: the step a failed op stopped at. */
+  failed_step: string;
+  error: string;
+  urls: Record<string, string>;
+  has_log: boolean;
+};
+
+export type InstanceOpLog = { text: string; truncated: boolean; error?: string };
+
 export type Instance = {
   id: number;
   kind: "issue" | "playground";
@@ -63,6 +85,9 @@ export type Instance = {
   conflicts: InstanceConflict[];
   urls: Record<string, string>;
   checked_at: string;
+  last_op: InstanceOp | null;
+  /** Why each action can't be asked for now ("" = it can), as the server decides. */
+  refusals: Record<InstanceAction, string>;
 };
 
 /** A project's instances as last read, and whether a refresh a human asked for is still waiting. */

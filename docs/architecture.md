@@ -85,7 +85,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
 | `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2), `owner`, `home`, the status report, `conflicts`, `urls` | a read model (slice 5a); the ops of 5b add what the app asked for. Promoting a playground fills `issue_key` and the branch |
-| `InstanceOp` | `instance`, `action`, `status`, `dagster_run_id`, `log_path` | one short run per action |
+| `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `instance` (nullable), `skill`, `issue_key`, `args`, `session_id` (chosen by us, `--session-id`), `status` | one skill invocation; the session id makes the run ↔ conversation link exact |
 | `RunTurn` | `run`, `number`, `prompt`, `status`, `stream_path`, `pid`, `heartbeat_at`, `usage` | one `claude -p` call; turn 2+ is `--resume <session_id>` with your reply |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
@@ -340,7 +340,8 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
    `permit_mcp`; setup runs are the first user.
 5. **Instances** (onboarding slice 5): `instance_op`, the resource check, the
    instances page, the sweep. *Reordered 2026-11-24: runs before instances.*
-   *5a built 2026-11-26 (JSW-6): the rows and the Instances tab, read only.*
+   *5a built 2026-11-26 (JSW-6): the rows and the Instances tab, read only. 5b built 2026-11-26
+   (JSW-7): start, stop and teardown from the tab.*
 6. **Flow board**: playgrounds and issues together, next actions from the
    plugin's scripts, Promote to issue (needs JST-330).
 7. **Decisions**: permission cards, a "running now" strip, notifications.
