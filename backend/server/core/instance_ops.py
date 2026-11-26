@@ -68,7 +68,7 @@ TIMEOUT_S = {"start": 900, "stop": 300, "teardown": 600, "wipe": 600}
 # Each git or repos.sh step of a wipe: under RUNNING_LOST_AFTER, since only the teardown beats.
 WIPE_STEP_TIMEOUT_S = 90
 HEARTBEAT_S = 10.0
-# A queued op Dagster never took, or a running one whose heartbeat stopped: taken as lost.
+# A queued op Dagster never took (or stopped holding), or a running one whose heartbeat stopped: lost.
 QUEUED_LOST_AFTER = timedelta(minutes=10)
 RUNNING_LOST_AFTER = timedelta(minutes=2)
 TAIL_BYTES = 256 * 1024
@@ -141,9 +141,18 @@ def live_op(instance: Instance) -> InstanceOp | None:
     return instance.ops.filter(status__in=["queued", "running"]).order_by("-created").first()
 
 
+def note_held(op_ids: list[int]) -> int:
+    """The sensor found Dagster holding these ops' runs (JSW-18): their queued clock restarts."""
+    if not op_ids:
+        return 0
+    return InstanceOp.objects.filter(pk__in=op_ids, status="queued").update(dagster_seen_at=timezone.now())
+
+
 def _lost(op: InstanceOp, now) -> str:
-    if op.status == "queued" and now - op.created > QUEUED_LOST_AFTER:
-        return f"never started within {QUEUED_LOST_AFTER.seconds // 60} min (is Dagster running?)"
+    from .setup_runs import queued_lost
+
+    if op.status == "queued":
+        return queued_lost(op.created, op.dagster_seen_at, now, QUEUED_LOST_AFTER)
     beat = op.heartbeat_at or op.started or op.created
     if op.status == "running" and now - beat > RUNNING_LOST_AFTER:
         return "its run stopped answering (Dagster restarted?)"

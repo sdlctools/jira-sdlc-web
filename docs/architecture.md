@@ -25,9 +25,11 @@ pipelines.
 2. **Django/Postgres is the system of record for the app's own things**:
    registered projects, instances, runs, turns, conversations and usage,
    decisions, events.
-3. **Dagster only executes short steps.** It never holds a human wait (one
-   bounded exception: a permission answer, as in ControlFreak). Long-lived
-   things are rows with their own state; each action on them is one run.
+3. **Dagster runs are steps, not lifecycles.** Long-lived things are rows with
+   their own state; each action on them is one run. A skill run is minutes to
+   hours, and its asks (a question, a permission) hold it while the human
+   answers, up to `JSW_ASK_TIMEOUT_S` (an hour): skill runs have their own
+   slots, so a wait holds only its own checkout (§6, *Pools*).
 4. **The plugin holds the process logic.** Anything a skill also decides
    (which phase a feature is in, what the next action is) comes from the
    plugin's own scripts (`statuscheck.sh`, `repos.sh gate`), not from Python
@@ -109,7 +111,10 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
 - **Follow-up**: "Ask for changes" queues a run that `revises` the last one
   (`--resume`, the same session and checkout) with your note.
 - **Pools**: one main-checkout run per project (a setup step or the assigner), one run per worktree (the executor or the reviewer);
-  Dagster's concurrency limits cap the rest.
+  `queue_run` refuses a second one, and Dagster holds the same line (JSW-18, `pipeline/dagster.yaml`): each run's request is
+  tagged `jsw/checkout` (its worktree, or the project's `repo_path`), one per value, and `jsw/kind=setup-run` caps them at
+  10 on the machine. Instance ops are tagged `jsw/instance`, one per instance; the syncs and checks run one of a kind at a
+  time. A queued row whose Dagster run the sensor still sees waiting isn't expired, however long the queue.
 - **Review** (JSW-17): each issue an assigner run created (`Run.issue_keys`) has a screen,
   `/projects/<slug>/issues/<KEY>`, linked from the assigner's result and from its instance's row.
   It reads the issue live through `jira.sh` (`issue view`, `issue comment list`), the description

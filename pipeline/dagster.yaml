@@ -4,10 +4,29 @@ run_coordinator:
   module: dagster._core.run_coordinator
   class: QueuedRunCoordinator
   config:
-    max_concurrent_runs: 6
+    # 10 skill runs, the 7 one-at-a-time kinds below, and 7 instance ops (JSW-18).
+    max_concurrent_runs: 24
+    # Dagster applies every limit a run's tags match, so the skill runs and the instance ops
+    # (jsw/kind setup-run, instance-op) take their concurrency from keys of their own, and the
+    # one-at-a-time kinds are named one by one: a per-value limit on jsw/kind would hold them to
+    # one too. A new job's kind goes in this list (pipeline/tests/test_definitions.py checks).
     tag_concurrency_limits:
-      # One sync of a kind at a time (sync-git, sync-jira, sync-conversations).
-      - key: "jsw/kind"
+      # One of a kind at a time: the syncs and the onboarding checks.
+      - {key: "jsw/kind", value: "sync-git", limit: 1}
+      - {key: "jsw/kind", value: "sync-jira", limit: 1}
+      - {key: "jsw/kind", value: "sync-conversations", limit: 1}
+      - {key: "jsw/kind", value: "sync-instances", limit: 1}
+      - {key: "jsw/kind", value: "sync-project", limit: 1}
+      - {key: "jsw/kind", value: "statuscheck", limit: 1}
+      - {key: "jsw/kind", value: "setup-action", limit: 1}
+      # Skill runs: 10 on the machine, one per checkout (a worktree, or a project's main checkout).
+      - {key: "jsw/kind", value: "setup-run", limit: 10}
+      - key: "jsw/checkout"
+        value:
+          applyLimitPerUniqueValue: true
+        limit: 1
+      # Instance ops: one per instance, the instances side by side.
+      - key: "jsw/instance"
         value:
           applyLimitPerUniqueValue: true
         limit: 1
