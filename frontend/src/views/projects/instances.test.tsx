@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
-import type { Instance, Instances, Project } from "../../api/types";
+import type { Instance, InstanceOp, Instances, Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
 
@@ -14,6 +14,8 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   listProjects: vi.fn(),
   getInstances: vi.fn(),
   refreshInstances: vi.fn(),
+  requestInstanceOp: vi.fn(),
+  getInstanceOpLog: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
 import * as workspace from "../../api/workspace";
@@ -30,7 +32,14 @@ const PROJECT = {
 const instance = (over: Partial<Instance>): Instance => ({
   id: 1, kind: "issue", worktree_path: "/w/worktree-CTA-1", branch: "feature/CTA-1-a", issue_key: "CTA-1", n: 47,
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
-  status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z", ...over,
+  status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
+  last_op: null, refusals: { start: "", stop: "", teardown: "" }, ...over,
+});
+
+const op = (over: Partial<InstanceOp>): InstanceOp => ({
+  id: 7, action: "start", status: "done", requested_by: "s", prior_state: "absent", created: "2026-11-26T08:00:00Z",
+  started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:01:00Z", exit_code: 0, failed_step: "", error: "", urls: {},
+  has_log: true, ...over,
 });
 
 const INSTANCES: Instances = {
@@ -55,6 +64,8 @@ const setUp = (staff: boolean, data: Instances = INSTANCES) => {
   vi.mocked(workspace.getInstances).mockResolvedValue(data);
 };
 
+// The module mocks keep their calls across tests unless cleared.
+beforeEach(() => vi.clearAllMocks());
 afterEach(() => vi.useRealTimers());
 
 describe("the Instances tab", () => {
@@ -65,6 +76,7 @@ describe("the Instances tab", () => {
     expect(screen.getByRole("tab", { name: "Instances", selected: true })).toBeInTheDocument();
     expect(within(tab).getByRole("heading", { name: "Instances" })).toBeInTheDocument();
     expect(screen.queryByTestId("instances-refresh")).not.toBeInTheDocument(); // read only without staff
+    expect(screen.queryByTestId("instance-CTA-1-actions")).not.toBeInTheDocument();
 
     const one = screen.getByTestId("instance-CTA-1");
     expect(one).toHaveTextContent("47");
@@ -110,6 +122,66 @@ describe("the Instances tab", () => {
     });
     await waitFor(() => expect(screen.queryByTestId("instances-refreshing")).not.toBeInTheDocument());
     expect(button).toBeEnabled();
+  });
+
+  it("starts an instance, follows the op, and links its URLs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const stopped = instance({ state: "absent", status_exit: 1, refusals: { start: "", stop: "", teardown: "" } });
+    setUp(true, { ...INSTANCES, instances: [stopped] });
+    vi.mocked(workspace.requestInstanceOp).mockResolvedValue(op({ status: "queued" }));
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    vi.mocked(workspace.getInstances).mockResolvedValue({ ...INSTANCES, instances: [{ ...stopped, last_op: op({ status: "running", finished: null }) }] });
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(workspace.requestInstanceOp).toHaveBeenCalledWith("cta", 1, "start");
+    expect(await screen.findByTestId("instance-CTA-1-op-live")).toHaveTextContent("Starting…");
+    expect(screen.getByRole("button", { name: "Stop" })).toBeDisabled(); // one op at a time
+
+    const up = instance({ urls: { web: "http://127.0.0.1:20460/chess-trainer-app/" }, last_op: op({}) });
+    vi.mocked(workspace.getInstances).mockResolvedValue({ ...INSTANCES, instances: [up] });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS);
+    });
+    await waitFor(() => expect(screen.queryByTestId("instance-CTA-1-op-live")).not.toBeInTheDocument());
+    expect(screen.getByRole("link", { name: "http://127.0.0.1:20460/chess-trainer-app/" })).toHaveAttribute("rel", "noreferrer");
+    expect(screen.getByTestId("instance-CTA-1-op-line")).toHaveTextContent("Start done");
+  });
+
+  it("asks before a teardown, and says why an action can't be asked for", async () => {
+    const stopped = instance({ state: "stopped", status_exit: 1, refusals: { start: "", stop: "", teardown: "" } });
+    const running = instance({ id: 2, issue_key: "CTA-2", refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs" } });
+    setUp(true, { ...INSTANCES, instances: [stopped, running] });
+    vi.mocked(workspace.requestInstanceOp).mockResolvedValue(op({ action: "teardown", status: "queued" }));
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-2-summary"));
+    const blocked = screen.getByTestId("instance-CTA-2-teardown");
+    expect(blocked).toBeDisabled();
+    expect(blocked.parentElement).toHaveAttribute("title", "stop it first: teardown refuses while a service runs");
+
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    await userEvent.click(screen.getByTestId("instance-CTA-1-teardown"));
+    const dialog = await screen.findByRole("dialog", { name: "Tear down instance 47 (CTA-1)?" });
+    expect(dialog).toHaveTextContent("It can't be undone.");
+    expect(workspace.requestInstanceOp).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Tear down" }));
+    expect(workspace.requestInstanceOp).toHaveBeenCalledWith("cta", 1, "teardown");
+  });
+
+  it("shows a failed op's reason and its log on request, and a refusal as the server said it", async () => {
+    const failed = instance({ state: "stopped", last_op: op({ status: "failed", exit_code: 1, failed_step: "Start the web", error: "./stack start exited 1 at “Start the web”" }) });
+    setUp(true, { ...INSTANCES, instances: [failed] });
+    vi.mocked(workspace.getInstanceOpLog).mockResolvedValue({ text: "::step::Start the web\nboom", truncated: false });
+    vi.mocked(workspace.requestInstanceOp).mockRejectedValue(new ApiError(409, "a start is already queued", { error: "a start is already queued" }));
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    expect(screen.getByTestId("instance-CTA-1-op-failed")).toHaveTextContent("./stack start exited 1 at “Start the web”");
+    await userEvent.click(screen.getByRole("button", { name: "Show the log" }));
+    expect(await screen.findByTestId("instance-CTA-1-op-log")).toHaveTextContent("boom");
+    expect(workspace.getInstanceOpLog).toHaveBeenCalledWith("cta", 1, 7);
+
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(await screen.findByTestId("instance-CTA-1-op-refused")).toHaveTextContent("a start is already queued");
+    await expectNoAxeViolations(screen.getByTestId("instances"));
   });
 
   it("shows a refused read as the server said it", async () => {

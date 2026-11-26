@@ -47,7 +47,7 @@ def home(tmp_path, monkeypatch):
     return h
 
 
-def make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=1\nINSTANCE_MAX=100\n"):
+def make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=1\nINSTANCE_MAX=100\n", stack=STACK):
     """A repo whose development has a stack; DEM-1 and DEM-2 have it, DEM-3 predates it."""
     r = tmp_path / "repo"
     r.mkdir()
@@ -56,7 +56,7 @@ def make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=1\nINSTANCE_MAX=100
     _git(r, "branch", "feature/DEM-3-old")
     (r / "stack.d").mkdir()
     (r / "stack.d" / "resources.conf").write_text(conf)
-    (r / "stack").write_text(STACK)
+    (r / "stack").write_text(stack)
     (r / "stack").chmod(0o755)
     _git(r, "add", ".")
     _git(r, *GIT, "commit", "-q", "-m", "the stack")

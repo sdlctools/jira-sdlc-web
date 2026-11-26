@@ -38,10 +38,25 @@ class WorktreeSerializer(serializers.ModelSerializer):
 
 
 class InstanceSerializer(serializers.ModelSerializer):
+    """An instance, its latest op, and why each action can't be asked for now ("" = it can; slice 5b)."""
+
+    last_op = serializers.SerializerMethodField()
+    refusals = serializers.SerializerMethodField()
+
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
-                  "status_text", "conflicts", "urls", "checked_at"]
+                  "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals"]
+
+    def get_last_op(self, obj):
+        from .instance_ops import op_payload
+
+        return op_payload(obj.ops.order_by("-created").first())
+
+    def get_refusals(self, obj):
+        from .instance_ops import ACTIONS, refusal
+
+        return {action: refusal(obj, action) for action in ACTIONS}
 
 
 class CommitSerializer(serializers.ModelSerializer):

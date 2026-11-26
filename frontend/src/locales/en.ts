@@ -203,7 +203,7 @@ const en = {
   /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
   instances: {
     title: "Instances",
-    intro: "Each issue worktree's instance of the project's ./stack: its number N comes from the issue key, and its state from ./stack status. The app reads them every 15 minutes.",
+    intro: "Each issue worktree's instance of the project's ./stack: its number N comes from the issue key, and its state from ./stack status. The app reads them every 15 minutes; staff can start, stop and tear one down.",
     refresh: "Read them now",
     refreshing: "Reading…",
     refused: "Could not ask for a read",
@@ -237,6 +237,26 @@ const en = {
     conflictDetail: {
       shares_n: "N={{n}} is also the number of {{others}}: only one of them can run. Tear down the other first, or widen INSTANCE_MIN..MAX in stack.d/resources.conf.",
       held: "N={{n}} is claimed by another checkout: {{owner}}.",
+    },
+    op: {
+      do: { start: "Start", stop: "Stop", teardown: "Tear down" },
+      name: { start: "Start", stop: "Stop", teardown: "Teardown" },
+      live: { start: "Starting…", stop: "Stopping…", teardown: "Tearing down…" },
+      status: {
+        queued: "{{action}} asked for by {{by}}: waiting for Dagster…",
+        running: "{{action}} asked for by {{by}}: running…",
+        done: "{{action}} done {{when}}.",
+        failed: "{{action}} failed {{when}}",
+      },
+      refused: "Could not ask for it",
+      confirmTitle: "Tear down instance {{n}} ({{key}})?",
+      confirmMessage: "./stack teardown --instance {{n}} removes everything instance {{n}} made (containers, volumes, data, files), except its logs. It can't be undone.",
+      cancel: "Cancel",
+      showLog: "Show the log",
+      reloadLog: "Read the log again",
+      logError: "The log could not be loaded.",
+      logTruncated: "Its last 64 KiB:",
+      logEmpty: "(empty)",
     },
     fields: { worktree: "Worktree", branch: "Branch", home: "Instance home", owner: "Claimed by", urls: "URLs", checked: "Read at" },
   },

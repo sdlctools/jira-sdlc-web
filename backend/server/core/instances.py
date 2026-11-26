@@ -267,6 +267,8 @@ def sync_project_instances(project: Project) -> dict:
                 row = Instance(project=project, kind="issue", worktree_path=s.worktree_path)
             for name in FIELDS:
                 setattr(row, name, getattr(s, name))
+            if row.state != "running":
+                row.urls = {}  # a start's URLs hold only while it runs
             row.checked_at = now
             row.save()
             if before != row.state:

@@ -1,0 +1,382 @@
+"""Start, stop and tear down an instance from the Instances tab (docs/onboarding.md §6.2; slice 5b, JSW-7).
+
+Adapted from ControlFreak's ``pipeline/instance_ops.py`` (controlfreak@6c535e6): one op per run, an
+environment built from an allow-list, the op's own log, the URLs from the last line.
+
+| action | runs, in the instance's checkout |
+| -- | -- |
+| ``start`` | ``instance.sh claim N --checkout <worktree>`` (a refusal is the op's reason: held, stale, busy, unowned), then ``./stack start --instance N`` |
+| ``stop`` | ``./stack stop --instance N`` |
+| ``teardown`` | ``./stack teardown --instance N`` (the contract refuses, exit 3, while a service runs), then ``instance.sh release N`` if the stack left the claim |
+
+The checkout is the worktree; a stale instance's (its worktree gone) is the main checkout, whose
+stack acts on N alike. Which actions an instance allows is ``refusal``; the human confirms a
+teardown in the UI (D3: teardown stays a human decision).
+
+**What runs, and with what.** The stack gets ``instances.stack_env`` only (never the Dagster
+process's database credentials, Django secrets or tokens), in its own process group, killed on
+its action's timeout. Services the stack starts detach themselves (the contract), so they outlive
+the op. No ``CF_INSTANCE_HOME``/``CF_MAIN_CHECKOUT``: the contract's default home, which
+``instance.sh`` and the executor use too.
+
+**Committed scripts only** (ControlFreak's SEC-016): a start is refused while ``stack`` or
+``stack.d/`` differ from the worktree's commit, so what runs is what a PR would show.
+
+**The log.** ``<home>/logs/jsw-<action>-<YYYYmmdd-HHMMSS>.log``, created ``0600`` (never through a
+symlink), stdout and stderr together. Afterwards the values of secret-named keys
+(``*PASSWORD*``, ``*SECRET*``, ``*TOKEN*``, ``*_KEY``) in the env files the stack keeps in the home
+are replaced with ``***``. The app never reads the project's ``.jst/…local.env``.
+
+After the commands, the instance is read again (``instances.read_instance``) so the tab shows
+what ``./stack status`` says now. Every status change emits an event (``instance_op.*``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import subprocess
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from django.db import transaction
+from django.utils import timezone
+
+from . import instances
+from .events import emit
+from .instances import has_stack, instance_sh, read_instance, resources_conf, stack_env
+from .models import Instance, InstanceOp
+from .worker_proc import run_in_group
+
+ACTIONS = ("start", "stop", "teardown")
+TIMEOUT_S = {"start": 900, "stop": 300, "teardown": 600}
+HEARTBEAT_S = 10.0
+# A queued op Dagster never took, or a running one whose heartbeat stopped: taken as lost.
+QUEUED_LOST_AFTER = timedelta(minutes=10)
+RUNNING_LOST_AFTER = timedelta(minutes=2)
+TAIL_BYTES = 256 * 1024
+LOG_READ_BYTES = 64 * 1024
+STEP_FAILED_RE = re.compile(r"^::step-failed::(.+?)(?: \(exit \d+\))?\s*$", re.M)
+SECRET_KEY_RE = re.compile(r"PASSWORD|SECRET|TOKEN|_KEY$|^KEY$|CREDENTIAL|PRIVATE", re.I)
+ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+
+
+class OpRefused(Exception):
+    pass
+
+
+class OpError(Exception):
+    """The op can't go on; the message is its reason."""
+
+    def __init__(self, message, **fields):
+        super().__init__(message)
+        self.fields = fields
+
+
+# --- what an instance allows ---------------------------------------------------------------------
+
+
+def checkout_for(instance: Instance) -> str:
+    """Where the stack runs for ``instance``: its worktree, else (stale) the main checkout; "" when neither has one."""
+    if os.path.isdir(instance.worktree_path) and has_stack(instance.worktree_path):
+        return instance.worktree_path
+    if instance.state == "stale" and has_stack(instance.project.repo_path):
+        return instance.project.repo_path
+    return ""
+
+
+def refusal(instance: Instance, action: str) -> str:
+    """Why ``action`` can't be asked for now ("" when it can)."""
+    if action not in ACTIONS:
+        return f"unknown action {action!r}"
+    if instance.n is None:
+        return "this worktree's N isn't known"
+    if not checkout_for(instance):
+        return "this worktree has no ./stack (its branch predates the project's stack)"
+    if action == "start" and instance.state == "stale":
+        return "its worktree is gone: tear it down"
+    if action == "teardown" and instance.state == "running":
+        return "stop it first: teardown refuses while a service runs"
+    return ""
+
+
+def live_op(instance: Instance) -> InstanceOp | None:
+    return instance.ops.filter(status__in=["queued", "running"]).order_by("-created").first()
+
+
+def _lost(op: InstanceOp, now) -> str:
+    if op.status == "queued" and now - op.created > QUEUED_LOST_AFTER:
+        return f"never started within {QUEUED_LOST_AFTER.seconds // 60} min (is Dagster running?)"
+    beat = op.heartbeat_at or op.started or op.created
+    if op.status == "running" and now - beat > RUNNING_LOST_AFTER:
+        return "its run stopped answering (Dagster restarted?)"
+    return ""
+
+
+def queue_op(instance: Instance, action: str, *, by: str) -> InstanceOp:
+    """A new queued op, or :class:`OpRefused` (the action not allowed now, another op live)."""
+    with transaction.atomic():
+        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        now = timezone.now()
+        for op in instance.ops.filter(status__in=["queued", "running"]):
+            reason = _lost(op, now)
+            if not reason:
+                raise OpRefused(f"a {op.action} is already {op.status}")
+            op.status, op.finished, op.error = "failed", now, reason
+            op.save(update_fields=["status", "finished", "error"])
+            emit("instance_op.finished", op, {"action": op.action, "status": "failed", "error": reason})
+        if reason := refusal(instance, action):
+            raise OpRefused(reason)
+        op = InstanceOp.objects.create(instance=instance, action=action, requested_by=by[:40],
+                                       prior_state=instance.state)
+        emit("instance_op.queued", op, {"action": action, "key": instance.issue_key, "n": instance.n, "by": by})
+    return op
+
+
+# --- running it --------------------------------------------------------------------------------
+
+
+def stack_changes(checkout: str) -> list[str] | None:
+    """Files of ``stack`` and ``stack.d/`` that differ from the checkout's commit (changed, staged,
+    deleted or new); ``None`` when git can't tell. Read-only: no external diff or textconv runs."""
+    result = subprocess.run(
+        ["git", "--literal-pathspecs", "-C", checkout, "status", "--porcelain", "-z", "--untracked-files=all",
+         "--", "stack", "stack.d"],
+        capture_output=True, text=True, env={**stack_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"},
+    )
+    if result.returncode != 0:
+        return None
+    return [entry[3:] for entry in result.stdout.split("\0") if len(entry) > 3]
+
+
+def _private_dir(path: Path, what: str) -> None:
+    """Create ``path`` ``0700`` when missing; refuse a symlink or a non-directory (``lstat``, never followed)."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        mode = os.lstat(path).st_mode
+    if stat.S_ISLNK(mode):
+        raise OpError(f"{what} is a symlink: {path}")
+    if not stat.S_ISDIR(mode):
+        raise OpError(f"{what} is not a directory: {path}")
+
+
+def open_log(home: str, action: str) -> tuple[int, Path]:
+    if not home:
+        raise OpError("the instance has no home (instance.sh owner gave none)")
+    logs = Path(home) / "logs"
+    _private_dir(Path(home), "the instance home")
+    _private_dir(logs, "the instance's logs")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for n in range(1, 100):
+        path = logs / f"jsw-{action}-{stamp}{'' if n == 1 else f'-{n}'}.log"
+        try:
+            return os.open(path, flags, 0o600), path
+        except FileExistsError:
+            continue
+    raise OpError(f"no free log file name in {logs}")
+
+
+def secret_values(home: str) -> list[str]:
+    """Values of secret-named keys in the env files the stack keeps in the instance home."""
+    values = set()
+    try:
+        entries = [e for e in os.scandir(home) if e.is_file(follow_symlinks=False)
+                   and (e.name.endswith(".env") or e.name in ("env", ".env") or e.name.startswith(".env."))]
+    except OSError:
+        return []
+    for entry in entries:
+        try:
+            text = Path(entry.path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if (m := ENV_LINE_RE.match(line)) and SECRET_KEY_RE.search(m.group(1)):
+                value = m.group(2).strip().strip("'\"")
+                if len(value) >= 6:
+                    values.add(value)
+    return sorted(values, key=len, reverse=True)
+
+
+def scrub_log(path: Path, home: str) -> None:
+    secrets = secret_values(home)
+    if not secrets:
+        return
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    scrubbed = text
+    for secret in secrets:
+        scrubbed = scrubbed.replace(secret, "***")
+    if scrubbed != text:
+        path.write_text(scrubbed, encoding="utf-8")
+
+
+def read_tail(path: Path, size: int = TAIL_BYTES) -> str:
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, fh.tell() - size))
+        return fh.read().decode("utf-8", errors="replace")
+
+
+def parse_urls(output: str) -> dict:
+    """The ``urls`` of the last line that parses as ``{"urls": {...}}``: only label → http(s) URL pairs."""
+    for line in reversed(output.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("urls"), dict):
+            return {str(k): v for k, v in data["urls"].items()
+                    if isinstance(v, str) and re.match(r"^https?://[^\s]+$", v)}
+    return {}
+
+
+def failed_step(output: str) -> str:
+    found = STEP_FAILED_RE.findall(output)
+    return found[-1].strip()[:300] if found else ""
+
+
+def execute(op: InstanceOp) -> dict:
+    """Run the op's commands; its finish fields, or :class:`OpError`."""
+    instance, action = op.instance, op.action
+    if reason := refusal(instance, action):
+        raise OpError(reason)
+    checkout = checkout_for(instance)
+    conf = resources_conf(checkout, instance.project.repo_path)
+    n = str(instance.n)
+    home = instance.home
+    if action == "start":
+        changed = stack_changes(checkout)
+        if changed is None:
+            raise OpError(f"can't read the worktree's state: {checkout}")
+        if changed:
+            shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+            raise OpError(f"the stack's files differ from the worktree's commit ({shown}): only committed scripts run; "
+                          f"commit them, or discard with git -C {checkout} restore --staged --worktree -- stack stack.d")
+        code, values, err = instance_sh(checkout, "claim", n, "--checkout", instance.worktree_path, "--conf", conf)
+        if code != 0:
+            said = err or " ".join(f"{k}={v}" for k, v in values.items()) or f"exit {code}"
+            raise OpError(f"instance.sh claim refused N={n}: {said}")
+        home = values.get("home", home)
+    fd, log_path = open_log(home, action)
+
+    def heartbeat() -> bool:
+        return InstanceOp.objects.filter(pk=op.pk, status="running").update(heartbeat_at=timezone.now()) == 1
+
+    with os.fdopen(fd, "wb") as log:
+        result = run_in_group(
+            [str(Path(checkout) / "stack"), action, "--instance", n],
+            timeout_s=TIMEOUT_S[action], heartbeat=heartbeat, heartbeat_s=HEARTBEAT_S,
+            cwd=checkout, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+        )
+    output = read_tail(log_path)  # the URLs are read before scrubbing: they are what the stack shows
+    scrub_log(log_path, home)
+    fields = {"log_path": str(log_path), "exit_code": result.exit_code, "failed_step": failed_step(output)}
+    if result.timed_out:
+        raise OpError(f"./stack {action} timed out after {TIMEOUT_S[action]} s", **fields)
+    if result.stopped:
+        raise OpError(f"./stack {action} stopped: the op ended elsewhere", **fields)
+    if result.exit_code != 0:
+        why = {3: " (a service still runs)", 2: " (refused: a bad --instance or environment)"}.get(result.exit_code, "")
+        step = f" at “{fields['failed_step']}”" if fields["failed_step"] else ""
+        raise OpError(f"./stack {action} exited {result.exit_code}{why}{step}", **fields)
+    if action == "teardown":
+        code, values, _ = instance_sh(checkout, "owner", n, "--conf", conf)
+        owner = values.get("owner", "none")
+        if code == 0 and owner != "none" and os.path.realpath(owner) == os.path.realpath(instance.worktree_path):
+            instance_sh(checkout, "release", n, "--conf", conf)
+    return {**fields, "urls": parse_urls(output) if action == "start" else {}}
+
+
+def run_op(op_id: int) -> dict:
+    """Run a queued op once (one no longer queued is left alone); its summary."""
+    with transaction.atomic():
+        op = InstanceOp.objects.select_for_update().select_related("instance__project").filter(pk=op_id).first()
+        if op is None or op.status != "queued":
+            return {"skipped": True}
+        op.status, op.started = "running", timezone.now()
+        op.heartbeat_at = op.started
+        op.save(update_fields=["status", "started", "heartbeat_at"])
+        emit("instance_op.started", op, {"action": op.action})
+    try:
+        fields, error = execute(op), ""
+    except OpError as exc:
+        fields, error = exc.fields, str(exc)
+    except Exception as exc:  # the row must finish
+        fields, error = {}, f"{type(exc).__name__}: {exc}"
+    instance = op.instance
+    seen = None
+    try:
+        seen = read_instance(instance.project, instance.worktree_path, instance.branch, instance.issue_key) \
+            if instance.state != "stale" else None
+    except Exception:  # noqa: BLE001 - the op's outcome is kept even when the read fails
+        seen = None
+    with transaction.atomic():
+        op = InstanceOp.objects.select_for_update().filter(pk=op.pk).first()
+        if op is None or op.status != "running":  # gone with its worktree's row, or ended elsewhere
+            return {"skipped": True}
+        op.status, op.error, op.finished = ("failed" if error else "done"), error[:2000], timezone.now()
+        for name in ("log_path", "exit_code", "failed_step", "urls"):
+            if name in fields:
+                setattr(op, name, fields[name])
+        op.save()
+        row = Instance.objects.select_for_update().get(pk=instance.pk)
+        before = row.state
+        if seen is not None:
+            for name in instances.FIELDS:
+                if name != "conflicts":
+                    setattr(row, name, getattr(seen, name))
+            row.checked_at = timezone.now()
+        elif op.action == "teardown" and not error:
+            row.state = "absent"
+        if op.action == "start" and not error:
+            row.urls = op.urls
+        elif row.state != "running":
+            row.urls = {}
+        row.save()
+        summary = {"action": op.action, "status": op.status, "error": op.error}
+        emit("instance_op.finished", op, summary)
+        if row.state != before:
+            emit("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state})
+    return summary
+
+
+# --- reading ------------------------------------------------------------------------------------
+
+
+def op_payload(op: InstanceOp | None) -> dict | None:
+    if op is None:
+        return None
+    return {
+        "id": op.pk, "action": op.action, "status": op.status, "requested_by": op.requested_by,
+        "prior_state": op.prior_state, "created": op.created, "started": op.started, "finished": op.finished,
+        "exit_code": op.exit_code, "failed_step": op.failed_step, "error": op.error, "urls": op.urls,
+        "has_log": bool(op.log_path),
+    }
+
+
+def read_log(op: InstanceOp) -> dict:
+    """The op's log (its last ``LOG_READ_BYTES``), as scrubbed on disk."""
+    if not op.log_path:
+        return {"text": "", "truncated": False}
+    path = Path(op.log_path)
+    try:
+        size = os.lstat(path).st_size
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            return {"text": "", "truncated": False, "error": "the log is a symlink"}
+        return {"text": read_tail(path, LOG_READ_BYTES), "truncated": size > LOG_READ_BYTES}
+    except OSError:
+        return {"text": "", "truncated": False, "error": "the log is gone"}

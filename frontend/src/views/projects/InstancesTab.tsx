@@ -1,25 +1,35 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
+import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import { refusalText } from "../../api/client";
-import type { Instance, InstanceConflict, Instances, InstanceState } from "../../api/types";
-import { getInstances, refreshInstances } from "../../api/workspace";
+import type { Instance, InstanceAction, InstanceConflict, InstanceOp, InstanceOpLog, Instances, InstanceState } from "../../api/types";
+import { getInstanceOpLog, getInstances, refreshInstances, requestInstanceOp } from "../../api/workspace";
+import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { ExpandableRow, KeyValueList, type ExpandableRowTone } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
 import { useLoad } from "../shared/useLoad";
 
-/** How often a refresh that is still waiting is asked about again. */
+/** How often the tab asks again while a read or an op is still going. */
 export const INSTANCES_POLL_MS = 3000;
 
+const ACTIONS: InstanceAction[] = ["start", "stop", "teardown"];
+const ACTION_ICON: Record<InstanceAction, ReactNode> = {
+  start: <PlayArrowRoundedIcon />,
+  stop: <StopRoundedIcon />,
+  teardown: <DeleteOutlineRoundedIcon />,
+};
 const STATE_BADGE: Record<InstanceState, StateBadgeState> = {
-  running: "running",
+  running: "done",
   stopped: "idle",
   absent: "idle",
   stale: "waiting",
@@ -34,37 +44,43 @@ const STATE_TONE: Record<InstanceState, ExpandableRowTone> = {
   no_stack: "neutral",
   error: "error",
 };
+const opLive = (op: InstanceOp | null) => op !== null && (op.status === "queued" || op.status === "running");
+
+type When = (v: string) => string;
 
 /**
- * **A project's instances** (onboarding slice 5a): each issue worktree's instance of the project's `./stack`, its N
- * from the issue key (the plugin's `instance.sh`), and what `./stack status` said when it was last read. The server
- * reads them every 15 minutes; staff can ask for a read now. Read only: starting and stopping come next (JSW-7).
+ * **A project's instances** (onboarding slices 5a, 5b): each issue worktree's instance of the project's `./stack`, its
+ * N from the issue key (the plugin's `instance.sh`), and what `./stack status` said when it was last read. Staff can
+ * ask for a read now, and start, stop or tear down an instance (Dagster runs the stack; teardown is confirmed first).
+ * While a read or an op is going, the tab asks again.
  */
 export default function InstancesTab({ slug }: { slug: string }) {
   const { t, i18n } = useTranslation();
   const staff = useIsStaff();
   const loaded = useLoad(() => getInstances(slug), `instances:${slug}`);
-  // A newer answer than the first load (a refresh asked for, a poll), kept only for this project.
-  const [latest, setLatestState] = useState<{ slug: string; data: Instances } | null>(null);
-  const setData = (next: Instances) => setLatestState({ slug, data: next });
+  // A newer answer than the first load (a read or an op asked for, a poll), kept only for this project.
+  const [latest, setLatest] = useState<{ slug: string; data: Instances } | null>(null);
   const data = latest?.slug === slug ? latest.data : (loaded.data ?? null);
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const refreshing = data?.refreshing ?? false;
+  const live = refreshing || (data?.instances.some((i) => opLive(i.last_op)) ?? false);
+
+  const reload = () => getInstances(slug).then((next) => setLatest({ slug, data: next }), () => undefined);
 
   useEffect(() => {
-    if (!refreshing) return;
-    const timer = setInterval(() => {
-      getInstances(slug).then((next) => setLatestState({ slug, data: next }), () => undefined);
-    }, INSTANCES_POLL_MS);
+    if (!live) return;
+    const timer = setInterval(() => void reload(), INSTANCES_POLL_MS);
     return () => clearInterval(timer);
-  }, [refreshing, slug]);
+    // `reload` is a fresh closure each render; the poll restarts only when liveness or the project changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, slug]);
 
   const refresh = async () => {
     setBusy(true);
     setRefused(null);
     try {
-      setData(await refreshInstances(slug));
+      setLatest({ slug, data: await refreshInstances(slug) });
     } catch (cause) {
       setRefused(refusalText(cause));
     } finally {
@@ -75,7 +91,7 @@ export default function InstancesTab({ slug }: { slug: string }) {
   if (loaded.error !== undefined && data === null) return <InlineAlert severity="error" testId="instances-error">{t("instances.error")}</InlineAlert>;
   if (data === null) return <LoadingLine testId="instances-loading">{t("instances.loading")}</LoadingLine>;
 
-  const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
+  const when: When = (v) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
 
   return (
     <Box component="section" aria-labelledby="instances-title" data-testid="instances">
@@ -105,19 +121,42 @@ export default function InstancesTab({ slug }: { slug: string }) {
         <Typography sx={{ color: "text.secondary", mt: 1 }} data-testid="instances-empty">{t("instances.empty")}</Typography>
       ) : (
         <Stack sx={{ gap: 1, mt: 1 }}>
-          {data.instances.map((instance) => <InstanceRow key={instance.id} instance={instance} when={when} />)}
+          {data.instances.map((instance) => (
+            <InstanceRow key={instance.id} slug={slug} instance={instance} staff={staff} when={when} onChanged={() => void reload()} />
+          ))}
         </Stack>
       )}
     </Box>
   );
 }
 
-function InstanceRow({ instance, when }: { instance: Instance; when: (v: string) => string }) {
+type RowProps = { slug: string; instance: Instance; staff: boolean; when: When; onChanged: () => void };
+
+function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState<InstanceAction | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
   const testId = `instance-${instance.issue_key || instance.id}`;
   const urls = Object.entries(instance.urls);
-  const conflictTone: ExpandableRowTone | null = instance.conflicts.length > 0 ? "warning" : null;
+  const op = instance.last_op;
+  const running = opLive(op);
+
+  const ask = async (action: InstanceAction) => {
+    setAsking(action);
+    setRefused(null);
+    try {
+      await requestInstanceOp(slug, instance.id, action);
+      onChanged();
+    } catch (cause) {
+      setRefused(refusalText(cause));
+    } finally {
+      setAsking(null);
+      setConfirming(false);
+    }
+  };
+
   return (
     <ExpandableRow
       badge={instance.n ?? "?"}
@@ -125,19 +164,49 @@ function InstanceRow({ instance, when }: { instance: Instance; when: (v: string)
       meta={
         <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
           <StateBadge state={STATE_BADGE[instance.state]} label={t(`instances.state.${instance.state}`)} size="small" testId={`${testId}-state`} />
+          {running && op !== null && (
+            <StateBadge state={op.status === "queued" ? "waiting" : "running"} label={t(`instances.op.live.${op.action}`)} size="small" testId={`${testId}-op-live`} />
+          )}
           {instance.conflicts.map((c) => (
             <StateBadge key={c.kind} state="waiting" label={t(`instances.conflict.${c.kind}`)} size="small" testId={`${testId}-conflict-${c.kind}`} />
           ))}
         </Stack>
       }
       preview={<span dir="ltr">{instance.branch || instance.worktree_path}</span>}
-      tone={conflictTone ?? STATE_TONE[instance.state]}
+      tone={instance.conflicts.length > 0 ? "warning" : STATE_TONE[instance.state]}
       expanded={open}
       onChange={setOpen}
       testId={testId}
     >
       <Stack sx={{ gap: 1.5 }}>
         <Typography variant="body2" data-testid={`${testId}-explain`}>{t(`instances.explain.${instance.state}`, { n: instance.n })}</Typography>
+        {staff && (
+          <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }} data-testid={`${testId}-actions`}>
+            {ACTIONS.map((action) => {
+              const why = instance.refusals[action];
+              return (
+                <Box component="span" key={action} title={why || undefined}>
+                  <Button
+                    variant={action === "start" ? "contained" : "outlined"}
+                    color={action === "teardown" ? "error" : "primary"}
+                    startIcon={ACTION_ICON[action]}
+                    disabled={why !== "" || running || asking !== null}
+                    onClick={() => (action === "teardown" ? setConfirming(true) : void ask(action))}
+                    data-testid={`${testId}-${action}`}
+                  >
+                    {t(`instances.op.do.${action}`)}
+                  </Button>
+                </Box>
+              );
+            })}
+          </Stack>
+        )}
+        {refused !== null && (
+          <InlineAlert severity="error" title={t("instances.op.refused")} testId={`${testId}-op-refused`}>
+            <span dir="auto">{refused}</span>
+          </InlineAlert>
+        )}
+        {op !== null && <LastOp key={op.id} slug={slug} instance={instance} op={op} when={when} testId={`${testId}-op`} />}
         {instance.conflicts.map((c) => (
           <InlineAlert key={c.kind} severity="warning" testId={`${testId}-conflict-${c.kind}-detail`}>
             <span dir="auto">{conflictText(t, instance, c)}</span>
@@ -145,10 +214,6 @@ function InstanceRow({ instance, when }: { instance: Instance; when: (v: string)
         ))}
         <KeyValueList
           rows={[
-            { id: "worktree", label: t("instances.fields.worktree"), value: instance.worktree_path, dir: "ltr" },
-            { id: "branch", label: t("instances.fields.branch"), value: instance.branch || "—", dir: "ltr" },
-            { id: "home", label: t("instances.fields.home"), value: instance.home || "—", dir: "ltr" },
-            { id: "owner", label: t("instances.fields.owner"), value: instance.owner || t("instances.noOwner"), dir: "ltr" },
             {
               id: "urls",
               label: t("instances.fields.urls"),
@@ -161,6 +226,10 @@ function InstanceRow({ instance, when }: { instance: Instance; when: (v: string)
               ),
               dir: "ltr",
             },
+            { id: "worktree", label: t("instances.fields.worktree"), value: instance.worktree_path, dir: "ltr" },
+            { id: "branch", label: t("instances.fields.branch"), value: instance.branch || "—", dir: "ltr" },
+            { id: "home", label: t("instances.fields.home"), value: instance.home || "—", dir: "ltr" },
+            { id: "owner", label: t("instances.fields.owner"), value: instance.owner || t("instances.noOwner"), dir: "ltr" },
             { id: "checked", label: t("instances.fields.checked"), value: when(instance.checked_at), dir: "ltr" },
           ]}
           testId={`${testId}-facts`}
@@ -170,18 +239,79 @@ function InstanceRow({ instance, when }: { instance: Instance; when: (v: string)
             <Typography variant="subtitle2" component="h4">
               {instance.status_exit === null ? t("instances.reportNoExit") : t("instances.report", { code: instance.status_exit })}
             </Typography>
-            <Box
-              component="pre"
-              dir="ltr"
-              data-testid={`${testId}-report`}
-              sx={{ m: 0, mt: 0.5, fontFamily: "monospace", fontSize: "caption.fontSize", whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 360, overflowY: "auto" }}
-            >
-              {instance.status_text}
-            </Box>
+            <MachineText testId={`${testId}-report`}>{instance.status_text}</MachineText>
           </Box>
         )}
       </Stack>
+      <ConfirmDialog
+        open={confirming}
+        onClose={() => setConfirming(false)}
+        onConfirm={() => void ask("teardown")}
+        title={t("instances.op.confirmTitle", { n: instance.n, key: instance.issue_key })}
+        message={t("instances.op.confirmMessage", { n: instance.n })}
+        confirmLabel={t("instances.op.do.teardown")}
+        cancelLabel={t("instances.op.cancel")}
+        tone="destructive"
+        busy={asking === "teardown"}
+        testId={`${testId}-confirm`}
+      />
     </ExpandableRow>
+  );
+}
+
+/** The instance's latest op: what was asked, how it went, and its log on request. */
+function LastOp({ slug, instance, op, when, testId }: { slug: string; instance: Instance; op: InstanceOp; when: When; testId: string }) {
+  const { t } = useTranslation();
+  const [log, setLog] = useState<InstanceOpLog | null>(null);
+  const [logFailed, setLogFailed] = useState(false);
+  const live = opLive(op);
+  const action = t(`instances.op.name.${op.action}`);
+  const line = live
+    ? t(`instances.op.status.${op.status}`, { action, by: op.requested_by })
+    : t(`instances.op.status.${op.status}`, { action, when: when(op.finished ?? op.created) });
+  const showLog = async () => {
+    setLogFailed(false);
+    try {
+      setLog(await getInstanceOpLog(slug, instance.id, op.id));
+    } catch {
+      setLogFailed(true);
+    }
+  };
+  return (
+    <Box data-testid={testId}>
+      {op.status === "failed" ? (
+        <InlineAlert severity="error" title={line} testId={`${testId}-failed`}>
+          <span dir="auto">{op.error}</span>
+        </InlineAlert>
+      ) : (
+        <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-line`}>{line}</Typography>
+      )}
+      {op.has_log && !live && (
+        <Button size="small" sx={{ mt: 0.5 }} onClick={() => void showLog()} data-testid={`${testId}-show-log`}>
+          {log === null ? t("instances.op.showLog") : t("instances.op.reloadLog")}
+        </Button>
+      )}
+      {logFailed && <InlineAlert severity="error" testId={`${testId}-log-error`}>{t("instances.op.logError")}</InlineAlert>}
+      {log !== null && (
+        <Box sx={{ mt: 0.5 }}>
+          {log.truncated && <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("instances.op.logTruncated")}</Typography>}
+          <MachineText testId={`${testId}-log`}>{log.error ?? (log.text || t("instances.op.logEmpty"))}</MachineText>
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+function MachineText({ children, testId }: { children: string; testId: string }) {
+  return (
+    <Box
+      component="pre"
+      dir="ltr"
+      data-testid={testId}
+      sx={{ m: 0, mt: 0.5, fontFamily: "monospace", fontSize: "caption.fontSize", whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 360, overflowY: "auto" }}
+    >
+      {children}
+    </Box>
   );
 }
 

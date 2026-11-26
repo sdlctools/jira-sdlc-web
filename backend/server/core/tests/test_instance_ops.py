@@ -1,0 +1,181 @@
+"""Slice 5b (JSW-7): start, stop and teardown, with the plugin's real instance.sh and a contract-shaped ./stack."""
+
+import os
+import stat
+import subprocess
+from datetime import timedelta
+
+import pytest
+from django.conf import settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from core.git_sync import sync_project_git
+from core.instance_ops import OpRefused, parse_urls, queue_op, refusal, run_op
+from core.instances import sync_project_instances
+from core.models import Event, Instance, InstanceOp, Project
+from core.tests.test_instances import home, make_repo, staff  # noqa: F401 - fixtures
+
+# Stack contract v1, in miniature: start writes the instance's env file (with a secret) and a
+# service marker in the home, says its URLs on the last line; stop stops; teardown refuses (3)
+# while running and removes the home except its logs. $HOME/fail-start makes start fail at a step.
+STACK = r"""#!/usr/bin/env bash
+verb=$1; n=${3:-0}
+home="$HOME/.local/state/demo/i$n"
+running() { [ "$(cat "$HOME/status-$n" 2>/dev/null)" = 0 ]; }
+case $verb in
+  start)
+    echo "::step::Write the env file" >&2
+    mkdir -p "$home"; printf 'DB_PASSWORD=hunter2-very-secret\nWEB_PORT=2000%s\n' "$n" > "$home/instance.env"
+    echo "using DB_PASSWORD=hunter2-very-secret"
+    if [ -f "$HOME/fail-start" ]; then echo "::step-failed::Start the web (exit 1)" >&2; exit 1; fi
+    mkdir -p "$home/run"; echo 0 > "$HOME/status-$n"; env > "$HOME/start-env"
+    echo '{"urls": {"web": "http://127.0.0.1:2000'"$n"'/", "bad": "javascript:alert(1)"}}' ;;
+  stop) echo 1 > "$HOME/status-$n" ;;
+  teardown)
+    running && { echo "a service still runs" >&2; exit 3; }
+    [ -d "$home" ] && find "$home" -mindepth 1 -maxdepth 1 ! -name logs -exec rm -rf {} + ; true ;;
+  status) running && echo "web up" && exit 0; echo "web down"; exit 1 ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+@pytest.fixture
+def project(tmp_path, home):  # noqa: F811
+    repo = make_repo(tmp_path, stack=STACK)
+    p = Project.objects.create(slug="demo", name="Demo", repo_path=str(repo), jira_key="DEM")
+    sync_project_git(p)
+    sync_project_instances(p)
+    return p
+
+
+def _row(project, key):
+    return Instance.objects.get(project=project, issue_key=key)
+
+
+def _do(instance, action):
+    op = queue_op(instance, action, by="s")
+    run_op(op.pk)
+    op.refresh_from_db()
+    instance.refresh_from_db()
+    return op
+
+
+@pytest.mark.django_db
+def test_start_stop_teardown(project, home):  # noqa: F811
+    one = _row(project, "DEM-1")
+    assert one.state == "absent"
+    start = _do(one, "start")
+    assert start.status == "done", start.error
+    assert one.state == "running"
+    # Only http(s) URLs are kept, from the last line.
+    assert one.urls == start.urls == {"web": f"http://127.0.0.1:2000{one.n}/"}
+    assert one.owner == one.worktree_path  # claimed through instance.sh
+    log = start.log_path
+    assert log.startswith(f"{one.home}/logs/jsw-start-") and stat.S_IMODE(os.stat(log).st_mode) == 0o600
+    text = open(log).read()
+    assert "DB_PASSWORD=***" in text and "hunter2" not in text  # scrubbed by the env file in the home
+    started_env = (home / "start-env").read_text()
+    assert "must-not-leak" not in started_env and "postgres://secret" not in started_env
+
+    assert refusal(one, "teardown") == "stop it first: teardown refuses while a service runs"
+    stop = _do(one, "stop")
+    assert (stop.status, one.state, one.urls) == ("done", "stopped", {})
+
+    down = _do(one, "teardown")
+    assert down.status == "done", down.error
+    assert one.state == "absent"
+    assert sorted(os.listdir(one.home)) == ["logs"] and len(os.listdir(f"{one.home}/logs")) == 3
+    owner = subprocess.run(["bash", str(settings.JSW_INSTANCE_SH), "owner", str(one.n)], cwd=one.worktree_path,
+                           capture_output=True, text=True).stdout
+    assert "owner=none" in owner  # released
+    kinds = list(Event.objects.filter(type__startswith="instance_op.").values_list("type", flat=True))
+    assert kinds.count("instance_op.queued") == 3 and kinds.count("instance_op.finished") == 3
+    assert Event.objects.filter(type="instance.state", payload__to="running").exists()
+
+
+@pytest.mark.django_db
+def test_a_failed_start_says_which_step(project, home):  # noqa: F811
+    (home / "fail-start").write_text("")
+    one = _row(project, "DEM-1")
+    op = _do(one, "start")
+    assert op.status == "failed" and op.exit_code == 1 and op.failed_step == "Start the web"
+    assert op.error == "./stack start exited 1 at “Start the web”"
+    assert one.state == "stopped" and one.urls == {}  # its env file is left in the home
+
+
+@pytest.mark.django_db
+def test_one_op_at_a_time_and_a_lost_one_is_given_up(project):
+    one = _row(project, "DEM-1")
+    op = queue_op(one, "start", by="s")
+    with pytest.raises(OpRefused, match="a start is already queued"):
+        queue_op(one, "stop", by="s")
+    InstanceOp.objects.filter(pk=op.pk).update(created=timezone.now() - timedelta(minutes=11))
+    again = queue_op(one, "start", by="s")
+    op.refresh_from_db()
+    assert op.status == "failed" and "never started" in op.error and again.status == "queued"
+
+
+@pytest.mark.django_db
+def test_only_committed_stack_scripts_run(project, home):  # noqa: F811
+    one = _row(project, "DEM-1")
+    conf = os.path.join(one.worktree_path, "stack.d", "resources.conf")
+    with open(conf, "a") as fh:
+        fh.write("PORT_BASE=1\n")
+    op = _do(one, "start")
+    assert op.status == "failed" and "stack.d/resources.conf" in op.error and "only committed scripts run" in op.error
+    assert not (home / f"status-{one.n}").exists()  # the stack never ran
+    assert one.owner == ""  # nor was N claimed
+
+
+@pytest.mark.django_db
+def test_a_claim_held_by_another_checkout_stops_the_start(project, home, tmp_path):  # noqa: F811
+    one = _row(project, "DEM-1")
+    other = tmp_path / "another"
+    other.mkdir()
+    os.makedirs(one.home)
+    (home / ".local/state/demo" / f"i{one.n}" / "owner").write_text(f"{other}\n")
+    op = _do(one, "start")
+    assert op.status == "failed" and op.error.startswith(f"instance.sh claim refused N={one.n}: instance: N={one.n} is held by")
+    assert op.log_path == ""
+
+
+@pytest.mark.django_db
+def test_what_each_state_allows(project):
+    three = _row(project, "DEM-3")  # its branch predates the stack
+    assert refusal(three, "start").startswith("this worktree has no ./stack")
+    one = _row(project, "DEM-1")
+    assert refusal(one, "start") == refusal(one, "stop") == refusal(one, "teardown") == ""
+    assert refusal(one, "restart") == "unknown action 'restart'"
+    one.state = "stale"
+    assert refusal(one, "start") == "its worktree is gone: tear it down"
+
+
+def test_urls_come_from_the_last_line_that_has_them():
+    out = 'noise\n{"urls": {"web": "http://a/"}}\n{"other": 1}\n'
+    assert parse_urls(out) == {"web": "http://a/"}
+    assert parse_urls('{"urls": {"x": "file:///etc/passwd", "y": 3}}') == {}
+    assert parse_urls("nothing") == {}
+
+
+@pytest.mark.django_db
+def test_the_api_queues_ops_for_staff_and_shows_their_log(project, staff):  # noqa: F811
+    one = _row(project, "DEM-1")
+    url = f"/api/v1/projects/demo/instances/{one.pk}/ops/"
+    assert APIClient().post(url, {"action": "start"}, format="json").status_code == 403
+    assert staff.post(url, {"nope": 1}, format="json").status_code == 400
+    r = staff.post(url, {"action": "start"}, format="json")
+    assert r.status_code == 201 and r.json()["status"] == "queued"
+    r2 = staff.post(url, {"action": "stop"}, format="json")
+    assert r2.status_code == 409 and r2.json()["error"] == "a start is already queued"
+    run_op(r.json()["id"])
+
+    body = APIClient().get("/api/v1/projects/demo/instances/").json()
+    row = next(i for i in body["instances"] if i["issue_key"] == "DEM-1")
+    assert row["last_op"]["status"] == "done" and row["last_op"]["has_log"] is True
+    assert row["refusals"] == {"start": "", "stop": "", "teardown": "stop it first: teardown refuses while a service runs"}
+    log = APIClient().get(f"{url}{r.json()['id']}/log/").json()
+    assert "DB_PASSWORD=***" in log["text"] and log["truncated"] is False
+    other = _row(project, "DEM-2")
+    assert APIClient().get(f"/api/v1/projects/demo/instances/{other.pk}/ops/{r.json()['id']}/log/").status_code == 404
