@@ -267,7 +267,7 @@ const en = {
       none: "The reviewer hasn't run here from the app.",
       run: "Run the reviewer…",
       confirmTitle: "Review {{key}}'s pull request?",
-      confirm: "It reads the pull request's diff and the issue, and posts its verdict on the pull request and the issue. It changes no code.",
+      confirm: "It reads the pull request's diff and the issue, and posts its verdict on the pull request and the issue. Once the member pull requests have merged, a rerun lands them: it commits the member pointers, pushes and opens the workspace's landing pull request.",
       confirmButton: "Review it",
       noteHelp: "What it should look at in particular, in a sentence or two (the skill's notes).",
       ask: "Ask the reviewer…",
