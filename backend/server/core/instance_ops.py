@@ -32,8 +32,9 @@ the op. No ``CF_INSTANCE_HOME``/``CF_MAIN_CHECKOUT``: the contract's default hom
 **Committed scripts only** (ControlFreak's SEC-016): a start is refused while ``stack`` or
 ``stack.d/`` differ from the worktree's commit, so what runs is what a PR would show.
 
-**The log.** ``<home>/logs/jsw-<action>-<YYYYmmdd-HHMMSS>.log``, created ``0600`` (never through a
-symlink), stdout and stderr together. Afterwards the values of secret-named keys
+**The log.** ``<home>/logs/jsw-<action>-<YYYYmmdd-HHMMSS>Z.log`` (the time in UTC, hence the
+``Z``; ``-2``, ``-3``, … after it on a clash), created ``0600`` (never through a symlink), stdout
+and stderr together. Afterwards the values of secret-named keys
 (``*PASSWORD*``, ``*SECRET*``, ``*TOKEN*``, ``*_KEY``) in the env files the stack keeps in the home
 are replaced with ``***``. The app never reads the project's ``.jst/…local.env``.
 
@@ -49,7 +50,7 @@ import re
 import shutil
 import stat
 import subprocess
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from django.conf import settings
@@ -212,7 +213,7 @@ def open_log(home: str, action: str) -> tuple[int, Path]:
 
 def _new_log(logs: Path, name: str) -> tuple[int, Path]:
     _private_dir(logs, "the logs directory")
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")  # UTC, and says so: never the process TZ
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     for n in range(1, 100):
         path = logs / f"{name}-{stamp}{'' if n == 1 else f'-{n}'}.log"
