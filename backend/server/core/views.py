@@ -1,5 +1,11 @@
 """The read API. Reads are open (the stack binds to 127.0.0.1); every human action needs a staff
-session (``auth_views.staff_required_response``): onboarding's are in ``setup_views``."""
+session (``auth_views.staff_required_response``): onboarding's are in ``setup_views``.
+
+| endpoint | who | what |
+| -- | -- | -- |
+| ``GET projects/<slug>/instances/`` | anyone | the issue worktrees' instances as last read, and whether a refresh is waiting (slice 5a) |
+| ``POST projects/<slug>/instances/`` | staff | read them again now (git first): 202, or 200 when a refresh is already waiting |
+"""
 
 import time
 from pathlib import Path
@@ -7,6 +13,7 @@ from pathlib import Path
 from django.conf import settings
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -15,13 +22,15 @@ from rest_framework.views import APIView
 from .models import Commit, Conversation, Event, JiraIssue, Project
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
-from .auth_views import CsrfErrorMixin
+from .auth_views import CsrfErrorMixin, staff_required_response
+from .instances import has_stack, refreshing, request_refresh
 from .transcript import file_transcript
 from .serializers import (
     BranchSerializer,
     CommitSerializer,
     ConversationSerializer,
     EventSerializer,
+    InstanceSerializer,
     JiraIssueSerializer,
     ProjectSerializer,
     WorktreeSerializer,
@@ -43,6 +52,22 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
     def worktrees(self, request, slug=None):
         project = self.get_object()
         return Response(WorktreeSerializer(project.worktrees.all(), many=True).data)
+
+    @action(detail=True, methods=["get", "post"], authentication_classes=[SessionAuthentication])
+    def instances(self, request, slug=None):
+        project = self.get_object()
+        status = 200
+        if request.method == "POST":
+            if (refused := staff_required_response(request)) is not None:
+                return refused
+            status = 202 if request_refresh(project, by=request.user.get_username()) else 200
+        return Response({
+            "has_stack": has_stack(project.repo_path),
+            "synced_at": project.instances_synced_at,
+            "requested_at": project.instances_requested_at,
+            "refreshing": refreshing(project),
+            "instances": InstanceSerializer(project.instances.all(), many=True).data,
+        }, status=status)
 
 
 class CommitViewSet(viewsets.ReadOnlyModelViewSet):

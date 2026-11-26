@@ -9,6 +9,7 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 | ``statuscheck`` | a queued ``StatusCheck`` | ``statuscheck.sh`` per role in the project's checkout (``core.statuscheck.run_check``) |
 | ``sync_project`` | a registered project with no sync yet | git, then Jira (with a key), then its Claude Code conversations |
 | ``setup_action`` | a queued ``SetupAction`` | a step a human confirmed: the base branch, the workflow trial (``core.setup_actions.run_action``) |
+| ``sync_instances_project`` | a refresh asked from the Instances tab (``Project.instances_requested_at``) | git, then the project's instances (``core.instances``) |
 | ``setup_run`` | a queued ``SetupRun`` | a plugin skill run headless, ``jst-survey`` or ``jst-stack`` (``core.setup_runs.run_setup``): minutes, not seconds, but no human waits inside it |
 """
 
@@ -83,6 +84,25 @@ def run_setup_run(context: OpExecutionContext) -> dict:
     return result
 
 
+@op(config_schema={"slug": str})
+def sync_one_project_instances(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.git_sync import sync_project_git
+    from core.instances import sync_project_instances
+    from core.models import Project
+
+    project = Project.objects.get(slug=context.op_config["slug"])
+    git = sync_project_git(project)
+    result = {"git": git, "instances": sync_project_instances(project)}
+    context.log.info(str(result))
+    return result
+
+
+@job(tags={"jsw/kind": "sync-instances"})
+def sync_instances_project():
+    sync_one_project_instances()
+
+
 @job(tags={"jsw/kind": "setup-run"})
 def setup_run():
     run_setup_run()
@@ -103,10 +123,11 @@ def sync_project():
     sync_one_project()
 
 
-@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
+@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run, sync_instances_project], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
 def setup_queue(context: SensorEvaluationContext):
     django_env.setup()
     from django.db import close_old_connections
+    from django.db.models import F, Q
 
     from core.models import Project, SetupAction, SetupRun, StatusCheck
 
@@ -126,6 +147,14 @@ def setup_queue(context: SensorEvaluationContext):
             yield RunRequest(
                 run_key=f"setup-run-{run_id}", job_name="setup_run",
                 run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},
+            )
+        # A refresh asked for and not done since: one launch per request (its time is in the key).
+        asked = Project.objects.filter(instances_requested_at__isnull=False).filter(
+            Q(instances_synced_at__isnull=True) | Q(instances_synced_at__lt=F("instances_requested_at")))
+        for pk, slug, at in asked.values_list("pk", "slug", "instances_requested_at"):
+            yield RunRequest(
+                run_key=f"instances-{pk}-{int(at.timestamp() * 1000)}", job_name="sync_instances_project",
+                run_config={"ops": {"sync_one_project_instances": {"config": {"slug": slug}}}},
             )
         # Registered here and never synced (an imported project has its history already).
         for pk, slug in Project.objects.filter(synced_at__isnull=True, imported_at__isnull=True).values_list("pk", "slug"):

@@ -1,0 +1,304 @@
+"""A project's instances, read from its issue worktrees (docs/onboarding.md §5, §6.2; slice 5a, JSW-6).
+
+The worktrees come from the git sync (``Worktree`` rows); everything about an instance comes from
+the plugin and the project's own stack, never decided here:
+
+| fact | from |
+| -- | -- |
+| the issue key | the worktree's branch (``feature/<KEY>-…``), else its directory name |
+| ``n`` | ``instance.sh number <KEY>``, in the worktree (as the executor runs it) |
+| ``owner``, ``home`` | ``instance.sh owner <N>`` |
+| stale claims | ``instance.sh list``, in the main checkout: an owner that no longer exists |
+| ``state`` | the exit code of ``./stack status --instance N`` in the worktree (stack contract v1: 0 only when every service answers), then whether the instance home holds more than logs |
+
+``instance.sh`` reads the worktree's ``stack.d/resources.conf``, else the main checkout's, so a
+worktree whose branch predates the stack still gets its N (and the state ``no_stack``).
+
+**What runs, and with what.** ``./stack status`` is the project's own code: it gets an environment
+built from an allow-list (``stack_env``), never the Dagster process's (its database credentials,
+Django secrets and tokens), in its own session so a timeout kills what it started. The stack
+contract's optional ``CF_INSTANCE_HOME``/``CF_MAIN_CHECKOUT`` are not set: the stack, the executor
+and ``instance.sh`` then agree on the home (``~/.local/state/<NAME_PREFIX>/i<N>``).
+
+**When.** ``sync_project_instances`` runs every 15 minutes after the git sync (``pipeline/sync.py``)
+and when a human asks from the Instances tab (``request_refresh``: the ``setup_queue`` sensor
+launches ``sync_instances_project``, which syncs git first). Never on a page request: ``status``
+waits for services to answer.
+
+The rows are replaced in one transaction; a new instance or a changed state emits
+``instance.state``, a worktree gone emits ``instance.gone``.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from .events import emit
+from .models import Instance, Project
+
+# Process basics passed through to a stack when set; nothing else is (ControlFreak's
+# pipeline/instance_ops.py PASSTHROUGH_ENV, controlfreak@6c535e6).
+PASSTHROUGH_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SHELL", "XDG_RUNTIME_DIR", "DOCKER_HOST")
+DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+STATUS_TIMEOUT_S = 60
+SCRIPT_TIMEOUT_S = 30
+STATUS_TEXT_MAX = 4000
+# A refresh asked this long ago and still not done is taken as lost (Dagster down): ask again.
+REFRESH_STALE_AFTER = timedelta(minutes=10)
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+class InstanceSyncError(RuntimeError):
+    pass
+
+
+@dataclass
+class Seen:
+    """One instance as read, before it becomes a row."""
+
+    worktree_path: str
+    branch: str = ""
+    issue_key: str = ""
+    n: int | None = None
+    state: str = "error"
+    owner: str = ""
+    home: str = ""
+    status_exit: int | None = None
+    status_text: str = ""
+    conflicts: list = field(default_factory=list)
+
+
+# --- running things -----------------------------------------------------------------------------
+
+
+def stack_env(base=None) -> dict[str, str]:
+    """The environment a stack (or instance.sh) gets: the allow-list from ``base``, nothing else."""
+    base = os.environ if base is None else base
+    env = {key: base[key] for key in PASSTHROUGH_ENV if base.get(key)}
+    env.setdefault("PATH", DEFAULT_PATH)
+    return env
+
+
+def _run(argv: list[str], cwd: str, timeout: int) -> tuple[int | None, str, str]:
+    """``(exit code, stdout, stderr)``; the exit code is None on a timeout (the group is killed)."""
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=stack_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+    except OSError as exc:
+        return 127, "", str(exc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, err = proc.communicate()
+        return None, out, err
+    return proc.returncode, out, err
+
+
+def instance_sh(cwd: str, *args: str) -> tuple[int | None, dict[str, str], str]:
+    """``instance.sh <args>``: its exit code, its ``key=value`` lines, its stderr."""
+    code, out, err = _run(["bash", str(settings.JSW_INSTANCE_SH), *args], cwd, SCRIPT_TIMEOUT_S)
+    values = {}
+    for line in out.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key.strip()] = value.strip()
+    return code, values, err.strip()
+
+
+def _clean(text: str) -> str:
+    text = ANSI_RE.sub("", text).strip()
+    return text if len(text) <= STATUS_TEXT_MAX else "…" + text[-STATUS_TEXT_MAX:]
+
+
+# --- the facts ----------------------------------------------------------------------------------
+
+
+def issue_key_of(project: Project, branch: str, path: str) -> str:
+    """The project's issue key a worktree is for, by the plugin's names (jira-api-reference.md, branch
+    naming): its branch is ``feature/<KEY>-<slug>`` or ``hotfix/<KEY>-<slug>``. Only a worktree
+    without a branch (a stale claim's owner) is read by its directory, ``worktree-<KEY>``. Another
+    tool's worktree of the same project (ControlFreak's ``cf/<KEY>``) is not an issue worktree."""
+    if not project.jira_key:
+        return ""
+    key = rf"({re.escape(project.jira_key)}-\d+)"
+    m = re.match(rf"(?:feature|hotfix)/{key}(?:-|$)", branch) if branch else re.fullmatch(rf"worktree-{key}", Path(path).name)
+    return m.group(1) if m else ""
+
+
+def resources_conf(checkout: str, main: str) -> str:
+    """The ``resources.conf`` instance.sh reads for ``checkout``: its own, else the main checkout's."""
+    for root in (checkout, main):
+        conf = Path(root) / "stack.d" / "resources.conf"
+        if conf.is_file():
+            return str(conf)
+    return ""
+
+
+def has_stack(checkout: str) -> bool:
+    stack = Path(checkout) / "stack"
+    return stack.is_file() and os.access(stack, os.X_OK)
+
+
+def home_in_use(home: str) -> bool:
+    """Whether an instance home holds more than its logs (``instance.sh``'s own test)."""
+    try:
+        return any(entry.name != "logs" for entry in os.scandir(home))
+    except OSError:
+        return False
+
+
+def read_instance(project: Project, path: str, branch: str, key: str) -> Seen:
+    seen = Seen(worktree_path=path, branch=branch, issue_key=key)
+    conf = resources_conf(path, project.repo_path)
+    if not conf:
+        seen.state = "no_stack"
+        return seen
+    code, values, err = instance_sh(path, "number", key, "--conf", conf)
+    if code != 0 or not values.get("instance", "").isdigit():
+        seen.status_text = _clean(err or f"instance.sh number {key} exited {code}")
+        return seen
+    seen.n = int(values["instance"])
+    code, values, err = instance_sh(path, "owner", str(seen.n), "--conf", conf)
+    if code == 0:
+        seen.owner = "" if values.get("owner") in (None, "none") else values["owner"]
+        seen.home = values.get("home", "")
+    if not has_stack(path):
+        seen.state = "no_stack"
+        return seen
+    code, out, err = _run([str(Path(path) / "stack"), "status", "--instance", str(seen.n)], path, STATUS_TIMEOUT_S)
+    seen.status_exit = code
+    seen.status_text = _clean("\n".join(part for part in (out.strip(), err.strip()) if part))
+    if code is None:
+        seen.state = "error"
+        seen.status_text = _clean(f"./stack status timed out after {STATUS_TIMEOUT_S} s\n{seen.status_text}")
+    elif code == 0:
+        seen.state = "running"
+    elif code == 2:
+        seen.state = "error"
+    else:
+        seen.state = "stopped" if seen.home and home_in_use(seen.home) else "absent"
+    return seen
+
+
+def stale_claims(project: Project, known: set[str]) -> list[Seen]:
+    """Claims ``instance.sh list`` reports stale (owner gone) that no worktree accounts for."""
+    conf = resources_conf(project.repo_path, project.repo_path)
+    if not conf:
+        return []
+    code, out, _ = _run(["bash", str(settings.JSW_INSTANCE_SH), "list", "--conf", conf], project.repo_path,
+                        SCRIPT_TIMEOUT_S)
+    if code != 0:
+        return []
+    stale = []
+    for line in out.splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) != 3 or not parts[0].isdigit() or parts[1] != "stale":
+            continue
+        owner = parts[2].strip()
+        if os.path.realpath(owner) in known:
+            continue
+        stale.append(Seen(worktree_path=owner, issue_key=issue_key_of(project, "", owner), n=int(parts[0]),
+                          state="stale", owner=owner))
+    return stale
+
+
+def add_conflicts(seen: list[Seen]) -> None:
+    by_n: dict[int, list[Seen]] = {}
+    for s in seen:
+        if s.n is not None:
+            by_n.setdefault(s.n, []).append(s)
+    for s in seen:
+        others = [o.issue_key or o.worktree_path for o in by_n.get(s.n, []) if o is not s] if s.n is not None else []
+        if others:
+            s.conflicts.append({"kind": "shares_n", "with": others})
+        if s.owner and s.state != "stale" and os.path.realpath(s.owner) != os.path.realpath(s.worktree_path):
+            s.conflicts.append({"kind": "held", "with": s.owner})
+
+
+def read_project_instances(project: Project) -> list[Seen]:
+    """Every instance of the project's issue worktrees, plus the stale claims. Runs scripts; writes nothing."""
+    if not os.path.isdir(project.repo_path):
+        raise InstanceSyncError(f"no checkout at {project.repo_path}")
+    main = os.path.realpath(project.repo_path)
+    seen, known = [], set()
+    for wt in project.worktrees.all():
+        path = os.path.realpath(wt.path)
+        if path == main or wt.prunable or not os.path.isdir(path):
+            continue
+        key = issue_key_of(project, wt.branch, wt.path)
+        if not key:
+            continue
+        known.add(path)
+        seen.append(read_instance(project, wt.path, wt.branch, key))
+    seen.extend(stale_claims(project, known))
+    add_conflicts(seen)
+    return seen
+
+
+# --- the rows -----------------------------------------------------------------------------------
+
+
+FIELDS = ("branch", "issue_key", "n", "state", "owner", "home", "status_exit", "status_text", "conflicts")
+
+
+def sync_project_instances(project: Project) -> dict:
+    """Read the project's instances and replace its rows: ``{instances, running, changed}``."""
+    seen = read_project_instances(project)
+    now = timezone.now()
+    events = []
+    with transaction.atomic():
+        Project.objects.select_for_update().filter(pk=project.pk).first()
+        rows = {row.worktree_path: row for row in Instance.objects.filter(project=project, kind="issue")}
+        for s in seen:
+            row = rows.pop(s.worktree_path, None)
+            before = row.state if row is not None else None
+            if row is None:
+                row = Instance(project=project, kind="issue", worktree_path=s.worktree_path)
+            for name in FIELDS:
+                setattr(row, name, getattr(s, name))
+            row.checked_at = now
+            row.save()
+            if before != row.state:
+                events.append(("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state}))
+        for row in rows.values():
+            pk = row.pk
+            row.delete()
+            row.pk = pk  # the event still names the row that went
+            events.append(("instance.gone", row, {"key": row.issue_key, "n": row.n, "path": row.worktree_path}))
+        project.instances_synced_at = now
+        project.save(update_fields=["instances_synced_at"])
+        for type_, subject, payload in events:
+            emit(type_, subject, payload)
+    return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events)}
+
+
+def request_refresh(project: Project, *, by: str) -> bool:
+    """Ask for the project's instances to be read again; False when a refresh is already waiting."""
+    with transaction.atomic():
+        row = Project.objects.select_for_update().get(pk=project.pk)
+        if refreshing(row):
+            return False
+        row.instances_requested_at = timezone.now()
+        row.save(update_fields=["instances_requested_at"])
+        emit("instances.refresh_requested", row, {"by": by})
+    project.instances_requested_at = row.instances_requested_at
+    return True
+
+
+def refreshing(project: Project) -> bool:
+    """A refresh was asked for, hasn't been done since, and isn't lost."""
+    asked = project.instances_requested_at
+    if asked is None or (project.instances_synced_at is not None and project.instances_synced_at >= asked):
+        return False
+    return timezone.now() - asked < REFRESH_STALE_AFTER

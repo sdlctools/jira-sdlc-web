@@ -138,6 +138,9 @@ JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
 # installed copy under ~/.claude/plugins/cache/ (it lags the checkout).
 JSW_STATUSCHECK_SH = Path(os.environ.get(
     "JSW_STATUSCHECK_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/statuscheck.sh")))
+# A project's instances (core/instances.py, onboarding slice 5): N for an issue key, its owner.
+JSW_INSTANCE_SH = Path(os.environ.get(
+    "JSW_INSTANCE_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/instance.sh")))
 # The placeholder file a project's first .jst/jira-sdlc-tools.local.env starts from (core/jst_config.py).
 JSW_LOCAL_ENV_TEMPLATE = Path(os.environ.get(
     "JSW_LOCAL_ENV_TEMPLATE", str(JSW_PLUGIN_ROOT / "skills/_shared/templates/jira-sdlc-tools.local.env.example")))

@@ -278,12 +278,15 @@ when its PR is merged into `development`. The app shows the PR and doesn't merge
 
 ### 6.2 Slice 5: instances
 
-`Instance` rows (architecture.md §5) are filled from the issue worktrees the git sync already
-knows about, plus `instance.sh owner` and `./stack status --instance N`. `instance_op`
-(CF's `instance_ops.py`) handles start, stop and teardown from the UI, with an allow-listed
-environment and scrubbed logs, and reads the URLs from the last line. The project page gets an
-Instances tab, showing per worktree: N, state, URLs, the last op's log, buttons. The
-workspace gets a cross-project view of the claimed ports and subnets.
+Three issues, in order: 5a (JSW-6) the rows and a read-only tab, 5b (JSW-7) start, stop and
+teardown, 5c (JSW-8) the cross-project resources view.
+
+| Piece | Copied from CF | Here |
+| -- | -- | -- |
+| rows (5a, built) | — | `Instance` (architecture.md §5), written by `core/instances.py`: an issue worktree is one whose branch is `feature/<KEY>-…` or `hotfix/<KEY>-…` (another tool's worktree, CF's `cf/<KEY>`, is not); N from `instance.sh number`, the owner from `instance.sh owner`, stale claims from `instance.sh list`, the state from the exit code of `./stack status --instance N` (`running`; `stopped` or `absent` by whether the instance home holds more than logs; `no_stack` when the worktree's branch predates the stack; `error`), its output kept. Conflicts: two worktrees on one N (`shares_n`), N owned by another checkout (`held`). Every 15 min after the git sync (`sync_instances`), and on a staff refresh (`sync_instances_project`: git, then instances). The stack gets an allow-listed environment (`stack_env`), no `CF_INSTANCE_HOME`/`CF_MAIN_CHECKOUT` (the contract's defaults, the same home `instance.sh` and the executor use) |
+| tab (5a, built) | — | the project's Instances tab: per worktree N, issue, state, conflicts, the facts, the status report; "Read them now" for staff |
+| ops (5b) | `pipeline/instance_ops.py` | `InstanceOp`: start = `instance.sh claim N --checkout <worktree>` (a refusal shows its reason; `busy=` surfaces here), then `./stack start --instance N`; stop; teardown (only when stopped, confirmed). Allow-listed env, a `0600` log per op under the home's `logs/` scrubbed against the instance's own env file only (the app never reads `.jst/…local.env`), the URLs from the last line, the failed step from `::step-failed::`. A start refuses while `stack` or `stack.d/` differ from the worktree's commit (CF's SEC-016) |
+| resources (5c) | — | every project's `resources.conf` and claimed N's, and `stack-resources.sh check` with `JST_STACK_CONFS` from the registry; clashes flagged; architecture.md §7's table becomes data |
 
 Setup runs' conversations (from `worktree-jst-survey` and `worktree-jst-stack`) read as
 provenance `unknown` for now. A `setup` provenance is a nice-to-have, not part of any slice.

@@ -1,0 +1,129 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { ApiError } from "../../api/client";
+import type { Instance, Instances, Project } from "../../api/types";
+import { expectNoAxeViolations } from "../../test/axe";
+import { renderApp } from "../../test/renderApp";
+
+vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
+vi.mock("../../api/workspace", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/workspace")>()),
+  getProject: vi.fn(),
+  listProjects: vi.fn(),
+  getInstances: vi.fn(),
+  refreshInstances: vi.fn(),
+}));
+import * as authApi from "../../api/auth";
+import * as workspace from "../../api/workspace";
+import { INSTANCES_POLL_MS } from "./InstancesTab";
+
+const PROJECT = {
+  id: 1, slug: "cta", name: "Chess trainer", repo_path: "/p/cta", jira_key: "CTA", jira_url: "", statuses: [], kind: "single",
+  members: [], remote: "", default_base_branch: "development", production_branch: "main", current_branch: "development",
+  tip_sha: "", commit_count: 1, collects_conversations: false, imported_at: null, synced_at: null, jira_synced_at: null,
+  jira_full_synced_at: null, conversations_synced_at: null,
+  counts: { commits: 1, issues: 0, conversations: null, branches: 1, worktrees: 3 },
+} as unknown as Project;
+
+const instance = (over: Partial<Instance>): Instance => ({
+  id: 1, kind: "issue", worktree_path: "/w/worktree-CTA-1", branch: "feature/CTA-1-a", issue_key: "CTA-1", n: 47,
+  state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
+  status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z", ...over,
+});
+
+const INSTANCES: Instances = {
+  has_stack: true,
+  synced_at: "2026-11-26T08:00:00Z",
+  requested_at: null,
+  refreshing: false,
+  instances: [
+    instance({}),
+    instance({ id: 2, issue_key: "CTA-271", worktree_path: "/w/worktree-CTA-271", branch: "feature/CTA-271-library", n: 12, state: "no_stack", status_exit: null, status_text: "", owner: "" }),
+    instance({ id: 3, issue_key: "CTA-9", worktree_path: "/w/worktree-CTA-9", branch: "feature/CTA-9-x", n: 47, state: "absent", status_exit: 1, owner: "", conflicts: [{ kind: "shares_n", with: ["CTA-1"] }] }),
+  ],
+};
+
+const signIn = (staff: boolean) =>
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff });
+
+const setUp = (staff: boolean, data: Instances = INSTANCES) => {
+  signIn(staff);
+  vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
+  vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
+  vi.mocked(workspace.getInstances).mockResolvedValue(data);
+};
+
+afterEach(() => vi.useRealTimers());
+
+describe("the Instances tab", () => {
+  it("lists each issue worktree's instance with its N, state and conflicts, and opens one to its report", async () => {
+    setUp(false);
+    renderApp("/projects/cta/instances");
+    const tab = await screen.findByTestId("instances");
+    expect(screen.getByRole("tab", { name: "Instances", selected: true })).toBeInTheDocument();
+    expect(within(tab).getByRole("heading", { name: "Instances" })).toBeInTheDocument();
+    expect(screen.queryByTestId("instances-refresh")).not.toBeInTheDocument(); // read only without staff
+
+    const one = screen.getByTestId("instance-CTA-1");
+    expect(one).toHaveTextContent("47");
+    expect(within(one).getByTestId("instance-CTA-1-state")).toHaveTextContent("Running");
+    expect(screen.getByTestId("instance-CTA-271-state")).toHaveTextContent("No stack");
+    expect(screen.getByTestId("instance-CTA-9-conflict-shares_n")).toHaveTextContent("Shares N");
+
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    expect(await screen.findByTestId("instance-CTA-1-report")).toHaveTextContent("running on http://127.0.0.1:20460/");
+    expect(screen.getByText("./stack status (exit 0)")).toBeInTheDocument();
+    expect(screen.getByTestId("instance-CTA-1-facts-urls")).toHaveTextContent("shown once the app starts it");
+
+    await userEvent.click(screen.getByTestId("instance-CTA-271-summary"));
+    expect(await screen.findByTestId("instance-CTA-271-explain")).toHaveTextContent("its branch predates the project's stack");
+
+    await userEvent.click(screen.getByTestId("instance-CTA-9-summary"));
+    expect(await screen.findByTestId("instance-CTA-9-conflict-shares_n-detail")).toHaveTextContent("N=47 is also the number of CTA-1");
+    await expectNoAxeViolations(tab);
+  });
+
+  it("says when the project has no stack and when there is nothing to list", async () => {
+    setUp(false, { ...INSTANCES, has_stack: false, synced_at: null, instances: [] });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("instances-no-stack")).toHaveTextContent("has no ./stack yet");
+    expect(screen.getByTestId("instances-empty")).toHaveTextContent("No issue worktrees.");
+    expect(screen.getByTestId("instances-read")).toHaveTextContent("Not read yet.");
+  });
+
+  it("lets staff ask for a read now, and follows it until it is done", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    setUp(true);
+    vi.mocked(workspace.refreshInstances).mockResolvedValue({ ...INSTANCES, refreshing: true });
+    renderApp("/projects/cta/instances");
+    const button = await screen.findByRole("button", { name: "Read them now" });
+    await userEvent.click(button);
+    expect(workspace.refreshInstances).toHaveBeenCalledWith("cta");
+    expect(await screen.findByTestId("instances-refreshing")).toHaveTextContent("Reading…");
+    expect(button).toBeDisabled();
+
+    vi.mocked(workspace.getInstances).mockResolvedValue({ ...INSTANCES, synced_at: "2026-11-26T09:00:00Z" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS);
+    });
+    await waitFor(() => expect(screen.queryByTestId("instances-refreshing")).not.toBeInTheDocument());
+    expect(button).toBeEnabled();
+  });
+
+  it("shows a refused read as the server said it", async () => {
+    setUp(true);
+    vi.mocked(workspace.refreshInstances).mockRejectedValue(new ApiError(403, "staff session required", { error: "staff session required" }));
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByRole("button", { name: "Read them now" }));
+    expect(await screen.findByTestId("instances-refused")).toHaveTextContent("staff session required");
+  });
+
+  it("says so when the instances can't be loaded", async () => {
+    setUp(false);
+    vi.mocked(workspace.getInstances).mockRejectedValue(new ApiError(500, "boom"));
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("instances-error")).toHaveTextContent("The instances could not be loaded.");
+  });
+});

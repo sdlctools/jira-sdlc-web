@@ -20,13 +20,14 @@ import { ApiError } from "../../api/client";
 import { usePageTitle } from "../main/pageTitle";
 import { issueRows } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
+import InstancesTab from "./InstancesTab";
 import SetupTab from "./SetupTab";
 import { useLoad } from "../shared/useLoad";
 
-const TABS = ["info", "commits", "issues", "conversations", "worktrees", "setup"] as const;
+const TABS = ["info", "commits", "issues", "conversations", "worktrees", "instances", "setup"] as const;
 type Tab = (typeof TABS)[number];
 
-/** `/projects/:slug/:tab?` — one project: its figures, history, issues, conversations, worktrees and setup. */
+/** `/projects/:slug/:tab?` — one project: its figures, history, issues, conversations, worktrees, instances and setup. */
 export default function ProjectMain() {
   const { t } = useTranslation();
   const { slug = "", tab } = useParams();
@@ -62,6 +63,7 @@ export default function ProjectMain() {
       {current === "issues" && <IssuesTab project={project} />}
       {current === "conversations" && <ConversationsTab project={project} />}
       {current === "worktrees" && <WorktreesTab slug={slug} />}
+      {current === "instances" && <InstancesTab slug={slug} />}
       {current === "setup" && <SetupTab slug={slug} />}
     </Box>
   );

@@ -50,6 +50,9 @@ class Project(models.Model):
     jira_synced_at = models.DateTimeField(null=True, blank=True)
     jira_full_synced_at = models.DateTimeField(null=True, blank=True)
     conversations_synced_at = models.DateTimeField(null=True, blank=True)
+    instances_synced_at = models.DateTimeField(null=True, blank=True)
+    instances_requested_at = models.DateTimeField(
+        null=True, blank=True, help_text="a human asked for the instances to be read again (slice 5a)")
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
 
@@ -86,6 +89,53 @@ class Worktree(models.Model):
 
     def __str__(self):
         return self.path
+
+
+class Instance(models.Model):
+    """An issue worktree's instance of the project's stack (docs/onboarding.md §5, §6.2; slice 5a).
+
+    A read model like ``Worktree``: ``core.instances`` writes it from the synced worktrees, the
+    plugin's ``instance.sh`` (``n`` from the issue key, ``owner`` and ``home``, stale claims) and
+    the exit code of ``./stack status --instance N`` (its output kept in ``status_text``).
+    ``state`` is what was seen, not a lifecycle the app drives:
+
+    - ``running``: ``status`` exited 0 (every service answers);
+    - ``stopped``: it didn't, and the instance home holds more than logs;
+    - ``absent``: it didn't, and nothing of the instance is left (never started, or torn down);
+    - ``stale``: a claim whose owner worktree is gone (D10: reported, never removed);
+    - ``no_stack``: the worktree has no ``./stack`` (its branch predates the stack);
+    - ``error``: ``status`` refused (exit 2), timed out, or N couldn't be read.
+
+    ``conflicts`` are ``{"kind": "shares_n", "with": [keys]}`` (another worktree of the project
+    maps to the same N) and ``{"kind": "held", "with": path}`` (N's owner is another checkout).
+    """
+
+    KINDS = [("issue", "issue worktree"), ("playground", "playground")]
+    STATES = [("running", "running"), ("stopped", "stopped"), ("absent", "absent"), ("stale", "stale"),
+              ("no_stack", "no stack"), ("error", "error")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="instances")
+    kind = models.CharField(max_length=20, choices=KINDS, default="issue")
+    worktree_path = models.CharField(max_length=500)
+    branch = models.CharField(max_length=300, blank=True)
+    issue_key = models.CharField(max_length=40, blank=True)
+    n = models.PositiveIntegerField(null=True, blank=True)
+    state = models.CharField(max_length=20, choices=STATES)
+    owner = models.CharField(max_length=500, blank=True, help_text="instance.sh owner: the checkout that claimed N")
+    home = models.CharField(max_length=500, blank=True)
+    status_exit = models.IntegerField(null=True, blank=True)
+    status_text = models.TextField(blank=True)
+    conflicts = models.JSONField(default=list, blank=True)
+    urls = models.JSONField(default=dict, blank=True, help_text="from ./stack start's last line (slice 5b)")
+    checked_at = models.DateTimeField()
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["project", "n", "worktree_path"]
+        constraints = [models.UniqueConstraint(fields=["project", "worktree_path"], name="uniq_instance_worktree")]
+
+    def __str__(self):
+        return f"{self.project.slug} i{self.n} {self.issue_key} {self.state}"
 
 
 class Commit(models.Model):
