@@ -110,6 +110,16 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`--resume`, the same session and checkout) with your note.
 - **Pools**: one main-checkout run per project (a setup step or the assigner), one run per worktree (the executor or the reviewer);
   Dagster's concurrency limits cap the rest.
+- **Review** (JSW-17): each issue an assigner run created (`Run.issue_keys`) has a screen,
+  `/projects/<slug>/issues/<KEY>`, linked from the assigner's result and from its instance's row.
+  It reads the issue live through `jira.sh` (`issue view`, `issue comment list`), the description
+  converted from ADF to Markdown (`core/adf_markdown.py`: our own converter; a block Markdown can't
+  hold stays a fenced `adf` block of its JSON, named on the screen), and staff edit the summary and
+  description (`issue edit --summary / --adf-file`, only the fields that changed, refused with 409 if
+  Jira changed them since the edit began) and approve it. **An approval is a Jira comment**
+  (`Issue approved by <user> at <UTC>`), read back from the comments; it gates nothing, and the
+  executor and the reviewer run either way. Writes go as `JSW_REVIEW_ROLE` (the assigner), reads as
+  `JSW_JIRA_ROLE`; each emits an event (`issue.edited`, `issue.approved`).
 
 ## 7. Instances
 
@@ -371,3 +381,4 @@ All four run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at 
 | 2026-11-24 | A project's stack document is `.jst/STACK.md`; `./stack` + `stack.d/` at its root, contract v1 unchanged (CF's marker) |
 | 2026-11-24 | An instance's number comes from the issue key; the app checks and records it. The executor starts the issue's instance in step 1; teardown stays the human's |
 | 2026-11-24 | Setup outputs land as a branch + PR to `development` |
+| 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
