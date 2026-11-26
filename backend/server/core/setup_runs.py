@@ -395,8 +395,10 @@ def run_setup(run_id: int) -> dict:
 
 
 def review_verdict(run: Run, final_text: str) -> tuple[str, str, str]:
-    """``(verdict line, outcome, PR url)`` of a reviewer run: the last verdict line in its texts (the
-    stream's, then its final result), the PR the report around it links; empty when it gave none."""
+    """``(verdict line, outcome, PR url)`` of a reviewer run: the last verdict line it wrote, the PR the
+    report around it links; empty when it gave none. The reviewer writes its report to a file (a Bash
+    heredoc, or Write) and posts that file, while its chat may only paraphrase it, so what it wrote
+    counts as well as what it said: its texts, its Bash commands' and Write's content, its result."""
     texts: list[str] = []
     try:
         with open(run_dir(run) / "stream.jsonl", encoding="utf-8", errors="replace") as f:
@@ -407,8 +409,16 @@ def review_verdict(run: Run, final_text: str) -> tuple[str, str, str]:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(event, dict):
-                    texts += [e.get("text") or "" for e in transcript.claude_entries(event) if e.get("kind") in ("text", "result")]
+                if not isinstance(event, dict) or event.get("type") != "assistant":
+                    continue
+                for block in (event.get("message") or {}).get("content") or []:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "text":
+                        texts.append(block.get("text") or "")
+                    elif block.get("type") == "tool_use" and block.get("name") in ("Bash", "Write"):
+                        given = block.get("input") or {}
+                        texts.append(str(given.get("command") or given.get("content") or ""))
     except OSError:
         pass
     texts.append(final_text or "")

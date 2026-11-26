@@ -42,7 +42,12 @@ say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Read
      {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git status"}}]}})
 say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "clean"}]}})
 if mode == "reviewer":
-    say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Posted.\n\nCHANGES REQUESTED — the header still claims parity\n\n## Review Status: Single-step PR changes requested — see findings\n- APP-7 PR #12: ❌ changes requested https://github.com/o/r/pull/12"}]}})
+    # As the real reviewer does: the report goes to a file through a Bash heredoc, then gets posted; the
+    # chat only paraphrases it (a live run on CTA-273 showed this).
+    report = "CHANGES REQUESTED — the header still claims parity\n\n## Review Status: Single-step PR changes requested — see findings\n- APP-7 PR #12: ❌ changes requested https://github.com/o/r/pull/12"
+    say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t9", "name": "Bash",
+         "input": {"command": "cat > /tmp/APP-7-report.md <<'EOF'\n" + report + "\nEOF"}}]}})
+    say({"type": "assistant", "message": {"content": [{"type": "text", "text": 'Posted a "CHANGES REQUESTED —" comment on PR #12.'}]}})
 if mode == "hang":
     time.sleep(120)
 if mode == "fail":
