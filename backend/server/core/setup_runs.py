@@ -54,13 +54,15 @@ from .safe_git import safe_git
 from .models import Project, Run
 
 COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor",
-            "assigner": "/jira-sdlc:jira-task-assigner"}
+            "assigner": "/jira-sdlc:jira-task-assigner", "reviewer": "/jira-sdlc:jira-task-reviewer"}
 # The Setup tab's steps; the executor's runs belong to an issue's worktree (slice 6a).
 SETUP_KINDS = ("survey", "stack")
 # The kinds that work in the main checkout (pull the base branch, cut worktrees): one at a time per project.
 MAIN_CHECKOUT_KINDS = (*SETUP_KINDS, "assigner")
+# The kinds that work in an issue's worktree, on its branch: one at a time per worktree.
+WORKTREE_KINDS = ("executor", "reviewer")
 TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120),
-            "assigner": timedelta(minutes=60)}
+            "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60)}
 ALLOWED_TOOLS = ["Bash", "Read", "Grep", "Glob", "Write", "Edit"]
 HEARTBEAT_S = 10
 QUEUED_STALE = timedelta(minutes=10)
@@ -88,6 +90,15 @@ Make them where you made the rest (the same worktree and branch), commit and pus
 updates; open a new one only if that one was merged or closed. Ask (AskUserQuestion) if the request is unclear.
 {ending}
 """
+# The reviewer reviews and comments; it never commits, so its follow-up isn't framed as changes to make.
+REVIEW_PROMPT = """The human asks, about this review:
+
+{note}
+
+Carry on in the same worktree and session. Ask (AskUserQuestion) if it is unclear. If it changes your verdict,
+post the new verdict as before; end with your review report, as before.
+"""
+VERDICT_RE = re.compile(r"^\W*(APPROVED|CHANGES REQUESTED) — ")  # the report's load-bearing first line
 REVISION_ENDING = {"survey": "End with your marker line, as before.", "stack": "End with your marker line, as before.",
                    "executor": "End with your run report, as before (in chat and as the issue's Jira comment)."}
 # What a run's process gets from the app's environment (core.instances.PASSTHROUGH_ENV, plus git over
@@ -143,9 +154,9 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     if not os.path.isdir(project.repo_path):
         raise RunRefused(f"the main checkout is missing: {project.repo_path}")
-    executor = kind == "executor"
-    if executor and (instance is None or not os.path.isdir(instance.worktree_path)):
-        raise RunRefused("an executor run needs an issue's worktree, and it is missing")
+    in_worktree = kind in WORKTREE_KINDS
+    if in_worktree and (instance is None or not os.path.isdir(instance.worktree_path)):
+        raise RunRefused(f"a {COMMANDS[kind].split(':')[-1]} run needs an issue's worktree, and it is missing")
     note = (note or "").strip()
     limit = REQUEST_MAX if kind == "assigner" else NOTE_MAX
     if len(note) > limit:
@@ -154,10 +165,10 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         Project.objects.select_for_update().filter(pk=project.pk).first()
         _expire_stale(project)
         live = project.runs.filter(status__in=LIVE)
-        busy = (live.filter(kind="executor", checkout_path=instance.worktree_path) if executor
+        busy = (live.filter(kind__in=WORKTREE_KINDS, checkout_path=instance.worktree_path) if in_worktree
                 else live.filter(kind__in=MAIN_CHECKOUT_KINDS)).first()
         if busy is not None:
-            where = "this worktree" if executor else "this project"
+            where = "this worktree" if in_worktree else "this project"
             raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for {where} (run {busy.pk})")
         if revises is not None:
             latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
@@ -165,8 +176,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
                 raise RunRefused(f"only the latest {revises.get_kind_display()} run can be revised")
         run = Run.objects.create(
             project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
-            issue_key=instance.issue_key if executor else "", checkout_path=instance.worktree_path if executor else "",
-            instance=instance if executor else None)
+            issue_key=instance.issue_key if in_worktree else "", checkout_path=instance.worktree_path if in_worktree else "",
+            instance=instance if in_worktree else None)
         emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
                                          "key": run.issue_key})
     return run
@@ -179,11 +190,14 @@ def queue_assigner(project: Project, *, by: str, request: str) -> Run:
     return queue_run(project, "assigner", by=by, note=request)
 
 
-def queue_executor(instance, *, by: str, note: str = "") -> Run:
-    """Run the executor in ``instance``'s worktree (slice 6a): the issue's key comes from its branch."""
+def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor") -> Run:
+    """Run the executor (slice 6a), or the reviewer (``kind``, slice 6c), in ``instance``'s worktree:
+    the issue's key comes from its branch."""
+    if kind not in WORKTREE_KINDS:
+        raise RunRefused(f"kind must be one of {', '.join(WORKTREE_KINDS)}")
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
-    return queue_run(instance.project, "executor", by=by, note=note, instance=instance)
+    return queue_run(instance.project, kind, by=by, note=note, instance=instance)
 
 
 def queue_revision(run: Run, *, by: str, note: str) -> Run:
@@ -250,6 +264,8 @@ def prompt(run: Run) -> str:
     if run.revises_id:
         if run.kind == "assigner":
             return REPLY_PROMPT.format(note=run.note)
+        if run.kind == "reviewer":
+            return REVIEW_PROMPT.format(note=run.note)
         return REVISION_PROMPT.format(note=run.note, ending=REVISION_ENDING[run.kind])
     text = COMMANDS[run.kind]
     return f"{text} {run.note}".strip() + "\n"
@@ -348,6 +364,10 @@ def run_setup(run_id: int) -> dict:
         # No marker: its report links the PR (the last link to a pull request in it).
         urls = URL_RE.findall(text)
         marker, outcome, pr_url = "", "", urls[-1].rstrip(").,`") if urls else ""
+    elif run.kind == "reviewer":
+        # Its verdict line opens every report it writes; the last one in the run is its verdict (a final
+        # message may come after it, when the human answered its offer to move the issue to Done).
+        marker, outcome, pr_url = review_verdict(run, text)
     elif run.kind == "assigner":
         # Its report's first line is the marker; the issues it names are the ones it made.
         marker, outcome, pr_url = assignment_of(text), "", ""
@@ -369,9 +389,38 @@ def run_setup(run_id: int) -> dict:
             run.error = why or (f"exit {exit_code}" + (f": {tail}" if tail else "")) or "no result"
         run.save()
         emit(event(run, "finished"), run, {"status": run.status, "outcome": run.outcome, "pr_url": run.pr_url})
-    if run.kind in ("executor", "assigner"):
+    if run.kind in (*WORKTREE_KINDS, "assigner"):
         after_run(run)
     return {"run": run.pk, "status": run.status, "outcome": run.outcome, "marker": run.marker}
+
+
+def review_verdict(run: Run, final_text: str) -> tuple[str, str, str]:
+    """``(verdict line, outcome, PR url)`` of a reviewer run: the last verdict line in its texts (the
+    stream's, then its final result), the PR the report around it links; empty when it gave none."""
+    texts: list[str] = []
+    try:
+        with open(run_dir(run) / "stream.jsonl", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "APPROVED" not in line and "CHANGES REQUESTED" not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(event, dict):
+                    texts += [e.get("text") or "" for e in transcript.claude_entries(event) if e.get("kind") in ("text", "result")]
+    except OSError:
+        pass
+    texts.append(final_text or "")
+    for text in reversed(texts):
+        lines = text.splitlines()
+        for i in range(len(lines) - 1, -1, -1):
+            m = VERDICT_RE.match(lines[i])
+            if m:
+                urls = URL_RE.findall("\n".join(lines[i:]))
+                outcome = "approved" if m.group(1) == "APPROVED" else "changes_requested"
+                return lines[i].strip("`*# "), outcome, urls[0].rstrip(").,`") if urls else ""
+    return "", "", ""
 
 
 def assignment_of(text: str) -> str:
@@ -465,9 +514,9 @@ def assigner_runs(project: Project) -> dict:
     return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
 
 
-def instance_runs(instance) -> dict:
-    """An instance's executor runs: the latest, and its history."""
-    runs = instance.project.runs.filter(kind="executor", checkout_path=instance.worktree_path).order_by("-created")
+def instance_runs(instance, kind: str = "executor") -> dict:
+    """An instance's runs of ``kind`` (the executor's, the reviewer's): the latest, and its history."""
+    runs = instance.project.runs.filter(kind=kind, checkout_path=instance.worktree_path).order_by("-created")
     return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
 
 

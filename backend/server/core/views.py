@@ -7,7 +7,7 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``POST projects/<slug>/instances/`` | staff | read them again now (git first): 202, or 200 when a refresh is already waiting |
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action}`` | staff | start, stop or tear down (slice 5b): 201 with the op, 409 with the reason it can't now |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
-| ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?}`` | anyone / staff | an instance's executor runs; run the executor in its worktree (slice 6a): 201, or 400 with the reason |
+| ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
 | ``GET/POST projects/<slug>/assigner/`` ``{request}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET resources/`` | anyone | every project's resources.conf and the plugin's check of it, with its claimed N's ports (slice 5c) |
 | ``POST resources/`` | staff | read every project with a resources.conf again (its instances, then its check) |
@@ -122,13 +122,14 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         project = self.get_object()
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
         if request.method == "GET":
-            return Response(instance_runs(instance))
+            return Response(instance_runs(instance, request.query_params.get("kind") or "executor"))
         if (refused := staff_required_response(request)) is not None:
             return refused
         if not isinstance(request.data, dict):
             return Response({"error": "body must be an object"}, status=400)
         try:
-            run = queue_executor(instance, by=request.user.get_username(), note=str(request.data.get("note") or ""))
+            run = queue_executor(instance, by=request.user.get_username(), note=str(request.data.get("note") or ""),
+                                 kind=str(request.data.get("kind") or "executor"))
         except RunRefused as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)

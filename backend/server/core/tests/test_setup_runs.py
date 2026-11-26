@@ -41,12 +41,15 @@ say({"type": "system", "subtype": "init", "session_id": sys.argv[sys.argv.index(
 say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the repo."},
      {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git status"}}]}})
 say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "clean"}]}})
+if mode == "reviewer":
+    say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Posted.\n\nCHANGES REQUESTED — the header still claims parity\n\n## Review Status: Single-step PR changes requested — see findings\n- APP-7 PR #12: ❌ changes requested https://github.com/o/r/pull/12"}]}})
 if mode == "hang":
     time.sleep(120)
 if mode == "fail":
     print("boom", file=sys.stderr); sys.exit(3)
 last = ("STACK DOC NOT WRITTEN: no confirmed .jst/STACK.md" if mode == "not_written"
         else "Builds on https://github.com/o/r/pull/3.\nPR: https://github.com/o/r/pull/9 (In Review)" if mode == "executor"
+        else "Nothing to move to Done: the PR was rejected." if mode == "reviewer"
         else "Assignment report\n\nCreated APP-12 (https://x/browse/APP-12) with sub-tasks APP-13 and APP-14; APP-12 again." if mode == "assigner"
         else "Which board should the new filter go on, the analysis board or the repertoire player?" if mode == "assigner_asks"
         else "STACK DOC WRITTEN https://github.com/o/r/pull/7")
