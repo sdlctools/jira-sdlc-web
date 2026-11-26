@@ -12,6 +12,7 @@ import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import { refusalText } from "../../api/client";
+import { getIssueReview } from "../../api/review";
 import type { Instance, InstanceAction, InstanceConflict, InstanceOp, InstanceOpLog, Instances, InstanceState } from "../../api/types";
 import { getInstanceOpLog, getInstances, refreshInstances, requestInstanceOp } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
@@ -61,7 +62,8 @@ type When = (v: string) => string;
  * N from the issue key (the plugin's `instance.sh`), and what `./stack status` said when it was last read. Staff can
  * ask for a read now, and start, stop, tear down or wipe an instance (Dagster runs the stack; a teardown or a wipe, which
  * also removes the worktree, its branch and the instance home, is confirmed first).
- * While a read or an op is going, the tab asks again.
+ * While a read or an op is going, the tab asks again. An issue an assigner run created links to its review screen, and
+ * says (when its row is open) whether it is approved: information only, nothing here waits for it (JSW-17).
  */
 export default function InstancesTab({ slug }: { slug: string }) {
   const { t, i18n } = useTranslation();
@@ -146,7 +148,15 @@ export default function InstancesTab({ slug }: { slug: string }) {
       ) : (
         <Stack sx={{ gap: 1, mt: 1 }}>
           {data.instances.map((instance) => (
-            <InstanceRow key={instance.id} slug={slug} instance={instance} staff={staff} when={when} onChanged={() => void reload()} />
+            <InstanceRow
+              key={instance.id}
+              slug={slug}
+              instance={instance}
+              staff={staff}
+              reviewable={instance.issue_key !== "" && data.reviewable.includes(instance.issue_key)}
+              when={when}
+              onChanged={() => void reload()}
+            />
           ))}
         </Stack>
       )}
@@ -154,9 +164,9 @@ export default function InstancesTab({ slug }: { slug: string }) {
   );
 }
 
-type RowProps = { slug: string; instance: Instance; staff: boolean; when: When; onChanged: () => void };
+type RowProps = { slug: string; instance: Instance; staff: boolean; reviewable: boolean; when: When; onChanged: () => void };
 
-function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
+function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: RowProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState<InstanceAction | null>(null);
@@ -220,6 +230,7 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
     >
       <Stack sx={{ gap: 1.5 }}>
         <Typography variant="body2" data-testid={`${testId}-explain`}>{t(`instances.explain.${instance.state}`, { n: instance.n })}</Typography>
+        {reviewable && open && <IssueReviewLine slug={slug} issueKey={instance.issue_key} when={when} testId={`${testId}-issue-review`} />}
         {staff && (
           <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }} data-testid={`${testId}-actions`}>
             {ACTIONS.map((action) => {
@@ -324,6 +335,28 @@ function InstanceRow({ slug, instance, staff, when, onChanged }: RowProps) {
         )}
       </ConfirmDialog>
     </ExpandableRow>
+  );
+}
+
+/** The issue's review screen, and whether it is approved (read from Jira when the row opens). */
+function IssueReviewLine({ slug, issueKey, when, testId }: { slug: string; issueKey: string; when: When; testId: string }) {
+  const { t } = useTranslation();
+  const loaded = useLoad(() => getIssueReview(slug, issueKey), `issue-review:${slug}:${issueKey}`);
+  const approval = loaded.data?.approval;
+  const state = loaded.loading
+    ? t("issueReview.row.loading")
+    : loaded.data === undefined
+      ? t("issueReview.row.error")
+      : approval
+        ? t("issueReview.row.approved", { by: approval.by, when: Number.isNaN(Date.parse(approval.at)) ? approval.at : when(approval.at) })
+        : t("issueReview.row.notApproved");
+  return (
+    <Stack direction="row" sx={{ gap: 1.5, flexWrap: "wrap", alignItems: "baseline" }} data-testid={testId}>
+      <RouterLink to={`/projects/${slug}/issues/${issueKey}`} data-testid={`${testId}-link`}>{t("issueReview.row.link")}</RouterLink>
+      <Typography variant="body2" component="span" sx={{ color: "text.secondary" }} data-testid={`${testId}-state`}>
+        <span dir="auto">{state}</span>
+      </Typography>
+    </Stack>
   );
 }
 

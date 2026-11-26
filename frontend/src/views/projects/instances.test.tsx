@@ -28,7 +28,12 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   requestInstanceOp: vi.fn(),
   getInstanceOpLog: vi.fn(),
 }));
+vi.mock("../../api/review", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/review")>()),
+  getIssueReview: vi.fn(),
+}));
 import * as authApi from "../../api/auth";
+import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
@@ -69,6 +74,7 @@ const INSTANCES: Instances = {
   refreshing: false,
   resource_clashes: [],
   assigner: null,
+  reviewable: [],
   instances: [
     instance({}),
     instance({ id: 2, issue_key: "CTA-271", worktree_path: "/w/worktree-CTA-271", branch: "feature/CTA-271-library", n: 12, state: "no_stack", status_exit: null, status_text: "", owner: "" }),
@@ -314,7 +320,29 @@ describe("the Instances tab", () => {
     vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: planned, asks: [] });
     renderApp("/projects/cta/instances");
     expect(await screen.findByTestId("assigner-run-issues")).toHaveTextContent("Planned: CTA-300, CTA-301");
+    // Each one opens its review screen (JSW-17).
+    expect(screen.getByRole("link", { name: "CTA-301" })).toHaveAttribute("href", "/projects/cta/issues/CTA-301");
     await expectNoAxeViolations(screen.getByTestId("assigner-run"));
+  });
+
+  it("links an issue an assigner run created to its review, and says whether it is approved when its row opens", async () => {
+    setUp(false, { ...INSTANCES, reviewable: ["CTA-1"] });
+    vi.mocked(reviewApi.getIssueReview).mockResolvedValue({
+      key: "CTA-1", url: "", summary: "A", description: "", kept: [], status: "To Do", type: "Story", updated: "",
+      approval: { by: "ada", at: "2026-11-26T09:30:00Z", author: "Assigner", comment_id: "1" }, roles: { read: "executor", write: "assigner" },
+    });
+    renderApp("/projects/cta/instances");
+    await screen.findByTestId("instances");
+    expect(screen.queryByTestId("instance-CTA-1-issue-review")).not.toBeInTheDocument();
+    expect(reviewApi.getIssueReview).not.toHaveBeenCalled(); // nothing is read from Jira until the row opens
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    expect(await screen.findByTestId("instance-CTA-1-issue-review-state")).toHaveTextContent("Approved by ada,");
+    expect(screen.getByRole("link", { name: "Review the issue" })).toHaveAttribute("href", "/projects/cta/issues/CTA-1");
+    expect(reviewApi.getIssueReview).toHaveBeenCalledWith("cta", "CTA-1");
+    // An issue no assigner run created here has none.
+    await userEvent.click(screen.getByTestId("instance-CTA-271-summary"));
+    await screen.findByTestId("instance-CTA-271-explain");
+    expect(screen.queryByTestId("instance-CTA-271-issue-review")).not.toBeInTheDocument();
   });
 
   it("runs the reviewer in the worktree for staff, and shows its verdict and a running review in the header", async () => {
