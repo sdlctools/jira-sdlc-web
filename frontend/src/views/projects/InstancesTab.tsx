@@ -18,6 +18,7 @@ import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-syst
 import { ExpandableRow, KeyValueList, type ExpandableRowTone } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
+import AssignerPanel from "./AssignerPanel";
 import ExecutorRunPanel from "./ExecutorRunPanel";
 import { useLoad } from "../shared/useLoad";
 
@@ -131,6 +132,9 @@ export default function InstancesTab({ slug }: { slug: string }) {
       {!data.has_stack && (
         <InlineAlert severity="info" testId="instances-no-stack">{t("instances.noProjectStack")}</InlineAlert>
       )}
+      <Box sx={{ my: 2 }}>
+        <AssignerPanel key={data.assigner?.id ?? "none"} slug={slug} initial={data.assigner} staff={staff} onChanged={() => void reload()} />
+      </Box>
       {data.instances.length === 0 ? (
         <Typography sx={{ color: "text.secondary", mt: 1 }} data-testid="instances-empty">{t("instances.empty")}</Typography>
       ) : (

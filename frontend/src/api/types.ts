@@ -105,6 +105,8 @@ export type Instances = {
   refreshing: boolean;
   /** The resource check's FAIL rows: the project's stack clashes with another's, or the host (slice 5c). */
   resource_clashes: ResourceCheckRow[];
+  /** The project's latest assigner run (slice 6b). */
+  assigner: SetupRun | null;
   instances: Instance[];
 };
 

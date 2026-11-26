@@ -47,6 +47,8 @@ if mode == "fail":
     print("boom", file=sys.stderr); sys.exit(3)
 last = ("STACK DOC NOT WRITTEN: no confirmed .jst/STACK.md" if mode == "not_written"
         else "Builds on https://github.com/o/r/pull/3.\nPR: https://github.com/o/r/pull/9 (In Review)" if mode == "executor"
+        else "Assignment report\n\nCreated APP-12 (https://x/browse/APP-12) with sub-tasks APP-13 and APP-14; APP-12 again." if mode == "assigner"
+        else "Which board should the new filter go on, the analysis board or the repertoire player?" if mode == "assigner_asks"
         else "STACK DOC WRITTEN https://github.com/o/r/pull/7")
 say({"type": "result", "subtype": "success", "is_error": False, "result": "Done.\n\n" + last, "total_cost_usd": 0.42, "num_turns": 9})
 '''

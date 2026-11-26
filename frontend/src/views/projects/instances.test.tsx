@@ -12,6 +12,8 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
   getInstanceRuns: vi.fn(),
   requestExecutorRun: vi.fn(),
+  getAssignerRuns: vi.fn(),
+  requestAssignerRun: vi.fn(),
   getRunStream: vi.fn(),
   cancelRun: vi.fn(),
   reviseRun: vi.fn(),
@@ -51,7 +53,7 @@ const executorRun = (over: Partial<SetupRun>): SetupRun => ({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "CTA-1",
-  checkout_path: "/w/worktree-CTA-1", instance: 1, ...over,
+  checkout_path: "/w/worktree-CTA-1", instance: 1, issue_keys: [], ...over,
 });
 
 const op = (over: Partial<InstanceOp>): InstanceOp => ({
@@ -66,6 +68,7 @@ const INSTANCES: Instances = {
   requested_at: null,
   refreshing: false,
   resource_clashes: [],
+  assigner: null,
   instances: [
     instance({}),
     instance({ id: 2, issue_key: "CTA-271", worktree_path: "/w/worktree-CTA-271", branch: "feature/CTA-271-library", n: 12, state: "no_stack", status_exit: null, status_text: "", owner: "" }),
@@ -237,6 +240,44 @@ describe("the Instances tab", () => {
     expect(await screen.findByText("Implemented the board.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Run the executor…" })).not.toBeInTheDocument(); // not staff
     await expectNoAxeViolations(screen.getByTestId("instances"));
+  });
+
+  it("plans work with the assigner for staff: a request is needed, and the run is followed", async () => {
+    setUp(true);
+    const queued = executorRun({ id: 20, kind: "assigner", status: "queued", started: null, finished: null, issue_key: "", checkout_path: "", instance: null, note: "Add a blunder filter." });
+    vi.mocked(setupApi.requestAssignerRun).mockResolvedValue(queued);
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "queued", run: queued, asks: [] });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("assigner-run-none")).toHaveTextContent("Nothing planned from here yet.");
+    await userEvent.click(screen.getByRole("button", { name: "Plan work…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Plan work with the assigner?" });
+    const submit = within(dialog).getByRole("button", { name: "Plan it" });
+    expect(submit).toBeDisabled(); // the request is what it plans
+    await userEvent.type(within(dialog).getByRole("textbox"), "Add a blunder filter.");
+    await userEvent.click(submit);
+    expect(setupApi.requestAssignerRun).toHaveBeenCalledWith("cta", "Add a blunder filter.");
+    expect(await screen.findByTestId("assigner-run-status")).toHaveTextContent("Queued");
+    expect(screen.getByTestId("assigner-run-note")).toHaveTextContent("Request: Add a blunder filter.");
+  });
+
+  it("offers a reply when the assigner stopped to ask", async () => {
+    const asked = executorRun({ id: 21, kind: "assigner", issue_key: "", checkout_path: "", instance: null, revisable: true, note: "Add a filter." });
+    setUp(true, { ...INSTANCES, assigner: asked });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({
+      entries: [{ kind: "result", text: "Which board should it go on?", is_error: false, cost_usd: 0.2, turns: 3 }], offset: 5, status: "done", run: asked, asks: [],
+    });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByRole("button", { name: "Reply…" })).toBeInTheDocument();
+    expect(screen.queryByTestId("assigner-run-issues")).not.toBeInTheDocument();
+  });
+
+  it("names the issues the assigner planned", async () => {
+    const planned = executorRun({ id: 22, kind: "assigner", issue_key: "", checkout_path: "", instance: null, issue_keys: ["CTA-300", "CTA-301"] });
+    setUp(false, { ...INSTANCES, assigner: planned });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: planned, asks: [] });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("assigner-run-issues")).toHaveTextContent("Planned: CTA-300, CTA-301");
+    await expectNoAxeViolations(screen.getByTestId("assigner-run"));
   });
 
   it("shows a refused read as the server said it", async () => {
