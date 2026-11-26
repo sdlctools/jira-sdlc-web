@@ -53,10 +53,14 @@ from .events import emit
 from .safe_git import safe_git
 from .models import Project, Run
 
-COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor"}
+COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor",
+            "assigner": "/jira-sdlc:jira-task-assigner"}
 # The Setup tab's steps; the executor's runs belong to an issue's worktree (slice 6a).
 SETUP_KINDS = ("survey", "stack")
-TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120)}
+# The kinds that work in the main checkout (pull the base branch, cut worktrees): one at a time per project.
+MAIN_CHECKOUT_KINDS = (*SETUP_KINDS, "assigner")
+TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120),
+            "assigner": timedelta(minutes=60)}
 ALLOWED_TOOLS = ["Bash", "Read", "Grep", "Glob", "Write", "Edit"]
 HEARTBEAT_S = 10
 QUEUED_STALE = timedelta(minutes=10)
@@ -73,6 +77,8 @@ OUTCOME_OF = {
 }
 URL_RE = re.compile(r"https://github\.com/\S+/pull/\d+")
 NOTE_MAX = 2000
+REQUEST_MAX = 8000  # an assigner's request: the work to plan, in the human's words
+ASSIGNMENT_MARKER = "Assignment report"  # the assigner's report starts with it (its step 7)
 REVISABLE = ("done", "failed")
 REVISION_PROMPT = """The human read what you did in this session and asks for changes:
 
@@ -87,6 +93,15 @@ REVISION_ENDING = {"survey": "End with your marker line, as before.", "stack": "
 # What a run's process gets from the app's environment (core.instances.PASSTHROUGH_ENV, plus git over
 # SSH and Claude Code's own settings): never the app's database credentials, Django secrets or tokens,
 # since an executor run executes the project's code, its tests and its ./stack.
+# The assigner asks open questions in prose, which ends a headless run; the human's answer is a
+# follow-up run in the same session (slice 6b), framed as a reply rather than a request for changes.
+REPLY_PROMPT = """The human answers you:
+
+{note}
+
+Carry on from where you stopped, in the same checkout. Ask (AskUserQuestion) if something is still unclear.
+Once the issues, branches and worktrees exist, end with your Assignment report, as before.
+"""
 RUN_ENV_EXTRA = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "TERM", "CLAUDE_CONFIG_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
                  "http_proxy", "https_proxy", "no_proxy")
 
@@ -132,14 +147,15 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     if executor and (instance is None or not os.path.isdir(instance.worktree_path)):
         raise RunRefused("an executor run needs an issue's worktree, and it is missing")
     note = (note or "").strip()
-    if len(note) > NOTE_MAX:
-        raise RunRefused(f"the note is longer than {NOTE_MAX} characters")
+    limit = REQUEST_MAX if kind == "assigner" else NOTE_MAX
+    if len(note) > limit:
+        raise RunRefused(f"the {'request' if kind == 'assigner' else 'note'} is longer than {limit} characters")
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
         _expire_stale(project)
         live = project.runs.filter(status__in=LIVE)
         busy = (live.filter(kind="executor", checkout_path=instance.worktree_path) if executor
-                else live.filter(kind__in=SETUP_KINDS)).first()
+                else live.filter(kind__in=MAIN_CHECKOUT_KINDS)).first()
         if busy is not None:
             where = "this worktree" if executor else "this project"
             raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for {where} (run {busy.pk})")
@@ -154,6 +170,13 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
                                          "key": run.issue_key})
     return run
+
+
+def queue_assigner(project: Project, *, by: str, request: str) -> Run:
+    """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees."""
+    if not (request or "").strip():
+        raise RunRefused("say what to plan")
+    return queue_run(project, "assigner", by=by, note=request)
 
 
 def queue_executor(instance, *, by: str, note: str = "") -> Run:
@@ -225,6 +248,8 @@ def write_mcp_config(path: Path, run: Run, token: str) -> None:
 
 def prompt(run: Run) -> str:
     if run.revises_id:
+        if run.kind == "assigner":
+            return REPLY_PROMPT.format(note=run.note)
         return REVISION_PROMPT.format(note=run.note, ending=REVISION_ENDING[run.kind])
     text = COMMANDS[run.kind]
     return f"{text} {run.note}".strip() + "\n"
@@ -318,16 +343,21 @@ def run_setup(run_id: int) -> dict:
 
     final = final_result(stream)
     text = (final or {}).get("result") or ""
+    keys: list[str] = []
     if run.kind == "executor":
         # No marker: its report links the PR (the last link to a pull request in it).
         urls = URL_RE.findall(text)
         marker, outcome, pr_url = "", "", urls[-1].rstrip(").,`") if urls else ""
+    elif run.kind == "assigner":
+        # Its report's first line is the marker; the issues it names are the ones it made.
+        marker, outcome, pr_url = assignment_of(text), "", ""
+        keys = issue_keys_in(text, run.project.jira_key) if marker else []
     else:
         marker, outcome, pr_url = marker_of(text)
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         run.exit_code, run.finished = exit_code, timezone.now()
-        run.marker, run.outcome, run.pr_url = marker, outcome, pr_url
+        run.marker, run.outcome, run.pr_url, run.issue_keys = marker, outcome, pr_url, keys
         run.cost_usd = (final or {}).get("total_cost_usd")
         if run.status == "cancelled" or (result is not None and result.stopped):
             run.status = "cancelled"
@@ -339,14 +369,30 @@ def run_setup(run_id: int) -> dict:
             run.error = why or (f"exit {exit_code}" + (f": {tail}" if tail else "")) or "no result"
         run.save()
         emit(event(run, "finished"), run, {"status": run.status, "outcome": run.outcome, "pr_url": run.pr_url})
-    if run.kind == "executor":
-        after_executor(run)
+    if run.kind in ("executor", "assigner"):
+        after_run(run)
     return {"run": run.pk, "status": run.status, "outcome": run.outcome, "marker": run.marker}
 
 
-def after_executor(run: Run) -> None:
-    """What an executor run changed, read back (best effort: a failure here keeps the run's outcome):
-    the issue's status from Jira, the worktree's instance (the hook started it), its branch and PR."""
+def assignment_of(text: str) -> str:
+    """``ASSIGNMENT_MARKER`` when the assigner's final text holds its report (a line that starts with
+    the marker, markdown aside: the model may say a sentence before it), else ""."""
+    lines = (ln.strip().strip("#*`> ") for ln in (text or "").splitlines())
+    return ASSIGNMENT_MARKER if any(ln.startswith(ASSIGNMENT_MARKER) for ln in lines) else ""
+
+
+def issue_keys_in(text: str, project_key: str) -> list[str]:
+    """The project's issue keys a report names, in order, once each."""
+    if not project_key:
+        return []
+    found = re.findall(rf"(?<![A-Za-z0-9-]){re.escape(project_key)}-\d+(?![A-Za-z0-9])", text or "")
+    return list(dict.fromkeys(found))
+
+
+def after_run(run: Run) -> None:
+    """What an executor or assigner run changed, read back (best effort: a failure here keeps the
+    run's outcome): issues and their status from Jira, branches and worktrees from git, and the
+    instances (an executor's hook started one; an assigner's worktrees are new ones)."""
     from .git_sync import GitError, sync_project_git
     from .instances import InstanceSyncError, sync_project_instances
     from .jira_sync import JiraError, sync_project_jira
@@ -360,7 +406,7 @@ def after_executor(run: Run) -> None:
         except errors:
             pass
     # The hook started the instance, not the app: its URLs are the hook's last line, in the transcript.
-    urls = hook_urls(run)
+    urls = hook_urls(run) if run.kind == "executor" else {}
     if urls and run.instance_id:
         from .models import Instance
 
@@ -408,7 +454,15 @@ def payload(run: Run | None) -> dict | None:
         "revisable": run.status in REVISABLE and bool(run.session_id),
         # An executor run (slice 6a): its issue, its worktree and its instance.
         "issue_key": run.issue_key, "checkout_path": run.checkout_path, "instance": run.instance_id,
+        # An assigner run (slice 6b): the issues its report names.
+        "issue_keys": run.issue_keys,
     }
+
+
+def assigner_runs(project: Project) -> dict:
+    """A project's assigner runs: the latest, and its history."""
+    runs = project.runs.filter(kind="assigner").order_by("-created")
+    return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
 
 
 def instance_runs(instance) -> dict:

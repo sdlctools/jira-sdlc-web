@@ -467,7 +467,9 @@ class Run(models.Model):
     - ``stack``: ``/jira-sdlc:jst-stack``, which builds ``./stack`` from the merged document, runs
       the trial and opens its PR;
     - ``executor``: ``/jira-sdlc:jira-task-executor`` in an issue's worktree (slice 6a): it
-      implements the issue, starts the worktree's instance, opens the PR, moves the issue to review.
+      implements the issue, starts the worktree's instance, opens the PR, moves the issue to review;
+    - ``assigner``: ``/jira-sdlc:jira-task-assigner <request>`` in the main checkout (slice 6b): it
+      plans the request into Jira issues, their branches and worktrees (``issue_keys``).
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in
@@ -479,7 +481,8 @@ class Run(models.Model):
     until slice 6a; its asks still point at it as ``RunAsk.setup_run``.)
     """
 
-    KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor")]
+    KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
+             ("assigner", "jira-task-assigner")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
@@ -487,6 +490,7 @@ class Run(models.Model):
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")
+    issue_keys = models.JSONField(default=list, blank=True, help_text="the issues an assigner run created (slice 6b)")
     checkout_path = models.CharField(
         max_length=500, blank=True, help_text="where it runs: an issue's worktree; blank = the main checkout")
     instance = models.ForeignKey(

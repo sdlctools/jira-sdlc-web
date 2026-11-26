@@ -127,7 +127,7 @@ export type SetupActions = Record<SetupActionKind, SetupAction | null>;
 /** A plugin onboarding skill run headless for the project (`core/setup_runs.py`, docs/onboarding.md §6.1). */
 export type SetupRunKind = "survey" | "stack";
 /** Every kind of run: the Setup tab's steps, and the executor in an issue's worktree (slice 6a). */
-export type RunKind = SetupRunKind | "executor";
+export type RunKind = SetupRunKind | "executor" | "assigner";
 
 export type SetupRun = {
   id: number;
@@ -156,6 +156,8 @@ export type SetupRun = {
   issue_key: string;
   checkout_path: string;
   instance: number | null;
+  /** The issues an assigner run's report names (slice 6b). */
+  issue_keys: string[];
 };
 
 /** One of `AskUserQuestion`'s questions, normalized by the server (`q1`…). */
@@ -278,3 +280,10 @@ export const getInstanceRuns = (slug: string, instanceId: number) => apiRequest<
 /** Run the executor in the instance's worktree (staff): the queued run, or a refusal saying why not. */
 export const requestExecutorRun = (slug: string, instanceId: number, note: string) =>
   apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", { note }));
+
+/** The project's assigner runs: the latest and its history (slice 6b). */
+export const getAssignerRuns = (slug: string) => apiRequest<InstanceRuns>(at(slug, "assigner/"));
+
+/** Plan work with the assigner (staff): the queued run, or a refusal saying why not. */
+export const requestAssignerRun = (slug: string, request: string) =>
+  apiRequest<SetupRun>(at(slug, "assigner/"), send("POST", { request }));

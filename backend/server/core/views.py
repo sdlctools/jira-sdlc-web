@@ -8,6 +8,7 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action}`` | staff | start, stop or tear down (slice 5b): 201 with the op, 409 with the reason it can't now |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?}`` | anyone / staff | an instance's executor runs; run the executor in its worktree (slice 6a): 201, or 400 with the reason |
+| ``GET/POST projects/<slug>/assigner/`` ``{request}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET resources/`` | anyone | every project's resources.conf and the plugin's check of it, with its claimed N's ports (slice 5c) |
 | ``POST resources/`` | staff | read every project with a resources.conf again (its instances, then its check) |
 """
@@ -31,7 +32,7 @@ from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .resources import clash_rows, conf_path, workspace_payload
-from .setup_runs import RunRefused, instance_runs, queue_executor
+from .setup_runs import RunRefused, assigner_runs, instance_runs, queue_assigner, queue_executor
 from .setup_runs import payload as run_payload
 from .transcript import file_transcript
 from .serializers import (
@@ -80,6 +81,8 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
             "refreshing": refreshing(project),
             # The plugin's resource check's FAIL rows (slice 5c): a clash with another project, or the host.
             "resource_clashes": clash_rows(project),
+            # The project's latest assigner run (slice 6b): it plans the work these worktrees are for.
+            "assigner": assigner_runs(project)["latest"],
             "instances": InstanceSerializer(project.instances.all(), many=True).data,
         }, status=status)
 
@@ -97,6 +100,21 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         except OpRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(op_payload(op), status=201)
+
+    @action(detail=True, methods=["get", "post"], authentication_classes=[SessionAuthentication])
+    def assigner(self, request, slug=None):
+        project = self.get_object()
+        if request.method == "GET":
+            return Response(assigner_runs(project))
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        if not isinstance(request.data, dict):
+            return Response({"error": "body must be an object"}, status=400)
+        try:
+            run = queue_assigner(project, by=request.user.get_username(), request=str(request.data.get("request") or ""))
+        except RunRefused as exc:
+            return Response({"error": str(exc)}, status=400)
+        return Response(run_payload(run), status=201)
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/runs",
             authentication_classes=[SessionAuthentication])

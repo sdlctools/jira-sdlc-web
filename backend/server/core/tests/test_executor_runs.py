@@ -124,10 +124,10 @@ def test_the_instances_urls_come_from_the_hooks_last_line_in_the_transcript(proj
     ]) + "\n")
     assert setup_runs.hook_urls(run) == {"web app": "http://127.0.0.1:20120/"}
     Instance.objects.filter(pk=instance.pk).update(state="running")
-    setup_runs.after_executor(run)
+    setup_runs.after_run(run)
     instance.refresh_from_db()
     assert instance.urls == {"web app": "http://127.0.0.1:20120/"}
     Instance.objects.filter(pk=instance.pk).update(state="absent", urls={})
-    setup_runs.after_executor(run)  # not running: no URLs to show
+    setup_runs.after_run(run)  # not running: no URLs to show
     instance.refresh_from_db()
     assert instance.urls == {}
