@@ -9,6 +9,9 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
 | ``GET/POST projects/<slug>/assigner/`` ``{request}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
+| ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
+| ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
+| ``POST projects/<slug>/issues/<KEY>/review/approve/`` | staff | post the approval comment (information only: it gates nothing): 201, or 200 when approved already |
 | ``GET resources/`` | anyone | every project's resources.conf and the plugin's check of it, with its claimed N's ports (slice 5c) |
 | ``POST resources/`` | staff | read every project with a resources.conf again (its instances, then its check) |
 """
@@ -31,6 +34,7 @@ from .setup_views import ProjectSetupActions
 from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
+from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
 from .setup_runs import RunRefused, assigner_runs, instance_runs, queue_assigner, queue_executor
 from .setup_runs import payload as run_payload
@@ -83,6 +87,8 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
             "resource_clashes": clash_rows(project),
             # The project's latest assigner run (slice 6b): it plans the work these worktrees are for.
             "assigner": assigner_runs(project)["latest"],
+            # The issues its assigner runs created, each with a review screen (JSW-17).
+            "reviewable": reviewable_keys(project),
             "instances": InstanceSerializer(project.instances.all(), many=True).data,
         }, status=status)
 
@@ -133,6 +139,33 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         except RunRefused as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)
+
+    @action(detail=True, methods=["get", "patch"], url_path=r"issues/(?P<key>[^/]+)/review",
+            authentication_classes=[SessionAuthentication])
+    def issue_review(self, request, slug=None, key=None):
+        project = self.get_object()
+        try:
+            if request.method == "GET":
+                return Response(read_issue(project, key))
+            if (refused := staff_required_response(request)) is not None:
+                return refused
+            if not isinstance(request.data, dict):
+                return Response({"error": "body must be an object"}, status=400)
+            return Response(save_edits(project, key, request.data, by=request.user.get_username()))
+        except ReviewError as exc:
+            return Response({"error": str(exc), "reason": exc.reason}, status=exc.status)
+
+    @action(detail=True, methods=["post"], url_path=r"issues/(?P<key>[^/]+)/review/approve",
+            authentication_classes=[SessionAuthentication])
+    def issue_approve(self, request, slug=None, key=None):
+        project = self.get_object()
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        try:
+            issue, posted = approve(project, key, by=request.user.get_username())
+        except ReviewError as exc:
+            return Response({"error": str(exc), "reason": exc.reason}, status=exc.status)
+        return Response(issue, status=201 if posted else 200)
 
     @action(detail=True, methods=["get"], url_path=r"instances/(?P<instance_id>[0-9]+)/ops/(?P<op_id>[0-9]+)/log")
     def instance_op_log(self, request, slug=None, instance_id=None, op_id=None):

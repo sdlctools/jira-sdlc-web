@@ -134,6 +134,9 @@ JSW_ASK_TIMEOUT_S = int(os.environ.get("JSW_ASK_TIMEOUT_S", "3600"))
 JSW_PERMIT_POLL_S = float(os.environ.get("JSW_PERMIT_POLL_S", "3"))
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
+# The role a review's writes go as (core/issue_review.py, JSW-17): an edit and the approval comment on an
+# issue an assigner run created, so its owner by default.
+JSW_REVIEW_ROLE = os.environ.get("JSW_REVIEW_ROLE", "assigner")
 # The Setup tab's checklist (core/statuscheck.py): needs a statuscheck from JST-331 on, never the
 # installed copy under ~/.claude/plugins/cache/ (it lags the checkout).
 JSW_STATUSCHECK_SH = Path(os.environ.get(

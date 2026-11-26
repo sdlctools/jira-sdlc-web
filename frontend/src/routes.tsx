@@ -10,6 +10,7 @@ import ProjectsMain from "./views/projects/ProjectsMain";
 import ResourcesMain from "./views/resources/ResourcesMain";
 import ProjectMain from "./views/projects/ProjectMain";
 import ConversationMain from "./views/projects/ConversationMain";
+import IssueReviewMain from "./views/projects/IssueReviewMain";
 import LoginMain from "./views/auth/LoginMain";
 
 /**
@@ -58,6 +59,8 @@ export const appRoutes: RouteObject[] = [
       { path: "/projects/:slug/:tab", element: <ProjectMain />, handle: { title: "pages.project" } },
       // A synced conversation, read (onboarding slice 4c).
       { path: "/projects/:slug/conversations/:id", element: <ConversationMain />, handle: { title: "pages.conversation" } },
+      // An issue an assigner run created, reviewed: read, edited, approved (JSW-17).
+      { path: "/projects/:slug/issues/:key", element: <IssueReviewMain />, handle: { title: "pages.issueReview" } },
       { path: "/about", element: <AboutMain />, handle: { title: "pages.about" } },
       // Sign in (`?next=` the page to return to): every write needs a staff session.
       { path: "/login", element: <LoginMain />, handle: { title: "pages.login" } },

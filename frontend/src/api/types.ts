@@ -111,6 +111,8 @@ export type Instances = {
   resource_clashes: ResourceCheckRow[];
   /** The project's latest assigner run (slice 6b). */
   assigner: SetupRun | null;
+  /** The issues the project's assigner runs created: each has a review screen (JSW-17). */
+  reviewable: string[];
   instances: Instance[];
 };
 
