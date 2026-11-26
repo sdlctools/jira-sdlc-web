@@ -12,8 +12,11 @@ get wrong.
   what you need from statuscheck's rows.
 - **Every status change emits an Event**, through `core.events.emit`, called last in its
   transaction; never git or a subprocess between `emit` and the commit.
-- **Dagster only executes short steps**: no human waits inside a run. Ops call `core`
-  functions; they don't write rows themselves.
+- **Dagster runs are steps, not lifecycles**: long-lived things are rows with their own state,
+  and each action on them is one run. The one human wait inside a run is a skill run's ask
+  (it holds its run until answered, up to `JSW_ASK_TIMEOUT_S`, an hour), which is why skill
+  runs have their own slots in `pipeline/dagster.yaml`. Ops call `core` functions; they don't
+  write rows themselves.
 - **Unmeasured is not zero**: a metric that couldn't be read is null.
 - **Copied code is owned here.** Files copied from ControlFreak say so in their first lines
   (`controlfreak@<sha>`); don't try to keep them in sync.
