@@ -3,11 +3,15 @@ import react from '@vitejs/plugin-react'
 import { configDefaults, defineConfig } from 'vitest/config'
 
 /*
-  An instance (./stack --instance N) binds its own address and proxies to its own API:
-  JSW_BIND_HOST and JSW_API_ORIGIN. Unset or empty: the main stack's.
+  An instance (./stack --instance N) serves at its own port, named i<N>.localhost (stack.d/README.md),
+  and proxies to its own API: JSW_BIND_HOST, JSW_FRONTEND_PORT and JSW_API_ORIGIN. Unset or empty: the
+  main stack's. Vite answers *.localhost by default (server.allowedHosts).
 */
 const bindHost = process.env.JSW_BIND_HOST || '127.0.0.1'
+const port = Number(process.env.JSW_FRONTEND_PORT) || 8790
 const apiOrigin = process.env.JSW_API_ORIGIN || 'http://127.0.0.1:8590'
+// changeOrigin false: Django sees the browser's Host (i<N>.localhost), not the proxy target's address.
+const toApi = { target: apiOrigin, changeOrigin: false }
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
 
@@ -17,14 +21,14 @@ export default defineConfig({
   // The footer's version (`src/globals.d.ts`). Vitest honours `define` too.
   define: { __APP_VERSION__: JSON.stringify(version) },
   /*
-    The dev server: 127.0.0.1:8790 (stack.d/resources.conf). The API and the admin are proxied to
-    Django on 8590, so the session cookie and the CSRF token are same-origin.
+    The dev server: 127.0.0.1:8790 in the main checkout (stack.d/resources.conf). The API and the
+    admin are proxied to Django, so the session cookie and the CSRF token are same-origin.
   */
   server: {
     host: bindHost,
-    port: 8790,
+    port,
     strictPort: true,
-    proxy: { '/api': apiOrigin, '/admin': apiOrigin, '/static': apiOrigin },
+    proxy: { '/api': toApi, '/admin': toApi, '/static': toApi },
   },
   /*
     Pre-bundle what every screen imports, not only what `index.html` reaches:
