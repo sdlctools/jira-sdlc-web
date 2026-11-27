@@ -9,8 +9,8 @@ import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 
 import { refusalText } from "../../api/client";
 import { getIssueReview } from "../../api/review";
-import type { Instance, Instances } from "../../api/types";
-import { getInstances, refreshInstances } from "../../api/workspace";
+import type { Instance, Instances, KeptInstanceSummary } from "../../api/types";
+import { getInstance, getInstances, refreshInstances } from "../../api/workspace";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { ExpandableRow } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
@@ -18,8 +18,9 @@ import { useIsStaff } from "../auth/AuthProvider";
 import AssignerPanel from "./AssignerPanel";
 import ExecutorRunPanel from "./ExecutorRunPanel";
 import InstanceStack from "./InstanceStack";
-import { opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
-import MergePanel from "./MergePanel";
+import { isKept, opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
+import KeptInstance from "./KeptInstance";
+import MergePanel, { LandingLine } from "./MergePanel";
 import { landingLive } from "./landingState";
 import ReviewerRunPanel from "./ReviewerRunPanel";
 import { useLoad } from "../shared/useLoad";
@@ -35,7 +36,9 @@ export const INSTANCES_POLL_MS = 3000;
  * While a read or an op is going, the tab asks again. An issue an assigner run created links to its review screen, and
  * says (when its row is open) whether it is approved: information only, nothing here waits for it (JSW-17). Once its
  * reviewer approves, staff merge it through the project's landing queue, and the rows its landing left behind say so
- * (JSW-21, `MergePanel`).
+ * (JSW-21, `MergePanel`). A wiped or gone instance is kept (JSW-26): those rows (the list's `kept`, their own fields
+ * only) are folded under "Wiped (n)" after the live ones, newest first; an opened one reads its record (`getInstance`),
+ * read only (`KeptInstance`).
  */
 export default function InstancesTab({ slug }: { slug: string }) {
   const { t, i18n } = useTranslation();
@@ -77,6 +80,9 @@ export default function InstancesTab({ slug }: { slug: string }) {
   if (data === null) return <LoadingLine testId="instances-loading">{t("instances.loading")}</LoadingLine>;
 
   const when: When = (v) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
+  const liveRows = data.instances.filter((i) => !isKept(i));
+  // Kept rows come apart, light (JSW-26): the poll's cost doesn't grow with them; a row's record is read when opened.
+  const keptRows = [...data.kept].sort((a, b) => (b.retired_at ?? "").localeCompare(a.retired_at ?? "") || b.id - a.id);
 
   return (
     <Box component="section" aria-labelledby="instances-title" data-testid="instances">
@@ -117,11 +123,11 @@ export default function InstancesTab({ slug }: { slug: string }) {
       <Box sx={{ my: 2 }}>
         <AssignerPanel key={data.assigner?.id ?? "none"} slug={slug} initial={data.assigner} staff={staff} onChanged={() => void reload()} />
       </Box>
-      {data.instances.length === 0 ? (
+      {liveRows.length === 0 ? (
         <Typography sx={{ color: "text.secondary", mt: 1 }} data-testid="instances-empty">{t("instances.empty")}</Typography>
       ) : (
         <Stack sx={{ gap: 1, mt: 1 }}>
-          {data.instances.map((instance) => (
+          {liveRows.map((instance) => (
             <InstanceRow
               key={instance.id}
               slug={slug}
@@ -134,7 +140,81 @@ export default function InstancesTab({ slug }: { slug: string }) {
           ))}
         </Stack>
       )}
+      {keptRows.length > 0 && <KeptSection slug={slug} rows={keptRows} staff={staff} when={when} />}
     </Box>
+  );
+}
+
+/** The wiped and gone instances, folded after the live ones (JSW-26), newest first. */
+function KeptSection({ slug, rows, staff, when }: { slug: string; rows: KeptInstanceSummary[]; staff: boolean; when: When }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <Box sx={{ mt: 2 }}>
+      <ExpandableRow
+        title={t("instances.kept.section", { n: rows.length })}
+        preview={t("instances.kept.sectionPreview")}
+        expanded={open}
+        onChange={setOpen}
+        testId="instances-kept"
+      >
+        {open ? (
+          <Stack sx={{ gap: 1 }}>
+            {rows.map((instance) => <KeptRow key={instance.id} slug={slug} instance={instance} staff={staff} when={when} />)}
+          </Stack>
+        ) : null}
+      </ExpandableRow>
+    </Box>
+  );
+}
+
+function KeptRow({ slug, instance, staff, when }: { slug: string; instance: KeptInstanceSummary; staff: boolean; when: When }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const testId = `kept-${instance.id}`;
+  const left = instance.left?.length ?? 0;
+  return (
+    <ExpandableRow
+      badge={instance.n ?? "?"}
+      title={<span dir="ltr">{instance.issue_key || instance.worktree_path}</span>}
+      meta={<StateBadge state={STATE_BADGE[instance.state]} label={t(`instances.state.${instance.state}`)} size="small" testId={`${testId}-state`} />}
+      preview={
+        <>
+          {instance.retired_at !== null && <>{when(instance.retired_at)} · </>}
+          <span dir="ltr">{instance.branch || instance.worktree_path}</span>
+          {left > 0 && <> · {t("instances.kept.leftCount", { n: left })}</>}
+        </>
+      }
+      tone={STATE_TONE[instance.state]}
+      expanded={open}
+      onChange={setOpen}
+      headingLevel={4}
+      testId={testId}
+    >
+      {open ? <KeptRecord slug={slug} id={instance.id} staff={staff} when={when} testId={testId} /> : null}
+    </ExpandableRow>
+  );
+}
+
+/** An opened kept row's record, read for that one instance (JSW-26): its ops, its runs and its landing. */
+function KeptRecord({ slug, id, staff, when, testId }: { slug: string; id: number; staff: boolean; when: When; testId: string }) {
+  const { t } = useTranslation();
+  const loaded = useLoad(() => getInstance(slug, id), `instance:${slug}:${id}`);
+  if (loaded.error !== undefined) return <InlineAlert severity="error" testId={`${testId}-record-error`}>{t("instances.kept.error")}</InlineAlert>;
+  const instance = loaded.data;
+  if (instance === undefined) return <LoadingLine testId={`${testId}-record-loading`}>{t("instances.kept.loading")}</LoadingLine>;
+  return (
+    <KeptInstance slug={slug} instance={instance} when={when} issueLink testId={`${testId}-record`}>
+      {/* Its runs and its landing, the same panels as a live row's, read only: nothing runs in a worktree that is gone. */}
+      <ExecutorRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-run`} />
+      <ReviewerRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_review} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-review`} />
+      {instance.last_landing !== null && (
+        <Box data-testid={`${testId}-landing`}>
+          <Typography variant="subtitle2" component="h4">{t("instances.kept.landing")}</Typography>
+          <LandingLine landing={instance.last_landing} when={when} testId={`${testId}-landing-line`} />
+        </Box>
+      )}
+    </KeptInstance>
   );
 }
 

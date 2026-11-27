@@ -171,8 +171,7 @@ def remember_gate(instance_id: int | None, gate: dict) -> None:
 def latest_worktree_run(instance: Instance) -> Run | None:
     from .setup_runs import WORKTREE_KINDS
 
-    return (instance.project.runs.filter(kind__in=WORKTREE_KINDS, checkout_path=instance.worktree_path)
-            .order_by("-created", "-pk").first())
+    return instance.own_runs().filter(kind__in=WORKTREE_KINDS).order_by("-created", "-pk").first()
 
 
 def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
@@ -185,8 +184,7 @@ def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
 
 
 def latest_review(instance: Instance) -> Run | None:
-    return (instance.project.runs.filter(kind="reviewer", checkout_path=instance.worktree_path)
-            .order_by("-created", "-pk").first())
+    return instance.own_runs().filter(kind="reviewer").order_by("-created", "-pk").first()
 
 
 def live_landing(project, worktree_path: str) -> Landing | None:
@@ -197,6 +195,8 @@ def refusal(instance: Instance) -> str:
     """Why the issue can't be queued for a landing now ("" when it can)."""
     from .setup_runs import WORKTREE_KINDS
 
+    if instance.retired:  # first: nothing below reads a kept row's (missing) worktree (JSW-26)
+        return instance.retired_refusal
     if not instance.issue_key or not instance.branch:
         return "this worktree isn't on an issue branch"
     if instance.state == "stale" or not os.path.isdir(instance.worktree_path):
@@ -491,6 +491,9 @@ def merge_check(instance: Instance) -> dict:
 
     review_run = latest_review(instance)
     answer = {"refusal": "", "review": payload(review_run), "phase": "", "reason": "", "prs": [], "error": ""}
+    if instance.retired:  # never repos.sh gate in a worktree that is gone (JSW-26)
+        answer["refusal"] = answer["error"] = instance.retired_refusal
+        return answer
     if not instance.branch or not os.path.isdir(instance.worktree_path):
         answer["refusal"], answer["error"] = refusal(instance), "its worktree is gone"
         return answer
@@ -539,7 +542,7 @@ def behind(instance: Instance, tips: dict[str, dict] | None = None, landed: set[
     """The landed tips ``instance``'s branch doesn't contain: ``[{repo, base, key, sha}]``. Its own issue's
     landings don't count, nor does a worktree whose issue has landed."""
     project = instance.project
-    if not instance.issue_key or instance.state == "stale" or not os.path.isdir(instance.worktree_path):
+    if not instance.issue_key or instance.state == "stale" or instance.retired or not os.path.isdir(instance.worktree_path):
         return []
     landed = landed if landed is not None else set(
         project.landings.filter(status="done").values_list("issue_key", flat=True))

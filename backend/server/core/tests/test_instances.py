@@ -182,14 +182,21 @@ def test_two_keys_on_one_n_are_flagged_on_both(tmp_path, home):
 
 
 @pytest.mark.django_db
-def test_a_removed_worktree_drops_its_row(project, tmp_path):
+def test_a_worktree_removed_outside_the_app_keeps_its_row_as_gone(project, tmp_path):
     sync_project_instances(project)
+    row = Instance.objects.get(project=project, issue_key="DEM-2")
     _git(project.repo_path, "worktree", "remove", "--force", str(tmp_path / "wts" / "worktree-DEM-2"))
     sync_project_git(project)
     sync_project_instances(project)
-    assert not Instance.objects.filter(project=project, issue_key="DEM-2").exists()
+    kept = Instance.objects.get(pk=row.pk)  # JSW-26: kept, not deleted
+    assert kept.state == "gone" and kept.retired_at is not None and kept.retired_by == ""
+    assert kept.n == row.n and kept.branch == row.branch
     gone = Event.objects.get(type="instance.gone")
-    assert gone.subject_type == "Instance" and gone.payload["key"] == "DEM-2"
+    assert gone.subject_type == "Instance" and gone.subject_id == row.pk and gone.payload["key"] == "DEM-2"
+    # Never read again: the next sync changes nothing of it, and emits nothing for it.
+    sync_project_instances(project)
+    assert Instance.objects.get(pk=row.pk).retired_at == kept.retired_at
+    assert Event.objects.filter(type="instance.gone").count() == 1
 
 
 # --- the API ----------------------------------------------------------------------------------

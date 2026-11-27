@@ -47,7 +47,9 @@ class WorktreeSerializer(serializers.ModelSerializer):
 
 
 class InstanceSerializer(serializers.ModelSerializer):
-    """An instance, its latest op, and why each action can't be asked for now ("" = it can; slice 5b)."""
+    """An instance, its latest op, and why each action can't be asked for now ("" = it can; slice 5b). A wiped or gone
+    row (JSW-26) reads no git and no worktree: ``behind`` is empty, every refusal its ``retired_refusal``, and ``ops``
+    its whole record."""
 
     last_op = serializers.SerializerMethodField()
     refusals = serializers.SerializerMethodField()
@@ -58,12 +60,14 @@ class InstanceSerializer(serializers.ModelSerializer):
     landing_refusal = serializers.SerializerMethodField()
     behind = serializers.SerializerMethodField()
     gate = serializers.SerializerMethodField()
+    ops = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review",
-                  "issue", "last_landing", "landing_refusal", "behind", "gate", "created"]
+                  "issue", "last_landing", "landing_refusal", "behind", "gate", "created", "retired_at", "retired_by",
+                  "ops"]
 
     def _light(self, obj) -> bool:
         """The issue view's read (JSW-23) gives the costly fields to the instance it shows only (``full_ids``)."""
@@ -74,7 +78,7 @@ class InstanceSerializer(serializers.ModelSerializer):
         """Its issue's latest landing (JSW-21): queued behind others, merging, landed or stopped."""
         from .landing import landing_payload
 
-        return landing_payload(obj.project.landings.filter(worktree_path=obj.worktree_path).order_by("-created").first())
+        return landing_payload(obj.own_landings().order_by("-created").first())
 
     def get_landing_refusal(self, obj):
         """Why Merge can't be asked for now ("" = it can); null when this read doesn't show it (``_light``)."""
@@ -98,6 +102,8 @@ class InstanceSerializer(serializers.ModelSerializer):
 
         if self._light(obj):
             return None
+        if obj.retired:  # its worktree is gone: no git to read (JSW-26)
+            return []
         cache = self.context.setdefault("_landed", {})
         if obj.project_id not in cache:
             cache[obj.project_id] = (latest_tips(obj.project), set(
@@ -125,18 +131,54 @@ class InstanceSerializer(serializers.ModelSerializer):
         """Its worktree's latest executor run (slice 6a)."""
         from .setup_runs import payload
 
-        return payload(obj.project.runs.filter(kind="executor", checkout_path=obj.worktree_path).order_by("-created").first())
+        return payload(obj.own_runs().filter(kind="executor").order_by("-created").first())
 
     def get_last_review(self, obj):
         """Its worktree's latest reviewer run (slice 6c)."""
         from .setup_runs import payload
 
-        return payload(obj.project.runs.filter(kind="reviewer", checkout_path=obj.worktree_path).order_by("-created").first())
+        return payload(obj.own_runs().filter(kind="reviewer").order_by("-created").first())
+
+    def get_ops(self, obj):
+        """A kept (wiped or gone) row's ops, newest first: its record (JSW-26); null for a live row, whose ``last_op``
+        is what it shows."""
+        from .instance_ops import ops_payload
+
+        return ops_payload(obj) if obj.retired else None
 
     def get_refusals(self, obj):
         from .instance_ops import ACTIONS, refusal
 
         return {action: refusal(obj, action) for action in ACTIONS}
+
+
+class KeptInstanceSerializer(serializers.ModelSerializer):
+    """A wiped or gone row in the Instances list (JSW-26): its own fields only, and what its wipe left, so the tab's
+    poll costs the same however many rows are kept. Its record (ops, runs, landing) is read when the row is opened
+    (``instances/<id>/``). ``left``: null when no wipe of it finished; needs the ``done_wipes`` prefetch
+    (``kept_instances``)."""
+
+    left = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Instance
+        fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "home", "created", "retired_at",
+                  "retired_by", "left"]
+
+    def get_left(self, obj):
+        wipes = obj.done_wipes
+        return wipes[0].left if wipes else None
+
+
+def kept_instances(project):
+    """The project's kept rows for ``KeptInstanceSerializer``, in two queries whatever their number."""
+    from django.db.models import Prefetch
+
+    from .models import InstanceOp
+
+    wipes = InstanceOp.objects.filter(action="wipe", status="done").order_by("-finished", "-pk")
+    return (project.instances.filter(state__in=Instance.RETIRED)
+            .prefetch_related(Prefetch("ops", queryset=wipes, to_attr="done_wipes")))
 
 
 class CommitSerializer(serializers.ModelSerializer):

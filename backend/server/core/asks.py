@@ -209,6 +209,9 @@ def ask_for_permit(ask: RunAsk) -> dict:
 def _decide(ask_id: int, kind: str, fields: dict, by: str) -> RunAsk:
     with transaction.atomic():
         ask = RunAsk.objects.select_for_update().select_related("setup_run").get(pk=ask_id)
+        instance = ask.setup_run.instance
+        if instance is not None and instance.retired:  # its run's worktree is gone: nothing there to answer (JSW-26)
+            raise AskRefused(instance.retired_refusal)
         if ask.kind != kind:
             raise AskRefused(f"ask {ask.pk} is a {ask.kind}")
         if ask.status != "pending":

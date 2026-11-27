@@ -56,8 +56,10 @@ from .serializers import (
     EventSerializer,
     InstanceSerializer,
     JiraIssueSerializer,
+    KeptInstanceSerializer,
     ProjectSerializer,
     WorktreeSerializer,
+    kept_instances,
 )
 
 
@@ -99,8 +101,17 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
             "assigner": assigner_runs(project)["latest"],
             # The issues its assigner runs created, each with a review screen (JSW-17).
             "reviewable": reviewable_keys(project),
-            "instances": InstanceSerializer(project.instances.all(), many=True).data,
+            # The live rows in full; the wiped and gone ones (JSW-26) with their own fields only, so the poll's cost
+            # doesn't grow with them: a row's record is read when it is opened (``instances/<id>/``).
+            "instances": InstanceSerializer(project.instances.exclude(state__in=Instance.RETIRED), many=True).data,
+            "kept": KeptInstanceSerializer(kept_instances(project), many=True).data,
         }, status=status)
+
+    @action(detail=True, methods=["get"], url_path=r"instances/(?P<instance_id>[0-9]+)")
+    def instance_detail(self, request, slug=None, instance_id=None):
+        """One instance in full: a kept row's record (its ops, runs and landing) when it is opened (JSW-26)."""
+        instance = get_object_or_404(Instance, project=self.get_object(), pk=instance_id)
+        return Response(InstanceSerializer(instance).data)
 
     @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/ops",
             authentication_classes=[SessionAuthentication])
@@ -202,7 +213,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         project = self.get_object()
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
         if request.method == "GET":
-            landings = project.landings.filter(worktree_path=instance.worktree_path).order_by("-created")
+            landings = instance.own_landings().order_by("-created")
             return Response({"latest": landing_payload(landings.first()),
                              "history": [landing_payload(landing) for landing in landings[:10]]})
         if (refused := staff_required_response(request)) is not None:

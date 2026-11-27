@@ -25,7 +25,8 @@ import AssignerPanel from "../projects/AssignerPanel";
 import ExecutorRunPanel from "../projects/ExecutorRunPanel";
 import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
 import InstanceStack from "../projects/InstanceStack";
-import type { When } from "../projects/instanceState";
+import { isKept, type When } from "../projects/instanceState";
+import KeptInstance from "../projects/KeptInstance";
 import { LANDING_BADGE } from "../projects/landingState";
 import IssueReviewPanel from "../projects/IssueReviewPanel";
 import MergePanel, { LandingLine } from "../projects/MergePanel";
@@ -51,6 +52,7 @@ const asInstance = (i: IssueInstance): Instance => ({ ...i, behind: i.behind ?? 
  * readable. Tabs: its Jira fields and history, its description (the review screen's, JSW-17), the assigner run that
  * created it, its executor and reviewer runs, its instance's stack, its landing, and its synced conversations. Every
  * write goes through the project's own endpoints; without an instance the actions that need one are off, and say why.
+ * A wiped or gone instance (JSW-26) is listed after the live one, its Stack tab its record, read only.
  * While something is going the view asks again every few seconds.
  */
 export default function IssueMain() {
@@ -88,10 +90,12 @@ export default function IssueMain() {
   const when: When = (v) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const raw = work.instances.find((i) => i.id === work.shown) ?? null;
   const shown = raw === null ? null : asInstance(raw);
+  // A wiped or gone instance (JSW-26) is its record only: the runs and the merge act through a live one.
+  const workable = shown !== null && !isKept(shown) ? shown : null;
   const jira = browseUrl(work.project, key);
   const slug = work.project.slug;
   const summary = work.issue?.summary ?? "";
-  const noInstance = shown === null ? t("issue.noInstance") : "";
+  const noInstance = workable === null ? t("issue.noInstance") : "";
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2, minHeight: 0 }}>
@@ -139,7 +143,7 @@ export default function IssueMain() {
               key={`${run?.id ?? "none"}:${own}`}
               slug={slug}
               issueKey={key}
-              instance={own ? shown : null}
+              instance={own ? workable : null}
               latest={run}
               staff={staff}
               readOnly={!own}
@@ -161,7 +165,7 @@ export default function IssueMain() {
               key={`${run?.id ?? "none"}:${own}`}
               slug={slug}
               issueKey={key}
-              instance={own ? shown : null}
+              instance={own ? workable : null}
               latest={run}
               staff={staff}
               readOnly={!own}
@@ -180,20 +184,24 @@ export default function IssueMain() {
           ) : (
             <Stack sx={{ gap: 2 }}>
               <InstancePicker work={work} onPick={(id) => void read(id)} />
-              <InstanceStack key={shown.id} slug={slug} instance={shown} staff={staff} when={when} onChanged={reload} testId="issue-stack-instance" />
+              {isKept(shown) ? (
+                <KeptInstance key={shown.id} slug={slug} instance={shown} when={when} testId="issue-stack-kept" />
+              ) : (
+                <InstanceStack key={shown.id} slug={slug} instance={shown} staff={staff} when={when} onChanged={reload} testId="issue-stack-instance" />
+              )}
             </Stack>
           )}
         </Box>
       )}
       {current === "landing" && (
         <Stack sx={{ gap: 2 }} data-testid="issue-landing">
-          {shown === null && <InlineAlert severity="info" testId="issue-landing-none">{t("issue.noInstance")}</InlineAlert>}
+          {workable === null && <InlineAlert severity="info" testId="issue-landing-none">{t("issue.noInstance")}</InlineAlert>}
           {shown !== null && <InstancePicker work={work} onPick={(id) => void read(id)} />}
           <MergePanel
             key={shown?.id ?? "none"}
             slug={slug}
             issueKey={key}
-            instance={shown}
+            instance={workable}
             landing={work.landings[0] ?? null}
             review={work.runs.reviewer[0] ?? null}
             lastRun={work.runs.executor[0] ?? null}
@@ -461,7 +469,8 @@ function EarlierLanding({ landing, when, testId }: { landing: Landing; when: Whe
   );
 }
 
-/** With more than one instance (the issue was re-planned), which one the Stack and Landing tabs show: newest first. */
+/** With more than one instance (the issue was re-planned), which one the Stack and Landing tabs show: the live one
+ * first, then the wiped and gone ones, newest first. */
 function InstancePicker({ work, onPick }: { work: IssueWork; onPick: (id: number) => void }) {
   const { t } = useTranslation();
   if (work.instances.length < 2) return null;

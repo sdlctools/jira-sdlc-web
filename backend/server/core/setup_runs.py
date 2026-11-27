@@ -154,6 +154,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     if not os.path.isdir(project.repo_path):
         raise RunRefused(f"the main checkout is missing: {project.repo_path}")
     in_worktree = kind in WORKTREE_KINDS
+    if in_worktree and instance is not None and instance.retired:  # kept read-only (JSW-26)
+        raise RunRefused(instance.retired_refusal)
     if in_worktree and (instance is None or not os.path.isdir(instance.worktree_path)):
         raise RunRefused(f"a {COMMANDS[kind].split(':')[-1]} run needs an issue's worktree, and it is missing")
     note = (note or "").strip()
@@ -200,6 +202,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
     the issue's key comes from its branch."""
     if kind not in WORKTREE_KINDS:
         raise RunRefused(f"kind must be one of {', '.join(WORKTREE_KINDS)}")
+    if instance.retired:
+        raise RunRefused(instance.retired_refusal)
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
     return queue_run(instance.project, kind, by=by, note=note, instance=instance, profile=profile)
@@ -211,6 +215,8 @@ def queue_revision(run: Run, *, by: str, note: str) -> Run:
         raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
     if not (note or "").strip():
         raise RunRefused("say what to change")
+    if run.instance is not None and run.instance.retired:  # a revision resumes in the worktree, which is gone
+        raise RunRefused(run.instance.retired_refusal)
     return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance)
 
 
@@ -609,7 +615,7 @@ def assigner_runs(project: Project) -> dict:
 
 def instance_runs(instance, kind: str = "executor") -> dict:
     """An instance's runs of ``kind`` (the executor's, the reviewer's): the latest, and its history."""
-    runs = instance.project.runs.filter(kind=kind, checkout_path=instance.worktree_path).order_by("-created")
+    runs = instance.own_runs().filter(kind=kind).order_by("-created")
     return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
 
 

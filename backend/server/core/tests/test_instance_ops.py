@@ -16,7 +16,7 @@ from rest_framework.test import APIClient
 
 from core import instance_ops, liveness, worker_proc
 from core.git_sync import sync_project_git
-from core.instance_ops import OpRefused, _new_log, parse_urls, queue_op, refusal, run_op
+from core.instance_ops import OpRefused, _new_log, parse_urls, queue_op, read_log, refusal, run_op
 from core.instances import sync_project_instances
 from core.models import Event, Instance, InstanceOp, JiraIssue, Project, Run
 from core.setup_runs import RunRefused, queue_executor
@@ -260,7 +260,12 @@ def test_a_wipe_removes_the_worktree_its_branch_and_its_home(project, home, tmp_
     owner = subprocess.run(["bash", str(settings.JSW_INSTANCE_SH), "owner", str(n)], cwd=project.repo_path,
                            capture_output=True, text=True).stdout
     assert "owner=none" in owner
-    assert not Instance.objects.filter(pk=one.pk).exists() and not InstanceOp.objects.filter(pk=op.pk).exists()
+    # Kept, wiped (JSW-26): who and when, its ops with it, the wipe's own among them with what it left.
+    kept = Instance.objects.get(pk=one.pk)
+    assert kept.state == "wiped" and kept.retired_by == "s" and kept.retired_at is not None
+    assert kept.n == n and kept.branch == branch and kept.urls == {}
+    op.refresh_from_db()
+    assert op.status == "done" and op.left == [] and kept.ops.count() == 3  # start, stop, wipe
     gone = Event.objects.get(type="instance.gone")
     assert gone.payload == {"key": "DEM-1", "n": n, "path": wt, "wiped_by": "s"}
     finished = Event.objects.filter(type="instance_op.finished", subject_id=op.pk).get()
@@ -273,10 +278,15 @@ def test_a_wipe_removes_the_worktree_its_branch_and_its_home(project, home, tmp_
     assert "remove-check" in text and "safe=yes" in text and "wiped" in text
     assert "hunter2" not in text
     assert stat.S_IMODE(os.stat(logs[0]).st_mode) == 0o600
-    # The next sync agrees: the worktree is gone.
+    # The next sync leaves it as it is: never read again, no second instance.gone.
     sync_project_git(project)
     sync_project_instances(project)
-    assert not Instance.objects.filter(project=project, issue_key="DEM-1").exists()
+    assert list(Instance.objects.filter(project=project, issue_key="DEM-1").values_list("state", flat=True)) == ["wiped"]
+    assert Event.objects.filter(type="instance.gone").count() == 1
+    # The wipe's log outlives the home; the start's and the stop's went with it, and say so.
+    assert "wiped" in read_log(op)["text"]
+    start_log = read_log(kept.ops.get(action="start"))
+    assert start_log["error"] == "its log was removed with the instance home" and start_log["removed"]
 
 
 @pytest.mark.django_db

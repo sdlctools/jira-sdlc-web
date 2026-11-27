@@ -184,8 +184,8 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
   );
 }
 
-/** The instance's latest op: what was asked, how it went, and its log on request. */
-function LastOp({ slug, instanceId, op, when, testId }: { slug: string; instanceId: number; op: InstanceOp; when: When; testId: string }) {
+/** An op of the instance (its latest, or one of a kept row's record): what was asked, how it went, its log on request. */
+export function LastOp({ slug, instanceId, op, when, testId }: { slug: string; instanceId: number; op: InstanceOp; when: When; testId: string }) {
   const { t } = useTranslation();
   const [log, setLog] = useState<InstanceOpLog | null>(null);
   const [logFailed, setLogFailed] = useState(false);
@@ -220,14 +220,14 @@ function LastOp({ slug, instanceId, op, when, testId }: { slug: string; instance
       {log !== null && (
         <Box sx={{ mt: 0.5 }}>
           {log.truncated && <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("instances.op.logTruncated")}</Typography>}
-          <MachineText testId={`${testId}-log`}>{log.error ?? (log.text || t("instances.op.logEmpty"))}</MachineText>
+          <MachineText testId={`${testId}-log`}>{log.removed ? t("instances.op.logRemoved") : (log.error ?? (log.text || t("instances.op.logEmpty")))}</MachineText>
         </Box>
       )}
     </Box>
   );
 }
 
-function MachineText({ children, testId }: { children: string; testId: string }) {
+export function MachineText({ children, testId }: { children: string; testId: string }) {
   return (
     <Box
       component="pre"
