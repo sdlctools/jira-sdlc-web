@@ -170,7 +170,11 @@ write_instance_env() {
   tmp=$(mktemp "$H/.env.XXXXXX")
   if [ -f "$ENV_FILE" ]; then
     keys=$(printf '%s|' $ADDRESS_KEYS)
-    { grep -vxF "$ADDRESS_COMMENT" "$ENV_FILE" | grep -vE "^(${keys%|})="; } >"$tmp" || true
+    # Every other line is kept (the secrets). grep's exit 1 is "no lines left"; any other failure
+    # (the file unreadable, an I/O error) fails the step, the file left as it is.
+    { grep -vxF "$ADDRESS_COMMENT" "$ENV_FILE" || [ $? -eq 1 ]; } \
+      | { grep -vE "^(${keys%|})=" || [ $? -eq 1 ]; } >"$tmp" \
+      || { rm -f "$tmp"; log "  can't read $ENV_FILE: left as it is"; return 1; }
     said="addresses rewritten (secrets kept): $ENV_FILE"
   else
     token() { "$PY" -c 'import secrets; print(secrets.token_urlsafe(48))'; }
@@ -202,6 +206,13 @@ write_instance_env() {
       DAGSTER_GRAPHQL_URL "http://$BIND:$DAGSTER_PORT/graphql"
   } >>"$tmp"
   chmod 600 "$tmp"
+  local key
+  for key in POSTGRES_PASSWORD DJANGO_SECRET_KEY; do
+    grep -q "^$key=" "$tmp" && continue
+    rm -f "$tmp"
+    log "  refused: the new env file would have no $key; $ENV_FILE left as it is"
+    return 1
+  done
   if [ -f "$ENV_FILE" ] && cmp -s "$tmp" "$ENV_FILE"; then
     rm -f "$tmp"
     log "  present"
