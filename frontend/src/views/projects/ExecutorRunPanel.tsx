@@ -1,33 +1,48 @@
 import { useTranslation } from "react-i18next";
 
 import { getInstanceRuns, requestExecutorRun } from "../../api/setup";
+import type { SetupRun } from "../../api/setup";
 import type { Instance } from "../../api/types";
 import SkillRunPanel from "./SkillRunPanel";
 
-type Props = { slug: string; instance: Instance; staff: boolean; onChanged: () => void; testId: string };
+type Props = {
+  slug: string;
+  issueKey: string;
+  /** Where a run starts: the issue's instance (its worktree). `null` = none (never planned with a worktree, or wiped). */
+  instance: Pick<Instance, "id" | "n" | "state"> | null;
+  /** The run shown: the instance's latest (the Instances tab), or the issue's by key (the issue view, JSW-23). */
+  latest: SetupRun | null;
+  /** Why a run can't start without an instance, said on the disabled button. */
+  noInstance?: string;
+  staff: boolean;
+  onChanged: () => void;
+  headingLevel?: "h3" | "h4";
+  testId: string;
+};
 
 /**
  * **The executor, run in an issue's worktree** (onboarding slice 6a): `/jira-sdlc:jira-task-executor` with an optional
  * note (the skill's arguments). The skill does the work (the instance, the commits, the PR, the issue's status); the
  * server reads it back when the run ends.
  */
-export default function ExecutorRunPanel({ slug, instance, staff, onChanged, testId }: Props) {
+export default function ExecutorRunPanel({ slug, issueKey, instance, latest, noInstance = "", staff, onChanged, headingLevel, testId }: Props) {
   const { t } = useTranslation();
   return (
     <SkillRunPanel
       slug={slug}
-      initial={instance.last_run}
+      initial={latest}
       source={{
-        start: (note, profile) => requestExecutorRun(slug, instance.id, note, "executor", profile),
-        latest: () => getInstanceRuns(slug, instance.id).then((runs) => runs.latest),
+        start: (note, profile) =>
+          instance === null ? Promise.reject(new Error(noInstance)) : requestExecutorRun(slug, instance.id, note, "executor", profile),
+        latest: () => (instance === null ? Promise.resolve(latest) : getInstanceRuns(slug, instance.id).then((runs) => runs.latest)),
       }}
       texts={{
         title: t("instances.run.title"),
         intro: t("instances.run.intro"),
         none: t("instances.run.none"),
         run: t("instances.run.run"),
-        confirmTitle: t("instances.run.confirmTitle", { key: instance.issue_key }),
-        confirm: t("instances.run.confirm", { n: instance.n }),
+        confirmTitle: t("instances.run.confirmTitle", { key: issueKey }),
+        confirm: t("instances.run.confirm", { n: instance?.n ?? "?" }),
         confirmButton: t("instances.run.confirmButton"),
         inputLabel: t("setup.runs.note"),
         inputHelp: t("instances.run.noteHelp"),
@@ -43,8 +58,9 @@ export default function ExecutorRunPanel({ slug, instance, staff, onChanged, tes
       role="executor"
       staff={staff}
       // The server refuses the rest with its reason (another run live in this worktree, the worktree gone).
-      blocked={instance.state === "stale" ? t("instances.run.stale") : ""}
+      blocked={instance === null ? noInstance : instance.state === "stale" ? t("instances.run.stale") : ""}
       onChanged={onChanged}
+      headingLevel={headingLevel}
       testId={testId}
     />
   );

@@ -3,7 +3,7 @@
  * read them. Unmeasured is not zero: a metric the profiler couldn't read is `null`.
  */
 
-import type { SetupRun } from "./setup";
+import type { RunKind, SetupRun } from "./setup";
 
 export type ProjectCounts = {
   commits: number;
@@ -102,7 +102,63 @@ export type Instance = {
   landing_refusal: string;
   /** The landed base tips its branch doesn't contain: it is behind (JSW-21). */
   behind: BehindTip[];
+  created: string;
 };
+
+/**
+ * An instance as the issue view's read gives it (JSW-23): the instance it shows carries `behind` and
+ * `landing_refusal`, which read git; the issue's other instances carry `null` there.
+ */
+export type IssueInstance = Omit<Instance, "behind" | "landing_refusal"> & { behind: BehindTip[] | null; landing_refusal: string | null };
+
+/** What is going on for an issue now: a run waits on the human (`waiting`), something runs, or nothing. */
+export type IssueLive = "waiting" | "running" | "";
+
+/** Why an issue waits on the human: a run's question or permission, or a reviewer-approved issue not merged yet. */
+export type IssueWaitingOn = "ask" | "approved" | "";
+
+/** An issue's work in one read (`GET issues/<KEY>/work/`, JSW-23): its runs by key, with or without an instance. */
+export type IssueWork = {
+  key: string;
+  project: { slug: string; name: string; jira_key: string; jira_url: string };
+  /** As the Jira sync last saw it; null when it hasn't seen the issue yet. */
+  issue: Issue | null;
+  done_status: string;
+  done: boolean;
+  subtasks: { key: string; summary: string; status: string }[];
+  /** Newest first. */
+  instances: IssueInstance[];
+  /** The instance the Stack and Landing tabs show (the newest, or the one asked for); null without one. */
+  shown: number | null;
+  /** Each kind newest first: the assigner runs whose report named the issue, its executor and reviewer runs. */
+  runs: { assigner: SetupRun[]; executor: SetupRun[]; reviewer: SetupRun[] };
+  /** Newest first. */
+  landings: Landing[];
+  conversations: Conversation[];
+  where: { branch: string; worktree: string };
+  prs: string[];
+  /** The executor's and the reviewer's runs; `usd` null when none was measured. */
+  cost: { usd: number | null; measured: number; runs: number };
+  live: IssueLive;
+  waiting_on: IssueWaitingOn;
+  running: boolean;
+};
+
+/** One issue in flight, as the Active page lists it (`GET active/`, JSW-23). */
+export type ActiveIssue = {
+  key: string;
+  summary: string;
+  project: { slug: string; name: string; jira_key: string };
+  status: string;
+  stack: { n: number | null; state: InstanceState } | null;
+  latest_run: { kind: RunKind; status: SetupRun["status"]; created: string } | null;
+  group: "waiting" | "running" | "rest";
+  live: IssueLive;
+  waiting_on: IssueWaitingOn;
+  running: boolean;
+};
+
+export type ActiveIssues = { rows: ActiveIssue[]; live: boolean };
 
 /** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
 export type BehindTip = { repo: string; base: string; key: string; sha: string };

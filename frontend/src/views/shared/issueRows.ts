@@ -3,7 +3,7 @@ import type { Issue, Project } from "../../api/types";
 import { projectSlots } from "../../lib/workspace/projectSlots";
 
 /** The issue's page on its project's own Jira site (`jira_url` is a host, with or without its scheme). */
-export function browseUrl(project: Project | undefined, key: string): string | undefined {
+export function browseUrl(project: Pick<Project, "jira_url"> | undefined, key: string): string | undefined {
   const site = project?.jira_url?.trim();
   if (!site) return undefined;
   const base = /^https?:\/\//.test(site) ? site : `https://${site}`;

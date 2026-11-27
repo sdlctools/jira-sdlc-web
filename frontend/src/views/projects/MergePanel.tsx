@@ -8,7 +8,7 @@ import CallMergeRoundedIcon from "@mui/icons-material/CallMergeRounded";
 import SyncRoundedIcon from "@mui/icons-material/SyncRounded";
 
 import { refusalText } from "../../api/client";
-import { requestExecutorRun } from "../../api/setup";
+import { requestExecutorRun, type SetupRun } from "../../api/setup";
 import type { Instance, Landing, MergeCheck, MergeCheckPr } from "../../api/types";
 import { cancelLanding, getMergeCheck, requestLanding } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
@@ -17,7 +17,24 @@ import { LoadingLine } from "../../design-system/components/states";
 import { useLoad } from "../shared/useLoad";
 import { LANDING_BADGE, landingLive, REFRESH_NOTE } from "./landingState";
 
-type Props = { slug: string; instance: Instance; staff: boolean; open: boolean; when: (v: string) => string; onChanged: () => void; testId: string };
+type Props = {
+  slug: string;
+  issueKey: string;
+  /** The issue's instance: a merge and its check run from its worktree. `null` = none (never planned with one, or wiped). */
+  instance: Instance | null;
+  /** The issue's latest landing, its latest reviewer run and its latest executor run: the instance's (the Instances
+   * tab), or the issue's by key (the issue view, JSW-23). */
+  landing: Landing | null;
+  review: SetupRun | null;
+  lastRun: SetupRun | null;
+  /** Why Merge isn't offered without an instance, said under the panel. */
+  noInstance?: string;
+  staff: boolean;
+  open: boolean;
+  when: (v: string) => string;
+  onChanged: () => void;
+  testId: string;
+};
 
 /**
  * **Merge, through the project's landing queue** (JSW-21). Once the issue's latest reviewer run is approved, staff merge
@@ -26,17 +43,18 @@ type Props = { slug: string; instance: Instance; staff: boolean; open: boolean; 
  * verdict, each PR's checks, sensitive paths, and its size (information only). A worktree whose branch doesn't contain
  * what landed since says it is behind, with a refresh by an executor run.
  */
-export default function MergePanel({ slug, instance, staff, open, when, onChanged, testId }: Props) {
+export default function MergePanel({ slug, issueKey, instance, landing, review, lastRun, noInstance = "", staff, open, when, onChanged, testId }: Props) {
   const { t } = useTranslation();
   const [confirming, setConfirming] = useState(false);
   const [asking, setAsking] = useState<"merge" | "cancel" | "refresh" | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
-  const landing = instance.last_landing;
   const live = landingLive(landing);
-  const approved = instance.last_review?.outcome === "approved";
+  const approved = review?.outcome === "approved";
+  const behind = instance?.behind ?? [];
+  const refusal = instance === null ? noInstance : instance.landing_refusal;
   // The check reads GitHub: only for an approved issue whose row is open, and again once its review or landing changes.
-  const checkKey = `merge-check:${slug}:${instance.id}:${instance.last_review?.id ?? 0}:${landing?.id ?? 0}:${landing?.status ?? ""}`;
-  const showCheck = open && approved && !live && landing?.status !== "done";
+  const checkKey = `merge-check:${slug}:${instance?.id ?? 0}:${review?.id ?? 0}:${landing?.id ?? 0}:${landing?.status ?? ""}`;
+  const showCheck = instance !== null && open && approved && !live && landing?.status !== "done";
 
   const act = async (what: "merge" | "cancel" | "refresh", call: () => Promise<unknown>) => {
     setAsking(what);
@@ -52,15 +70,15 @@ export default function MergePanel({ slug, instance, staff, open, when, onChange
     }
   };
 
-  if (!instance.issue_key) return null;
+  if (!issueKey) return null;
   return (
     <Box data-testid={testId}>
       <Typography variant="subtitle2" component="h4">{t("instances.landing.title")}</Typography>
       <Stack sx={{ gap: 1, mt: 0.5 }}>
-        {instance.behind.length > 0 && (
+        {instance !== null && behind.length > 0 && (
           <InlineAlert severity="warning" title={t("instances.landing.behindTitle")} testId={`${testId}-behind`}>
             <Stack component="span" sx={{ gap: 0.5 }}>
-              {instance.behind.map((tip) => (
+              {behind.map((tip) => (
                 <span key={tip.repo}>
                   {t(tip.repo === "." ? "instances.landing.behind" : "instances.landing.behindMember", { base: tip.base, key: tip.key, repo: tip.repo })}{" "}
                   <span dir="ltr">{tip.sha.slice(0, 7)}</span>
@@ -71,7 +89,7 @@ export default function MergePanel({ slug, instance, staff, open, when, onChange
                   <Button
                     size="small"
                     startIcon={<SyncRoundedIcon />}
-                    disabled={asking !== null || instance.last_run?.status === "queued" || instance.last_run?.status === "running"}
+                    disabled={asking !== null || lastRun?.status === "queued" || lastRun?.status === "running"}
                     onClick={() => void act("refresh", () => requestExecutorRun(slug, instance.id, REFRESH_NOTE))}
                     data-testid={`${testId}-refresh`}
                   >
@@ -83,11 +101,14 @@ export default function MergePanel({ slug, instance, staff, open, when, onChange
           </InlineAlert>
         )}
         {landing !== null && <LandingLine landing={landing} when={when} testId={`${testId}-landing`} />}
-        {showCheck && <CheckView key={checkKey} slug={slug} instance={instance} cacheKey={checkKey} testId={`${testId}-check`} />}
+        {showCheck && <CheckView key={checkKey} slug={slug} instanceId={instance.id} cacheKey={checkKey} testId={`${testId}-check`} />}
         {!approved && landing === null && (
           <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-not-approved`}>
             {t("instances.landing.notApproved")}
           </Typography>
+        )}
+        {instance === null && noInstance !== "" && (
+          <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-no-instance`}>{noInstance}</Typography>
         )}
         {staff && (
           <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
@@ -102,11 +123,11 @@ export default function MergePanel({ slug, instance, staff, open, when, onChange
               </Button>
             ) : (
               approved && landing?.status !== "done" && (
-                <Box component="span" title={instance.landing_refusal || undefined}>
+                <Box component="span" title={refusal || undefined}>
                   <Button
                     variant="contained"
                     startIcon={<CallMergeRoundedIcon />}
-                    disabled={instance.landing_refusal !== "" || live || asking !== null}
+                    disabled={instance === null || refusal !== "" || live || asking !== null}
                     onClick={() => setConfirming(true)}
                     data-testid={`${testId}-merge`}
                   >
@@ -126,8 +147,8 @@ export default function MergePanel({ slug, instance, staff, open, when, onChange
       <ConfirmDialog
         open={confirming}
         onClose={() => setConfirming(false)}
-        onConfirm={() => void act("merge", () => requestLanding(slug, instance.id))}
-        title={t("instances.landing.confirmTitle", { key: instance.issue_key })}
+        onConfirm={() => instance !== null && void act("merge", () => requestLanding(slug, instance.id))}
+        title={t("instances.landing.confirmTitle", { key: issueKey })}
         message={t("instances.landing.confirmMessage")}
         confirmLabel={t("instances.landing.merge")}
         cancelLabel={t("instances.op.cancel")}
@@ -138,7 +159,7 @@ export default function MergePanel({ slug, instance, staff, open, when, onChange
   );
 }
 
-function LandingLine({ landing, when, testId }: { landing: Landing; when: (v: string) => string; testId: string }) {
+export function LandingLine({ landing, when, testId }: { landing: Landing; when: (v: string) => string; testId: string }) {
   const { t } = useTranslation();
   const last = landing.steps.length > 0 ? landing.steps[landing.steps.length - 1] : null;
   const line =
@@ -185,9 +206,9 @@ function LandingLine({ landing, when, testId }: { landing: Landing; when: (v: st
   );
 }
 
-function CheckView({ slug, instance, cacheKey, testId }: { slug: string; instance: Instance; cacheKey: string; testId: string }) {
+function CheckView({ slug, instanceId, cacheKey, testId }: { slug: string; instanceId: number; cacheKey: string; testId: string }) {
   const { t } = useTranslation();
-  const loaded = useLoad(() => getMergeCheck(slug, instance.id), cacheKey);
+  const loaded = useLoad(() => getMergeCheck(slug, instanceId), cacheKey);
   if (loaded.loading) return <LoadingLine testId={`${testId}-loading`}>{t("instances.landing.checking")}</LoadingLine>;
   if (loaded.data === undefined) return <InlineAlert severity="error" testId={`${testId}-load-error`}>{t("instances.landing.checkError")}</InlineAlert>;
   const check: MergeCheck = loaded.data;
