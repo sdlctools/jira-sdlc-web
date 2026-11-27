@@ -61,7 +61,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import liveness, worker_proc
+from . import instance_guard, liveness, worker_proc
 from .events import emit
 from .instances import stack_env
 from .models import Instance, JiraIssue, Landing, Run
@@ -197,6 +197,8 @@ def refusal(instance: Instance) -> str:
 
     if instance.retired:  # first: nothing below reads a kept row's (missing) worktree (JSW-26)
         return instance.retired_refusal
+    if reason := instance_guard.instance_refusal(instance):  # an instance merges only its own (JSW-29)
+        return reason
     if not instance.issue_key or not instance.branch:
         return "this worktree isn't on an issue branch"
     if instance.state == "stale" or not os.path.isdir(instance.worktree_path):
@@ -236,6 +238,7 @@ def queue_landing(instance: Instance, *, by: str) -> Landing:
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         project = instance.project
+        instance_guard.check(instance_guard.instance_refusal(instance))  # 403 (JSW-29)
         liveness.expire(project.landings.all())  # a lost landing never blocks the next one
         if (live := live_landing(project, instance.worktree_path)) is not None:
             raise LandingRefused(f"a landing of {instance.issue_key} is already {live.status} (landing {live.pk})")
@@ -251,6 +254,7 @@ def queue_landing(instance: Instance, *, by: str) -> Landing:
 
 def cancel_landing(landing: Landing, *, by: str) -> Landing:
     """A queued landing is cancelled; one that has started merging runs to its end (half a landing is worse)."""
+    instance_guard.check(instance_guard.path_refusal(landing.worktree_path))  # JSW-29
     with transaction.atomic():
         landing = Landing.objects.select_for_update().get(pk=landing.pk)
         if landing.status != "queued":

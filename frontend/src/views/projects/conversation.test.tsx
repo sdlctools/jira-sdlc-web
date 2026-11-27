@@ -10,7 +10,7 @@ import { renderApp } from "../../test/renderApp";
 import TranscriptView from "../shared/TranscriptView";
 import { joinResults } from "../shared/transcriptRows";
 
-vi.mock("../../api/auth", () => ({ getSession: vi.fn(async () => ({ authenticated: false, username: "", is_staff: false })), login: vi.fn(), logout: vi.fn() }));
+vi.mock("../../api/auth", () => ({ getSession: vi.fn(async () => ({ authenticated: false, username: "", is_staff: false, instance: null, own: null })), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/workspace", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/workspace")>()),
   getProject: vi.fn(),

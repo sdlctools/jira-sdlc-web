@@ -13,6 +13,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from .instance_guard import payload as instance_payload
+
 
 def session_payload(request):
     user = getattr(request, "user", None)
@@ -21,6 +23,8 @@ def session_payload(request):
         "authenticated": authenticated,
         "username": user.get_username() if authenticated else "",
         "is_staff": bool(user.is_staff) if authenticated else False,
+        # This app as instance N, and its own worktree, or null for the main app (JSW-29).
+        **instance_payload(),
     }
 
 

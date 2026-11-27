@@ -62,7 +62,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instances, liveness
+from . import instance_guard, instances, liveness
 from .events import emit
 from .instances import has_stack, instance_sh, issue_key_of, read_instance, request_refresh, resources_conf, stack_env
 from .models import Instance, InstanceOp
@@ -114,6 +114,8 @@ def refusal(instance: Instance, action: str) -> str:
         return f"unknown action {action!r}"
     if instance.retired:  # first: nothing below reads a kept row's (missing) worktree
         return instance.retired_refusal
+    if reason := instance_guard.op_refusal(instance):  # an instance acts only on its own (JSW-29)
+        return reason
     if action == "wipe":
         return wipe_refusal(instance)
     if instance.n is None:
@@ -161,6 +163,8 @@ def queue_op(instance: Instance, action: str, *, by: str) -> InstanceOp:
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         liveness.expire(instance.ops.all())  # a lost op (core.liveness) never blocks the next one
+        if action in ACTIONS:
+            instance_guard.check(instance_guard.op_refusal(instance))  # 403 (JSW-29); refusal() says it too
         if (live := live_op(instance)) is not None:
             raise OpRefused(f"a {live.action} is already {live.status}")
         if reason := refusal(instance, action):

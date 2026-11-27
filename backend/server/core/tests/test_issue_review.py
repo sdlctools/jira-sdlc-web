@@ -100,6 +100,7 @@ def test_an_issue_an_assigner_run_created_is_read_from_jira_with_its_description
         "key": "APP-12", "url": "https://app.atlassian.net/browse/APP-12", "summary": "Blunder filter",
         "description": MARKDOWN, "kept": ["table"], "status": "To Do", "type": "Story",
         "updated": "2026-11-26T20:00:00.000+0200", "approval": None, "roles": {"read": "executor", "write": "assigner"},
+        "read_only": "",  # the main app (JSW-29)
     }
     calls = jira.calls()
     assert [c["args"][:2] + c["args"][2:3] for c in calls] == [["issue", "view", "APP-12"], ["issue", "comment", "list"]]

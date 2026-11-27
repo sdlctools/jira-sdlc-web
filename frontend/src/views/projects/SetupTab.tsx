@@ -29,7 +29,9 @@ export default function SetupTab({ slug }: { slug: string }) {
   if (loaded.loading) return <LoadingLine testId="setup-loading">{t("setup.loading")}</LoadingLine>;
   const setup = loaded.data;
   if (setup === undefined) return <InlineAlert severity="error" testId="setup-error">{t("setup.error")}</InlineAlert>;
-  return <SetupBody slug={slug} setup={setup} staff={staff} />;
+  // An instance writes no project's checkout but its own (JSW-29): the steps read as they do without staff, the profiles
+  // (the app's own rows) stay editable.
+  return <SetupBody slug={slug} setup={setup} staff={staff && setup.read_only === ""} profilesStaff={staff} />;
 }
 
 /** Ready to try the workflow: the team file names the key and the four statuses. */
@@ -37,7 +39,7 @@ const trialReady = (team: TeamConfig | null) =>
   team !== null && team.exists && ["PROJECT_KEY", "STATUS_TODO", "STATUS_IN_PROGRESS", "STATUS_IN_REVIEW", "STATUS_DONE"]
     .every((k) => team.values[k as keyof TeamConfig["values"]] !== "");
 
-function SetupBody({ slug, setup, staff }: { slug: string; setup: Setup; staff: boolean }) {
+function SetupBody({ slug, setup, staff, profilesStaff }: { slug: string; setup: Setup; staff: boolean; profilesStaff: boolean }) {
   const { t } = useTranslation();
   // The saved team config, as the form last wrote it: the trial follows it without a reload.
   const [team, setTeam] = useState(setup.team_config);
@@ -45,7 +47,12 @@ function SetupBody({ slug, setup, staff }: { slug: string; setup: Setup; staff: 
   const [check, setCheck] = useState<StatusCheck | null>(setup.check);
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3, maxWidth: 1100 }}>
-      {!staff && <InlineAlert severity="info" testId="setup-read-only">{t("setup.readOnly")}</InlineAlert>}
+      {!staff && setup.read_only === "" && <InlineAlert severity="info" testId="setup-read-only">{t("setup.readOnly")}</InlineAlert>}
+      {setup.read_only !== "" && (
+        <InlineAlert severity="info" testId="setup-instance-copy">
+          <span title={setup.read_only}>{t("setup.instanceCopy")}</span>
+        </InlineAlert>
+      )}
       {setup.plugin_problem !== null && (
         <InlineAlert severity="error" title={t("setup.pluginProblem")} testId="setup-plugin-problem">
           <span dir="auto">{setup.plugin_problem}</span>
@@ -71,7 +78,7 @@ function SetupBody({ slug, setup, staff }: { slug: string; setup: Setup; staff: 
       )}
       {setup.checkout_present && <SetupRunsPanel slug={slug} initial={setup.runs} staff={staff} check={check} />}
       {/* What every run of the project runs with, unless one is picked for it (JSW-20). */}
-      <RoleProfilesForm slug={slug} staff={staff} />
+      <RoleProfilesForm slug={slug} staff={profilesStaff} />
     </Box>
   );
 }

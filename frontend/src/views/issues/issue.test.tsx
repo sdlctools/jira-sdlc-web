@@ -55,7 +55,7 @@ const instance = (over: Partial<IssueInstance>): IssueInstance => ({
   conflicts: [], urls: { "web app": "http://10.231.58.1:8790" }, checked_at: "2026-11-26T08:00:00Z", last_op: null,
   refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" },
   last_run: null, last_review: null, issue: { status: "In Review", done: false }, last_landing: null,
-  landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", retired_at: null, retired_by: "", ops: null, ...over,
+  landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", retired_at: null, retired_by: "", ops: null, read_only: "", ...over,
 });
 
 const landing = (over: Partial<Landing>): Landing => ({
@@ -67,6 +67,7 @@ const landing = (over: Partial<Landing>): Landing => ({
 /** JSW-18: planned, executed, reviewed and merged; its worktree since wiped. */
 const WIPED: IssueWork = {
   key: "JSW-18",
+  read_only: "",
   project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "coolapp-dev.atlassian.net" },
   issue: {
     key: "JSW-18", project: "jsw", summary: "Ops survive a Dagster restart", type: "Story", status: "Done", assignee: "Executor",
@@ -113,7 +114,7 @@ const LIVE: IssueWork = {
 };
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
 
 const setUp = (staff: boolean, work: IssueWork) => {
   signIn(staff);
@@ -261,7 +262,7 @@ describe("the issue view", () => {
 
   it("says a signed-in user who isn't staff can't act, without a sign-in link", async () => {
     setUp(false, LIVE);
-    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "viewer", is_staff: false });
+    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "viewer", is_staff: false, instance: null, own: null });
     renderApp("/issues/JSW-20/stack");
     expect(await screen.findByTestId("issue-stack-instance-sign-in-hint")).toHaveTextContent("Signed in as viewer, who isn't staff");
     expect(screen.queryByTestId("issue-stack-instance-sign-in-hint-sign-in")).not.toBeInTheDocument();
@@ -381,7 +382,7 @@ describe("the issue view", () => {
     setUp(false, WIPED);
     vi.mocked(reviewApi.getIssueReview).mockResolvedValue({
       key: "JSW-18", url: "", summary: "Ops survive a Dagster restart", description: "## Why\n\nOps were lost.", kept: [],
-      status: "Done", type: "Story", updated: "", approval: null, roles: { read: "assigner", write: "assigner" },
+      status: "Done", type: "Story", updated: "", approval: null, roles: { read: "assigner", write: "assigner" }, read_only: "",
     });
     renderApp("/issues/JSW-18/description");
     expect(await screen.findByTestId("issue-review-preview-text")).toHaveTextContent("Ops were lost.");
@@ -392,7 +393,7 @@ describe("the issue view", () => {
 const active = (over: Partial<ActiveIssue>): ActiveIssue => ({
   key: "JSW-20", summary: "Worker profiles", project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW" }, status: "In Review",
   stack: { n: 58, state: "running" }, latest_run: { kind: "executor", status: "done", created: "2026-11-26T08:00:00Z" },
-  group: "rest", live: "", waiting_on: "", running: false, ...over,
+  group: "rest", live: "", waiting_on: "", running: false, read_only: "", ...over,
 });
 
 describe("the Active page", () => {

@@ -35,7 +35,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import jst_config, liveness, worker_proc
+from . import instance_guard, jst_config, liveness, worker_proc
 from .events import emit
 from .models import Project, StatusCheck
 from .safe_git import safe_git
@@ -172,6 +172,7 @@ def base_sync(project: Project) -> dict | None:
 
 def queue_check(project: Project, *, by: str) -> tuple[StatusCheck, bool]:
     """A new queued check, or the one already queued or running (``created`` False)."""
+    instance_guard.check(instance_guard.project_refusal(project))  # it fetches in the checkout (JSW-29)
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
         liveness.expire(project.status_checks.all())  # a lost one (core.liveness) may be replaced
@@ -210,7 +211,7 @@ def run_check(check_id: int) -> dict:
     sha = ""
     try:
         with worker_proc.beating(liveness.beat(StatusCheck, check.pk)):
-            problem = plugin_problem()
+            problem = instance_guard.project_refusal(project) or plugin_problem()  # JSW-29
             if problem is None:
                 sha = plugin_sha()
                 if not os.path.isdir(project.repo_path):

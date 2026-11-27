@@ -36,6 +36,7 @@ import ConversationsTable from "../shared/ConversationsTable";
 import { browseUrl } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
+import InstanceCopyHint from "../shared/InstanceCopyHint";
 
 const TABS = ["overview", "description", "assigner", "executor", "reviewer", "stack", "landing", "conversations"] as const;
 type Tab = (typeof TABS)[number];
@@ -123,6 +124,8 @@ export default function IssueMain() {
           </Stack>
         }
       />
+      {/* An instance acts only on its own worktree's issue (JSW-29): this one's actions show disabled. */}
+      <InstanceCopyHint reason={work.read_only} testId="issue-copy-hint" />
       <PanelTabs
         tabs={TABS.map((id) => ({ id, label: t(`issue.tabs.${id}`), link: { component: RouterLink, to: id === "overview" ? `/issues/${key}` : `/issues/${key}/${id}` } }))}
         value={current}

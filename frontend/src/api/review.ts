@@ -23,10 +23,12 @@ export type IssueReview = {
   approval: IssueApproval | null;
   /** The Jira roles the app reads and writes this issue as. */
   roles: { read: string; write: string };
+  /** Why this app doesn't save or approve it ("" = it does): an instance writes only its own worktree's issue (JSW-29). */
+  read_only: string;
 };
 
 /** Why a review request was refused (`{"error", "reason"}`): the screen explains each in its own words. */
-export type ReviewRefusal = "auth" | "not_found" | "validation" | "forbidden" | "jira" | "changed" | "markdown" | "invalid" | "not_reviewable";
+export type ReviewRefusal = "auth" | "not_found" | "validation" | "forbidden" | "jira" | "changed" | "markdown" | "invalid" | "not_reviewable" | "instance";
 
 export function reviewRefusal(cause: unknown): ReviewRefusal | null {
   const body = cause instanceof ApiError ? (cause.body as { reason?: unknown } | null) : null;
