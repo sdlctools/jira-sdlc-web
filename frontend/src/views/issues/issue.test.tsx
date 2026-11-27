@@ -1,0 +1,331 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { ApiError } from "../../api/client";
+import i18n from "../../i18n";
+import type { ActiveIssue, ActiveIssues, IssueInstance, IssueWork, Landing, Project } from "../../api/types";
+import { expectNoAxeViolations } from "../../test/axe";
+import { renderApp } from "../../test/renderApp";
+
+vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
+vi.mock("../../api/setup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/setup")>()),
+  getInstanceRuns: vi.fn(),
+  requestExecutorRun: vi.fn(),
+  getRunStream: vi.fn(),
+  reviseRun: vi.fn(),
+}));
+vi.mock("../../api/workspace", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/workspace")>()),
+  getIssueWork: vi.fn(),
+  getActiveIssues: vi.fn(),
+  listIssues: vi.fn(),
+  listProjects: vi.fn(),
+  requestInstanceOp: vi.fn(),
+  getMergeCheck: vi.fn(),
+}));
+vi.mock("../../api/profiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/profiles")>()),
+  getProjectProfiles: vi.fn(),
+}));
+vi.mock("../../api/review", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/review")>()),
+  getIssueReview: vi.fn(),
+}));
+import * as authApi from "../../api/auth";
+import * as profilesApi from "../../api/profiles";
+import * as reviewApi from "../../api/review";
+import * as setupApi from "../../api/setup";
+import type { SetupRun } from "../../api/setup";
+import * as workspace from "../../api/workspace";
+import { PROJECT_PROFILES } from "../../test/profiles";
+import { ISSUE_POLL_MS } from "./IssueMain";
+
+const run = (over: Partial<SetupRun>): SetupRun => ({
+  id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
+  started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
+  pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "JSW-18",
+  checkout_path: "/w/worktree-JSW-18", instance: null, issue_keys: [], profile: null, model: "", effort: "", ...over,
+});
+
+const instance = (over: Partial<IssueInstance>): IssueInstance => ({
+  id: 4, kind: "issue", worktree_path: "/w/worktree-JSW-20", branch: "feature/JSW-20-profiles", issue_key: "JSW-20", n: 58,
+  state: "running", owner: "/w/worktree-JSW-20", home: "/h/.local/state/jsw/i58", status_exit: 0, status_text: "api answers",
+  conflicts: [], urls: { "web app": "http://10.231.58.1:8790" }, checked_at: "2026-11-26T08:00:00Z", last_op: null,
+  refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" },
+  last_run: null, last_review: null, issue: { status: "In Review", done: false }, last_landing: null,
+  landing_refusal: "", behind: [], created: "2026-11-26T07:00:00Z", ...over,
+});
+
+const landing = (over: Partial<Landing>): Landing => ({
+  id: 3, issue_key: "JSW-18", status: "done", requested_by: "s", created: "2026-11-26T09:00:00Z", started: "2026-11-26T09:00:01Z",
+  finished: "2026-11-26T09:02:00Z", steps: [{ step: "merge", ok: true, detail: "merged sdlctools/jira-sdlc-web#22", at: "2026-11-26T09:01:00Z" }],
+  merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/22"], tips: [], review_run: 9, error: "", after: [], ...over,
+});
+
+/** JSW-18: planned, executed, reviewed and merged; its worktree since wiped. */
+const WIPED: IssueWork = {
+  key: "JSW-18",
+  project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "coolapp-dev.atlassian.net" },
+  issue: {
+    key: "JSW-18", project: "jsw", summary: "Ops survive a Dagster restart", type: "Story", status: "Done", assignee: "Executor",
+    priority: "Medium", parent_key: "", created: "2026-11-24T10:00:00.000+0200", updated: "2026-11-25T10:00:00.000+0200",
+    status_changes: [
+      { at: "2026-11-24T10:00:00.000+0200", from_status: "", to_status: "To Do" },
+      { at: "2026-11-24T11:00:00.000+0200", from_status: "To Do", to_status: "In Progress" },
+    ],
+  },
+  done_status: "Done",
+  done: true,
+  subtasks: [{ key: "JSW-31", summary: "A follow-up", status: "To Do" }],
+  instances: [],
+  shown: null,
+  runs: {
+    assigner: [run({ id: 2, kind: "assigner", issue_key: "", checkout_path: "", issue_keys: ["JSW-17", "JSW-18"], note: "Plan the ops' recovery." })],
+    executor: [run({ id: 8, pr_url: "https://github.com/sdlctools/jira-sdlc-web/pull/22" }), run({ id: 5, status: "failed", error: "boom" })],
+    reviewer: [run({ id: 9, kind: "reviewer", outcome: "approved", marker: "APPROVED — ops recover" })],
+  },
+  landings: [landing({}), landing({ id: 1, status: "failed", error: "checks red", merged: [], steps: [] })],
+  conversations: [],
+  where: { branch: "feature/JSW-18-x", worktree: "/w/worktree-JSW-18" },
+  prs: ["https://github.com/sdlctools/jira-sdlc-web/pull/22"],
+  cost: { usd: 2.4, measured: 2, runs: 3 },
+  live: "",
+  waiting_on: "",
+  running: false,
+};
+
+/** JSW-20: in flight, its instance running. */
+const LIVE: IssueWork = {
+  ...WIPED,
+  key: "JSW-20",
+  issue: { ...WIPED.issue!, key: "JSW-20", summary: "Worker profiles", status: "In Review", status_changes: [] },
+  done: false,
+  subtasks: [],
+  instances: [instance({}), instance({ id: 2, n: 58, state: "stale", worktree_path: "/w/old-JSW-20", behind: null, landing_refusal: null, created: "2026-11-20T07:00:00Z" })],
+  shown: 4,
+  runs: { assigner: [], executor: [run({ id: 11, issue_key: "JSW-20", instance: 4 })], reviewer: [] },
+  landings: [],
+  where: { branch: "feature/JSW-20-profiles", worktree: "/w/worktree-JSW-20" },
+  prs: [],
+  cost: { usd: null, measured: 0, runs: 1 },
+};
+
+const signIn = (staff: boolean) =>
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff });
+
+const setUp = (staff: boolean, work: IssueWork) => {
+  signIn(staff);
+  vi.mocked(workspace.getIssueWork).mockResolvedValue(work);
+  vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
+  vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => {
+    const all = [...work.runs.assigner, ...work.runs.executor, ...work.runs.reviewer];
+    const found = all.find((r) => r.id === id)!;
+    return { entries: [{ kind: "text", text: `transcript of run ${id}` }], offset: 10, status: found.status, run: found, asks: [] };
+  });
+};
+
+beforeEach(() => vi.clearAllMocks());
+afterEach(() => vi.useRealTimers());
+
+describe("the issue view", () => {
+  it("shows the issue's header and its overview: Jira fields, history, sub-tasks, PRs and cost", async () => {
+    setUp(false, WIPED);
+    renderApp("/issues/JSW-18");
+    const overview = await screen.findByTestId("issue-overview");
+    expect(screen.getByRole("heading", { level: 1, name: "JSW-18" })).toBeInTheDocument();
+    expect(screen.getByTestId("issue-summary")).toHaveTextContent("Ops survive a Dagster restart");
+    await waitFor(() => expect(document.title).toMatch(/^JSW-18 — Issue/));
+    expect(screen.getByTestId("issue-jira")).toHaveAttribute("href", "https://coolapp-dev.atlassian.net/browse/JSW-18");
+    expect(screen.getByTestId("issue-project-link")).toHaveAttribute("href", "/projects/jsw");
+    expect(screen.getByRole("tab", { name: "Overview", selected: true })).toBeInTheDocument();
+    expect(within(overview).getByTestId("issue-fields-assignee")).toHaveTextContent("Executor");
+    expect(within(overview).getByTestId("issue-subtask-JSW-31")).toHaveAttribute("href", "/issues/JSW-31");
+    expect(within(overview).getByTestId("issue-history")).toHaveTextContent("Created as To Do");
+    expect(within(overview).getByTestId("issue-history")).toHaveTextContent("To Do → In Progress");
+    expect(within(overview).getByRole("link", { name: "sdlctools/jira-sdlc-web/pull/22" })).toBeInTheDocument();
+    expect(within(overview).getByTestId("issue-cost")).toHaveTextContent("$2.40 (API-equivalent) over 2 of its 3 executor and reviewer runs");
+    await expectNoAxeViolations(overview);
+  });
+
+  it("redirects an unknown tab to the overview, and says when nothing names the key", async () => {
+    setUp(false, WIPED);
+    const { router } = renderApp("/issues/JSW-18/nope");
+    await screen.findByTestId("issue-overview");
+    expect(router.state.location.pathname).toBe("/issues/JSW-18");
+
+    vi.mocked(workspace.getIssueWork).mockRejectedValue(new ApiError(404, "nothing here names JSW-99", { error: "nothing here names JSW-99" }));
+    renderApp("/issues/JSW-99");
+    expect(await screen.findByTestId("issue-error")).toHaveTextContent("Nothing here names JSW-99");
+  });
+
+  it("shows a wiped issue's executor runs and transcripts read only, and says why runs aren't offered", async () => {
+    // Its runs ended with a session, so they could be revised, but not without a worktree: nothing is offered.
+    const revisable = { ...WIPED.runs, executor: WIPED.runs.executor.map((r) => ({ ...r, revisable: true })) };
+    setUp(true, { ...WIPED, runs: revisable });
+    renderApp("/issues/JSW-18/executor");
+    const tab = await screen.findByTestId("issue-executor");
+    expect(within(tab).getByTestId("issue-executor-no-instance")).toHaveTextContent("never planned with one, or its worktree was wiped");
+    expect(await within(tab).findByText("transcript of run 8")).toBeInTheDocument();
+    expect(within(tab).getByTestId("issue-executor-run-pr")).toHaveTextContent("pull/22");
+    // Staff, but no worktree: no run, no follow-up, no stop (the notice above says why).
+    expect(within(tab).queryByRole("button", { name: "Run the executor…" })).not.toBeInTheDocument();
+    expect(within(tab).queryByRole("button", { name: "Ask for changes…" })).not.toBeInTheDocument();
+    expect(within(tab).queryByRole("button", { name: "Stop the run" })).not.toBeInTheDocument();
+    // An earlier run opens to its own transcript.
+    await userEvent.click(within(tab).getByTestId("issue-executor-earlier-5-summary"));
+    expect(await within(tab).findByText("transcript of run 5")).toBeInTheDocument();
+    expect(within(tab).getByTestId("issue-executor-earlier-5-panel-error")).toHaveTextContent("boom");
+    await expectNoAxeViolations(tab);
+  });
+
+  it("shows a wiped issue's reviewer verdict read only, and its stack and landing without an instance", async () => {
+    setUp(true, { ...WIPED, runs: { ...WIPED.runs, reviewer: WIPED.runs.reviewer.map((r) => ({ ...r, revisable: true })) } });
+    renderApp("/issues/JSW-18/reviewer");
+    expect(await screen.findByTestId("issue-reviewer-run-verdict")).toHaveTextContent("APPROVED — ops recover");
+    expect(screen.getByTestId("issue-reviewer-no-instance")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ask the reviewer…" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run the reviewer…" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "Stack" }));
+    expect(await screen.findByTestId("issue-stack-none")).toHaveTextContent("never planned with one");
+    await userEvent.click(screen.getByRole("tab", { name: "Landing" }));
+    expect(await screen.findByTestId("issue-merge-landing-line")).toHaveTextContent("Landed");
+    expect(screen.getByTestId("issue-merge-no-instance")).toHaveTextContent("No worktree to merge from");
+    expect(screen.queryByTestId("issue-merge-merge")).not.toBeInTheDocument(); // landed: nothing to merge
+    expect(screen.getByTestId("issue-landing-1-error")).toHaveTextContent("checks red");
+    expect(workspace.getMergeCheck).not.toHaveBeenCalled();
+  });
+
+  it("follows the assigner run that created the issue: no new plan from here, its issues linking to their views", async () => {
+    setUp(true, WIPED);
+    renderApp("/issues/JSW-18/assigner");
+    expect(await screen.findByTestId("issue-assigner-run-note")).toHaveTextContent("Request: Plan the ops' recovery.");
+    expect(screen.getByTestId("issue-assigner-run-review-JSW-17")).toHaveAttribute("href", "/issues/JSW-17");
+    expect(screen.queryByRole("button", { name: "Plan work…" })).not.toBeInTheDocument();
+  });
+
+  it("drives a live issue's stack from its Stack tab, with the instance picked between its two", async () => {
+    setUp(true, LIVE);
+    vi.mocked(workspace.requestInstanceOp).mockResolvedValue({
+      id: 7, action: "stop", status: "queued", requested_by: "s", prior_state: "running", created: "2026-11-26T08:00:00Z", started: null,
+      finished: null, exit_code: null, failed_step: "", error: "", urls: {}, has_log: false,
+    });
+    renderApp("/issues/JSW-20/stack");
+    const stack = await screen.findByTestId("issue-stack");
+    expect(within(stack).getByTestId("issue-stack-instance-explain")).toBeInTheDocument();
+    expect(within(stack).getByTestId("issue-stack-instance-report")).toHaveTextContent("api answers");
+    expect(within(stack).getByRole("link", { name: "http://10.231.58.1:8790" })).toBeInTheDocument();
+    expect(within(stack).getByTestId("issue-stack-instance-teardown")).toBeDisabled();
+    await userEvent.click(within(stack).getByRole("button", { name: "Stop" }));
+    expect(workspace.requestInstanceOp).toHaveBeenCalledWith("jsw", 4, "stop");
+    expect(workspace.getIssueWork).toHaveBeenLastCalledWith("JSW-20", undefined); // read again after the op
+
+    vi.mocked(workspace.getIssueWork).mockResolvedValue({ ...LIVE, shown: 2 });
+    await userEvent.click(within(stack).getByRole("combobox", { name: "Instance" }));
+    await userEvent.click(await screen.findByRole("option", { name: /\/w\/old-JSW-20/ }));
+    expect(workspace.getIssueWork).toHaveBeenLastCalledWith("JSW-20", 2);
+    expect(await within(stack).findByTestId("issue-stack-instance-explain")).toHaveTextContent("claimed by a worktree that is gone");
+  });
+
+  it("runs the executor in the issue's instance, and asks again while it runs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    setUp(true, LIVE);
+    const queued = run({ id: 12, status: "queued", started: null, finished: null, issue_key: "JSW-20", instance: 4 });
+    vi.mocked(setupApi.requestExecutorRun).mockResolvedValue(queued);
+    renderApp("/issues/JSW-20/executor");
+    await userEvent.click(await screen.findByRole("button", { name: "Run the executor…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Run the executor on JSW-20?" });
+    // Once it is queued, the view's read says so.
+    vi.mocked(workspace.getIssueWork).mockResolvedValue({ ...LIVE, runs: { ...LIVE.runs, executor: [queued, ...LIVE.runs.executor] }, live: "running", running: true });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Run it" }));
+    expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("jsw", 4, "", "executor", null);
+    await waitFor(() => expect(screen.getByTestId("issue-live")).toHaveTextContent("Running"));
+    const calls = vi.mocked(workspace.getIssueWork).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ISSUE_POLL_MS);
+    });
+    expect(vi.mocked(workspace.getIssueWork).mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it("shows the description as the review screen does", async () => {
+    setUp(false, WIPED);
+    vi.mocked(reviewApi.getIssueReview).mockResolvedValue({
+      key: "JSW-18", url: "", summary: "Ops survive a Dagster restart", description: "## Why\n\nOps were lost.", kept: [],
+      status: "Done", type: "Story", updated: "", approval: null, roles: { read: "assigner", write: "assigner" },
+    });
+    renderApp("/issues/JSW-18/description");
+    expect(await screen.findByTestId("issue-review-preview-text")).toHaveTextContent("Ops were lost.");
+    expect(reviewApi.getIssueReview).toHaveBeenCalledWith("jsw", "JSW-18");
+  });
+});
+
+const active = (over: Partial<ActiveIssue>): ActiveIssue => ({
+  key: "JSW-20", summary: "Worker profiles", project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW" }, status: "In Review",
+  stack: { n: 58, state: "running" }, latest_run: { kind: "executor", status: "done", created: "2026-11-26T08:00:00Z" },
+  group: "rest", live: "", waiting_on: "", running: false, ...over,
+});
+
+describe("the Active page", () => {
+  it("groups the issues in flight, what waits on you first, each row opening its issue view", async () => {
+    signIn(false);
+    const data: ActiveIssues = {
+      live: true,
+      rows: [
+        active({ key: "JSW-21", group: "waiting", live: "waiting", waiting_on: "approved", latest_run: { kind: "reviewer", status: "done", created: "2026-11-26T09:00:00Z" } }),
+        active({ key: "JSW-22", group: "running", live: "running", running: true, stack: null }),
+        active({ key: "JSW-20" }),
+      ],
+    };
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue(data);
+    const { router } = renderApp("/active");
+    const waiting = await screen.findByTestId("active-waiting");
+    expect(screen.getByRole("heading", { level: 1, name: "Active" })).toBeInTheDocument();
+    const sections = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(sections).toEqual(["Waiting on you", "Running", "In flight"]);
+    expect(within(waiting).getByTestId("active-waiting-live-JSW-21")).toHaveTextContent("Approved, not merged yet");
+    expect(within(waiting).getByText(/Reviewer · Finished/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("active-running")).getByText("No instance")).toBeInTheDocument();
+    expect(screen.getByTestId("active-waiting-stack-JSW-21")).toHaveTextContent("N=58 · Running");
+    expect(within(screen.getByTestId("active-rest")).getByTestId("active-rest-stack-JSW-20")).toHaveTextContent("N=58 · Running");
+    await expectNoAxeViolations(screen.getByTestId("active-waiting"));
+
+    vi.mocked(workspace.getIssueWork).mockResolvedValue({ ...LIVE, key: "JSW-21" });
+    signIn(false);
+    await userEvent.click(within(waiting).getByTestId("active-waiting-link-JSW-21"));
+    expect(router.state.location.pathname).toBe("/issues/JSW-21");
+  });
+
+  it("reads right to left in Hebrew, the keys left to right", async () => {
+    signIn(false);
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue({ live: false, rows: [active({})] });
+    await i18n.changeLanguage("he");
+    renderApp("/active");
+    expect(await screen.findByRole("heading", { level: 1, name: "פעילות" })).toBeInTheDocument();
+    expect(document.documentElement).toHaveAttribute("dir", "rtl");
+    expect(screen.getByRole("heading", { level: 2, name: "בעבודה" })).toBeInTheDocument();
+    expect(screen.getByTestId("active-rest-link-JSW-20").closest("td")).toHaveAttribute("dir", "ltr");
+  });
+
+  it("says when nothing is in flight", async () => {
+    signIn(false);
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue({ live: false, rows: [] });
+    renderApp("/active");
+    expect(await screen.findByTestId("active-empty")).toHaveTextContent("Nothing in flight.");
+  });
+});
+
+describe("the issues list", () => {
+  it("links each key to its issue view, with its Jira page an icon beside it", async () => {
+    signIn(false);
+    const project = { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "coolapp-dev.atlassian.net" } as Project;
+    vi.mocked(workspace.listProjects).mockResolvedValue([project]);
+    vi.mocked(workspace.listIssues).mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ ...WIPED.issue!, project: "jsw" }],
+    });
+    renderApp("/issues");
+    expect(await screen.findByRole("link", { name: "JSW-18" })).toHaveAttribute("href", "/issues/JSW-18");
+    expect(screen.getByRole("link", { name: "Open JSW-18 in Jira" })).toHaveAttribute("href", "https://coolapp-dev.atlassian.net/browse/JSW-18");
+  });
+});

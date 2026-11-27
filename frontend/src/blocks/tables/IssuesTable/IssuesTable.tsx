@@ -1,7 +1,11 @@
 import { useState } from "react";
 import Box from "@mui/material/Box";
 import Link from "@mui/material/Link";
+import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
 import { useTranslation } from "react-i18next";
+
+import { linkProps, type LinkTarget } from "../../../design-system/components/link";
+import { IconAction } from "../../../design-system/components/toolbars";
 
 import { DataTable, type DataTableColumn, type DataTableSort } from "../../../design-system/patterns/tables";
 import { shortDate } from "../../../lib/workspace/format";
@@ -32,17 +36,23 @@ export type IssuesTableProps = {
   loading?: boolean;
   /** The rows were narrowed by a filter: an empty table says "no match", not "none". */
   filtered?: boolean;
+  /**
+   * Where a key goes in the app (an issue's own view): the key links there, and its Jira page becomes an icon
+   * link beside it. Absent, the key links to Jira.
+   */
+  issueLink?: (row: IssueRow) => LinkTarget;
   /** The table's accessible name. */
   ariaLabel: string;
   testId: string;
 };
 
 /**
- * **Jira issues as a table** — key (linking to the issue on its own project's Jira site), project
+ * **Jira issues as a table** — key (linking to the issue's view in the app, with its Jira page an icon beside it;
+ * or, with no `issueLink`, to the issue on its own project's Jira site), project
  * as its coloured key chip, summary, type, status as the board names it, created and updated;
  * sortable, newest first by default, paged. Presentational: the rows are the caller's.
  */
-function IssuesTable({ rows, showProject = true, paged = true, loading = false, filtered = false, ariaLabel, testId }: IssuesTableProps) {
+function IssuesTable({ rows, showProject = true, paged = true, loading = false, filtered = false, issueLink, ariaLabel, testId }: IssuesTableProps) {
   const { t, i18n } = useTranslation();
   const [sort, setSort] = useState<DataTableSort<Column>>({ column: "created", direction: "desc" });
   const [page, setPage] = useState(0);
@@ -55,7 +65,22 @@ function IssuesTable({ rows, showProject = true, paged = true, loading = false, 
       sortValue: (r) => r.key,
       dir: "ltr",
       render: (r) =>
-        r.browseUrl === undefined ? (
+        issueLink !== undefined ? (
+          <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, whiteSpace: "nowrap" }}>
+            <Link {...linkProps(issueLink(r))} underline="hover" data-testid={`${testId}-key-${r.key}`}>
+              {r.key}
+            </Link>
+            {r.browseUrl !== undefined && (
+              <IconAction
+                label={t("issues.openInJira", { key: r.key })}
+                link={{ href: r.browseUrl, target: "_blank", rel: "noreferrer" }}
+                testId={`${testId}-jira-${r.key}`}
+              >
+                <OpenInNewRoundedIcon fontSize="small" />
+              </IconAction>
+            )}
+          </Box>
+        ) : r.browseUrl === undefined ? (
           r.key
         ) : (
           <Link href={r.browseUrl} target="_blank" rel="noreferrer" underline="hover" data-testid={`${testId}-key-${r.key}`}>

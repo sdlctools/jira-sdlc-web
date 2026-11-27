@@ -3,6 +3,15 @@ from rest_framework import serializers
 from .models import Branch, Commit, Conversation, Event, Instance, JiraIssue, JiraStatusChange, Project, Worktree
 
 
+def done_status(project, cache: dict) -> str:
+    """The project's Done (``STATUS_DONE`` in its team config, else "Done"), read once per ``cache``."""
+    from .jst_config import read_team_config
+
+    if project.pk not in cache:
+        cache[project.pk] = (read_team_config(project.repo_path) or {}).get("STATUS_DONE") or "Done"
+    return cache[project.pk]
+
+
 class ProjectSerializer(serializers.ModelSerializer):
     counts = serializers.SerializerMethodField()
 
@@ -53,7 +62,12 @@ class InstanceSerializer(serializers.ModelSerializer):
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review",
-                  "issue", "last_landing", "landing_refusal", "behind"]
+                  "issue", "last_landing", "landing_refusal", "behind", "created"]
+
+    def _light(self, obj) -> bool:
+        """The issue view's read (JSW-23) gives the costly fields to the instance it shows only (``full_ids``)."""
+        full = self.context.get("full_ids")
+        return full is not None and obj.pk not in full
 
     def get_last_landing(self, obj):
         """Its issue's latest landing (JSW-21): queued behind others, merging, landed or stopped."""
@@ -62,15 +76,17 @@ class InstanceSerializer(serializers.ModelSerializer):
         return landing_payload(obj.project.landings.filter(worktree_path=obj.worktree_path).order_by("-created").first())
 
     def get_landing_refusal(self, obj):
-        """Why Merge can't be asked for now ("" = it can)."""
+        """Why Merge can't be asked for now ("" = it can); null when this read doesn't show it (``_light``)."""
         from .landing import refusal
 
-        return refusal(obj)
+        return None if self._light(obj) else refusal(obj)
 
     def get_behind(self, obj):
         """The landed base tips its branch doesn't contain (JSW-21), read locally: ``[{repo, base, key, sha}]``."""
         from .landing import behind, latest_tips
 
+        if self._light(obj):
+            return None
         cache = self.context.setdefault("_landed", {})
         if obj.project_id not in cache:
             cache[obj.project_id] = (latest_tips(obj.project), set(
@@ -81,16 +97,13 @@ class InstanceSerializer(serializers.ModelSerializer):
     def get_issue(self, obj):
         """The issue's Jira status as last synced, and whether it is the project's Done (``STATUS_DONE``):
         a wipe's confirm warns when it isn't (JSW-14). ``status`` is "" when the sync hasn't seen the issue."""
-        from .jst_config import read_team_config
         from .models import JiraIssue
 
         if not obj.issue_key:
             return None
-        done_of = self.context.setdefault("_done_status", {})
-        if obj.project_id not in done_of:
-            done_of[obj.project_id] = (read_team_config(obj.project.repo_path) or {}).get("STATUS_DONE") or "Done"
+        done = done_status(obj.project, self.context.setdefault("_done_status", {}))
         status = JiraIssue.objects.filter(key=obj.issue_key).values_list("status", flat=True).first() or ""
-        return {"status": status, "done": status != "" and status == done_of[obj.project_id]}
+        return {"status": status, "done": status != "" and status == done}
 
     def get_last_op(self, obj):
         from .instance_ops import op_payload

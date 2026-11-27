@@ -1,0 +1,27 @@
+import type { InstanceState } from "../../api/types";
+import type { StateBadgeState } from "../../design-system/components/feedback";
+import type { ExpandableRowTone } from "../../design-system/components/lists";
+
+/** How an instance's state reads as a badge, and as its row's tone (the Instances tab, the issue view). */
+export const STATE_BADGE: Record<InstanceState, StateBadgeState> = {
+  running: "done",
+  stopped: "idle",
+  absent: "idle",
+  stale: "waiting",
+  no_stack: "cancelled",
+  error: "failed",
+};
+
+export const STATE_TONE: Record<InstanceState, ExpandableRowTone> = {
+  running: "success",
+  stopped: "neutral",
+  absent: "neutral",
+  stale: "warning",
+  no_stack: "neutral",
+  error: "error",
+};
+
+/** An op (or a run) still queued or running. */
+export const opLive = (op: { status: string } | null) => op !== null && (op.status === "queued" || op.status === "running");
+
+export type When = (v: string) => string;

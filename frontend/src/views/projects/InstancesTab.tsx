@@ -1,27 +1,24 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import DeleteForeverRoundedIcon from "@mui/icons-material/DeleteForeverRounded";
-import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
-import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
-import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import { refusalText } from "../../api/client";
 import { getIssueReview } from "../../api/review";
-import type { Instance, InstanceAction, InstanceConflict, InstanceOp, InstanceOpLog, Instances, InstanceState } from "../../api/types";
-import { getInstanceOpLog, getInstances, refreshInstances, requestInstanceOp } from "../../api/workspace";
-import { ConfirmDialog } from "../../design-system/components/dialogs";
-import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
-import { ExpandableRow, KeyValueList, type ExpandableRowTone } from "../../design-system/components/lists";
+import type { Instance, Instances } from "../../api/types";
+import { getInstances, refreshInstances } from "../../api/workspace";
+import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
+import { ExpandableRow } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
 import AssignerPanel from "./AssignerPanel";
 import ExecutorRunPanel from "./ExecutorRunPanel";
+import InstanceStack from "./InstanceStack";
+import { opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
 import MergePanel from "./MergePanel";
 import { landingLive } from "./landingState";
 import ReviewerRunPanel from "./ReviewerRunPanel";
@@ -29,35 +26,6 @@ import { useLoad } from "../shared/useLoad";
 
 /** How often the tab asks again while a read or an op is still going. */
 export const INSTANCES_POLL_MS = 3000;
-
-const ACTIONS: InstanceAction[] = ["start", "stop", "teardown", "wipe"];
-const ACTION_ICON: Record<InstanceAction, ReactNode> = {
-  start: <PlayArrowRoundedIcon />,
-  stop: <StopRoundedIcon />,
-  teardown: <DeleteOutlineRoundedIcon />,
-  wipe: <DeleteForeverRoundedIcon />,
-};
-/** The actions that can't be undone, confirmed first. */
-const DESTRUCTIVE = new Set<InstanceAction>(["teardown", "wipe"]);
-const STATE_BADGE: Record<InstanceState, StateBadgeState> = {
-  running: "done",
-  stopped: "idle",
-  absent: "idle",
-  stale: "waiting",
-  no_stack: "cancelled",
-  error: "failed",
-};
-const STATE_TONE: Record<InstanceState, ExpandableRowTone> = {
-  running: "success",
-  stopped: "neutral",
-  absent: "neutral",
-  stale: "warning",
-  no_stack: "neutral",
-  error: "error",
-};
-const opLive = (op: { status: string } | null) => op !== null && (op.status === "queued" || op.status === "running");
-
-type When = (v: string) => string;
 
 /**
  * **A project's instances** (onboarding slices 5a, 5b): each issue worktree's instance of the project's `./stack`, its
@@ -175,27 +143,9 @@ type RowProps = { slug: string; instance: Instance; staff: boolean; reviewable: 
 function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: RowProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [asking, setAsking] = useState<InstanceAction | null>(null);
-  const [confirming, setConfirming] = useState<InstanceAction | null>(null);
-  const [refused, setRefused] = useState<string | null>(null);
   const testId = `instance-${instance.issue_key || instance.id}`;
-  const urls = Object.entries(instance.urls);
   const op = instance.last_op;
   const running = opLive(op);
-
-  const ask = async (action: InstanceAction) => {
-    setAsking(action);
-    setRefused(null);
-    try {
-      await requestInstanceOp(slug, instance.id, action);
-      onChanged();
-    } catch (cause) {
-      setRefused(refusalText(cause));
-    } finally {
-      setAsking(null);
-      setConfirming(null);
-    }
-  };
 
   return (
     <ExpandableRow
@@ -245,113 +195,38 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
       onChange={setOpen}
       testId={testId}
     >
-      <Stack sx={{ gap: 1.5 }}>
-        <Typography variant="body2" data-testid={`${testId}-explain`}>{t(`instances.explain.${instance.state}`, { n: instance.n })}</Typography>
-        {reviewable && open && <IssueReviewLine slug={slug} issueKey={instance.issue_key} when={when} testId={`${testId}-issue-review`} />}
-        {staff && (
-          <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }} data-testid={`${testId}-actions`}>
-            {ACTIONS.map((action) => {
-              const why = instance.refusals[action];
-              return (
-                <Box component="span" key={action} title={why || undefined}>
-                  <Button
-                    variant={action === "start" ? "contained" : "outlined"}
-                    color={DESTRUCTIVE.has(action) ? "error" : "primary"}
-                    startIcon={ACTION_ICON[action]}
-                    disabled={why !== "" || running || asking !== null}
-                    onClick={() => (DESTRUCTIVE.has(action) ? setConfirming(action) : void ask(action))}
-                    data-testid={`${testId}-${action}`}
-                  >
-                    {t(`instances.op.do.${action}`)}
-                  </Button>
-                </Box>
-              );
-            })}
-          </Stack>
-        )}
-        {refused !== null && (
-          <InlineAlert severity="error" title={t("instances.op.refused")} testId={`${testId}-op-refused`}>
-            <span dir="auto">{refused}</span>
-          </InlineAlert>
-        )}
-        {op !== null && <LastOp key={op.id} slug={slug} instance={instance} op={op} when={when} testId={`${testId}-op`} />}
-        {instance.conflicts.map((c) => (
-          <InlineAlert key={c.kind} severity="warning" testId={`${testId}-conflict-${c.kind}-detail`}>
-            <span dir="auto">{conflictText(t, instance, c)}</span>
-          </InlineAlert>
-        ))}
-        <KeyValueList
-          rows={[
-            {
-              id: "urls",
-              label: t("instances.fields.urls"),
-              value: urls.length === 0 ? t("instances.noUrls") : (
-                <Stack component="span" sx={{ gap: 0.5 }}>
-                  {urls.map(([label, url]) => (
-                    <span key={label}>{label}: <a href={url} target="_blank" rel="noreferrer">{url}</a></span>
-                  ))}
-                </Stack>
-              ),
-              dir: "ltr",
-            },
-            { id: "worktree", label: t("instances.fields.worktree"), value: instance.worktree_path, dir: "ltr" },
-            { id: "branch", label: t("instances.fields.branch"), value: instance.branch || "—", dir: "ltr" },
-            { id: "home", label: t("instances.fields.home"), value: instance.home || "—", dir: "ltr" },
-            { id: "owner", label: t("instances.fields.owner"), value: instance.owner || t("instances.noOwner"), dir: "ltr" },
-            { id: "checked", label: t("instances.fields.checked"), value: when(instance.checked_at), dir: "ltr" },
-          ]}
-          testId={`${testId}-facts`}
-        />
-        {open && <ExecutorRunPanel slug={slug} instance={instance} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />}
-        {open && <ReviewerRunPanel slug={slug} instance={instance} staff={staff} onChanged={onChanged} testId={`${testId}-review`} />}
-        <MergePanel slug={slug} instance={instance} staff={staff} open={open} when={when} onChanged={onChanged} testId={`${testId}-merge`} />
-        {instance.status_text !== "" && (
-          <Box>
-            <Typography variant="subtitle2" component="h4">
-              {instance.status_exit === null ? t("instances.reportNoExit") : t("instances.report", { code: instance.status_exit })}
-            </Typography>
-            <MachineText testId={`${testId}-report`}>{instance.status_text}</MachineText>
-          </Box>
-        )}
-      </Stack>
-      <ConfirmDialog
-        open={confirming === "teardown"}
-        onClose={() => setConfirming(null)}
-        onConfirm={() => void ask("teardown")}
-        title={t("instances.op.confirmTitle", { n: instance.n, key: instance.issue_key })}
-        message={t("instances.op.confirmMessage", { n: instance.n })}
-        confirmLabel={t("instances.op.do.teardown")}
-        cancelLabel={t("instances.op.cancel")}
-        tone="destructive"
-        busy={asking === "teardown"}
-        testId={`${testId}-confirm`}
+      <InstanceStack
+        slug={slug}
+        instance={instance}
+        staff={staff}
+        when={when}
+        onChanged={onChanged}
+        afterExplain={reviewable && open && <IssueReviewLine slug={slug} issueKey={instance.issue_key} when={when} testId={`${testId}-issue-review`} />}
+        beforeReport={
+          <>
+            {open && (
+              <ExecutorRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />
+            )}
+            {open && (
+              <ReviewerRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_review} staff={staff} onChanged={onChanged} testId={`${testId}-review`} />
+            )}
+            <MergePanel
+              slug={slug}
+              issueKey={instance.issue_key}
+              instance={instance}
+              landing={instance.last_landing}
+              review={instance.last_review}
+              lastRun={instance.last_run}
+              staff={staff}
+              open={open}
+              when={when}
+              onChanged={onChanged}
+              testId={`${testId}-merge`}
+            />
+          </>
+        }
+        testId={testId}
       />
-      <ConfirmDialog
-        open={confirming === "wipe"}
-        onClose={() => setConfirming(null)}
-        onConfirm={() => void ask("wipe")}
-        title={t("instances.op.wipeTitle", { n: instance.n ?? "?", key: instance.issue_key || instance.worktree_path })}
-        message={t("instances.op.wipeMessage")}
-        confirmLabel={t("instances.op.do.wipe")}
-        cancelLabel={t("instances.op.cancel")}
-        tone="destructive"
-        busy={asking === "wipe"}
-        testId={`${testId}-wipe-confirm`}
-      >
-        <Box component="ul" sx={{ my: 1, paddingInlineStart: 3 }} data-testid={`${testId}-wipe-list`}>
-          {instance.n !== null && <li><span dir="ltr">{`./stack teardown --instance ${instance.n}`}</span>{t("instances.op.wipeTeardown")}</li>}
-          <li>{t("instances.op.wipeWorktree")} <span dir="ltr">{instance.worktree_path}</span></li>
-          {instance.branch !== "" && <li>{t("instances.op.wipeBranch")} <span dir="ltr">{instance.branch}</span></li>}
-          {instance.home !== "" && <li>{t("instances.op.wipeHome")} <span dir="ltr">{instance.home}</span></li>}
-        </Box>
-        {instance.issue !== null && !instance.issue.done && (
-          <InlineAlert severity="warning" testId={`${testId}-wipe-not-done`}>
-            {instance.issue.status === ""
-              ? t("instances.op.wipeNotSeen", { key: instance.issue_key })
-              : t("instances.op.wipeNotDone", { key: instance.issue_key, status: instance.issue.status })}
-          </InlineAlert>
-        )}
-      </ConfirmDialog>
     </ExpandableRow>
   );
 }
@@ -376,65 +251,4 @@ function IssueReviewLine({ slug, issueKey, when, testId }: { slug: string; issue
       </Typography>
     </Stack>
   );
-}
-
-/** The instance's latest op: what was asked, how it went, and its log on request. */
-function LastOp({ slug, instance, op, when, testId }: { slug: string; instance: Instance; op: InstanceOp; when: When; testId: string }) {
-  const { t } = useTranslation();
-  const [log, setLog] = useState<InstanceOpLog | null>(null);
-  const [logFailed, setLogFailed] = useState(false);
-  const live = opLive(op);
-  const action = t(`instances.op.name.${op.action}`);
-  const line = live
-    ? t(`instances.op.status.${op.status}`, { action, by: op.requested_by })
-    : t(`instances.op.status.${op.status}`, { action, when: when(op.finished ?? op.created) });
-  const showLog = async () => {
-    setLogFailed(false);
-    try {
-      setLog(await getInstanceOpLog(slug, instance.id, op.id));
-    } catch {
-      setLogFailed(true);
-    }
-  };
-  return (
-    <Box data-testid={testId}>
-      {op.status === "failed" ? (
-        <InlineAlert severity="error" title={line} testId={`${testId}-failed`}>
-          <span dir="auto">{op.error}</span>
-        </InlineAlert>
-      ) : (
-        <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-line`}>{line}</Typography>
-      )}
-      {op.has_log && !live && (
-        <Button size="small" sx={{ mt: 0.5 }} onClick={() => void showLog()} data-testid={`${testId}-show-log`}>
-          {log === null ? t("instances.op.showLog") : t("instances.op.reloadLog")}
-        </Button>
-      )}
-      {logFailed && <InlineAlert severity="error" testId={`${testId}-log-error`}>{t("instances.op.logError")}</InlineAlert>}
-      {log !== null && (
-        <Box sx={{ mt: 0.5 }}>
-          {log.truncated && <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("instances.op.logTruncated")}</Typography>}
-          <MachineText testId={`${testId}-log`}>{log.error ?? (log.text || t("instances.op.logEmpty"))}</MachineText>
-        </Box>
-      )}
-    </Box>
-  );
-}
-
-function MachineText({ children, testId }: { children: string; testId: string }) {
-  return (
-    <Box
-      component="pre"
-      dir="ltr"
-      data-testid={testId}
-      sx={{ m: 0, mt: 0.5, fontFamily: "monospace", fontSize: "caption.fontSize", whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 360, overflowY: "auto" }}
-    >
-      {children}
-    </Box>
-  );
-}
-
-function conflictText(t: ReturnType<typeof useTranslation>["t"], instance: Instance, c: InstanceConflict) {
-  if (c.kind === "shares_n") return t("instances.conflictDetail.shares_n", { n: instance.n, others: c.with.join(", ") });
-  return t("instances.conflictDetail.held", { n: instance.n, owner: c.with });
 }

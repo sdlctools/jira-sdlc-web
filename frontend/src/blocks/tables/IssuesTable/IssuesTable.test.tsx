@@ -16,6 +16,15 @@ describe("IssuesTable", () => {
     expect(screen.getByTestId("t-project-CTA-271")).toHaveAccessibleName("Chess Trainer App");
   });
 
+  it("links a key to the issue's view, with its Jira page an icon beside it", () => {
+    render(<IssuesTable rows={ISSUES} issueLink={(r) => ({ href: `/issues/${r.key}` })} ariaLabel="Issues" testId="t" />);
+    expect(screen.getByRole("link", { name: "JWC-38" })).toHaveAttribute("href", "/issues/JWC-38");
+    expect(screen.getByRole("link", { name: "Open JWC-38 in Jira" })).toHaveAttribute("href", "https://example.atlassian.net/browse/JWC-38");
+    // An issue whose site isn't known has its view, and no Jira icon.
+    expect(screen.getByRole("link", { name: "THS-44" })).toHaveAttribute("href", "/issues/THS-44");
+    expect(screen.queryByRole("link", { name: "Open THS-44 in Jira" })).toBeNull();
+  });
+
   it("sorts by a column", async () => {
     render(<IssuesTable rows={ISSUES} ariaLabel="Issues" testId="t" />);
     await userEvent.click(screen.getByRole("button", { name: "Key" }));

@@ -1,0 +1,423 @@
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Link as RouterLink, Navigate, useParams } from "react-router";
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Link from "@mui/material/Link";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
+
+import { ApiError } from "../../api/client";
+import type { SetupRun } from "../../api/setup";
+import type { Instance, IssueInstance, IssueWork } from "../../api/types";
+import { getIssueWork } from "../../api/workspace";
+import { IssueStatusChip, ProjectKeyChip } from "../../blocks/status";
+import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
+import { SelectField } from "../../design-system/components/forms";
+import { ExpandableRow, KeyValueList } from "../../design-system/components/lists";
+import { LoadingLine } from "../../design-system/components/states";
+import { PanelTabs } from "../../design-system/components/tabs";
+import { useIsStaff } from "../auth/AuthProvider";
+import { usePageTitle } from "../main/pageTitle";
+import AssignerPanel from "../projects/AssignerPanel";
+import ExecutorRunPanel from "../projects/ExecutorRunPanel";
+import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
+import InstanceStack from "../projects/InstanceStack";
+import type { When } from "../projects/instanceState";
+import IssueReviewPanel from "../projects/IssueReviewPanel";
+import MergePanel, { LandingLine } from "../projects/MergePanel";
+import ReviewerRunPanel from "../projects/ReviewerRunPanel";
+import ConversationsTable from "../shared/ConversationsTable";
+import { browseUrl } from "../shared/issueRows";
+import ScreenHeader from "../shared/ScreenHeader";
+import { useLoad } from "../shared/useLoad";
+
+const TABS = ["overview", "description", "assigner", "executor", "reviewer", "stack", "landing", "conversations"] as const;
+type Tab = (typeof TABS)[number];
+
+/** How often the view asks again while something of the issue is going (as the Instances tab). */
+export const ISSUE_POLL_MS = INSTANCES_POLL_MS;
+
+/** The instance the Stack and Landing tabs show: the read gave it the fields that read git. */
+const asInstance = (i: IssueInstance): Instance => ({ ...i, behind: i.behind ?? [], landing_refusal: i.landing_refusal ?? "" });
+
+/**
+ * `/issues/:key/:tab?` — **an issue's own view** (JSW-23): the issue, not its project, at the center of its work. Its
+ * runs are found by its key, with or without an instance, so a wiped worktree's runs, transcripts and PRs stay
+ * readable. Tabs: its Jira fields and history, its description (the review screen's, JSW-17), the assigner run that
+ * created it, its executor and reviewer runs, its instance's stack, its landing, and its synced conversations. Every
+ * write goes through the project's own endpoints; without an instance the actions that need one are off, and say why.
+ * While something is going the view asks again every few seconds.
+ */
+export default function IssueMain() {
+  const { t, i18n } = useTranslation();
+  const staff = useIsStaff();
+  const { key = "", tab } = useParams();
+  usePageTitle(key || undefined);
+  const loaded = useLoad(() => getIssueWork(key), `issue-work:${key}`);
+  // A newer answer (a poll, an action's reload, another instance picked), kept only for this issue.
+  const [latest, setLatest] = useState<{ key: string; picked: number | undefined; data: IssueWork } | null>(null);
+  const work = latest?.key === key ? latest.data : loaded.data;
+  const picked = latest?.key === key ? latest.picked : undefined;
+
+  const read = (instance: number | undefined) =>
+    getIssueWork(key, instance).then((data) => setLatest({ key, picked: instance, data }), () => undefined);
+  const reload = () => void read(picked);
+  const polling = work !== undefined && (work.running || work.waiting_on === "ask");
+
+  useEffect(() => {
+    if (!polling) return;
+    const timer = setInterval(() => void read(picked), ISSUE_POLL_MS);
+    return () => clearInterval(timer);
+    // `read` is a fresh closure each render; the poll restarts when liveness, the issue or the instance picked changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polling, key, picked]);
+
+  if (tab !== undefined && !(TABS as readonly string[]).includes(tab)) return <Navigate to={`/issues/${key}`} replace />;
+  if (work === undefined && loaded.loading) return <LoadingLine testId="issue-loading">{t("issue.loading")}</LoadingLine>;
+  if (work === undefined) {
+    const missing = loaded.error instanceof ApiError && loaded.error.status === 404;
+    return <InlineAlert severity={missing ? "warning" : "error"} testId="issue-error">{missing ? t("issue.notFound", { key }) : t("issue.error")}</InlineAlert>;
+  }
+
+  const current: Tab = (tab as Tab | undefined) ?? "overview";
+  const when: When = (v) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
+  const raw = work.instances.find((i) => i.id === work.shown) ?? null;
+  const shown = raw === null ? null : asInstance(raw);
+  const jira = browseUrl(work.project, key);
+  const slug = work.project.slug;
+  const summary = work.issue?.summary ?? "";
+  const noInstance = shown === null ? t("issue.noInstance") : "";
+
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 2, minHeight: 0 }}>
+      <ScreenHeader
+        title={key}
+        subtitle={summary !== "" ? <span dir="auto" data-testid="issue-summary">{summary}</span> : t("issue.notSynced")}
+        actions={
+          <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+            <RouterLink to={`/projects/${slug}`} aria-label={work.project.name} data-testid="issue-project-link">
+              <ProjectKeyChip projectKey={work.project.jira_key || slug} name={work.project.name} testId="issue-project" />
+            </RouterLink>
+            {work.issue !== null && <IssueStatusChip status={work.issue.status} testId="issue-status" />}
+            {work.live !== "" && (
+              <StateBadge
+                state={work.live === "waiting" ? "waiting" : "running"}
+                label={work.live === "waiting" ? t(`issue.waitingOn.${work.waiting_on || "ask"}`) : t("issue.live.running")}
+                testId="issue-live"
+              />
+            )}
+            {jira !== undefined && (
+              <Button variant="outlined" href={jira} target="_blank" rel="noreferrer" endIcon={<OpenInNewRoundedIcon />} data-testid="issue-jira">
+                {t("issue.openInJira")}
+              </Button>
+            )}
+          </Stack>
+        }
+      />
+      <PanelTabs
+        tabs={TABS.map((id) => ({ id, label: t(`issue.tabs.${id}`), link: { component: RouterLink, to: id === "overview" ? `/issues/${key}` : `/issues/${key}/${id}` } }))}
+        value={current}
+        fullWidth={false}
+        ariaLabel={t("issue.tabsLabel")}
+        testId="issue-tabs"
+      />
+      {current === "overview" && <OverviewTab work={work} when={when} />}
+      {current === "description" && <IssueReviewPanel key={`${slug}:${key}`} slug={slug} issueKey={key} />}
+      {current === "assigner" && <AssignerTab work={work} staff={staff} onChanged={reload} />}
+      {current === "executor" && (
+        <RunsTab
+          runs={work.runs.executor}
+          noInstance={noInstance}
+          testId="issue-executor"
+          render={(run, own, testId) => (
+            <ExecutorRunPanel
+              key={run?.id ?? "none"}
+              slug={slug}
+              issueKey={key}
+              instance={own ? shown : null}
+              latest={run}
+              staff={own && staff}
+              onChanged={reload}
+              headingLevel="h3"
+              testId={testId}
+            />
+          )}
+        />
+      )}
+      {current === "reviewer" && (
+        <RunsTab
+          runs={work.runs.reviewer}
+          noInstance={noInstance}
+          testId="issue-reviewer"
+          render={(run, own, testId) => (
+            <ReviewerRunPanel
+              key={run?.id ?? "none"}
+              slug={slug}
+              issueKey={key}
+              instance={own ? shown : null}
+              latest={run}
+              staff={own && staff}
+              onChanged={reload}
+              headingLevel="h3"
+              testId={testId}
+            />
+          )}
+        />
+      )}
+      {current === "stack" && (
+        <Box data-testid="issue-stack">
+          {shown === null ? (
+            <InlineAlert severity="info" testId="issue-stack-none">{t("issue.noInstance")}</InlineAlert>
+          ) : (
+            <Stack sx={{ gap: 2 }}>
+              <InstancePicker work={work} onPick={(id) => void read(id)} />
+              <InstanceStack key={shown.id} slug={slug} instance={shown} staff={staff} when={when} onChanged={reload} testId="issue-stack-instance" />
+            </Stack>
+          )}
+        </Box>
+      )}
+      {current === "landing" && (
+        <Stack sx={{ gap: 2 }} data-testid="issue-landing">
+          {shown === null && <InlineAlert severity="info" testId="issue-landing-none">{t("issue.noInstance")}</InlineAlert>}
+          {shown !== null && <InstancePicker work={work} onPick={(id) => void read(id)} />}
+          <MergePanel
+            key={shown?.id ?? "none"}
+            slug={slug}
+            issueKey={key}
+            instance={shown}
+            landing={work.landings[0] ?? null}
+            review={work.runs.reviewer[0] ?? null}
+            lastRun={work.runs.executor[0] ?? null}
+            noInstance={t("issue.noInstanceMerge")}
+            staff={staff}
+            open
+            when={when}
+            onChanged={reload}
+            testId="issue-merge"
+          />
+          {work.landings.length > 1 && (
+            <Box>
+              <Typography variant="subtitle2" component="h3" sx={{ mb: 1 }}>{t("issue.earlierLandings")}</Typography>
+              <Stack sx={{ gap: 1.5 }}>
+                {work.landings.slice(1).map((landing) => (
+                  <LandingLine key={landing.id} landing={landing} when={when} testId={`issue-landing-${landing.id}`} />
+                ))}
+              </Stack>
+            </Box>
+          )}
+        </Stack>
+      )}
+      {current === "conversations" && (
+        <ConversationsTable slug={slug} rows={work.conversations} ariaLabel={t("issue.tabs.conversations")} testId="issue-conversations" />
+      )}
+    </Box>
+  );
+}
+
+/** The issue's Jira fields and status history, where its work lives, its pull requests and what its runs cost. */
+function OverviewTab({ work, when }: { work: IssueWork; when: When }) {
+  const { t } = useTranslation();
+  const issue = work.issue;
+  const date = (v: string) => (v === "" || Number.isNaN(Date.parse(v)) ? v || "—" : when(v));
+  const cost = work.cost;
+  const costText =
+    cost.runs === 0 ? t("issue.costNoRuns")
+      : cost.usd === null ? t("issue.costUnmeasured")
+        : <CostLine usd={cost.usd} measured={cost.measured} runs={cost.runs} />;
+  return (
+    <Box sx={{ display: "grid", gap: 3, gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" } }} data-testid="issue-overview">
+      <Box>
+        <Typography variant="h6" component="h2" sx={{ mb: 1 }}>{t("issue.jiraTitle")}</Typography>
+        {issue === null ? (
+          <Typography sx={{ color: "text.secondary" }} data-testid="issue-not-synced">{t("issue.notSynced")}</Typography>
+        ) : (
+          <KeyValueList
+            testId="issue-fields"
+            rows={[
+              { id: "type", label: t("issue.fields.type"), value: issue.type || "—", dir: "auto" },
+              { id: "status", label: t("issue.fields.status"), value: issue.status || "—", dir: "auto" },
+              { id: "assignee", label: t("issue.fields.assignee"), value: issue.assignee || "—", dir: "auto" },
+              { id: "priority", label: t("issue.fields.priority"), value: issue.priority || "—", dir: "auto" },
+              {
+                id: "parent",
+                label: t("issue.fields.parent"),
+                value: issue.parent_key ? <RouterLink to={`/issues/${issue.parent_key}`}>{issue.parent_key}</RouterLink> : "—",
+                dir: "ltr",
+              },
+              {
+                id: "subtasks",
+                label: t("issue.fields.subtasks"),
+                value: work.subtasks.length === 0 ? t("issue.none") : (
+                  <Stack component="span" sx={{ gap: 0.5 }}>
+                    {work.subtasks.map((sub) => (
+                      <span key={sub.key}>
+                        <RouterLink to={`/issues/${sub.key}`} data-testid={`issue-subtask-${sub.key}`}><span dir="ltr">{sub.key}</span></RouterLink>{" "}
+                        <span dir="auto">{sub.summary}</span> · <span dir="auto">{sub.status}</span>
+                      </span>
+                    ))}
+                  </Stack>
+                ),
+              },
+              { id: "created", label: t("issue.fields.created"), value: date(issue.created), dir: "ltr" },
+              { id: "updated", label: t("issue.fields.updated"), value: date(issue.updated), dir: "ltr" },
+            ]}
+          />
+        )}
+        <Typography variant="subtitle1" component="h3" sx={{ mt: 2, mb: 1 }}>{t("issue.historyTitle")}</Typography>
+        {issue === null || issue.status_changes.length === 0 ? (
+          <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="issue-history-empty">{t("issue.historyEmpty")}</Typography>
+        ) : (
+          <Box component="ol" sx={{ m: 0, paddingInlineStart: 3 }} data-testid="issue-history">
+            {issue.status_changes.map((change, i) => (
+              <li key={i}>
+                <span dir="auto">{change.from_status === "" ? t("issue.created", { to: change.to_status }) : t("issue.change", { from: change.from_status, to: change.to_status })}</span>
+                {" · "}
+                <Box component="span" dir="ltr" sx={{ color: "text.secondary" }}>{date(change.at)}</Box>
+              </li>
+            ))}
+          </Box>
+        )}
+      </Box>
+      <Box>
+        <Typography variant="h6" component="h2" sx={{ mb: 1 }}>{t("issue.workTitle")}</Typography>
+        <KeyValueList
+          testId="issue-work"
+          rows={[
+            { id: "branch", label: t("issue.fields.branch"), value: work.where.branch || "—", dir: "ltr" },
+            { id: "worktree", label: t("issue.fields.worktree"), value: work.where.worktree || "—", dir: "ltr" },
+            {
+              id: "prs",
+              label: t("issue.fields.prs"),
+              value: work.prs.length === 0 ? t("issue.noPrs") : (
+                <Stack component="span" sx={{ gap: 0.5 }}>
+                  {work.prs.map((url) => (
+                    <Link key={url} href={url} target="_blank" rel="noreferrer" dir="ltr">{url.replace(/^https:\/\/github\.com\//, "")}</Link>
+                  ))}
+                </Stack>
+              ),
+            },
+            { id: "cost", label: t("issue.fields.cost"), value: costText },
+          ]}
+        />
+      </Box>
+    </Box>
+  );
+}
+
+function CostLine({ usd, measured, runs }: { usd: number; measured: number; runs: number }) {
+  const { t, i18n } = useTranslation();
+  const cost = new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(usd);
+  return <span data-testid="issue-cost">{t(measured === runs ? "issue.cost" : "issue.costPartial", { cost, measured, runs })}</span>;
+}
+
+/** The assigner run whose report named the issue (the one that created it), followed; earlier ones below. */
+function AssignerTab({ work, staff, onChanged }: { work: IssueWork; staff: boolean; onChanged: () => void }) {
+  const { t } = useTranslation();
+  const [first, ...earlier] = work.runs.assigner;
+  if (first === undefined) return <Typography sx={{ color: "text.secondary" }} data-testid="issue-assigner-none">{t("issue.noAssigner", { key: work.key })}</Typography>;
+  return (
+    <Stack sx={{ gap: 2 }} data-testid="issue-assigner">
+      <AssignerPanel
+        key={first.id}
+        slug={work.project.slug}
+        initial={first}
+        staff={staff}
+        startable={false}
+        issuePath={(key) => `/issues/${key}`}
+        onChanged={onChanged}
+        testId="issue-assigner-run"
+      />
+      {earlier.length > 0 && (
+        <EarlierRuns
+          title={t("issue.earlierAssigner")}
+          runs={earlier}
+          testId="issue-assigner-earlier"
+          render={(run, testId) => (
+            <AssignerPanel slug={work.project.slug} initial={run} staff={false} startable={false} issuePath={(key) => `/issues/${key}`}
+              onChanged={onChanged} headingLevel="h4" testId={testId} />
+          )}
+        />
+      )}
+    </Stack>
+  );
+}
+
+type RunsTabProps = {
+  runs: SetupRun[];
+  /** Why runs can't start here: no instance ("" when there is one). */
+  noInstance: string;
+  /** The panel for a run: `own` is the latest, run from here; an earlier one is read only. */
+  render: (run: SetupRun | null, own: boolean, testId: string) => ReactNode;
+  testId: string;
+};
+
+/** A role's runs on the issue, newest first: the latest in its panel (run, revise, cancel, answer), the rest read only. */
+function RunsTab({ runs, noInstance, render, testId }: RunsTabProps) {
+  const { t } = useTranslation();
+  const [latest, ...earlier] = runs;
+  return (
+    <Stack sx={{ gap: 2 }} data-testid={testId}>
+      {noInstance !== "" && <InlineAlert severity="info" testId={`${testId}-no-instance`}>{t("issue.noInstance")}</InlineAlert>}
+      {render(latest ?? null, true, `${testId}-run`)}
+      {earlier.length > 0 && (
+        <EarlierRuns title={t("issue.earlierRuns")} runs={earlier} testId={`${testId}-earlier`} render={(run, id) => render(run, false, id)} />
+      )}
+    </Stack>
+  );
+}
+
+/** Earlier runs, each opened on demand (its transcript is read only then). */
+function EarlierRuns({ title, runs, render, testId }: { title: string; runs: SetupRun[]; render: (run: SetupRun, testId: string) => ReactNode; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <Box component="section" aria-labelledby={`${testId}-title`} data-testid={testId}>
+      <Typography variant="subtitle1" component="h3" id={`${testId}-title`} sx={{ mb: 1 }}>{title}</Typography>
+      <Stack sx={{ gap: 1 }}>
+        {runs.map((run) => (
+          <Fragment key={run.id}>
+            <EarlierRun run={run} render={render} testId={`${testId}-${run.id}`} label={t("issue.earlierRun", { id: run.id })} />
+          </Fragment>
+        ))}
+      </Stack>
+    </Box>
+  );
+}
+
+function EarlierRun({ run, label, render, testId }: { run: SetupRun; label: string; render: (run: SetupRun, testId: string) => ReactNode; testId: string }) {
+  const { t, i18n } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const at = run.finished ?? run.created;
+  return (
+    <ExpandableRow
+      title={label}
+      meta={<StateBadge state={run.status === "done" ? "done" : run.status === "failed" ? "failed" : run.status === "cancelled" ? "cancelled" : "running"} label={t(`setup.runs.status.${run.status}`)} size="small" testId={`${testId}-status`} />}
+      preview={<span dir="ltr">{new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(at))}</span>}
+      expanded={open}
+      onChange={setOpen}
+      headingLevel={4}
+      testId={testId}
+    >
+      {open ? render(run, `${testId}-panel`) : null}
+    </ExpandableRow>
+  );
+}
+
+/** With more than one instance (the issue was re-planned), which one the Stack and Landing tabs show: newest first. */
+function InstancePicker({ work, onPick }: { work: IssueWork; onPick: (id: number) => void }) {
+  const { t } = useTranslation();
+  if (work.instances.length < 2) return null;
+  return (
+    <SelectField
+      label={t("issue.instance")}
+      value={String(work.shown ?? "")}
+      onChange={(value) => onPick(Number(value))}
+      options={work.instances.map((i) => ({
+        value: String(i.id),
+        label: t("issue.instanceOption", { n: i.n ?? "?", state: t(`instances.state.${i.state}`), path: i.worktree_path }),
+      }))}
+      testId="issue-instance-pick"
+    />
+  );
+}

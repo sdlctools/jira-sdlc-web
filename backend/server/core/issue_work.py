@@ -1,0 +1,171 @@
+"""An issue's work in one read, and every project's issues in flight (JSW-23).
+
+The issue view (``GET issues/<KEY>/work/``) makes the issue, not the project, the center of its work: its runs are
+found by the key (``Run.issue_key`` for the executor's and the reviewer's, ``Run.issue_keys`` for the assigner run that
+created it), with or without an instance, so a wiped worktree's runs, transcripts and PRs stay readable. Its landings
+are found by ``Landing.issue_key``, its conversations by ``Conversation.issue_key``. Writes stay on the project-scoped
+endpoints, unchanged.
+
+The read stays cheap: it never runs ``./stack status`` (the instances' status endpoint refreshes that), and only the
+instance it shows (the newest, or the one asked for) gets ``InstanceSerializer``'s git-reading fields (``behind``,
+``landing_refusal``); the others carry ``null`` there.
+
+The Active page (``GET active/``) lists every project's issues in flight: an issue with an instance whose Jira status
+isn't its project's Done, and any issue with a run, op or landing queued or running. They come in three groups:
+waiting on you (a run's question or permission, a reviewer-approved issue not merged yet), running, then the rest.
+"""
+
+import re
+
+from django.db.models import Count, Sum
+
+from .landing import landing_payload
+from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
+from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
+from .setup_runs import LIVE, WORKTREE_KINDS, payload
+
+KEY_RE = re.compile(r"^(?P<project>[A-Z][A-Z0-9_]*)-[0-9]+$")
+HISTORY = 20  # runs of each kind, and landings, the read lists (newest first)
+OP_LIVE = ("queued", "running")
+GROUPS = ("waiting", "running", "rest")
+
+
+def project_of(key: str) -> Project | None:
+    """The project an issue key belongs to: its synced issue's, else any row naming the key, else by its prefix."""
+    issue = JiraIssue.objects.filter(key=key).select_related("project").first()
+    if issue is not None:
+        return issue.project
+    for model in (Instance, Run, Landing):
+        row = model.objects.filter(issue_key=key).select_related("project").order_by("-pk").first()
+        if row is not None:
+            return row.project
+    found = KEY_RE.match(key or "")
+    return Project.objects.filter(jira_key=found["project"]).order_by("slug").first() if found else None
+
+
+def assigner_runs_of(project: Project, key: str) -> list[Run]:
+    """The project's assigner runs whose report named ``key`` (the run that created it, and any that re-planned it),
+    newest first. Filtered here rather than with ``issue_keys__contains``, which SQLite (the tests') lacks."""
+    runs = project.runs.filter(kind="assigner").order_by("-created", "-pk")
+    return [run for run in runs if key in (run.issue_keys or [])]
+
+
+def live_state(project: Project, key: str, instance_ids: list[int], done: bool) -> dict:
+    """What is going on for the issue now. ``live``: ``waiting`` (on the human), ``running``, or ""."""
+    live_runs = list(project.runs.filter(status__in=LIVE, kind__in=WORKTREE_KINDS, issue_key=key))
+    asking = RunAsk.objects.filter(setup_run__in=[r for r in live_runs if r.status == "running"], status="pending").exists()
+    running = (bool(live_runs)
+               or InstanceOp.objects.filter(instance_id__in=instance_ids, status__in=OP_LIVE).exists()
+               or project.landings.filter(issue_key=key, status__in=LIVE).exists())
+    # Approved and not merged yet: the issue's latest worktree run is an approving review, and no landing of it is
+    # done since (an executor run after the approval needs the reviewer again first: that isn't a merge waiting).
+    latest = (project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key).order_by("-created", "-pk")
+              .only("pk", "kind", "outcome", "created").first())
+    approved = (not done and latest is not None and latest.kind == "reviewer" and latest.outcome == "approved"
+                and not project.landings.filter(issue_key=key, status="done", created__gt=latest.created).exists())
+    waiting = "ask" if asking else "approved" if approved and not running else ""
+    return {"live": "waiting" if waiting else "running" if running else "", "waiting_on": waiting, "running": running}
+
+
+def _where(shown: Instance | None, runs: list[Run], landings: list[Landing]) -> dict:
+    """The issue's branch and worktree: its instance's, else its latest landing's, else its latest run's."""
+    if shown is not None:
+        return {"branch": shown.branch, "worktree": shown.worktree_path}
+    if landings:
+        return {"branch": landings[0].branch, "worktree": landings[0].worktree_path}
+    latest = max(runs, key=lambda r: r.created, default=None)
+    return {"branch": "", "worktree": latest.checkout_path if latest is not None else ""}
+
+
+def issue_work(key: str, instance_id: int | None = None) -> dict | None:
+    """Everything the issue view shows, in one read; ``None`` when nothing here names the issue."""
+    project = project_of(key)
+    if project is None:
+        return None
+    issue = JiraIssue.objects.filter(project=project, key=key).prefetch_related("status_changes").first()
+    instances = list(project.instances.filter(issue_key=key).order_by("-created", "-pk"))
+    shown = next((i for i in instances if i.pk == instance_id), instances[0] if instances else None)
+    by_kind = {kind: list(project.runs.filter(kind=kind, issue_key=key).select_related("profile")
+                          .order_by("-created", "-pk")[:HISTORY]) for kind in WORKTREE_KINDS}
+    assigner = assigner_runs_of(project, key)[:HISTORY]
+    landings = list(project.landings.filter(issue_key=key).order_by("-created", "-pk")[:HISTORY])
+    conversations = list(Conversation.objects.filter(project=project, issue_key=key)
+                         .select_related("project", "claudeconversation", "museconversation").order_by("-first_ts"))
+    if issue is None and not (instances or assigner or landings or conversations or any(by_kind.values())):
+        return None
+
+    done_of: dict = {}
+    status = issue.status if issue is not None else ""
+    done = status != "" and status == done_status(project, done_of)
+    worktree_runs = project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key)
+    cost = worktree_runs.aggregate(usd=Sum("cost_usd"), measured=Count("cost_usd"), runs=Count("pk"))
+    prs = list(dict.fromkeys([*worktree_runs.exclude(pr_url="").order_by("created").values_list("pr_url", flat=True),
+                              *(url for landing in reversed(landings) for url in landing.merged or [])]))
+    context = {"full_ids": {shown.pk} if shown is not None else set(), "_done_status": done_of}
+    return {
+        "key": key,
+        "project": {"slug": project.slug, "name": project.name, "jira_key": project.jira_key, "jira_url": project.jira_url},
+        # As the Jira sync last saw it; null when it hasn't seen the issue yet.
+        "issue": JiraIssueSerializer(issue).data if issue is not None else None,
+        "done_status": done_status(project, done_of),
+        "done": done,
+        "subtasks": list(JiraIssue.objects.filter(project=project, parent_key=key).order_by("key")
+                         .values("key", "summary", "status")),
+        "instances": InstanceSerializer(instances, many=True, context=context).data,
+        "shown": shown.pk if shown is not None else None,
+        "runs": {"assigner": [payload(r) for r in assigner], **{k: [payload(r) for r in v] for k, v in by_kind.items()}},
+        "landings": [landing_payload(landing) for landing in landings],
+        "conversations": ConversationSerializer(conversations, many=True).data,
+        "where": _where(shown, [*by_kind["executor"], *by_kind["reviewer"]], landings),
+        "prs": prs,
+        # The executor's and the reviewer's runs only: an assigner run plans several issues at once.
+        # Unmeasured is not zero: ``usd`` is null when no run's cost was read.
+        "cost": {"usd": cost["usd"] if cost["measured"] else None, "measured": cost["measured"], "runs": cost["runs"]},
+        **live_state(project, key, [i.pk for i in instances], done),
+    }
+
+
+def active_issues() -> dict:
+    """Every project's issues in flight, grouped: waiting on you, running, the rest."""
+    found: dict[tuple[int, str], Project] = {}
+    instances: dict[tuple[int, str], list[Instance]] = {}
+    for instance in Instance.objects.filter(kind="issue").exclude(issue_key="").select_related("project"):
+        found[(instance.project_id, instance.issue_key)] = instance.project
+        instances.setdefault((instance.project_id, instance.issue_key), []).append(instance)
+    live = [*Run.objects.filter(status__in=LIVE, kind__in=WORKTREE_KINDS).exclude(issue_key="").select_related("project"),
+            *Landing.objects.filter(status__in=LIVE).select_related("project")]
+    for row in live:
+        found[(row.project_id, row.issue_key)] = row.project
+    for op in (InstanceOp.objects.filter(status__in=OP_LIVE).exclude(instance__issue_key="")
+               .select_related("instance__project")):
+        found[(op.instance.project_id, op.instance.issue_key)] = op.instance.project
+
+    issues = {i.key: i for i in JiraIssue.objects.filter(key__in={key for _, key in found})}
+    done_of: dict = {}
+    rows = []
+    for (project_id, key), project in found.items():
+        issue = issues.get(key) if issues.get(key) is not None and issues[key].project_id == project_id else None
+        status = issue.status if issue is not None else ""
+        done = status != "" and status == done_status(project, done_of)
+        own = sorted(instances.get((project_id, key), []), key=lambda i: (i.created, i.pk), reverse=True)
+        state = live_state(project, key, [i.pk for i in own], done)
+        if done and not state["running"]:
+            continue  # Done, with nothing going: not in flight
+        latest = (project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key).order_by("-created", "-pk")
+                  .only("kind", "status", "created").first())
+        rows.append({
+            "key": key,
+            "summary": issue.summary if issue is not None else "",
+            "project": {"slug": project.slug, "name": project.name, "jira_key": project.jira_key},
+            "status": status,
+            "stack": {"n": own[0].n, "state": own[0].state} if own else None,
+            "latest_run": ({"kind": latest.kind, "status": latest.status, "created": latest.created}
+                           if latest is not None else None),
+            "group": "waiting" if state["waiting_on"] else "running" if state["running"] else "rest",
+            **state,
+        })
+    # Each group's most recently active first (its latest run), then by key.
+    rows.sort(key=lambda r: r["key"])
+    rows.sort(key=lambda r: r["latest_run"]["created"].timestamp() if r["latest_run"] else 0, reverse=True)
+    rows.sort(key=lambda r: GROUPS.index(r["group"]))
+    return {"rows": rows, "live": any(r["live"] for r in rows)}

@@ -6,6 +6,8 @@ import SettingsMain from "./views/settings/SettingsMain";
 import AboutMain from "./views/about/AboutMain";
 import OverviewMain from "./views/overview/OverviewMain";
 import IssuesMain from "./views/issues/IssuesMain";
+import IssueMain from "./views/issues/IssueMain";
+import ActiveMain from "./views/issues/ActiveMain";
 import ProjectsMain from "./views/projects/ProjectsMain";
 import ResourcesMain from "./views/resources/ResourcesMain";
 import ProjectMain from "./views/projects/ProjectMain";
@@ -51,7 +53,12 @@ export const appRoutes: RouteObject[] = [
     element: <DefaultLayout />,
     children: [
       { index: true, element: <OverviewMain />, handle: { title: "pages.overview" } },
+      // The issues in flight, across every project (JSW-23).
+      { path: "/active", element: <ActiveMain />, handle: { title: "pages.active" } },
       { path: "/issues", element: <IssuesMain />, handle: { title: "pages.issues" } },
+      // An issue's own view (JSW-23); its tab is a segment, the first when absent.
+      { path: "/issues/:key", element: <IssueMain />, handle: { title: "pages.issue" } },
+      { path: "/issues/:key/:tab", element: <IssueMain />, handle: { title: "pages.issue" } },
       { path: "/projects", element: <ProjectsMain />, handle: { title: "pages.projects" } },
       { path: "/resources", element: <ResourcesMain />, handle: { title: "pages.resources" } },
       // A project's own page; its tab is a segment (`/projects/:slug/:tab`), the first when absent.

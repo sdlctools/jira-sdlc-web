@@ -62,7 +62,7 @@ const instance = (over: Partial<Instance>): Instance => ({
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
   last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null,
-  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], ...over,
+  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], created: "2026-11-26T07:00:00Z", ...over,
 });
 
 const executorRun = (over: Partial<SetupRun>): SetupRun => ({

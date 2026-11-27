@@ -57,6 +57,9 @@ type Props = {
   staff: boolean;
   /** Why a new run can't start now, said on the disabled button ("" = it can). */
   blocked?: string;
+  /** A new run starts from this panel (the default); `false` where only the shown run is followed (the issue view's
+   * assigner run: its project plans work, an issue doesn't). */
+  startable?: boolean;
   /** What the run made, under its meta (the assigner's issues). */
   result?: (run: SetupRun) => ReactNode;
   onChanged: () => void;
@@ -70,7 +73,7 @@ type Props = {
  * (a run that resumes its session: changes for the executor, a reply for the assigner). The skill does the work; when a
  * run starts and when it ends, `onChanged` refreshes the screen (the server has read back what it did by then).
  */
-export default function SkillRunPanel({ slug, initial, source, texts, role, staff, blocked = "", result, onChanged, headingLevel = "h4", testId }: Props) {
+export default function SkillRunPanel({ slug, initial, source, texts, role, staff, blocked = "", startable = true, result, onChanged, headingLevel = "h4", testId }: Props) {
   const { t, i18n } = useTranslation();
   const follow = useRun(slug, initial, source);
   const { run, entries, asks, live, error, busy, start, cancel, answer, revise } = follow;
@@ -125,7 +128,7 @@ export default function SkillRunPanel({ slug, initial, source, texts, role, staf
             {texts.revise}
           </Button>
         )}
-        {staff && !live && (
+        {staff && !live && startable && (
           <Box component="span" title={why || undefined}>
             <Button size="small" variant="outlined" startIcon={<PlayArrowRoundedIcon />} onClick={() => setAsking(true)} disabled={busy || why !== ""} data-testid={`${testId}-run`}>
               {texts.run}
