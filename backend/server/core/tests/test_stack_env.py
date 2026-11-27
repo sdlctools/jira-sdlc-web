@@ -56,6 +56,36 @@ def test_the_addresses_rewritten_the_secrets_kept(tmp_path):
     assert _leftovers(tmp_path) == []
 
 
+def test_the_instance_marker_survives_the_rewrite(tmp_path):
+    # JSW-29's marker isn't an address key: kept, once, like the secrets, start after start.
+    env = tmp_path / "env"
+    env.write_text(OLD_FILE + "JSW_INSTANCE=7\nJSW_INSTANCE_HOME=/kept/home\n")
+    for _ in range(2):
+        out = _write_env(tmp_path)
+        assert out.returncode == 0, out.stderr
+        text = env.read_text()
+        assert text.count("JSW_INSTANCE=") == 1 and "JSW_INSTANCE=7\n" in text
+        assert text.count("JSW_INSTANCE_HOME=") == 1 and "JSW_INSTANCE_HOME=/kept/home\n" in text
+        assert SECRETS in text and "JSW_ALLOWED_HOSTS=i7.localhost" in text
+    assert "added JSW_INSTANCE" not in out.stderr
+
+
+def test_a_file_from_before_the_marker_gains_it_once(tmp_path):
+    # Written before JSW-29: the marker is added after the rewrite, then kept by the next ones.
+    env = tmp_path / "env"
+    env.write_text(OLD_FILE)
+    first = _write_env(tmp_path)
+    assert first.returncode == 0, first.stderr
+    assert "added JSW_INSTANCE=7" in first.stderr
+    for _ in range(2):
+        again = _write_env(tmp_path)
+        assert again.returncode == 0, again.stderr
+        assert "added JSW_INSTANCE" not in again.stderr
+        text = env.read_text()
+        assert text.count("JSW_INSTANCE=7\n") == 1 and text.count("JSW_INSTANCE_HOME=") == 1
+    assert "  present" in again.stderr and _leftovers(tmp_path) == []
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_an_unreadable_file_fails_the_step_and_stays(tmp_path):
     env = tmp_path / "env"

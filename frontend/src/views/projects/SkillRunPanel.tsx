@@ -14,6 +14,7 @@ import type { SetupRun } from "../../api/setup";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
+import InstanceCopyHint from "../shared/InstanceCopyHint";
 import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
@@ -63,6 +64,9 @@ type Props = {
   heading?: boolean;
   /** Why a new run can't start now, said on the disabled button ("" = it can). */
   blocked?: string;
+  /** Why this app doesn't act on the run at all (JSW-29: an instance, on a worktree not its own): every action shows
+   * disabled, with `text` (else the row's hint) under it and `reason` its tooltip. */
+  copy?: { reason: string; text?: string };
   /** A new run starts from this panel (the default); `false` where only the shown run is followed (the issue view's
    * assigner run: its project plans work, an issue doesn't). */
   startable?: boolean;
@@ -83,7 +87,7 @@ type Props = {
  * run starts and when it ends, `onChanged` refreshes the screen (the server has read back what it did by then).
  */
 export default function SkillRunPanel({
-  slug, initial, source, texts, role, staff, readOnly = false, heading = true, blocked = "", startable = true, renderNote, result, onChanged, headingLevel = "h4", testId,
+  slug, initial, source, texts, role, staff, readOnly = false, heading = true, blocked = "", copy, startable = true, renderNote, result, onChanged, headingLevel = "h4", testId,
 }: Props) {
   const { t, i18n } = useTranslation();
   const follow = useRun(slug, initial, source);
@@ -121,7 +125,8 @@ export default function SkillRunPanel({
     revise: !readOnly && !live && run !== null && run.revisable,
     start: !readOnly && !live && startable,
   };
-  const off = !staff || busy;
+  const copied = (copy?.reason ?? "") !== "";
+  const off = !staff || busy || copied;
 
   return (
     <Box
@@ -160,7 +165,10 @@ export default function SkillRunPanel({
         )}
       </Stack>
       {(offers.cancel || offers.revise || offers.start || (!readOnly && asks.some((a) => a.status === "pending"))) && (
-        <Box sx={{ mb: 1 }}><SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} /></Box>
+        <Box sx={{ mb: 1 }}>
+          <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
+          <InstanceCopyHint reason={copy?.reason ?? ""} text={copy?.text} testId={`${testId}-copy-hint`} />
+        </Box>
       )}
       {heading && <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{texts.intro}</Typography>}
       {error !== null && (
@@ -203,7 +211,7 @@ export default function SkillRunPanel({
               <span dir="auto">{run.error}</span>
             </InlineAlert>
           )}
-          <RunAsks asks={asks} staff={staff && !readOnly} onAnswer={answer} placed={placed} testId={`${testId}-asks`} />
+          <RunAsks asks={asks} staff={staff && !readOnly && !copied} onAnswer={answer} placed={placed} testId={`${testId}-asks`} />
           <Box sx={{ maxHeight: 560, overflowY: "auto" }}>
             <TranscriptView
               entries={entries}

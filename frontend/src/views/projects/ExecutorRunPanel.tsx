@@ -12,7 +12,7 @@ type Props = {
    * Where a run starts: the issue's instance (its worktree). `null` = none (never planned with a worktree, or wiped):
    * the run is shown read only, with no run, follow-up, stop or answer offered (the server needs the worktree for each).
    */
-  instance: Pick<Instance, "id" | "n" | "state"> | null;
+  instance: (Pick<Instance, "id" | "n" | "state"> & { read_only?: string }) | null;
   /** The run shown: the instance's latest (the Instances tab), or the issue's by key (the issue view, JSW-23). */
   latest: SetupRun | null;
   staff: boolean;
@@ -64,6 +64,8 @@ export default function ExecutorRunPanel({ slug, issueKey, instance, latest, sta
       staff={staff}
       // Without an instance every action would be refused: read only.
       readOnly={readOnly || instance === null}
+      // An instance's app acts only on its own worktree (JSW-29): the others' runs show their actions disabled.
+      copy={{ reason: instance?.read_only ?? "" }}
       heading={heading}
       // The server refuses the rest with its reason (another run live in this worktree, the worktree gone).
       blocked={instance?.state === "stale" ? t("instances.run.stale") : ""}

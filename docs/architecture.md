@@ -216,6 +216,20 @@ stacks the registry doesn't hold (ControlFreak's) are listed in
 the main checkouts' fixed ports (`DB_PORT`, `MAIN_WEB_PORT`, …), which the page
 shows beside them.
 
+**An instance's app acts only on its own worktree** (JSW-29). An instance runs the app on a copy of the main
+database, so it lists this machine's real worktrees, and their paths are real. `./stack` writes
+`JSW_INSTANCE=<N>` (and `JSW_INSTANCE_HOME`) into the instance's env file only (added when missing; the main mode
+unsets it), and `settings.py` reads it before `backend/.env.local` loads. `backend/.env.local` never holds it: the main
+mode's Dagster sources that file, so `settings_local` and `./stack start` refuse a `JSW_INSTANCE` line there. Set, `core/instance_guard.py` refuses (403,
+`{"error", "reason": "instance"}`) every write on a worktree, a PR, a project's checkout or Jira except on the
+instance's own: the checkout it runs from (the workspace worktree holding it, by real path) and anything under its
+home. The assigner never runs on an instance; an op also needs the row's N to be the instance's (two keys can share
+one). The check sits in the `core` functions the writes go through, so the instance's Dagster fails the queued work
+its copied database holds instead of running it. The reads, the syncs and the DB-only writes (profiles, sign-in)
+stay allowed (`ALLOWED` in `core/tests/test_instance_guard.py`, where a write route that is neither allowed nor
+refused on another worktree fails the suite); the UI shows the other rows' actions disabled with a hint (`read_only` on a row, `instance` on the
+session).
+
 **Promote to issue**: a playground's button runs the assigner's retroactive
 mode (JST-330) in it; when it ends, the instance gets its `issue_key`, branch
 and PRs, and joins the flow board.
@@ -469,4 +483,5 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
 | 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced |
 | 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run |
+| 2026-11-27 | An instance's app acts only on its own worktree (JSW-29, §7): marked by `JSW_INSTANCE` in its env file, never by `JSW_MAIN_CHECKOUT` or the bind address; unknown own checkout fails closed |
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |

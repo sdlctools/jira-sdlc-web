@@ -119,6 +119,9 @@ export type Instance = {
   retired_by: string;
   /** A kept row's every op, newest first (its record, the wipe's among them); null for a live row. */
   ops: InstanceOp[] | null;
+  /** Why this app doesn't act on the row ("" = it does): an instance acts only on its own worktree (JSW-29). Its
+   * actions show disabled, with the hint, not hidden. */
+  read_only: string;
 };
 
 export type InstanceGate = { phase: string; reason: string; read_at: string; merged: boolean };
@@ -160,6 +163,8 @@ export type IssueWork = {
   live: IssueLive;
   waiting_on: IssueWaitingOn;
   running: boolean;
+  /** Why this app doesn't act on the issue ("" = it does): an instance, on any but its own worktree's (JSW-29). */
+  read_only: string;
 };
 
 /** One issue in flight, as the Active page lists it (`GET active/`, JSW-23). */
@@ -174,6 +179,8 @@ export type ActiveIssue = {
   live: IssueLive;
   waiting_on: IssueWaitingOn;
   running: boolean;
+  /** As `IssueWork.read_only` (JSW-29). */
+  read_only: string;
 };
 
 export type ActiveIssues = { rows: ActiveIssue[]; live: boolean };

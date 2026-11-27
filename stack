@@ -69,6 +69,8 @@ svc_port() { case $1 in api) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;
 
 use_main() {
   MODE=main N="" BIND=127.0.0.1 HOST=127.0.0.1 MAIN=$ROOT
+  # The instance marker (JSW-29) comes only from an instance's env file: never inherited by the main app's services.
+  unset JSW_INSTANCE
   RUN="$ROOT/logs/stack" LOGS="$ROOT/logs/stack"
   ENV_FILE="$BACKEND/.env.local"
   DAGSTER_HOME_DIR="$ROOT/pipeline/.dagster_home"
@@ -141,8 +143,17 @@ env_get() {
   { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d "\"'\r"; } || true
 }
 
-# An instance's services read their settings from its env file.
-load_env() { [ "$MODE" = main ] || { set -a; . "$ENV_FILE"; set +a; }; }
+# An instance's services read their settings from its env file. The main app's Dagster sources
+# backend/.env.local, so a JSW_INSTANCE line there would make it an instance (JSW-29): refused, with
+# settings_local's reason.
+load_env() {
+  if [ "$MODE" = main ]; then
+    ! grep -qE '^[[:space:]]*(export[[:space:]]+)?JSW_INSTANCE[[:space:]]*=' "$ENV_FILE" 2>/dev/null \
+      || refuse "$ENV_FILE sets JSW_INSTANCE: only an instance's own env file may (./stack --instance N writes it), so remove that line"
+  else
+    set -a; . "$ENV_FILE"; set +a
+  fi
+}
 
 # --- the steps --------------------------------------------------------------------------------------
 
@@ -192,7 +203,9 @@ write_instance_env() {
         DAGSTER_POSTGRES_DB jsw_dagster \
         DAGSTER_HOME "$DAGSTER_HOME_DIR" \
         JSW_INSTANCES_HOME "$H/instances" \
-        JSW_RUNS_ROOT "$H/runs"
+        JSW_RUNS_ROOT "$H/runs" \
+        JSW_INSTANCE "$N" \
+        JSW_INSTANCE_HOME "$H"
     } >"$tmp"
     said="written: $ENV_FILE"
   fi
@@ -221,6 +234,17 @@ write_instance_env() {
   else
     mv "$tmp" "$ENV_FILE"
     log "  $said"
+  fi
+  # The marker the app reads to know it is instance N and acts only on its own worktree (JSW-29), and its home: added
+  # to a file written before it (kept until teardown), as write_main_env adds DAGSTER_POSTGRES_DB.
+  if ! grep -qE '^JSW_INSTANCE=' "$ENV_FILE"; then
+    printf '\n# This is instance %s: the app acts only on its own worktree (JSW-29)\n' "$N" >>"$ENV_FILE"
+    printf '%s=%q\n' JSW_INSTANCE "$N" >>"$ENV_FILE"
+    log "  added JSW_INSTANCE=$N to $ENV_FILE"
+  fi
+  if ! grep -qE '^JSW_INSTANCE_HOME=' "$ENV_FILE"; then
+    printf '%s=%q\n' JSW_INSTANCE_HOME "$H" >>"$ENV_FILE"
+    log "  added JSW_INSTANCE_HOME to $ENV_FILE"
   fi
   chmod 600 "$ENV_FILE"
 }
