@@ -43,6 +43,7 @@ from the same place, and needs one from JST-331 on.
 
 ```bash
 cd backend/server && ../../venv/bin/pytest -q
+venv/bin/pytest -q pipeline/tests          # from the root: the Dagster definitions and pipeline/dead_runs.py
 ruff check . --exclude venv
 D=$(mktemp -d) && DAGSTER_HOME=$D venv/bin/dagster definitions validate -m pipeline.definitions; rm -rf "$D"
 

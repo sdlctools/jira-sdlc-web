@@ -191,6 +191,47 @@ def expire(rows) -> dict[int, str]:
     return done
 
 
+# --- an instance's copied database (JSW-27) ----------------------------------------------------------
+
+
+COPIED_LIVE = "copied from the main database while live, not run in this instance"
+FINISHED_EVENT = {InstanceOp: "instance_op.finished", StatusCheck: "statuscheck.finished",
+                  SetupAction: "setup_action.finished", Landing: "landing.finished"}
+
+
+def fail_copied_live() -> dict[str, int]:
+    """An instance's first start (``./stack``'s copy step): the work its copy of the main database holds as live is
+    the main app's, never this instance's, so it is failed here at once, ``COPIED_LIVE`` its error, rather than
+    found lost by the sweep later. A ``cancelled`` run with no ``finished`` gets one. The copy's pending asks expire.
+
+    Only this database is touched (the stack runs it with the instance's env file): the main app's rows and processes
+    carry on, and nothing is killed (a copied pid is the main app's process). ``{model name: rows}``."""
+    from .setup_runs import event
+
+    now, done, events = timezone.now(), {}, []
+    with transaction.atomic():
+        for model in (Run, InstanceOp, StatusCheck, SetupAction, Landing):
+            rows = list(model.objects.select_for_update().filter(status__in=LIVE))
+            for row in rows:
+                row.status, row.finished, row.error = "failed", now, COPIED_LIVE
+                row.save(update_fields=["status", "finished", "error"])
+            if model is Run:
+                cancelled = list(Run.objects.select_for_update().filter(status="cancelled", finished__isnull=True))
+                for run in cancelled:
+                    run.finished, run.error = now, run.error or COPIED_LIVE
+                    run.save(update_fields=["finished", "error"])
+                for run in [*rows, *cancelled]:
+                    asks.expire_for_run(run.pk, "copied while live")
+                rows += cancelled
+            done[model.__name__] = len(rows)
+            for row in rows:
+                kind = event(row, "finished") if model is Run else FINISHED_EVENT[model]
+                events.append((kind, row, {"status": row.status, "error": row.error, "copied": True}))
+        for kind, row, payload in events:
+            emit(kind, row, payload)
+    return done
+
+
 def sweep(project: Project) -> dict:
     """Every lost row of ``project``'s five lifecycles finished (the ``liveness`` job, per project).
 

@@ -319,3 +319,50 @@ def test_an_action_found_lost_meanwhile_is_left_as_found(project, monkeypatch):
     assert setup_actions.run_action(action.pk) == {"kind": "base_branch", "skipped": True}
     action.refresh_from_db()
     assert (action.status, action.error) == ("failed", "lost: found by the sweep")
+
+
+# --- an instance's copied database (JSW-27) --------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_copied_live_work_fails_as_copied_and_the_main_apps_process_runs_on(project, box, orphan):
+    from django.core.management import CommandError, call_command
+
+    from core.models import Landing
+
+    live_run = _running_run(project, heartbeat_at=timezone.now(), session_id="s-1")
+    main_process = orphan("--mcp-config", liveness.run_marker(live_run))  # the main app's claude -p, same pid
+    live_run.pid = main_process.pid
+    live_run.save(update_fields=["pid"])
+    ask = RunAsk.objects.create(setup_run=live_run, kind="question", tool_use_id="t1", tool_name="AskUserQuestion")
+    queued_run = Run.objects.create(project=project, kind="executor", issue_key="APP-1", status="queued")
+    cancelled = Run.objects.create(project=project, kind="executor", issue_key="APP-1", status="cancelled",
+                                   error="cancelled by s")
+    done = Run.objects.create(project=project, kind="survey", status="done", finished=ago(hours=1))
+    op = InstanceOp.objects.create(instance=box, action="start", status="running", heartbeat_at=timezone.now())
+    check = StatusCheck.objects.create(project=project, status="queued")
+    action = SetupAction.objects.create(project=project, kind="base_branch", status="running")
+    landing = Landing.objects.create(project=project, instance=box, issue_key="APP-1", worktree_path=box.worktree_path,
+                                     branch="feature/APP-1-x", status="running")
+    landed = Landing.objects.create(project=project, instance=box, issue_key="APP-1", worktree_path=box.worktree_path,
+                                    branch="feature/APP-1-x", status="done")
+
+    with pytest.raises(CommandError, match="--instance-copy"):
+        call_command("fail_copied_live")  # never by accident
+    assert Run.objects.get(pk=live_run.pk).status == "running"
+
+    assert liveness.fail_copied_live() == {"Run": 3, "InstanceOp": 1, "StatusCheck": 1, "SetupAction": 1, "Landing": 1}
+    for row in (live_run, queued_run, op, check, action, landing):
+        row.refresh_from_db()
+        assert (row.status, row.error) == ("failed", liveness.COPIED_LIVE) and row.finished is not None
+    cancelled.refresh_from_db(), done.refresh_from_db(), landed.refresh_from_db(), ask.refresh_from_db()
+    assert (cancelled.status, cancelled.error, cancelled.finished is not None) == ("cancelled", "cancelled by s", True)
+    assert (done.status, done.error, landed.status) == ("done", "", "done")
+    assert ask.status == "expired"
+    assert main_process.poll() is None  # nothing killed: the pid is the main app's process
+    assert [e.payload for e in _events("landing.finished", landing.pk)] == [
+        {"status": "failed", "error": liveness.COPIED_LIVE, "copied": True}]
+    assert len(_events("run.finished", queued_run.pk)) == 1 and len(_events("setup_run.finished", live_run.pk)) == 1
+    # Nothing left for the sweep to call lost, and a second pass finds nothing.
+    assert liveness.sweep(project) == {}
+    assert sum(liveness.fail_copied_live().values()) == 0
