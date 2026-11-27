@@ -10,8 +10,10 @@ import sys
 import threading
 import time
 from datetime import timedelta
+from io import StringIO
 
 import pytest
+from django.db import connection
 from django.utils import timezone
 
 from core import instance_ops, liveness, setup_actions, setup_runs, statuscheck, worker_proc
@@ -347,11 +349,20 @@ def test_the_copied_live_work_fails_as_copied_and_the_main_apps_process_runs_on(
     landed = Landing.objects.create(project=project, instance=box, issue_key="APP-1", worktree_path=box.worktree_path,
                                     branch="feature/APP-1-x", status="done")
 
-    with pytest.raises(CommandError, match="--instance-copy"):
-        call_command("fail_copied_live")  # never by accident
-    assert Run.objects.get(pk=live_run.pk).status == "running"
+    # No marker (the main database, or an instance's after its first start): it refuses, and changes nothing.
+    with pytest.raises(CommandError, match="isn't an instance's fresh copy") as refused:
+        call_command("fail_copied_live")
+    assert "--" not in str(refused.value)  # it says no way around it
+    for row in (live_run, queued_run, op, check, action, landing):
+        assert type(row).objects.get(pk=row.pk).status == row.status
+    assert RunAsk.objects.get(pk=ask.pk).status == ask.status
+    assert not Event.objects.filter(type__endswith="finished").exists()
 
-    assert liveness.fail_copied_live() == {"Run": 3, "InstanceOp": 1, "StatusCheck": 1, "SetupAction": 1, "Landing": 1}
+    _mark_copied()
+    out = StringIO()
+    call_command("fail_copied_live", stdout=out)
+    assert "7 live row(s)" in out.getvalue() and "3 Run" in out.getvalue()
+    assert liveness.COPIED_MARKER not in connection.introspection.table_names()  # dropped with the updates
     for row in (live_run, queued_run, op, check, action, landing):
         row.refresh_from_db()
         assert (row.status, row.error) == ("failed", liveness.COPIED_LIVE) and row.finished is not None
@@ -363,6 +374,37 @@ def test_the_copied_live_work_fails_as_copied_and_the_main_apps_process_runs_on(
     assert [e.payload for e in _events("landing.finished", landing.pk)] == [
         {"status": "failed", "error": liveness.COPIED_LIVE, "copied": True}]
     assert len(_events("run.finished", queued_run.pk)) == 1 and len(_events("setup_run.finished", live_run.pk)) == 1
-    # Nothing left for the sweep to call lost, and a second pass finds nothing.
+    # Nothing left for the sweep to call lost. A second run is a no-op: even live work made since is left alone.
     assert liveness.sweep(project) == {}
-    assert sum(liveness.fail_copied_live().values()) == 0
+    later = _running_run(project, heartbeat_at=timezone.now(), session_id="s-2")
+    with pytest.raises(liveness.NotACopy):
+        liveness.fail_copied_live()
+    with pytest.raises(CommandError):
+        call_command("fail_copied_live")
+    assert Run.objects.get(pk=later.pk).status == "running"
+
+
+@pytest.mark.django_db
+def test_the_copied_live_work_and_its_marker_go_together(project, monkeypatch):
+    """The marker is dropped in the updates' transaction: a failure in them keeps both, and the next start retries."""
+    live_run = _running_run(project, heartbeat_at=timezone.now(), session_id="s-1")
+    _mark_copied()
+
+    def broken(*a, **kw):
+        raise RuntimeError("the write failed")
+
+    monkeypatch.setattr(liveness, "emit", broken)
+    with pytest.raises(RuntimeError):
+        liveness.fail_copied_live()
+    assert Run.objects.get(pk=live_run.pk).status == "running"
+    assert liveness.COPIED_MARKER in connection.introspection.table_names()
+
+    monkeypatch.undo()
+    assert liveness.fail_copied_live()["Run"] == 1
+    assert Run.objects.get(pk=live_run.pk).status == "failed"
+
+
+def _mark_copied():
+    """What ./stack's copy_main_db leaves in an instance's fresh copy."""
+    with connection.cursor() as cursor:
+        cursor.execute(f'CREATE TABLE "{liveness.COPIED_MARKER}" (id integer)')

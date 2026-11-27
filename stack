@@ -237,6 +237,7 @@ make_dagster_db() {
 # checkout asked for, and its liveness sweep never shows the main app's work as lost. A database
 # that already has tables is the instance's own: kept. jsw_dagster is never copied. Only the
 # instance's Postgres is written; the main one is only dumped.
+COPIED_MARKER=jsw_copied_live_todo   # core.liveness.COPIED_MARKER: manage.py fail_copied_live refuses without it
 copy_main_db() {
   local n
   if [ -n "$(psql_cf "select to_regclass('public.django_migrations')")" ]; then
@@ -247,9 +248,11 @@ copy_main_db() {
     log "  the main checkout's Postgres isn't running: start it there ($MAIN/stack start), then retry"
     return 1
   }
+  # fail_copied_live's to do, in this database (never the main one): made before the restore, so a copy never lacks
+  # it, and dropped by fail_copied_live with its updates (a start that fails before then retries it)
+  psql_cf "create table if not exists $COPIED_MARKER ()" >/dev/null
   main_compose exec -T postgres pg_dump -U jsw -d jsw -Fc --no-owner --no-privileges \
     | compose exec -T postgres pg_restore -U jsw -d jsw --no-owner --no-privileges --single-transaction --exit-on-error
-  : >"$RUN/copied-live"   # fail_copied_live's to do; kept until it has run (a failed start retries it)
   log "  copied from the main checkout"
 }
 
@@ -257,10 +260,11 @@ copy_main_db() {
 # the main database while live" (JSW-27), once the schema is this branch's (after migrate): only at
 # the start that copied it, before the services start, so none of it is the instance's own.
 fail_copied_live() {
-  local flag="$RUN/copied-live" said
-  if [ ! -f "$flag" ]; then log "  nothing to do (no copy at this start)"; return 0; fi
-  said=$(cd "$SERVER" && "$PY" manage.py fail_copied_live --instance-copy)
-  rm -f "$flag"
+  local said
+  if [ -z "$(psql_cf "select to_regclass('public.$COPIED_MARKER')")" ]; then
+    log "  nothing to do (no copy at this start)"; return 0
+  fi
+  said=$(cd "$SERVER" && "$PY" manage.py fail_copied_live)
   log "  $said"
 }
 
