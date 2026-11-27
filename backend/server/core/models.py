@@ -540,6 +540,48 @@ class Run(models.Model):
         return f"{self.project.slug} run {self.pk} {self.kind} {self.status}"
 
 
+class Landing(models.Model):
+    """Merge an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, ``core.landing``).
+
+    Queued from the issue's row once its latest reviewer run is approved; run by Dagster (the ``landing`` job,
+    one per project: its ``jsw/project`` tag). What to merge is ``repos.sh gate``'s answer in the worktree: the
+    open PRs (``gh.sh pr merge --merge``), then, with member repos, the reviewer again for the landing PR and that
+    PR. ``steps`` is what it did (``{step, ok, detail}``), ``merged`` the PRs it merged, ``review_run`` the reviewer
+    run it waited for. ``tips`` are the bases' tips once it landed (``{repo, slug, base, sha}``): another worktree
+    whose branch doesn't contain one is behind its base. ``failed`` stops at the first step that failed, ``error``
+    its reason; ``cancelled`` only while queued.
+    """
+
+    STATUSES = Run.STATUSES
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="landings")
+    instance = models.ForeignKey(Instance, on_delete=models.SET_NULL, null=True, blank=True, related_name="landings")
+    issue_key = models.CharField(max_length=40)
+    worktree_path = models.CharField(max_length=500)
+    branch = models.CharField(max_length=300)
+    status = models.CharField(max_length=20, choices=STATUSES, default="queued")
+    requested_by = models.CharField(max_length=40, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True)
+    dagster_seen_at = models.DateTimeField(
+        null=True, blank=True, help_text="queued: when the sensor last found Dagster holding its run")
+    steps = models.JSONField(default=list, blank=True)
+    merged = models.JSONField(default=list, blank=True, help_text="the PRs it merged, by URL")
+    review_run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True, related_name="landings",
+                                   help_text="the reviewer run it waited for (with member repos)")
+    tips = models.JSONField(default=list, blank=True, help_text="each merged repo's base tip once landed")
+    error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["project", "-created"]
+        indexes = [models.Index(fields=["status"])]
+
+    def __str__(self):
+        return f"{self.project.slug} landing {self.pk} {self.issue_key} {self.status}"
+
+
 class RunAsk(models.Model):
     """What a run asks the human while it runs (onboarding slice 4b, ``core.asks``).
 

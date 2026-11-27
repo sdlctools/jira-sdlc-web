@@ -11,12 +11,15 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 | ``setup_action`` | a queued ``SetupAction`` | a step a human confirmed: the base branch, the workflow trial (``core.setup_actions.run_action``) |
 | ``instance_op`` | a queued ``InstanceOp`` | start, stop, tear down or wipe an instance (``core.instance_ops.run_op``): ``./stack <action> --instance N`` |
 | ``sync_instances_project`` | a refresh asked from the Instances tab (``Project.instances_requested_at``) | git, then the project's instances (``core.instances``) |
+| ``landing`` | a queued ``Landing`` | merge an approved issue's PR(s), then (member repos) the reviewer's landing PR (``core.landing.run_landing``): one per project at a time, in queue order |
 | ``setup_run`` | a queued ``Run`` | a plugin skill run headless: ``jst-survey`` or ``jst-stack`` in the main checkout, ``jira-task-executor`` in an issue's worktree (``core.setup_runs.run_setup``): minutes to hours, and an ask holds it while the human answers (up to ``JSW_ASK_TIMEOUT_S``, an hour) |
 
 **Side by side** (``dagster.yaml``, JSW-18): skill runs and instance ops don't queue behind one
 another. Each skill run's request carries ``jsw/checkout`` (its worktree, or for a main-checkout
 kind the project's ``repo_path``): one per checkout, 10 on the machine. Each op's carries
-``jsw/instance`` (the ``Instance`` id): one per instance. The other jobs run one of a kind at a time.
+``jsw/instance`` (the ``Instance`` id): one per instance. Each landing's carries ``jsw/project`` (the
+``Project`` id): one per project, so a project's landings run one after another (JSW-21). The other jobs
+run one of a kind at a time.
 
 **Waiting in Dagster's queue**: each tick the sensor looks its in-progress runs up by run key and
 records, on the rows still queued, that Dagster holds them (``note_held``): a row's queued clock
@@ -43,11 +46,13 @@ from . import django_env
 
 CHECKOUT_TAG = "jsw/checkout"
 INSTANCE_TAG = "jsw/instance"
+PROJECT_TAG = "jsw/project"
 RUN_KEY_TAG = "dagster/run_key"  # set by Dagster on a run a sensor's RunRequest made
 SETUP_RUN_KEY = "setup-run-"
 INSTANCE_OP_KEY = "instance-op-"
 STATUSCHECK_KEY = "statuscheck-"
 SETUP_ACTION_KEY = "setup-action-"
+LANDING_KEY = "landing-"
 # A run Dagster holds whose op may not have claimed its row yet.
 HELD = [DagsterRunStatus.NOT_STARTED, DagsterRunStatus.QUEUED, DagsterRunStatus.STARTING, DagsterRunStatus.STARTED]
 
@@ -133,6 +138,24 @@ def run_instance_op(context: OpExecutionContext) -> dict:
     return result
 
 
+@op(config_schema={"landing_id": int})
+def run_landing(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.landing import run_landing as land
+
+    result = land(context.op_config["landing_id"])
+    context.log.info(str(result))
+    return result
+
+
+def landing_request(landing_id: int, project_id: int) -> RunRequest:
+    """A landing's request: one per project (``PROJECT_TAG``), so they land one after another."""
+    return RunRequest(
+        run_key=f"{LANDING_KEY}{landing_id}", job_name="landing", tags={PROJECT_TAG: str(project_id)},
+        run_config={"ops": {"run_landing": {"config": {"landing_id": landing_id}}}},
+    )
+
+
 def setup_run_request(run_id: int, checkout: str) -> RunRequest:
     """A skill run's request: one per checkout (``CHECKOUT_TAG``)."""
     return RunRequest(
@@ -157,6 +180,11 @@ def held_ids(instance: DagsterInstance, job_name: str, key_prefix: str) -> list[
         if key.startswith(key_prefix) and key[len(key_prefix):].isdigit():
             ids.append(int(key[len(key_prefix):]))
     return ids
+
+
+@job(tags={"jsw/kind": "landing"})
+def landing():
+    run_landing()
 
 
 @job(tags={"jsw/kind": "instance-op"})
@@ -189,14 +217,14 @@ def sync_project():
     sync_one_project()
 
 
-@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run, sync_instances_project, instance_op], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
+@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run, sync_instances_project, instance_op, landing], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
 def setup_queue(context: SensorEvaluationContext):
     django_env.setup()
     from django.db import close_old_connections
     from django.db.models import F, Q
 
-    from core import instance_ops, liveness, setup_runs
-    from core.models import InstanceOp, Project, SetupAction, Run, StatusCheck
+    from core import instance_ops, landing as landings, liveness, setup_runs
+    from core.models import InstanceOp, Landing, Project, SetupAction, Run, StatusCheck
 
     close_old_connections()
     try:
@@ -205,6 +233,7 @@ def setup_queue(context: SensorEvaluationContext):
         instance_ops.note_held(held_ids(context.instance, "instance_op", INSTANCE_OP_KEY))
         liveness.note_held(StatusCheck, held_ids(context.instance, "statuscheck", STATUSCHECK_KEY))
         liveness.note_held(SetupAction, held_ids(context.instance, "setup_action", SETUP_ACTION_KEY))
+        landings.note_held(held_ids(context.instance, "landing", LANDING_KEY))
         for check_id in StatusCheck.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
             yield RunRequest(
                 run_key=f"{STATUSCHECK_KEY}{check_id}", job_name="statuscheck",
@@ -220,6 +249,9 @@ def setup_queue(context: SensorEvaluationContext):
             yield setup_run_request(run_id, checkout or repo)
         for op_id, instance_id in InstanceOp.objects.filter(status="queued").order_by("id").values_list("id", "instance_id"):
             yield instance_op_request(op_id, instance_id)
+        # In id order: Dagster's queue keeps it, so a project's landings land in the order they were asked for.
+        for landing_id, project_id in Landing.objects.filter(status="queued").order_by("id").values_list("id", "project_id"):
+            yield landing_request(landing_id, project_id)
         # A refresh asked for and not done since: one launch per request (its time is in the key).
         asked = Project.objects.filter(instances_requested_at__isnull=False).filter(
             Q(instances_synced_at__isnull=True) | Q(instances_synced_at__lt=F("instances_requested_at")))

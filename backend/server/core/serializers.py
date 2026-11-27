@@ -45,12 +45,38 @@ class InstanceSerializer(serializers.ModelSerializer):
     last_run = serializers.SerializerMethodField()
     last_review = serializers.SerializerMethodField()
     issue = serializers.SerializerMethodField()
+    last_landing = serializers.SerializerMethodField()
+    landing_refusal = serializers.SerializerMethodField()
+    behind = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review",
-                  "issue"]
+                  "issue", "last_landing", "landing_refusal", "behind"]
+
+    def get_last_landing(self, obj):
+        """Its issue's latest landing (JSW-21): queued behind others, merging, landed or stopped."""
+        from .landing import landing_payload
+
+        return landing_payload(obj.project.landings.filter(worktree_path=obj.worktree_path).order_by("-created").first())
+
+    def get_landing_refusal(self, obj):
+        """Why Merge can't be asked for now ("" = it can)."""
+        from .landing import refusal
+
+        return refusal(obj)
+
+    def get_behind(self, obj):
+        """The landed base tips its branch doesn't contain (JSW-21), read locally: ``[{repo, base, key, sha}]``."""
+        from .landing import behind, latest_tips
+
+        cache = self.context.setdefault("_landed", {})
+        if obj.project_id not in cache:
+            cache[obj.project_id] = (latest_tips(obj.project), set(
+                obj.project.landings.filter(status="done").values_list("issue_key", flat=True)))
+        tips, landed = cache[obj.project_id]
+        return behind(obj, tips, landed) if tips else []
 
     def get_issue(self, obj):
         """The issue's Jira status as last synced, and whether it is the project's Done (``STATUS_DONE``):

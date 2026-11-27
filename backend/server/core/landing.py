@@ -1,0 +1,505 @@
+"""Merging from the app, through a landing queue (JSW-21): one merge-and-land at a time per project.
+
+With several issues in flight, two approvals merged by hand can land at once, the second on a base its
+branch has never seen. Here a staff user's **Merge** on an approved issue queues a ``Landing``; Dagster
+runs a project's landings one at a time, in the order they were queued (the ``landing`` job's
+``jsw/project`` tag, ``pipeline/dagster.yaml``), and once one lands, the project's other worktrees show
+whether their branch is behind the new base, with a refresh by an executor run.
+
+**Queue** (``queue_landing``): only while the worktree's latest reviewer run is approved
+(``Run.outcome``), no skill run or wipe holds the worktree, and no landing of the issue is live.
+
+**Run** (``run_landing``, the ``landing`` job). What to merge is the plugin's decision, not ours: each
+round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts on its phase:
+
+| phase | the landing |
+| -- | -- |
+| ``review`` | merges every OPEN PR of the set (the issue's PR, or each member's), ``gh.sh pr merge N -R <slug> --merge``: a merge commit, as the reviewer's landing expects |
+| ``land``, ``review-landing`` | (member repos) runs the reviewer again in the worktree and waits for it: it lands the member PRs and reviews the landing PR. APPROVED → the landing PR is merged the same way; anything else stops the landing with the verdict |
+| ``merged`` | done: the set has landed |
+| ``none``, ``stop`` | stops, with gate's reason |
+
+It stops at the first failure, with its reason (``error``); ``steps`` records each one. Once it has landed,
+``tips`` holds each merged PR's base tip (``gh.sh api repos/<slug>/branches/<base>``).
+
+**Before merging** (``merge_check``, read on request when the row asks): what the manager's gate (S4) will
+check, shown, never enforced here: the reviewer's verdict, each open PR's checks (``gh.sh pr checks
+--json``), whether it changes a sensitive path (``SENSITIVE``: ``.jst/``, ``stack``, ``stack.d/``,
+``.github/workflows/``, from ``gh.sh pr view --json files``), and its size as GitHub shows it
+(additions, deletions, files), information only.
+
+**Behind its base** (``behind``): another worktree of the project whose branch (its root, or a member
+checked out on a branch) doesn't contain the latest landed tip of that repo, read locally with
+``git merge-base --is-ancestor`` (an unknown commit is behind too: the branch never fetched it).
+
+**What runs, and with what.** ``gh.sh`` (the project's PAT per request, JST-331) and ``repos.sh`` run
+in the project's checkouts with ``instances.stack_env`` (plus the proxy variables), never the app's own
+secrets; each step heartbeats the row (``worker_proc.beating``), and ``core.liveness`` owns when a
+landing is lost (the waits on the reviewer beat too). Every status change emits an event
+(``landing.*``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from . import liveness, worker_proc
+from .events import emit
+from .instances import stack_env
+from .models import Instance, Landing, Run
+from .safe_git import safe_git
+
+LIVE = liveness.LIVE
+GH_TIMEOUT_S = 60
+GATE_TIMEOUT_S = 180
+# A landing reads gate again after each step: review → land → review-landing → merged is three steps.
+MAX_ROUNDS = 5
+WAIT_POLL_S = liveness.HEARTBEAT_S
+PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+SENSITIVE_DIRS = (".jst/", "stack.d/", ".github/workflows/")
+SENSITIVE_FILES = ("stack",)
+GATE_HEADER = "repo\tslug\tpr\tstate\tbase\turl"
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+CHECK_BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
+# The reviewer, run by a landing (member repos): context for it, not process logic, which stays the skill's.
+LANDING_NOTE = (
+    "This run is part of a landing started from the web app by {by}: the member PRs are merged. Land them and "
+    "review the landing PR as you would; once you approve it, the app merges it. Don't ask whether to move the "
+    "issue to Done: nobody is waiting on that question."
+)
+
+
+class LandingRefused(ValueError):
+    pass
+
+
+class LandingError(Exception):
+    """The landing can't go on; the message is its reason."""
+
+
+def sensitive(path: str) -> bool:
+    return path in SENSITIVE_FILES or path.startswith(SENSITIVE_DIRS)
+
+
+# --- running things -----------------------------------------------------------------------------
+
+
+def _env() -> dict:
+    env = stack_env()
+    env.update({k: os.environ[k] for k in PROXY_ENV if os.environ.get(k)})
+    return env
+
+
+def _run(argv: list[str], cwd: str, timeout: int) -> tuple[int | None, str, str]:
+    """``(exit code, stdout, stderr)``; None on a timeout. Beats the landing's row while it waits."""
+    try:
+        done = worker_proc.communicate(argv, timeout_s=timeout, cwd=cwd, env=_env(), stdin=subprocess.DEVNULL,
+                                       text=True, errors="replace")
+    except OSError as exc:
+        return 127, "", str(exc)
+    except subprocess.TimeoutExpired as exc:
+        return None, exc.output or "", exc.stderr or ""
+    return done.returncode, done.stdout, done.stderr
+
+
+def gh(project, *args: str, timeout: int = GH_TIMEOUT_S) -> tuple[int | None, str, str]:
+    """``gh.sh <args>`` in the project's main checkout (its ``.jst/`` holds the PAT gh.sh reads)."""
+    return _run(["bash", str(settings.JSW_GH_SH), *args], project.repo_path, timeout)
+
+
+def _said(code, out: str, err: str) -> str:
+    first = next((ln.strip() for ln in (err or out or "").splitlines() if ln.strip()), "")
+    return first[:300] or ("timed out" if code is None else f"exit {code}")
+
+
+def parse_gate(out: str) -> dict:
+    """``repos.sh gate``'s output: its ``key=value`` lines, and the PR rows after its header."""
+    gate: dict = {"rows": []}
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if line == GATE_HEADER:
+            for row in lines[i + 1:]:
+                parts = row.split("\t")
+                if len(parts) != 6:
+                    continue
+                repo, slug, pr, state, base, url = parts
+                gate["rows"].append({"repo": repo, "slug": slug, "number": int(pr) if pr.isdigit() else None,
+                                     "state": state, "base": base, "url": url if url != "-" else ""})
+            break
+        key, sep, value = line.partition("=")
+        if sep and key in ("phase", "reason", "root", "members"):
+            gate[key] = value
+    return gate
+
+
+def read_gate(worktree: str, branch: str) -> dict:
+    code, out, err = _run(["bash", str(settings.JSW_REPOS_SH), "gate", "--branch", branch], worktree, GATE_TIMEOUT_S)
+    gate = parse_gate(out)
+    if code != 0 or "phase" not in gate:
+        raise LandingError(f"repos.sh gate failed: {_said(code, out if 'phase' not in gate else '', err)}")
+    return gate
+
+
+# --- what an issue allows -----------------------------------------------------------------------
+
+
+def latest_review(instance: Instance) -> Run | None:
+    return instance.project.runs.filter(kind="reviewer", checkout_path=instance.worktree_path).order_by("-created").first()
+
+
+def live_landing(project, worktree_path: str) -> Landing | None:
+    return project.landings.filter(worktree_path=worktree_path, status__in=LIVE).order_by("-created").first()
+
+
+def refusal(instance: Instance) -> str:
+    """Why the issue can't be queued for a landing now ("" when it can)."""
+    from .setup_runs import WORKTREE_KINDS
+
+    if not instance.issue_key or not instance.branch:
+        return "this worktree isn't on an issue branch"
+    if instance.state == "stale" or not os.path.isdir(instance.worktree_path):
+        return "its worktree is gone"
+    busy = instance.project.runs.filter(status__in=LIVE, kind__in=WORKTREE_KINDS,
+                                        checkout_path=instance.worktree_path).first()
+    if busy is not None:
+        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
+    if instance.ops.filter(action="wipe", status__in=LIVE).exists():
+        return "a wipe of this worktree is under way"
+    review = latest_review(instance)
+    if review is None:
+        return "the reviewer hasn't run in this worktree"
+    if review.outcome != "approved":
+        verdict = review.get_outcome_display() if review.outcome else f"no verdict, {review.status}"
+        return f"the reviewer's latest verdict isn't APPROVED ({verdict}, run {review.pk})"
+    return ""
+
+
+def note_held(landing_ids: list[int]) -> int:
+    """The sensor found Dagster holding these landings' runs: their queued clock restarts."""
+    return liveness.note_held(Landing, landing_ids)
+
+
+def queue_landing(instance: Instance, *, by: str) -> Landing:
+    """A queued landing of ``instance``'s issue, or :class:`LandingRefused`."""
+    with transaction.atomic():
+        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        project = instance.project
+        liveness.expire(project.landings.all())  # a lost landing never blocks the next one
+        if (live := live_landing(project, instance.worktree_path)) is not None:
+            raise LandingRefused(f"a landing of {instance.issue_key} is already {live.status} (landing {live.pk})")
+        if reason := refusal(instance):
+            raise LandingRefused(reason)
+        ahead = list(project.landings.filter(status__in=LIVE).order_by("created").values_list("issue_key", flat=True))
+        landing = Landing.objects.create(project=project, instance=instance, issue_key=instance.issue_key,
+                                         worktree_path=instance.worktree_path, branch=instance.branch,
+                                         requested_by=by[:40])
+        emit("landing.queued", landing, {"key": landing.issue_key, "by": by, "after": ahead})
+    return landing
+
+
+def cancel_landing(landing: Landing, *, by: str) -> Landing:
+    """A queued landing is cancelled; one that has started merging runs to its end (half a landing is worse)."""
+    with transaction.atomic():
+        landing = Landing.objects.select_for_update().get(pk=landing.pk)
+        if landing.status != "queued":
+            raise LandingRefused(f"landing {landing.pk} is {landing.status}: only a queued one can be cancelled")
+        landing.status, landing.finished, landing.error = "cancelled", timezone.now(), f"cancelled by {by}"
+        landing.save(update_fields=["status", "finished", "error"])
+        emit("landing.cancelled", landing, {"key": landing.issue_key, "by": by})
+    return landing
+
+
+# --- running it ---------------------------------------------------------------------------------
+
+
+def _claim(landing_id: int) -> Landing | None:
+    with transaction.atomic():
+        landing = Landing.objects.select_for_update().select_related("project", "instance").filter(pk=landing_id).first()
+        if landing is None or landing.status != "queued":
+            return None
+        landing.status = "running"
+        landing.started = landing.heartbeat_at = timezone.now()
+        landing.save(update_fields=["status", "started", "heartbeat_at"])
+        emit("landing.started", landing, {"key": landing.issue_key})
+    return landing
+
+
+class _Progress:
+    """What the landing did so far, saved on the row as it goes (the tab follows it)."""
+
+    def __init__(self, landing: Landing):
+        self.landing, self.steps, self.merged = landing, [], []
+
+    def step(self, step: str, detail: str, ok: bool = True) -> None:
+        self.steps.append({"step": step, "ok": ok, "detail": detail[:500], "at": timezone.now().isoformat()})
+        Landing.objects.filter(pk=self.landing.pk, status="running").update(
+            steps=self.steps, merged=self.merged, heartbeat_at=timezone.now())
+
+
+def merge(landing: Landing, row: dict, progress: _Progress) -> None:
+    slug, n = row["slug"], row["number"]
+    code, out, err = gh(landing.project, "pr", "merge", str(n), "-R", slug, "--merge")
+    if code != 0:
+        progress.step("merge", f"{slug}#{n}: {_said(code, out, err)}", ok=False)
+        raise LandingError(f"gh pr merge {slug}#{n} failed: {_said(code, out, err)}")
+    progress.merged.append(row["url"] or f"{slug}#{n}")
+    progress.step("merge", f"{slug}#{n} merged into {row['base']}")
+
+
+def wait_run(run: Run, beat) -> Run:
+    """Wait for ``run`` to end (``core.liveness`` finishes a lost one), the landing beating meanwhile."""
+    from .setup_runs import TIMEOUTS
+
+    bound = TIMEOUTS[run.kind] + timedelta(seconds=settings.JSW_ASK_TIMEOUT_S) + liveness.QUEUED_LOST_AFTER
+    deadline = time.monotonic() + bound.total_seconds()
+    while True:
+        run.refresh_from_db()
+        if run.status not in (*LIVE, "cancelled") or run.finished is not None:
+            return run
+        if not beat():
+            raise LandingError("the landing ended elsewhere while it waited for the reviewer")
+        if time.monotonic() > deadline:
+            raise LandingError(f"the reviewer run {run.pk} didn't end within {int(bound.total_seconds() // 60)} min")
+        time.sleep(WAIT_POLL_S)
+
+
+def review(landing: Landing, progress: _Progress, beat) -> Run:
+    """Run the reviewer in the worktree (it lands the member PRs and reviews the landing PR) and wait for it."""
+    from .setup_runs import RunRefused, queue_executor
+
+    instance = Instance.objects.filter(pk=landing.instance_id).first()
+    if instance is None:
+        raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
+    try:
+        run = queue_executor(instance, by=f"landing {landing.pk}", kind="reviewer",
+                             note=LANDING_NOTE.format(by=landing.requested_by or "staff"))
+    except RunRefused as exc:
+        progress.step("review", str(exc), ok=False)
+        raise LandingError(f"the reviewer couldn't start: {exc}") from None
+    Landing.objects.filter(pk=landing.pk).update(review_run=run)
+    progress.step("review", f"reviewer run {run.pk} queued")
+    run = wait_run(run, beat)
+    if run.outcome != "approved":
+        said = run.marker or run.error or f"it ended {run.status} without a verdict"
+        progress.step("review", f"run {run.pk}: {said}", ok=False)
+        raise LandingError(f"the reviewer didn't approve the landing (run {run.pk}): {said}")
+    progress.step("review", f"run {run.pk}: {run.marker}")
+    return run
+
+
+def land(landing: Landing, progress: _Progress, beat) -> dict:
+    """The rounds of the module's table; the last gate read (phase ``merged``)."""
+    # Asked for a while ago, maybe: what held then must hold now (a new verdict, a run in the worktree).
+    instance = Instance.objects.filter(pk=landing.instance_id).select_related("project").first()
+    if instance is None:
+        raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
+    if reason := refusal(instance):
+        raise LandingError(f"not merged: {reason}")
+    reviewed = False
+    for _ in range(MAX_ROUNDS):
+        gate = read_gate(landing.worktree_path, landing.branch)
+        phase, reason = gate["phase"], gate.get("reason", "")
+        progress.step("gate", f"{phase}: {reason}")
+        opens = [row for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
+        if phase == "merged":
+            return gate
+        if phase == "review" or (phase == "review-landing" and reviewed):
+            if not opens:
+                raise LandingError(f"repos.sh gate reads {phase}, but no PR is open: {reason}")
+            for row in opens:
+                merge(landing, row, progress)
+        elif phase in ("land", "review-landing"):
+            if reviewed:
+                raise LandingError(f"the reviewer approved, but the landing PR isn't open ({phase}: {reason})")
+            review(landing, progress, beat)
+            reviewed = True
+        else:
+            raise LandingError(f"repos.sh gate stops the landing ({phase}): {reason}")
+    raise LandingError(f"not landed after {MAX_ROUNDS} rounds of repos.sh gate")
+
+
+def base_tips(landing: Landing, gate: dict, progress: _Progress) -> list[dict]:
+    """Each merged PR's base tip, as GitHub has it now."""
+    tips = []
+    for row in gate["rows"]:
+        if row["state"] != "MERGED" or not row["base"] or row["base"] == "-":
+            continue
+        code, out, err = gh(landing.project, "api", f"repos/{row['slug']}/branches/{row['base']}", "--jq", ".commit.sha")
+        sha = out.strip()
+        if code == 0 and SHA_RE.match(sha):
+            tips.append({"repo": row["repo"], "slug": row["slug"], "base": row["base"], "sha": sha})
+        else:
+            progress.step("tip", f"{row['slug']} {row['base']}: {_said(code, out, err)}", ok=False)
+    return tips
+
+
+def run_landing(landing_id: int) -> dict:
+    """Dagster's op: claim the landing, land it, record how it ended. The row finishes whatever goes wrong."""
+    landing = _claim(landing_id)
+    if landing is None:
+        return {"landing": landing_id, "skipped": "not queued"}
+    beat = liveness.beat(Landing, landing.pk)
+    progress, tips, error = _Progress(landing), [], ""
+    with worker_proc.beating(beat):
+        try:
+            gate = land(landing, progress, beat)
+            tips = base_tips(landing, gate, progress)
+        except LandingError as exc:
+            error = str(exc)
+        except Exception as exc:  # noqa: BLE001 - the row must finish
+            error = f"{type(exc).__name__}: {exc}"
+    with transaction.atomic():
+        row = Landing.objects.select_for_update().get(pk=landing.pk)
+        if row.status != "running":  # core.liveness found it lost meanwhile: kept as it finished it
+            return {"landing": row.pk, "status": row.status, "skipped": "ended elsewhere"}
+        row.status, row.finished, row.error = ("failed" if error else "done"), timezone.now(), error[:2000]
+        row.steps, row.merged, row.tips = progress.steps, progress.merged, tips
+        row.save()
+        summary = {"key": row.issue_key, "status": row.status, "error": row.error, "merged": row.merged}
+        emit("landing.finished", row, summary)
+    return {"landing": row.pk, **summary}
+
+
+# --- before merging: what the gate will check ---------------------------------------------------
+
+
+def _checks(project, slug: str, n: int) -> dict:
+    code, out, err = gh(project, "pr", "checks", str(n), "-R", slug, "--json", "name,state,bucket,link,workflow")
+    try:
+        listed = json.loads(out) if out.strip() else None
+    except json.JSONDecodeError:
+        listed = None
+    if not isinstance(listed, list):
+        if "no checks reported" in (err or "").lower():
+            listed = []
+        else:
+            return {"error": f"gh pr checks: {_said(code, out, err)}", "counts": None, "failing": [], "total": None}
+    counts = {bucket: 0 for bucket in CHECK_BUCKETS}
+    failing = []
+    for check in listed:
+        if not isinstance(check, dict):
+            continue
+        bucket = check.get("bucket") if check.get("bucket") in counts else "pending"
+        counts[bucket] += 1
+        if bucket in ("fail", "cancel"):
+            failing.append({"name": str(check.get("name") or ""), "workflow": str(check.get("workflow") or ""),
+                            "link": str(check.get("link") or "")})
+    return {"error": "", "counts": counts, "failing": failing, "total": sum(counts.values())}
+
+
+def _view(project, slug: str, n: int) -> dict:
+    code, out, err = gh(project, "pr", "view", str(n), "-R", slug, "--json",
+                        "files,additions,deletions,changedFiles,mergeable,mergeStateStatus")
+    try:
+        data = json.loads(out) if code == 0 else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
+        return {"error": f"gh pr view: {_said(code, out, err)}"}
+    paths = [str(f.get("path") or "") for f in data.get("files") or [] if isinstance(f, dict)]
+    changed = data.get("changedFiles")
+    return {
+        "error": "", "additions": data.get("additions"), "deletions": data.get("deletions"), "changed_files": changed,
+        "sensitive": [p for p in paths if sensitive(p)],
+        # GitHub lists the first 100 files: past that, a sensitive path could be among those it didn't.
+        "files_listed": len(paths), "files_complete": isinstance(changed, int) and len(paths) >= changed,
+        "mergeable": data.get("mergeable") or "", "merge_state": data.get("mergeStateStatus") or "",
+    }
+
+
+def merge_check(instance: Instance) -> dict:
+    """What the row shows before a merge: the verdict, then each open PR's checks, sensitive paths and size."""
+    from .setup_runs import payload
+
+    review_run = latest_review(instance)
+    answer = {"refusal": refusal(instance), "review": payload(review_run), "phase": "", "reason": "", "prs": [],
+              "error": ""}
+    if not instance.branch or not os.path.isdir(instance.worktree_path):
+        answer["error"] = "its worktree is gone"
+        return answer
+    try:
+        gate = read_gate(instance.worktree_path, instance.branch)
+    except LandingError as exc:
+        answer["error"] = str(exc)
+        return answer
+    answer["phase"], answer["reason"] = gate["phase"], gate.get("reason", "")
+    for row in gate["rows"]:
+        if row["state"] != "OPEN" or row["number"] is None:
+            continue
+        project = instance.project
+        answer["prs"].append({"repo": row["repo"], "slug": row["slug"], "number": row["number"], "url": row["url"],
+                              "base": row["base"], "checks": _checks(project, row["slug"], row["number"]),
+                              **_view(project, row["slug"], row["number"])})
+    return answer
+
+
+# --- after landing: who is behind -----------------------------------------------------------------
+
+
+def latest_tips(project) -> dict[str, dict]:
+    """Per repo, the tip its latest landing left (``{repo: {sha, base, key}}``)."""
+    tips: dict[str, dict] = {}
+    for key, landed in project.landings.filter(status="done").order_by("-finished").values_list("issue_key", "tips"):
+        for tip in landed or []:
+            if isinstance(tip, dict) and tip.get("repo") and SHA_RE.match(str(tip.get("sha") or "")):
+                tips.setdefault(tip["repo"], {**tip, "key": key})
+    return tips
+
+
+def _own_repo(path: str) -> bool:
+    """``path`` is a checkout of its own, on a branch (an unpopulated member folder belongs to the root)."""
+    top = safe_git(path, "rev-parse", "--show-toplevel")
+    if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(path):
+        return False
+    return safe_git(path, "symbolic-ref", "-q", "HEAD").returncode == 0
+
+
+def behind(instance: Instance, tips: dict[str, dict] | None = None, landed: set[str] | None = None) -> list[dict]:
+    """The landed tips ``instance``'s branch doesn't contain: ``[{repo, base, key, sha}]``. Its own issue's
+    landings don't count, nor does a worktree whose issue has landed."""
+    project = instance.project
+    if not instance.issue_key or instance.state == "stale" or not os.path.isdir(instance.worktree_path):
+        return []
+    landed = landed if landed is not None else set(
+        project.landings.filter(status="done").values_list("issue_key", flat=True))
+    if instance.issue_key in landed:
+        return []
+    found = []
+    for repo, tip in (tips if tips is not None else latest_tips(project)).items():
+        if tip["key"] == instance.issue_key:
+            continue
+        path = instance.worktree_path if repo == "." else os.path.join(instance.worktree_path, repo)
+        if repo != "." and not (os.path.isdir(path) and _own_repo(path)):
+            continue  # a pinned member follows the root's gitlink: the root's tip covers it
+        if safe_git(path, "merge-base", "--is-ancestor", tip["sha"], "HEAD").returncode != 0:
+            found.append({"repo": repo, "base": tip["base"], "key": tip["key"], "sha": tip["sha"]})
+    return found
+
+
+# --- reading ------------------------------------------------------------------------------------
+
+
+def landing_payload(landing: Landing | None) -> dict | None:
+    if landing is None:
+        return None
+    after = []
+    if landing.status == "queued":
+        after = list(landing.project.landings.filter(status__in=LIVE, created__lt=landing.created)
+                     .order_by("created").values_list("issue_key", flat=True))
+    return {
+        "id": landing.pk, "issue_key": landing.issue_key, "status": landing.status,
+        "requested_by": landing.requested_by, "created": landing.created, "started": landing.started,
+        "finished": landing.finished, "steps": landing.steps, "merged": landing.merged, "tips": landing.tips,
+        "review_run": landing.review_run_id, "error": landing.error,
+        # The landings of the project it waits for (queued only): they run first, one at a time.
+        "after": after,
+    }

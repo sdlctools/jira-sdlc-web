@@ -4,6 +4,7 @@ from dagster import Definitions
 
 from .setup import (
     instance_op,
+    landing,
     setup_action,
     setup_queue,
     setup_run,
@@ -15,7 +16,7 @@ from .sync import liveness, schedules, sync_conversations, sync_git, sync_instan
 
 defs = Definitions(
     jobs=[sync_git, sync_jira, sync_jira_full, sync_conversations, sync_instances, statuscheck, sync_project,
-          setup_action, setup_run, sync_instances_project, instance_op, liveness],
+          setup_action, setup_run, sync_instances_project, instance_op, landing, liveness],
     schedules=schedules,
     sensors=[setup_queue],
 )

@@ -1,6 +1,6 @@
-"""Liveness (JSW-19): one rule for work that died, for the four lifecycles Dagster runs.
+"""Liveness (JSW-19): one rule for work that died, for the five lifecycles Dagster runs.
 
-``Run`` (a skill run), ``InstanceOp``, ``StatusCheck`` and ``SetupAction`` are rows a Dagster run
+``Run`` (a skill run), ``InstanceOp``, ``StatusCheck``, ``SetupAction`` and ``Landing`` (JSW-21) are rows a Dagster run
 claims (``queued`` → ``running``) and finishes. When that run dies (the worker killed, Dagster
 restarted, the machine rebooted) the row would stay live for good: a run's ``claude -p`` lives on
 in its own process group, can still commit and push, keeps its asks pending and blocks the
@@ -20,7 +20,7 @@ on its own word could be anyone's by now); its asks expire and its MCP config (i
 token) is removed.
 
 **Who calls it.** The queue functions (``queue_run``, ``queue_op``, ``queue_check``,
-``queue_action``) expire their own scope before deciding what is busy, and the ``liveness`` job
+``queue_action``, ``queue_landing``) expire their own scope before deciding what is busy, and the ``liveness`` job
 (``pipeline/sync.py``, every minute) sweeps every project, so dead work is cleaned up without
 anything new being queued.
 
@@ -40,7 +40,7 @@ from django.utils import timezone
 
 from . import asks, worker_proc
 from .events import emit
-from .models import InstanceOp, Project, Run, SetupAction, StatusCheck
+from .models import InstanceOp, Landing, Project, Run, SetupAction, StatusCheck
 
 HEARTBEAT_S = 10
 QUEUED_LOST_AFTER = timedelta(minutes=10)
@@ -170,11 +170,12 @@ FINISH = {
     InstanceOp: _finish_simple(InstanceOp, "instance_op.finished", lambda op: {"action": op.action}),
     StatusCheck: _finish_simple(StatusCheck, "statuscheck.finished", lambda check: {}),
     SetupAction: _finish_simple(SetupAction, "setup_action.finished", lambda action: {"kind": action.kind}),
+    Landing: _finish_simple(Landing, "landing.finished", lambda landing: {"key": landing.issue_key}),
 }
 
 
 def expire(rows) -> dict[int, str]:
-    """Finish every lost row of ``rows`` (a queryset of one of the four models); ``{pk: reason}``.
+    """Finish every lost row of ``rows`` (a queryset of one of the five models); ``{pk: reason}``.
 
     Each row is locked and judged again before it is touched, so a queue function and the sweep
     racing on one row finish it once."""
@@ -191,7 +192,7 @@ def expire(rows) -> dict[int, str]:
 
 
 def sweep(project: Project) -> dict:
-    """Every lost row of ``project``'s four lifecycles finished (the ``liveness`` job, per project).
+    """Every lost row of ``project``'s five lifecycles finished (the ``liveness`` job, per project).
 
     A lost op may have left its instance other than the row says (a start that got halfway): the
     project's instances are read again."""
@@ -202,6 +203,7 @@ def sweep(project: Project) -> dict:
         "ops": expire(InstanceOp.objects.filter(instance__project=project)),
         "checks": expire(project.status_checks.all()),
         "actions": expire(project.setup_actions.all()),
+        "landings": expire(project.landings.all()),
     }
     if found["ops"]:
         request_refresh(project, by="liveness")
