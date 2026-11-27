@@ -174,7 +174,6 @@ const en = {
     costUnmeasured: "Not measured",
     costNoRuns: "No executor or reviewer run yet",
     noInstance: "This issue has no worktree here: it was never planned with one, or its worktree was wiped. Its history is shown read only.",
-    noInstanceRun: "No worktree to run in: the issue was never planned with one, or it was wiped.",
     noInstanceMerge: "No worktree to merge from: the issue was never planned with one, or it was wiped.",
     instance: "Instance",
     instanceOption: "N={{n}} · {{state}} · {{path}}",

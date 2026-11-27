@@ -8,12 +8,13 @@ import SkillRunPanel from "./SkillRunPanel";
 type Props = {
   slug: string;
   issueKey: string;
-  /** Where a run starts: the issue's instance (its worktree). `null` = none (never planned with a worktree, or wiped). */
+  /**
+   * Where a run starts: the issue's instance (its worktree). `null` = none (never planned with a worktree, or wiped):
+   * the run is shown read only, with no run, follow-up, stop or answer offered (the server needs the worktree for each).
+   */
   instance: Pick<Instance, "id" | "n" | "state"> | null;
   /** The run shown: the instance's latest (the Instances tab), or the issue's by key (the issue view, JSW-23). */
   latest: SetupRun | null;
-  /** Why a run can't start without an instance, said on the disabled button. */
-  noInstance?: string;
   staff: boolean;
   onChanged: () => void;
   headingLevel?: "h3" | "h4";
@@ -25,7 +26,7 @@ type Props = {
  * note (the skill's arguments). The skill does the work (the instance, the commits, the PR, the issue's status); the
  * server reads it back when the run ends.
  */
-export default function ExecutorRunPanel({ slug, issueKey, instance, latest, noInstance = "", staff, onChanged, headingLevel, testId }: Props) {
+export default function ExecutorRunPanel({ slug, issueKey, instance, latest, staff, onChanged, headingLevel, testId }: Props) {
   const { t } = useTranslation();
   return (
     <SkillRunPanel
@@ -33,7 +34,7 @@ export default function ExecutorRunPanel({ slug, issueKey, instance, latest, noI
       initial={latest}
       source={{
         start: (note, profile) =>
-          instance === null ? Promise.reject(new Error(noInstance)) : requestExecutorRun(slug, instance.id, note, "executor", profile),
+          instance === null ? Promise.reject(new Error("no instance")) : requestExecutorRun(slug, instance.id, note, "executor", profile),
         latest: () => (instance === null ? Promise.resolve(latest) : getInstanceRuns(slug, instance.id).then((runs) => runs.latest)),
       }}
       texts={{
@@ -56,9 +57,10 @@ export default function ExecutorRunPanel({ slug, issueKey, instance, latest, noI
         cancelConfirm: t("instances.run.cancelConfirm"),
       }}
       role="executor"
-      staff={staff}
+      // Without an instance every action would be refused: read only.
+      staff={staff && instance !== null}
       // The server refuses the rest with its reason (another run live in this worktree, the worktree gone).
-      blocked={instance === null ? noInstance : instance.state === "stale" ? t("instances.run.stale") : ""}
+      blocked={instance?.state === "stale" ? t("instances.run.stale") : ""}
       onChanged={onChanged}
       headingLevel={headingLevel}
       testId={testId}

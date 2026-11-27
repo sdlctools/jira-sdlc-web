@@ -161,16 +161,18 @@ describe("the issue view", () => {
   });
 
   it("shows a wiped issue's executor runs and transcripts read only, and says why runs aren't offered", async () => {
-    setUp(true, WIPED);
+    // Its runs ended with a session, so they could be revised, but not without a worktree: nothing is offered.
+    const revisable = { ...WIPED.runs, executor: WIPED.runs.executor.map((r) => ({ ...r, revisable: true })) };
+    setUp(true, { ...WIPED, runs: revisable });
     renderApp("/issues/JSW-18/executor");
     const tab = await screen.findByTestId("issue-executor");
     expect(within(tab).getByTestId("issue-executor-no-instance")).toHaveTextContent("never planned with one, or its worktree was wiped");
     expect(await within(tab).findByText("transcript of run 8")).toBeInTheDocument();
     expect(within(tab).getByTestId("issue-executor-run-pr")).toHaveTextContent("pull/22");
-    // Staff, but no worktree: the run is off, and says why.
-    const start = within(tab).getByRole("button", { name: "Run the executor…" });
-    expect(start).toBeDisabled();
-    expect(start.parentElement).toHaveAttribute("title", "No worktree to run in: the issue was never planned with one, or it was wiped.");
+    // Staff, but no worktree: no run, no follow-up, no stop (the notice above says why).
+    expect(within(tab).queryByRole("button", { name: "Run the executor…" })).not.toBeInTheDocument();
+    expect(within(tab).queryByRole("button", { name: "Ask for changes…" })).not.toBeInTheDocument();
+    expect(within(tab).queryByRole("button", { name: "Stop the run" })).not.toBeInTheDocument();
     // An earlier run opens to its own transcript.
     await userEvent.click(within(tab).getByTestId("issue-executor-earlier-5-summary"));
     expect(await within(tab).findByText("transcript of run 5")).toBeInTheDocument();
@@ -178,10 +180,13 @@ describe("the issue view", () => {
     await expectNoAxeViolations(tab);
   });
 
-  it("shows a wiped issue's reviewer verdict, and its stack and landing without an instance", async () => {
-    setUp(true, WIPED);
+  it("shows a wiped issue's reviewer verdict read only, and its stack and landing without an instance", async () => {
+    setUp(true, { ...WIPED, runs: { ...WIPED.runs, reviewer: WIPED.runs.reviewer.map((r) => ({ ...r, revisable: true })) } });
     renderApp("/issues/JSW-18/reviewer");
     expect(await screen.findByTestId("issue-reviewer-run-verdict")).toHaveTextContent("APPROVED — ops recover");
+    expect(screen.getByTestId("issue-reviewer-no-instance")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ask the reviewer…" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run the reviewer…" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: "Stack" }));
     expect(await screen.findByTestId("issue-stack-none")).toHaveTextContent("never planned with one");
     await userEvent.click(screen.getByRole("tab", { name: "Landing" }));

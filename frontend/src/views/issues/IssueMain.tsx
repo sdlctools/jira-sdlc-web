@@ -88,7 +88,7 @@ export default function IssueMain() {
   const jira = browseUrl(work.project, key);
   const slug = work.project.slug;
   const summary = work.issue?.summary ?? "";
-  const noInstance = shown === null ? t("issue.noInstanceRun") : "";
+  const noInstance = shown === null ? t("issue.noInstance") : "";
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2, minHeight: 0 }}>
@@ -138,7 +138,6 @@ export default function IssueMain() {
               issueKey={key}
               instance={own ? shown : null}
               latest={run}
-              noInstance={t("issue.noInstanceRun")}
               staff={own && staff}
               onChanged={reload}
               headingLevel="h3"
@@ -159,7 +158,6 @@ export default function IssueMain() {
               issueKey={key}
               instance={own ? shown : null}
               latest={run}
-              noInstance={t("issue.noInstanceRun")}
               staff={own && staff}
               onChanged={reload}
               headingLevel="h3"

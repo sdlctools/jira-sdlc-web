@@ -11,12 +11,13 @@ import SkillRunPanel from "./SkillRunPanel";
 type Props = {
   slug: string;
   issueKey: string;
-  /** Where a run starts: the issue's instance (its worktree). `null` = none (never planned with a worktree, or wiped). */
+  /**
+   * Where a run starts: the issue's instance (its worktree). `null` = none (never planned with a worktree, or wiped):
+   * the run is shown read only, with no run, follow-up, stop or answer offered (the server needs the worktree for each).
+   */
   instance: Pick<Instance, "id" | "n" | "state"> | null;
   /** The run shown: the instance's latest (the Instances tab), or the issue's by key (the issue view, JSW-23). */
   latest: SetupRun | null;
-  /** Why a run can't start without an instance, said on the disabled button. */
-  noInstance?: string;
   staff: boolean;
   onChanged: () => void;
   headingLevel?: "h3" | "h4";
@@ -28,7 +29,7 @@ type Props = {
  * note. It reviews the issue's pull request(s) and posts its verdict to GitHub and Jira (a rejection sends the issue
  * back to In Progress); it never merges, and at the end asks here whether to move what it approved to Done.
  */
-export default function ReviewerRunPanel({ slug, issueKey, instance, latest, noInstance = "", staff, onChanged, headingLevel, testId }: Props) {
+export default function ReviewerRunPanel({ slug, issueKey, instance, latest, staff, onChanged, headingLevel, testId }: Props) {
   const { t } = useTranslation();
   return (
     <SkillRunPanel
@@ -36,7 +37,7 @@ export default function ReviewerRunPanel({ slug, issueKey, instance, latest, noI
       initial={latest}
       source={{
         start: (note, profile) =>
-          instance === null ? Promise.reject(new Error(noInstance)) : requestExecutorRun(slug, instance.id, note, "reviewer", profile),
+          instance === null ? Promise.reject(new Error("no instance")) : requestExecutorRun(slug, instance.id, note, "reviewer", profile),
         latest: () => (instance === null ? Promise.resolve(latest) : getInstanceRuns(slug, instance.id, "reviewer").then((runs) => runs.latest)),
       }}
       texts={{
@@ -59,8 +60,9 @@ export default function ReviewerRunPanel({ slug, issueKey, instance, latest, noI
         cancelConfirm: t("instances.review.cancelConfirm"),
       }}
       role="reviewer"
-      staff={staff}
-      blocked={instance === null ? noInstance : instance.state === "stale" ? t("instances.run.stale") : ""}
+      // Without an instance every action would be refused: read only.
+      staff={staff && instance !== null}
+      blocked={instance?.state === "stale" ? t("instances.run.stale") : ""}
       result={(run) =>
         run.outcome === "approved" || run.outcome === "changes_requested" ? (
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-verdict`}>
