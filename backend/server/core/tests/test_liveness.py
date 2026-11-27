@@ -149,9 +149,11 @@ def test_cancelling_a_dead_run_kills_it_and_finishes_it(project, orphan):
     run = _running_run(project, heartbeat_at=ago(minutes=1))
     claude = orphan("--mcp-config", liveness.run_marker(run))
     Run.objects.filter(pk=run.pk).update(pid=claude.pid)
+    (setup_runs.run_dir(run) / "mcp.json").write_text("{}")
     run = setup_runs.cancel_run(Run.objects.get(pk=run.pk), by="s")
     assert (run.status, run.error) == ("cancelled", "cancelled by s") and run.finished is not None  # R-M2
     assert claude.wait(timeout=10) is not None
+    assert not (setup_runs.run_dir(run) / "mcp.json").exists()  # its token's file goes too (JSW-22)
     assert _events("setup_run.cancelled", run.pk)[0].payload["lost"] is True
 
 

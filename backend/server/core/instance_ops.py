@@ -42,7 +42,7 @@ After the commands, the instance is read again (``instances.read_instance``) so 
 what ``./stack status`` says now. Every status change emits an event (``instance_op.*``).
 
 **Heartbeats** (JSW-19): a running op beats every ``HEARTBEAT_S`` through every step, the
-``./stack`` action, the git and ``instance.sh`` steps (``worker_proc.beating``) and the read after
+``./stack`` action, the git, ``instance.sh`` and ``rm -r <home>`` steps (``worker_proc.beating``) and the read after
 it, so ``core.liveness`` takes one that stopped beating for lost (its rule, also swept every
 minute) and the instance's buttons come back.
 """
@@ -52,7 +52,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 from datetime import UTC, datetime
@@ -72,6 +71,10 @@ ACTIONS = ("start", "stop", "teardown", "wipe")
 TIMEOUT_S = {"start": 900, "stop": 300, "teardown": 600, "wipe": 600}
 # Each git or repos.sh step of a wipe (it beats while it waits, like every step of an op).
 WIPE_STEP_TIMEOUT_S = 90
+# The wipe's last step, ``rm -r <home>`` (the home is the contract's own, an absolute path): a
+# subprocess, so it beats while it runs (JSW-22); what it can't remove is named in ``left``.
+REMOVE_HOME = ("rm", "-r")
+REMOVE_HOME_TIMEOUT_S = 300
 HEARTBEAT_S = liveness.HEARTBEAT_S
 TAIL_BYTES = 256 * 1024
 LOG_READ_BYTES = 64 * 1024
@@ -378,10 +381,10 @@ def wipe(op: InstanceOp) -> dict:
                 log.write(text.encode("utf-8", errors="replace"))
                 log.flush()
 
-            def step(argv: list[str], cwd: str) -> tuple[int | None, str, str]:
+            def step(argv: list[str], cwd: str, timeout: int = WIPE_STEP_TIMEOUT_S) -> tuple[int | None, str, str]:
                 say(f"$ {' '.join(argv)}\n")
-                code, out, err = instances._run(argv, cwd, WIPE_STEP_TIMEOUT_S)
-                say(out + err + ("" if code is not None else f"(timed out after {WIPE_STEP_TIMEOUT_S} s)\n"))
+                code, out, err = instances._run(argv, cwd, timeout)
+                say(out + err + ("" if code is not None else f"(timed out after {timeout} s)\n"))
                 beat()
                 return code, out, err
 
@@ -429,8 +432,8 @@ def wipe(op: InstanceOp) -> dict:
                 if problem:
                     left.append(f"the home {home}: {problem}")
                 elif os.path.isdir(home):
-                    say(f"$ rm -r {home}\n")
-                    shutil.rmtree(home, ignore_errors=True)
+                    # A step like the others (JSW-22): a large home takes a while, and the op beats meanwhile.
+                    step([*REMOVE_HOME, home], main, REMOVE_HOME_TIMEOUT_S)
                     if os.path.exists(home):
                         left.append(f"the home {home}: could not be removed")
             say("".join(f"left: {item}\n" for item in left) + "wiped\n")
