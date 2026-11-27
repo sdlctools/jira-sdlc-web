@@ -1,8 +1,9 @@
 """JSW-21: merging from the app, through a landing queue.
 
 The plugin's real ``gh.sh`` runs a fake ``gh`` (``FAKE_GH``, on ``PATH``): it keeps each PR's state in
-``$HOME/gh/state.json``, logs every call it gets, merges, answers ``pr checks`` and ``pr view`` from
-files, and fails a merge when ``$HOME/gh/fail-merge-<slug>-<n>`` exists. ``repos.sh gate`` is a fake
+``$HOME/gh/state.json``, logs every call it gets, merges, answers ``pr view`` and the Actions API (a
+commit's runs, a run's jobs) from files, refuses ``pr checks`` as GitHub refuses the project's PAT
+(JSW-28), and fails a merge when ``$HOME/gh/fail-merge-<slug>-<n>`` exists. ``repos.sh gate`` is a fake
 too (``FAKE_GATE``): it reads the issue's PRs from ``$HOME/gh/prs-<KEY>.json`` and their state from
 the same file, and decides the phase as the real one does.
 """
@@ -46,17 +47,30 @@ if args[:2] == ["pr", "merge"]:
     state[f"{slug}#{n}"] = "MERGED"
     json.dump(state, open(state_path, "w"))
     sys.exit(0)
-if args[:2] in (["pr", "checks"], ["pr", "view"]):
+if args[:2] == ["pr", "checks"]:  # the PAT can't read check runs: the app must never ask (JSW-28)
+    sys.stderr.write("GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)\n")
+    sys.exit(1)
+if args[:2] == ["pr", "view"]:
     n, slug = args[2], flag("-R")
-    path = os.path.join(d, args[1] + "-" + name(slug, n) + ".json")
+    path = os.path.join(d, "view-" + name(slug, n) + ".json")
     if os.path.exists(path):
         print(open(path).read())
-        sys.exit(1 if args[1] == "checks" and '"fail"' in open(path).read() else 0)
-    if args[1] == "checks":
-        sys.stderr.write("no checks reported on the 'feature/x' branch\n")
-        sys.exit(1)
+        sys.exit(0)
     print(json.dumps({"files": [{"path": "README.md"}], "additions": 3, "deletions": 1, "changedFiles": 1,
-                      "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}))
+                      "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": "a" * 40}))
+    sys.exit(0)
+if args[:1] == ["api"] and "/actions/" in args[1]:
+    # actions/runs?head_sha=<sha> from runs-<sha>.json, actions/runs/<id>/jobs from jobs-<id>.json; a file
+    # actions-error holds the stderr line of a refusal (a 403).
+    if os.path.exists(os.path.join(d, "actions-error")):
+        sys.stderr.write(open(os.path.join(d, "actions-error")).read())
+        sys.exit(1)
+    if "head_sha=" in args[1]:
+        sha = args[1].split("head_sha=")[1].split("&")[0]
+        path, empty = os.path.join(d, "runs-" + sha + ".json"), {"total_count": 0, "workflow_runs": []}
+    else:
+        path, empty = os.path.join(d, "jobs-" + args[1].split("/runs/")[1].split("/")[0] + ".json"), {"jobs": []}
+    print(open(path).read() if os.path.exists(path) else json.dumps(empty))
     sys.exit(0)
 if args[:1] == ["api"] and "/branches/" in args[1]:
     print(open(os.path.join(d, "tip")).read().strip() if os.path.exists(os.path.join(d, "tip")) else "0" * 40)
@@ -369,27 +383,67 @@ def test_the_check_before_a_merge_shows_red_checks_sensitive_paths_and_the_size(
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
     _approve(one)
-    (gh / "checks-o_app-11.json").write_text(json.dumps([
-        {"name": "tests", "state": "FAILURE", "bucket": "fail", "link": "https://ci/1", "workflow": "ci"},
-        {"name": "lint", "state": "SUCCESS", "bucket": "pass", "link": "", "workflow": "ci"},
-        {"name": "e2e", "state": "IN_PROGRESS", "bucket": "pending", "link": "", "workflow": "ci"}]))
+    head = "b" * 40
+    # CI is read from the Actions API for the PR's head commit: each workflow's latest run, then its jobs.
+    (gh / f"runs-{head}.json").write_text(json.dumps({"total_count": 4, "workflow_runs": [
+        {"id": 7, "workflow_id": 1, "name": "CI", "status": "completed", "conclusion": "failure"},  # re-run as 9
+        {"id": 9, "workflow_id": 1, "name": "CI", "status": "completed", "conclusion": "failure"},
+        {"id": 8, "workflow_id": 2, "name": "lint-yaml", "status": "completed", "conclusion": "startup_failure",
+         "html_url": "https://ci/run/8"},
+        {"id": 10, "workflow_id": 3, "name": "docs", "status": "queued", "conclusion": None}]}))
+    (gh / "jobs-7.json").write_text(json.dumps({"jobs": [
+        {"name": "stale", "status": "completed", "conclusion": "failure", "html_url": "https://ci/old"}]}))
+    (gh / "jobs-9.json").write_text(json.dumps({"jobs": [
+        {"name": "backend", "status": "completed", "conclusion": "failure", "html_url": "https://ci/1"},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "html_url": "https://ci/2"},
+        {"name": "frontend", "status": "in_progress", "conclusion": None, "html_url": "https://ci/3"},
+        {"name": "pipeline", "status": "completed", "conclusion": "skipped", "html_url": "https://ci/4"},
+        {"name": "e2e", "status": "completed", "conclusion": "cancelled", "html_url": "https://ci/5"}]}))
+    (gh / "jobs-10.json").write_text(json.dumps({"jobs": [
+        {"name": "build", "status": "queued", "conclusion": None, "html_url": "https://ci/6"}]}))
     (gh / "view-o_app-11.json").write_text(json.dumps({
         "files": [{"path": "stack.d/resources.conf"}, {"path": "src/a.py"}, {"path": ".github/workflows/ci.yml"},
-                  {"path": "stacked.md"}],
+                  {"path": "stacked.md"}], "headRefOid": head,
         "additions": 2134, "deletions": 10, "changedFiles": 18, "mergeable": "MERGEABLE", "mergeStateStatus": "UNSTABLE"}))
     check = staff.get(f"/api/v1/projects/demo/instances/{one.pk}/merge-check/").json()
     assert check["error"] == "" and check["refusal"] == "" and check["phase"] == "review"
     assert check["review"]["outcome"] == "approved"
     (pr,) = check["prs"]
-    assert pr["number"] == 11 and pr["checks"]["counts"] == {"pass": 1, "fail": 1, "pending": 1, "skipping": 0, "cancel": 0}
-    assert pr["checks"]["failing"] == [{"name": "tests", "workflow": "ci", "link": "https://ci/1"}]
+    assert pr["checks"]["error"] == ""
+    assert pr["number"] == 11 and pr["checks"]["counts"] == {"pass": 1, "fail": 2, "pending": 2, "skipping": 1, "cancel": 1}
+    assert pr["checks"]["total"] == 7  # run 7's job is gone: run 9 superseded it
+    assert pr["checks"]["failing"] == [  # a run that never started its jobs is a row of its own
+        {"name": "lint-yaml", "workflow": "lint-yaml", "link": "https://ci/run/8"},
+        {"name": "backend", "workflow": "CI", "link": "https://ci/1"},
+        {"name": "e2e", "workflow": "CI", "link": "https://ci/5"}]
     assert pr["sensitive"] == ["stack.d/resources.conf", ".github/workflows/ci.yml"]
     assert (pr["additions"], pr["deletions"], pr["changed_files"]) == (2134, 10, 18)
     assert pr["files_complete"] is False  # 4 of 18 listed: a sensitive one could be among the rest
-    # No checks at all is an empty list, not an error.
-    (gh / "checks-o_app-11.json").unlink()
+    log = (gh / "log").read_text()
+    assert f"api repos/o/app/actions/runs?head_sha={head}&per_page=100 token" in log
+    assert "pr checks" not in log  # refused for a fine-grained PAT: never asked
+    # No runs at all is an empty list, not an error.
+    (gh / f"runs-{head}.json").unlink()
     assert merge_check(one)["prs"][0]["checks"] == {"error": "", "counts": dict.fromkeys(landings.CHECK_BUCKETS, 0),
                                                     "failing": [], "total": 0}
+    # A refusal (the PAT without Actions: read) is an error, never "0 checks".
+    (gh / "actions-error").write_text("gh: Resource not accessible by personal access token (HTTP 403)\n")
+    assert merge_check(one)["prs"][0]["checks"] == {
+        "error": "CI: actions runs: gh: Resource not accessible by personal access token (HTTP 403)",
+        "counts": None, "failing": [], "total": None}
+
+
+@pytest.mark.django_db
+def test_the_checks_are_an_error_when_a_runs_jobs_or_the_head_commit_cant_be_read(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    (gh / f"runs-{'a' * 40}.json").write_text(json.dumps({"workflow_runs": [
+        {"id": 5, "workflow_id": 1, "name": "CI", "status": "completed", "conclusion": "success"}]}))
+    (gh / "jobs-5.json").write_text("<html>rate limited</html>")
+    assert merge_check(one)["prs"][0]["checks"]["error"] == "CI: actions jobs of CI: not JSON"
+    (gh / "view-o_app-11.json").write_text(json.dumps({"files": [], "changedFiles": 0}))  # no headRefOid
+    assert merge_check(one)["prs"][0]["checks"] == {"error": "CI: the PR's head commit is unknown", "counts": None,
+                                                    "failing": [], "total": None}
 
 
 def _commit_on_development(project):

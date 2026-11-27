@@ -32,10 +32,11 @@ fails the row at once with its error (JSW-24), rather than leaving it queued for
 check, each round of a landing), never on a poll (it calls GitHub). It is how the app knows an issue merged outside it.
 
 **Before merging** (``merge_check``, read on request when the row asks): what the manager's gate (S4) will
-check, shown, never enforced here: the reviewer's verdict, each open PR's checks (``gh.sh pr checks
---json``), whether it changes a sensitive path (``SENSITIVE``: ``.jst/``, ``stack``, ``stack.d/``,
-``.github/workflows/``, from ``gh.sh pr view --json files``), and its size as GitHub shows it
-(additions, deletions, files), information only.
+check, shown, never enforced here: the reviewer's verdict, each open PR's CI (its head commit's
+GitHub Actions runs, then their jobs: ``gh.sh api repos/<slug>/actions/runs?head_sha=…``, JSW-28; a
+fine-grained PAT can't read check runs, so ``gh pr checks`` is refused), whether it changes a sensitive
+path (``SENSITIVE``: ``.jst/``, ``stack``, ``stack.d/``, ``.github/workflows/``, from ``gh.sh pr view
+--json files``), and its size as GitHub shows it (additions, deletions, files), information only.
 
 **Behind its base** (``behind``): another worktree of the project whose branch (its root, or a member
 checked out on a branch) doesn't contain the latest landed tip of that repo, read locally with
@@ -79,6 +80,10 @@ SENSITIVE_FILES = ("stack",)
 GATE_HEADER = "repo\tslug\tpr\tstate\tbase\turl"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 CHECK_BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
+# A completed job's conclusion → its bucket, as gh pr checks buckets one; an unknown conclusion stays pending.
+CONCLUSION_BUCKET = {"success": "pass", "skipped": "skipping", "neutral": "skipping", "cancelled": "cancel",
+                     "failure": "fail", "timed_out": "fail", "action_required": "fail", "startup_failure": "fail",
+                     "stale": "fail"}
 # The reviewer, run by a landing (member repos): context for it, not process logic, which stays the skill's.
 LANDING_NOTE = (
     "This run is part of a landing started from the web app by {by}: the member PRs are merged. Land them and "
@@ -445,23 +450,63 @@ def run_landing(landing_id: int) -> dict:
 # --- before merging: what the gate will check ---------------------------------------------------
 
 
-def _checks(project, slug: str, n: int) -> dict:
-    code, out, err = gh(project, "pr", "checks", str(n), "-R", slug, "--json", "name,state,bucket,link,workflow")
+def _api_json(project, path: str) -> tuple[dict | None, str]:
+    """``gh.sh api <path>``'s JSON object, or None and why not (a non-zero exit, a 403 included, or no JSON)."""
+    code, out, err = gh(project, "api", path)
+    if code != 0:
+        return None, _said(code, out, err)
     try:
-        listed = json.loads(out) if out.strip() else None
+        data = json.loads(out)
     except json.JSONDecodeError:
-        listed = None
-    if not isinstance(listed, list):
-        if "no checks reported" in (err or "").lower():
-            listed = []
-        else:
-            return {"error": f"gh pr checks: {_said(code, out, err)}", "counts": None, "failing": [], "total": None}
+        return None, "not JSON"
+    return (data, "") if isinstance(data, dict) else (None, "not a JSON object")
+
+
+def _bucket(status: str, conclusion: str) -> str:
+    """A job's (or a run's) bucket, as ``gh pr checks`` buckets a check run: its conclusion once completed."""
+    if status != "completed":
+        return "pending"  # queued, in_progress, waiting, requested, pending
+    return CONCLUSION_BUCKET.get(conclusion, "pending")
+
+
+def _ci_rows(project, slug: str, sha: str) -> tuple[list[dict] | None, str]:
+    """The PR head's CI from the Actions API (JSW-28): per workflow its latest run, then that run's jobs, each a
+    ``gh pr checks``-shaped row. The PAT can't read check runs (a fine-grained PAT has no Checks permission), so
+    ``gh pr checks`` is refused. A run without jobs (a workflow that failed to start) is a row of its own."""
+    runs, why = _api_json(project, f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100")
+    if runs is None:
+        return None, f"actions runs: {why}"
+    latest: dict = {}
+    for run in runs.get("workflow_runs") or []:
+        if isinstance(run, dict) and isinstance(run.get("id"), int):
+            key = run.get("workflow_id") or run.get("name")
+            if key not in latest or run["id"] > latest[key]["id"]:
+                latest[key] = run  # a re-trigger is a new run: the older one no longer counts, as on GitHub
+    rows = []
+    for run in sorted(latest.values(), key=lambda r: r["id"]):
+        workflow = str(run.get("name") or "")
+        jobs, why = _api_json(project, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100")
+        if jobs is None:
+            return None, f"actions jobs of {workflow or run['id']}: {why}"
+        listed = [j for j in jobs.get("jobs") or [] if isinstance(j, dict)] or [run]
+        for job in listed:
+            status, conclusion = str(job.get("status") or ""), str(job.get("conclusion") or "")
+            rows.append({"name": str(job.get("name") or workflow), "workflow": workflow,
+                         "state": (conclusion if status == "completed" and conclusion else status).upper(),
+                         "bucket": _bucket(status, conclusion), "link": str(job.get("html_url") or "")})
+    return rows, ""
+
+
+def _checks(project, slug: str, sha: str) -> dict:
+    if not SHA_RE.match(sha or ""):
+        return {"error": "CI: the PR's head commit is unknown", "counts": None, "failing": [], "total": None}
+    listed, why = _ci_rows(project, slug, sha)
+    if listed is None:
+        return {"error": f"CI: {why}", "counts": None, "failing": [], "total": None}
     counts = {bucket: 0 for bucket in CHECK_BUCKETS}
     failing = []
     for check in listed:
-        if not isinstance(check, dict):
-            continue
-        bucket = check.get("bucket") if check.get("bucket") in counts else "pending"
+        bucket = check["bucket"]
         counts[bucket] += 1
         if bucket in ("fail", "cancel"):
             failing.append({"name": str(check.get("name") or ""), "workflow": str(check.get("workflow") or ""),
@@ -471,13 +516,13 @@ def _checks(project, slug: str, n: int) -> dict:
 
 def _view(project, slug: str, n: int) -> dict:
     code, out, err = gh(project, "pr", "view", str(n), "-R", slug, "--json",
-                        "files,additions,deletions,changedFiles,mergeable,mergeStateStatus")
+                        "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid")
     try:
         data = json.loads(out) if code == 0 else None
     except json.JSONDecodeError:
         data = None
     if not isinstance(data, dict):
-        return {"error": f"gh pr view: {_said(code, out, err)}"}
+        return {"error": f"gh pr view: {_said(code, out, err)}", "head": ""}
     paths = [str(f.get("path") or "") for f in data.get("files") or [] if isinstance(f, dict)]
     changed = data.get("changedFiles")
     return {
@@ -486,6 +531,7 @@ def _view(project, slug: str, n: int) -> dict:
         # GitHub lists the first 100 files: past that, a sensitive path could be among those it didn't.
         "files_listed": len(paths), "files_complete": isinstance(changed, int) and len(paths) >= changed,
         "mergeable": data.get("mergeable") or "", "merge_state": data.get("mergeStateStatus") or "",
+        "head": str(data.get("headRefOid") or ""),
     }
 
 
@@ -515,9 +561,9 @@ def merge_check(instance: Instance) -> dict:
         if row["state"] != "OPEN" or row["number"] is None:
             continue
         project = instance.project
+        view = _view(project, row["slug"], row["number"])  # its head commit is what CI ran on
         answer["prs"].append({"repo": row["repo"], "slug": row["slug"], "number": row["number"], "url": row["url"],
-                              "base": row["base"], "checks": _checks(project, row["slug"], row["number"]),
-                              **_view(project, row["slug"], row["number"])})
+                              "base": row["base"], "checks": _checks(project, row["slug"], view["head"]), **view})
     return answer
 
 

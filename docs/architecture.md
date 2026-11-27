@@ -156,7 +156,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   reviewer runs again in the worktree (it lands the member PRs and reviews the landing PR) and the landing waits for
   it; APPROVED → the landing PR is merged; `merged` → done; anything else stops it with gate's reason. It stops at
   the first failure, with its reason, and records each step. Before a merge the row shows what the manager's gate
-  (S4) will check, read live from GitHub, information only: the verdict, each open PR's checks (`gh.sh pr checks`),
+  (S4) will check, read live from GitHub, information only: the verdict, each open PR's CI (its head commit's GitHub Actions runs and their jobs, `gh.sh api …/actions/runs?head_sha=`: a
+  fine-grained PAT can't read check runs, so not `gh pr checks`, JSW-28),
   whether it changes `.jst/`, `stack`, `stack.d/` or `.github/workflows/` (`gh.sh pr view --json files`), and its size.
   Once landed, each merged PR's base tip is recorded; another worktree whose branch (root, or a member on a branch)
   doesn't contain the latest tip shows **behind**, with a refresh by an executor run. A queued landing can be
