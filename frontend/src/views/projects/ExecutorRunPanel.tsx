@@ -18,7 +18,7 @@ export default function ExecutorRunPanel({ slug, instance, staff, onChanged, tes
       slug={slug}
       initial={instance.last_run}
       source={{
-        start: (note) => requestExecutorRun(slug, instance.id, note),
+        start: (note, profile) => requestExecutorRun(slug, instance.id, note, "executor", profile),
         latest: () => getInstanceRuns(slug, instance.id).then((runs) => runs.latest),
       }}
       texts={{
@@ -40,6 +40,7 @@ export default function ExecutorRunPanel({ slug, instance, staff, onChanged, tes
         changesLabel: t("setup.runs.changes"),
         cancelConfirm: t("instances.run.cancelConfirm"),
       }}
+      role="executor"
       staff={staff}
       // The server refuses the rest with its reason (another run live in this worktree, the worktree gone).
       blocked={instance.state === "stale" ? t("instances.run.stale") : ""}

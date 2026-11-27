@@ -7,11 +7,12 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``POST projects/<slug>/instances/`` | staff | read them again now (git first): 202, or 200 when a refresh is already waiting |
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action}`` | staff | start, stop or tear down (slice 5b): 201 with the op, 409 with the reason it can't now |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
-| ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
-| ``GET/POST projects/<slug>/assigner/`` ``{request}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
+| ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?, profile?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
+| ``GET/POST projects/<slug>/assigner/`` ``{request, profile?}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
 | ``POST projects/<slug>/issues/<KEY>/review/approve/`` | staff | post the approval comment (information only: it gates nothing): 201, or 200 when approved already |
+| ``GET/PUT projects/<slug>/profiles/`` ``{role: profile id \| null}`` | anyone / staff | the project's default worker profile per role, and every profile (JSW-20); set the roles named |
 | ``GET resources/`` | anyone | every project's resources.conf and the plugin's check of it, with its claimed N's ports (slice 5c) |
 | ``POST resources/`` | staff | read every project with a resources.conf again (its instances, then its check) |
 """
@@ -36,6 +37,8 @@ from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
+from . import profiles
+from .profile_views import refused as profile_refused
 from .setup_runs import RunRefused, assigner_runs, instance_runs, queue_assigner, queue_executor
 from .setup_runs import payload as run_payload
 from .transcript import file_transcript
@@ -117,8 +120,9 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         if not isinstance(request.data, dict):
             return Response({"error": "body must be an object"}, status=400)
         try:
-            run = queue_assigner(project, by=request.user.get_username(), request=str(request.data.get("request") or ""))
-        except RunRefused as exc:
+            run = queue_assigner(project, by=request.user.get_username(), request=str(request.data.get("request") or ""),
+                                 profile=profiles.pick(request.data.get("profile")))
+        except (RunRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)
 
@@ -135,10 +139,23 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
             return Response({"error": "body must be an object"}, status=400)
         try:
             run = queue_executor(instance, by=request.user.get_username(), note=str(request.data.get("note") or ""),
-                                 kind=str(request.data.get("kind") or "executor"))
-        except RunRefused as exc:
+                                 kind=str(request.data.get("kind") or "executor"),
+                                 profile=profiles.pick(request.data.get("profile")))
+        except (RunRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)
+
+    @action(detail=True, methods=["get", "put"], authentication_classes=[SessionAuthentication])
+    def profiles(self, request, slug=None):
+        project = self.get_object()
+        if request.method == "PUT":
+            if (refused := staff_required_response(request)) is not None:
+                return refused
+            try:
+                profiles.set_project_defaults(project, request.data, by=request.user.get_username())
+            except profiles.ProfileRefused as exc:
+                return profile_refused(exc)
+        return Response({"defaults": profiles.project_defaults(project), "profiles": profiles.all_profiles()})
 
     @action(detail=True, methods=["get", "patch"], url_path=r"issues/(?P<key>[^/]+)/review",
             authentication_classes=[SessionAuthentication])

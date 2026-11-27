@@ -469,6 +469,52 @@ class SetupAction(models.Model):
         return f"{self.project.slug} {self.kind} {self.pk} {self.status}"
 
 
+class WorkerProfile(models.Model):
+    """A name for a model and an effort that runs are given, never a model name (JSW-20; ``core.profiles``).
+
+    Workspace level: every project's runs and role defaults pick from the same profiles. Staff create, edit and
+    retire them; a profile is never deleted, so the runs that ran with it keep pointing at it. A retired profile
+    can't be picked for a new run. ``model`` is what ``claude --model`` takes (a full name or an alias), ``effort``
+    what ``--effort`` takes; an empty one leaves the CLI's own default.
+    """
+
+    EFFORTS = [("", "the CLI's default"), ("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"),
+               ("max", "max")]
+
+    name = models.CharField(max_length=40, unique=True)
+    model = models.CharField(max_length=100)
+    effort = models.CharField(max_length=10, choices=EFFORTS, blank=True)
+    note = models.CharField(max_length=500, blank=True)
+    retired = models.BooleanField(default=False)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class ProjectProfile(models.Model):
+    """A project's default profile for one role (JSW-20): what a run of that role gets unless one is picked for it.
+    ``landing`` and ``manager`` have no run kind yet; they are stored for the slices that will read them."""
+
+    ROLES = [("assigner", "assigner"), ("executor", "executor"), ("reviewer", "reviewer"), ("landing", "landing"),
+             ("manager", "manager")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="role_profiles")
+    role = models.CharField(max_length=20, choices=ROLES)
+    profile = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        ordering = ["project", "role"]
+        constraints = [models.UniqueConstraint(fields=["project", "role"], name="uniq_project_role_profile")]
+
+    def __str__(self):
+        return f"{self.project.slug} {self.role}: {self.profile.name}"
+
+
 class Run(models.Model):
     """A headless run of one of the plugin's skills for a project (docs/onboarding.md §6.1, §6.3).
 
@@ -491,6 +537,10 @@ class Run(models.Model):
     ``outcome`` and ``pr_url`` are read from it; an executor's ``pr_url`` is the PR its report links.
     ``status`` says how the process ended; ``outcome`` what the skill reported. (Named ``SetupRun``
     until slice 6a; its asks still point at it as ``RunAsk.setup_run``.)
+
+    ``profile`` is the worker profile it runs with (JSW-20), and ``model`` and ``effort`` what that profile said
+    when the run was queued, so a later edit of the profile doesn't rewrite it; all empty = the CLI's default model
+    (a run from before profiles, or one with no profile picked and no project default for its role).
     """
 
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
@@ -531,6 +581,11 @@ class Run(models.Model):
     revises = models.ForeignKey(
         "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="revisions",
         help_text="the run whose session this one resumes with the human's changes (slice 4c)")
+    profile = models.ForeignKey(
+        WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="runs",
+        help_text="the worker profile it runs with (JSW-20); null = the CLI's default model")
+    model = models.CharField(max_length=100, blank=True, help_text="--model, as its profile said at queue time")
+    effort = models.CharField(max_length=10, blank=True, help_text="--effort, as its profile said at queue time")
 
     class Meta:
         ordering = ["project", "-created"]

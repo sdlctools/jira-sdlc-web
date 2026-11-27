@@ -12,8 +12,12 @@ the project's main checkout, in its own process group (``worker_proc.run_in_grou
       --session-id <uuid> --permission-mode default --disallowedTools NotebookEdit
       --mcp-config runs/setup-<id>/mcp.json --strict-mcp-config
       --permission-prompt-tool mcp__jsw__permit
+      [--model <model>] [--effort <effort>]                  # the run's worker profile (JSW-20)
       --allowedTools Bash Read Grep Glob Write Edit          # the skills' own allowed-tools
     stdin: /jira-sdlc:jst-survey [the human's note]
+
+**Profiles** (JSW-20, ``core.profiles``): a run is queued with a worker profile, the one picked for it or the project's
+default for its role, and records the model and effort it said then; without one it runs on the CLI's default model.
 
 Its stdout goes to ``runs/setup-<id>/stream.jsonl`` line by line (the stream is the truth: a
 server restart or a closed tab loses nothing), stderr to ``stderr.txt``. Every 10 s the run
@@ -51,7 +55,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import asks, instances, liveness, statuscheck, transcript, worker_proc
+from . import asks, instances, liveness, profiles, statuscheck, transcript, worker_proc
 from .events import emit
 from .safe_git import safe_git
 from .models import Project, Run
@@ -140,9 +144,11 @@ def note_held(run_ids: list[int]) -> int:
 
 
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
-              instance=None) -> Run:
+              instance=None, profile=None) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
-    open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others."""
+    open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
+    ``profile`` is the worker profile picked for this run (else the project's default for its role,
+    ``core.profiles.resolve``); a revision keeps its run's."""
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     if not os.path.isdir(project.repo_path):
@@ -154,6 +160,10 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     limit = REQUEST_MAX if kind == "assigner" else NOTE_MAX
     if len(note) > limit:
         raise RunRefused(f"the {'request' if kind == 'assigner' else 'note'} is longer than {limit} characters")
+    try:
+        chosen, model, effort = profiles.resolve(project, kind, chosen=profile, revises=revises)
+    except profiles.ProfileRefused as exc:
+        raise RunRefused(str(exc)) from None
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
         liveness.expire(project.runs.all())
@@ -172,31 +182,31 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         run = Run.objects.create(
             project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
             issue_key=instance.issue_key if in_worktree else "", checkout_path=instance.worktree_path if in_worktree else "",
-            instance=instance if in_worktree else None)
+            instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort)
         emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
-                                         "key": run.issue_key})
+                                         "key": run.issue_key, "profile": chosen.name if chosen else None})
     return run
 
 
-def queue_assigner(project: Project, *, by: str, request: str) -> Run:
+def queue_assigner(project: Project, *, by: str, request: str, profile=None) -> Run:
     """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees."""
     if not (request or "").strip():
         raise RunRefused("say what to plan")
-    return queue_run(project, "assigner", by=by, note=request)
+    return queue_run(project, "assigner", by=by, note=request, profile=profile)
 
 
-def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor") -> Run:
+def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None) -> Run:
     """Run the executor (slice 6a), or the reviewer (``kind``, slice 6c), in ``instance``'s worktree:
     the issue's key comes from its branch."""
     if kind not in WORKTREE_KINDS:
         raise RunRefused(f"kind must be one of {', '.join(WORKTREE_KINDS)}")
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
-    return queue_run(instance.project, kind, by=by, note=note, instance=instance)
+    return queue_run(instance.project, kind, by=by, note=note, instance=instance, profile=profile)
 
 
 def queue_revision(run: Run, *, by: str, note: str) -> Run:
-    """Ask for changes: a run that resumes ``run``'s session with the human's note."""
+    """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile."""
     if run.status not in REVISABLE or not run.session_id:
         raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
     if not (note or "").strip():
@@ -245,6 +255,9 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         "--disallowedTools", "NotebookEdit",
         "--mcp-config", str(mcp_config), "--strict-mcp-config",
         "--permission-prompt-tool", PERMIT_TOOL,
+        # Its worker profile's, as recorded when it was queued (JSW-20); none = the CLI's default.
+        *(["--model", run.model] if run.model else []),
+        *(["--effort", run.effort] if run.effort else []),
         "--allowedTools", *ALLOWED_TOOLS,  # variadic: last
     ]
 
@@ -544,6 +557,8 @@ def payload(run: Run | None) -> dict | None:
         "issue_key": run.issue_key, "checkout_path": run.checkout_path, "instance": run.instance_id,
         # An assigner run (slice 6b): the issues its report names.
         "issue_keys": run.issue_keys,
+        # Its worker profile (JSW-20), and the model and effort it recorded at queue time ("" = the CLI's default).
+        "profile": profiles.payload(run.profile), "model": run.model, "effort": run.effort,
     }
 
 

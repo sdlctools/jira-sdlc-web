@@ -21,7 +21,7 @@ export default function ReviewerRunPanel({ slug, instance, staff, onChanged, tes
       slug={slug}
       initial={instance.last_review}
       source={{
-        start: (note) => requestExecutorRun(slug, instance.id, note, "reviewer"),
+        start: (note, profile) => requestExecutorRun(slug, instance.id, note, "reviewer", profile),
         latest: () => getInstanceRuns(slug, instance.id, "reviewer").then((runs) => runs.latest),
       }}
       texts={{
@@ -43,6 +43,7 @@ export default function ReviewerRunPanel({ slug, instance, staff, onChanged, tes
         changesLabel: t("instances.review.question"),
         cancelConfirm: t("instances.review.cancelConfirm"),
       }}
+      role="reviewer"
       staff={staff}
       blocked={instance.state === "stale" ? t("instances.run.stale") : ""}
       result={(run) =>

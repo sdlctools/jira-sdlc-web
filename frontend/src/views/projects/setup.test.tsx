@@ -8,6 +8,11 @@ import { renderApp } from "../../test/renderApp";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/workspace", () => ({ getProject: vi.fn(), listProjects: vi.fn() }));
+vi.mock("../../api/profiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/profiles")>()),
+  getProjectProfiles: vi.fn(),
+  setProjectProfiles: vi.fn(),
+}));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
   inspectRepo: vi.fn(),
@@ -33,10 +38,12 @@ vi.mock("mermaid", () => ({
   default: { initialize: vi.fn(), parse: vi.fn(async () => ({})), render: vi.fn(async () => ({ svg: '<svg data-drawn="yes"></svg>' })) },
 }));
 import * as authApi from "../../api/auth";
+import * as profilesApi from "../../api/profiles";
 import * as setupApi from "../../api/setup";
 import type { RunAsk, RunStream, Secrets, Setup, SetupAction, SetupRun, StatusCheck } from "../../api/setup";
 import type { Project } from "../../api/types";
 import * as workspace from "../../api/workspace";
+import { PROJECT_PROFILES } from "../../test/profiles";
 import { CHECK_POLL_MS } from "./SetupChecklist";
 import { ACTION_POLL_MS } from "./useSetupAction";
 
@@ -99,6 +106,7 @@ function arrange(session = STAFF, setup: Setup = SETUP) {
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(setupApi.getSetup).mockResolvedValue(setup);
+  vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
 }
 
 afterEach(() => {
@@ -377,7 +385,7 @@ describe("the workflow trial (jst-install 3d)", () => {
 const run = (over: Partial<SetupRun> = {}): SetupRun => ({
   id: 41, kind: "survey", status: "running", requested_by: "ada", note: "", created: "2026-11-25T09:00:00Z",
   started: "2026-11-25T09:00:02Z", finished: null, session_id: "1b2c", exit_code: null, outcome: "", marker: "", pr_url: "",
-  cost_usd: null, error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "", instance: null, issue_keys: [], ...over,
+  cost_usd: null, error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "", instance: null, issue_keys: [], profile: null, model: "", effort: "", ...over,
 });
 
 const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100, asks: RunAsk[] = []): RunStream => ({
@@ -418,8 +426,10 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     await user.click(await screen.findByTestId("setup-run-survey-run"));
     const confirm = await screen.findByRole("dialog", { name: "Run the survey?" });
     await user.type(within(confirm).getByRole("textbox", { name: /A note for the skill/ }), "the API moved");
+    // A Setup step has no role: without a pick, the CLI's default model.
+    expect(within(confirm).getByRole("combobox", { name: "Worker profile" })).toHaveTextContent("The CLI's default model");
     await user.click(within(confirm).getByRole("button", { name: "Run the survey" }));
-    expect(setupApi.requestRun).toHaveBeenCalledWith("demo", "survey", "the API moved");
+    expect(setupApi.requestRun).toHaveBeenCalledWith("demo", "survey", "the API moved", null);
     const transcript = await screen.findByRole("list", { name: "The run's transcript" });
     expect(transcript).toHaveTextContent("Reading the repo.");
     expect(transcript).toHaveTextContent("Bash git status");
@@ -643,5 +653,45 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(await screen.findByTestId("setup-run-survey-none")).toHaveTextContent("Not run from here yet.");
     expect(screen.queryByTestId("setup-run-survey-repo")).not.toBeInTheDocument();
     expect(screen.queryByTestId("setup-run-survey-run")).not.toBeInTheDocument();
+  });
+});
+
+describe("the project's worker profiles per role (JSW-20)", () => {
+  it("shows each role's default, and saves only the roles staff changed", async () => {
+    arrange();
+    const next = { ...PROJECT_PROFILES, defaults: { ...PROJECT_PROFILES.defaults, assigner: PROJECT_PROFILES.profiles[1], reviewer: null } };
+    vi.mocked(profilesApi.setProjectProfiles).mockResolvedValue(next);
+    renderApp("/projects/demo/setup");
+    const user = userEvent.setup();
+    const section = await screen.findByTestId("setup-profiles");
+    expect(within(section).getByRole("combobox", { name: "Executor" })).toHaveTextContent("opus-high · claude-opus-5-5, high");
+    expect(within(section).getByRole("combobox", { name: "Landing" })).toHaveTextContent("None: the CLI's default model");
+    expect(within(section).getByText("Kept for the landing queue: no run uses it yet.")).toBeInTheDocument();
+    expect(within(section).getByRole("link", { name: "Manage the profiles" })).toHaveAttribute("href", "/settings/profiles");
+    const save = within(section).getByRole("button", { name: "Save the defaults" });
+    expect(save).toBeDisabled(); // nothing changed yet
+
+    await user.click(within(section).getByRole("combobox", { name: "Assigner" }));
+    expect(screen.queryByRole("option", { name: /haiku-old/ })).not.toBeInTheDocument(); // retired
+    await user.click(await screen.findByRole("option", { name: "fable-medium · claude-fable-5-2, medium" }));
+    await user.click(within(section).getByRole("combobox", { name: "Reviewer" }));
+    await user.click(await screen.findByRole("option", { name: "None: the CLI's default model" }));
+    await user.click(save);
+    expect(profilesApi.setProjectProfiles).toHaveBeenCalledWith("demo", { assigner: 3, reviewer: null });
+    expect(await screen.findByTestId("setup-profiles-saved")).toHaveTextContent("The defaults are saved.");
+    await waitFor(() => expect(save).toBeDisabled());
+    await expectNoAxeViolations(section);
+  });
+
+  it("is read only without a staff session, and says when a default is retired", async () => {
+    arrange(ANON);
+    const retired = PROJECT_PROFILES.profiles[4];
+    vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue({ ...PROJECT_PROFILES, defaults: { ...PROJECT_PROFILES.defaults, manager: retired } });
+    renderApp("/projects/demo/setup");
+    const section = await screen.findByTestId("setup-profiles");
+    expect(within(section).queryByRole("button", { name: "Save the defaults" })).not.toBeInTheDocument();
+    expect(within(section).getByTestId("setup-profiles-executor")).toBeDisabled();
+    expect(within(section).getByRole("combobox", { name: "Manager" })).toHaveTextContent("haiku-old · claude-haiku-4-5 (retired)");
+    expect(within(section).getByText(/This profile is retired/)).toBeInTheDocument();
   });
 });
