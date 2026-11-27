@@ -11,13 +11,15 @@ instance it shows (the newest, or the one asked for) gets ``InstanceSerializer``
 ``landing_refusal``); the others carry ``null`` there.
 
 The Active page (``GET active/``) lists every project's issues in flight: an issue with an instance whose Jira status
-isn't its project's Done, and any issue with a run, op or landing queued or running. They come in three groups:
-waiting on you (a run's question or permission, a reviewer-approved issue not merged yet), running, then the rest.
+isn't its project's Done, and any issue with a run, op or landing queued or running. They come in four groups:
+waiting on you (a run's question or permission, a reviewer-approved issue not merged yet), running, the rest, and the
+quiet ones: no stack and no run, nothing going (an old worktree whose issue never left review), which the page folds
+away (JSW-25).
 """
 
 import re
 
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 
 from .landing import landing_payload
 from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
@@ -27,7 +29,7 @@ from .setup_runs import LIVE, WORKTREE_KINDS, payload
 KEY_RE = re.compile(r"^(?P<project>[A-Z][A-Z0-9_]*)-[0-9]+$")
 HISTORY = 20  # runs of each kind, and landings, the read lists (newest first)
 OP_LIVE = ("queued", "running")
-GROUPS = ("waiting", "running", "rest")
+GROUPS = ("waiting", "running", "rest", "quiet")
 
 
 def project_of(key: str) -> Project | None:
@@ -44,7 +46,7 @@ def project_of(key: str) -> Project | None:
 
 
 def assigner_runs_of(project: Project, key: str) -> list[Run]:
-    """The project's assigner runs whose report named ``key`` (the run that created it, and any that re-planned it),
+    """The project's assigner runs that created ``key`` (``Run.issue_keys``, ``setup_runs.made_by``: normally one),
     newest first. Filtered here rather than with ``issue_keys__contains``, which SQLite (the tests') lacks."""
     runs = project.runs.filter(kind="assigner").order_by("-created", "-pk")
     return [run for run in runs if key in (run.issue_keys or [])]
@@ -58,11 +60,13 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
                or InstanceOp.objects.filter(instance_id__in=instance_ids, status__in=OP_LIVE).exists()
                or project.landings.filter(issue_key=key, status__in=LIVE).exists())
     # Approved and not merged yet: the issue's latest worktree run is an approving review, and no landing of it is
-    # done since (an executor run after the approval needs the reviewer again first: that isn't a merge waiting).
+    # done since (an executor run after the approval needs the reviewer again first: that isn't a merge waiting). A
+    # landing's own review (of its landing PR) is queued after the landing, so that landing counts too (JSW-25).
     latest = (project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key).order_by("-created", "-pk")
               .only("pk", "kind", "outcome", "created").first())
     approved = (not done and latest is not None and latest.kind == "reviewer" and latest.outcome == "approved"
-                and not project.landings.filter(issue_key=key, status="done", created__gt=latest.created).exists())
+                and not project.landings.filter(issue_key=key, status="done")
+                .filter(Q(created__gt=latest.created) | Q(review_run=latest)).exists())
     waiting = "ask" if asking else "approved" if approved and not running else ""
     return {"live": "waiting" if waiting else "running" if running else "", "waiting_on": waiting, "running": running}
 
@@ -126,7 +130,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
 
 
 def active_issues() -> dict:
-    """Every project's issues in flight, grouped: waiting on you, running, the rest."""
+    """Every project's issues in flight, grouped: waiting on you, running, the rest, the quiet ones."""
     found: dict[tuple[int, str], Project] = {}
     instances: dict[tuple[int, str], list[Instance]] = {}
     for instance in Instance.objects.filter(kind="issue").exclude(issue_key="").select_related("project"):
@@ -161,7 +165,8 @@ def active_issues() -> dict:
             "stack": {"n": own[0].n, "state": own[0].state} if own else None,
             "latest_run": ({"kind": latest.kind, "status": latest.status, "created": latest.created}
                            if latest is not None else None),
-            "group": "waiting" if state["waiting_on"] else "running" if state["running"] else "rest",
+            "group": ("waiting" if state["waiting_on"] else "running" if state["running"]
+                      else "quiet" if latest is None and (not own or own[0].state == "no_stack") else "rest"),
             **state,
         })
     # Each group's most recently active first (its latest run), then by key.

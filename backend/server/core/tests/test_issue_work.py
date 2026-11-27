@@ -141,3 +141,41 @@ def test_the_active_page_groups_what_waits_on_you_first_then_what_runs(project, 
     Landing.objects.create(project=project, issue_key="APP-2", worktree_path="/w/worktree-APP-2", branch="b", status="done")
     rows = {r["key"]: r for r in _get("/api/v1/active/").json()["rows"]}
     assert rows["APP-2"]["group"] == "rest"
+
+
+@pytest.mark.django_db
+def test_a_landing_whose_own_review_comes_after_it_ends_the_wait_for_a_merge(project):
+    """JSW-25: with member repos a landing queues the reviewer for its landing PR after the landing row exists, so that
+    review is the issue's latest run, created after the landing: the landing still counts as the merge."""
+    JiraIssue.objects.create(project=project, key="APP-23", status="In Review")
+    _instance(project, "APP-23", "/w/worktree-APP-23", state="stopped")
+    _run(project, "reviewer", "APP-23", outcome="approved")
+    landed = Landing.objects.create(project=project, issue_key="APP-23", worktree_path="/w/worktree-APP-23", branch="b",
+                                    status="running")
+    own = _run(project, "reviewer", "APP-23", outcome="approved")
+    assert own.created > landed.created
+    Landing.objects.filter(pk=landed.pk).update(review_run=own, status="done", finished=timezone.now())
+
+    body = _get("/api/v1/issues/APP-23/work/").json()
+    assert (body["live"], body["waiting_on"]) == ("", "")
+    assert [r["landing_review"] for r in body["runs"]["reviewer"]] == [landed.pk, None]
+    assert {r["key"]: r["group"] for r in _get("/api/v1/active/").json()["rows"]}["APP-23"] == "rest"
+
+    # Another approval after that landing (a new review of new work) waits for a merge again.
+    _run(project, "reviewer", "APP-23", outcome="approved")
+    assert _get("/api/v1/issues/APP-23/work/").json()["waiting_on"] == "approved"
+
+
+@pytest.mark.django_db
+def test_issues_with_no_stack_and_no_run_are_quiet(project):
+    """JSW-25: an old worktree with no ./stack and no run is no work in flight; the page folds those away."""
+    for key in ("APP-1", "APP-2", "APP-3"):
+        JiraIssue.objects.create(project=project, key=key, status="In Review")
+    _instance(project, "APP-1", "/w/worktree-APP-1", state="no_stack")
+    _instance(project, "APP-2", "/w/worktree-APP-2", state="no_stack")
+    _run(project, "executor", "APP-2")
+    _instance(project, "APP-3", "/w/worktree-APP-3", state="absent")  # planned, not run yet: work to come
+
+    rows = {r["key"]: r["group"] for r in _get("/api/v1/active/").json()["rows"]}
+    assert rows == {"APP-2": "rest", "APP-3": "rest", "APP-1": "quiet"}
+    assert [r["key"] for r in _get("/api/v1/active/").json()["rows"]][-1] == "APP-1"

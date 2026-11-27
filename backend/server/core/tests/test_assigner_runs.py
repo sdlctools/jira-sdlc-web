@@ -73,3 +73,48 @@ def test_the_api_plans_for_staff(project, staff):  # noqa: F811
     assert r.status_code == 201 and r.json()["kind"] == "assigner" and r.json()["note"] == "Add a blunder filter."
     body = APIClient().get(url).json()
     assert body["latest"]["id"] == r.json()["id"] and body["latest"]["issue_keys"] == []
+
+
+@pytest.mark.django_db
+def test_an_assigner_run_keeps_only_the_issues_it_created(project, fake_claude, monkeypatch, synced):  # noqa: F811
+    """JSW-25: its report names APP-12 to APP-14, but APP-13 was there before the run (it was only read)."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from core.models import JiraIssue
+
+    before = (timezone.now() - timedelta(days=1)).isoformat(timespec="milliseconds")
+    JiraIssue.objects.create(project=project, key="APP-13", created=before)
+    # Made in the run, as Jira writes the time: kept. APP-14 the sync hasn't seen: kept.
+    monkeypatch.setattr("core.jira_sync.sync_project_jira", lambda _p: JiraIssue.objects.create(
+        project=project, key="APP-12", created=timezone.localtime().strftime("%Y-%m-%dT%H:%M:%S.000%z")))
+    monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+    run = queue_assigner(project, by="s", request="Add a filter for blunders.")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert run.issue_keys == ["APP-12", "APP-14"]
+
+
+@pytest.mark.django_db
+def test_the_data_fix_drops_the_keys_an_old_run_only_named(project):  # noqa: F811
+    """JSW-25's migration: run 53 filed JSW-24 and named JSW-23, which run 46 had filed."""
+    import importlib
+    from datetime import datetime, timezone as tz
+
+    from django.apps import apps
+
+    from core.models import JiraIssue
+
+    fix = importlib.import_module("core.migrations.0022_assigner_runs_keep_what_they_created")
+    at = lambda h, m: datetime(2026, 11, 27, h, m, tzinfo=tz.utc)  # noqa: E731
+    JiraIssue.objects.create(project=project, key="APP-23", created="2026-11-27T15:43:30.000+0200")
+    JiraIssue.objects.create(project=project, key="APP-24", created="2026-11-27T17:16:46.996+0200")
+    filed = Run.objects.create(project=project, kind="assigner", status="done", started=at(13, 42), finished=at(13, 44),
+                               issue_keys=["APP-23"])
+    named = Run.objects.create(project=project, kind="assigner", status="done", started=at(15, 15), finished=at(15, 17),
+                               issue_keys=["APP-24", "APP-23", "APP-99"])
+    fix.keep_what_they_created(apps, None)
+    filed.refresh_from_db()
+    named.refresh_from_db()
+    assert (filed.issue_keys, named.issue_keys) == (["APP-23"], ["APP-24", "APP-99"])

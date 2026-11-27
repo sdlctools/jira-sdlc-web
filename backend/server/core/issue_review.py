@@ -14,7 +14,7 @@ Jira stays the system of record, so nothing here is a lifecycle of its own:
   (``issue comment add --body-file``), read back from its comments. It is information only: nothing in
   the app or the plugin waits for it, and the executor and the reviewer run either way.
 
-Only an issue an assigner run of this project named (``Run.issue_keys``) can be reviewed here.
+Only an issue an assigner run of this project created (``Run.issue_keys``) can be reviewed here.
 """
 
 import json
