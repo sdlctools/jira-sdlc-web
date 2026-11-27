@@ -65,7 +65,7 @@ const instance = (over: Partial<Instance>): Instance => ({
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
   last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null,
   last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], gate: null, created: "2026-11-26T07:00:00Z",
-  retired_at: null, retired_by: "", ops: null, ...over,
+  retired_at: null, retired_by: "", ops: null, read_only: "", ...over,
 });
 
 const executorRun = (over: Partial<SetupRun>): SetupRun => ({
@@ -104,7 +104,7 @@ const INSTANCES: Instances = {
 };
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
 
 const setUp = (staff: boolean, data: Instances = INSTANCES) => {
   signIn(staff);
@@ -361,7 +361,7 @@ describe("the Instances tab", () => {
     setUp(false, { ...INSTANCES, reviewable: ["CTA-1"] });
     vi.mocked(reviewApi.getIssueReview).mockResolvedValue({
       key: "CTA-1", url: "", summary: "A", description: "", kept: [], status: "To Do", type: "Story", updated: "",
-      approval: { by: "ada", at: "2026-11-26T09:30:00Z", author: "Assigner", comment_id: "1" }, roles: { read: "executor", write: "assigner" },
+      approval: { by: "ada", at: "2026-11-26T09:30:00Z", author: "Assigner", comment_id: "1" }, roles: { read: "executor", write: "assigner" }, read_only: "",
     });
     renderApp("/projects/cta/instances");
     await screen.findByTestId("instances");
@@ -658,5 +658,68 @@ describe("the Instances tab", () => {
     vi.mocked(workspace.getInstances).mockRejectedValue(new ApiError(500, "boom"));
     renderApp("/projects/cta/instances");
     expect(await screen.findByTestId("instances-error")).toHaveTextContent("The instances could not be loaded.");
+  });
+});
+
+describe("on an instance (JSW-29)", () => {
+  const COPY = "instance 121 acts only on its own worktree, and this worktree isn't it (/w/worktree-CTA-9): act on it from the main app";
+  const approved = executorRun({ id: 41, kind: "reviewer", outcome: "approved", marker: "APPROVED — ready to merge" });
+  const DATA: Instances = {
+    ...INSTANCES,
+    instances: [
+      instance({ state: "absent", status_exit: 1 }),
+      instance({
+        id: 3, issue_key: "CTA-9", worktree_path: "/w/worktree-CTA-9", branch: "feature/CTA-9-x", n: 48, state: "absent", status_exit: 1,
+        owner: "", read_only: COPY, refusals: { start: COPY, stop: COPY, teardown: COPY, wipe: COPY }, landing_refusal: COPY,
+        last_review: approved,
+      }),
+    ],
+  };
+  const asInstance = () => {
+    setUp(true, DATA);
+    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: "121", own: "/w/worktree-CTA-1" });
+    vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+  };
+
+  it("says it is an instance, and shows another worktree's actions disabled with the hint, not hidden", async () => {
+    asInstance();
+    renderApp("/projects/cta/instances");
+    const banner = await screen.findByTestId("layout-instance-banner");
+    expect(banner).toHaveTextContent("This is instance 121");
+    expect(screen.getByTestId("layout-instance-banner-detail")).toHaveTextContent("/w/worktree-CTA-1");
+
+    // The assigner plans from the main checkout: never on an instance.
+    expect(await screen.findByRole("button", { name: "Plan work…" })).toBeDisabled();
+    expect(screen.getByTestId("assigner-run-copy-hint")).toHaveTextContent("An instance doesn't run the assigner");
+
+    await userEvent.click(screen.getByTestId("instance-CTA-9-summary"));
+    for (const action of ["start", "stop", "teardown", "wipe"]) expect(screen.getByTestId(`instance-CTA-9-${action}`)).toBeDisabled();
+    expect(screen.getByTestId("instance-CTA-9-copy-hint")).toHaveTextContent("This instance's copy: act on it from the main app.");
+    expect(screen.getByTestId("instance-CTA-9-copy-hint")).toHaveAttribute("title", COPY);
+    expect(within(screen.getByTestId("instance-CTA-9-run")).getByRole("button", { name: "Run the executor…" })).toBeDisabled();
+    expect(screen.getByTestId("instance-CTA-9-run-copy-hint")).toBeInTheDocument();
+    // Its reviewer run, still going here: its stop shows disabled too.
+    expect(within(screen.getByTestId("instance-CTA-9-review")).getByRole("button", { name: "Stop the run" })).toBeDisabled();
+    expect(within(screen.getByTestId("instance-CTA-9-merge")).getByRole("button", { name: "Merge…" })).toBeDisabled();
+    expect(screen.getByTestId("instance-CTA-9-merge-copy-hint")).toBeInTheDocument();
+    await expectNoAxeViolations(screen.getByTestId("instance-CTA-9"));
+  });
+
+  it("keeps its own worktree's actions live", async () => {
+    asInstance();
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    expect(screen.getByTestId("instance-CTA-1-start")).toBeEnabled();
+    expect(within(screen.getByTestId("instance-CTA-1-run")).getByRole("button", { name: "Run the executor…" })).toBeEnabled();
+    expect(screen.queryByTestId("instance-CTA-1-copy-hint")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("instance-CTA-1-run-copy-hint")).not.toBeInTheDocument();
+  });
+
+  it("shows nothing of it on the main app", async () => {
+    setUp(true);
+    renderApp("/projects/cta/instances");
+    await screen.findByTestId("instances");
+    expect(screen.queryByTestId("layout-instance-banner")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Plan work…" })).toBeEnabled();
   });
 });

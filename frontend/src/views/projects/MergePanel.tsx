@@ -14,6 +14,7 @@ import { cancelLanding, getMergeCheck, requestLanding } from "../../api/workspac
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
+import InstanceCopyHint from "../shared/InstanceCopyHint";
 import SignInHint from "../shared/SignInHint";
 import { useLoad } from "../shared/useLoad";
 import { LANDING_BADGE, landingLive, REFRESH_NOTE } from "./landingState";
@@ -53,6 +54,9 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
   const approved = review?.outcome === "approved";
   const behind = instance?.behind ?? [];
   const refusal = instance === null ? noInstance : instance.landing_refusal;
+  // An instance's app acts only on its own worktree (JSW-29): another's Merge, cancel and refresh show disabled.
+  const copyReason = instance?.read_only ?? "";
+  const acts = staff && copyReason === "";
   // The check reads GitHub: only for an approved issue whose row is open, and again once its review or landing changes.
   const checkKey = `merge-check:${slug}:${instance?.id ?? 0}:${review?.id ?? 0}:${landing?.id ?? 0}:${landing?.status ?? ""}`;
   // Merged outside the app (by hand on GitHub), as repos.sh gate last read it since the latest run (JSW-25).
@@ -95,7 +99,7 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
                 <Button
                   size="small"
                   startIcon={<SyncRoundedIcon />}
-                  disabled={!staff || asking !== null || lastRun?.status === "queued" || lastRun?.status === "running"}
+                  disabled={!acts || asking !== null || lastRun?.status === "queued" || lastRun?.status === "running"}
                   onClick={() => void act("refresh", () => requestExecutorRun(slug, instance.id, REFRESH_NOTE))}
                   data-testid={`${testId}-refresh`}
                 >
@@ -129,7 +133,7 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
             {offersCancel ? (
               <Button
                 variant="outlined"
-                disabled={!staff || asking !== null}
+                disabled={!acts || asking !== null}
                 onClick={() => void act("cancel", () => cancelLanding(slug, landing.id))}
                 data-testid={`${testId}-cancel`}
               >
@@ -141,7 +145,7 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
                   <Button
                     variant="contained"
                     startIcon={<CallMergeRoundedIcon />}
-                    disabled={!staff || instance === null || refusal !== "" || live || asking !== null}
+                    disabled={!acts || instance === null || refusal !== "" || live || asking !== null}
                     onClick={() => setConfirming(true)}
                     data-testid={`${testId}-merge`}
                   >
@@ -153,6 +157,7 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
           </Stack>
         )}
         {(offersCancel || offersMerge || offersRefresh) && <SignInHint text={t("auth.hint.merge")} testId={`${testId}-sign-in-hint`} />}
+        {(offersCancel || offersMerge || offersRefresh) && <InstanceCopyHint reason={copyReason} testId={`${testId}-copy-hint`} />}
         {refused !== null && (
           <InlineAlert severity="error" title={t("instances.landing.refused")} testId={`${testId}-refused`}>
             <span dir="auto">{refused}</span>

@@ -15,6 +15,7 @@ import { MarkdownText } from "../../design-system/patterns/content";
 import { useIsStaff } from "../auth/AuthProvider";
 import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import { useLoad } from "../shared/useLoad";
+import InstanceCopyHint from "../shared/InstanceCopyHint";
 
 type Refused = { reason: string; text: string };
 const refusal = (cause: unknown): Refused => ({ reason: reviewRefusal(cause) ?? "jira", text: refusalText(cause) });
@@ -83,7 +84,8 @@ type PartProps = { slug: string; issue: IssueReview; onIssue: (issue: IssueRevie
 /** Approved (by whom, when), or not yet; staff can approve. It gates nothing, and says so. */
 function Approval({ slug, issue, onIssue }: PartProps) {
   const { t, i18n } = useTranslation();
-  const staff = useIsStaff();
+  // An instance writes only its own worktree's issue (JSW-29): the others read as they do without staff.
+  const staff = useIsStaff() && issue.read_only === "";
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<Refused | null>(null);
   const approval = issue.approval;
@@ -132,7 +134,8 @@ function Approval({ slug, issue, onIssue }: PartProps) {
 /** The summary and the description (Markdown) — staff edit them and save to Jira; others read them. */
 function ReviewForm({ slug, issue, onIssue }: PartProps) {
   const { t } = useTranslation();
-  const staff = useIsStaff();
+  // An instance writes only its own worktree's issue (JSW-29): the others read as they do without staff.
+  const staff = useIsStaff() && issue.read_only === "";
   const [summary, setSummary] = useState(issue.summary);
   const [description, setDescription] = useState(issue.description);
   const [preview, setPreview] = useState(!staff);
@@ -177,7 +180,8 @@ function ReviewForm({ slug, issue, onIssue }: PartProps) {
       <Typography variant="h6" component="h2" id="issue-review-edit-title">
         {staff ? t("issueReview.editTitle") : t("issueReview.readTitle")}
       </Typography>
-      {!staff && <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="issue-review-staff-only">{t("issueReview.staffOnly")}</Typography>}
+      {!staff && issue.read_only === "" && <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="issue-review-staff-only">{t("issueReview.staffOnly")}</Typography>}
+      <InstanceCopyHint reason={issue.read_only} text={t("issueReview.refusal.instance")} testId="issue-review-copy-hint" />
       {staff && (
         <>
           <TextInputField

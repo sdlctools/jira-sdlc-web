@@ -29,12 +29,12 @@ const PROJECT = { id: 1, slug: "cta", name: "Chess trainer", jira_key: "CTA", ji
 const ISSUE: IssueReview = {
   key: "CTA-300", url: "https://cta.atlassian.net/browse/CTA-300", summary: "Blunder filter",
   description: "## Goal\n\nFilter **blunders** on the board.", kept: [], status: "To Do", type: "Story",
-  updated: "2026-11-26T20:00:00.000+0200", approval: null, roles: { read: "executor", write: "assigner" },
+  updated: "2026-11-26T20:00:00.000+0200", approval: null, roles: { read: "executor", write: "assigner" }, read_only: "",
 };
 const URL = "/projects/cta/issues/CTA-300";
 
 const setUp = (staff: boolean, issue: IssueReview = ISSUE) => {
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(reviewApi.getIssueReview).mockResolvedValue(issue);
@@ -61,6 +61,15 @@ describe("an issue's review", () => {
     expect(screen.queryByTestId("issue-review-approve")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "The project's instances" })).toHaveAttribute("href", "/projects/cta/instances");
     await expectNoAxeViolations(document.documentElement);
+  });
+
+  it("is read only on an instance, for an issue that isn't its own worktree's, staff or not (JSW-29)", async () => {
+    setUp(true, { ...ISSUE, read_only: "instance 121 writes to Jira only for its own worktree's issue" });
+    renderApp(URL);
+    expect(await screen.findByTestId("issue-review-copy-hint")).toHaveTextContent("edit and approve it from the main app");
+    expect(screen.queryByTestId("issue-review-staff-only")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-review-summary-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-review-approve")).not.toBeInTheDocument();
   });
 
   it("saves only what staff changed, with what the edit started from, and shows what Jira then holds", async () => {

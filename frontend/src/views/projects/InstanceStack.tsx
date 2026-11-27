@@ -15,6 +15,7 @@ import { getInstanceOpLog, requestInstanceOp } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { KeyValueList } from "../../design-system/components/lists";
+import InstanceCopyHint from "../shared/InstanceCopyHint";
 import SignInHint from "../shared/SignInHint";
 import { opLive, type When } from "./instanceState";
 
@@ -99,6 +100,7 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
           })}
         </Stack>
         <SignInHint text={t("auth.hint.stack")} testId={`${testId}-sign-in-hint`} />
+        <InstanceCopyHint reason={instance.read_only} testId={`${testId}-copy-hint`} />
         {refused !== null && (
           <InlineAlert severity="error" title={t("instances.op.refused")} testId={`${testId}-op-refused`}>
             <span dir="auto">{refused}</span>

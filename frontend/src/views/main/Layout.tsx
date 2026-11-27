@@ -18,6 +18,7 @@ import { AuthContext } from '../auth/AuthProvider';
 import { visuallyHidden } from '../../design-system/components/a11y';
 import ColorModeIconDropdown from '../../theme/ColorModeIconDropdown';
 import LanguageSwitch from '../../theme/LanguageSwitch';
+import InstanceBanner from './InstanceBanner';
 import SideBar from './Sidebar';
 import { Footer } from './Footer';
 import { useShellCompact } from './shellCompact';
@@ -415,6 +416,7 @@ const DefaultLayout = () => {
                                 {heading}
                             </Box>
                         )}
+                        <Box sx={{ mb: 2, '&:empty': { display: 'none' } }}><InstanceBanner /></Box>
                         <Outlet />
                     </Box>
                 </Box>

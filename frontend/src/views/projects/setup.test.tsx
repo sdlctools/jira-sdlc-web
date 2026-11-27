@@ -47,8 +47,8 @@ import { PROJECT_PROFILES } from "../../test/profiles";
 import { CHECK_POLL_MS } from "./SetupChecklist";
 import { ACTION_POLL_MS } from "./useSetupAction";
 
-const STAFF = { authenticated: true, username: "ada", is_staff: true };
-const ANON = { authenticated: false, username: "", is_staff: false };
+const STAFF: authApi.Session = { authenticated: true, username: "ada", is_staff: true, instance: null, own: null };
+const ANON = { authenticated: false, username: "", is_staff: false, instance: null, own: null };
 
 const PROJECT: Project = {
   id: 1, slug: "demo", name: "Demo", repo_path: "/src/demo", jira_key: "DEM", jira_url: "", statuses: [], kind: "single",
@@ -87,6 +87,7 @@ const SETUP: Setup = {
   checkout_present: true,
   jst_present: true,
   plugin_problem: null,
+  read_only: "",
   check: CHECK,
   actions: { base_branch: null, workflow_trial: null },
   runs: { survey: null, stack: null, history: [] },
@@ -132,6 +133,17 @@ describe("the Setup tab", () => {
     arrange(ANON);
     renderApp("/projects/demo/setup");
     expect(await screen.findByTestId("setup-read-only")).toBeInTheDocument();
+    expect(screen.queryByTestId("setup-run-check")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("setup-secrets-save")).not.toBeInTheDocument();
+    expect(screen.getByTestId("setup-secret-JIRA_EXECUTOR_TOKEN-input")).toBeDisabled();
+  });
+
+  it("is read-only on an instance's copy of a project, staff or not, the profiles excepted (JSW-29)", async () => {
+    arrange({ ...STAFF, instance: "121", own: "/w/worktree-DEM-1" }, { ...SETUP, read_only: "instance 121 acts only on its own worktree" });
+    renderApp("/projects/demo/setup");
+    const copy = await screen.findByTestId("setup-instance-copy");
+    expect(copy).toHaveTextContent("This instance's copy of the project");
+    expect(screen.queryByTestId("setup-read-only")).not.toBeInTheDocument(); // staff are signed in: that isn't why
     expect(screen.queryByTestId("setup-run-check")).not.toBeInTheDocument();
     expect(screen.queryByTestId("setup-secrets-save")).not.toBeInTheDocument();
     expect(screen.getByTestId("setup-secret-JIRA_EXECUTOR_TOKEN-input")).toBeDisabled();
