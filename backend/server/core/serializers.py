@@ -57,12 +57,13 @@ class InstanceSerializer(serializers.ModelSerializer):
     last_landing = serializers.SerializerMethodField()
     landing_refusal = serializers.SerializerMethodField()
     behind = serializers.SerializerMethodField()
+    gate = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review",
-                  "issue", "last_landing", "landing_refusal", "behind", "created"]
+                  "issue", "last_landing", "landing_refusal", "behind", "gate", "created"]
 
     def _light(self, obj) -> bool:
         """The issue view's read (JSW-23) gives the costly fields to the instance it shows only (``full_ids``)."""
@@ -80,6 +81,16 @@ class InstanceSerializer(serializers.ModelSerializer):
         from .landing import refusal
 
         return None if self._light(obj) else refusal(obj)
+
+    def get_gate(self, obj):
+        """``repos.sh gate``'s last answer here (JSW-25), null when never read; ``merged``: it read merged after the
+        worktree's latest run, so its PRs landed (by the app or by hand) and Merge isn't offered."""
+        from .landing import merged_by_gate
+
+        if obj.gate_read_at is None:
+            return None
+        return {"phase": obj.gate_phase, "reason": obj.gate_reason, "read_at": obj.gate_read_at,
+                "merged": merged_by_gate(obj)}
 
     def get_behind(self, obj):
         """The landed base tips its branch doesn't contain (JSW-21), read locally: ``[{repo, base, key, sha}]``."""

@@ -55,7 +55,7 @@ const instance = (over: Partial<IssueInstance>): IssueInstance => ({
   conflicts: [], urls: { "web app": "http://10.231.58.1:8790" }, checked_at: "2026-11-26T08:00:00Z", last_op: null,
   refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" },
   last_run: null, last_review: null, issue: { status: "In Review", done: false }, last_landing: null,
-  landing_refusal: "", behind: [], created: "2026-11-26T07:00:00Z", ...over,
+  landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", ...over,
 });
 
 const landing = (over: Partial<Landing>): Landing => ({
@@ -286,6 +286,18 @@ describe("the issue view", () => {
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
     expect(screen.getByRole("heading", { level: 2, name: /הרצה 8/ })).toBeInTheDocument();
     expect(screen.getByTestId("issue-executor-row-5-summary").querySelector('[dir="ltr"]')).not.toBeNull();
+  });
+
+  it("says an issue merged by hand is merged, and offers no Merge, from the gate's last answer (JSW-25)", async () => {
+    const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-27T16:00:00Z", merged: true };
+    const reviewer = [run({ id: 9, kind: "reviewer", outcome: "approved", marker: "APPROVED", issue_key: "JSW-20", instance: 4 })];
+    setUp(true, { ...LIVE, instances: [instance({ gate, landing_refusal: "already merged: repos.sh gate reads merged (PR merged)" })],
+      runs: { ...LIVE.runs, reviewer } });
+    renderApp("/issues/JSW-20/landing");
+    expect(await screen.findByTestId("issue-merge-merged-by-gate")).toHaveTextContent("Its pull requests are merged");
+    expect(screen.queryByRole("button", { name: "Merge…" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-live")).not.toBeInTheDocument();
+    expect(workspace.getMergeCheck).not.toHaveBeenCalled(); // known merged: GitHub isn't asked again
   });
 
   it("drives a live issue's stack from its Stack tab, with the instance picked between its two", async () => {

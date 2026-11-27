@@ -102,8 +102,14 @@ export type Instance = {
   landing_refusal: string;
   /** The landed base tips its branch doesn't contain: it is behind (JSW-21). */
   behind: BehindTip[];
+  /** `repos.sh gate`'s last answer in its worktree (JSW-25), kept where the gate is read (the merge check, a landing);
+   * null when never read. `merged`: it read merged since the worktree's latest run, so its PRs landed (by the app or
+   * by hand on GitHub) and Merge isn't offered. */
+  gate: InstanceGate | null;
   created: string;
 };
+
+export type InstanceGate = { phase: string; reason: string; read_at: string; merged: boolean };
 
 /**
  * An instance as the issue view's read gives it (JSW-23): the instance it shows carries `behind` and

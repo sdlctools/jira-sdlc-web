@@ -496,3 +496,64 @@ def test_a_claim_that_raises_on_a_row_no_longer_queued_raises_again(project, gh,
     with pytest.raises(RuntimeError, match="went away"):
         run_landing(landing.pk)
     assert Landing.objects.get(pk=landing.pk).status == "running"
+
+
+@pytest.mark.django_db
+def test_an_issue_merged_outside_the_app_isnt_offered_merge_once_the_gate_says_merged(project, gh, staff):  # noqa: F811
+    """JSW-25: JSW-24 was merged by hand on GitHub, so the app had no landing of it: its row offered Merge and the
+    issue read "approved, not merged yet". The gate, read where it is read anyway (the merge check), says merged."""
+    one = _row(project, "DEM-1")
+    JiraIssue.objects.create(project=project, key="DEM-1", status="In Review")
+    _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # merged on GitHub, by hand
+    _approve(one)
+    base = f"/api/v1/projects/demo/instances/{one.pk}"
+    # Before the gate is read, the app can't know: the approval waits for a merge.
+    assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == "approved"
+    row = next(i for i in staff.get("/api/v1/projects/demo/instances/").json()["instances"] if i["issue_key"] == "DEM-1")
+    assert (row["gate"], row["landing_refusal"]) == (None, "")
+    calls = len((gh / "log").read_text().splitlines()) if (gh / "log").exists() else 0
+
+    check = staff.get(f"{base}/merge-check/").json()
+    assert (check["phase"], check["reason"]) == ("merged", "PR merged")
+    assert check["refusal"] == "already merged: repos.sh gate reads merged (PR merged)"
+    one.refresh_from_db()
+    assert (one.gate_phase, one.gate_reason) == ("merged", "PR merged") and one.gate_read_at is not None
+
+    row = next(i for i in staff.get("/api/v1/projects/demo/instances/").json()["instances"] if i["issue_key"] == "DEM-1")
+    assert row["gate"]["phase"] == "merged" and row["gate"]["merged"] is True
+    assert row["landing_refusal"].startswith("already merged")
+    refused = staff.post(f"{base}/landings/", {}, format="json")
+    assert refused.status_code == 409 and refused.json()["error"] == "already merged: repos.sh gate reads merged (PR merged)"
+    with pytest.raises(LandingRefused, match="already merged"):
+        queue_landing(one, by="s")
+    work = staff.get("/api/v1/issues/DEM-1/work/").json()
+    assert (work["live"], work["waiting_on"]) == ("", "")
+    assert {r["key"]: r["group"] for r in staff.get("/api/v1/active/").json()["rows"]}["DEM-1"] == "rest"
+    # Reading the instances, the issue and the Active page ran no gate and called no GitHub.
+    assert (len((gh / "log").read_text().splitlines()) if (gh / "log").exists() else 0) == calls
+    assert Landing.objects.count() == 0
+
+    # The instances' sync keeps it.
+    sync_project_instances(project)
+    one.refresh_from_db()
+    assert one.gate_phase == "merged"
+
+    # New work after it (an executor run, a new approval): that read was about the earlier work, so Merge is offered.
+    Run.objects.create(project=project, kind="executor", status="done", checkout_path=one.worktree_path,
+                       issue_key="DEM-1", finished=timezone.now())
+    _approve(one)
+    one.refresh_from_db()
+    assert landings.merged_by_gate(one) is False and landings.refusal(one) == ""
+    assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == "approved"
+
+
+@pytest.mark.django_db
+def test_a_landing_keeps_the_gates_last_answer_on_the_instance(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    assert _land(one).status == "done"
+    one.refresh_from_db()
+    assert (one.gate_phase, one.gate_reason) == ("merged", "PR merged")
+    with pytest.raises(LandingRefused, match="already merged: repos.sh gate reads merged"):
+        queue_landing(one, by="s")

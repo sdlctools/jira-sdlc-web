@@ -359,6 +359,8 @@ const he: typeof en = {
     landing: {
       title: "מיזוג",
       notApproved: "המיזוג אפשרי אחרי שפסק הדין האחרון של הסוקר כאן הוא APPROVED.",
+      mergedByGate: "מוזגה",
+      mergedByGateLine: "בקשות המשיכה שלה מוזגו (repos.sh gate, נקרא {{when}}): אין כאן עוד מה למזג.",
       merge: "מזגו…",
       cancel: "בטלו את השילוב",
       refused: "לא עכשיו",

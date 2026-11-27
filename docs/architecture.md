@@ -156,7 +156,11 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   whether it changes `.jst/`, `stack`, `stack.d/` or `.github/workflows/` (`gh.sh pr view --json files`), and its size.
   Once landed, each merged PR's base tip is recorded; another worktree whose branch (root, or a member on a branch)
   doesn't contain the latest tip shows **behind**, with a refresh by an executor run. A queued landing can be
-  cancelled; one that has started merging runs to its end.
+  cancelled; one that has started merging runs to its end. "Merged" is the gate's word, not only the app's (JSW-25):
+  the gate's last phase is kept on the instance wherever it is read anyway (the merge check when the row opens, each
+  round of a landing; never on a poll, it calls GitHub), and a `merged` read since the worktree's latest run means
+  the PRs landed, through the app or by hand on GitHub: no Merge is offered (a landing is refused with that reason),
+  and the issue isn't "approved, not merged yet".
 - **The issue view and Active** (JSW-23, `core/issue_work.py`): an issue's work is reached by its key, not through its
   project's instance. `/issues/<KEY>/<tab>` (Overview, Description, Assigner, Executor, Reviewer, Stack, Landing,
   Conversations) reads one endpoint, `GET issues/<KEY>/work/`, which finds the issue's runs by `Run.issue_key` (the
@@ -433,4 +437,5 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-24 | Setup outputs land as a branch + PR to `development` |
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
 | 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced |
+| 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run |
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |

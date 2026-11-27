@@ -247,6 +247,7 @@ def read_project_instances(project: Project) -> list[Seen]:
 
 
 FIELDS = ("branch", "issue_key", "n", "state", "owner", "home", "status_exit", "status_text", "conflicts")
+GATE_FIELDS = ("gate_phase", "gate_reason", "gate_read_at")
 
 
 def sync_project_instances(project: Project) -> dict:
@@ -260,14 +261,20 @@ def sync_project_instances(project: Project) -> dict:
         for s in seen:
             row = rows.pop(s.worktree_path, None)
             before = row.state if row is not None else None
+            moved = False
             if row is None:
                 row = Instance(project=project, kind="issue", worktree_path=s.worktree_path)
+            elif row.branch != s.branch:
+                # Another branch in the same worktree: the gate's last answer was about the old one (JSW-25).
+                row.gate_phase, row.gate_reason, row.gate_read_at, moved = "", "", None, True
             for name in FIELDS:
                 setattr(row, name, getattr(s, name))
             if row.state != "running":
                 row.urls = {}  # a start's URLs hold only while it runs
             row.checked_at = now
-            row.save()
+            # Only what the sync owns: a gate read (the merge check, a landing) may land meanwhile, and is kept.
+            owned = [*FIELDS, "urls", "checked_at", *(GATE_FIELDS if moved else ())]
+            row.save(update_fields=None if row.pk is None else owned)
             if before != row.state:
                 events.append(("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state}))
         for row in rows.values():

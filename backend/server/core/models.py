@@ -110,6 +110,9 @@ class Instance(models.Model):
 
     ``conflicts`` are ``{"kind": "shares_n", "with": [keys]}`` (another worktree of the project
     maps to the same N) and ``{"kind": "held", "with": path}`` (N's owner is another checkout).
+
+    ``gate_*`` is the plugin's ``repos.sh gate`` as last read in the worktree (``core.landing.remember_gate``): the
+    sync leaves it alone, and clears it when the worktree's branch changes.
     """
 
     KINDS = [("issue", "issue worktree"), ("playground", "playground")]
@@ -131,6 +134,11 @@ class Instance(models.Model):
     urls = models.JSONField(default=dict, blank=True, help_text="from ./stack start's last line (slice 5b)")
     checked_at = models.DateTimeField()
     created = models.DateTimeField(auto_now_add=True)
+    # ``repos.sh gate``'s last answer in this worktree (JSW-25), kept where it was read anyway (the merge check, a
+    # landing's rounds), never on a poll (it calls GitHub). ``merged`` says the issue's PRs landed, by the app or not.
+    gate_phase = models.CharField(max_length=20, blank=True, help_text="repos.sh gate's phase= when last read")
+    gate_reason = models.CharField(max_length=500, blank=True)
+    gate_read_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["project", "n", "worktree_path"]

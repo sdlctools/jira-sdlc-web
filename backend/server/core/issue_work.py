@@ -12,7 +12,8 @@ instance it shows (the newest, or the one asked for) gets ``InstanceSerializer``
 
 The Active page (``GET active/``) lists every project's issues in flight: an issue with an instance whose Jira status
 isn't its project's Done, and any issue with a run, op or landing queued or running. They come in four groups:
-waiting on you (a run's question or permission, a reviewer-approved issue not merged yet), running, the rest, and the
+waiting on you (a run's question or permission, a reviewer-approved issue not merged yet: no landing of it done, and
+``repos.sh gate`` not read as merged since), running, the rest, and the
 quiet ones: no stack and no run, nothing going (an old worktree whose issue never left review), which the page folds
 away (JSW-25).
 """
@@ -61,12 +62,15 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
                or project.landings.filter(issue_key=key, status__in=LIVE).exists())
     # Approved and not merged yet: the issue's latest worktree run is an approving review, and no landing of it is
     # done since (an executor run after the approval needs the reviewer again first: that isn't a merge waiting). A
-    # landing's own review (of its landing PR) is queued after the landing, so that landing counts too (JSW-25).
+    # landing's own review (of its landing PR) is queued after the landing, so that landing counts too (JSW-25). Nor
+    # is it waiting when repos.sh gate, read since the approval, says merged: merged by hand, outside the app.
     latest = (project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key).order_by("-created", "-pk")
               .only("pk", "kind", "outcome", "created").first())
     approved = (not done and latest is not None and latest.kind == "reviewer" and latest.outcome == "approved"
                 and not project.landings.filter(issue_key=key, status="done")
-                .filter(Q(created__gt=latest.created) | Q(review_run=latest)).exists())
+                .filter(Q(created__gt=latest.created) | Q(review_run=latest)).exists()
+                and not Instance.objects.filter(pk__in=instance_ids, gate_phase="merged",
+                                                gate_read_at__gt=latest.created).exists())
     waiting = "ask" if asking else "approved" if approved and not running else ""
     return {"live": "waiting" if waiting else "running" if running else "", "waiting_on": waiting, "running": running}
 

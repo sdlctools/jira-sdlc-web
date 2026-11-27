@@ -366,6 +366,8 @@ const en = {
     landing: {
       title: "Merge",
       notApproved: "Merge comes once the reviewer's latest verdict here is APPROVED.",
+      mergedByGate: "Merged",
+      mergedByGateLine: "Its pull requests are merged (repos.sh gate, read {{when}}): nothing left to merge here.",
       merge: "Merge…",
       cancel: "Cancel the landing",
       refused: "Not now",
