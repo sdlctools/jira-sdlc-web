@@ -385,7 +385,7 @@ describe("the workflow trial (jst-install 3d)", () => {
 const run = (over: Partial<SetupRun> = {}): SetupRun => ({
   id: 41, kind: "survey", status: "running", requested_by: "ada", note: "", created: "2026-11-25T09:00:00Z",
   started: "2026-11-25T09:00:02Z", finished: null, session_id: "1b2c", exit_code: null, outcome: "", marker: "", pr_url: "",
-  cost_usd: null, error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "", instance: null, issue_keys: [], profile: null, model: "", effort: "", ...over,
+  cost_usd: null, error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "", instance: null, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...over,
 });
 
 const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100, asks: RunAsk[] = []): RunStream => ({

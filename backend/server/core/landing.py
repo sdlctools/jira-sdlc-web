@@ -6,7 +6,9 @@ runs a project's landings one at a time, in the order they were queued (the ``la
 ``jsw/project`` tag, ``pipeline/dagster.yaml``), and once one lands, the project's other worktrees show
 whether their branch is behind the new base, with a refresh by an executor run.
 
-**Queue** (``queue_landing``): only while the worktree's latest reviewer run is approved
+**Queue** (``queue_landing``): never for an issue ``repos.sh gate`` last read as ``merged`` since the worktree's latest
+run (JSW-25: its PRs were merged by hand on GitHub, or by an earlier landing), and only while the worktree's latest
+reviewer run is approved
 (``Run.outcome``) and no executor run came after it (it may have pushed code the reviewer didn't see),
 no skill run or wipe holds the worktree, no landing of the issue is live, and the issue has no sub-tasks
 (multistep landings aren't designed yet; the sub-tasks are read from the Jira read model, ``JiraIssue``).
@@ -25,6 +27,9 @@ round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts o
 It stops at the first failure, with its reason (``error``); ``steps`` records each one. A claim that raises
 fails the row at once with its error (JSW-24), rather than leaving it queued for liveness. Once it has landed,
 ``tips`` holds each merged PR's base tip (``gh.sh api repos/<slug>/branches/<base>``).
+
+**The gate's last answer** (``remember_gate``) is kept on the instance wherever the gate is read anyway (the merge
+check, each round of a landing), never on a poll (it calls GitHub). It is how the app knows an issue merged outside it.
 
 **Before merging** (``merge_check``, read on request when the row asks): what the manager's gate (S4) will
 check, shown, never enforced here: the reviewer's verdict, each open PR's checks (``gh.sh pr checks
@@ -153,7 +158,30 @@ def read_gate(worktree: str, branch: str) -> dict:
     return gate
 
 
+def remember_gate(instance_id: int | None, gate: dict) -> None:
+    """Keep the gate's answer on the instance (JSW-25): its phase, reason and when it was read."""
+    if instance_id is not None:
+        Instance.objects.filter(pk=instance_id).update(
+            gate_phase=gate["phase"][:20], gate_reason=gate.get("reason", "")[:500], gate_read_at=timezone.now())
+
+
 # --- what an issue allows -----------------------------------------------------------------------
+
+
+def latest_worktree_run(instance: Instance) -> Run | None:
+    from .setup_runs import WORKTREE_KINDS
+
+    return (instance.project.runs.filter(kind__in=WORKTREE_KINDS, checkout_path=instance.worktree_path)
+            .order_by("-created", "-pk").first())
+
+
+def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
+    """The gate last read ``merged`` here, after the worktree's latest run (``latest``, read when not given): the
+    issue's PRs landed, by a landing of the app or by hand. A read before that run is about earlier work."""
+    if instance.gate_phase != "merged" or instance.gate_read_at is None:
+        return False
+    latest = latest if latest is not None else latest_worktree_run(instance)
+    return latest is None or instance.gate_read_at > latest.created
 
 
 def latest_review(instance: Instance) -> Run | None:
@@ -181,6 +209,9 @@ def refusal(instance: Instance) -> str:
         return "a wipe of this worktree is under way"
     if JiraIssue.objects.filter(project=instance.project, parent_key=instance.issue_key).exists():
         return f"{instance.issue_key} has sub-tasks: landing a multistep issue from the app isn't designed yet"
+    latest = latest_worktree_run(instance)
+    if merged_by_gate(instance, latest):
+        return f"already merged: repos.sh gate reads merged ({instance.gate_reason or 'no reason given'})"
     review = latest_review(instance)
     if review is None:
         return "the reviewer hasn't run in this worktree"
@@ -189,8 +220,6 @@ def refusal(instance: Instance) -> str:
         return f"the reviewer's latest verdict isn't APPROVED ({verdict}, run {review.pk})"
     # The approval covers the code the reviewer saw: any executor run after it (a refresh, a fix) may have
     # pushed commits it didn't, whatever that run's outcome.
-    latest = (instance.project.runs.filter(kind__in=WORKTREE_KINDS, checkout_path=instance.worktree_path)
-              .order_by("-created", "-pk").first())
     if latest is not None and latest.pk != review.pk:
         return (f"an executor run since the approval (run {latest.pk}, after reviewer run {review.pk}): "
                 "re-run the reviewer")
@@ -339,6 +368,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
     reviewed = False
     for _ in range(MAX_ROUNDS):
         gate = read_gate(landing.worktree_path, landing.branch)
+        remember_gate(landing.instance_id, gate)
         phase, reason = gate["phase"], gate.get("reason", "")
         progress.step("gate", f"{phase}: {reason}")
         opens = [row for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
@@ -460,16 +490,19 @@ def merge_check(instance: Instance) -> dict:
     from .setup_runs import payload
 
     review_run = latest_review(instance)
-    answer = {"refusal": refusal(instance), "review": payload(review_run), "phase": "", "reason": "", "prs": [],
-              "error": ""}
+    answer = {"refusal": "", "review": payload(review_run), "phase": "", "reason": "", "prs": [], "error": ""}
     if not instance.branch or not os.path.isdir(instance.worktree_path):
-        answer["error"] = "its worktree is gone"
+        answer["refusal"], answer["error"] = refusal(instance), "its worktree is gone"
         return answer
     try:
         gate = read_gate(instance.worktree_path, instance.branch)
     except LandingError as exc:
-        answer["error"] = str(exc)
+        answer["refusal"], answer["error"] = refusal(instance), str(exc)
         return answer
+    # Kept (JSW-25): a ``merged`` here is how the app learns the issue merged outside it, and the refusal says so.
+    remember_gate(instance.pk, gate)
+    instance.refresh_from_db(fields=["gate_phase", "gate_reason", "gate_read_at"])
+    answer["refusal"] = refusal(instance)
     answer["phase"], answer["reason"] = gate["phase"], gate.get("reason", "")
     for row in gate["rows"]:
         if row["state"] != "OPEN" or row["number"] is None:

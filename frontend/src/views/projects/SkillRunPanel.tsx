@@ -14,6 +14,7 @@ import type { SetupRun } from "../../api/setup";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
+import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
 import RunProfileField, { RunCostText, RunProfileText } from "./RunProfileField";
@@ -54,12 +55,20 @@ type Props = {
   texts: SkillRunTexts;
   /** The skill's role: its project default profile applies unless staff pick another for the run (JSW-20). */
   role: ProfileRole;
+  /** A staff user is signed in: without one the actions are shown disabled, with a sign-in hint (JSW-25). */
   staff: boolean;
+  /** The run is history here (an earlier run on the issue view, or no worktree to run in): no action is offered. */
+  readOnly?: boolean;
+  /** `false` inside a row that already names the run and its state (the issue view's runs): no title, no badge. */
+  heading?: boolean;
   /** Why a new run can't start now, said on the disabled button ("" = it can). */
   blocked?: string;
   /** A new run starts from this panel (the default); `false` where only the shown run is followed (the issue view's
    * assigner run: its project plans work, an issue doesn't). */
   startable?: boolean;
+  /** How the run's input reads, when it is more than a line of text (the assigner's request, in Markdown); a
+   * follow-up's changes stay text. Absent: `texts.noteShown`. */
+  renderNote?: (note: string, testId: string) => ReactNode;
   /** What the run made, under its meta (the assigner's issues). */
   result?: (run: SetupRun) => ReactNode;
   onChanged: () => void;
@@ -73,7 +82,9 @@ type Props = {
  * (a run that resumes its session: changes for the executor, a reply for the assigner). The skill does the work; when a
  * run starts and when it ends, `onChanged` refreshes the screen (the server has read back what it did by then).
  */
-export default function SkillRunPanel({ slug, initial, source, texts, role, staff, blocked = "", startable = true, result, onChanged, headingLevel = "h4", testId }: Props) {
+export default function SkillRunPanel({
+  slug, initial, source, texts, role, staff, readOnly = false, heading = true, blocked = "", startable = true, renderNote, result, onChanged, headingLevel = "h4", testId,
+}: Props) {
   const { t, i18n } = useTranslation();
   const follow = useRun(slug, initial, source);
   const { run, entries, asks, live, error, busy, start, cancel, answer, revise } = follow;
@@ -104,12 +115,24 @@ export default function SkillRunPanel({ slug, initial, source, texts, role, staf
   };
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const why = blocked;
+  // Which actions this run offers; without staff they show disabled, the hint under them saying why.
+  const offers = {
+    cancel: !readOnly && live,
+    revise: !readOnly && !live && run !== null && run.revisable,
+    start: !readOnly && !live && startable,
+  };
+  const off = !staff || busy;
 
   return (
-    <Box role="group" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ borderTop: 1, borderColor: "divider", pt: 1.5 }}>
+    <Box
+      role="group"
+      {...(heading ? { "aria-labelledby": `${testId}-title` } : { "aria-label": texts.title })}
+      data-testid={testId}
+      sx={heading ? { borderTop: 1, borderColor: "divider", pt: 1.5 } : undefined}
+    >
       <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap", mb: 0.5 }}>
-        <Typography variant="subtitle2" component={headingLevel} id={`${testId}-title`}>{texts.title}</Typography>
-        {run !== null && (
+        {heading && <Typography variant="subtitle2" component={headingLevel} id={`${testId}-title`}>{texts.title}</Typography>}
+        {heading && run !== null && (
           <StateBadge
             state={waiting ? "waiting" : RUN_STATE[run.status]}
             label={waiting ? t("setup.runs.waitingForYou") : t(`setup.runs.status.${run.status}`)}
@@ -118,25 +141,28 @@ export default function SkillRunPanel({ slug, initial, source, texts, role, staf
           />
         )}
         <Box sx={{ flexGrow: 1 }} />
-        {staff && live && (
-          <Button size="small" variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={busy} data-testid={`${testId}-cancel`}>
+        {offers.cancel && (
+          <Button size="small" variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={off} data-testid={`${testId}-cancel`}>
             {t("setup.runs.cancel")}
           </Button>
         )}
-        {staff && !live && run !== null && run.revisable && (
-          <Button size="small" variant="outlined" startIcon={<EditNoteRoundedIcon />} onClick={() => setRevising(true)} disabled={busy} data-testid={`${testId}-revise`}>
+        {offers.revise && (
+          <Button size="small" variant="outlined" startIcon={<EditNoteRoundedIcon />} onClick={() => setRevising(true)} disabled={off} data-testid={`${testId}-revise`}>
             {texts.revise}
           </Button>
         )}
-        {staff && !live && startable && (
+        {offers.start && (
           <Box component="span" title={why || undefined}>
-            <Button size="small" variant="outlined" startIcon={<PlayArrowRoundedIcon />} onClick={() => setAsking(true)} disabled={busy || why !== ""} data-testid={`${testId}-run`}>
+            <Button size="small" variant="outlined" startIcon={<PlayArrowRoundedIcon />} onClick={() => setAsking(true)} disabled={off || why !== ""} data-testid={`${testId}-run`}>
               {texts.run}
             </Button>
           </Box>
         )}
       </Stack>
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{texts.intro}</Typography>
+      {(offers.cancel || offers.revise || offers.start || (!readOnly && asks.some((a) => a.status === "pending"))) && (
+        <Box sx={{ mb: 1 }}><SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} /></Box>
+      )}
+      {heading && <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{texts.intro}</Typography>}
       {error !== null && (
         <InlineAlert severity="error" title={t("setup.runs.refused")} testId={`${testId}-refused`}>
           <span dir="auto">{error}</span>
@@ -157,7 +183,10 @@ export default function SkillRunPanel({ slug, initial, source, texts, role, staf
           {run.revises !== null && (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
           )}
-          {run.note !== "" && (
+          {run.note !== "" && run.revises === null && renderNote !== undefined && (
+            <Box data-testid={`${testId}-note`}>{renderNote(run.note, `${testId}-note-text`)}</Box>
+          )}
+          {run.note !== "" && (run.revises !== null || renderNote === undefined) && (
             <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }} data-testid={`${testId}-note`}>
               {run.revises !== null ? t("setup.runs.changesShown", { note: run.note }) : texts.noteShown(run.note)}
             </Typography>
@@ -174,7 +203,7 @@ export default function SkillRunPanel({ slug, initial, source, texts, role, staf
               <span dir="auto">{run.error}</span>
             </InlineAlert>
           )}
-          <RunAsks asks={asks} staff={staff} onAnswer={answer} placed={placed} testId={`${testId}-asks`} />
+          <RunAsks asks={asks} staff={staff && !readOnly} onAnswer={answer} placed={placed} testId={`${testId}-asks`} />
           <Box sx={{ maxHeight: 560, overflowY: "auto" }}>
             <TranscriptView
               entries={entries}
@@ -222,7 +251,8 @@ export default function SkillRunPanel({ slug, initial, source, texts, role, staf
         onClose={() => setRevising(false)}
         onSubmit={() => {
           setRevising(false);
-          void revise(changes.trim());
+          // The issue view lists its runs: it reads again, so the revision gets its own row.
+          void revise(changes.trim()).then(onChanged);
           setChanges("");
         }}
         title={texts.reviseTitle}

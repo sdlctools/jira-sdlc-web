@@ -48,7 +48,7 @@ import os
 import re
 import sys
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from django.conf import settings
@@ -58,7 +58,7 @@ from django.utils import timezone
 from . import asks, instances, liveness, profiles, statuscheck, transcript, worker_proc
 from .events import emit
 from .safe_git import safe_git
-from .models import Project, Run
+from .models import JiraIssue, Project, Run
 
 COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor",
             "assigner": "/jira-sdlc:jira-task-assigner", "reviewer": "/jira-sdlc:jira-task-reviewer"}
@@ -408,7 +408,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         # message may come after it, when the human answered its offer to move the issue to Done).
         marker, outcome, pr_url = review_verdict(run, text)
     elif run.kind == "assigner":
-        # Its report's first line is the marker; the issues it names are the ones it made.
+        # Its report's first line is the marker; of the issues it names, after_run keeps the ones it made.
         marker, outcome, pr_url = assignment_of(text), "", ""
         keys = issue_keys_in(text, run.project.jira_key) if marker else []
     else:
@@ -490,6 +490,37 @@ def issue_keys_in(text: str, project_key: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+# Jira's clock and ours: an issue created this close outside a run still counts as the run's.
+CREATED_SLACK = timedelta(minutes=2)
+
+
+def jira_time(text: str) -> datetime | None:
+    """A Jira timestamp as Jira writes it (``2026-11-27T17:16:46.996+0200``); ``None`` when it isn't one."""
+    try:
+        return datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def made_by(run: Run, keys: list[str]) -> list[str]:
+    """Of the keys an assigner run's report names, the issues it created (JSW-25). A report also names issues it only
+    read or re-planned (run 53 filed JSW-24 and named JSW-23), so a key whose synced issue Jira created outside the run
+    is dropped. A key the sync hasn't seen is kept: it is a new one the sync missed. The skill prints no list of what it
+    created; Jira's ``created`` is the record."""
+    if not keys or run.started is None:
+        return keys
+    start, end = run.started - CREATED_SLACK, (run.finished or timezone.now()) + CREATED_SLACK
+    created = dict(JiraIssue.objects.filter(project=run.project, key__in=keys).values_list("key", "created"))
+
+    def made(key: str) -> bool:
+        if key not in created:
+            return True
+        at = jira_time(created[key])
+        return at is None or start <= at <= end
+
+    return [key for key in keys if made(key)]
+
+
 def after_run(run: Run) -> None:
     """What an executor or assigner run changed, read back (best effort: a failure here keeps the
     run's outcome): issues and their status from Jira, branches and worktrees from git, and the
@@ -506,6 +537,12 @@ def after_run(run: Run) -> None:
             project.refresh_from_db()
         except errors:
             pass
+    # Now that Jira's issues are read back, an assigner run keeps only the ones it created.
+    if run.kind == "assigner" and run.issue_keys:
+        kept = made_by(run, run.issue_keys)
+        if kept != run.issue_keys:
+            run.issue_keys = kept
+            Run.objects.filter(pk=run.pk).update(issue_keys=kept)
     # The hook started the instance, not the app: its URLs are the hook's last line, in the transcript.
     urls = hook_urls(run) if run.kind == "executor" else {}
     if urls and run.instance_id:
@@ -555,8 +592,10 @@ def payload(run: Run | None) -> dict | None:
         "revisable": run.status in REVISABLE and bool(run.session_id),
         # An executor run (slice 6a): its issue, its worktree and its instance.
         "issue_key": run.issue_key, "checkout_path": run.checkout_path, "instance": run.instance_id,
-        # An assigner run (slice 6b): the issues its report names.
+        # An assigner run (slice 6b): the issues it created.
         "issue_keys": run.issue_keys,
+        # A reviewer run a landing queued to review its landing PR (JSW-21): that landing's id, else null (JSW-25).
+        "landing_review": run.landings.values_list("pk", flat=True).first() if run.kind == "reviewer" else None,
         # Its worker profile (JSW-20), and the model and effort it recorded at queue time ("" = the CLI's default).
         "profile": profiles.payload(run.profile), "model": run.model, "effort": run.effort,
     }

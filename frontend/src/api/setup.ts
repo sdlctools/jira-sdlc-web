@@ -157,8 +157,10 @@ export type SetupRun = {
   issue_key: string;
   checkout_path: string;
   instance: number | null;
-  /** The issues an assigner run's report names (slice 6b). */
+  /** The issues an assigner run created (slice 6b; JSW-25: not every key its report names). */
   issue_keys: string[];
+  /** A reviewer run a landing queued to review its landing PR (JSW-21): that landing's id; null otherwise. */
+  landing_review: number | null;
   /** Its worker profile (JSW-20), as it is now; null = the CLI's default model (and every run from before). */
   profile: WorkerProfile | null;
   /** The model and effort its profile said when it was queued ("" = the CLI's default): what it ran with. */

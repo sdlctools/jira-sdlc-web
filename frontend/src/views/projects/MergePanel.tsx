@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -14,6 +14,7 @@ import { cancelLanding, getMergeCheck, requestLanding } from "../../api/workspac
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
+import SignInHint from "../shared/SignInHint";
 import { useLoad } from "../shared/useLoad";
 import { LANDING_BADGE, landingLive, REFRESH_NOTE } from "./landingState";
 
@@ -54,7 +55,13 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
   const refusal = instance === null ? noInstance : instance.landing_refusal;
   // The check reads GitHub: only for an approved issue whose row is open, and again once its review or landing changes.
   const checkKey = `merge-check:${slug}:${instance?.id ?? 0}:${review?.id ?? 0}:${landing?.id ?? 0}:${landing?.status ?? ""}`;
-  const showCheck = instance !== null && open && approved && !live && landing?.status !== "done";
+  // Merged outside the app (by hand on GitHub), as repos.sh gate last read it since the latest run (JSW-25).
+  const mergedByGate = instance?.gate?.merged === true && !live && landing?.status !== "done";
+  const showCheck = instance !== null && open && approved && !live && landing?.status !== "done" && !mergedByGate;
+  // What the row offers; without staff it shows disabled, the hint under it saying why (JSW-25).
+  const offersCancel = landing !== null && landing.status === "queued";
+  const offersMerge = !offersCancel && approved && landing?.status !== "done" && !mergedByGate;
+  const offersRefresh = instance !== null && behind.length > 0;
 
   const act = async (what: "merge" | "cancel" | "refresh", call: () => Promise<unknown>) => {
     setAsking(what);
@@ -84,25 +91,32 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
                   <span dir="ltr">{tip.sha.slice(0, 7)}</span>
                 </span>
               ))}
-              {staff && (
-                <span>
-                  <Button
-                    size="small"
-                    startIcon={<SyncRoundedIcon />}
-                    disabled={asking !== null || lastRun?.status === "queued" || lastRun?.status === "running"}
-                    onClick={() => void act("refresh", () => requestExecutorRun(slug, instance.id, REFRESH_NOTE))}
-                    data-testid={`${testId}-refresh`}
-                  >
-                    {t("instances.landing.refresh")}
-                  </Button>
-                </span>
-              )}
+              <span>
+                <Button
+                  size="small"
+                  startIcon={<SyncRoundedIcon />}
+                  disabled={!staff || asking !== null || lastRun?.status === "queued" || lastRun?.status === "running"}
+                  onClick={() => void act("refresh", () => requestExecutorRun(slug, instance.id, REFRESH_NOTE))}
+                  data-testid={`${testId}-refresh`}
+                >
+                  {t("instances.landing.refresh")}
+                </Button>
+              </span>
             </Stack>
           </InlineAlert>
         )}
         {landing !== null && <LandingLine landing={landing} when={when} testId={`${testId}-landing`} />}
-        {showCheck && <CheckView key={checkKey} slug={slug} instanceId={instance.id} cacheKey={checkKey} testId={`${testId}-check`} />}
-        {!approved && landing === null && (
+        {mergedByGate && instance.gate !== null && (
+          <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-merged-by-gate`}>
+            <StateBadge state="done" label={t("instances.landing.mergedByGate")} size="small" testId={`${testId}-merged-by-gate-badge`} />
+            <Typography variant="body2" component="span">{t("instances.landing.mergedByGateLine", { when: when(instance.gate.read_at) })}</Typography>
+            {instance.gate.reason !== "" && <Typography variant="body2" component="span" dir="ltr" sx={{ color: "text.secondary" }}>{instance.gate.reason}</Typography>}
+          </Stack>
+        )}
+        {showCheck && (
+          <CheckView key={checkKey} slug={slug} instanceId={instance.id} cacheKey={checkKey} onMerged={onChanged} testId={`${testId}-check`} />
+        )}
+        {!approved && landing === null && !mergedByGate && (
           <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-not-approved`}>
             {t("instances.landing.notApproved")}
           </Typography>
@@ -110,24 +124,24 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
         {instance === null && noInstance !== "" && (
           <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-no-instance`}>{noInstance}</Typography>
         )}
-        {staff && (
+        {(offersCancel || offersMerge) && (
           <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
-            {landing !== null && landing.status === "queued" ? (
+            {offersCancel ? (
               <Button
                 variant="outlined"
-                disabled={asking !== null}
+                disabled={!staff || asking !== null}
                 onClick={() => void act("cancel", () => cancelLanding(slug, landing.id))}
                 data-testid={`${testId}-cancel`}
               >
                 {t("instances.landing.cancel")}
               </Button>
             ) : (
-              approved && landing?.status !== "done" && (
+              offersMerge && (
                 <Box component="span" title={refusal || undefined}>
                   <Button
                     variant="contained"
                     startIcon={<CallMergeRoundedIcon />}
-                    disabled={instance === null || refusal !== "" || live || asking !== null}
+                    disabled={!staff || instance === null || refusal !== "" || live || asking !== null}
                     onClick={() => setConfirming(true)}
                     data-testid={`${testId}-merge`}
                   >
@@ -138,6 +152,7 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
             )}
           </Stack>
         )}
+        {(offersCancel || offersMerge || offersRefresh) && <SignInHint text={t("auth.hint.merge")} testId={`${testId}-sign-in-hint`} />}
         {refused !== null && (
           <InlineAlert severity="error" title={t("instances.landing.refused")} testId={`${testId}-refused`}>
             <span dir="auto">{refused}</span>
@@ -206,9 +221,24 @@ export function LandingLine({ landing, when, testId }: { landing: Landing; when:
   );
 }
 
-function CheckView({ slug, instanceId, cacheKey, testId }: { slug: string; instanceId: number; cacheKey: string; testId: string }) {
+type CheckViewProps = {
+  slug: string;
+  instanceId: number;
+  cacheKey: string;
+  /** The gate read merged (by hand on GitHub): the server kept it on the instance, so the screen reads it again. */
+  onMerged: () => void;
+  testId: string;
+};
+
+function CheckView({ slug, instanceId, cacheKey, onMerged, testId }: CheckViewProps) {
   const { t } = useTranslation();
   const loaded = useLoad(() => getMergeCheck(slug, instanceId), cacheKey);
+  const merged = loaded.data?.phase === "merged";
+  useEffect(() => {
+    if (merged) onMerged();
+    // Once per check that reads merged; `onMerged` is a fresh closure each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [merged]);
   if (loaded.loading) return <LoadingLine testId={`${testId}-loading`}>{t("instances.landing.checking")}</LoadingLine>;
   if (loaded.data === undefined) return <InlineAlert severity="error" testId={`${testId}-load-error`}>{t("instances.landing.checkError")}</InlineAlert>;
   const check: MergeCheck = loaded.data;

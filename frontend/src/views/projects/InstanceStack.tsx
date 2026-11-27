@@ -15,6 +15,7 @@ import { getInstanceOpLog, requestInstanceOp } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { KeyValueList } from "../../design-system/components/lists";
+import SignInHint from "../shared/SignInHint";
 import { opLive, type When } from "./instanceState";
 
 const ACTIONS: InstanceAction[] = ["start", "stop", "teardown", "wipe"];
@@ -77,27 +78,27 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
       <Stack sx={{ gap: 1.5 }}>
         <Typography variant="body2" data-testid={`${testId}-explain`}>{t(`instances.explain.${instance.state}`, { n: instance.n })}</Typography>
         {afterExplain}
-        {staff && (
-          <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }} data-testid={`${testId}-actions`}>
-            {ACTIONS.map((action) => {
-              const why = instance.refusals[action];
-              return (
-                <Box component="span" key={action} title={why || undefined}>
-                  <Button
-                    variant={action === "start" ? "contained" : "outlined"}
-                    color={DESTRUCTIVE.has(action) ? "error" : "primary"}
-                    startIcon={ACTION_ICON[action]}
-                    disabled={why !== "" || running || asking !== null}
-                    onClick={() => (DESTRUCTIVE.has(action) ? setConfirming(action) : void ask(action))}
-                    data-testid={`${testId}-${action}`}
-                  >
-                    {t(`instances.op.do.${action}`)}
-                  </Button>
-                </Box>
-              );
-            })}
-          </Stack>
-        )}
+        {/* Without staff they show disabled, the hint under them saying why (JSW-25). */}
+        <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }} data-testid={`${testId}-actions`}>
+          {ACTIONS.map((action) => {
+            const why = instance.refusals[action];
+            return (
+              <Box component="span" key={action} title={why || undefined}>
+                <Button
+                  variant={action === "start" ? "contained" : "outlined"}
+                  color={DESTRUCTIVE.has(action) ? "error" : "primary"}
+                  startIcon={ACTION_ICON[action]}
+                  disabled={!staff || why !== "" || running || asking !== null}
+                  onClick={() => (DESTRUCTIVE.has(action) ? setConfirming(action) : void ask(action))}
+                  data-testid={`${testId}-${action}`}
+                >
+                  {t(`instances.op.do.${action}`)}
+                </Button>
+              </Box>
+            );
+          })}
+        </Stack>
+        <SignInHint text={t("auth.hint.stack")} testId={`${testId}-sign-in-hint`} />
         {refused !== null && (
           <InlineAlert severity="error" title={t("instances.op.refused")} testId={`${testId}-op-refused`}>
             <span dir="auto">{refused}</span>

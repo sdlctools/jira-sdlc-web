@@ -46,7 +46,7 @@ const run = (over: Partial<SetupRun>): SetupRun => ({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "JSW-18",
-  checkout_path: "/w/worktree-JSW-18", instance: null, issue_keys: [], profile: null, model: "", effort: "", ...over,
+  checkout_path: "/w/worktree-JSW-18", instance: null, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...over,
 });
 
 const instance = (over: Partial<IssueInstance>): IssueInstance => ({
@@ -55,7 +55,7 @@ const instance = (over: Partial<IssueInstance>): IssueInstance => ({
   conflicts: [], urls: { "web app": "http://10.231.58.1:8790" }, checked_at: "2026-11-26T08:00:00Z", last_op: null,
   refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" },
   last_run: null, last_review: null, issue: { status: "In Review", done: false }, last_landing: null,
-  landing_refusal: "", behind: [], created: "2026-11-26T07:00:00Z", ...over,
+  landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", ...over,
 });
 
 const landing = (over: Partial<Landing>): Landing => ({
@@ -173,10 +173,14 @@ describe("the issue view", () => {
     expect(within(tab).queryByRole("button", { name: "Run the executor…" })).not.toBeInTheDocument();
     expect(within(tab).queryByRole("button", { name: "Ask for changes…" })).not.toBeInTheDocument();
     expect(within(tab).queryByRole("button", { name: "Stop the run" })).not.toBeInTheDocument();
-    // An earlier run opens to its own transcript.
-    await userEvent.click(within(tab).getByTestId("issue-executor-earlier-5-summary"));
+    // Every run is the same row, newest first, with its order; the latest open, an earlier one opening to its transcript.
+    expect(within(tab).getByTestId("issue-executor-row-8-order")).toHaveTextContent("2 of 2 · latest");
+    expect(within(tab).getByTestId("issue-executor-row-5-order")).toHaveTextContent("1 of 2");
+    expect(within(tab).getByTestId("issue-executor-row-8-summary")).toHaveAttribute("aria-expanded", "true");
+    expect(within(tab).getByTestId("issue-executor-row-5-summary")).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(within(tab).getByTestId("issue-executor-row-5-summary"));
     expect(await within(tab).findByText("transcript of run 5")).toBeInTheDocument();
-    expect(within(tab).getByTestId("issue-executor-earlier-5-panel-error")).toHaveTextContent("boom");
+    expect(within(tab).getByTestId("issue-executor-row-5-panel-error")).toHaveTextContent("boom");
     await expectNoAxeViolations(tab);
   });
 
@@ -193,16 +197,107 @@ describe("the issue view", () => {
     expect(await screen.findByTestId("issue-merge-landing-line")).toHaveTextContent("Landed");
     expect(screen.getByTestId("issue-merge-no-instance")).toHaveTextContent("No worktree to merge from");
     expect(screen.queryByTestId("issue-merge-merge")).not.toBeInTheDocument(); // landed: nothing to merge
-    expect(screen.getByTestId("issue-landing-1-error")).toHaveTextContent("checks red");
+    // An earlier landing is a closed row: its state on the plate, its error inside.
+    expect(screen.getByTestId("issue-landing-1-status")).toHaveTextContent("Landing failed");
+    expect(screen.queryByTestId("issue-landing-1-line-error")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("issue-landing-1-summary"));
+    expect(await screen.findByTestId("issue-landing-1-line-error")).toHaveTextContent("checks red");
     expect(workspace.getMergeCheck).not.toHaveBeenCalled();
   });
 
   it("follows the assigner run that created the issue: no new plan from here, its issues linking to their views", async () => {
     setUp(true, WIPED);
     renderApp("/issues/JSW-18/assigner");
-    expect(await screen.findByTestId("issue-assigner-run-note")).toHaveTextContent("Request: Plan the ops' recovery.");
+    expect(await screen.findByTestId("issue-assigner-run-note-text")).toHaveTextContent("Plan the ops' recovery.");
+    expect(screen.getByTestId("issue-assigner-row-2-order")).toHaveTextContent("1 of 1 · latest");
     expect(screen.getByTestId("issue-assigner-run-review-JSW-17")).toHaveAttribute("href", "/issues/JSW-17");
     expect(screen.queryByRole("button", { name: "Plan work…" })).not.toBeInTheDocument();
+  });
+
+  it("shows every reviewer run as the same row, in order, the landing's own review and a revision said", async () => {
+    // JSW-23's: 50 asked for changes, 52 approved, 57 reviewed the landing PR during landing 2.
+    const reviewer = [
+      run({ id: 57, kind: "reviewer", outcome: "approved", marker: "APPROVED — the landing PR", landing_review: 2, created: "2026-11-27T15:43:49Z" }),
+      run({ id: 52, kind: "reviewer", outcome: "approved", marker: "APPROVED", revises: 50, created: "2026-11-27T14:58:17Z" }),
+      run({ id: 50, kind: "reviewer", outcome: "changes_requested", marker: "CHANGES REQUESTED — x", created: "2026-11-27T14:51:21Z" }),
+    ];
+    setUp(true, { ...LIVE, runs: { ...LIVE.runs, reviewer } });
+    renderApp("/issues/JSW-20/reviewer");
+    const tab = await screen.findByTestId("issue-reviewer");
+    const rows = within(tab).getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(rows.map((r) => r?.match(/^Run \d+/)?.[0])).toEqual(["Run 57", "Run 52", "Run 50"]);
+    expect(within(tab).getByTestId("issue-reviewer-row-57-order")).toHaveTextContent("3 of 3 · latest");
+    expect(within(tab).getByTestId("issue-reviewer-row-52-order")).toHaveTextContent("2 of 3");
+    expect(within(tab).getByTestId("issue-reviewer-row-50-order")).toHaveTextContent("1 of 3");
+    expect(within(tab).getByTestId("issue-reviewer-row-57-landing-review")).toHaveTextContent("landing review");
+    expect(within(tab).getByTestId("issue-reviewer-row-52-revises")).toHaveTextContent("revision of run 50");
+    expect(within(tab).queryByTestId("issue-reviewer-row-50-landing-review")).not.toBeInTheDocument();
+    // The latest is open, and its actions are inside it.
+    expect(await within(tab).findByTestId("issue-reviewer-run-verdict")).toHaveTextContent("APPROVED — the landing PR");
+    expect(within(screen.getByTestId("issue-reviewer-row-57")).getByRole("button", { name: "Run the reviewer…" })).toBeEnabled();
+    await expectNoAxeViolations(tab);
+  });
+
+  it("shows the actions disabled when signed out, with a sign-in that says which address the page is on", async () => {
+    setUp(false, { ...LIVE, runs: { ...LIVE.runs, reviewer: [run({ id: 9, kind: "reviewer", outcome: "approved", marker: "APPROVED", issue_key: "JSW-20" })] } });
+    vi.mocked(workspace.getMergeCheck).mockResolvedValue({ refusal: "", review: null, phase: "review", reason: "", prs: [], error: "" });
+    renderApp("/issues/JSW-20/stack");
+    const stack = await screen.findByTestId("issue-stack");
+    for (const name of ["Start", "Stop", "Tear down", "Wipe"]) expect(within(stack).getByRole("button", { name })).toBeDisabled();
+    const hint = within(stack).getByTestId("issue-stack-instance-sign-in-hint-sign-in");
+    expect(hint).toHaveTextContent("Sign in to start, stop, tear down or wipe.");
+    expect(hint).toHaveAttribute("href", "/login?next=%2Fissues%2FJSW-20%2Fstack");
+    expect(within(stack).getByTestId("issue-stack-instance-sign-in-hint")).toHaveTextContent(`A sign-in holds for one address; this page is on ${window.location.host}`);
+
+    await userEvent.click(screen.getByRole("tab", { name: "Executor" }));
+    expect(await screen.findByRole("button", { name: "Run the executor…" })).toBeDisabled();
+    expect(screen.getByTestId("issue-executor-run-sign-in-hint")).toHaveTextContent("Sign in to run, follow up, stop or answer.");
+
+    await userEvent.click(screen.getByRole("tab", { name: "Landing" }));
+    expect(await screen.findByRole("button", { name: "Merge…" })).toBeDisabled();
+    expect(screen.getByTestId("issue-merge-sign-in-hint")).toHaveTextContent("Sign in to merge.");
+    await expectNoAxeViolations(screen.getByTestId("issue-landing"));
+  });
+
+  it("says a signed-in user who isn't staff can't act, without a sign-in link", async () => {
+    setUp(false, LIVE);
+    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "viewer", is_staff: false });
+    renderApp("/issues/JSW-20/stack");
+    expect(await screen.findByTestId("issue-stack-instance-sign-in-hint")).toHaveTextContent("Signed in as viewer, who isn't staff");
+    expect(screen.queryByTestId("issue-stack-instance-sign-in-hint-sign-in")).not.toBeInTheDocument();
+  });
+
+  it("draws the assigner's request as Markdown", async () => {
+    const note = "Plan the ops' recovery.\n\n**Why.** Ops were lost.\n\n# Scope\n\n- the executor";
+    setUp(false, { ...WIPED, runs: { ...WIPED.runs, assigner: [{ ...WIPED.runs.assigner[0], note }] } });
+    renderApp("/issues/JSW-18/assigner");
+    const text = await screen.findByTestId("issue-assigner-run-note-text");
+    expect(text.querySelector("strong")).toHaveTextContent("Why.");
+    expect(within(text).getByRole("heading", { level: 3, name: "Scope" })).toBeInTheDocument();
+    expect(within(text).getByRole("listitem")).toHaveTextContent("the executor");
+    expect(text).not.toHaveTextContent("**");
+  });
+
+  it("reads its run rows right to left in Hebrew, the dates left to right", async () => {
+    setUp(false, WIPED);
+    await i18n.changeLanguage("he");
+    renderApp("/issues/JSW-18/executor");
+    expect(await screen.findByTestId("issue-executor-row-8-order")).toHaveTextContent("2 מתוך 2 · האחרונה");
+    expect(document.documentElement).toHaveAttribute("dir", "rtl");
+    expect(screen.getByRole("heading", { level: 2, name: /הרצה 8/ })).toBeInTheDocument();
+    expect(screen.getByTestId("issue-executor-row-5-summary").querySelector('[dir="ltr"]')).not.toBeNull();
+  });
+
+  it("says an issue merged by hand is merged, and offers no Merge, from the gate's last answer (JSW-25)", async () => {
+    const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-27T16:00:00Z", merged: true };
+    const reviewer = [run({ id: 9, kind: "reviewer", outcome: "approved", marker: "APPROVED", issue_key: "JSW-20", instance: 4 })];
+    setUp(true, { ...LIVE, instances: [instance({ gate, landing_refusal: "already merged: repos.sh gate reads merged (PR merged)" })],
+      runs: { ...LIVE.runs, reviewer } });
+    renderApp("/issues/JSW-20/landing");
+    expect(await screen.findByTestId("issue-merge-merged-by-gate")).toHaveTextContent("Its pull requests are merged");
+    expect(screen.queryByRole("button", { name: "Merge…" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-live")).not.toBeInTheDocument();
+    expect(workspace.getMergeCheck).not.toHaveBeenCalled(); // known merged: GitHub isn't asked again
   });
 
   it("drives a live issue's stack from its Stack tab, with the instance picked between its two", async () => {
@@ -305,6 +400,20 @@ describe("the Active page", () => {
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
     expect(screen.getByRole("heading", { level: 2, name: "בעבודה" })).toBeInTheDocument();
     expect(screen.getByTestId("active-rest-link-JSW-20").closest("td")).toHaveAttribute("dir", "ltr");
+  });
+
+  it("folds the quiet issues (no stack, no run) into one closed row with their count", async () => {
+    signIn(false);
+    const quietRow = (key: string) => active({ key, group: "quiet", stack: { n: null, state: "no_stack" }, latest_run: null });
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue({ live: false, rows: [active({}), quietRow("PGN-4"), quietRow("PGN-5")] });
+    renderApp("/active");
+    const quiet = await screen.findByTestId("active-quiet");
+    expect(within(quiet).getByRole("heading", { level: 2, name: /Quiet \(2\)/ })).toBeInTheDocument();
+    expect(screen.queryByTestId("active-quiet-rows-link-PGN-4")).not.toBeInTheDocument();
+    expect(screen.getByTestId("active-rest-link-JSW-20")).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("active-quiet-summary"));
+    expect(await screen.findByTestId("active-quiet-rows-link-PGN-4")).toHaveAttribute("href", "/issues/PGN-4");
+    await expectNoAxeViolations(screen.getByTestId("active-quiet"));
   });
 
   it("says when nothing is in flight", async () => {

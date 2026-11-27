@@ -62,14 +62,14 @@ const instance = (over: Partial<Instance>): Instance => ({
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
   last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null,
-  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], created: "2026-11-26T07:00:00Z", ...over,
+  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], gate: null, created: "2026-11-26T07:00:00Z", ...over,
 });
 
 const executorRun = (over: Partial<SetupRun>): SetupRun => ({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "CTA-1",
-  checkout_path: "/w/worktree-CTA-1", instance: 1, issue_keys: [], profile: null, model: "", effort: "", ...over,
+  checkout_path: "/w/worktree-CTA-1", instance: 1, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...over,
 });
 
 const op = (over: Partial<InstanceOp>): InstanceOp => ({
@@ -116,7 +116,11 @@ describe("the Instances tab", () => {
     expect(screen.getByRole("tab", { name: "Instances", selected: true })).toBeInTheDocument();
     expect(within(tab).getByRole("heading", { name: "Instances" })).toBeInTheDocument();
     expect(screen.queryByTestId("instances-refresh")).not.toBeInTheDocument(); // read only without staff
-    expect(screen.queryByTestId("instance-CTA-1-actions")).not.toBeInTheDocument();
+    // Signed out, the stack's actions show disabled, with a sign-in that names this page's address (JSW-25).
+    expect(screen.getByTestId("instance-CTA-1-start")).toBeDisabled(); // its row is closed: not by role
+    expect(screen.getByTestId("instance-CTA-1-sign-in-hint-sign-in")).toHaveTextContent("Sign in to start, stop, tear down or wipe.");
+    expect(screen.getByTestId("instance-CTA-1-sign-in-hint-sign-in")).toHaveAttribute("href", "/login?next=%2Fprojects%2Fcta%2Finstances");
+    expect(screen.getByTestId("instance-CTA-1-sign-in-hint-host")).toHaveTextContent(window.location.host);
 
     const one = screen.getByTestId("instance-CTA-1");
     expect(one).toHaveTextContent("47");
@@ -295,7 +299,10 @@ describe("the Instances tab", () => {
     await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
     expect(await screen.findByTestId("instance-CTA-1-run-pr")).toHaveTextContent("https://github.com/pgntools/chess-trainer-app/pull/280");
     expect(await screen.findByText("Implemented the board.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Run the executor…" })).not.toBeInTheDocument(); // not staff
+    // Not staff: offered, disabled, the hint saying why.
+    expect(screen.getByRole("button", { name: "Run the executor…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Ask for changes…" })).toBeDisabled();
+    expect(screen.getByTestId("instance-CTA-1-run-sign-in-hint")).toHaveTextContent("Sign in to run, follow up, stop or answer.");
     await expectNoAxeViolations(screen.getByTestId("instances"));
   });
 
@@ -314,7 +321,8 @@ describe("the Instances tab", () => {
     await userEvent.click(submit);
     expect(setupApi.requestAssignerRun).toHaveBeenCalledWith("cta", "Add a blunder filter.", null);
     expect(await screen.findByTestId("assigner-run-status")).toHaveTextContent("Queued");
-    expect(screen.getByTestId("assigner-run-note")).toHaveTextContent("Request: Add a blunder filter.");
+    expect(screen.getByTestId("assigner-run-note")).toHaveTextContent(/^Request/);
+    expect(screen.getByTestId("assigner-run-note-text")).toHaveTextContent("Add a blunder filter.");
   });
 
   it("offers a reply when the assigner stopped to ask", async () => {
@@ -419,6 +427,31 @@ describe("the Instances tab", () => {
       const dialog = await screen.findByRole("dialog", { name: "Merge CTA-1?" });
       await userEvent.click(within(dialog).getByRole("button", { name: "Merge…" }));
       expect(workspace.requestLanding).toHaveBeenCalledWith("cta", 1);
+    });
+
+    it("doesn't offer Merge on an issue merged by hand, once the check's gate reads merged (JSW-25)", async () => {
+      const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-27T16:00:00Z", merged: true };
+      // The row as the server gives it before the gate was read: approved, Merge offered.
+      setUp(true, withRow({ last_review: approved, landing_refusal: "" }));
+      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+      vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
+      vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "merged", reason: "PR merged", prs: [],
+        refusal: "already merged: repos.sh gate reads merged (PR merged)" });
+      renderApp("/projects/cta/instances");
+      const summary = await screen.findByTestId("instance-CTA-1-summary");
+      // Once the check reads merged, the server kept it on the instance: the tab reads again and Merge goes.
+      vi.mocked(workspace.getInstances).mockResolvedValue(withRow({ last_review: approved, gate,
+        landing_refusal: "already merged: repos.sh gate reads merged (PR merged)" }));
+      await userEvent.click(summary);
+      const merged = await screen.findByTestId("instance-CTA-1-merge-merged-by-gate");
+      expect(merged).toHaveTextContent("Merged");
+      expect(merged).toHaveTextContent("Its pull requests are merged (repos.sh gate, read");
+      expect(merged).toHaveTextContent("PR merged");
+      expect(screen.queryByRole("button", { name: "Merge…" })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("instance-CTA-1-merge-not-approved")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("instance-CTA-1-merge-check")).not.toBeInTheDocument();
+      expect(workspace.getMergeCheck).toHaveBeenCalledTimes(1);
+      await expectNoAxeViolations(screen.getByTestId("instance-CTA-1-merge"));
     });
 
     it("says why Merge waits, without a verdict to merge on", async () => {
