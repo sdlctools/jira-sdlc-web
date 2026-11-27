@@ -21,6 +21,10 @@ get wrong.
   never a timeout of a lifecycle's own. Beat through its subprocesses (`worker_proc.beating`, and
   `worker_proc.communicate` for a new subprocess helper), finish the row whatever goes wrong after
   the claim, and leave a row that liveness finished meanwhile as it is.
+- **Lock only the rows you mean, on Postgres's terms**: the tests run on SQLite, which ignores
+  `select_for_update()`. Postgres refuses to lock the nullable side of an outer join, so a lock
+  with `select_related()` of a nullable foreign key takes `of=("self",)` (JSW-24). The core tests'
+  `pg_locking` guard applies Postgres's rule to every locking query they run.
 - **Unmeasured is not zero**: a metric that couldn't be read is null.
 - **Copied code is owned here.** Files copied from ControlFreak say so in their first lines
   (`controlfreak@<sha>`); don't try to keep them in sync.

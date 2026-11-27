@@ -22,7 +22,8 @@ round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts o
 | ``merged`` | done: the set has landed |
 | ``none``, ``stop`` | stops, with gate's reason |
 
-It stops at the first failure, with its reason (``error``); ``steps`` records each one. Once it has landed,
+It stops at the first failure, with its reason (``error``); ``steps`` records each one. A claim that raises
+fails the row at once with its error (JSW-24), rather than leaving it queued for liveness. Once it has landed,
 ``tips`` holds each merged PR's base tip (``gh.sh api repos/<slug>/branches/<base>``).
 
 **Before merging** (``merge_check``, read on request when the row asks): what the manager's gate (S4) will
@@ -236,7 +237,10 @@ def cancel_landing(landing: Landing, *, by: str) -> Landing:
 
 def _claim(landing_id: int) -> Landing | None:
     with transaction.atomic():
-        landing = Landing.objects.select_for_update().select_related("project", "instance").filter(pk=landing_id).first()
+        # Only the landing's own row is locked: ``instance`` is nullable, so its join is a LEFT OUTER one,
+        # and Postgres refuses to lock an outer join's nullable side (JSW-24; core/tests/pg_locking.py).
+        landing = (Landing.objects.select_for_update(of=("self",)).select_related("project", "instance")
+                   .filter(pk=landing_id).first())
         if landing is None or landing.status != "queued":
             return None
         landing.status = "running"
@@ -244,6 +248,21 @@ def _claim(landing_id: int) -> Landing | None:
         landing.save(update_fields=["status", "started", "heartbeat_at"])
         emit("landing.started", landing, {"key": landing.issue_key})
     return landing
+
+
+def _claim_failed(landing_id: int, error: str) -> dict | None:
+    """The claim raised (its transaction rolled back, so the row is still queued): the landing fails with that
+    error now, rather than with liveness's "Dagster hasn't held it" ten minutes later (JSW-24). None when the
+    row is gone or no longer queued (another run claimed it, or liveness finished it)."""
+    with transaction.atomic():
+        row = Landing.objects.select_for_update().filter(pk=landing_id).first()
+        if row is None or row.status != "queued":
+            return None
+        row.status, row.finished, row.error = "failed", timezone.now(), f"the claim failed: {error}"[:2000]
+        row.save(update_fields=["status", "finished", "error"])
+        summary = {"key": row.issue_key, "status": row.status, "error": row.error, "merged": row.merged}
+        emit("landing.finished", row, summary)
+    return {"landing": row.pk, **summary}
 
 
 class _Progress:
@@ -356,8 +375,15 @@ def base_tips(landing: Landing, gate: dict, progress: _Progress) -> list[dict]:
 
 
 def run_landing(landing_id: int) -> dict:
-    """Dagster's op: claim the landing, land it, record how it ended. The row finishes whatever goes wrong."""
-    landing = _claim(landing_id)
+    """Dagster's op: claim the landing, land it, record how it ended. The row finishes whatever goes wrong,
+    the claim included."""
+    try:
+        landing = _claim(landing_id)
+    except Exception as exc:  # noqa: BLE001 - the row must finish, with the claim's own error
+        failed = _claim_failed(landing_id, f"{type(exc).__name__}: {exc}")
+        if failed is None:
+            raise
+        return failed
     if landing is None:
         return {"landing": landing_id, "skipped": "not queued"}
     beat = liveness.beat(Landing, landing.pk)

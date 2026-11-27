@@ -436,3 +436,63 @@ def test_waiting_for_the_reviewer_beats_until_it_ends(project, monkeypatch):
     Run.objects.filter(pk=run.pk).update(status="running", finished=None)
     with pytest.raises(landings.LandingError, match="ended elsewhere"):
         landings.wait_run(run, lambda: False)  # the landing was found lost: it stops waiting
+
+
+@pytest.mark.django_db
+def test_the_claim_locks_only_the_landings_own_row_as_postgres_requires(project, gh):  # noqa: F811
+    """JSW-24: ``Landing.instance`` is nullable, so the claim's join to it is a LEFT OUTER one, and Postgres
+    refuses ``FOR UPDATE`` on that side. The suite's guard (``pg_locking``) applies Postgres's rule on SQLite:
+    the claim as JSW-21 wrote it raises there, as it did on the stack, and the claim as it is now doesn't."""
+    from django.db import NotSupportedError, transaction
+
+    one = _row(project, "DEM-1")
+    _approve(one)
+    landing = queue_landing(one, by="s")
+    with transaction.atomic():
+        with pytest.raises(NotSupportedError, match="nullable side of an outer join"):  # JSW-21's line 239
+            Landing.objects.select_for_update().select_related("project", "instance").filter(pk=landing.pk).first()
+    with transaction.atomic():  # a non-null join only (an INNER one) is lockable whole
+        assert Landing.objects.select_for_update().select_related("project").get(pk=landing.pk)
+    claimed = landings._claim(landing.pk)
+    assert claimed.status == "running" and claimed.instance == one and claimed.project == project
+
+
+@pytest.mark.django_db
+def test_a_claim_that_raises_fails_the_landing_with_its_own_error(project, gh, monkeypatch):  # noqa: F811
+    """JSW-24: the claim's error is the landing's, at once, not liveness's "Dagster hasn't held it" later."""
+    from django.db import NotSupportedError
+
+    one = _row(project, "DEM-1")
+    _approve(one)
+    landing = queue_landing(one, by="s")
+
+    def claim(landing_id):
+        raise NotSupportedError("FOR UPDATE cannot be applied to the nullable side of an outer join")
+
+    monkeypatch.setattr(landings, "_claim", claim)
+    result = run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed" and landing.finished is not None
+    assert landing.error == ("the claim failed: NotSupportedError: FOR UPDATE cannot be applied to the nullable "
+                             "side of an outer join")
+    assert result == {"landing": landing.pk, "key": "DEM-1", "status": "failed", "error": landing.error, "merged": []}
+    assert [e.type for e in Event.objects.filter(subject_type="Landing")] == ["landing.queued", "landing.finished"]
+    assert _merges(gh) == []
+    assert queue_landing(one, by="s").status == "queued"  # a failed landing doesn't block the next
+
+
+@pytest.mark.django_db
+def test_a_claim_that_raises_on_a_row_no_longer_queued_raises_again(project, gh, monkeypatch):  # noqa: F811
+    """Nothing to finish (another run claimed it, or liveness did): the op fails with the claim's error."""
+    one = _row(project, "DEM-1")
+    _approve(one)
+    landing = queue_landing(one, by="s")
+    Landing.objects.filter(pk=landing.pk).update(status="running")
+
+    def claim(landing_id):
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(landings, "_claim", claim)
+    with pytest.raises(RuntimeError, match="went away"):
+        run_landing(landing.pk)
+    assert Landing.objects.get(pk=landing.pk).status == "running"
