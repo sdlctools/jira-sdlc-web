@@ -22,7 +22,7 @@ export default function AssignerPanel({ slug, initial, staff, onChanged }: Props
       slug={slug}
       initial={initial}
       source={{
-        start: (request) => requestAssignerRun(slug, request),
+        start: (request, profile) => requestAssignerRun(slug, request, profile),
         latest: () => getAssignerRuns(slug).then((runs) => runs.latest),
       }}
       texts={{
@@ -44,6 +44,7 @@ export default function AssignerPanel({ slug, initial, staff, onChanged }: Props
         changesLabel: t("instances.assigner.answer"),
         cancelConfirm: t("instances.assigner.cancelConfirm"),
       }}
+      role="assigner"
       staff={staff}
       result={(run) =>
         run.issue_keys.length > 0 ? (

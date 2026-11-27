@@ -4,6 +4,7 @@
  * Every write needs a staff session; a secret's value is sent, never received.
  */
 import { ApiError, apiRequest } from "./client";
+import type { WorkerProfile } from "./profiles";
 import type { Project, TranscriptEntry } from "./types";
 
 const send = (method: "POST" | "PUT", body?: unknown): RequestInit => ({
@@ -158,6 +159,11 @@ export type SetupRun = {
   instance: number | null;
   /** The issues an assigner run's report names (slice 6b). */
   issue_keys: string[];
+  /** Its worker profile (JSW-20), as it is now; null = the CLI's default model (and every run from before). */
+  profile: WorkerProfile | null;
+  /** The model and effort its profile said when it was queued ("" = the CLI's default): what it ran with. */
+  model: string;
+  effort: string;
 };
 
 /** One of `AskUserQuestion`'s questions, normalized by the server (`q1`…). */
@@ -252,8 +258,11 @@ export const requestAction = (slug: string, kind: SetupActionKind) =>
 
 export const getRuns = (slug: string) => apiRequest<SetupRuns>(at(slug, "setup/runs/"));
 
-export const requestRun = (slug: string, kind: SetupRunKind, note: string) =>
-  apiRequest<SetupRun>(at(slug, "setup/runs/"), send("POST", { kind, note }));
+/** A run's request body: `profile` only when one is picked for it (else the project's default for its role). */
+const withProfile = <T extends object>(body: T, profile: number | null) => (profile === null ? body : { ...body, profile });
+
+export const requestRun = (slug: string, kind: SetupRunKind, note: string, profile: number | null = null) =>
+  apiRequest<SetupRun>(at(slug, "setup/runs/"), send("POST", withProfile({ kind, note }, profile)));
 
 // A run's own endpoints serve every kind (`projects/<slug>/runs/<id>/…`, slice 6a).
 export const getRunStream = (slug: string, id: number, offset: number) =>
@@ -279,12 +288,13 @@ export const getInstanceRuns = (slug: string, instanceId: number, kind: "executo
   apiRequest<InstanceRuns>(at(slug, `instances/${instanceId}/runs/${kind === "reviewer" ? "?kind=reviewer" : ""}`));
 
 /** Run the executor in the instance's worktree (staff): the queued run, or a refusal saying why not. */
-export const requestExecutorRun = (slug: string, instanceId: number, note: string, kind: "executor" | "reviewer" = "executor") =>
-  apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", kind === "executor" ? { note } : { note, kind }));
+export const requestExecutorRun = (slug: string, instanceId: number, note: string, kind: "executor" | "reviewer" = "executor",
+  profile: number | null = null) =>
+  apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", withProfile(kind === "executor" ? { note } : { note, kind }, profile)));
 
 /** The project's assigner runs: the latest and its history (slice 6b). */
 export const getAssignerRuns = (slug: string) => apiRequest<InstanceRuns>(at(slug, "assigner/"));
 
 /** Plan work with the assigner (staff): the queued run, or a refusal saying why not. */
-export const requestAssignerRun = (slug: string, request: string) =>
-  apiRequest<SetupRun>(at(slug, "assigner/"), send("POST", { request }));
+export const requestAssignerRun = (slug: string, request: string, profile: number | null = null) =>
+  apiRequest<SetupRun>(at(slug, "assigner/"), send("POST", withProfile({ request }, profile)));

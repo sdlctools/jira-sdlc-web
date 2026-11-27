@@ -15,6 +15,7 @@ import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-syst
 import { TextInputField } from "../../design-system/components/forms";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
+import RunProfileField, { RunCostText, RunProfileText } from "./RunProfileField";
 import SurveyDocument from "./SurveyDocument";
 import { isLive, useSetupRun } from "./useSetupRun";
 
@@ -70,6 +71,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [note, setNote] = useState("");
+  const [profile, setProfile] = useState<number | null>(null);
   const [revising, setRevising] = useState(false);
   const [changes, setChanges] = useState("");
   const { run, entries, asks, live, error, busy, start, cancel, answer, revise, slug } = follow;
@@ -141,7 +143,8 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               ? t("setup.runs.finished", { when: when(run.finished) })
               : run.status === "queued" || run.status === "running" ? t(`setup.runs.live.${run.status}`) : t("setup.runs.ending")}
             {run.requested_by !== "" && ` · ${t("setup.runs.by", { who: run.requested_by })}`}
-            {run.cost_usd !== null && ` · ${new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(run.cost_usd)}`}
+            {" · "}<RunProfileText run={run} testId={`${id}-profile`} />
+            {run.cost_usd !== null && <> · <RunCostText cost={run.cost_usd} /></>}
           </Typography>
           {run.revises !== null && (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${id}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
@@ -189,8 +192,9 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
         onClose={() => setAsking(false)}
         onSubmit={() => {
           setAsking(false);
-          void start(note);
+          void start(note, profile);
           setNote("");
+          setProfile(null);
         }}
         title={t(`setup.runs.${kind}.confirmTitle`)}
         submitLabel={t(`setup.runs.${kind}.confirmButton`)}
@@ -199,6 +203,10 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
       >
         <Typography variant="body2" sx={{ mb: 2 }}>{t(`setup.runs.${kind}.confirm`)}</Typography>
         <TextInputField label={t("setup.runs.note")} helperText={t("setup.runs.noteHelp")} value={note} onChange={setNote} multiline dir="auto" testId={`${id}-note-input`} />
+        <Box sx={{ mt: 2 }}>
+          {/* A Setup step has no role: no project default, only a pick for this run. */}
+          <RunProfileField slug={slug} role={null} value={profile} onChange={setProfile} testId={`${id}-profile-input`} />
+        </Box>
       </FormDialog>
       <FormDialog
         open={revising}

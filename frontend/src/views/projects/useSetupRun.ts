@@ -20,15 +20,16 @@ export const RUN_POLL_MS = 2500;
 
 export const isLive = (run: SetupRun | null) => run !== null && (run.status === "queued" || run.status === "running");
 
-/** How a run starts, and where its latest is read (another tab may have started one). */
-export type RunSource = { start: (note: string) => Promise<SetupRun>; latest: () => Promise<SetupRun | null> };
+/** How a run starts (with the profile picked for it, or null for the project's default), and where its latest is read
+ * (another tab may have started one). */
+export type RunSource = { start: (note: string, profile: number | null) => Promise<SetupRun>; latest: () => Promise<SetupRun | null> };
 
 /**
  * **One kind of setup run, followed** (docs/onboarding.md §6.1): the latest run of `kind`, followed by `useRun`.
  */
 export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun | null) {
   return useRun(slug, initial, {
-    start: (note) => requestRun(slug, kind, note),
+    start: (note, profile) => requestRun(slug, kind, note, profile),
     latest: () => getRuns(slug).then((all) => all[kind]),
   });
 }
@@ -36,7 +37,7 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
 /**
  * **A run, followed** (any kind: a Setup step's, an executor's in an issue's worktree): its transcript read from the
  * server's stream file by byte offset (so nothing is read twice and a reload loses nothing), what it asked (slice 4b),
- * `start(note)`, `cancel()`, `answer(ask, …)` and `revise(note)` (ask for changes: a run that resumes this one's
+ * `start(note, profile)`, `cancel()`, `answer(ask, …)` and `revise(note)` (ask for changes: a run that resumes this one's
  * session, slice 4c). While the run is live all of it is asked again; once it ends, the tail is read one last time.
  */
 export function useRun(slug: string, initial: SetupRun | null, source: RunSource) {
@@ -78,11 +79,11 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
     };
   }, [slug, runId, live]);
 
-  const start = async (note: string) => {
+  const start = async (note: string, profile: number | null = null) => {
     setBusy(true);
     setError(null);
     try {
-      setRun(await source.start(note));
+      setRun(await source.start(note, profile));
     } catch (cause) {
       setError(refusalText(cause));
     } finally {
