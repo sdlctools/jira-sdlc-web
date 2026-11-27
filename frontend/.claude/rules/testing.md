@@ -67,6 +67,7 @@ To render one component rather than the app, wrap it in `<AppThemeWithLang>` (an
 | `views/main/Layout.test.tsx` | Landmarks, page title and `main`'s name, one `h1`, focus on navigation, skip link, colour toggle, not-found, the drawer under the breakpoint, the home cards, whole-page axe |
 | `views/items/items.test.tsx` | The examples: list links and localized dates, a record's page title and missing id, the back link, the form's validation and its unsaved-work guard with the language switch, About as one row; axe on each |
 | `views/settings/AppearanceTab.test.tsx` | Redirects to the tab, theme radios (apply, store, reopen), colour mode incl. system, axe |
+| `views/settings/ProfilesTab.test.tsx` | Settings → Worker profiles: the table read only without staff, create (a field's refusal), edit, retire and bring back, axe |
 | `design-system/**/<Name>.test.tsx` | Each of the 72 components: its roles and names, keyboard, every variation's prop, its ids, axe — the bulk of the suite |
 | `design-system/components/conventions.test.ts`, `patterns/conventions.test.ts` | The house rules over the source, per component (`src/test/tierConventions.ts`, see `design-system.md` §3) — most of the `unit` group's ~1,500 tests |
 | `design-system/components/a11y.test.tsx` | The accessibility contract: required names (`@ts-expect-error` cases), announcements, keyboard |

@@ -9,12 +9,14 @@ import EditNoteRoundedIcon from "@mui/icons-material/EditNoteRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
+import type { ProfileRole } from "../../api/profiles";
 import type { SetupRun } from "../../api/setup";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
+import RunProfileField, { RunCostText, RunProfileText } from "./RunProfileField";
 import { useRun, type RunSource } from "./useSetupRun";
 
 const RUN_STATE: Record<SetupRun["status"], StateBadgeState> = {
@@ -50,6 +52,8 @@ type Props = {
   initial: SetupRun | null;
   source: RunSource;
   texts: SkillRunTexts;
+  /** The skill's role: its project default profile applies unless staff pick another for the run (JSW-20). */
+  role: ProfileRole;
   staff: boolean;
   /** Why a new run can't start now, said on the disabled button ("" = it can). */
   blocked?: string;
@@ -66,7 +70,7 @@ type Props = {
  * (a run that resumes its session: changes for the executor, a reply for the assigner). The skill does the work; when a
  * run starts and when it ends, `onChanged` refreshes the screen (the server has read back what it did by then).
  */
-export default function SkillRunPanel({ slug, initial, source, texts, staff, blocked = "", result, onChanged, headingLevel = "h4", testId }: Props) {
+export default function SkillRunPanel({ slug, initial, source, texts, role, staff, blocked = "", result, onChanged, headingLevel = "h4", testId }: Props) {
   const { t, i18n } = useTranslation();
   const follow = useRun(slug, initial, source);
   const { run, entries, asks, live, error, busy, start, cancel, answer, revise } = follow;
@@ -74,6 +78,7 @@ export default function SkillRunPanel({ slug, initial, source, texts, staff, blo
   const [stopping, setStopping] = useState(false);
   const [revising, setRevising] = useState(false);
   const [note, setNote] = useState("");
+  const [profile, setProfile] = useState<number | null>(null);
   const [changes, setChanges] = useState("");
   // When a run this panel watched ends, the screen reads again what it changed.
   const wasLive = useRef(live);
@@ -143,7 +148,8 @@ export default function SkillRunPanel({ slug, initial, source, texts, staff, blo
               ? t("setup.runs.finished", { when: when(run.finished) })
               : run.status === "queued" || run.status === "running" ? t(`setup.runs.live.${run.status}`) : t("setup.runs.ending")}
             {run.requested_by !== "" && ` · ${t("setup.runs.by", { who: run.requested_by })}`}
-            {run.cost_usd !== null && ` · ${new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(run.cost_usd)}`}
+            {" · "}<RunProfileText run={run} testId={`${testId}-profile`} />
+            {run.cost_usd !== null && <> · <RunCostText cost={run.cost_usd} /></>}
           </Typography>
           {run.revises !== null && (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
@@ -183,8 +189,9 @@ export default function SkillRunPanel({ slug, initial, source, texts, staff, blo
         onClose={() => setAsking(false)}
         onSubmit={() => {
           setAsking(false);
-          void start(note).then(onChanged);
+          void start(note, profile).then(onChanged);
           setNote("");
+          setProfile(null);
         }}
         title={texts.confirmTitle}
         submitLabel={texts.confirmButton}
@@ -203,6 +210,9 @@ export default function SkillRunPanel({ slug, initial, source, texts, staff, blo
           dir="auto"
           testId={`${testId}-note-input`}
         />
+        <Box sx={{ mt: 2 }}>
+          <RunProfileField slug={slug} role={role} value={profile} onChange={setProfile} testId={`${testId}-profile-input`} />
+        </Box>
       </FormDialog>
       <FormDialog
         open={revising}

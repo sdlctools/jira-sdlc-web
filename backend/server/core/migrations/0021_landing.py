@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0019_liveness_heartbeats'),
+        ('core', '0020_worker_profiles'),
     ]
 
     operations = [

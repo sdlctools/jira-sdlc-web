@@ -1,32 +1,46 @@
-import { Navigate, useParams } from "react-router";
+import { Link as RouterLink, Navigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
 
+import { PanelTabs } from "../../design-system/components/tabs";
 import ScreenHeader from "../shared/ScreenHeader";
 import AppearanceTab from "./AppearanceTab";
+import ProfilesTab from "./ProfilesTab";
 import { usePageTitle } from "../main/pageTitle";
 
 /** The tabs of `/settings/<tab>`. Settings is reached from the header's icon (`views/main/Layout.tsx`), not the sidebar. */
-const TABS = ["appearance"] as const;
+const TABS = ["appearance", "profiles"] as const;
 type SettingsTab = (typeof TABS)[number];
+
+/** Each tab's name: its page title and its tab's label. */
+const TAB_TITLE: Record<SettingsTab, string> = { appearance: "nav.settingsAppearance", profiles: "nav.settingsProfiles" };
 
 const isTab = (tab: string | undefined): tab is SettingsTab => TABS.includes(tab as SettingsTab);
 
 /**
- * **Settings**, one tab per segment of `/settings/<tab>`. `/settings` and an
- * unknown tab land on the first.
+ * **Settings**, one tab per segment of `/settings/<tab>`: this device's appearance, and the workspace's worker profiles
+ * (JSW-20). `/settings` and an unknown tab land on the first.
  */
 export default function SettingsMain() {
   const { t } = useTranslation();
   const { tab } = useParams();
   const current = isTab(tab) ? tab : undefined;
-  usePageTitle(current === undefined ? undefined : t("nav.settingsAppearance"));
+  usePageTitle(current === undefined ? undefined : t(TAB_TITLE[current]));
 
   if (current === undefined) return <Navigate to={`/settings/${TABS[0]}`} replace />;
 
   return (
-    <>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
       <ScreenHeader title={t("pages.settings")} />
+      <PanelTabs
+        tabs={TABS.map((id) => ({ id, label: t(TAB_TITLE[id]), link: { component: RouterLink, to: `/settings/${id}` } }))}
+        value={current}
+        fullWidth={false}
+        ariaLabel={t("settings.tabsLabel")}
+        testId="settings-tabs"
+      />
       {current === "appearance" && <AppearanceTab />}
-    </>
+      {current === "profiles" && <ProfilesTab />}
+    </Box>
   );
 }

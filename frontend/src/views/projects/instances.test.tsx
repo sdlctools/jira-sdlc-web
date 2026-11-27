@@ -31,15 +31,21 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   requestLanding: vi.fn(),
   cancelLanding: vi.fn(),
 }));
+vi.mock("../../api/profiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/profiles")>()),
+  getProjectProfiles: vi.fn(),
+}));
 vi.mock("../../api/review", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/review")>()),
   getIssueReview: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
+import * as profilesApi from "../../api/profiles";
 import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
+import { PROFILES, PROJECT_PROFILES } from "../../test/profiles";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
 import { REFRESH_NOTE } from "./landingState";
 
@@ -63,7 +69,7 @@ const executorRun = (over: Partial<SetupRun>): SetupRun => ({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "CTA-1",
-  checkout_path: "/w/worktree-CTA-1", instance: 1, issue_keys: [], ...over,
+  checkout_path: "/w/worktree-CTA-1", instance: 1, issue_keys: [], profile: null, model: "", effort: "", ...over,
 });
 
 const op = (over: Partial<InstanceOp>): InstanceOp => ({
@@ -95,6 +101,7 @@ const setUp = (staff: boolean, data: Instances = INSTANCES) => {
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(workspace.getInstances).mockResolvedValue(data);
+  vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
 };
 
 // The module mocks keep their calls across tests unless cleared.
@@ -265,8 +272,10 @@ describe("the Instances tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Run the executor…" }));
     const dialog = await screen.findByRole("dialog", { name: "Run the executor on CTA-1?" });
     await userEvent.type(within(dialog).getByRole("textbox"), "keep the old API");
+    // The project's default for the executor applies: no profile is sent.
+    expect(await within(dialog).findByRole("combobox", { name: "Worker profile" })).toHaveTextContent("The project's default: opus-high");
     await userEvent.click(within(dialog).getByRole("button", { name: "Run it" }));
-    expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "keep the old API");
+    expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "keep the old API", "executor", null);
     expect(await screen.findByTestId("instance-CTA-1-run-status")).toHaveTextContent("Queued");
     expect(screen.getByTestId("instance-CTA-1-run-note")).toHaveTextContent("keep the old API");
     expect(await screen.findByRole("button", { name: "Stop the run" })).toBeInTheDocument(); // once the dialog has gone
@@ -303,7 +312,7 @@ describe("the Instances tab", () => {
     expect(submit).toBeDisabled(); // the request is what it plans
     await userEvent.type(within(dialog).getByRole("textbox"), "Add a blunder filter.");
     await userEvent.click(submit);
-    expect(setupApi.requestAssignerRun).toHaveBeenCalledWith("cta", "Add a blunder filter.");
+    expect(setupApi.requestAssignerRun).toHaveBeenCalledWith("cta", "Add a blunder filter.", null);
     expect(await screen.findByTestId("assigner-run-status")).toHaveTextContent("Queued");
     expect(screen.getByTestId("assigner-run-note")).toHaveTextContent("Request: Add a blunder filter.");
   });
@@ -368,7 +377,7 @@ describe("the Instances tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Run the reviewer…" }));
     const dialog = await screen.findByRole("dialog", { name: "Review CTA-1's pull request?" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Review it" }));
-    expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "", "reviewer");
+    expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "", "reviewer", null);
     await expectNoAxeViolations(screen.getByTestId("instance-CTA-1-review"));
   });
 
@@ -458,6 +467,49 @@ describe("the Instances tab", () => {
       await userEvent.click(await within(alert).findByRole("button", { name: "Refresh it with an executor run" }));
       expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, REFRESH_NOTE);
     });
+  });
+
+  it("shows each run's worker profile and its cost, and old runs on the default model (JSW-20)", async () => {
+    const executed = executorRun({ profile: PROFILES[2], model: "claude-opus-5-5", effort: "high", cost_usd: 1.2 });
+    const reviewed = executorRun({ id: 10, kind: "reviewer", profile: PROFILES[3], model: "claude-sonnet-5-5", effort: "high", cost_usd: 0.31 });
+    const old = executorRun({ id: 11, cost_usd: null });
+    setUp(false, { ...INSTANCES, instances: [instance({ last_run: executed, last_review: reviewed }), instance({ id: 2, issue_key: "CTA-2", last_run: old })] });
+    vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => {
+      const run = [executed, reviewed, old].find((r) => r.id === id)!;
+      return { entries: [], offset: 0, status: run.status, run, asks: [] };
+    });
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    expect(await screen.findByTestId("instance-CTA-1-run-profile")).toHaveTextContent("opus-high · claude-opus-5-5, high");
+    expect(screen.getByTestId("instance-CTA-1-run-meta")).toHaveTextContent("$1.20 API-equivalent");
+    expect(screen.getByTestId("instance-CTA-1-review-profile")).toHaveTextContent("sonnet-high · claude-sonnet-5-5, high");
+    await userEvent.click(screen.getByTestId("instance-CTA-2-summary"));
+    expect(await screen.findByTestId("instance-CTA-2-run-profile")).toHaveTextContent("default model");
+    expect(screen.getByTestId("instance-CTA-2-run-meta")).not.toHaveTextContent("API-equivalent"); // no cost read
+    await expectNoAxeViolations(screen.getByTestId("instances"));
+  });
+
+  it("lets staff pick another profile for one run, among those not retired (JSW-20)", async () => {
+    setUp(true, { ...INSTANCES, instances: [instance({})] });
+    const queued = executorRun({ id: 12, kind: "reviewer", status: "queued", started: null, finished: null, profile: PROFILES[0], model: "claude-fable-5-2", effort: "high" });
+    vi.mocked(setupApi.requestExecutorRun).mockResolvedValue(queued);
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "queued", run: queued, asks: [] });
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    await userEvent.click(screen.getByRole("button", { name: "Run the reviewer…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Review CTA-1's pull request?" });
+    const picker = within(dialog).getByRole("combobox", { name: "Worker profile" });
+    await waitFor(() => expect(picker).toHaveTextContent("The project's default: sonnet-high · claude-sonnet-5-5, high"));
+    await userEvent.click(picker);
+    const options = await screen.findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([
+      "The project's default: sonnet-high · claude-sonnet-5-5, high", "fable-high · claude-fable-5-2, high",
+      "fable-medium · claude-fable-5-2, medium", "opus-high · claude-opus-5-5, high", "sonnet-high · claude-sonnet-5-5, high",
+    ]); // haiku-old is retired
+    await userEvent.click(screen.getByRole("option", { name: "fable-high · claude-fable-5-2, high" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Review it" }));
+    expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "", "reviewer", 4);
+    expect(await screen.findByTestId("instance-CTA-1-review-profile")).toHaveTextContent("fable-high · claude-fable-5-2, high");
   });
 
   it("shows a refused read as the server said it", async () => {
