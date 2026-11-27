@@ -272,6 +272,37 @@ def test_a_wipe_racing_the_sync_itself_says_gone_once_with_its_wiper(project, tm
 
 
 @pytest.mark.django_db
+def test_a_wipe_finishing_while_the_sync_reads_the_worktrees_leaves_one_kept_row(project, tmp_path, monkeypatch):
+    """JSW-27 (the race JSW-26's review found): the sync reads the worktrees, the wipe finishes, then the sync
+    writes. What it read of the path was the worktree before the wipe, so it makes no second row for it, which the
+    next sync would have found gone (a second ``instance.gone``)."""
+    path = tmp_path / "worktree-APP-1"  # no directory: the wipe removed it
+    row = _instance(project, "APP-1", path)
+    monkeypatch.setattr("core.resources.sync_project_resources", lambda p: {"fails": 0})
+    monkeypatch.setattr(instance_ops, "request_refresh", lambda *a, **k: False)
+    op = InstanceOp.objects.create(instance=row, action="wipe", status="queued", requested_by="s")
+    monkeypatch.setattr(instance_ops, "execute", lambda _op: {"left": []})
+
+    def read_then_the_wipe_finishes(p):
+        seen = [instances.Seen(worktree_path=str(path), branch=row.branch, issue_key="APP-1", n=7, state="stopped")]
+        assert instance_ops.run_op(op.pk)["status"] == "done"  # 1. read  2. the wipe finishes  3. (below) the write
+        return seen
+
+    monkeypatch.setattr(instances, "read_project_instances", read_then_the_wipe_finishes)
+    instances.sync_project_instances(project)
+    monkeypatch.setattr(instances, "read_project_instances", lambda p: [])  # the next sync: the worktree is gone
+    instances.sync_project_instances(project)
+    rows = list(Instance.objects.filter(project=project, worktree_path=str(path)))
+    assert [(r.pk, r.state, r.retired_by) for r in rows] == [(row.pk, "wiped", "s")]
+    assert Event.objects.filter(type="instance.gone").count() == 1
+    # A new worktree at the path afterwards still gets its own row.
+    monkeypatch.setattr(instances, "read_project_instances", lambda p: [
+        instances.Seen(worktree_path=str(path), branch="feature/APP-1-y", issue_key="APP-1", n=7, state="absent")])
+    instances.sync_project_instances(project)
+    assert sorted(Instance.objects.filter(worktree_path=str(path)).values_list("state", flat=True)) == ["absent", "wiped"]
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("action, error", [("start", ""), ("stop", ""), ("teardown", ""), ("start", "boom"),
                                            ("wipe", "repos.sh remove-check: not safe")])
 def test_an_op_ending_on_a_row_the_sync_found_gone_leaves_it_kept(project, tmp_path, quiet, monkeypatch, action,

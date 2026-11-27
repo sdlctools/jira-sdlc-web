@@ -124,7 +124,11 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   event; a lost run's process group is killed first (only when its pid's command line still names the run's own
   MCP config), its asks expire. The queue functions apply it to their own scope, and the `liveness` job sweeps every
   project every minute, so a killed Dagster worker's run is failed within about two minutes with nothing new queued.
-  Cancelling a run whose worker is gone kills it and finishes it at once.
+  Cancelling a run whose worker is gone kills it and finishes it at once. Dagster's own runs left `STARTED` by a stop
+  (their worker killed with Dagster's process group) are failed by `./stack` just before it launches Dagster
+  (`pipeline/dead_runs.py`, JSW-27), unless their worker still lives, so no one-at-a-time kind (the sweep itself)
+  queues behind one for good. An instance's copied database has the main app's live work failed at its first start,
+  "copied from the main database while live" (`liveness.fail_copied_live`, JSW-27), never found lost later.
 - **Profiles** (JSW-20, `core/profiles.py`): a run is given a worker profile (a name for a model and an effort), never a
   model name. Profiles are workspace level (`WorkerProfile`, Settings → Worker profiles; seeded `opus-high`,
   `sonnet-high`, `fable-medium`, `fable-high`), never deleted, only retired; each project sets a default per role

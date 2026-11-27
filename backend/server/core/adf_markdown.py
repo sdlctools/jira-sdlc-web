@@ -19,6 +19,12 @@ says so. Every block it does write is parsed back and compared first: one that w
 the same ADF is kept as ``adf`` too. What isn't content is normalized away: a node's ``localId``,
 empty paragraphs between blocks, adjacent text with the same marks merged, the spaces at a strong,
 em or strike run's ends moved outside it.
+
+**Escapes** (JSW-27): a character is escaped only where ``to_adf`` or the Description tab's preview (react-markdown,
+GFM, raw HTML shown as its text) would read it otherwise: ``\\``, backticks, ``*``, ``[`` (and ``]`` in a link's
+text), ``_`` and ``~`` where they could open or close a run, a line that would start a block (``1\\.``, ``\\-``,
+``\\#``: to_adf would read a list or a heading), an autolink or a ``<`` that could hide markup in a tag, a ``<`` that
+starts a line (an HTML block), and an entity (``\\&amp;``). A plain tag-like word (``<KEY>``) is written as it is.
 """
 
 import json
@@ -146,31 +152,57 @@ def _empty_paragraph(node: dict) -> bool:
 # --- ADF → Markdown --------------------------------------------------------------------------------
 
 
-def _escape(text: str) -> str:
+# Escapes (JSW-27): only what ``to_adf`` or the Description tab's preview (react-markdown with GFM, raw HTML shown as
+# its text: ``MarkdownText``'s ``htmlAsText``) would otherwise read differently, so the editor reads as written.
+AUTOLINK_RE = re.compile(r"<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\x00-\x20]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9]"
+                         r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>")
+ENTITY_RE = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+TAG_UNSAFE = set("\\`*_[]~&\"'\n")
+
+
+def _tag_like(text: str, i: int) -> bool:
+    """Whether the ``<`` at ``text[i]`` needs its escape: an autolink (the preview links it), or anything an HTML tag
+    could hide markup in. A plain tag-like word (``<KEY>``, ``<user>``, ``</b>``) doesn't: ``to_adf`` reads it as text,
+    and so does the preview, which shows raw HTML as its text."""
+    nxt = text[i + 1] if i + 1 < len(text) else ""
+    if not (nxt.isalpha() or nxt in "/!?"):
+        return nxt == ""  # ``a < b`` is never a tag; one at the node's end might open one with the next node
+    end = text.find(">", i)
+    if end == -1:
+        return True  # it might close in a later node, around markup
+    return bool(AUTOLINK_RE.match(text, i)) or bool(TAG_UNSAFE.intersection(text[i:end + 1]))
+
+
+def _escape(text: str, *, in_link: bool = False) -> str:
     out = []
     for i, c in enumerate(text):
         prev = text[i - 1] if i > 0 else ""
         nxt = text[i + 1] if i + 1 < len(text) else ""
-        if c in "\\`*[]":
+        if c in "\\`*[" or (c == "]" and in_link):  # a bare ``]`` closes nothing: every ``[`` of the text is escaped
             out.append("\\" + c)
         elif c == "_" and not (prev.isalnum() and nxt.isalnum()):
             out.append("\\_")
         elif c == "~" and (i == 0 or i == len(text) - 1 or "~" in (prev, nxt)):  # an edge may touch a ~~
             out.append("\\~")
-        elif c == "<" and (nxt.isalpha() or nxt in "/!?"):  # it would read as HTML (or an autolink) elsewhere
+        elif c == "<" and _tag_like(text, i):
             out.append("\\<")
+        elif c == "&" and ENTITY_RE.match(text, i):  # the preview would show ``&amp;`` as ``&``
+            out.append("\\&")
         else:
             out.append(c)
     return "".join(out)
 
 
 def _escape_line_starts(text: str) -> str:
-    """A line that would start a block (``# x``, ``- x``, ``1. x`` as a paragraph's text), escaped."""
+    """A line that would start a block (``# x``, ``- x``, ``1. x`` as a paragraph's text: ``to_adf`` would read a
+    heading or a list), escaped; and a ``<`` that starts a line, which the preview could read as an HTML block."""
     lines = []
     for line in text.split("\n"):
         if _starts_block(line):
             digits = re.match(r"\d*", line).group(0)
             line = digits + "\\" + line[len(digits):]
+        elif line.startswith("<") and (len(line) == 1 or line[1].isalpha() or line[1] in "/!?"):
+            line = "\\" + line
         lines.append(line)
     return "\n".join(lines)
 
@@ -238,7 +270,8 @@ def _inline_md(nodes: list, *, breaks: bool = True) -> str:
                 delim = "_"  # ``**a***b*`` would read as one run
             out.append(delim)
             stack.append((m, delim))
-        out.append(_code_span(text) if code else _escape(text))
+        in_link = any(m["type"] == "link" for m, _ in stack)
+        out.append(_code_span(text) if code else _escape(text, in_link=in_link))
     close_to(0)
     return "".join(out)
 

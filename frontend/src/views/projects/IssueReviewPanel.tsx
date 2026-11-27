@@ -234,7 +234,7 @@ function ReviewForm({ slug, issue, onIssue }: PartProps) {
           {(staff ? description : issue.description).trim() === "" ? (
             <Typography sx={{ color: "text.secondary" }}>{t("issueReview.noDescription")}</Typography>
           ) : (
-            <MarkdownText markdown={staff ? description : issue.description} headingOffset={2} testId="issue-review-preview-text" />
+            <MarkdownText markdown={staff ? description : issue.description} headingOffset={2} htmlAsText testId="issue-review-preview-text" />
           )}
         </Box>
       )}

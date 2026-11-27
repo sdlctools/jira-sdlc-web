@@ -52,7 +52,8 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
   const [refused, setRefused] = useState<string | null>(null);
   const live = landingLive(landing);
   const approved = review?.outcome === "approved";
-  const behind = instance?.behind ?? [];
+  // Behind its base is noise once the issue is merged: its landing done, or repos.sh gate read merged (JSW-27).
+  const behind = landing?.status === "done" || instance?.gate?.merged === true ? [] : instance?.behind ?? [];
   const refusal = instance === null ? noInstance : instance.landing_refusal;
   // An instance's app acts only on its own worktree (JSW-29): another's Merge, cancel and refresh show disabled.
   const copyReason = instance?.read_only ?? "";
