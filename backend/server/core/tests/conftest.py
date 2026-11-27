@@ -9,6 +9,9 @@ def fresh_cache():
     """Each test starts with an empty cache: the login throttle (10/min) counts in it, and a suite
     that signs in more than ten times a minute would otherwise get 429 from the eleventh test on."""
     cache.clear()
+    from core import landing
+
+    landing._BEHIND.clear()  # behind's kept answers (JSW-27), keyed by instance id: the ids repeat across tests
     yield
 
 

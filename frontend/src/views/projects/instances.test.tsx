@@ -510,6 +510,26 @@ describe("the Instances tab", () => {
       await userEvent.click(await within(alert).findByRole("button", { name: "Refresh it with an executor run" }));
       expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, REFRESH_NOTE);
     });
+
+    it("says nothing of being behind once the issue is merged: by hand (the gate) or by its landing (JSW-27)", async () => {
+      const tip = { repo: ".", base: "development", key: "CTA-9", sha: "abcdef0123456789abcdef0123456789abcdef01" };
+      const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", merged: true };
+      setUp(true, withRow({ behind: [tip], last_review: approved, gate }));
+      renderApp("/projects/cta/instances");
+      await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+      expect(await screen.findByTestId("instance-CTA-1-merge-merged-by-gate")).toBeInTheDocument();
+      expect(screen.queryByTestId("instance-CTA-1-merge-behind")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Refresh it with an executor run" })).toBeNull();
+    });
+
+    it("says nothing of being behind once its own landing is done", async () => {
+      const tip = { repo: ".", base: "development", key: "CTA-9", sha: "abcdef0123456789abcdef0123456789abcdef01" };
+      setUp(true, withRow({ behind: [tip], last_review: approved, last_landing: landing({ status: "done", finished: "2026-11-26T09:05:00Z" }) }));
+      renderApp("/projects/cta/instances");
+      await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+      expect(await screen.findByTestId("instance-CTA-1-merge-landing")).toBeInTheDocument();
+      expect(screen.queryByTestId("instance-CTA-1-merge-behind")).toBeNull();
+    });
   });
 
   it("shows each run's worker profile and its cost, and old runs on the default model (JSW-20)", async () => {

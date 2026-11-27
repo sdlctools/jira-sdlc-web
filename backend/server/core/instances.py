@@ -28,7 +28,11 @@ waits for services to answer.
 The rows are replaced in one transaction; a new instance or a changed state emits
 ``instance.state``, a worktree gone emits ``instance.gone``. A gone worktree's row is kept, as ``gone`` (JSW-26), and
 the sync never reads a wiped or gone row again; a new worktree at its path gets a row of its own. A row whose wipe is
-queued or running is the wipe's to retire: the sync leaves it alone.
+queued or running is the wipe's to retire: the sync leaves it alone. A wipe that finishes while the sync reads the
+worktrees (before its transaction) leaves its row as the wipe made it, and no second row for its path (JSW-27).
+
+After the rows, the sync reads ``repos.sh gate`` for the approved instances not known merged (``read_approved_gates``,
+JSW-27), so an issue merged by hand on GitHub shows merged without anyone opening its merge row.
 """
 
 from __future__ import annotations
@@ -254,20 +258,29 @@ GATE_FIELDS = ("gate_phase", "gate_reason", "gate_read_at")
 
 def sync_project_instances(project: Project) -> dict:
     """Read the project's instances and replace its rows: ``{instances, running, changed}``."""
+    reading_from = timezone.now()
     seen = read_project_instances(project)
     now = timezone.now()
     events = []
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
-        # The live rows only: a wiped or gone one is kept as it was, never read again (JSW-26).
-        rows = {row.worktree_path: row for row in Instance.objects.filter(project=project, kind="issue")
+        # The live rows only: a wiped or gone one is kept as it was, never read again (JSW-26). Locked, so a wipe
+        # finishing now (it locks its row) waits for this transaction, or has retired the row before it is read here.
+        rows = {row.worktree_path: row for row in Instance.objects.select_for_update().filter(project=project, kind="issue")
                 .exclude(state__in=Instance.RETIRED)}
         # A row being wiped is the wipe's: it retires it (wiped, by whom), the sync neither reads nor marks it gone.
         wiping = set(InstanceOp.objects.filter(instance__project=project, action="wipe", status__in=("queued", "running"))
                      .values_list("instance_id", flat=True))
+        # A row retired while the worktrees were read (JSW-27: a wipe that finished then): what was read of its path
+        # was its worktree before the wipe, not a new one, so it makes no row (a new worktree there gets one next time).
+        retired_meanwhile = set(Instance.objects.filter(project=project, kind="issue", state__in=Instance.RETIRED,
+                                                        retired_at__gte=reading_from)
+                                .values_list("worktree_path", flat=True))
         for s in seen:
             row = rows.pop(s.worktree_path, None)
             if row is not None and row.pk in wiping:
+                continue
+            if row is None and s.worktree_path in retired_meanwhile:
                 continue
             before = row.state if row is not None else None
             moved = False
@@ -297,11 +310,38 @@ def sync_project_instances(project: Project) -> dict:
         project.save(update_fields=["instances_synced_at"])
         for type_, subject, payload in events:
             emit(type_, subject, payload)
+    gates = read_approved_gates(project)
     from .resources import sync_project_resources  # its check compares against every project's conf
 
     resources = sync_project_resources(project)
     return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events),
-            "resource_fails": resources["fails"]}
+            "gates": gates, "resource_fails": resources["fails"]}
+
+
+def read_approved_gates(project: Project) -> dict:
+    """``repos.sh gate`` for each live instance whose issue is approved and not known merged (JSW-27), kept on it as
+    the merge check keeps it (``landing.remember_gate``): an issue merged by hand on GitHub then shows merged after the
+    next sync, without anyone opening its merge row. Approved: the worktree's latest run is an approving review. Only
+    those, because the gate calls GitHub; never one a live landing is reading itself. ``{read, failed}``."""
+    from .landing import LIVE, LandingError, latest_worktree_run, merged_by_gate, read_gate, remember_gate
+
+    done = {"read": 0, "failed": 0}
+    landing = set(project.landings.filter(status__in=LIVE).values_list("worktree_path", flat=True))
+    for row in (Instance.objects.filter(project=project, kind="issue").exclude(state__in=(*Instance.RETIRED, "stale"))
+                .exclude(branch="")):
+        if row.worktree_path in landing or not os.path.isdir(row.worktree_path):
+            continue
+        latest = latest_worktree_run(row)
+        if latest is None or latest.kind != "reviewer" or latest.outcome != "approved" or merged_by_gate(row, latest):
+            continue
+        try:
+            gate = read_gate(row.worktree_path, row.branch)
+        except LandingError:
+            done["failed"] += 1  # read again at the next sync; the merge check says why when the row is opened
+            continue
+        remember_gate(row.pk, gate)
+        done["read"] += 1
+    return done
 
 
 def request_refresh(project: Project, *, by: str) -> bool:

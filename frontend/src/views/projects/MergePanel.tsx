@@ -51,7 +51,8 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
   const [refused, setRefused] = useState<string | null>(null);
   const live = landingLive(landing);
   const approved = review?.outcome === "approved";
-  const behind = instance?.behind ?? [];
+  // Behind its base is noise once the issue is merged: its landing done, or repos.sh gate read merged (JSW-27).
+  const behind = landing?.status === "done" || instance?.gate?.merged === true ? [] : instance?.behind ?? [];
   const refusal = instance === null ? noInstance : instance.landing_refusal;
   // The check reads GitHub: only for an approved issue whose row is open, and again once its review or landing changes.
   const checkKey = `merge-check:${slug}:${instance?.id ?? 0}:${review?.id ?? 0}:${landing?.id ?? 0}:${landing?.status ?? ""}`;
