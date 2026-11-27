@@ -88,6 +88,8 @@ def setup_payload(project: Project) -> dict:
         "actions": latest_actions(project),
         "runs": latest_runs(project),
         "plugin_problem": plugin_problem(),
+        # Why this app doesn't write the project's checkout ("" = it does): on an instance, every one but its own (JSW-29).
+        "read_only": instance_guard.project_refusal(project),
     }
 
 

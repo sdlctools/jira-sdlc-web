@@ -156,6 +156,8 @@ def _read(project: Project, key: str) -> dict:
         "updated": fields.get("updated") or "",
         "approval": approval_of(comments.get("comments") or []),
         "roles": {"read": settings.JSW_JIRA_ROLE, "write": settings.JSW_REVIEW_ROLE},
+        # Why this app doesn't save or approve it ("" = it does): on an instance, every issue but its own's (JSW-29).
+        "read_only": instance_guard.issue_refusal(project, key),
     }
 
 
