@@ -96,6 +96,70 @@ export type Instance = {
   last_review: SetupRun | null;
   /** The issue's Jira status as last synced ("" = not seen) and whether it is the project's Done (JSW-14). */
   issue: { status: string; done: boolean } | null;
+  /** Its issue's latest landing (JSW-21). */
+  last_landing: Landing | null;
+  /** Why Merge can't be asked for now ("" = it can), as the server decides. */
+  landing_refusal: string;
+  /** The landed base tips its branch doesn't contain: it is behind (JSW-21). */
+  behind: BehindTip[];
+};
+
+/** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
+export type BehindTip = { repo: string; base: string; key: string; sha: string };
+
+export type LandingStep = { step: "gate" | "merge" | "review" | "tip"; ok: boolean; detail: string; at: string };
+
+/** Merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21). */
+export type Landing = {
+  id: number;
+  issue_key: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  requested_by: string;
+  created: string;
+  started: string | null;
+  finished: string | null;
+  steps: LandingStep[];
+  /** The PRs it merged, by URL. */
+  merged: string[];
+  tips: { repo: string; slug: string; base: string; sha: string }[];
+  review_run: number | null;
+  error: string;
+  /** Queued only: the issues whose landings run first. */
+  after: string[];
+};
+
+export type CheckBucket = "pass" | "fail" | "pending" | "skipping" | "cancel";
+
+/** One open PR as the merge check reads it from GitHub: its checks, sensitive paths and size. */
+export type MergeCheckPr = {
+  repo: string;
+  slug: string;
+  number: number;
+  url: string;
+  base: string;
+  checks: { error: string; counts: Record<CheckBucket, number> | null; failing: { name: string; workflow: string; link: string }[]; total: number | null };
+  /** Set when GitHub couldn't be read for the PR's files and size. */
+  error: string;
+  additions?: number | null;
+  deletions?: number | null;
+  changed_files?: number | null;
+  sensitive?: string[];
+  files_listed?: number;
+  /** False when GitHub listed fewer files than the PR changes: a sensitive one could be among the rest. */
+  files_complete?: boolean;
+  mergeable?: string;
+  merge_state?: string;
+};
+
+/** What the manager's gate will check before a merge (JSW-21): shown, never enforced here. */
+export type MergeCheck = {
+  refusal: string;
+  review: SetupRun | null;
+  /** `repos.sh gate`'s phase and reason. */
+  phase: string;
+  reason: string;
+  prs: MergeCheckPr[];
+  error: string;
 };
 
 /** One row of the plugin's `stack-resources.sh check` (statuscheck's shape). */
