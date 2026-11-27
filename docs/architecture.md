@@ -157,6 +157,18 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   Once landed, each merged PR's base tip is recorded; another worktree whose branch (root, or a member on a branch)
   doesn't contain the latest tip shows **behind**, with a refresh by an executor run. A queued landing can be
   cancelled; one that has started merging runs to its end.
+- **The issue view and Active** (JSW-23, `core/issue_work.py`): an issue's work is reached by its key, not through its
+  project's instance. `/issues/<KEY>/<tab>` (Overview, Description, Assigner, Executor, Reviewer, Stack, Landing,
+  Conversations) reads one endpoint, `GET issues/<KEY>/work/`, which finds the issue's runs by `Run.issue_key` (the
+  executor's and the reviewer's) and `Run.issue_keys` (the assigner run that created it), with or without an instance,
+  its landings by `Landing.issue_key` and its conversations by `Conversation.issue_key`: a wiped worktree's runs,
+  transcripts and PRs stay readable, read only, each tab saying why its actions aren't offered. The read stays cheap:
+  never `./stack status`, and only the instance shown (the newest, or `?instance=`) gets the serializer's git-reading
+  fields (`behind`, `landing_refusal`). Every write goes through the project-scoped endpoints, unchanged; the panels
+  (`ExecutorRunPanel`, `ReviewerRunPanel`, `MergePanel`) take the runs and the landing, the instance optional, and the
+  Instances tab and the review screen still work as before. `/active` (`GET active/`) lists every project's issues in
+  flight (an instance whose Jira status isn't the project's Done, or a run, op or landing queued or running), waiting
+  on you first (a run's ask, an approved issue not merged yet), then running, then the rest.
 
 ## 7. Instances
 
@@ -421,3 +433,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-24 | Setup outputs land as a branch + PR to `development` |
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
 | 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced |
+| 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |
