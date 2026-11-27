@@ -4,15 +4,17 @@ import os
 import re
 import stat
 import subprocess
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.conf import settings
+from django.db import connection
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import instance_ops
+from core import instance_ops, liveness, worker_proc
 from core.git_sync import sync_project_git
 from core.instance_ops import OpRefused, _new_log, parse_urls, queue_op, refusal, run_op
 from core.instances import sync_project_instances
@@ -294,6 +296,45 @@ def test_a_wipe_refused_by_remove_check_changes_nothing(project, home, tmp_path,
     open(os.path.join(one.worktree_path, "stray.txt"), "w").close()
     op = _do(one, "wipe")
     assert op.status == "failed" and "dirty 1 uncommitted or untracked path(s)" in op.error
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_home_removal_that_outlasts_the_liveness_bound_still_ends_the_wipe_done(
+        project, home, tmp_path, settings, monkeypatch):  # noqa: F811
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    one, _ = _with_origin(project, tmp_path)
+    assert _do(one, "start").status == "done" and _do(one, "stop").status == "done"
+    instance_home = one.home
+    # The bound shrunk to 1 s, the beats to 0.05 s, the removal slowed to 2.5 s: the sweep, run
+    # throughout, would fail a wipe whose removal didn't beat (JSW-22).
+    monkeypatch.setattr(liveness, "RUNNING_LOST_AFTER", timedelta(seconds=1))
+    monkeypatch.setattr(worker_proc, "BEAT_S", 0.05)
+    monkeypatch.setattr(instance_ops, "HEARTBEAT_S", 0.05)
+    monkeypatch.setattr(instance_ops, "REMOVE_HOME", ("bash", "-c", 'sleep 2.5; exec rm -r "$0"'))
+    op = queue_op(one, "wipe", by="s")
+    swept, stop = [], threading.Event()
+
+    def sweeper():
+        try:
+            while not stop.is_set():
+                swept.append(liveness.sweep(project))
+                time.sleep(0.05)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=sweeper)
+    thread.start()
+    try:
+        started = time.monotonic()
+        summary = run_op(op.pk)
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+    assert time.monotonic() - started > 2.5 and len(swept) > 20
+    assert summary == {"action": "wipe", "status": "done", "error": "", "left": []}
+    assert not os.path.exists(instance_home) and all(not s for s in swept)
+    text = next((tmp_path / "data" / "instance-ops").iterdir()).read_text()
+    assert f"{instance_home}\n" in text and "wiped" in text
 
 
 @pytest.mark.django_db

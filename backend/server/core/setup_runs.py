@@ -206,8 +206,8 @@ def queue_revision(run: Run, *, by: str, note: str) -> Run:
 
 def cancel_run(run: Run, *, by: str) -> Run:
     """Queued → cancelled now; running → cancelled, and the run's next heartbeat kills it. A running
-    run whose worker is gone (``core.liveness``) never beats again: its group is killed here, and it
-    is finished now."""
+    run whose worker is gone (``core.liveness``) never beats again: its group is killed here, its
+    ``mcp.json`` removed (its worker would have, as ``liveness`` does), and it is finished now."""
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in LIVE:
@@ -215,6 +215,8 @@ def cancel_run(run: Run, *, by: str) -> Run:
         was = run.status
         dead = was == "running" and bool(liveness.lost(run))
         killed = liveness.kill(run) if dead else False
+        if dead:
+            (run_dir(run) / "mcp.json").unlink(missing_ok=True)  # it holds the run's token
         run.status = "cancelled"
         if was == "queued" or dead:
             run.finished = timezone.now()
