@@ -66,15 +66,22 @@ launch() {
   log "  $name: started (pid $!)"
 }
 
-# stop_svc NAME: TERM its process group, KILL after 30 s
+# group_left PID: any process left in PID's process group (launch makes PID its leader), or PID itself
+group_left() { kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null; }
+
+# stop_svc NAME: TERM its process group, KILL after 30 s. It returns once the whole group is gone,
+# not only its leader (a Dagster run worker still shutting down would otherwise be left, JSW-27):
+# what runs next (the dead-run check at a start) sees only what survived. Bounded: 5 s more after
+# the KILL.
 stop_svc() {
   local name=$1 pid i
   if ! alive "$name"; then rm -f "$RUN/$name.pid"; log "  $name: not running"; return 0; fi
   pid=$(pid_of "$name")
   kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-  for i in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-  if kill -0 "$pid" 2>/dev/null; then
+  for i in $(seq 60); do group_left "$pid" || break; sleep 0.5; done
+  if group_left "$pid"; then
     kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    for i in $(seq 10); do group_left "$pid" || break; sleep 0.5; done
     log "  $name: killed (didn't stop in 30 s)"
   else
     log "  $name: stopped"
