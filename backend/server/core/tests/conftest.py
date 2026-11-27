@@ -1,5 +1,6 @@
 import pytest
 from django.core.cache import cache
+from django.db import connection
 
 from core.tests.pg_locking import check_locking
 
@@ -17,6 +18,8 @@ def fresh_cache():
 
 @pytest.fixture(autouse=True)
 def postgres_locking(monkeypatch):
-    """Every locking query a test runs is held to Postgres's rule, which SQLite doesn't apply (JSW-24)."""
-    check_locking(monkeypatch)
+    """Every locking query a test runs is held to Postgres's rule, which SQLite doesn't apply (JSW-24). On
+    Postgres (CI, ``settings_pytest_pg``: JSW-28) the guard is off: Postgres applies its own rule."""
+    if connection.vendor == "sqlite":
+        check_locking(monkeypatch)
     yield

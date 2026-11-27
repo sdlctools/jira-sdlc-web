@@ -53,3 +53,30 @@ cd frontend && yarn test:run && yarn lint && yarn build
 
 The venv is `venv/` at the root (Python 3.14, made with `uv venv`); its pins are
 `backend/requirements.txt` and `pipeline/requirements.txt`.
+
+Local runs use SQLite (`server/settings_pytest.py`). To run the backend suite on Postgres as CI does,
+point `server.settings_pytest_pg` at a server whose user may create databases:
+
+```bash
+cd backend/server && DJANGO_SETTINGS_MODULE=server.settings_pytest_pg POSTGRES_PORT=<port> \
+  POSTGRES_PASSWORD=<password> ../../venv/bin/pytest -rs   # POSTGRES_HOST/USER/DB default 127.0.0.1/jsw/jsw
+```
+
+### CI
+
+`.github/workflows/ci.yml` runs on every PR into `development` or `main` and every push to them, on
+GitHub-hosted runners, with no secrets. Its four jobs run in parallel, and they are the checks the
+landing queue's merge check lists:
+
+| Job | Runs |
+|---|---|
+| `backend` | `pytest -rs` on Postgres 17 (a `postgres:17` service, `settings_pytest_pg`); the header's `database:` line names the server, and `JSW_NO_SKIPS=1` fails the run on a skipped test |
+| `pipeline` | `pytest pipeline/tests`, then `dagster definitions validate -m pipeline.definitions` (a throwaway `DAGSTER_HOME`) |
+| `frontend` | `yarn install --frozen-lockfile`, `yarn test:run`, `yarn lint`, `yarn build` |
+| `ruff` | `ruff check . --exclude venv` |
+
+The versions are pinned at the top of the workflow: Python 3.14, uv, Node 24.22.2 and Yarn 1.22.22
+(the dev machine's: the repo pins neither), ruff 0.15.22 (CI only, in neither requirements file).
+The backend tests run some of the plugin's scripts for real (`instance.sh`, `gh.sh` in front of a fake
+`gh`, `stack-resources.sh`), so the job fetches `sdlctools/jira-sdlc-tools` (public, anonymously) at
+`JSW_PLUGIN_REF`, the commit the workspace records for its plugin member. Bump it with that pointer.
