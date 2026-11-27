@@ -16,6 +16,8 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
 | ``POST projects/<slug>/issues/<KEY>/review/approve/`` | staff | post the approval comment (information only: it gates nothing): 201, or 200 when approved already |
 | ``GET/PUT projects/<slug>/profiles/`` ``{role: profile id \| null}`` | anyone / staff | the project's default worker profile per role, and every profile (JSW-20); set the roles named |
+| ``GET issues/<KEY>/work/`` ``?instance=<id>`` | anyone | an issue's work in one read (JSW-23): the issue, its project, its instances, its runs by kind (by key, with or without an instance), its landings and conversations; only the instance shown (the newest, or ``instance``) reads git |
+| ``GET active/`` | anyone | every project's issues in flight, grouped: waiting on you, running, the rest (JSW-23) |
 | ``GET resources/`` | anyone | every project's resources.conf and the plugin's check of it, with its claimed N's ports (slice 5c) |
 | ``POST resources/`` | staff | read every project with a resources.conf again (its instances, then its check) |
 """
@@ -39,6 +41,7 @@ from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
+from .issue_work import active_issues, issue_work
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
 from . import profiles
@@ -243,6 +246,26 @@ class ResourcesView(CsrfErrorMixin, APIView):
         by = request.user.get_username()
         asked = [p.slug for p in Project.objects.order_by("slug") if conf_path(p) and request_refresh(p, by=by)]
         return Response({**workspace_payload(), "asked": asked}, status=202)
+
+
+class IssueWorkView(APIView):
+    """An issue's work in one read (JSW-23, ``core.issue_work``)."""
+
+    def get(self, request, key):
+        raw = request.query_params.get("instance") or ""
+        if raw and not raw.isdigit():
+            raise ValidationError({"instance": "must be an instance id"})
+        found = issue_work(key, int(raw) if raw else None)
+        if found is None:
+            return Response({"error": f"nothing here names {key}"}, status=404)
+        return Response(found)
+
+
+class ActiveView(APIView):
+    """Every project's issues in flight (JSW-23)."""
+
+    def get(self, request):
+        return Response(active_issues())
 
 
 class CommitViewSet(viewsets.ReadOnlyModelViewSet):

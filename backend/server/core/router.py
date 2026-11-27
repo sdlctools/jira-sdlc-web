@@ -5,9 +5,11 @@ from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .profile_views import ProfilesView, ProfileView
 from .views import (
+    ActiveView,
     CommitViewSet,
     ConversationViewSet,
     EventViewSet,
+    IssueWorkView,
     JiraIssueViewSet,
     OverviewView,
     ProjectViewSet,
@@ -23,6 +25,9 @@ router.register("events", EventViewSet, basename="event")
 
 urlpatterns = [
     path("overview/", OverviewView.as_view(), name="overview"),
+    path("active/", ActiveView.as_view(), name="active"),
+    # Before the router's issues/<key>/: an issue the Jira sync hasn't seen yet still has its work read.
+    path("issues/<str:key>/work/", IssueWorkView.as_view(), name="issue-work"),
     path("resources/", ResourcesView.as_view(), name="resources"),
     path("profiles/", ProfilesView.as_view(), name="profiles"),
     path("profiles/<int:profile_id>/", ProfileView.as_view(), name="profile"),
