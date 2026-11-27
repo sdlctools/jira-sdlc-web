@@ -1,15 +1,21 @@
 import { Fragment } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 
 import { getAssignerRuns, requestAssignerRun, type SetupRun } from "../../api/setup";
+import { MarkdownText } from "../../design-system/patterns/content";
 import SkillRunPanel from "./SkillRunPanel";
 
 type Props = {
   slug: string;
   initial: SetupRun | null;
   staff: boolean;
+  /** An earlier run on the issue view: shown, not acted on. */
+  readOnly?: boolean;
+  /** `false` inside the issue view's run row (`SkillRunPanel`). */
+  heading?: boolean;
   onChanged: () => void;
   /** A new plan starts here (the project's Instances tab); `false` on an issue's view, which follows its own run. */
   startable?: boolean;
@@ -27,7 +33,7 @@ type Props = {
  * review screen (JSW-17): read, edit and approve it there.
  */
 export default function AssignerPanel({
-  slug, initial, staff, onChanged, startable = true, issuePath = (key) => `/projects/${slug}/issues/${key}`, headingLevel = "h3", testId = "assigner-run",
+  slug, initial, staff, readOnly = false, heading, onChanged, startable = true, issuePath = (key) => `/projects/${slug}/issues/${key}`, headingLevel = "h3", testId = "assigner-run",
 }: Props) {
   const { t } = useTranslation();
   return (
@@ -59,7 +65,19 @@ export default function AssignerPanel({
       }}
       role="assigner"
       staff={staff}
+      readOnly={readOnly}
+      heading={heading}
       startable={startable}
+      // The request is written in Markdown (headings, emphasis, lists): drawn, as the Description tab draws an issue's. Its
+      // headings go under the panel's (inside the issue view's row, an h2, they start at h3).
+      renderNote={(request, id) => (
+        <>
+          <Typography variant="caption" component="p" sx={{ color: "text.secondary" }}>{t("instances.assigner.requestLabel")}</Typography>
+          <Box sx={{ borderInlineStart: 3, borderColor: "divider", paddingInlineStart: 1.5 }}>
+            <MarkdownText markdown={request} headingOffset={heading === false ? 2 : headingLevel === "h3" ? 3 : 4} dense testId={id} />
+          </Box>
+        </>
+      )}
       result={(run) =>
         run.issue_keys.length > 0 ? (
           <>

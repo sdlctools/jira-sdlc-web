@@ -14,6 +14,7 @@ import { cancelLanding, getMergeCheck, requestLanding } from "../../api/workspac
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
+import SignInHint from "../shared/SignInHint";
 import { useLoad } from "../shared/useLoad";
 import { LANDING_BADGE, landingLive, REFRESH_NOTE } from "./landingState";
 
@@ -55,6 +56,10 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
   // The check reads GitHub: only for an approved issue whose row is open, and again once its review or landing changes.
   const checkKey = `merge-check:${slug}:${instance?.id ?? 0}:${review?.id ?? 0}:${landing?.id ?? 0}:${landing?.status ?? ""}`;
   const showCheck = instance !== null && open && approved && !live && landing?.status !== "done";
+  // What the row offers; without staff it shows disabled, the hint under it saying why (JSW-25).
+  const offersCancel = landing !== null && landing.status === "queued";
+  const offersMerge = !offersCancel && approved && landing?.status !== "done";
+  const offersRefresh = instance !== null && behind.length > 0;
 
   const act = async (what: "merge" | "cancel" | "refresh", call: () => Promise<unknown>) => {
     setAsking(what);
@@ -84,19 +89,17 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
                   <span dir="ltr">{tip.sha.slice(0, 7)}</span>
                 </span>
               ))}
-              {staff && (
-                <span>
-                  <Button
-                    size="small"
-                    startIcon={<SyncRoundedIcon />}
-                    disabled={asking !== null || lastRun?.status === "queued" || lastRun?.status === "running"}
-                    onClick={() => void act("refresh", () => requestExecutorRun(slug, instance.id, REFRESH_NOTE))}
-                    data-testid={`${testId}-refresh`}
-                  >
-                    {t("instances.landing.refresh")}
-                  </Button>
-                </span>
-              )}
+              <span>
+                <Button
+                  size="small"
+                  startIcon={<SyncRoundedIcon />}
+                  disabled={!staff || asking !== null || lastRun?.status === "queued" || lastRun?.status === "running"}
+                  onClick={() => void act("refresh", () => requestExecutorRun(slug, instance.id, REFRESH_NOTE))}
+                  data-testid={`${testId}-refresh`}
+                >
+                  {t("instances.landing.refresh")}
+                </Button>
+              </span>
             </Stack>
           </InlineAlert>
         )}
@@ -110,24 +113,24 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
         {instance === null && noInstance !== "" && (
           <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-no-instance`}>{noInstance}</Typography>
         )}
-        {staff && (
+        {(offersCancel || offersMerge) && (
           <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
-            {landing !== null && landing.status === "queued" ? (
+            {offersCancel ? (
               <Button
                 variant="outlined"
-                disabled={asking !== null}
+                disabled={!staff || asking !== null}
                 onClick={() => void act("cancel", () => cancelLanding(slug, landing.id))}
                 data-testid={`${testId}-cancel`}
               >
                 {t("instances.landing.cancel")}
               </Button>
             ) : (
-              approved && landing?.status !== "done" && (
+              offersMerge && (
                 <Box component="span" title={refusal || undefined}>
                   <Button
                     variant="contained"
                     startIcon={<CallMergeRoundedIcon />}
-                    disabled={instance === null || refusal !== "" || live || asking !== null}
+                    disabled={!staff || instance === null || refusal !== "" || live || asking !== null}
                     onClick={() => setConfirming(true)}
                     data-testid={`${testId}-merge`}
                   >
@@ -138,6 +141,7 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
             )}
           </Stack>
         )}
+        {(offersCancel || offersMerge || offersRefresh) && <SignInHint text={t("auth.hint.merge")} testId={`${testId}-sign-in-hint`} />}
         {refused !== null && (
           <InlineAlert severity="error" title={t("instances.landing.refused")} testId={`${testId}-refused`}>
             <span dir="auto">{refused}</span>

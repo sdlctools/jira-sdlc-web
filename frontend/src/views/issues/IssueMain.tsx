@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link as RouterLink, Navigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
 import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
@@ -10,10 +11,10 @@ import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
 
 import { ApiError } from "../../api/client";
 import type { SetupRun } from "../../api/setup";
-import type { Instance, IssueInstance, IssueWork } from "../../api/types";
+import type { Instance, IssueInstance, IssueWork, Landing } from "../../api/types";
 import { getIssueWork } from "../../api/workspace";
 import { IssueStatusChip, ProjectKeyChip } from "../../blocks/status";
-import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
+import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { SelectField } from "../../design-system/components/forms";
 import { ExpandableRow, KeyValueList } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
@@ -25,9 +26,11 @@ import ExecutorRunPanel from "../projects/ExecutorRunPanel";
 import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
 import InstanceStack from "../projects/InstanceStack";
 import type { When } from "../projects/instanceState";
+import { LANDING_BADGE } from "../projects/landingState";
 import IssueReviewPanel from "../projects/IssueReviewPanel";
 import MergePanel, { LandingLine } from "../projects/MergePanel";
 import ReviewerRunPanel from "../projects/ReviewerRunPanel";
+import { isLive } from "../projects/useSetupRun";
 import ConversationsTable from "../shared/ConversationsTable";
 import { browseUrl } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
@@ -131,14 +134,16 @@ export default function IssueMain() {
           runs={work.runs.executor}
           noInstance={noInstance}
           testId="issue-executor"
-          render={(run, own, testId) => (
+          render={(run, own, testId, heading) => (
             <ExecutorRunPanel
-              key={run?.id ?? "none"}
+              key={`${run?.id ?? "none"}:${own}`}
               slug={slug}
               issueKey={key}
               instance={own ? shown : null}
               latest={run}
-              staff={own && staff}
+              staff={staff}
+              readOnly={!own}
+              heading={heading}
               onChanged={reload}
               headingLevel="h3"
               testId={testId}
@@ -151,14 +156,16 @@ export default function IssueMain() {
           runs={work.runs.reviewer}
           noInstance={noInstance}
           testId="issue-reviewer"
-          render={(run, own, testId) => (
+          render={(run, own, testId, heading) => (
             <ReviewerRunPanel
-              key={run?.id ?? "none"}
+              key={`${run?.id ?? "none"}:${own}`}
               slug={slug}
               issueKey={key}
               instance={own ? shown : null}
               latest={run}
-              staff={own && staff}
+              staff={staff}
+              readOnly={!own}
+              heading={heading}
               onChanged={reload}
               headingLevel="h3"
               testId={testId}
@@ -200,9 +207,9 @@ export default function IssueMain() {
           {work.landings.length > 1 && (
             <Box>
               <Typography variant="subtitle2" component="h3" sx={{ mb: 1 }}>{t("issue.earlierLandings")}</Typography>
-              <Stack sx={{ gap: 1.5 }}>
+              <Stack sx={{ gap: 1 }}>
                 {work.landings.slice(1).map((landing) => (
-                  <LandingLine key={landing.id} landing={landing} when={when} testId={`issue-landing-${landing.id}`} />
+                  <EarlierLanding key={landing.id} landing={landing} when={when} testId={`issue-landing-${landing.id}`} />
                 ))}
               </Stack>
             </Box>
@@ -312,34 +319,30 @@ function CostLine({ usd, measured, runs }: { usd: number; measured: number; runs
   return <span data-testid="issue-cost">{t(measured === runs ? "issue.cost" : "issue.costPartial", { cost, measured, runs })}</span>;
 }
 
-/** The assigner run whose report named the issue (the one that created it), followed; earlier ones below. */
+/** The assigner run that created the issue (normally one), as the executor's and the reviewer's are shown: a row each. */
 function AssignerTab({ work, staff, onChanged }: { work: IssueWork; staff: boolean; onChanged: () => void }) {
   const { t } = useTranslation();
-  const [first, ...earlier] = work.runs.assigner;
-  if (first === undefined) return <Typography sx={{ color: "text.secondary" }} data-testid="issue-assigner-none">{t("issue.noAssigner", { key: work.key })}</Typography>;
+  if (work.runs.assigner.length === 0) return <Typography sx={{ color: "text.secondary" }} data-testid="issue-assigner-none">{t("issue.noAssigner", { key: work.key })}</Typography>;
   return (
     <Stack sx={{ gap: 2 }} data-testid="issue-assigner">
-      <AssignerPanel
-        key={first.id}
-        slug={work.project.slug}
-        initial={first}
-        staff={staff}
-        startable={false}
-        issuePath={(key) => `/issues/${key}`}
-        onChanged={onChanged}
-        testId="issue-assigner-run"
+      <RunRows
+        runs={work.runs.assigner}
+        testId="issue-assigner"
+        render={(run, own, testId) => (
+          <AssignerPanel
+            key={`${run.id}:${own}`}
+            slug={work.project.slug}
+            initial={run}
+            staff={staff}
+            readOnly={!own}
+            heading={false}
+            startable={false}
+            issuePath={(key) => `/issues/${key}`}
+            onChanged={onChanged}
+            testId={testId}
+          />
+        )}
       />
-      {earlier.length > 0 && (
-        <EarlierRuns
-          title={t("issue.earlierAssigner")}
-          runs={earlier}
-          testId="issue-assigner-earlier"
-          render={(run, testId) => (
-            <AssignerPanel slug={work.project.slug} initial={run} staff={false} startable={false} issuePath={(key) => `/issues/${key}`}
-              onChanged={onChanged} headingLevel="h4" testId={testId} />
-          )}
-        />
-      )}
     </Stack>
   );
 }
@@ -348,58 +351,112 @@ type RunsTabProps = {
   runs: SetupRun[];
   /** Why runs can't start here: no instance ("" when there is one). */
   noInstance: string;
-  /** The panel for a run: `own` is the latest, run from here; an earlier one is read only. */
-  render: (run: SetupRun | null, own: boolean, testId: string) => ReactNode;
+  /** The panel for a run: `own` is the latest, run from here (with no run yet, `null`: its panel starts the first); an
+   * earlier one is read only. `heading` is false inside a row, which names the run. */
+  render: (run: SetupRun | null, own: boolean, testId: string, heading: boolean) => ReactNode;
   testId: string;
 };
 
-/** A role's runs on the issue, newest first: the latest in its panel (run, revise, cancel, answer), the rest read only. */
+/** A role's runs on the issue, each the same row, newest first; the latest's panel runs, revises, stops and answers. */
 function RunsTab({ runs, noInstance, render, testId }: RunsTabProps) {
   const { t } = useTranslation();
-  const [latest, ...earlier] = runs;
   return (
     <Stack sx={{ gap: 2 }} data-testid={testId}>
       {noInstance !== "" && <InlineAlert severity="info" testId={`${testId}-no-instance`}>{t("issue.noInstance")}</InlineAlert>}
-      {render(latest ?? null, true, `${testId}-run`)}
-      {earlier.length > 0 && (
-        <EarlierRuns title={t("issue.earlierRuns")} runs={earlier} testId={`${testId}-earlier`} render={(run, id) => render(run, false, id)} />
-      )}
+      {runs.length === 0
+        ? render(null, true, `${testId}-run`, true)
+        : <RunRows runs={runs} testId={testId} render={(run, own, id) => render(run, own, id, false)} />}
     </Stack>
   );
 }
 
-/** Earlier runs, each opened on demand (its transcript is read only then). */
-function EarlierRuns({ title, runs, render, testId }: { title: string; runs: SetupRun[]; render: (run: SetupRun, testId: string) => ReactNode; testId: string }) {
-  const { t } = useTranslation();
+const RUN_BADGE: Record<SetupRun["status"], StateBadgeState> = {
+  queued: "waiting", running: "running", done: "done", failed: "failed", cancelled: "cancelled",
+};
+
+/**
+ * **Every run of a role, as the same row** (JSW-25), newest first: its order among them ("2 of 3", counted in the order
+ * they started; the newest also "latest"), what it was where it says (a revision of an earlier run, a landing's own
+ * review), its state and when. The latest and a live one are open; the latest's panel is the one that acts (its test id
+ * `<testId>-run`); the others' `<testId>-row-<id>-panel`, read only. A row's transcript is read only once it opens.
+ */
+function RunRows({ runs, render, testId }: { runs: SetupRun[]; render: (run: SetupRun, own: boolean, testId: string) => ReactNode; testId: string }) {
   return (
-    <Box component="section" aria-labelledby={`${testId}-title`} data-testid={testId}>
-      <Typography variant="subtitle1" component="h3" id={`${testId}-title`} sx={{ mb: 1 }}>{title}</Typography>
-      <Stack sx={{ gap: 1 }}>
-        {runs.map((run) => (
-          <Fragment key={run.id}>
-            <EarlierRun run={run} render={render} testId={`${testId}-${run.id}`} label={t("issue.earlierRun", { id: run.id })} />
-          </Fragment>
-        ))}
-      </Stack>
-    </Box>
+    <Stack sx={{ gap: 1 }} data-testid={`${testId}-rows`}>
+      {runs.map((run, i) => (
+        <RunRow
+          key={run.id}
+          run={run}
+          order={runs.length - i}
+          total={runs.length}
+          own={i === 0}
+          render={render}
+          panelTestId={i === 0 ? `${testId}-run` : `${testId}-row-${run.id}-panel`}
+          testId={`${testId}-row-${run.id}`}
+        />
+      ))}
+    </Stack>
   );
 }
 
-function EarlierRun({ run, label, render, testId }: { run: SetupRun; label: string; render: (run: SetupRun, testId: string) => ReactNode; testId: string }) {
+type RunRowProps = {
+  run: SetupRun;
+  order: number;
+  total: number;
+  own: boolean;
+  render: (run: SetupRun, own: boolean, testId: string) => ReactNode;
+  panelTestId: string;
+  testId: string;
+};
+
+function RunRow({ run, order, total, own, render, panelTestId, testId }: RunRowProps) {
   const { t, i18n } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(own || isLive(run));
+  const waiting = run.status === "running" && run.waiting > 0;
   const at = run.finished ?? run.created;
   return (
     <ExpandableRow
-      title={label}
-      meta={<StateBadge state={run.status === "done" ? "done" : run.status === "failed" ? "failed" : run.status === "cancelled" ? "cancelled" : "running"} label={t(`setup.runs.status.${run.status}`)} size="small" testId={`${testId}-status`} />}
+      title={t("issue.runRow", { id: run.id })}
+      meta={
+        <>
+          <StateBadge
+            state={waiting ? "waiting" : RUN_BADGE[run.status]}
+            label={waiting ? t("setup.runs.waitingForYou") : t(`setup.runs.status.${run.status}`)}
+            size="small"
+            testId={`${testId}-status`}
+          />
+          <Chip size="small" variant="outlined" label={t(order === total ? "issue.runOrderLatest" : "issue.runOrder", { n: order, total })} data-testid={`${testId}-order`} />
+          {run.landing_review !== null && <Chip size="small" color="info" variant="outlined" label={t("issue.runLandingReview")} data-testid={`${testId}-landing-review`} />}
+          {run.revises !== null && <Chip size="small" variant="outlined" label={t("issue.runRevises", { id: run.revises })} data-testid={`${testId}-revises`} />}
+        </>
+      }
       preview={<span dir="ltr">{new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(at))}</span>}
+      tone={own ? "info" : "neutral"}
+      expanded={open}
+      onChange={setOpen}
+      headingLevel={2}
+      testId={testId}
+    >
+      {open ? render(run, own, panelTestId) : null}
+    </ExpandableRow>
+  );
+}
+
+/** An earlier landing, folded (JSW-25): its state and when on the plate; its steps, merges and error inside. */
+function EarlierLanding({ landing, when, testId }: { landing: Landing; when: When; testId: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <ExpandableRow
+      title={t("issue.landingRow", { id: landing.id })}
+      meta={<StateBadge state={LANDING_BADGE[landing.status]} label={t(`instances.landing.state.${landing.status}`)} size="small" testId={`${testId}-status`} />}
+      preview={<span dir="ltr">{when(landing.finished ?? landing.created)}</span>}
       expanded={open}
       onChange={setOpen}
       headingLevel={4}
       testId={testId}
     >
-      {open ? render(run, `${testId}-panel`) : null}
+      {open ? <LandingLine landing={landing} when={when} testId={`${testId}-line`} /> : null}
     </ExpandableRow>
   );
 }

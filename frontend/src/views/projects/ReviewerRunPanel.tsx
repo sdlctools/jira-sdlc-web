@@ -19,6 +19,10 @@ type Props = {
   /** The run shown: the instance's latest (the Instances tab), or the issue's by key (the issue view, JSW-23). */
   latest: SetupRun | null;
   staff: boolean;
+  /** An earlier run on the issue view: shown, not acted on. */
+  readOnly?: boolean;
+  /** `false` inside the issue view's run row (`SkillRunPanel`). */
+  heading?: boolean;
   onChanged: () => void;
   headingLevel?: "h3" | "h4";
   testId: string;
@@ -29,7 +33,7 @@ type Props = {
  * note. It reviews the issue's pull request(s) and posts its verdict to GitHub and Jira (a rejection sends the issue
  * back to In Progress); it never merges, and at the end asks here whether to move what it approved to Done.
  */
-export default function ReviewerRunPanel({ slug, issueKey, instance, latest, staff, onChanged, headingLevel, testId }: Props) {
+export default function ReviewerRunPanel({ slug, issueKey, instance, latest, staff, readOnly = false, heading, onChanged, headingLevel, testId }: Props) {
   const { t } = useTranslation();
   return (
     <SkillRunPanel
@@ -60,8 +64,10 @@ export default function ReviewerRunPanel({ slug, issueKey, instance, latest, sta
         cancelConfirm: t("instances.review.cancelConfirm"),
       }}
       role="reviewer"
+      staff={staff}
       // Without an instance every action would be refused: read only.
-      staff={staff && instance !== null}
+      readOnly={readOnly || instance === null}
+      heading={heading}
       blocked={instance?.state === "stale" ? t("instances.run.stale") : ""}
       result={(run) =>
         run.outcome === "approved" || run.outcome === "changes_requested" ? (

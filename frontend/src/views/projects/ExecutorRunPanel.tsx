@@ -16,6 +16,10 @@ type Props = {
   /** The run shown: the instance's latest (the Instances tab), or the issue's by key (the issue view, JSW-23). */
   latest: SetupRun | null;
   staff: boolean;
+  /** An earlier run on the issue view: shown, not acted on. */
+  readOnly?: boolean;
+  /** `false` inside the issue view's run row (`SkillRunPanel`). */
+  heading?: boolean;
   onChanged: () => void;
   headingLevel?: "h3" | "h4";
   testId: string;
@@ -26,7 +30,7 @@ type Props = {
  * note (the skill's arguments). The skill does the work (the instance, the commits, the PR, the issue's status); the
  * server reads it back when the run ends.
  */
-export default function ExecutorRunPanel({ slug, issueKey, instance, latest, staff, onChanged, headingLevel, testId }: Props) {
+export default function ExecutorRunPanel({ slug, issueKey, instance, latest, staff, readOnly = false, heading, onChanged, headingLevel, testId }: Props) {
   const { t } = useTranslation();
   return (
     <SkillRunPanel
@@ -57,8 +61,10 @@ export default function ExecutorRunPanel({ slug, issueKey, instance, latest, sta
         cancelConfirm: t("instances.run.cancelConfirm"),
       }}
       role="executor"
+      staff={staff}
       // Without an instance every action would be refused: read only.
-      staff={staff && instance !== null}
+      readOnly={readOnly || instance === null}
+      heading={heading}
       // The server refuses the rest with its reason (another run live in this worktree, the worktree gone).
       blocked={instance?.state === "stale" ? t("instances.run.stale") : ""}
       onChanged={onChanged}

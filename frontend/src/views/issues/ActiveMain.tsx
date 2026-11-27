@@ -9,6 +9,7 @@ import type { ActiveIssue, ActiveIssues } from "../../api/types";
 import { getActiveIssues } from "../../api/workspace";
 import { IssueStatusChip, ProjectKeyChip } from "../../blocks/status";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
+import { ExpandableRow } from "../../design-system/components/lists";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
 import { DataTable, type DataTableColumn } from "../../design-system/patterns/tables";
 import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
@@ -16,7 +17,8 @@ import { STATE_BADGE } from "../projects/instanceState";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
 
-const GROUPS = ["waiting", "running", "rest"] as const;
+const GROUPS = ["waiting", "running", "rest", "quiet"] as const;
+type GroupId = (typeof GROUPS)[number];
 type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "run";
 
 /** How often the page asks again while something is going (as the Instances tab). */
@@ -25,7 +27,9 @@ export const ACTIVE_POLL_MS = INSTANCES_POLL_MS;
 /**
  * `/active` — **the issues in flight, across every project** (JSW-23): those with an instance whose Jira status isn't
  * their project's Done, and any with a run, an op or a landing going. Grouped: what waits on you first (a run's
- * question, a reviewer-approved issue not merged yet), then what runs, then the rest. Each row opens the issue's view.
+ * question, a reviewer-approved issue not merged yet), then what runs, then the rest. The quiet ones (no stack and no
+ * run: old worktrees whose issues never reached Done) fold into one row at the end, closed (JSW-25), so the work in
+ * flight is what shows. Each row opens the issue's view.
  */
 export default function ActiveMain() {
   const { t } = useTranslation();
@@ -49,16 +53,35 @@ export default function ActiveMain() {
       {data !== null &&
         GROUPS.map((group) => {
           const rows = data.rows.filter((r) => r.group === group);
-          return rows.length === 0 ? null : <Group key={group} group={group} rows={rows} />;
+          if (rows.length === 0) return null;
+          return group === "quiet" ? <QuietGroup key={group} rows={rows} /> : <Group key={group} group={group} rows={rows} />;
         })}
     </Box>
   );
 }
 
-function Group({ group, rows }: { group: (typeof GROUPS)[number]; rows: ActiveIssue[] }) {
+/** The quiet issues, folded: a count on the plate, the table inside. */
+function QuietGroup({ rows }: { rows: ActiveIssue[] }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <ExpandableRow
+      title={t("active.quietTitle", { count: rows.length })}
+      preview={t("active.quietIntro")}
+      expanded={open}
+      onChange={setOpen}
+      headingLevel={2}
+      testId="active-quiet"
+    >
+      {open ? <Group group="quiet" rows={rows} heading={false} /> : null}
+    </ExpandableRow>
+  );
+}
+
+function Group({ group, rows, heading = true }: { group: GroupId; rows: ActiveIssue[]; heading?: boolean }) {
   const { t, i18n } = useTranslation();
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
-  const testId = `active-${group}`;
+  const testId = heading ? `active-${group}` : `active-${group}-rows`;
   const columns: DataTableColumn<ActiveIssue, Column>[] = [
     { id: "key", header: t("active.columns.key"), dir: "ltr", render: (r) => r.key },
     {
@@ -113,8 +136,8 @@ function Group({ group, rows }: { group: (typeof GROUPS)[number]; rows: ActiveIs
     },
   ];
   return (
-    <Stack component="section" aria-labelledby={`${testId}-title`} sx={{ gap: 1 }} data-testid={testId}>
-      <Typography variant="h6" component="h2" id={`${testId}-title`}>{t(`active.groups.${group}`)}</Typography>
+    <Stack component="section" {...(heading ? { "aria-labelledby": `${testId}-title` } : { "aria-label": t(`active.groups.${group}`) })} sx={{ gap: 1 }} data-testid={testId}>
+      {heading && <Typography variant="h6" component="h2" id={`${testId}-title`}>{t(`active.groups.${group}`)}</Typography>}
       <DataTable<ActiveIssue, Column>
         columns={columns}
         rows={rows}

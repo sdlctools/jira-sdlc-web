@@ -152,7 +152,7 @@ export type ActiveIssue = {
   status: string;
   stack: { n: number | null; state: InstanceState } | null;
   latest_run: { kind: RunKind; status: SetupRun["status"]; created: string } | null;
-  group: "waiting" | "running" | "rest";
+  group: "waiting" | "running" | "rest" | "quiet";
   live: IssueLive;
   waiting_on: IssueWaitingOn;
   running: boolean;
