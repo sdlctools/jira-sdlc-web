@@ -136,8 +136,8 @@ def test_the_stack_writes_the_marker_into_an_instance_env_file_and_unsets_it_in_
 
 
 def test_the_marker_comes_from_the_process_environment_only():
-    """``./stack`` sources an instance's env file into its services' environment; ``settings_local`` loads
-    ``backend/.env.local`` only after ``settings.py`` read the marker, and never reads it again."""
+    """``./stack`` sources an instance's env file into its services' environment; ``settings.py`` reads the marker
+    from there, and ``JSW_INSTANCE_HOME`` alone is no marker."""
     env = {k: v for k, v in os.environ.items() if k not in ("JSW_INSTANCE", "JSW_INSTANCE_HOME")}
     read = "import server.settings as s; print(s.JSW_INSTANCE, repr(s.JSW_INSTANCE_HOME))"
     for given, said in (({}, "None ''"), ({"JSW_INSTANCE": "121", "JSW_INSTANCE_HOME": "/h"}, "121 '/h'"),
@@ -145,7 +145,45 @@ def test_the_marker_comes_from_the_process_environment_only():
         done = subprocess.run([sys.executable, "-c", read], cwd=settings.BASE_DIR, env={**env, **given},
                               capture_output=True, text=True)
         assert done.returncode == 0 and done.stdout.strip() == said, done.stderr
-    assert "JSW_INSTANCE" not in (settings.BASE_DIR / "server" / "settings_local.py").read_text()
+
+
+REFUSAL = "sets JSW_INSTANCE: only an instance's own env file may (./stack --instance N writes it), so remove that line"
+
+
+def _backend_copy(tmp_path, env_local):
+    """The settings modules and the stack in a throwaway checkout, its ``backend/.env.local`` given."""
+    server = tmp_path / "backend" / "server" / "server"
+    server.mkdir(parents=True)
+    for name in ("__init__.py", "settings.py", "settings_local.py"):
+        (server / name).write_text((settings.BASE_DIR / "server" / name).read_text())
+    (tmp_path / "backend" / ".env.local").write_text(env_local)
+    (tmp_path / "stack").write_text((settings.REPO_DIR / "stack").read_text())
+    subprocess.run(["cp", "-r", str(settings.REPO_DIR / "stack.d"), str(tmp_path / "stack.d")], check=True)
+    return tmp_path
+
+
+@pytest.mark.parametrize("line", ["JSW_INSTANCE=121", "export JSW_INSTANCE=121", "JSW_INSTANCE="])
+def test_a_marker_in_env_local_is_refused_by_the_settings_and_the_stack(tmp_path, line):
+    """The main app's Dagster sources ``backend/.env.local`` (``./stack`` main mode), so a marker there would make it
+    an instance while its API isn't one: ``settings_local`` (the API, Dagster, ``manage.py``) and ``./stack start``
+    refuse it with one reason."""
+    root = _backend_copy(tmp_path, f"POSTGRES_DB=jsw\n{line}\nDAGSTER_POSTGRES_DB=jsw_dagster\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("JSW_INSTANCE", "JSW_INSTANCE_HOME")}
+    done = subprocess.run([sys.executable, "-c", "import server.settings_local"], cwd=root / "backend" / "server",
+                          env=env, capture_output=True, text=True)
+    assert done.returncode != 0
+    assert "ImproperlyConfigured" in done.stderr and REFUSAL in done.stderr, done.stderr
+    done = subprocess.run(["bash", str(root / "stack"), "start"], cwd=root, env=env, capture_output=True, text=True)
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert f"refused: {root}/backend/.env.local {REFUSAL}" in done.stdout + done.stderr
+
+
+def test_an_env_local_without_the_marker_loads_and_is_not_an_instance(tmp_path):
+    root = _backend_copy(tmp_path, "POSTGRES_DB=jsw\nJSW_INSTANCE_HOME=/h\n# JSW_INSTANCE=121\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("JSW_INSTANCE", "JSW_INSTANCE_HOME")}
+    done = subprocess.run([sys.executable, "-c", "import server.settings_local as s; print(s.JSW_INSTANCE)"],
+                          cwd=root / "backend" / "server", env=env, capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout.strip() == "None", done.stderr
 
 
 # --- instance ops ---------------------------------------------------------------------------------
@@ -374,3 +412,138 @@ def test_the_refusal_is_a_403_with_the_apis_error_shape():
     with pytest.raises(InstanceRefused):
         instance_guard.check("why")
     instance_guard.check("")
+
+
+# --- every write route ----------------------------------------------------------------------------
+
+WRITES = ("post", "put", "patch", "delete")
+
+# The writes an instance may make on any row: each reads only, or writes only the instance's own database.
+ALLOWED = {
+    ("post", "ProjectViewSet.inspect"): "reads a path to say what it holds; writes nothing",
+    ("post", "ProjectViewSet.instances"): "queues the instance sync: instance.sh number|list, ./stack status (read-only)",
+    ("post", "ResourcesView.post"): "queues the resources sync: stack-resources.sh check (read-only)",
+    ("put", "ProjectViewSet.profiles"): "a project's default profiles: rows in the instance's own database",
+    ("post", "ProfilesView.post"): "a new profile: a row in the instance's own database",
+    ("patch", "ProfileView.patch"): "a profile's edit: a row in the instance's own database",
+    ("post", "LoginView.post"): "signs in to the instance's own sessions",
+    ("post", "LogoutView.post"): "signs out of the instance's own sessions",
+    ("post", "RunAsksView.post"): "a running run's permit server files its ask (token-authenticated): a refused run never runs",
+    ("any", "health"): "a function view answering ok to any method, with no database access",
+}
+ALLOWED_PREFIXES = {"admin/": "Django's admin: rows in the instance's own database"}
+
+
+def _endpoint(callback, method):
+    """``(method, "<View>.<handler>")`` for a write ``method`` the view answers, else None; a function view
+    answers every method (``("any", name)``)."""
+    view = getattr(callback, "cls", None) or getattr(callback, "view_class", None)
+    if view is None:
+        return ("any", callback.__name__)
+    actions = getattr(callback, "actions", None)
+    if actions is not None:
+        return (method, f"{view.__name__}.{actions[method]}") if method in actions else None
+    return (method, f"{view.__name__}.{method}") if hasattr(view, method) else None
+
+
+def _write_endpoints():
+    """Every write the URL conf answers: ``{endpoint: route}``, the admin's apart."""
+    from django.urls import URLResolver, get_resolver
+
+    def walk(patterns, prefix=""):
+        for p in patterns:
+            if isinstance(p, URLResolver):
+                yield from walk(p.url_patterns, prefix + str(p.pattern))
+            else:
+                yield prefix + str(p.pattern), p.callback
+
+    found = {}
+    for route, callback in walk(get_resolver().url_patterns):
+        if any(route.startswith(prefix) for prefix in ALLOWED_PREFIXES):
+            continue
+        for method in WRITES:
+            if (endpoint := _endpoint(callback, method)) is not None:
+                found.setdefault(endpoint, route)
+    return found
+
+
+# Each guarded write, aimed at a row that isn't the instance's own: ``endpoint: (path, body)``. ``{other}`` is DEM-2's
+# instance row, ``{done}`` / ``{running}`` / ``{ask}`` runs and an ask on its worktree, ``{landing}`` a landing of it.
+GUARDED = {
+    ("post", "ProjectViewSet.instance_ops"): ("projects/demo/instances/{other}/ops/", {"action": "stop"}),
+    ("post", "ProjectViewSet.instance_runs"): ("projects/demo/instances/{other}/runs/", {"kind": "executor"}),
+    ("post", "ProjectViewSet.instance_landings"): ("projects/demo/instances/{other}/landings/", {}),
+    ("post", "ProjectViewSet.landing_cancel"): ("projects/demo/landings/{landing}/cancel/", {}),
+    ("post", "ProjectViewSet.assigner"): ("projects/demo/assigner/", {"request": "plan it"}),
+    ("post", "ProjectViewSet.run_cancel"): ("projects/demo/runs/{running}/cancel/", {}),
+    ("post", "ProjectViewSet.run_revise"): ("projects/demo/runs/{done}/revise/", {"note": "again"}),
+    ("post", "ProjectViewSet.run_answer"): ("projects/demo/runs/{running}/asks/{ask}/answer/", {"allow": True}),
+    ("post", "ProjectViewSet.setup_run_cancel"): ("projects/demo/setup/runs/{running}/cancel/", {}),
+    ("post", "ProjectViewSet.setup_run_revise"): ("projects/demo/setup/runs/{done}/revise/", {"note": "again"}),
+    ("post", "ProjectViewSet.setup_run_answer"): ("projects/demo/setup/runs/{running}/asks/{ask}/answer/",
+                                                  {"allow": True}),
+    ("post", "ProjectViewSet.setup_runs"): ("projects/demo/setup/runs/", {"kind": "survey"}),
+    ("post", "ProjectViewSet.setup_check"): ("projects/demo/setup/check/", {}),
+    ("post", "ProjectViewSet.setup_actions"): ("projects/demo/setup/actions/", {"kind": "base_branch"}),
+    ("put", "ProjectViewSet.team_config"): ("projects/demo/setup/team-config/", {
+        "PROJECT_KEY": "DEM", "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main"}),
+    ("post", "ProjectViewSet.secrets"): ("projects/demo/setup/secrets/", {"JIRA_ACCOUNT_URL": "x.atlassian.net"}),
+    ("post", "ProjectViewSet.register"): ("projects/register/", {"slug": "other", "name": "Other",
+                                                                  "repo_path": "{other_repo}"}),
+    ("patch", "ProjectViewSet.issue_review"): ("projects/demo/issues/DEM-2/review/", {
+        "summary": "New", "base": {"summary": "Old", "description": ""}}),
+    ("post", "ProjectViewSet.issue_approve"): ("projects/demo/issues/DEM-2/review/approve/", {}),
+}
+
+
+def test_every_write_route_is_guarded_or_allowed_with_a_reason():
+    """A write route added later that is neither guarded (below) nor allowed fails here: decide which it is."""
+    found = set(_write_endpoints())
+    assert not set(ALLOWED) & set(GUARDED)
+    assert found - set(ALLOWED) - set(GUARDED) == set(), "a write route that is neither guarded nor allowed"
+    assert (set(ALLOWED) | set(GUARDED)) - found == set(), "an allowed or guarded route that no longer exists"
+    assert all(reason.strip() for reason in (*ALLOWED.values(), *ALLOWED_PREFIXES.values()))
+
+
+@pytest.mark.django_db
+def test_every_guarded_write_route_answers_the_instances_403_on_another_worktree(demo, be_instance, staff, settings,
+                                                                                tmp_path):
+    from django.urls import resolve
+
+    from core.models import Event
+
+    jira = tmp_path / "jira.sh"
+    jira.write_text("#!/usr/bin/env bash\necho \"$@\" >> \"$0.calls\"\necho '{}'\n")
+    jira.chmod(0o755)
+    settings.JSW_JIRA_SH = jira
+    other_repo = tmp_path / "other-repo"
+    other_repo.mkdir()
+    _git(other_repo, "init", "-q", "-b", "main")
+    _git(other_repo, *GIT, "commit", "-q", "--allow-empty", "-m", "first")
+    own, other = _row(demo, "DEM-1"), _row(demo, "DEM-2")
+    Run.objects.create(project=demo, kind="assigner", status="done", issue_keys=["DEM-1", "DEM-2"])
+    done = Run.objects.create(project=demo, kind="executor", status="done", checkout_path=other.worktree_path,
+                              instance=other, issue_key="DEM-2", session_id="s-1")
+    running = Run.objects.create(project=demo, kind="reviewer", status="running", checkout_path=other.worktree_path,
+                                 instance=other, issue_key="DEM-2", started=timezone.now(), heartbeat_at=timezone.now())
+    ask = RunAsk.objects.create(setup_run=running, kind="permission", tool_name="Bash", input={"command": "ls"},
+                                expires_at=timezone.now() + timedelta(hours=1))
+    landing = Landing.objects.create(project=demo, instance=other, issue_key="DEM-2", worktree_path=other.worktree_path,
+                                     branch=other.branch, requested_by="main")
+    ids = {"other": other.pk, "done": done.pk, "running": running.pk, "ask": ask.pk, "landing": landing.pk,
+           "other_repo": str(other_repo)}
+    be_instance(own.worktree_path, n=own.n)
+    counts = {model: model.objects.count() for model in (Event, Run, RunAsk, Landing, InstanceOp, StatusCheck,
+                                                          SetupAction, Project)}
+    for (method, name), (path, body) in GUARDED.items():
+        url = "/api/v1/" + path.format(**ids)
+        body = {k: (v.format(**ids) if isinstance(v, str) else v) for k, v in body.items()}
+        assert _endpoint(resolve(url).func, method) == (method, name), url  # the request reaches the route it's for
+        response = getattr(staff, method)(url, body, format="json")
+        assert response.status_code == 403 and response.json().get("reason") == "instance", (name, response.json())
+        assert {model: model.objects.count() for model in counts} == counts, name  # no Event, no row
+    running.refresh_from_db()
+    ask.refresh_from_db()
+    landing.refresh_from_db()
+    assert (running.status, ask.status, landing.status) == ("running", "pending", "queued")
+    assert not (tmp_path / "jira.sh.calls").exists() and not os.path.exists(os.path.join(demo.repo_path, ".jst"))

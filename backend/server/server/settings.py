@@ -80,8 +80,8 @@ USE_I18N = True
 USE_TZ = True
 
 # Instance N (JSW-29): only ./stack sets these, in an instance's own env file (write_instance_env); its main mode
-# unsets JSW_INSTANCE. Read here, before settings_local loads backend/.env.local (which can't set it), so the main
-# app is never taken for an instance. Set: the app acts only on its own worktree (core/instance_guard.py).
+# unsets JSW_INSTANCE. Read here, before settings_local loads backend/.env.local (which refuses to start when it sets
+# it, as ./stack start does), so the main app is never taken for an instance. Set: the app acts only on its own worktree (core/instance_guard.py).
 JSW_INSTANCE = os.environ.get("JSW_INSTANCE", "").strip() or None
 JSW_INSTANCE_HOME = os.environ.get("JSW_INSTANCE_HOME", "") if JSW_INSTANCE else ""
 

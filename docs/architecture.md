@@ -212,13 +212,15 @@ shows beside them.
 **An instance's app acts only on its own worktree** (JSW-29). An instance runs the app on a copy of the main
 database, so it lists this machine's real worktrees, and their paths are real. `./stack` writes
 `JSW_INSTANCE=<N>` (and `JSW_INSTANCE_HOME`) into the instance's env file only (added when missing; the main mode
-unsets it), and `settings.py` reads it before `backend/.env.local` loads. Set, `core/instance_guard.py` refuses (403,
+unsets it), and `settings.py` reads it before `backend/.env.local` loads. `backend/.env.local` never holds it: the main
+mode's Dagster sources that file, so `settings_local` and `./stack start` refuse a `JSW_INSTANCE` line there. Set, `core/instance_guard.py` refuses (403,
 `{"error", "reason": "instance"}`) every write on a worktree, a PR, a project's checkout or Jira except on the
 instance's own: the checkout it runs from (the workspace worktree holding it, by real path) and anything under its
 home. The assigner never runs on an instance; an op also needs the row's N to be the instance's (two keys can share
 one). The check sits in the `core` functions the writes go through, so the instance's Dagster fails the queued work
 its copied database holds instead of running it. The reads, the syncs and the DB-only writes (profiles, sign-in)
-stay allowed; the UI shows the other rows' actions disabled with a hint (`read_only` on a row, `instance` on the
+stay allowed (`ALLOWED` in `core/tests/test_instance_guard.py`, where a write route that is neither allowed nor
+refused on another worktree fails the suite); the UI shows the other rows' actions disabled with a hint (`read_only` on a row, `instance` on the
 session).
 
 **Promote to issue**: a playground's button runs the assigner's retroactive

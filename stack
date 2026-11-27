@@ -129,8 +129,17 @@ env_get() {
   { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d "\"'\r"; } || true
 }
 
-# An instance's services read their settings from its env file.
-load_env() { [ "$MODE" = main ] || { set -a; . "$ENV_FILE"; set +a; }; }
+# An instance's services read their settings from its env file. The main app's Dagster sources
+# backend/.env.local, so a JSW_INSTANCE line there would make it an instance (JSW-29): refused, with
+# settings_local's reason.
+load_env() {
+  if [ "$MODE" = main ]; then
+    ! grep -qE '^[[:space:]]*(export[[:space:]]+)?JSW_INSTANCE[[:space:]]*=' "$ENV_FILE" 2>/dev/null \
+      || refuse "$ENV_FILE sets JSW_INSTANCE: only an instance's own env file may (./stack --instance N writes it), so remove that line"
+  else
+    set -a; . "$ENV_FILE"; set +a
+  fi
+}
 
 # --- the steps --------------------------------------------------------------------------------------
 
