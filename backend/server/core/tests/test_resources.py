@@ -9,7 +9,7 @@ from core.git_sync import sync_project_git
 from core.instances import sync_project_instances
 from core.models import Event, Project
 from core.resources import instance_ports, read_conf, summary, sync_project_resources
-from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
+from core.tests.test_instances import assign, home, staff  # noqa: F401 - fixtures
 
 GIT = ["-c", "user.name=T", "-c", "user.email=t@x"]
 
@@ -80,6 +80,7 @@ def test_the_api_shows_every_claim_and_flags_clashes_on_the_instances_tab(tmp_pa
     one = make_project(tmp_path, "one", ONE)
     make_project(tmp_path, "scratch", "NAME_PREFIX=scratch\nINSTANCE_MIN=1\nINSTANCE_MAX=100\nPORT_BASE=26900\nPORT_COUNT=1000\n")
     subprocess.run(["git", "-C", one.repo_path, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "feature/DEM-1-a"], check=True)
+    assign(tmp_path / "one", "DEM-1", tmp_path / "wt")  # the executor's claim: a row without one has no N, no ports
     sync_project_git(one)
     sync_project_instances(one)  # its resources too
 

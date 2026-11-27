@@ -97,16 +97,17 @@ class Instance(models.Model):
     """An issue worktree's instance of the project's stack (docs/onboarding.md §5, §6.2; slice 5a).
 
     A read model like ``Worktree``: ``core.instances`` writes it from the synced worktrees, the
-    plugin's ``instance.sh`` (``n`` from the issue key, ``owner`` and ``home``, stale claims) and
+    plugin's ``instance.sh`` (``n`` the worktree's claim, none before one; ``owner`` and ``home``; stale claims) and
     the exit code of ``./stack status --instance N`` (its output kept in ``status_text``).
     ``state`` is what was seen, not a lifecycle the app drives:
 
     - ``running``: ``status`` exited 0 (every service answers);
     - ``stopped``: it didn't, and the instance home holds more than logs;
-    - ``absent``: it didn't, and nothing of the instance is left (never started, or torn down);
+    - ``absent``: it didn't, and nothing of the instance is left (never started, or torn down), or the worktree has
+      no instance yet (no claim: ``n`` is null);
     - ``stale``: a claim whose owner worktree is gone (D10: reported, never removed);
     - ``no_stack``: the worktree has no ``./stack`` (its branch predates the stack);
-    - ``error``: ``status`` refused (exit 2), timed out, or N couldn't be read.
+    - ``error``: ``status`` refused (exit 2), timed out, or N couldn't be read (the worktree holds two claims).
 
     Two more are kept for the record once the worktree is gone (JSW-26), both observed, never driven:
 
@@ -118,8 +119,8 @@ class Instance(models.Model):
     git for it, and every action on it is refused (``retired_refusal``). It keeps ``n``, the branch, the gate's last
     phase and its runs and landings (by ``instance``); a new worktree at the same path gets a new row beside it.
 
-    ``conflicts`` are ``{"kind": "shares_n", "with": [keys]}`` (another worktree of the project
-    maps to the same N) and ``{"kind": "held", "with": path}`` (N's owner is another checkout).
+    ``conflicts`` are ``{"kind": "held", "with": path}`` (N's owner is another checkout). Two worktrees never share an
+    N: each row's is its own claim (JSW-31; until then a hash of the key, which two keys could share).
 
     ``gate_*`` is the plugin's ``repos.sh gate`` as last read in the worktree (``core.landing.remember_gate``): the
     sync leaves it alone, and clears it when the worktree's branch changes.
@@ -194,8 +195,8 @@ class InstanceOp(models.Model):
     wipe JSW-14: see ``core.instance_ops``).
 
     Run by Dagster (``core.instance_ops.run_op``): ``./stack <action> --instance N`` in the
-    instance's worktree (a stale instance's teardown in the main checkout), a start first claiming
-    N with ``instance.sh claim``. ``log_path`` is the op's own log in the instance home's ``logs/``
+    instance's worktree (a stale instance's teardown in the main checkout), a start first assigning
+    N with ``instance.sh assign``. ``log_path`` is the op's own log in the instance home's ``logs/``
     (``0600``, secret-named values scrubbed); ``failed_step`` is the stack's ``::step-failed::``
     marker; ``urls`` are a start's last line. ``prior_state`` is the instance's state when asked. ``left`` is what a
     wipe couldn't remove once the worktree went (the branch, the home: JSW-26). A wipe's log is in the app's data dir,

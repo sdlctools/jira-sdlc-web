@@ -20,7 +20,7 @@ from core.instance_ops import OpRefused, _new_log, parse_urls, queue_op, read_lo
 from core.instances import sync_project_instances
 from core.models import Event, Instance, InstanceOp, JiraIssue, Project, Run
 from core.setup_runs import RunRefused, queue_executor
-from core.tests.test_instances import GIT, _git, home, make_repo, staff  # noqa: F401 - fixtures
+from core.tests.test_instances import GIT, _git, _number, home, make_repo, release, staff  # noqa: F401 - fixtures
 
 STAMP = r"\d{8}-\d{6}Z"  # an op log's UTC time, Z-marked (JSW-15)
 
@@ -92,15 +92,18 @@ def test_start_stop_teardown(project, home):  # noqa: F811
     stop = _do(one, "stop")
     assert (stop.status, one.state, one.urls) == ("done", "stopped", {})
 
+    n, instance_home = one.n, one.home
     down = _do(one, "teardown")
     assert down.status == "done", down.error
-    assert one.state == "absent"
-    assert sorted(os.listdir(one.home)) == ["logs"] and len(os.listdir(f"{one.home}/logs")) == 3
-    owner = subprocess.run(["bash", str(settings.JSW_INSTANCE_SH), "owner", str(one.n)], cwd=one.worktree_path,
+    assert (one.state, one.n, one.home) == ("absent", None, "")  # released: no instance until the next start
+    assert sorted(os.listdir(instance_home)) == ["logs"] and len(os.listdir(f"{instance_home}/logs")) == 3
+    owner = subprocess.run(["bash", str(settings.JSW_INSTANCE_SH), "owner", str(n)], cwd=one.worktree_path,
                            capture_output=True, text=True).stdout
     assert "owner=none" in owner  # released
+    again = _do(one, "start")  # assigns again: the key's N, free once more
+    assert (again.status, one.n, one.state) == ("done", n, "running")
     kinds = list(Event.objects.filter(type__startswith="instance_op.").values_list("type", flat=True))
-    assert kinds.count("instance_op.queued") == 3 and kinds.count("instance_op.finished") == 3
+    assert kinds.count("instance_op.queued") == 4 and kinds.count("instance_op.finished") == 4
     assert Event.objects.filter(type="instance.state", payload__to="running").exists()
 
 
@@ -142,26 +145,60 @@ def test_a_queued_op_dagster_holds_is_not_given_up(project):
 
 @pytest.mark.django_db
 def test_only_committed_stack_scripts_run(project, home):  # noqa: F811
+    release(project.repo_path, _row(project, "DEM-1").n)
+    sync_project_instances(project)
     one = _row(project, "DEM-1")
     conf = os.path.join(one.worktree_path, "stack.d", "resources.conf")
     with open(conf, "a") as fh:
         fh.write("PORT_BASE=1\n")
     op = _do(one, "start")
     assert op.status == "failed" and "stack.d/resources.conf" in op.error and "only committed scripts run" in op.error
-    assert not (home / f"status-{one.n}").exists()  # the stack never ran
-    assert one.owner == ""  # nor was N claimed
+    assert not any(home.glob("status-*"))  # the stack never ran
+    assert (one.n, one.owner) == (None, "")  # nor was N assigned
 
 
 @pytest.mark.django_db
-def test_a_claim_held_by_another_checkout_stops_the_start(project, home, tmp_path):  # noqa: F811
-    one = _row(project, "DEM-1")
+def test_a_start_with_no_claim_assigns_a_free_n_past_another_checkouts(project, home, tmp_path):  # noqa: F811
+    repo = project.repo_path
+    release(repo, _row(project, "DEM-1").n)
+    sync_project_instances(project)
+    one, preferred = _row(project, "DEM-1"), _number(repo, "DEM-1")
+    assert (one.n, one.state, refusal(one, "start"), refusal(one, "stop")) == (None, "absent", "", "no instance yet: start assigns one")
     other = tmp_path / "another"
     other.mkdir()
-    os.makedirs(one.home)
-    (home / ".local/state/demo" / f"i{one.n}" / "owner").write_text(f"{other}\n")
+    (home / ".local/state/demo" / f"i{preferred}" / "owner").write_text(f"{other}\n")  # DEM-1's hash N, taken
     op = _do(one, "start")
-    assert op.status == "failed" and op.error.startswith(f"instance.sh claim refused N={one.n}: instance: N={one.n} is held by")
-    assert op.log_path == ""
+    assert op.status == "done", op.error
+    assert one.n not in (None, preferred) and one.state == "running" and one.owner == one.worktree_path
+    assert op.log_path.startswith(f"{home}/.local/state/demo/i{one.n}/logs/")
+    assert (home / ".local/state/demo" / f"i{preferred}" / "owner").read_text() == f"{other}\n"  # untouched
+
+
+@pytest.mark.django_db
+def test_a_start_in_a_full_range_fails_with_assigns_reason(tmp_path, home):  # noqa: F811
+    repo = make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=5\nINSTANCE_MAX=5\n", stack=STACK, claim=("DEM-2",))
+    p = Project.objects.create(slug="tiny", name="Tiny", repo_path=str(repo), jira_key="DEM")
+    sync_project_git(p)
+    sync_project_instances(p)
+    op = _do(_row(p, "DEM-1"), "start")
+    assert op.status == "failed" and op.error.startswith("instance.sh assign refused DEM-1: instance: no free N in 5-5")
+    assert op.log_path == "" and _row(p, "DEM-1").n is None
+
+
+@pytest.mark.django_db
+def test_a_stop_or_teardown_on_an_n_another_checkout_now_owns_is_refused(project, home, tmp_path):  # noqa: F811
+    one = _row(project, "DEM-1")
+    assert _do(one, "start").status == "done"
+    other = tmp_path / "another"
+    other.mkdir()
+    (home / ".local/state/demo" / f"i{one.n}" / "owner").write_text(f"{other}\n")  # changed since the row was read
+    n = one.n
+    op = _do(one, "stop")
+    assert op.status == "failed" and op.error == f"N={n} is claimed by {other}, not by this worktree: nothing was done"
+    assert (home / f"status-{n}").read_text().strip() == "0"  # the stack never ran: still running
+    # Read again after the op: N is not this worktree's, so the row has no instance, and nothing to stop or tear down.
+    assert (one.n, one.state) == (None, "absent")
+    assert refusal(one, "teardown") == "no instance yet: start assigns one"
 
 
 @pytest.mark.django_db
@@ -306,6 +343,33 @@ def test_a_wipe_refused_by_remove_check_changes_nothing(project, home, tmp_path,
     open(os.path.join(one.worktree_path, "stray.txt"), "w").close()
     op = _do(one, "wipe")
     assert op.status == "failed" and "dirty 1 uncommitted or untracked path(s)" in op.error
+
+
+@pytest.mark.django_db
+def test_a_wipe_never_tears_down_an_n_another_checkout_now_owns(project, home, tmp_path, settings):  # noqa: F811
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    one, _ = _with_origin(project, tmp_path)
+    assert _do(one, "start").status == "done" and _do(one, "stop").status == "done"
+    other = tmp_path / "another"
+    other.mkdir()
+    n, instance_home = one.n, one.home
+    (home / ".local/state/demo" / f"i{n}" / "owner").write_text(f"{other}\n")  # changed since the row was read
+    op = _do(one, "wipe")
+    assert op.status == "failed" and op.error == f"N={n} is claimed by {other}, not by this worktree: nothing was done (wipe)"
+    assert os.path.isdir(one.worktree_path) and os.path.isdir(f"{instance_home}/run")  # not torn down, not removed
+    assert one.branch in _branches(project.repo_path)
+
+
+@pytest.mark.django_db
+def test_a_wipe_of_a_worktree_with_no_claim_removes_it_without_a_teardown(project, home, tmp_path, settings):  # noqa: F811
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    release(project.repo_path, _row(project, "DEM-1").n)
+    sync_project_instances(project)
+    one, _ = _with_origin(project, tmp_path)
+    assert one.n is None
+    op = _do(one, "wipe")
+    assert op.status == "done", op.error
+    assert not os.path.exists(one.worktree_path) and "teardown" not in open(op.log_path).read()
 
 
 @pytest.mark.django_db(transaction=True)

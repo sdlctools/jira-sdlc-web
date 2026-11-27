@@ -23,7 +23,7 @@ holds what it reads:
 With `PORT_BASE=23000` and `PORTS_PER_INSTANCE=3`, instance 193 is
 `http://i193.localhost:23578` (web app), `:23576` (API) and `:23577` (Dagster). Its 250 instances
 use 23000-23749 of the 1000-port block. The formula is the stack contract's (the plugin's
-`_stack.sh` `stack_ports`), so `instance.sh claim` refuses an N whose ports something else
+`_stack.sh` `stack_ports`), so `instance.sh assign` and `claim` skip or refuse an N whose ports something else
 holds, and the Resources page shows each instance's ports.
 
 The services bind loopback only. Browsers resolve every `*.localhost` name to loopback by

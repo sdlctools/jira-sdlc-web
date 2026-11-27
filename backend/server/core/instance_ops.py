@@ -5,10 +5,14 @@ environment built from an allow-list, the op's own log, the URLs from the last l
 
 | action | runs, in the instance's checkout |
 | -- | -- |
-| ``start`` | ``instance.sh claim N --checkout <worktree>`` (a refusal is the op's reason: held, stale, busy, unowned), then ``./stack start --instance N`` |
+| ``start`` | ``instance.sh assign <KEY> --checkout <worktree>`` (the worktree's claim, or a free N claimed for it; a refusal is the op's reason: full, two claims), then ``./stack start --instance N`` |
 | ``stop`` | ``./stack stop --instance N`` |
 | ``teardown`` | ``./stack teardown --instance N`` (the contract refuses, exit 3, while a service runs), then ``instance.sh release N`` if the stack left the claim |
-| ``wipe`` | ``repos.sh remove-check`` in the worktree, which must read ``safe=yes`` (else nothing is touched); the teardown (when the worktree has a stack and N) and the release; ``git worktree remove --force`` and ``git branch -D <issue branch>`` in the main checkout; the instance home removed. Never the remote branch |
+| ``wipe`` | ``repos.sh remove-check`` in the worktree, which must read ``safe=yes`` (else nothing is touched); the teardown (when the worktree has a stack and claims N) and the release; ``git worktree remove --force`` and ``git branch -D <issue branch>`` in the main checkout; the instance home removed. Never the remote branch |
+
+**N is the worktree's claim** (JSW-31): the row's ``n`` is what ``instance.sh lookup`` read, and a stop, teardown or
+wipe first checks that N's owner (``instance.sh owner``) is still the row's worktree, refusing otherwise; nothing here
+computes N from the issue key, which two keys can share.
 
 The checkout is the worktree; a stale instance's (its worktree gone) is the main checkout, whose
 stack acts on N alike. Which actions an instance allows is ``refusal``; the human confirms a
@@ -118,8 +122,8 @@ def refusal(instance: Instance, action: str) -> str:
         return reason
     if action == "wipe":
         return wipe_refusal(instance)
-    if instance.n is None:
-        return "this worktree's N isn't known"
+    if instance.n is None and action != "start":
+        return "no instance yet: start assigns one"
     if not checkout_for(instance):
         return "this worktree has no ./stack (its branch predates the project's stack)"
     if action == "start" and instance.state == "stale":
@@ -293,6 +297,19 @@ def failed_step(output: str) -> str:
     return found[-1].strip()[:300] if found else ""
 
 
+def claim_refusal(instance: Instance, checkout: str, conf: str, n: int) -> str:
+    """Why N isn't the row's own claim now ("" when it is): its owner must be the row's worktree (JSW-31)."""
+    code, values, err = instance_sh(checkout, "owner", str(n), "--conf", conf)
+    owner = values.get("owner", "")
+    if code != 0 or not owner:
+        return f"can't read N={n}'s owner: {err or f'exit {code}'}"
+    if owner == "none":
+        return f"N={n} isn't claimed any more: refresh the instances"
+    if os.path.realpath(owner) != os.path.realpath(instance.worktree_path):
+        return f"N={n} is claimed by {owner}, not by this worktree: nothing was done"
+    return ""
+
+
 def execute(op: InstanceOp) -> dict:
     """Run the op's commands; its finish fields, or :class:`OpError`."""
     instance, action = op.instance, op.action
@@ -304,6 +321,8 @@ def execute(op: InstanceOp) -> dict:
     conf = resources_conf(checkout, instance.project.repo_path)
     n = str(instance.n)
     home = instance.home
+    if action != "start" and (reason := claim_refusal(instance, checkout, conf, instance.n)):
+        raise OpError(reason)
     if action == "start":
         changed = stack_changes(checkout)
         if changed is None:
@@ -312,11 +331,12 @@ def execute(op: InstanceOp) -> dict:
             shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
             raise OpError(f"the stack's files differ from the worktree's commit ({shown}): only committed scripts run; "
                           f"commit them, or discard with git -C {checkout} restore --staged --worktree -- stack stack.d")
-        code, values, err = instance_sh(checkout, "claim", n, "--checkout", instance.worktree_path, "--conf", conf)
-        if code != 0:
+        code, values, err = instance_sh(checkout, "assign", instance.issue_key, "--checkout", instance.worktree_path,
+                                        "--conf", conf)
+        if code != 0 or not values.get("instance", "").isdigit():
             said = err or " ".join(f"{k}={v}" for k, v in values.items()) or f"exit {code}"
-            raise OpError(f"instance.sh claim refused N={n}: {said}")
-        home = values.get("home", home)
+            raise OpError(f"instance.sh assign refused {instance.issue_key}: {said}")
+        n, home = values["instance"], values.get("home", home)
     fd, log_path = open_log(home, action)
 
     with os.fdopen(fd, "wb") as log:
@@ -403,10 +423,16 @@ def wipe(op: InstanceOp) -> dict:
                         if line.count("\t") == 2 and line.split("\t")[1] != "ok"]
                 said = "; ".join(rows) or err.strip()[:300] or ("timed out" if code is None else f"exit {code}")
                 raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
-            if n is not None and has_stack(wt):
-                say(f"$ ./stack teardown --instance {n}\n")
+            own = n  # the N this wipe tears down and releases: the worktree's claim only (JSW-31)
+            if n is not None and (reason := claim_refusal(instance, wt, resources_conf(wt, main), n)):
+                if "isn't claimed" not in reason:  # another checkout's N: never torn down from here
+                    raise OpError(f"{reason} (wipe)")
+                say(f"N={n} isn't claimed any more: no teardown or release\n")
+                own = None
+            if own is not None and has_stack(wt):
+                say(f"$ ./stack teardown --instance {own}\n")
                 result = run_in_group(
-                    [str(Path(wt) / "stack"), "teardown", "--instance", str(n)],
+                    [str(Path(wt) / "stack"), "teardown", "--instance", str(own)],
                     timeout_s=TIMEOUT_S["teardown"], heartbeat=beat, heartbeat_s=HEARTBEAT_S,
                     cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 )
@@ -415,15 +441,15 @@ def wipe(op: InstanceOp) -> dict:
                     why = ("timed out" if result.timed_out else "stopped: the op ended elsewhere" if result.stopped
                            else f"exited {result.exit_code}" + (" (a service still runs)" if result.exit_code == 3 else ""))
                     raise OpError(f"./stack teardown {why}: nothing was removed")
-            if n is not None:
+            if own is not None:
                 conf = resources_conf(wt, main)
-                code, values, _ = instance_sh(wt, "owner", str(n), "--conf", conf)
+                code, values, _ = instance_sh(wt, "owner", str(own), "--conf", conf)
                 owner = values.get("owner", "none")
                 if code == 0 and owner != "none" and os.path.realpath(owner) == os.path.realpath(wt):
-                    code, _, err = instance_sh(wt, "release", str(n), "--conf", conf)
-                    say(f"$ instance.sh release {n}: exit {code} {err}\n")
+                    code, _, err = instance_sh(wt, "release", str(own), "--conf", conf)
+                    say(f"$ instance.sh release {own}: exit {code} {err}\n")
                     if code != 0:
-                        raise OpError(f"instance.sh release {n} failed: {err or f'exit {code}'}")
+                        raise OpError(f"instance.sh release {own} failed: {err or f'exit {code}'}")
             code, _, err = step(["git", "-C", main, "worktree", "remove", "--force", wt], main)
             if code != 0:
                 raise OpError(f"git worktree remove failed: {err.strip()[:300] or f'exit {code}'}")

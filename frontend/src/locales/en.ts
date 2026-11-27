@@ -313,7 +313,9 @@ const en = {
       wiped: "Wiped",
       gone: "Gone",
     },
+    noInstance: "No instance yet",
     explain: {
+      noInstance: "This worktree has no instance yet. Start gives it a free N and claims it: the issue key's own number, unless another worktree holds that one.",
       running: "Every service of instance {{n}} answers.",
       stopped: "Instance {{n}} isn't answering, and its files are still there (stopped, not torn down).",
       absent: "Nothing of instance {{n}} is there: never started, or torn down.",
@@ -340,9 +342,8 @@ const en = {
       loading: "Reading its record…",
       error: "Its record couldn't be read.",
     },
-    conflict: { shares_n: "Shares N", held: "Held elsewhere" },
+    conflict: { held: "Held elsewhere" },
     conflictDetail: {
-      shares_n: "N={{n}} is also the number of {{others}}: only one of them can run. Tear down the other first, or widen INSTANCE_MIN..MAX in stack.d/resources.conf.",
       held: "N={{n}} is claimed by another checkout: {{owner}}.",
     },
     assigner: {

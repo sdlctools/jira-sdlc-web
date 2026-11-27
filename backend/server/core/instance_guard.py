@@ -134,10 +134,12 @@ def instance_refusal(row) -> str:
 
 def op_refusal(row) -> str:
     """Why an instance doesn't start, stop, tear down or wipe ``row``: as ``instance_refusal``, and its N must be the
-    instance's own, else ``./stack … --instance <its N>`` would act on another instance (two keys can share an N)."""
+    instance's own, else ``./stack … --instance <its N>`` would act on another instance."""
     if reason := instance_refusal(row):
         return reason
     n = instance()
+    if n is not None and row.n is None:
+        return f"this worktree has no instance yet, and this is instance {n}: a start would make another instance"
     if n is not None and str(row.n) != n:
         return f"this worktree's N is {row.n}, but this is instance {n}: an op on N={row.n} would act on another instance"
     return ""
