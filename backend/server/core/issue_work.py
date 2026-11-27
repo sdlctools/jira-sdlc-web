@@ -6,7 +6,8 @@ created it), with or without an instance, so a wiped worktree's runs, transcript
 are found by ``Landing.issue_key``, its conversations by ``Conversation.issue_key``. Writes stay on the project-scoped
 endpoints, unchanged.
 
-The read stays cheap: it never runs ``./stack status`` (the instances' status endpoint refreshes that), and only the
+Its instances come live first, then the wiped and gone ones (JSW-26), each newest first; the first is the one shown
+unless another is asked for. The read stays cheap: it never runs ``./stack status`` (the instances' status endpoint refreshes that), and only the
 instance it shows (the newest, or the one asked for) gets ``InstanceSerializer``'s git-reading fields (``behind``,
 ``landing_refusal``); the others carry ``null`` there.
 
@@ -92,6 +93,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         return None
     issue = JiraIssue.objects.filter(project=project, key=key).prefetch_related("status_changes").first()
     instances = list(project.instances.filter(issue_key=key).order_by("-created", "-pk"))
+    instances.sort(key=lambda i: i.retired)  # the live one first, then the wiped and gone ones, newest first (JSW-26)
     shown = next((i for i in instances if i.pk == instance_id), instances[0] if instances else None)
     by_kind = {kind: list(project.runs.filter(kind=kind, issue_key=key).select_related("profile")
                           .order_by("-created", "-pk")[:HISTORY]) for kind in WORKTREE_KINDS}
@@ -137,7 +139,9 @@ def active_issues() -> dict:
     """Every project's issues in flight, grouped: waiting on you, running, the rest, the quiet ones."""
     found: dict[tuple[int, str], Project] = {}
     instances: dict[tuple[int, str], list[Instance]] = {}
-    for instance in Instance.objects.filter(kind="issue").exclude(issue_key="").select_related("project"):
+    # A wiped or gone instance isn't in flight (JSW-26); its issue is when something else of it is.
+    for instance in (Instance.objects.filter(kind="issue").exclude(issue_key="").exclude(state__in=Instance.RETIRED)
+                     .select_related("project")):
         found[(instance.project_id, instance.issue_key)] = instance.project
         instances.setdefault((instance.project_id, instance.issue_key), []).append(instance)
     live = [*Run.objects.filter(status__in=LIVE, kind__in=WORKTREE_KINDS).exclude(issue_key="").select_related("project"),

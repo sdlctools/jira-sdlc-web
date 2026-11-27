@@ -86,7 +86,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
-| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2), `owner`, `home`, the status report, `conflicts`, `urls` | a read model (slice 5a); the ops of 5b add what the app asked for. Promoting a playground fills `issue_key` and the branch |
+| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts`, `urls` | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile`, `ProjectProfile` | `name`, `model`, `effort`, `note`, `retired`; `project`, `role`, `profile` | workspace-level worker profiles and a project's default per role (JSW-20, §6 *Profiles*) |
@@ -173,6 +173,15 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   Instances tab and the review screen still work as before. `/active` (`GET active/`) lists every project's issues in
   flight (an instance whose Jira status isn't the project's Done, or a run, op or landing queued or running), waiting
   on you first (a run's ask, an approved issue not merged yet), then running, then the rest.
+- **Kept instances** (JSW-26): a wipe that finished done keeps its row as `wiped` (who, when, the wipe's op with what
+  it `left`), and a worktree the sync finds missing keeps its row as `gone`; both still emit `instance.gone`, and the
+  row's ops, runs and landings stay linked to it. They are observed facts, like a finished run, not a lifecycle: every
+  action on one is refused on the server (start, stop, teardown, wipe, executor and reviewer runs, revisions, asks'
+  answers, Merge and its check), and nothing reads it again (no `./stack status`, `instance.sh` or git; no conflicts,
+  stale claims, Resources or Active entry). The Instances tab folds them under "Wiped (n)" after the live rows, newest
+  first; the issue view's Stack tab shows the live instance first, else the kept record. A wipe's log is in the app's
+  data dir and outlives it; a start's, stop's or teardown's was in the home, and says it went with it. Migration
+  `0025` brought back the rows deleted before, from the `instance.gone` and `instance_op.*` events.
 
 ## 7. Instances
 

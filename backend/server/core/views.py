@@ -202,7 +202,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         project = self.get_object()
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
         if request.method == "GET":
-            landings = project.landings.filter(worktree_path=instance.worktree_path).order_by("-created")
+            landings = instance.own_landings().order_by("-created")
             return Response({"latest": landing_payload(landings.first()),
                              "history": [landing_payload(landing) for landing in landings[:10]]})
         if (refused := staff_required_response(request)) is not None:

@@ -20,8 +20,9 @@ is on a remote or covered by a merged PR, so the branch can go too; it runs firs
 wipe has changed nothing. A wipe is refused while a service runs or a skill run holds the
 worktree, and no skill run starts in it while a wipe is live. Its log is in the app's data dir
 (``<JSW_DATA_ROOT>/instance-ops/``), since the home goes with it; a step after the worktree's
-removal that can't finish (the branch, the home) is logged and named in the events (``left``),
-and the row goes: the instance is gone either way.
+removal that can't finish (the branch, the home) is logged and named in the op's ``left``, and the
+row is kept, ``wiped`` (JSW-26): its ops, runs and landings stay with it, read-only, and every action on it is
+refused (``Instance.retired_refusal``), as on a ``gone`` one.
 
 **What runs, and with what.** The stack gets ``instances.stack_env`` only (never the Dagster
 process's database credentials, Django secrets or tokens), in its own process group, killed on
@@ -111,6 +112,8 @@ def refusal(instance: Instance, action: str) -> str:
     """Why ``action`` can't be asked for now ("" when it can)."""
     if action not in ACTIONS:
         return f"unknown action {action!r}"
+    if instance.retired:  # first: nothing below reads a kept row's (missing) worktree
+        return instance.retired_refusal
     if action == "wipe":
         return wipe_refusal(instance)
     if instance.n is None:
@@ -127,6 +130,8 @@ def refusal(instance: Instance, action: str) -> str:
 def wipe_refusal(instance: Instance) -> str:
     from .setup_runs import LIVE, WORKTREE_KINDS
 
+    if instance.retired:
+        return instance.retired_refusal
     if instance.state == "stale":
         return "its worktree is gone: tear it down"
     if instance.state == "running":
@@ -472,20 +477,20 @@ def run_op(op_id: int) -> dict:
             seen = None
     with transaction.atomic():
         op = InstanceOp.objects.select_for_update().filter(pk=op.pk).first()
-        if op is None or op.status != "running":  # gone with its worktree's row, or ended elsewhere
+        if op is None or op.status != "running":  # ended elsewhere (core.liveness)
             return {"skipped": True}
         op.status, op.error, op.finished = ("failed" if error else "done"), error[:2000], timezone.now()
-        for name in ("log_path", "exit_code", "failed_step", "urls"):
+        for name in ("log_path", "exit_code", "failed_step", "urls", "left"):
             if name in fields:
                 setattr(op, name, fields[name])
         op.save()
         row = Instance.objects.select_for_update().get(pk=instance.pk)
-        if wiped:  # the row goes with its worktree (its ops with it); the events keep what happened
+        if wiped:  # the row is kept, wiped (JSW-26): its ops, runs and landings stay with it, read-only
+            row.state, row.retired_at, row.retired_by = "wiped", op.finished, op.requested_by
+            row.urls, row.conflicts = {}, []
+            row.save()
             summary = {"action": op.action, "status": op.status, "error": op.error, "left": fields.get("left", [])}
-            emit("instance_op.finished", op, summary)  # first: its project is found through the row
-            pk = row.pk
-            row.delete()
-            row.pk = pk
+            emit("instance_op.finished", op, summary)
             emit("instance.gone", row, {"key": row.issue_key, "n": row.n, "path": row.worktree_path,
                                         "wiped_by": op.requested_by})
         else:
@@ -521,12 +526,18 @@ def op_payload(op: InstanceOp | None) -> dict | None:
         "id": op.pk, "action": op.action, "status": op.status, "requested_by": op.requested_by,
         "prior_state": op.prior_state, "created": op.created, "started": op.started, "finished": op.finished,
         "exit_code": op.exit_code, "failed_step": op.failed_step, "error": op.error, "urls": op.urls,
-        "has_log": bool(op.log_path),
+        "left": op.left, "has_log": bool(op.log_path),
     }
 
 
+def ops_payload(instance: Instance) -> list[dict]:
+    """A kept (wiped or gone) instance's ops, newest first (JSW-26): its record, the wipe's among them."""
+    return [op_payload(op) for op in instance.ops.order_by("-created", "-pk")]
+
+
 def read_log(op: InstanceOp) -> dict:
-    """The op's log (its last ``LOG_READ_BYTES``), as scrubbed on disk."""
+    """The op's log (its last ``LOG_READ_BYTES``), as scrubbed on disk. A start's, stop's or teardown's log was in the
+    instance home, which a wipe removes: that is said rather than failed (JSW-26)."""
     if not op.log_path:
         return {"text": "", "truncated": False}
     path = Path(op.log_path)
@@ -536,4 +547,9 @@ def read_log(op: InstanceOp) -> dict:
             return {"text": "", "truncated": False, "error": "the log is a symlink"}
         return {"text": read_tail(path, LOG_READ_BYTES), "truncated": size > LOG_READ_BYTES}
     except OSError:
+        instance = op.instance
+        home = instance.home.rstrip("/")
+        if instance.retired and home and op.log_path.startswith(home + "/"):
+            return {"text": "", "truncated": False, "error": "its log was removed with the instance home",
+                    "removed": True}
         return {"text": "", "truncated": False, "error": "the log is gone"}

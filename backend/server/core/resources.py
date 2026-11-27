@@ -160,7 +160,7 @@ def workspace_payload() -> dict:
             "instances": [
                 {"n": i.n, "issue_key": i.issue_key, "state": i.state, "ports": instance_ports(values, i.n),
                  "conflicts": i.conflicts}
-                for i in p.instances.all() if i.n is not None
+                for i in p.instances.all() if i.n is not None and not i.retired  # a kept row claims nothing (JSW-26)
             ],
         })
     extra = []

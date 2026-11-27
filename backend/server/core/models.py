@@ -108,6 +108,16 @@ class Instance(models.Model):
     - ``no_stack``: the worktree has no ``./stack`` (its branch predates the stack);
     - ``error``: ``status`` refused (exit 2), timed out, or N couldn't be read.
 
+    Two more are kept for the record once the worktree is gone (JSW-26), both observed, never driven:
+
+    - ``wiped``: the app's Wipe finished done (``retired_by`` asked for it, ``retired_at`` when); its wipe op, with
+      what the wipe ``left``, stays among ``ops``;
+    - ``gone``: the sync found the worktree missing, removed outside the app (``retired_at`` when).
+
+    A row in either (``retired``) is never deleted and never read again: no ``./stack status``, ``instance.sh`` or
+    git for it, and every action on it is refused (``retired_refusal``). It keeps ``n``, the branch, the gate's last
+    phase and its runs and landings (by ``instance``); a new worktree at the same path gets a new row beside it.
+
     ``conflicts`` are ``{"kind": "shares_n", "with": [keys]}`` (another worktree of the project
     maps to the same N) and ``{"kind": "held", "with": path}`` (N's owner is another checkout).
 
@@ -117,7 +127,8 @@ class Instance(models.Model):
 
     KINDS = [("issue", "issue worktree"), ("playground", "playground")]
     STATES = [("running", "running"), ("stopped", "stopped"), ("absent", "absent"), ("stale", "stale"),
-              ("no_stack", "no stack"), ("error", "error")]
+              ("no_stack", "no stack"), ("error", "error"), ("wiped", "wiped"), ("gone", "gone")]
+    RETIRED = ("wiped", "gone")
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="instances")
     kind = models.CharField(max_length=20, choices=KINDS, default="issue")
@@ -139,13 +150,43 @@ class Instance(models.Model):
     gate_phase = models.CharField(max_length=20, blank=True, help_text="repos.sh gate's phase= when last read")
     gate_reason = models.CharField(max_length=500, blank=True)
     gate_read_at = models.DateTimeField(null=True, blank=True)
+    retired_at = models.DateTimeField(null=True, blank=True, help_text="wiped or gone: when (JSW-26)")
+    retired_by = models.CharField(max_length=40, blank=True, help_text="wiped: who asked for the wipe")
 
     class Meta:
         ordering = ["project", "n", "worktree_path"]
-        constraints = [models.UniqueConstraint(fields=["project", "worktree_path"], name="uniq_instance_worktree")]
+        # One live row per worktree path; the wiped and gone ones beside it are its history (JSW-26).
+        constraints = [models.UniqueConstraint(fields=["project", "worktree_path"], name="uniq_instance_worktree",
+                                               condition=~models.Q(state__in=("wiped", "gone")))]
 
     def __str__(self):
         return f"{self.project.slug} i{self.n} {self.issue_key} {self.state}"
+
+    @property
+    def retired(self) -> bool:
+        return self.state in self.RETIRED
+
+    @property
+    def retired_refusal(self) -> str:
+        """Why nothing can be done with a wiped or gone instance ("" when it is live): it is kept read-only."""
+        if self.state == "wiped":
+            return "this instance was wiped: it is kept read-only"
+        if self.state == "gone":
+            return "its worktree is gone (removed outside the app): this instance is kept read-only"
+        return ""
+
+    def own_runs(self):
+        """The project's runs in this instance's worktree: a kept row's by its ``instance`` only, a live row's by its
+        path, without those of the kept rows before it at the same path (a re-planned issue, JSW-26)."""
+        if self.retired:
+            return self.project.runs.filter(instance=self)
+        return self.project.runs.filter(checkout_path=self.worktree_path).exclude(instance__state__in=self.RETIRED)
+
+    def own_landings(self):
+        """The project's landings of this instance's worktree, as ``own_runs``."""
+        if self.retired:
+            return self.project.landings.filter(instance=self)
+        return self.project.landings.filter(worktree_path=self.worktree_path).exclude(instance__state__in=self.RETIRED)
 
 
 class InstanceOp(models.Model):
@@ -156,7 +197,9 @@ class InstanceOp(models.Model):
     instance's worktree (a stale instance's teardown in the main checkout), a start first claiming
     N with ``instance.sh claim``. ``log_path`` is the op's own log in the instance home's ``logs/``
     (``0600``, secret-named values scrubbed); ``failed_step`` is the stack's ``::step-failed::``
-    marker; ``urls`` are a start's last line. ``prior_state`` is the instance's state when asked.
+    marker; ``urls`` are a start's last line. ``prior_state`` is the instance's state when asked. ``left`` is what a
+    wipe couldn't remove once the worktree went (the branch, the home: JSW-26). A wipe's log is in the app's data dir,
+    and outlives the home; the others' go with the home when it is wiped.
     """
 
     ACTIONS = [("start", "start"), ("stop", "stop"), ("teardown", "teardown"), ("wipe", "wipe")]
@@ -177,6 +220,7 @@ class InstanceOp(models.Model):
     failed_step = models.CharField(max_length=300, blank=True)
     log_path = models.CharField(max_length=500, blank=True)
     urls = models.JSONField(default=dict, blank=True)
+    left = models.JSONField(default=list, blank=True, help_text="a wipe: what it couldn't remove (JSW-26)")
     error = models.TextField(blank=True)
 
     class Meta:

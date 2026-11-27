@@ -26,7 +26,8 @@ launches ``sync_instances_project``, which syncs git first). Never on a page req
 waits for services to answer.
 
 The rows are replaced in one transaction; a new instance or a changed state emits
-``instance.state``, a worktree gone emits ``instance.gone``.
+``instance.state``, a worktree gone emits ``instance.gone``. A gone worktree's row is kept, as ``gone`` (JSW-26), and
+the sync never reads a wiped or gone row again; a new worktree at its path gets a row of its own.
 """
 
 from __future__ import annotations
@@ -257,7 +258,9 @@ def sync_project_instances(project: Project) -> dict:
     events = []
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
-        rows = {row.worktree_path: row for row in Instance.objects.filter(project=project, kind="issue")}
+        # The live rows only: a wiped or gone one is kept as it was, never read again (JSW-26).
+        rows = {row.worktree_path: row for row in Instance.objects.filter(project=project, kind="issue")
+                .exclude(state__in=Instance.RETIRED)}
         for s in seen:
             row = rows.pop(s.worktree_path, None)
             before = row.state if row is not None else None
@@ -278,9 +281,9 @@ def sync_project_instances(project: Project) -> dict:
             if before != row.state:
                 events.append(("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state}))
         for row in rows.values():
-            pk = row.pk
-            row.delete()
-            row.pk = pk  # the event still names the row that went
+            # Kept as gone (JSW-26): its runs, landings and ops stay with it, read-only.
+            row.state, row.retired_at, row.urls, row.conflicts = "gone", now, {}, []
+            row.save(update_fields=["state", "retired_at", "urls", "conflicts"])
             events.append(("instance.gone", row, {"key": row.issue_key, "n": row.n, "path": row.worktree_path}))
         project.instances_synced_at = now
         project.save(update_fields=["instances_synced_at"])
