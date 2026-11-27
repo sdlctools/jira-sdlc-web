@@ -1,6 +1,7 @@
 /** The read API: projects, issues, commits, conversations, instances and the overview. Screens call these, never `fetch`. */
 import { apiRequest } from "./client";
 import type {
+  ActiveIssues,
   Branch,
   Commit,
   Conversation,
@@ -10,6 +11,7 @@ import type {
   InstanceOpLog,
   Instances,
   Issue,
+  IssueWork,
   Landing,
   MergeCheck,
   Overview,
@@ -85,6 +87,13 @@ export type IssueFilter = { project?: string; status?: string; hideDone?: boolea
 
 export const listIssues = ({ project, status, hideDone, limit = 2000, offset }: IssueFilter = {}) =>
   apiRequest<Page<Issue>>(`/issues/${query({ project, status, hide_done: hideDone, limit, offset })}`);
+
+/** An issue's work in one read (JSW-23); `instance` picks the instance its Stack and Landing tabs show. */
+export const getIssueWork = (key: string, instance?: number) =>
+  apiRequest<IssueWork>(`/issues/${encodeURIComponent(key)}/work/${query({ instance })}`);
+
+/** Every project's issues in flight, grouped: waiting on you, running, the rest (JSW-23). */
+export const getActiveIssues = () => apiRequest<ActiveIssues>("/active/");
 
 export const listCommits = (project: string, limit = 5000) =>
   apiRequest<Page<Commit>>(`/commits/${query({ project, limit })}`);

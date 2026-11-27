@@ -1,16 +1,20 @@
 import { useMemo, useState } from "react";
+import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 
 import { listIssues, listProjects } from "../../api/workspace";
-import { IssuesTable } from "../../blocks/tables";
+import { IssuesTable, type IssueRow } from "../../blocks/tables";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { SearchField, SelectField, SwitchField } from "../../design-system/components/forms";
 import { isDone } from "../../lib/workspace/jiraStatus";
 import { issueRows } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
+
+/** Each key opens the issue's own view (JSW-23); its Jira page is the icon beside it. */
+const issueView = (row: IssueRow) => ({ component: RouterLink, to: `/issues/${row.key}` });
 
 /** `/issues` — every project's Jira issues in one table, filtered by project, words and done-ness. */
 export default function IssuesMain() {
@@ -56,7 +60,7 @@ export default function IssuesMain() {
           </Typography>
         )}
       </Box>
-      <IssuesTable rows={rows} loading={loaded.loading} filtered={filtered} ariaLabel={t("pages.issues")} testId="issues-table" />
+      <IssuesTable rows={rows} loading={loaded.loading} filtered={filtered} issueLink={issueView} ariaLabel={t("pages.issues")} testId="issues-table" />
     </Box>
   );
 }
