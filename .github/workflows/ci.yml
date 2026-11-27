@@ -1,0 +1,150 @@
+# CI (JSW-28): the checks a PR into development or main shows, and the landing queue's merge check reads
+# (core/landing.py, _checks). Four jobs, in parallel; README.md → "Tests and lint" says what each runs.
+#
+# No secrets: nothing here reads secrets.*, the plugin is fetched anonymously (a public repo), the
+# Postgres password is a throwaway service container's, and the tests reach no network (Jira, GitHub
+# and claude are fakes; the plugin scripts they run for real, instance.sh, gh.sh in front of a fake gh
+# and stack-resources.sh, are local).
+#
+# Versions are the stack's (./stack, pyproject.toml, the lockfiles); where each comes from is said beside
+# it. The actions are pinned by commit, their release in the comment.
+name: CI
+
+on:
+  pull_request:
+    branches: [development, main]
+  push:
+    branches: [development, main]
+
+# The repo is private: a run spends the org's Actions minutes, so a newer push to a ref cancels its run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"  # ./stack's PYTHON_VERSION; pyproject.toml's target-version py314
+  UV_VERSION: "0.13.7"  # the uv the stack's venvs are made with on the dev machine
+  NODE_VERSION: "24.22.2"  # no .nvmrc or engines: the dev machine's Node (fnm's default, JSW_NODE_BIN)
+  YARN_VERSION: "1.22.22"  # Yarn classic, as yarn.lock (v1) was written with
+  RUFF_VERSION: "0.15.22"  # a CI-only tool, in neither requirements file: the dev machine's ruff
+  # The jira-sdlc plugin whose scripts the backend tests run (JSW_PLUGIN_ROOT): sdlctools/jira-sdlc-tools at
+  # the commit the jira-sdlc workspace records for its jira-sdlc-plugin member. Bump it deliberately, with
+  # the workspace's pointer, when the app starts relying on a newer script.
+  JSW_PLUGIN_REF: f7c83667d15bfab1c3f0277d14a49f8fb9647bd8
+
+jobs:
+  backend:
+    name: backend (pytest on Postgres 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17  # ops/docker-compose.yml's and stack.d/compose.instance.yml's
+        env:
+          POSTGRES_USER: jsw
+          POSTGRES_PASSWORD: jsw  # a throwaway container's, not a secret
+          POSTGRES_DB: jsw
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U jsw" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DJANGO_SETTINGS_MODULE: server.settings_pytest_pg
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: jsw
+      POSTGRES_PASSWORD: jsw
+      POSTGRES_DB: jsw
+      JSW_NO_SKIPS: "1"  # backend/server/conftest.py: a skipped test fails the run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the jira-sdlc plugin at JSW_PLUGIN_REF (anonymous)
+        run: |
+          plugin="$RUNNER_TEMP/jira-sdlc-plugin"
+          git init -q "$plugin"
+          git -C "$plugin" fetch -q --depth 1 https://github.com/sdlctools/jira-sdlc-tools.git "$JSW_PLUGIN_REF"
+          git -C "$plugin" checkout -q FETCH_HEAD
+          echo "JSW_PLUGIN_ROOT=$plugin/plugins/jira-sdlc" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: |
+            backend/requirements.txt
+            pipeline/requirements.txt
+      - name: Make the venv
+        run: |
+          uv venv --python "$PYTHON_VERSION" venv
+          uv pip install --python venv/bin/python -r backend/requirements.txt -r pipeline/requirements.txt
+      - name: pytest
+        working-directory: backend/server
+        # Not -q: the header's "database:" line names the vendor and the server's version. -rs lists skips.
+        run: ../../venv/bin/pytest -rs
+
+  pipeline:
+    name: pipeline (tests, dagster definitions validate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: |
+            backend/requirements.txt
+            pipeline/requirements.txt
+      - name: Make the venv
+        run: |
+          uv venv --python "$PYTHON_VERSION" venv
+          uv pip install --python venv/bin/python -r backend/requirements.txt -r pipeline/requirements.txt
+      - name: A throwaway DAGSTER_HOME
+        run: mkdir -p "$RUNNER_TEMP/dagster-home" && echo "DAGSTER_HOME=$RUNNER_TEMP/dagster-home" >> "$GITHUB_ENV"
+      - name: pipeline tests
+        run: venv/bin/pytest -rs pipeline/tests
+      - name: dagster definitions validate
+        run: venv/bin/dagster definitions validate -m pipeline.definitions
+
+  frontend:
+    name: frontend (vitest, oxlint, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+          cache-dependency-path: frontend/yarn.lock
+      - name: Yarn ${{ env.YARN_VERSION }}
+        run: npm install --global "yarn@$YARN_VERSION" && yarn --version
+      - run: yarn install --frozen-lockfile --non-interactive
+      - run: yarn test:run
+      - run: yarn lint
+      - run: yarn build
+
+  ruff:
+    name: ruff
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false  # one small tool: nothing to key a cache on
+      - name: ruff check (pyproject.toml's [tool.ruff])
+        run: uvx "ruff@$RUFF_VERSION" check . --exclude venv
