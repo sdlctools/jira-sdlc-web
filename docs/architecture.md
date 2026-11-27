@@ -88,7 +88,8 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
 | `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2), `owner`, `home`, the status report, `conflicts`, `urls` | a read model (slice 5a); the ops of 5b add what the app asked for. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
-| `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises` | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
+| `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
+| `WorkerProfile`, `ProjectProfile` | `name`, `model`, `effort`, `note`, `retired`; `project`, `role`, `profile` | workspace-level worker profiles and a project's default per role (JSW-20, §6 *Profiles*) |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
 | `Event` | as in ControlFreak | the UI's live feed |
@@ -123,6 +124,14 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   MCP config), its asks expire. The queue functions apply it to their own scope, and the `liveness` job sweeps every
   project every minute, so a killed Dagster worker's run is failed within about two minutes with nothing new queued.
   Cancelling a run whose worker is gone kills it and finishes it at once.
+- **Profiles** (JSW-20, `core/profiles.py`): a run is given a worker profile (a name for a model and an effort), never a
+  model name. Profiles are workspace level (`WorkerProfile`, Settings → Worker profiles; seeded `opus-high`,
+  `sonnet-high`, `fable-medium`, `fable-high`), never deleted, only retired; each project sets a default per role
+  (`ProjectProfile`: assigner, executor, reviewer, and landing and manager for the slices that will run them) on its
+  Setup tab. `queue_run` resolves the run's profile (the one staff picked for it, else the project's default for its
+  role, a retired one passed over, else none: the CLI's default model) and records the model and effort it said then on
+  the run, which `command()` passes as `--model` and `--effort`; a revision keeps its run's. The panels show the run's
+  profile and its cost, as API-equivalent (`total_cost_usd` of the stream's result).
 - **Review** (JSW-17): each issue an assigner run created (`Run.issue_keys`) has a screen,
   `/projects/<slug>/issues/<KEY>`, linked from the assigner's result and from its instance's row.
   It reads the issue live through `jira.sh` (`issue view`, `issue comment list`), the description

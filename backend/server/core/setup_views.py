@@ -11,7 +11,7 @@
 | ``GET projects/<slug>/setup/jira-projects/`` | staff | the Jira projects the read credential sees (jst-install 3b) |
 | ``GET projects/<slug>/setup/jira-statuses/?key=K`` | staff | that project's statuses and issue types |
 | ``GET/POST projects/<slug>/setup/actions/`` ``{kind}`` | anyone / staff | the latest of each action; queue one (2b, 3d) |
-| ``GET/POST projects/<slug>/setup/runs/`` ``{kind, note?}`` | anyone / staff | the latest survey and stack runs and the history; queue one (onboarding.md §6.1) |
+| ``GET/POST projects/<slug>/setup/runs/`` ``{kind, note?, profile?}`` | anyone / staff | the latest survey and stack runs and the history; queue one (onboarding.md §6.1) |
 | ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, the next offset, the run and its asks |
 | ``GET projects/<slug>/setup/document/`` | anyone | the survey's ``.jst/STACK.md`` as its PR has it, and where it was read (slice 4c) |
 | ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note}`` | staff | ask for changes: a run that resumes this one's session (slice 4c) |
@@ -39,7 +39,7 @@ from .jira_board import board_projects, board_statuses
 from .jira_sync import JiraError
 from .models import Project
 from .setup_actions import ActionRefused, action_payload, latest_actions, queue_action, remote_branches
-from . import asks
+from . import asks, profiles
 from .setup_runs import RunRefused, cancel_run, latest_runs, queue_revision, queue_run, read_follow, survey_document
 from .setup_runs import payload as run_payload
 from .statuscheck import check_payload, plugin_problem, queue_check
@@ -206,8 +206,8 @@ class ProjectSetupActions:
             return refused
         try:
             run = queue_run(project, request.data.get("kind"), by=request.user.get_username(),
-                            note=str(request.data.get("note") or ""))
-        except RunRefused as exc:
+                            note=str(request.data.get("note") or ""), profile=profiles.pick(request.data.get("profile")))
+        except (RunRefused, profiles.ProfileRefused) as exc:
             return _refused(exc)
         return Response(run_payload(run), status=201)
 
