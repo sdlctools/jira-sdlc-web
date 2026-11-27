@@ -22,7 +22,7 @@ from pathlib import Path
 
 from django.db import transaction
 
-from . import jst_config
+from . import instance_guard, jst_config
 from .events import emit
 from .models import Project, StatusCheck
 from .safe_git import safe_git
@@ -222,6 +222,8 @@ def register_project(data: dict, *, by: str) -> Project:
         jira_key=data.get("jira_key", ""),
     )
     top = values["repo_path"]
+    # Its first statuscheck fetches in the checkout: an instance registers only its own, or one under its home (JSW-29).
+    instance_guard.check(instance_guard.path_refusal(top, "project's checkout"))
     config = jst_config.config_fields(jst_config.read_team_config(top))
     if not config.get("jira_key"):
         config["jira_key"] = values["jira_key"]

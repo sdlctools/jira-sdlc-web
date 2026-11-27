@@ -32,7 +32,7 @@ from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from . import jst_config, registration
+from . import instance_guard, jst_config, registration
 from .auth_views import object_body_response, staff_required_response
 from .events import emit
 from .jira_board import board_projects, board_statuses
@@ -123,6 +123,7 @@ class ProjectSetupActions:
         if (refused := _guard(request)) is not None:
             return refused
         project = self.get_object()
+        instance_guard.check(instance_guard.project_refusal(project))  # before the checks (JSW-29)
         submodule_paths = [m["path"] for m in registration.submodules(project.repo_path)]
         try:
             values = jst_config.checked_team_config(project.repo_path, request.data, submodule_paths)
@@ -143,6 +144,7 @@ class ProjectSetupActions:
         if (refused := _guard(request)) is not None:
             return refused
         project = self.get_object()
+        instance_guard.check(instance_guard.project_refusal(project))  # before the checks (JSW-29)
         try:
             updates = jst_config.checked_local_values(request.data)
             written = jst_config.write_local_env(project.repo_path, updates)

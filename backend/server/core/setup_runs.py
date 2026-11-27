@@ -55,7 +55,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import asks, instances, liveness, profiles, statuscheck, transcript, worker_proc
+from . import asks, instance_guard, instances, liveness, profiles, statuscheck, transcript, worker_proc
 from .events import emit
 from .safe_git import safe_git
 from .models import JiraIssue, Project, Run
@@ -151,9 +151,16 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     ``core.profiles.resolve``); a revision keeps its run's."""
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
+    in_worktree = kind in WORKTREE_KINDS
+    # An instance runs a skill only in its own worktree (or a checkout under its home), never the assigner (JSW-29).
+    if kind == "assigner":
+        instance_guard.check(instance_guard.assigner_refusal())
+    elif in_worktree:
+        instance_guard.check(instance_guard.path_refusal(instance.worktree_path if instance is not None else None))
+    else:
+        instance_guard.check(instance_guard.project_refusal(project))
     if not os.path.isdir(project.repo_path):
         raise RunRefused(f"the main checkout is missing: {project.repo_path}")
-    in_worktree = kind in WORKTREE_KINDS
     if in_worktree and instance is not None and instance.retired:  # kept read-only (JSW-26)
         raise RunRefused(instance.retired_refusal)
     if in_worktree and (instance is None or not os.path.isdir(instance.worktree_path)):
@@ -224,6 +231,7 @@ def cancel_run(run: Run, *, by: str) -> Run:
     """Queued → cancelled now; running → cancelled, and the run's next heartbeat kills it. A running
     run whose worker is gone (``core.liveness``) never beats again: its group is killed here, its
     ``mcp.json`` removed (its worker would have, as ``liveness`` does), and it is finished now."""
+    instance_guard.check(instance_guard.run_refusal(run))  # JSW-29
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in LIVE:
@@ -354,6 +362,8 @@ def run_setup(run_id: int) -> dict:
     if claimed is None:
         return {"run": run_id, "skipped": "not queued"}
     run, token = claimed
+    if reason := instance_guard.run_refusal(run):  # a run the copied database holds, or one asked before (JSW-29)
+        return _fail(run, reason)
     try:
         return _run_claimed(run, token)
     except Exception as exc:  # noqa: BLE001 - the row must finish
