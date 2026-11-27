@@ -2,6 +2,7 @@
 
 import json
 import random
+from pathlib import Path
 
 import pytest
 
@@ -109,9 +110,44 @@ def test_markdown_characters_in_the_text_are_escaped_and_read_back_as_text(text)
     assert back == normalize(d), md
 
 
-def test_a_tag_like_word_is_escaped_so_no_markdown_reader_drops_it_as_html():
-    md, _ = to_markdown(doc(p(t("approved by <user>, <when> and a < b"))))
-    assert md == "approved by \\<user>, \\<when> and a < b"
+@pytest.mark.parametrize("text, md", [
+    # JSW-27: neither to_adf nor the preview (raw HTML shown as its text) reads these as anything but text.
+    ("approved by <user>, <when> and a < b", "approved by <user>, <when> and a < b"),
+    ("see <KEY> or </b> and a]b", "see <KEY> or </b> and a]b"),
+    ("AT&T, R&D", "AT&T, R&D"),
+    # What either would read differently keeps its escape.
+    ("<KEY> at a line's start", "\\<KEY> at a line's start"),  # the preview: an HTML block
+    ("mail <https://x.test/a> or <a@b.test>", "mail \\<https://x.test/a> or \\<a@b.test>"),  # the preview: links
+    ('a <a title="*x*"> tag', 'a \\<a title="\\*x\\*"> tag'),  # markup inside a tag: the preview shows it raw
+    ("&amp; and &#169;", "\\&amp; and \\&#169;"),  # the preview: & and ©
+    ("an open <tag at the end", "an open \\<tag at the end"),
+])
+def test_only_what_would_read_differently_is_escaped(text, md):
+    d = doc(p(t(text)))
+    assert to_markdown(d) == (md, [])
+    assert to_adf(md) == normalize(d)
+
+
+def test_a_bracket_in_a_links_text_is_escaped_and_one_outside_is_not():
+    d = doc(p(t("a]b", href="https://x.test"), t(" c] [d]")))
+    md, kept, back = roundtrip(d)
+    assert (md, kept) == ("[a\\]b](https://x.test) c] \\[d]", [])
+    assert back == normalize(d)
+
+
+JSW17 = json.loads((Path(__file__).parent / "fixtures" / "jsw17-description.json").read_text())
+
+
+def test_jsw17s_description_reads_with_no_needless_escape_and_saves_back_unchanged():
+    """JSW-27: JSW-17's description, as Jira holds it. The escapes left are the ones ``to_adf`` needs: a paragraph
+    that starts ``1. `` or ``- `` would read as a list (``1\\.``, ``\\-``)."""
+    md, kept = to_markdown(JSW17)
+    assert kept == []
+    assert "\\<" not in md and "approved by <user>, <when>" in md
+    escaped = {line.split(" ", 1)[0] for line in md.split("\n") if "\\" in line}
+    assert escaped <= {"\\-", *(f"{n}\\." for n in range(1, 10))}, escaped
+    assert to_adf(md) == normalize(JSW17)  # saved unedited: the same ADF
+    assert to_markdown(to_adf(md))[0] == md
 
 
 def test_what_markdown_cant_hold_is_kept_as_its_adf_and_named():
@@ -164,7 +200,8 @@ def test_an_adf_block_that_isnt_a_node_is_refused_with_its_line():
 
 
 WORDS = ["plain", "two words", "a_b", "x*y", "[b]", "`tick`", "~/p", "#1", "- dash", "1. one", " lead", "trail ",
-         "back\\", "(paren)", "é ü", "שלום", "~~", "_u_", "<a>", "a  b"]
+         "back\\", "(paren)", "é ü", "שלום", "~~", "_u_", "<a>", "a  b", "<KEY>", "<https://x.test>", "a]b", "&amp;",
+         "<b>x</b>", "<"]
 MARKSETS = [(), ("strong",), ("em",), ("strike",), ("code",), ("strong", "em"), ("em", "strike"), ("link",), ("link", "code"),
             ("link", "strong")]
 

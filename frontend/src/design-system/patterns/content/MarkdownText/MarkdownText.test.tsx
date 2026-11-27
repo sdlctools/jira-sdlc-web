@@ -49,6 +49,20 @@ describe("MarkdownText", () => {
     expect((window as unknown as { PWNED?: number }).PWNED).toBeUndefined();
   });
 
+  it("with htmlAsText, raw HTML is shown as its text: a tag-like word stays, nothing becomes an element", async () => {
+    const text = "Approved by <user>, <when>.\n\n<script>window.PWNED = 1</script>\n\n- <b>raw</b> in a list\n\n> a <KEY> quoted";
+    render(<MarkdownText markdown={text} htmlAsText testId="md" />);
+    const root = await rendered();
+    expect(root).toHaveTextContent("Approved by <user>, <when>.");
+    expect(root).toHaveTextContent("<script>window.PWNED = 1</script>");
+    expect(within(root).getByRole("listitem")).toHaveTextContent("<b>raw</b> in a list");
+    expect(root.querySelector("blockquote")).toHaveTextContent("a <KEY> quoted");
+    expect(root.querySelector("script")).toBeNull();
+    expect(root.querySelector("b")).toBeNull();
+    expect((window as unknown as { PWNED?: number }).PWNED).toBeUndefined();
+    await expectNoAxeViolations(root);
+  });
+
   it("links in-app addresses through the given link, the web as new tabs, and drops unsafe schemes", async () => {
     const text = "[plan](/plans/3) · [web](https://example.com) · [bad](javascript:alert(1))";
     const router = createMemoryRouter([{ path: "*", element: <MarkdownText markdown={text} internalLink={RouterLink} testId="md" /> }]);

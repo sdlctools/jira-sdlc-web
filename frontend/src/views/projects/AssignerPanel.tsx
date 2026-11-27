@@ -6,6 +6,7 @@ import Typography from "@mui/material/Typography";
 
 import { getAssignerRuns, requestAssignerRun, type SetupRun } from "../../api/setup";
 import { MarkdownText } from "../../design-system/patterns/content";
+import { useInstance } from "../auth/AuthProvider";
 import SkillRunPanel from "./SkillRunPanel";
 
 type Props = {
@@ -36,6 +37,8 @@ export default function AssignerPanel({
   slug, initial, staff, readOnly = false, heading, onChanged, startable = true, issuePath = (key) => `/projects/${slug}/issues/${key}`, headingLevel = "h3", testId = "assigner-run",
 }: Props) {
   const { t } = useTranslation();
+  // An instance never runs the assigner (JSW-29): it plans from the main checkout, creating Jira issues and branches.
+  const instance = useInstance();
   return (
     <SkillRunPanel
       slug={slug}
@@ -66,6 +69,7 @@ export default function AssignerPanel({
       role="assigner"
       staff={staff}
       readOnly={readOnly}
+      copy={instance !== null ? { reason: t("instanceGuard.assigner"), text: t("instanceGuard.assigner") } : undefined}
       heading={heading}
       startable={startable}
       // The request is written in Markdown (headings, emphasis, lists): drawn, as the Description tab draws an issue's. Its

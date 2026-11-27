@@ -25,6 +25,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from . import instance_guard
 from .events import emit
 from .models import RunAsk, Run
 
@@ -209,6 +210,7 @@ def ask_for_permit(ask: RunAsk) -> dict:
 def _decide(ask_id: int, kind: str, fields: dict, by: str) -> RunAsk:
     with transaction.atomic():
         ask = RunAsk.objects.select_for_update().select_related("setup_run").get(pk=ask_id)
+        instance_guard.check(instance_guard.run_refusal(ask.setup_run))  # JSW-29
         instance = ask.setup_run.instance
         if instance is not None and instance.retired:  # its run's worktree is gone: nothing there to answer (JSW-26)
             raise AskRefused(instance.retired_refusal)

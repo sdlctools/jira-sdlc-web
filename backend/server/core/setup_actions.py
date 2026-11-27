@@ -31,7 +31,7 @@ import subprocess
 from django.db import transaction
 from django.utils import timezone
 
-from . import jst_config, liveness, registration, worker_proc
+from . import instance_guard, jst_config, liveness, registration, worker_proc
 from .events import emit
 from .jira_board import board_statuses
 from .jira_sync import JiraError, run_jira
@@ -93,6 +93,7 @@ def queue_action(project: Project, kind: str, *, by: str) -> tuple[SetupAction, 
     """A new queued action, or the one of that kind already queued or running (``created`` False)."""
     if kind not in KINDS:
         raise ActionRefused(f"kind must be one of {', '.join(KINDS)}")
+    instance_guard.check(instance_guard.project_refusal(project))  # a push, a Jira trial (JSW-29)
     params = _params(project, kind)
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
@@ -239,7 +240,7 @@ def run_action(action_id: int) -> dict:
     action.results = {}
     try:
         with worker_proc.beating(liveness.beat(SetupAction, action.pk)):
-            problem = RUNNERS[action.kind](action)
+            problem = instance_guard.project_refusal(action.project) or RUNNERS[action.kind](action)  # JSW-29
     except Exception as exc:  # the row must finish, saying how far it got (results so far are kept)
         problem = f"{type(exc).__name__}: {exc}"
         if action.results.get("issue_key") and not action.results.get("deleted"):

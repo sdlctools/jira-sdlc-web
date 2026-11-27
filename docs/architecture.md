@@ -124,7 +124,11 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   event; a lost run's process group is killed first (only when its pid's command line still names the run's own
   MCP config), its asks expire. The queue functions apply it to their own scope, and the `liveness` job sweeps every
   project every minute, so a killed Dagster worker's run is failed within about two minutes with nothing new queued.
-  Cancelling a run whose worker is gone kills it and finishes it at once.
+  Cancelling a run whose worker is gone kills it and finishes it at once. Dagster's own runs left `STARTED` by a stop
+  (their worker killed with Dagster's process group) are failed by `./stack` just before it launches Dagster
+  (`pipeline/dead_runs.py`, JSW-27), unless their worker still lives, so no one-at-a-time kind (the sweep itself)
+  queues behind one for good. An instance's copied database has the main app's live work failed at its first start,
+  "copied from the main database while live" (`liveness.fail_copied_live`, JSW-27), never found lost later.
 - **Profiles** (JSW-20, `core/profiles.py`): a run is given a worker profile (a name for a model and an effort), never a
   model name. Profiles are workspace level (`WorkerProfile`, Settings → Worker profiles; seeded `opus-high`,
   `sonnet-high`, `fable-medium`, `fable-high`), never deleted, only retired; each project sets a default per role
@@ -195,6 +199,13 @@ follow **stack contract v1** (`bootstrap`, `start`, `stop`, `teardown`,
 `status`, each `--instance N`; URLs as JSON on the last line). A project
 without services falls back to `.jst/bootstrap.sh` / `.jst/teardown.sh`.
 
+This app's own instance N serves at `i<N>.localhost`, on loopback at three ports from its
+`PORT_BASE` block (api, Dagster, frontend). Its Postgres stays on the instance's own Docker
+network, at `10.231.N.20`. Browsers resolve `*.localhost` to loopback themselves. Django answers
+only to the instance's name, so its host-only session cookie keeps each instance's sign-in apart
+from the others' and from the main checkout's (`127.0.0.1`). The start's `{"urls": …}` line, the
+Instances tab's links and `./stack status` give those names (JSW-30, `stack.d/README.md`).
+
 The app owns the **cross-project resource check**: instances of every project
 run on one PC, so each project's `stack.d/resources.conf` (name prefix, port
 block, subnet) is checked against all others and the host by the plugin's
@@ -204,6 +215,20 @@ stacks the registry doesn't hold (ControlFreak's) are listed in
 `JSW_STACK_CONFS_EXTRA`. The check covers instance port blocks and subnets, not
 the main checkouts' fixed ports (`DB_PORT`, `MAIN_WEB_PORT`, …), which the page
 shows beside them.
+
+**An instance's app acts only on its own worktree** (JSW-29). An instance runs the app on a copy of the main
+database, so it lists this machine's real worktrees, and their paths are real. `./stack` writes
+`JSW_INSTANCE=<N>` (and `JSW_INSTANCE_HOME`) into the instance's env file only (added when missing; the main mode
+unsets it), and `settings.py` reads it before `backend/.env.local` loads. `backend/.env.local` never holds it: the main
+mode's Dagster sources that file, so `settings_local` and `./stack start` refuse a `JSW_INSTANCE` line there. Set, `core/instance_guard.py` refuses (403,
+`{"error", "reason": "instance"}`) every write on a worktree, a PR, a project's checkout or Jira except on the
+instance's own: the checkout it runs from (the workspace worktree holding it, by real path) and anything under its
+home. The assigner never runs on an instance; an op also needs the row's N to be the instance's (two keys can share
+one). The check sits in the `core` functions the writes go through, so the instance's Dagster fails the queued work
+its copied database holds instead of running it. The reads, the syncs and the DB-only writes (profiles, sign-in)
+stay allowed (`ALLOWED` in `core/tests/test_instance_guard.py`, where a write route that is neither allowed nor
+refused on another worktree fails the suite); the UI shows the other rows' actions disabled with a hint (`read_only` on a row, `instance` on the
+session).
 
 **Promote to issue**: a playground's button runs the assigner's retroactive
 mode (JST-330) in it; when it ends, the instance gets its `issue_key`, branch
@@ -349,10 +374,17 @@ INSTANCE_MIN=1
 INSTANCE_MAX=250
 PORT_BASE=23000
 PORT_COUNT=1000
+PORTS_PER_INSTANCE=3
 ```
 
 All free on 2026-11-24 (`ss -ltn`, docker networks, other projects'
-`resources.conf`).
+`resources.conf`). The main checkout binds 127.0.0.1 at the four fixed ports.
+Instance N binds 127.0.0.1 at `23000 + 3(N-1)` (api), `+1` (Dagster) and `+2`
+(frontend), named `i<N>.localhost`, so 250 instances use 23000-23749. Its
+Postgres is `10.231.N.20:5432` on its `10.231.N.0/24` network, with no host
+port (JSW-30; before it, the services bound the network's gateway
+`10.231.N.1` at the main checkout's ports). `stack.d/README.md` explains why a
+name per instance is needed: cookies are scoped by host, not by port.
 
 ## 11. Build order
 
@@ -451,4 +483,5 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
 | 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced |
 | 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run |
+| 2026-11-27 | An instance's app acts only on its own worktree (JSW-29, §7): marked by `JSW_INSTANCE` in its env file, never by `JSW_MAIN_CHECKOUT` or the bind address; unknown own checkout fails closed |
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |

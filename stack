@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # controlfreak-stack-contract: 1
-# stack: jira-sdlc-web's stack, in the main checkout (127.0.0.1) or as instance N (on its own
-# network, 10.231.N.1). Copied from controlfreak@ada8bed: stack, then owned here.
+# stack: jira-sdlc-web's stack, in the main checkout (127.0.0.1 at 8590/8690/8790) or as instance
+# N (i<N>.localhost at its own three ports from the PORT_BASE block, its Postgres on its own
+# network). Copied from controlfreak@ada8bed: stack, then owned here.
 #
 #   ./stack status    [--instance N]   what runs and whether it answers; exit 0 only when every
 #                                      service answers HTTP
 #   ./stack start     [--instance N]   bootstrap, Postgres, the Dagster database, migrate, then the
-#                                      API, Dagster and the frontend; waits until they answer. An
+#                                      API, Dagster (the runs its last stop left for dead failed
+#                                      first) and the frontend; waits until they answer. An
 #                                      instance ends with its URLs as JSON on stdout
 #   ./stack stop      [--instance N]   stop the services (an instance: also its Postgres, data
 #                                      kept); --infra: the main checkout's Postgres too
@@ -17,6 +19,14 @@
 #                                      from the main checkout)
 #   ./stack restart <api|dagster|frontend|all> [--instance N]
 #   ./stack logs <api|dagster|frontend|postgres> [--instance N]
+#
+# An instance's addresses (JSW-30, stack.d/README.md): its services bind 127.0.0.1 at
+# PORT_BASE + (N - INSTANCE_MIN) * PORTS_PER_INSTANCE + 0 (api), 1 (dagster), 2 (frontend), and
+# are named i<N>.localhost, which browsers (and curl) resolve to loopback. Django accepts only that
+# name (JSW_ALLOWED_HOSTS), so the session cookie is host-only on it: one instance's sign-in is not
+# another's, nor the main checkout's (127.0.0.1). The env file's address keys are rewritten at
+# every bootstrap, its secrets never, so an instance made at 10.231.N.1 moves at its next start.
+# Its Postgres stays at <subnet>.N.20:5432 on its own network, no host port.
 #
 # The values: stack.d/resources.conf. The helpers (named steps, services by PID file, ports):
 # stack.d/lib.sh. An instance's Postgres: stack.d/compose.instance.yml. The contract
@@ -29,7 +39,7 @@
 # An instance's home (env file, PID files, logs, Dagster home) is JSW_INSTANCE_HOME, else
 # ~/.local/state/jsw/i<N>. Its venv is its own (venv/, made with uv). Its node_modules, its
 # transcript copies (hard links), the UI-check user and, at its first start, its database (a
-# copy of the main jsw, queued jobs marked failed) come from the main checkout:
+# copy of the main jsw, its live work marked failed) come from the main checkout:
 # JSW_MAIN_CHECKOUT, else the repository's main worktree (found from git, inside the workspace
 # too). In the jira-sdlc workspace the root ./stack also sets JSW_MAIN_CHECKOUT (.jst/STACK.md).
 
@@ -58,7 +68,9 @@ svc_port() { case $1 in api) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;
 # --- the two modes: where things are --------------------------------------------------------------
 
 use_main() {
-  MODE=main N="" BIND=127.0.0.1 MAIN=$ROOT
+  MODE=main N="" BIND=127.0.0.1 HOST=127.0.0.1 MAIN=$ROOT
+  # The instance marker (JSW-29) comes only from an instance's env file: never inherited by the main app's services.
+  unset JSW_INSTANCE
   RUN="$ROOT/logs/stack" LOGS="$ROOT/logs/stack"
   ENV_FILE="$BACKEND/.env.local"
   DAGSTER_HOME_DIR="$ROOT/pipeline/.dagster_home"
@@ -79,14 +91,19 @@ main_worktree() {
 }
 
 use_instance() {
-  local n=$1 octets
+  local n=$1 octets first
   [[ $n =~ ^[1-9][0-9]{0,3}$ ]] && [ "$n" -ge "$INSTANCE_MIN" ] && [ "$n" -le "$INSTANCE_MAX" ] \
     || refuse "--instance must be an integer $INSTANCE_MIN-$INSTANCE_MAX (got '$n')"
   [[ $SUBNET =~ ^([0-9]{1,3}\.[0-9]{1,3})\.0\.0/16$ ]] \
     || refuse "SUBNET in stack.d/resources.conf must be a /16 such as 10.229.0.0/16"
   octets=${BASH_REMATCH[1]}
+  [[ ${PORT_BASE:-} =~ ^[0-9]+$ && ${PORTS_PER_INSTANCE:-} =~ ^[0-9]+$ ]] && [ "$PORTS_PER_INSTANCE" -ge 3 ] \
+    || refuse "PORT_BASE and PORTS_PER_INSTANCE (3 or more) must be set in stack.d/resources.conf"
   MODE=instance N=$n
-  GATEWAY="$octets.$N.1" INSTANCE_SUBNET="$octets.$N.0/24" PG_IP="$octets.$N.20" BIND="$octets.$N.1"
+  # Postgres on the instance's network; the services on loopback, at its ports, named i<N>.localhost
+  GATEWAY="$octets.$N.1" INSTANCE_SUBNET="$octets.$N.0/24" PG_IP="$octets.$N.20"
+  first=$((PORT_BASE + (N - INSTANCE_MIN) * PORTS_PER_INSTANCE))
+  BIND=127.0.0.1 HOST="i$N.localhost" API_PORT=$first DAGSTER_PORT=$((first + 1)) FRONTEND_PORT=$((first + 2))
   NAME="$NAME_PREFIX-i$N" NET="$NAME_PREFIX-net-i$N"
   umask 077
   if [ -n "${JSW_INSTANCE_HOME+set}" ]; then
@@ -126,8 +143,17 @@ env_get() {
   { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d "\"'\r"; } || true
 }
 
-# An instance's services read their settings from its env file.
-load_env() { [ "$MODE" = main ] || { set -a; . "$ENV_FILE"; set +a; }; }
+# An instance's services read their settings from its env file. The main app's Dagster sources
+# backend/.env.local, so a JSW_INSTANCE line there would make it an instance (JSW-29): refused, with
+# settings_local's reason.
+load_env() {
+  if [ "$MODE" = main ]; then
+    ! grep -qE '^[[:space:]]*(export[[:space:]]+)?JSW_INSTANCE[[:space:]]*=' "$ENV_FILE" 2>/dev/null \
+      || refuse "$ENV_FILE sets JSW_INSTANCE: only an instance's own env file may (./stack --instance N writes it), so remove that line"
+  else
+    set -a; . "$ENV_FILE"; set +a
+  fi
+}
 
 # --- the steps --------------------------------------------------------------------------------------
 
@@ -142,14 +168,31 @@ write_main_env() {
   fi
 }
 
-# The instance's env file: written once and kept until teardown (its secrets must not change).
+# The instance's env file. Its secrets are written once and kept until teardown (they must not
+# change). Its address keys come from N and are rewritten at every bootstrap, the rest of the file
+# kept as it is, so an instance made before JSW-30 (10.231.N.1) serves at i<N>.localhost from its
+# next start, signed-in sessions aside (their cookies were on the old host).
+ADDRESS_KEYS="JSW_ALLOWED_HOSTS JSW_CSRF_TRUSTED_ORIGINS JSW_BIND_HOST JSW_API_ORIGIN JSW_API_URL DAGSTER_GRAPHQL_URL"
+ADDRESS_COMMENT="# The addresses, rewritten by ./stack at every bootstrap:"
 write_instance_env() {
   [ -x "$PY" ] || { log "  no venv python at $PY"; return 1; }
   mkdir -p "$LOGS" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
-  if [ ! -f "$ENV_FILE" ]; then
-    local tmp
+  local keys said
+  # The new file holds the secrets: removed whatever ends the step (a refusal, an errexit, a
+  # signal). Not `local`: the trap runs after the function returns, in step's subshell (the
+  # function's only caller), where a `local` would be unset and `set -u` stop the trap.
+  tmp=$(mktemp "$H/.env.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  if [ -f "$ENV_FILE" ]; then
+    keys=$(printf '%s|' $ADDRESS_KEYS)
+    # Every other line is kept (the secrets). grep's exit 1 is "no lines left"; any other failure
+    # (the file unreadable, an I/O error) fails the step, the file left as it is.
+    { grep -vxF "$ADDRESS_COMMENT" "$ENV_FILE" || [ $? -eq 1 ]; } \
+      | { grep -vE "^(${keys%|})=" || [ $? -eq 1 ]; } >"$tmp" \
+      || { log "  can't read $ENV_FILE: left as it is"; return 1; }
+    said="addresses rewritten (secrets kept): $ENV_FILE"
+  else
     token() { "$PY" -c 'import secrets; print(secrets.token_urlsafe(48))'; }
-    tmp=$(mktemp "$H/.env.XXXXXX")
     {
       printf '# jira-sdlc-web instance %s, written by ./stack. Kept until ./stack teardown.\n' "$N"
       printf '%s=%q\n' \
@@ -157,20 +200,51 @@ write_instance_env() {
         POSTGRES_PASSWORD "$(token)" \
         DJANGO_SETTINGS_MODULE server.settings_local \
         DJANGO_SECRET_KEY "$(token)" DJANGO_DEBUG 1 \
-        JSW_ALLOWED_HOSTS "$GATEWAY" \
-        JSW_CSRF_TRUSTED_ORIGINS "http://$GATEWAY:$FRONTEND_PORT" \
-        JSW_BIND_HOST "$GATEWAY" \
-        JSW_API_ORIGIN "http://$GATEWAY:$API_PORT" \
-        JSW_API_URL "http://$GATEWAY:$API_PORT/api/v1" \
         DAGSTER_POSTGRES_DB jsw_dagster \
-        DAGSTER_GRAPHQL_URL "http://$GATEWAY:$DAGSTER_PORT/graphql" \
         DAGSTER_HOME "$DAGSTER_HOME_DIR" \
         JSW_INSTANCES_HOME "$H/instances" \
-        JSW_RUNS_ROOT "$H/runs"
+        JSW_RUNS_ROOT "$H/runs" \
+        JSW_INSTANCE "$N" \
+        JSW_INSTANCE_HOME "$H"
     } >"$tmp"
-    chmod 600 "$tmp"
+    said="written: $ENV_FILE"
+  fi
+  # Django answers only to the name (a host-only cookie on it). The frontend proxies to the API by
+  # address, the Host header kept; the app's own calls to its API (a skill run's permission asks)
+  # use the name; Dagster checks no Host, so its URL is the address.
+  {
+    printf '%s\n' "$ADDRESS_COMMENT"
+    printf '%s=%q\n' \
+      JSW_ALLOWED_HOSTS "$HOST" \
+      JSW_CSRF_TRUSTED_ORIGINS "http://$HOST:$FRONTEND_PORT" \
+      JSW_BIND_HOST "$BIND" \
+      JSW_API_ORIGIN "http://$BIND:$API_PORT" \
+      JSW_API_URL "http://$HOST:$API_PORT/api/v1" \
+      DAGSTER_GRAPHQL_URL "http://$BIND:$DAGSTER_PORT/graphql"
+  } >>"$tmp"
+  chmod 600 "$tmp"
+  local key
+  for key in POSTGRES_PASSWORD DJANGO_SECRET_KEY; do
+    grep -q "^$key=" "$tmp" && continue
+    log "  refused: the new env file would have no $key; $ENV_FILE left as it is"
+    return 1
+  done
+  if [ -f "$ENV_FILE" ] && cmp -s "$tmp" "$ENV_FILE"; then
+    log "  present"
+  else
     mv "$tmp" "$ENV_FILE"
-    log "  written: $ENV_FILE"
+    log "  $said"
+  fi
+  # The marker the app reads to know it is instance N and acts only on its own worktree (JSW-29), and its home: added
+  # to a file written before it (kept until teardown), as write_main_env adds DAGSTER_POSTGRES_DB.
+  if ! grep -qE '^JSW_INSTANCE=' "$ENV_FILE"; then
+    printf '\n# This is instance %s: the app acts only on its own worktree (JSW-29)\n' "$N" >>"$ENV_FILE"
+    printf '%s=%q\n' JSW_INSTANCE "$N" >>"$ENV_FILE"
+    log "  added JSW_INSTANCE=$N to $ENV_FILE"
+  fi
+  if ! grep -qE '^JSW_INSTANCE_HOME=' "$ENV_FILE"; then
+    printf '%s=%q\n' JSW_INSTANCE_HOME "$H" >>"$ENV_FILE"
+    log "  added JSW_INSTANCE_HOME to $ENV_FILE"
   fi
   chmod 600 "$ENV_FILE"
 }
@@ -231,10 +305,12 @@ make_dagster_db() {
 }
 
 # An instance's database at its first start: a copy of the main jsw (.jst/STACK.md), restored in
-# one transaction, then every StatusCheck and SetupAction the copy holds as queued or running is
-# marked failed, so the instance's setup_queue sensor never repeats a push or a Jira write the
-# main checkout asked for. A database that already has tables is the instance's own: kept.
-# jsw_dagster is never copied.
+# one transaction. The live work it holds is the main checkout's: fail_copied_live (after migrate)
+# fails it, so the instance's setup_queue sensor never repeats a push or a Jira write the main
+# checkout asked for, and its liveness sweep never shows the main app's work as lost. A database
+# that already has tables is the instance's own: kept. jsw_dagster is never copied. Only the
+# instance's Postgres is written; the main one is only dumped.
+COPIED_MARKER=jsw_copied_live_todo   # core.liveness.COPIED_MARKER: manage.py fail_copied_live refuses without it
 copy_main_db() {
   local n
   if [ -n "$(psql_cf "select to_regclass('public.django_migrations')")" ]; then
@@ -245,14 +321,24 @@ copy_main_db() {
     log "  the main checkout's Postgres isn't running: start it there ($MAIN/stack start), then retry"
     return 1
   }
+  # fail_copied_live's to do, in this database (never the main one): made before the restore, so a copy never lacks
+  # it, and dropped by fail_copied_live with its updates (a start that fails before then retries it)
+  psql_cf "create table if not exists $COPIED_MARKER ()" >/dev/null
   main_compose exec -T postgres pg_dump -U jsw -d jsw -Fc --no-owner --no-privileges \
     | compose exec -T postgres pg_restore -U jsw -d jsw --no-owner --no-privileges --single-transaction --exit-on-error
-  n=$(psql_cf "with a as (update core_statuscheck set status = 'failed', finished = now(),
-      error = 'copied from the main checkout, not run in this instance' where status in ('queued', 'running') returning 1),
-    b as (update core_setupaction set status = 'failed', finished = now(),
-      error = 'copied from the main checkout, not run in this instance' where status in ('queued', 'running') returning 1)
-    select (select count(*) from a) + (select count(*) from b)")
-  log "  copied from the main checkout ($n queued or running job(s) marked failed)"
+  log "  copied from the main checkout"
+}
+
+# The live work the copy holds (runs, ops, checks, setup actions, landings) is failed, "copied from
+# the main database while live" (JSW-27), once the schema is this branch's (after migrate): only at
+# the start that copied it, before the services start, so none of it is the instance's own.
+fail_copied_live() {
+  local said
+  if [ -z "$(psql_cf "select to_regclass('public.$COPIED_MARKER')")" ]; then
+    log "  nothing to do (no copy at this start)"; return 0
+  fi
+  said=$(cd "$SERVER" && "$PY" manage.py fail_copied_live)
+  log "  $said"
 }
 
 migrate() { ( cd "$SERVER" && "$PY" manage.py migrate --noinput ) >&2; }
@@ -278,6 +364,21 @@ user.save()
   log "  $user"
 }
 
+# The runs the last stop left for dead (pipeline/dead_runs.py, JSW-27): failed while no Dagster runs
+# yet, before its daemon takes a run, so a one-at-a-time kind (the liveness sweep, the syncs) never
+# queues behind one for good. A run whose worker is alive is left alone. Fail-soft: Dagster starts
+# whatever it says (its output and errors in the Dagster log).
+fail_dead_runs() {
+  local said
+  mkdir -p "$LOGS"
+  if said=$(cd "$ROOT" && env "DAGSTER_HOME=$DAGSTER_HOME_DIR" bash -c 'set -a; . "$0"; set +a; exec "$@"' \
+      "$ENV_FILE" "$PY" -m pipeline.dead_runs 2>>"$LOGS/dagster.log"); then
+    log "  dagster: $said"
+  else
+    log "  dagster: $(warn "the dead-run check failed") (see $LOGS/dagster.log), started anyway"
+  fi
+}
+
 start_svc() {
   local name=$1 port; port=$(svc_port "$name")
   if alive "$name"; then log "  $name: already running (pid $(pid_of "$name"))"; return 0; fi
@@ -296,6 +397,7 @@ start_svc() {
       # start. Its Postgres settings come from the env file.
       mkdir -p "$DAGSTER_HOME_DIR"
       cp "$ROOT/pipeline/dagster.yaml" "$DAGSTER_HOME_DIR/dagster.yaml"
+      fail_dead_runs
       launch dagster "$ROOT" env "DAGSTER_HOME=$DAGSTER_HOME_DIR" \
         bash -c 'set -a; . "$0"; set +a; exec "$@"' "$ENV_FILE" \
         "$DAGSTER_BIN" dev -m pipeline.definitions -h "$BIND" -p "$DAGSTER_PORT" ;;
@@ -310,7 +412,7 @@ start_svc() {
         log "  frontend: $(warn "frontend/node_modules missing"), skipped (run 'cd frontend && yarn')"
         return 0
       fi
-      launch frontend "$FRONTEND" env "PATH=$NODE_BIN:$PATH" yarn dev ;;
+      launch frontend "$FRONTEND" env "PATH=$NODE_BIN:$PATH" "JSW_FRONTEND_PORT=$FRONTEND_PORT" yarn dev ;;
   esac
 }
 
@@ -318,9 +420,9 @@ start_services() { local s; for s in $SERVICES; do start_svc "$s"; done; }
 
 svc_url() {
   case $1 in
-    api) echo "http://$BIND:$API_PORT$HEALTH_PATH 200" ;;
-    dagster) echo "http://$BIND:$DAGSTER_PORT/server_info any" ;;
-    frontend) echo "http://$BIND:$FRONTEND_PORT/ 200" ;;
+    api) echo "http://$HOST:$API_PORT$HEALTH_PATH 200" ;;
+    dagster) echo "http://$HOST:$DAGSTER_PORT/server_info any" ;;
+    frontend) echo "http://$HOST:$FRONTEND_PORT/ 200" ;;
   esac
 }
 
@@ -365,7 +467,19 @@ remove_files() {
 
 urls_json() {
   printf '{"urls": {"web app": "http://%s:%s", "API docs": "http://%s:%s/api/docs/", "Dagster": "http://%s:%s"}}\n' \
-    "$BIND" "$FRONTEND_PORT" "$BIND" "$API_PORT" "$BIND" "$DAGSTER_PORT"
+    "$HOST" "$FRONTEND_PORT" "$HOST" "$API_PORT" "$HOST" "$DAGSTER_PORT"
+}
+
+# The instance's name, i<N>.localhost: browsers and curl resolve it to loopback themselves; the
+# app's own calls to its API (JSW_API_URL) go through the system resolver, which systemd-resolved
+# answers for every *.localhost. Fail-soft: only those calls need it.
+check_name() {
+  local addr
+  addr=$( { getent ahostsv4 "$HOST" 2>/dev/null | awk 'NR == 1 { print $1 }'; } || true)
+  case $addr in
+    127.*) log "  $HOST: $addr" ;;
+    *) log "  $HOST: $(warn "the system resolver doesn't give a loopback address") (browsers still reach it; a skill run's permission asks don't): add '127.0.0.1 $HOST' to /etc/hosts" ;;
+  esac
 }
 
 # --- the verbs --------------------------------------------------------------------------------------
@@ -384,11 +498,13 @@ bootstrap() {
 start() {
   bootstrap
   load_env
+  [ "$MODE" = main ] || step "Check the instance's name" check_name
   [ "$MODE" = main ] || step "Create the network" make_network
   step "Start Postgres" start_postgres
   step "Create the Dagster database" make_dagster_db
   [ "$MODE" = main ] || step "Copy the main database" copy_main_db
   step "Migrate the database" migrate
+  [ "$MODE" = main ] || step "Fail the copied live work" fail_copied_live
   [ "$MODE" = main ] || step "Create the UI-check staff user" ui_check_user
   step "Start the services" start_services
   step "Wait for the services" wait_services
@@ -520,10 +636,10 @@ status() {
     fi
   fi
   echo "$(b URLs)"
-  echo "  api       http://$BIND:$API_PORT/api/v1/   docs http://$BIND:$API_PORT/api/docs/"
-  echo "  admin     http://$BIND:$API_PORT/admin/"
-  echo "  dagster   http://$BIND:$DAGSTER_PORT (Dagster UI)"
-  echo "  frontend  http://$BIND:$FRONTEND_PORT"
+  echo "  api       http://$HOST:$API_PORT/api/v1/   docs http://$HOST:$API_PORT/api/docs/"
+  echo "  admin     http://$HOST:$API_PORT/admin/"
+  echo "  dagster   http://$HOST:$DAGSTER_PORT (Dagster UI)"
+  echo "  frontend  http://$HOST:$FRONTEND_PORT"
   return $rc
 }
 

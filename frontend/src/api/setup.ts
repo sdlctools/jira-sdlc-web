@@ -218,6 +218,8 @@ export type Setup = {
   runs: SetupRuns;
   /** Why the plugin's statuscheck can't run here (missing, or before JST-331); null when it can. */
   plugin_problem: string | null;
+  /** Why this app doesn't write the project's checkout ("" = it does): an instance, on any but its own (JSW-29). */
+  read_only: string;
 };
 
 /** A refusal's per-field reasons (`{"error": …, "fields": {KEY: reason}}`); English, shown as data. */

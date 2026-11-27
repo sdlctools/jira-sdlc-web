@@ -61,7 +61,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import liveness, worker_proc
+from . import instance_guard, liveness, worker_proc
 from .events import emit
 from .instances import stack_env
 from .models import Instance, JiraIssue, Landing, Run
@@ -197,6 +197,8 @@ def refusal(instance: Instance) -> str:
 
     if instance.retired:  # first: nothing below reads a kept row's (missing) worktree (JSW-26)
         return instance.retired_refusal
+    if reason := instance_guard.instance_refusal(instance):  # an instance merges only its own (JSW-29)
+        return reason
     if not instance.issue_key or not instance.branch:
         return "this worktree isn't on an issue branch"
     if instance.state == "stale" or not os.path.isdir(instance.worktree_path):
@@ -236,6 +238,7 @@ def queue_landing(instance: Instance, *, by: str) -> Landing:
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         project = instance.project
+        instance_guard.check(instance_guard.instance_refusal(instance))  # 403 (JSW-29)
         liveness.expire(project.landings.all())  # a lost landing never blocks the next one
         if (live := live_landing(project, instance.worktree_path)) is not None:
             raise LandingRefused(f"a landing of {instance.issue_key} is already {live.status} (landing {live.pk})")
@@ -251,6 +254,7 @@ def queue_landing(instance: Instance, *, by: str) -> Landing:
 
 def cancel_landing(landing: Landing, *, by: str) -> Landing:
     """A queued landing is cancelled; one that has started merging runs to its end (half a landing is worse)."""
+    instance_guard.check(instance_guard.path_refusal(landing.worktree_path))  # JSW-29
     with transaction.atomic():
         landing = Landing.objects.select_for_update().get(pk=landing.pk)
         if landing.status != "queued":
@@ -538,18 +542,103 @@ def _own_repo(path: str) -> bool:
     return safe_git(path, "symbolic-ref", "-q", "HEAD").returncode == 0
 
 
+def _read(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _git_dirs(checkout: str) -> tuple[str, str] | None:
+    """``(git dir, common dir)`` of a checkout, from its ``.git`` (a directory, or a ``gitdir:`` file); None when it
+    has none of its own (an unpopulated member folder)."""
+    dot = os.path.join(checkout, ".git")
+    if os.path.isdir(dot):
+        return dot, dot
+    text = _read(dot) if os.path.isfile(dot) else None
+    if not text or not text.startswith("gitdir:"):
+        return None
+    gitdir = os.path.normpath(os.path.join(checkout, text[len("gitdir:"):].strip()))
+    common = _read(os.path.join(gitdir, "commondir"))
+    return gitdir, os.path.normpath(os.path.join(gitdir, common)) if common else gitdir
+
+
+def head_state(checkout: str) -> tuple | None:
+    """What a checkout's HEAD is, read from git's files, no git run (JSW-27): ``("ref", name, sha)``, ``("detached",
+    sha)``, or ``("none",)`` when ``checkout`` isn't a checkout of its own. None when it can't be read so (a ref
+    format this doesn't know): the caller then doesn't keep an answer."""
+    dirs = _git_dirs(checkout)
+    if dirs is None:
+        return None if os.path.lexists(os.path.join(checkout, ".git")) else ("none",)
+    gitdir, common = dirs
+    head = _read(os.path.join(gitdir, "HEAD"))
+    if head is None:
+        return None
+    if SHA_RE.match(head):
+        return ("detached", head)
+    if not head.startswith("ref: "):
+        return None
+    ref = head[len("ref: "):]
+    for root in (gitdir, common):
+        sha = _read(os.path.join(root, ref))
+        if sha is not None:
+            return ("ref", ref, sha) if SHA_RE.match(sha) else None
+    packed = _read(os.path.join(common, "packed-refs")) or ""
+    for line in packed.splitlines():
+        sha, _, name = line.partition(" ")
+        if name == ref and SHA_RE.match(sha):
+            return ("ref", ref, sha)
+    return ("ref", ref, "")  # a branch with no commit yet
+
+
+# The last answer of ``behind`` per instance, and what it was read at (JSW-27): the Instances tab and the issue view
+# poll every 3 s, and ``behind`` ran git per repo of every listed instance on each poll. Kept per API process.
+_BEHIND: dict[int, tuple[tuple, list[dict]]] = {}
+BEHIND_KEPT_MAX = 1000
+
+
+def _behind_key(instance: Instance, tips: dict[str, dict]) -> tuple | None:
+    """What ``behind``'s answer depends on, read without git: the landed tips, the worktree's HEAD and each tip's
+    member's, and ``checked_at`` (a Refresh, the instances' sync, moves it). None when a HEAD can't be read so."""
+    heads = []
+    for repo in sorted(tips):
+        state = head_state(instance.worktree_path if repo == "." else os.path.join(instance.worktree_path, repo))
+        if state is None:
+            return None
+        heads.append((repo, state))
+    landed = tuple(sorted((repo, tip["sha"], tip["key"], tip["base"]) for repo, tip in tips.items()))
+    return instance.worktree_path, instance.issue_key, instance.checked_at, landed, tuple(heads)
+
+
 def behind(instance: Instance, tips: dict[str, dict] | None = None, landed: set[str] | None = None) -> list[dict]:
     """The landed tips ``instance``'s branch doesn't contain: ``[{repo, base, key, sha}]``. Its own issue's
-    landings don't count, nor does a worktree whose issue has landed."""
+    landings don't count, nor does a worktree whose issue has landed, or whose PRs ``repos.sh gate`` last read as
+    merged (JSW-27: being behind is noise once the issue is merged). Git runs only when something it depends on moved
+    (``_behind_key``): a landing (a new tip), the worktree's HEAD (a refresh), or the instance read again."""
     project = instance.project
     if not instance.issue_key or instance.state == "stale" or instance.retired or not os.path.isdir(instance.worktree_path):
         return []
     landed = landed if landed is not None else set(
         project.landings.filter(status="done").values_list("issue_key", flat=True))
-    if instance.issue_key in landed:
+    if instance.issue_key in landed or (instance.gate_phase == "merged" and merged_by_gate(instance)):
         return []
+    tips = tips if tips is not None else latest_tips(project)
+    key = _behind_key(instance, tips)
+    kept = _BEHIND.get(instance.pk)
+    if key is not None and kept is not None and kept[0] == key:
+        return [dict(tip) for tip in kept[1]]
+    found = _behind(instance, tips)
+    if key is not None:
+        if len(_BEHIND) >= BEHIND_KEPT_MAX:
+            _BEHIND.clear()
+        _BEHIND[instance.pk] = (key, [dict(tip) for tip in found])
+    return found
+
+
+def _behind(instance: Instance, tips: dict[str, dict]) -> list[dict]:
     found = []
-    for repo, tip in (tips if tips is not None else latest_tips(project)).items():
+    for repo, tip in tips.items():
         if tip["key"] == instance.issue_key:
             continue
         path = instance.worktree_path if repo == "." else os.path.join(instance.worktree_path, repo)

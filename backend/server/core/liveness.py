@@ -191,6 +191,64 @@ def expire(rows) -> dict[int, str]:
     return done
 
 
+# --- an instance's copied database (JSW-27) ----------------------------------------------------------
+
+
+COPIED_LIVE = "copied from the main database while live, not run in this instance"
+# The table ./stack's copy_main_db creates in an instance's database next to the restored copy: the copy's live work is
+# still to be failed. Only a fresh copy has it (never the main database), and fail_copied_live drops it.
+COPIED_MARKER = "jsw_copied_live_todo"
+FINISHED_EVENT = {InstanceOp: "instance_op.finished", StatusCheck: "statuscheck.finished",
+                  SetupAction: "setup_action.finished", Landing: "landing.finished"}
+
+
+class NotACopy(Exception):
+    """``fail_copied_live`` on a database without ``COPIED_MARKER``: nothing was changed."""
+
+
+def fail_copied_live() -> dict[str, int]:
+    """An instance's first start (``./stack``'s copy step): the work its copy of the main database holds as live is
+    the main app's, never this instance's, so it is failed here at once, ``COPIED_LIVE`` its error, rather than
+    found lost by the sweep later. A ``cancelled`` run with no ``finished`` gets one. The copy's pending asks expire.
+
+    It runs only on a database that holds ``COPIED_MARKER``, and drops it in the same transaction as the updates, so
+    a second call, or a call on the main database (which never has it), raises ``NotACopy`` and changes nothing. That
+    guard matters: it kills nothing itself, but on the database the live work's own workers beat, failing a row kills
+    its work (``beat`` returns False once the row isn't ``running``, and a skill run's worker then kills its
+    ``claude -p`` group). Nothing dies of it only in an instance's copy, whose live rows' workers are the main app's,
+    beating the main database. ``{model name: rows}``."""
+    from django.db import connection
+
+    from .setup_runs import event
+
+    now, done, events = timezone.now(), {}, []
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            if COPIED_MARKER not in connection.introspection.table_names(cursor):
+                raise NotACopy("this database isn't an instance's fresh copy of the main one: nothing changed")
+            cursor.execute(f'DROP TABLE "{COPIED_MARKER}"')  # first: a concurrent call waits on it, then fails
+        for model in (Run, InstanceOp, StatusCheck, SetupAction, Landing):
+            rows = list(model.objects.select_for_update().filter(status__in=LIVE))
+            for row in rows:
+                row.status, row.finished, row.error = "failed", now, COPIED_LIVE
+                row.save(update_fields=["status", "finished", "error"])
+            if model is Run:
+                cancelled = list(Run.objects.select_for_update().filter(status="cancelled", finished__isnull=True))
+                for run in cancelled:
+                    run.finished, run.error = now, run.error or COPIED_LIVE
+                    run.save(update_fields=["finished", "error"])
+                for run in [*rows, *cancelled]:
+                    asks.expire_for_run(run.pk, "copied while live")
+                rows += cancelled
+            done[model.__name__] = len(rows)
+            for row in rows:
+                kind = event(row, "finished") if model is Run else FINISHED_EVENT[model]
+                events.append((kind, row, {"status": row.status, "error": row.error, "copied": True}))
+        for kind, row, payload in events:
+            emit(kind, row, payload)
+    return done
+
+
 def sweep(project: Project) -> dict:
     """Every lost row of ``project``'s five lifecycles finished (the ``liveness`` job, per project).
 

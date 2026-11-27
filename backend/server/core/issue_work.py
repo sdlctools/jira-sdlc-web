@@ -23,6 +23,7 @@ import re
 
 from django.db.models import Count, Q, Sum
 
+from . import instance_guard
 from .landing import landing_payload
 from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
 from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
@@ -131,6 +132,8 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         # The executor's and the reviewer's runs only: an assigner run plans several issues at once.
         # Unmeasured is not zero: ``usd`` is null when no run's cost was read.
         "cost": {"usd": cost["usd"] if cost["measured"] else None, "measured": cost["measured"], "runs": cost["runs"]},
+        # Why this app doesn't act on the issue ("" = it does): on an instance, every issue but its own worktree's (JSW-29).
+        "read_only": instance_guard.issue_refusal(project, key),
         **live_state(project, key, [i.pk for i in instances], done),
     }
 
@@ -173,6 +176,7 @@ def active_issues() -> dict:
             "stack": {"n": own[0].n, "state": own[0].state} if own else None,
             "latest_run": ({"kind": latest.kind, "status": latest.status, "created": latest.created}
                            if latest is not None else None),
+            "read_only": instance_guard.issue_refusal(project, key),  # JSW-29
             "group": ("waiting" if state["waiting_on"] else "running" if state["running"]
                       else "quiet" if latest is None and (not own or own[0].state == "no_stack") else "rest"),
             **state,

@@ -31,6 +31,7 @@ from pathlib import Path
 from django.conf import settings
 from django.views.decorators.debug import sensitive_variables
 
+from . import instance_guard
 from .safe_git import safe_git
 
 JST_DIR = ".jst"
@@ -261,6 +262,7 @@ def checked_team_config(repo: str, data, submodule_paths: list[str]) -> dict:
 
 def write_team_config(repo: str, values: dict) -> list[str]:
     """Write checked values into ``.jst/jira-sdlc-tools.env`` (creating it, and ``.jst/``, as needed)."""
+    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
     made = ensure_scaffold(repo)
     path = jst_dir(repo) / TEAM_FILE
     text = _read(path)
@@ -374,6 +376,7 @@ def write_local_env(repo: str, updates: dict[str, str]) -> list[str]:
     git really ignores it. A missing file starts from the plugin's template, so its comments
     explain each key to whoever opens it in an editor.
     """
+    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
     if local_tracked(repo):
         raise ConfigError(f"{JST_DIR}/{LOCAL_FILE} is tracked by git: untrack it first (git rm --cached), then rotate its tokens")
     ensure_scaffold(repo)

@@ -516,6 +516,13 @@ const en = {
       notStaff: "Signed in as {{username}}, who isn't staff: only staff can act here.",
     },
   },
+  /** An instance's app (./stack --instance N) acts only on its own worktree (views/shared/InstanceCopyHint, JSW-29). */
+  instanceGuard: {
+    banner: "This is instance {{n}}, running on a copy of the main database. It acts only on its own worktree; every other row is the main app's, shown read only.",
+    own: "Its own worktree:",
+    hint: "This instance's copy: act on it from the main app.",
+    assigner: "An instance doesn't run the assigner: plan from the main app.",
+  },
   /** Projects → Register a project (views/projects/RegisterProjectDialog). */
   register: {
     open: "Register a project",
@@ -601,6 +608,7 @@ const en = {
       markdown: "The description's Markdown could not be turned into Jira's format.",
       invalid: "The change was refused.",
       not_reviewable: "Only an issue an assigner run created from this app has a review screen.",
+      instance: "This instance writes to Jira only for its own worktree's issue: edit and approve it from the main app.",
     },
     row: {
       link: "Review the issue",
@@ -624,6 +632,7 @@ const en = {
     loading: "Loading the setup…",
     error: "The setup could not be loaded.",
     readOnly: "Sign in as staff to change the setup or run the checks.",
+    instanceCopy: "This instance's copy of the project: change the setup and run the checks from the main app. The worker profiles below are this instance's own.",
     pluginProblem: "The jira-sdlc plugin's statuscheck can't run",
     noCheckout: "The project's main checkout is not on this machine any more.",
     roles: { assigner: "Assigner", executor: "Executor", reviewer: "Reviewer" },

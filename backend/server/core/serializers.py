@@ -61,13 +61,14 @@ class InstanceSerializer(serializers.ModelSerializer):
     behind = serializers.SerializerMethodField()
     gate = serializers.SerializerMethodField()
     ops = serializers.SerializerMethodField()
+    read_only = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review",
                   "issue", "last_landing", "landing_refusal", "behind", "gate", "created", "retired_at", "retired_by",
-                  "ops"]
+                  "ops", "read_only"]
 
     def _light(self, obj) -> bool:
         """The issue view's read (JSW-23) gives the costly fields to the instance it shows only (``full_ids``)."""
@@ -150,6 +151,13 @@ class InstanceSerializer(serializers.ModelSerializer):
         from .instance_ops import ACTIONS, refusal
 
         return {action: refusal(obj, action) for action in ACTIONS}
+
+    def get_read_only(self, obj):
+        """Why this app doesn't act on the row ("" = it does): on an instance, every worktree but its own (JSW-29). The
+        UI shows such a row's actions disabled, with the hint, rather than hiding them."""
+        from .instance_guard import instance_refusal
+
+        return instance_refusal(obj)
 
 
 class KeptInstanceSerializer(serializers.ModelSerializer):
