@@ -152,6 +152,35 @@ class InstanceSerializer(serializers.ModelSerializer):
         return {action: refusal(obj, action) for action in ACTIONS}
 
 
+class KeptInstanceSerializer(serializers.ModelSerializer):
+    """A wiped or gone row in the Instances list (JSW-26): its own fields only, and what its wipe left, so the tab's
+    poll costs the same however many rows are kept. Its record (ops, runs, landing) is read when the row is opened
+    (``instances/<id>/``). ``left``: null when no wipe of it finished; needs the ``done_wipes`` prefetch
+    (``kept_instances``)."""
+
+    left = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Instance
+        fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "home", "created", "retired_at",
+                  "retired_by", "left"]
+
+    def get_left(self, obj):
+        wipes = obj.done_wipes
+        return wipes[0].left if wipes else None
+
+
+def kept_instances(project):
+    """The project's kept rows for ``KeptInstanceSerializer``, in two queries whatever their number."""
+    from django.db.models import Prefetch
+
+    from .models import InstanceOp
+
+    wipes = InstanceOp.objects.filter(action="wipe", status="done").order_by("-finished", "-pk")
+    return (project.instances.filter(state__in=Instance.RETIRED)
+            .prefetch_related(Prefetch("ops", queryset=wipes, to_attr="done_wipes")))
+
+
 class CommitSerializer(serializers.ModelSerializer):
     class Meta:
         model = Commit

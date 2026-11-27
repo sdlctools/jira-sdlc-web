@@ -174,12 +174,16 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   flight (an instance whose Jira status isn't the project's Done, or a run, op or landing queued or running), waiting
   on you first (a run's ask, an approved issue not merged yet), then running, then the rest.
 - **Kept instances** (JSW-26): a wipe that finished done keeps its row as `wiped` (who, when, the wipe's op with what
-  it `left`), and a worktree the sync finds missing keeps its row as `gone`; both still emit `instance.gone`, and the
-  row's ops, runs and landings stay linked to it. They are observed facts, like a finished run, not a lifecycle: every
+  it `left`), and a worktree the sync finds missing keeps its row as `gone`; both still emit `instance.gone` (once: a
+  wipe ending on a row the sync made `gone` meanwhile makes it `wiped`, an `instance.state`), and the row's ops, runs
+  and landings stay linked to it. The sync leaves a row alone while its wipe is queued or running, and a start, stop
+  or teardown ending on a kept row finishes the op only. They are observed facts, like a finished run, not a lifecycle: every
   action on one is refused on the server (start, stop, teardown, wipe, executor and reviewer runs, revisions, asks'
   answers, Merge and its check), and nothing reads it again (no `./stack status`, `instance.sh` or git; no conflicts,
   stale claims, Resources or Active entry). The Instances tab folds them under "Wiped (n)" after the live rows, newest
-  first; the issue view's Stack tab shows the live instance first, else the kept record. A wipe's log is in the app's
+  first: `GET instances/` sends them apart (`kept`) with their own fields only and the wipe's `left`, in a fixed
+  number of queries however many there are, and a row's record (ops, runs, landing) is read when it is opened
+  (`GET instances/<id>/`); the issue view's Stack tab shows the live instance first, else the kept record. A wipe's log is in the app's
   data dir and outlives it; a start's, stop's or teardown's was in the home, and says it went with it. Migration
   `0025` brought back the rows deleted before, from the `instance.gone` and `instance_op.*` events.
 

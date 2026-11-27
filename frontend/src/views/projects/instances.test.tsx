@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
 import i18n from "../../i18n";
-import type { Instance, InstanceOp, Instances, Landing, MergeCheck, Project } from "../../api/types";
+import type { Instance, InstanceOp, Instances, KeptInstanceSummary, KeptState, Landing, MergeCheck, Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
 
@@ -25,6 +25,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   getProject: vi.fn(),
   listProjects: vi.fn(),
   getInstances: vi.fn(),
+  getInstance: vi.fn(),
   refreshInstances: vi.fn(),
   requestInstanceOp: vi.fn(),
   getInstanceOpLog: vi.fn(),
@@ -80,6 +81,12 @@ const op = (over: Partial<InstanceOp>): InstanceOp => ({
   left: [], has_log: true, ...over,
 });
 
+/** A kept row as the list sends it (JSW-26): its own fields and what its wipe left. */
+const summary = (i: Instance, left: string[] | null): KeptInstanceSummary => ({
+  id: i.id, kind: i.kind, worktree_path: i.worktree_path, branch: i.branch, issue_key: i.issue_key, n: i.n, home: i.home,
+  created: i.created, retired_at: i.retired_at, retired_by: i.retired_by, state: i.state as KeptState, left,
+});
+
 const INSTANCES: Instances = {
   has_stack: true,
   synced_at: "2026-11-26T08:00:00Z",
@@ -88,6 +95,7 @@ const INSTANCES: Instances = {
   resource_clashes: [],
   assigner: null,
   reviewable: [],
+  kept: [],
   instances: [
     instance({}),
     instance({ id: 2, issue_key: "CTA-271", worktree_path: "/w/worktree-CTA-271", branch: "feature/CTA-271-library", n: 12, state: "no_stack", status_exit: null, status_text: "", owner: "" }),
@@ -558,7 +566,9 @@ describe("the Instances tab", () => {
       last_run: executorRun({ id: 40, issue_key: "CTA-273", checkout_path: "/w/worktree-CTA-273", instance: 20, revisable: true }),
     });
     const gone = instance({ id: 21, issue_key: "CTA-2", worktree_path: "/w/CTA-2", branch: "", n: 57, state: "gone", retired_at: "2026-11-26T08:13:42Z", ops: [], status_text: "" });
-    setUp(true, { ...INSTANCES, instances: [gone, ...INSTANCES.instances, wiped] });
+    // The list sends kept rows light; a row's record is read for it when it is opened.
+    setUp(true, { ...INSTANCES, kept: [summary(gone, null), summary(wiped, wipe.left)] });
+    vi.mocked(workspace.getInstance).mockImplementation(async (_slug, id) => (id === 20 ? wiped : gone));
     vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: wiped.last_run, history: [] });
     vi.mocked(workspace.getInstanceOpLog).mockImplementation(async (_slug, _id, opId) =>
       opId === 30 ? { text: "$ repos.sh remove-check\nsafe=yes\nwiped", truncated: false }
@@ -574,9 +584,12 @@ describe("the Instances tab", () => {
     expect(rows.map((r) => r.dataset.testid)).toEqual(["kept-20", "kept-21"]); // newest wipe first
     expect(screen.getByTestId("kept-20-state")).toHaveTextContent("Wiped");
     expect(screen.getByTestId("kept-21-state")).toHaveTextContent("Gone");
+    expect(screen.getByTestId("kept-20-summary")).toHaveTextContent("left: 1");
+    expect(workspace.getInstance).not.toHaveBeenCalled(); // nothing read until a row is opened
 
     await userEvent.click(screen.getByTestId("kept-20-summary"));
     const record = await screen.findByTestId("kept-20-record");
+    expect(workspace.getInstance).toHaveBeenCalledWith("cta", 20);
     expect(within(record).getByTestId("kept-20-record-explain")).toHaveTextContent("Instance 78 was wiped from here");
     expect(within(record).getByTestId("kept-20-record-retired")).toHaveTextContent("by admin");
     expect(within(record).getByRole("link", { name: "Open the issue's view" })).toHaveAttribute("href", "/issues/CTA-273");
@@ -602,13 +615,26 @@ describe("the Instances tab", () => {
   it("names the kept section and its record in Hebrew", async () => {
     await i18n.changeLanguage("he");
     const wiped = instance({ id: 20, issue_key: "CTA-273", n: 78, state: "wiped", retired_at: "2026-11-26T15:56:28Z", retired_by: "admin", ops: [] });
-    setUp(false, { ...INSTANCES, instances: [instance({}), wiped] });
+    setUp(false, { ...INSTANCES, kept: [summary(wiped, ["the home /h: in use", "the branch b: kept"])] });
+    vi.mocked(workspace.getInstance).mockResolvedValue(wiped);
     renderApp("/projects/cta/instances");
     await userEvent.click(await screen.findByTestId("instances-kept-summary"));
     expect(screen.getByTestId("instances-kept")).toHaveTextContent("נמחקו (1)");
     await userEvent.click(screen.getByTestId("kept-20-summary"));
     expect(await screen.findByTestId("kept-20-record-explain")).toHaveTextContent("מופע 78 נמחק מכאן");
     expect(screen.getByTestId("kept-20-state")).toHaveTextContent("נמחק");
+    expect(screen.getByTestId("kept-20-summary")).toHaveTextContent("נשארו: 2");
+  });
+
+  it("says when a kept row's record can't be read", async () => {
+    const wiped = instance({ id: 20, issue_key: "CTA-273", state: "wiped", retired_at: "2026-11-26T15:56:28Z", ops: [] });
+    setUp(false, { ...INSTANCES, kept: [summary(wiped, [])] });
+    vi.mocked(workspace.getInstance).mockRejectedValue(new ApiError(500, "boom", {}));
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instances-kept-summary"));
+    expect(screen.getByTestId("kept-20-summary")).not.toHaveTextContent("left:");
+    await userEvent.click(screen.getByTestId("kept-20-summary"));
+    expect(await screen.findByTestId("kept-20-record-error")).toHaveTextContent("Its record couldn't be read.");
   });
 
   it("shows a refused read as the server said it", async () => {

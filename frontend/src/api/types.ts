@@ -251,8 +251,17 @@ export type Instances = {
   assigner: SetupRun | null;
   /** The issues the project's assigner runs created: each has a review screen (JSW-17). */
   reviewable: string[];
+  /** The live instances, in full. */
   instances: Instance[];
+  /** The wiped and gone ones (JSW-26), their own fields only: a row's record is `getInstance`'s, read when opened. */
+  kept: KeptInstanceSummary[];
 };
+
+/** A kept instance as the Instances list sends it (JSW-26): `left` is what its wipe left, null when no wipe finished. */
+export type KeptInstanceSummary = Pick<
+  Instance,
+  "id" | "kind" | "worktree_path" | "branch" | "issue_key" | "n" | "home" | "created" | "retired_at" | "retired_by"
+> & { state: KeptState; left: string[] | null };
 
 /** What a `resources.conf` claims (slice 5c): read to be shown; the plugin's check judges it. */
 export type ResourceSummary = {

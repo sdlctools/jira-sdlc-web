@@ -7,6 +7,7 @@ import type {
   Conversation,
   ConversationTranscript,
   InstanceAction,
+  Instance,
   InstanceOp,
   InstanceOpLog,
   Instances,
@@ -42,6 +43,10 @@ export const listWorktrees = (slug: string) => apiRequest<Worktree[]>(`/projects
 
 /** The issue worktrees' instances as last read (slice 5a). */
 export const getInstances = (slug: string) => apiRequest<Instances>(`/projects/${encodeURIComponent(slug)}/instances/`);
+
+/** One instance in full: a kept row's record (its ops, runs and landing) when its row is opened (JSW-26). */
+export const getInstance = (slug: string, instanceId: number) =>
+  apiRequest<Instance>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/`);
 
 /** Start, stop or tear down an instance (staff, slice 5b): the queued op, or a 409 saying why not now. */
 export const requestInstanceOp = (slug: string, instanceId: number, action: InstanceAction) =>

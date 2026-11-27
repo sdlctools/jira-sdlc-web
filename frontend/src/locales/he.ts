@@ -329,6 +329,9 @@ const he: typeof en = {
       opsNone: "לא נרשמה לו אף פעולה.",
       landing: "המיזוג האחרון שלו",
       fields: { n: "מספר המופע (N)", retired: "נמחק או נעלם" },
+      leftCount: "נשארו: {{n}}",
+      loading: "קוראים את הרשומה שלו…",
+      error: "לא ניתן היה לקרוא את הרשומה שלו.",
     },
     conflict: { shares_n: "N משותף", held: "תפוס במקום אחר" },
     conflictDetail: {

@@ -336,6 +336,9 @@ const en = {
       opsNone: "No op of it is recorded.",
       landing: "Its latest landing",
       fields: { n: "Instance (N)", retired: "Wiped or gone" },
+      leftCount: "left: {{n}}",
+      loading: "Reading its record…",
+      error: "Its record couldn't be read.",
     },
     conflict: { shares_n: "Shares N", held: "Held elsewhere" },
     conflictDetail: {
