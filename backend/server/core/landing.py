@@ -7,7 +7,10 @@ runs a project's landings one at a time, in the order they were queued (the ``la
 whether their branch is behind the new base, with a refresh by an executor run.
 
 **Queue** (``queue_landing``): only while the worktree's latest reviewer run is approved
-(``Run.outcome``), no skill run or wipe holds the worktree, and no landing of the issue is live.
+(``Run.outcome``) and no executor run came after it (it may have pushed code the reviewer didn't see),
+no skill run or wipe holds the worktree, no landing of the issue is live, and the issue has no sub-tasks
+(multistep landings aren't designed yet; the sub-tasks are read from the Jira read model, ``JiraIssue``).
+``land`` checks all of it again when the landing starts, so a refresh while it was queued is caught too.
 
 **Run** (``run_landing``, the ``landing`` job). What to merge is the plugin's decision, not ours: each
 round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts on its phase:
@@ -55,7 +58,7 @@ from django.utils import timezone
 from . import liveness, worker_proc
 from .events import emit
 from .instances import stack_env
-from .models import Instance, Landing, Run
+from .models import Instance, JiraIssue, Landing, Run
 from .safe_git import safe_git
 
 LIVE = liveness.LIVE
@@ -153,7 +156,8 @@ def read_gate(worktree: str, branch: str) -> dict:
 
 
 def latest_review(instance: Instance) -> Run | None:
-    return instance.project.runs.filter(kind="reviewer", checkout_path=instance.worktree_path).order_by("-created").first()
+    return (instance.project.runs.filter(kind="reviewer", checkout_path=instance.worktree_path)
+            .order_by("-created", "-pk").first())
 
 
 def live_landing(project, worktree_path: str) -> Landing | None:
@@ -174,12 +178,21 @@ def refusal(instance: Instance) -> str:
         return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
     if instance.ops.filter(action="wipe", status__in=LIVE).exists():
         return "a wipe of this worktree is under way"
+    if JiraIssue.objects.filter(project=instance.project, parent_key=instance.issue_key).exists():
+        return f"{instance.issue_key} has sub-tasks: landing a multistep issue from the app isn't designed yet"
     review = latest_review(instance)
     if review is None:
         return "the reviewer hasn't run in this worktree"
     if review.outcome != "approved":
         verdict = review.get_outcome_display() if review.outcome else f"no verdict, {review.status}"
         return f"the reviewer's latest verdict isn't APPROVED ({verdict}, run {review.pk})"
+    # The approval covers the code the reviewer saw: any executor run after it (a refresh, a fix) may have
+    # pushed commits it didn't, whatever that run's outcome.
+    latest = (instance.project.runs.filter(kind__in=WORKTREE_KINDS, checkout_path=instance.worktree_path)
+              .order_by("-created", "-pk").first())
+    if latest is not None and latest.pk != review.pk:
+        return (f"an executor run since the approval (run {latest.pk}, after reviewer run {review.pk}): "
+                "re-run the reviewer")
     return ""
 
 

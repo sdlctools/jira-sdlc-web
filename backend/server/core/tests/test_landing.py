@@ -20,7 +20,7 @@ from core import landing as landings
 from core.git_sync import sync_project_git
 from core.instances import sync_project_instances
 from core.landing import LandingRefused, behind, cancel_landing, merge_check, queue_landing, run_landing
-from core.models import Event, Instance, Landing, Project, Run
+from core.models import Event, Instance, JiraIssue, Landing, Project, Run
 from core.tests.test_instances import GIT, _git, home, make_repo, staff  # noqa: F401 - fixtures
 
 FAKE_GH = r"""#!/usr/bin/env python3
@@ -281,12 +281,11 @@ def test_merge_needs_an_approved_review_and_a_free_worktree(project, gh, staff):
     _approve(one, "changes_requested")
     with pytest.raises(LandingRefused, match="isn't APPROVED"):
         queue_landing(one, by="s")
-    review = _approve(one)
-    Run.objects.create(project=project, kind="executor", status="running", checkout_path=one.worktree_path)
+    executor = Run.objects.create(project=project, kind="executor", status="running", checkout_path=one.worktree_path)
     with pytest.raises(LandingRefused, match="executor run is running"):
         queue_landing(one, by="s")
-    Run.objects.filter(kind="executor").update(status="done")
-    review.save()  # still the latest reviewer run
+    Run.objects.filter(pk=executor.pk).update(status="done")
+    _approve(one)  # the reviewer, after the executor's fix
     base = f"/api/v1/projects/demo/instances/{one.pk}"
     assert staff.post(f"{base}/landings/", {}, format="json").status_code == 201
     listed = staff.get("/api/v1/projects/demo/instances/").json()["instances"]
@@ -300,6 +299,54 @@ def test_merge_needs_an_approved_review_and_a_free_worktree(project, gh, staff):
     assert run_landing(queued.pk)["skipped"] == "not queued"
     with pytest.raises(LandingRefused, match="only a queued one"):
         cancel_landing(Landing.objects.get(), by="s")
+
+
+@pytest.mark.django_db
+def test_an_executor_run_since_the_approval_refuses_merge_until_the_reviewer_runs_again(project, gh, staff):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review = _approve(one)
+    refresh = Run.objects.create(project=project, kind="executor", status="done", checkout_path=one.worktree_path,
+                                 finished=timezone.now())  # e.g. the row's Refresh, once another issue landed
+    with pytest.raises(LandingRefused, match=f"an executor run since the approval \\(run {refresh.pk}, after reviewer "
+                                             f"run {review.pk}\\): re-run the reviewer"):
+        queue_landing(one, by="s")
+    base = f"/api/v1/projects/demo/instances/{one.pk}"
+    refused = staff.post(f"{base}/landings/", {}, format="json")
+    assert refused.status_code == 409 and "re-run the reviewer" in refused.json()["error"]
+    assert "re-run the reviewer" in merge_check(one)["refusal"]
+
+    # Queued after a new approval, then refreshed before it starts: land() refuses, nothing is merged.
+    _approve(one)
+    landing = queue_landing(one, by="s")
+    Run.objects.create(project=project, kind="executor", status="done", checkout_path=one.worktree_path,
+                       finished=timezone.now())
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed" and _merges(gh) == []
+    assert landing.error.startswith("not merged: an executor run since the approval")
+
+    # A failed executor run counts too: it may have pushed before it failed.
+    _approve(one)
+    Run.objects.create(project=project, kind="executor", status="failed", checkout_path=one.worktree_path,
+                       finished=timezone.now())
+    with pytest.raises(LandingRefused, match="re-run the reviewer"):
+        queue_landing(one, by="s")
+    _approve(one)
+    assert _land(one).status == "done"
+
+
+@pytest.mark.django_db
+def test_an_issue_with_sub_tasks_isnt_merged_from_the_app(project, gh, staff):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _approve(one)  # the reviewer's M-ALL-APPROVED verdict starts APPROVED too
+    JiraIssue.objects.create(project=project, key="DEM-9", type="Sub-task", parent_key="DEM-1")
+    with pytest.raises(LandingRefused, match="DEM-1 has sub-tasks: landing a multistep issue from the app isn't "
+                                             "designed yet"):
+        queue_landing(one, by="s")
+    refused = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/landings/", {}, format="json")
+    assert refused.status_code == 409 and "has sub-tasks" in refused.json()["error"]
+    assert Landing.objects.count() == 0
 
 
 @pytest.mark.django_db

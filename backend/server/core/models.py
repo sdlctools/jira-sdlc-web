@@ -598,8 +598,8 @@ class Run(models.Model):
 class Landing(models.Model):
     """Merge an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, ``core.landing``).
 
-    Queued from the issue's row once its latest reviewer run is approved; run by Dagster (the ``landing`` job,
-    one per project: its ``jsw/project`` tag). What to merge is ``repos.sh gate``'s answer in the worktree: the
+    Queued from the issue's row once its latest reviewer run is approved, with no executor run since; run by
+    Dagster (the ``landing`` job, one per project: its ``jsw/project`` tag). What to merge is ``repos.sh gate``'s answer in the worktree: the
     open PRs (``gh.sh pr merge --merge``), then, with member repos, the reviewer again for the landing PR and that
     PR. ``steps`` is what it did (``{step, ok, detail}``), ``merged`` the PRs it merged, ``review_run`` the reviewer
     run it waited for. ``tips`` are the bases' tips once it landed (``{repo, slug, base, sha}``): another worktree

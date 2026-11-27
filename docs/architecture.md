@@ -143,8 +143,9 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`Issue approved by <user> at <UTC>`), read back from the comments; it gates nothing, and the
   executor and the reviewer run either way. Writes go as `JSW_REVIEW_ROLE` (the assigner), reads as
   `JSW_JIRA_ROLE`; each emits an event (`issue.edited`, `issue.approved`).
-- **Landing** (JSW-21, `core/landing.py`): the app merges. Once an issue's latest reviewer run is approved, staff press
-  **Merge** on its row: a `Landing` is queued, and the `landing` job runs a project's landings one at a time, in the
+- **Landing** (JSW-21, `core/landing.py`): the app merges. Once an issue's latest reviewer run is approved, and no
+  executor run in its worktree came after it (a refresh or a fix pushes code the approval didn't cover: re-run the
+  reviewer), staff press **Merge** on its row (not for an issue with sub-tasks: multistep landings aren't designed yet): a `Landing` is queued, and the `landing` job runs a project's landings one at a time, in the
   order they were asked for (`jsw/project`), so the second never lands on a base its approval didn't see without
   waiting for the first. What to merge is `repos.sh gate`'s phase in the worktree, read each round: `review` → every
   open PR is merged (`gh.sh pr merge --merge`, a merge commit); with member repos, `land` / `review-landing` → the
