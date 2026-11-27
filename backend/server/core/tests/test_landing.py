@@ -419,6 +419,78 @@ def test_after_a_landing_the_other_worktrees_show_behind_until_they_merge_it(pro
     assert behind(two)[0]["sha"] == "f" * 40
 
 
+@pytest.fixture
+def git_calls(monkeypatch):
+    """Every git call ``behind`` makes (``landing.safe_git``), counted."""
+    calls = []
+    real = landings.safe_git
+
+    def counted(path, *args, **kwargs):
+        calls.append(args[0])
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(landings, "safe_git", counted)
+    return calls
+
+
+def _poll(api) -> dict:
+    return {i["issue_key"]: i for i in api.get("/api/v1/projects/demo/instances/").json()["instances"]}
+
+
+@pytest.mark.django_db
+def test_a_poll_with_nothing_changed_runs_no_git_and_a_landing_or_a_refresh_shows_at_once(project, gh, staff,  # noqa: F811
+                                                                                          git_calls):
+    """JSW-27: the Instances tab and the issue view poll every 3 s; ``behind`` ran git per repo of every instance on
+    each one. It runs again only when what it read moved: a landing's tip, the worktree's HEAD, a Refresh."""
+    one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    tip = _commit_on_development(project)
+    (gh / "tip").write_text(tip)
+    assert _land(one).status == "done"
+    git_calls.clear()
+    assert _poll(staff)["DEM-2"]["behind"][0]["sha"] == tip and git_calls  # the first poll reads git
+    git_calls.clear()
+    for _ in range(3):
+        assert _poll(staff)["DEM-2"]["behind"][0]["sha"] == tip
+    assert git_calls == []  # nothing changed: no git
+    _git(two.worktree_path, *GIT, "merge", "-q", "--no-edit", "development")  # a refresh by an executor run
+    assert _poll(staff)["DEM-2"]["behind"] == [] and git_calls  # its HEAD moved: shown on the next poll
+    git_calls.clear()
+    assert _poll(staff)["DEM-2"]["behind"] == [] and git_calls == []
+    # Another landing moves the base tip: the next poll shows it.
+    Landing.objects.filter(status="done").update(tips=[{"repo": ".", "slug": "o/app", "base": "development",
+                                                        "sha": "f" * 40}])
+    assert _poll(staff)["DEM-2"]["behind"][0]["sha"] == "f" * 40 and git_calls
+    # The instances read again (the tab's Refresh, the sync) reads git again too.
+    git_calls.clear()
+    sync_project_instances(project)
+    git_calls.clear()
+    assert _poll(staff)["DEM-2"]["behind"][0]["sha"] == "f" * 40 and git_calls
+
+
+@pytest.mark.django_db
+def test_a_merged_issue_shows_no_behind_its_base(project, gh, staff, git_calls):  # noqa: F811
+    """JSW-27: once the gate reads merged (by hand on GitHub, after the latest run), being behind is noise."""
+    one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    (gh / "tip").write_text(_commit_on_development(project))
+    assert _land(one).status == "done"
+    assert _poll(staff)["DEM-2"]["behind"] != []
+    _prs(gh, "DEM-2", _pr(".", 12), state="MERGED")  # DEM-2 merged by hand, its branch never refreshed
+    _approve(two)
+    assert staff.get(f"/api/v1/projects/demo/instances/{two.pk}/merge-check/").json()["phase"] == "merged"
+    git_calls.clear()
+    assert _poll(staff)["DEM-2"]["behind"] == [] and git_calls == []
+    two.refresh_from_db()
+    assert behind(two) == []
+    # Work after that read (a new executor run): the read was about the earlier work, and behind shows again.
+    Run.objects.create(project=project, kind="executor", status="done", checkout_path=two.worktree_path,
+                       issue_key="DEM-2", finished=timezone.now())
+    assert _poll(staff)["DEM-2"]["behind"] != []
+
+
 @pytest.mark.django_db
 def test_waiting_for_the_reviewer_beats_until_it_ends(project, monkeypatch):
     one = _row(project, "DEM-1")
@@ -545,6 +617,38 @@ def test_an_issue_merged_outside_the_app_isnt_offered_merge_once_the_gate_says_m
     one.refresh_from_db()
     assert landings.merged_by_gate(one) is False and landings.refusal(one) == ""
     assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == "approved"
+
+
+@pytest.mark.django_db
+def test_the_instance_sync_learns_an_approved_issue_merged_by_hand_and_reads_only_those(project, gh, staff,  # noqa: F811
+                                                                                        monkeypatch):
+    """JSW-27: until someone opened its merge row, an issue merged by hand on GitHub still read "Approved, not merged
+    yet". The instance sync reads the gate for the approved instances not known merged, and only for them."""
+    one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
+    JiraIssue.objects.create(project=project, key="DEM-1", status="In Review")
+    _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # merged on GitHub, by hand
+    _approve(one)
+    Run.objects.create(project=project, kind="reviewer", status="done", outcome="changes_requested", instance=two,
+                       checkout_path=two.worktree_path, issue_key="DEM-2", finished=timezone.now())
+    assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == "approved"
+    read = []
+    real = landings.read_gate
+    monkeypatch.setattr(landings, "read_gate", lambda wt, branch: read.append(branch) or real(wt, branch))
+
+    assert sync_project_instances(project)["gates"] == {"read": 1, "failed": 0}
+    assert read == [one.branch]  # not DEM-2's: it isn't approved
+    one.refresh_from_db()
+    assert (one.gate_phase, one.gate_reason) == ("merged", "PR merged") and landings.merged_by_gate(one)
+    work = staff.get("/api/v1/issues/DEM-1/work/").json()
+    assert (work["live"], work["waiting_on"]) == ("", "")
+    assert {r["key"]: r["group"] for r in staff.get("/api/v1/active/").json()["rows"]}["DEM-1"] == "rest"
+    # Known merged now: the next sync reads no gate.
+    read.clear()
+    assert sync_project_instances(project)["gates"] == {"read": 0, "failed": 0} and read == []
+    # A gate that fails is counted, and read again at the next sync.
+    _approve(two)
+    assert sync_project_instances(project)["gates"] == {"read": 0, "failed": 1}  # no PRs file for DEM-2: gate fails
+    assert read == [two.branch] and Instance.objects.get(pk=two.pk).gate_phase == ""
 
 
 @pytest.mark.django_db

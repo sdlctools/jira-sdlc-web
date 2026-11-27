@@ -1,0 +1,204 @@
+{
+ "type": "doc",
+ "version": 1,
+ "content": [
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "Goal: in the web app's Instances tab, after an assigner run creates its Jira issue(s), the human gets a review screen for each issue it created: read the issue's summary and description, edit them if needed (the edits are saved to the Jira issue), and approve it."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "Clarified with the human (assigner run, 2026-11-26), and these override the original request's \"Run the executor stays blocked until approved\":"
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "1. Approval is optional and only shown in the web view. Nothing refuses anything: no server refusal, no plugin change. \"Run the executor\" and the reviewer are never blocked or gated by approval."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "2. Approval is recorded in Jira as a comment marker (Jira and git stay the system of record; no approval lifecycle modelled in Django). Suggested form: a comment whose first line starts with a fixed marker such as \"Issue approved\", naming the web user who approved and the UTC time. The app reads it back from the issue's comments (jira.sh issue comment list) to show \"approved by <user>, <when>\" or \"not approved yet\"."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "3. The review screen applies to issues an assigner run in the web app creates (Run.issue_keys), not to every instance. Existing worktrees and issues made outside the web app are untouched."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "4. The description is edited as Markdown both ways: the issue's ADF description converts to Markdown for editing (headings, paragraphs, bullet and numbered lists, code blocks and inline code, bold/italic, links at least), and the edited Markdown converts back to an ADF doc saved with jira.sh issue edit <KEY> --adf-file. A summary edit uses --summary. Only the fields that changed are sent. Anything the converter can't represent should survive or be flagged, not silently dropped."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "Findings (investigation):"
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Assigner runs: jira-sdlc-web/backend/server/core/setup_runs.py (queue_assigner, assignment_of, issue_keys_in; Run.issue_keys holds the keys an assigner run created). Frontend: frontend/src/views/projects/AssignerPanel.tsx, whose result() today shows only \"created KEY, ...\" (instances.assigner.created). That is the natural entry point to the review screen (a link or a panel per created key)."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Instances tab: frontend/src/views/projects/InstancesTab.tsx; per instance the ExecutorRunPanel (blocked only when stale) and ReviewerRunPanel. The approval state can also be shown on the instance row as information only (never disabling a button)."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Jira access goes through the plugin's jira.sh in the project's checkout: core/jira_sync.py run_jira(project, role, ...) and jira_get. jira.sh already has what this needs, so the plugin member does not change: issue view <KEY> --fields summary,description; issue edit <KEY> --summary / --adf-file (204, only the fields passed); issue comment add <KEY> --body-file / --adf-file; issue comment list <KEY>. Text bodies always come from a temp file. Exit codes: 0 ok, 3 auth, 4 not found, 5 validation."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Role: the app reads with settings.JSW_JIRA_ROLE (default executor). Suggested default for the edit and the approval comment: --role assigner (it owns the issue it created), with the comment naming the web user. Adjust if the executor finds a reason otherwise."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- The read model JiraIssue (core/models.py) has summary but no description; read the issue live from Jira for the screen rather than adding a lifecycle to Django. Emit an Event (core.events.emit, last in its transaction) for an edit and an approval, as every status change does."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Staff only for edit and approve, like the other Instances tab actions (useIsStaff). Every UI string in both locales (en.ts and he.ts); user text shown with dir=\"auto\"; the form uses useUnsavedWorkGuard while dirty; build from the design system (frontend/CLAUDE.md, .claude/rules/screens.md)."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Contract: the workspace AGENTS.md table \"The contract between the members\" lists only jira.sh raw GET; add the new jira.sh uses (issue view, issue edit, issue comment add/list) and where they are parsed."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- New dependencies (e.g. a Markdown library for the converter) need the human's approval (jira-sdlc-web/AGENTS.md); prefer a small converter of our own, with tests."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "Acceptance criteria:"
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- From the web UI, after an assigner run creates issues, each created issue opens a screen showing its Jira summary and description."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Staff can edit the summary and the description (as Markdown); saving writes them to the Jira issue, and a reload shows what Jira holds."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Staff can approve an issue; that posts the approval marker comment on the Jira issue, and the screen (and the instance row, if shown there) reads back \"approved by <user>, <when>\"."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Approval blocks nothing: the executor and the reviewer run whether or not the issue is approved."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Jira errors (auth, not found, validation) are shown with the reason, as data."
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "- Backend tests (pytest), ruff, frontend tests (yarn test:run), yarn lint and yarn build all pass. New behaviour has tests, including the ADF to Markdown round trip."
+    }
+   ]
+  }
+ ]
+}

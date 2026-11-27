@@ -1,4 +1,4 @@
-"""The read API. Reads are open (the stack binds to 127.0.0.1); every human action needs a staff
+r"""The read API. Reads are open (the stack binds to 127.0.0.1); every human action needs a staff
 session (``auth_views.staff_required_response``): onboarding's are in ``setup_views``.
 
 | endpoint | who | what |

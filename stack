@@ -6,7 +6,8 @@
 #   ./stack status    [--instance N]   what runs and whether it answers; exit 0 only when every
 #                                      service answers HTTP
 #   ./stack start     [--instance N]   bootstrap, Postgres, the Dagster database, migrate, then the
-#                                      API, Dagster and the frontend; waits until they answer. An
+#                                      API, Dagster (the runs its last stop left for dead failed
+#                                      first) and the frontend; waits until they answer. An
 #                                      instance ends with its URLs as JSON on stdout
 #   ./stack stop      [--instance N]   stop the services (an instance: also its Postgres, data
 #                                      kept); --infra: the main checkout's Postgres too
@@ -29,7 +30,7 @@
 # An instance's home (env file, PID files, logs, Dagster home) is JSW_INSTANCE_HOME, else
 # ~/.local/state/jsw/i<N>. Its venv is its own (venv/, made with uv). Its node_modules, its
 # transcript copies (hard links), the UI-check user and, at its first start, its database (a
-# copy of the main jsw, queued jobs marked failed) come from the main checkout:
+# copy of the main jsw, its live work marked failed) come from the main checkout:
 # JSW_MAIN_CHECKOUT, else the repository's main worktree (found from git, inside the workspace
 # too). In the jira-sdlc workspace the root ./stack also sets JSW_MAIN_CHECKOUT (.jst/STACK.md).
 
@@ -231,10 +232,12 @@ make_dagster_db() {
 }
 
 # An instance's database at its first start: a copy of the main jsw (.jst/STACK.md), restored in
-# one transaction, then every StatusCheck and SetupAction the copy holds as queued or running is
-# marked failed, so the instance's setup_queue sensor never repeats a push or a Jira write the
-# main checkout asked for. A database that already has tables is the instance's own: kept.
-# jsw_dagster is never copied.
+# one transaction. The live work it holds is the main checkout's: fail_copied_live (after migrate)
+# fails it, so the instance's setup_queue sensor never repeats a push or a Jira write the main
+# checkout asked for, and its liveness sweep never shows the main app's work as lost. A database
+# that already has tables is the instance's own: kept. jsw_dagster is never copied. Only the
+# instance's Postgres is written; the main one is only dumped.
+COPIED_MARKER=jsw_copied_live_todo   # core.liveness.COPIED_MARKER: manage.py fail_copied_live refuses without it
 copy_main_db() {
   local n
   if [ -n "$(psql_cf "select to_regclass('public.django_migrations')")" ]; then
@@ -245,14 +248,24 @@ copy_main_db() {
     log "  the main checkout's Postgres isn't running: start it there ($MAIN/stack start), then retry"
     return 1
   }
+  # fail_copied_live's to do, in this database (never the main one): made before the restore, so a copy never lacks
+  # it, and dropped by fail_copied_live with its updates (a start that fails before then retries it)
+  psql_cf "create table if not exists $COPIED_MARKER ()" >/dev/null
   main_compose exec -T postgres pg_dump -U jsw -d jsw -Fc --no-owner --no-privileges \
     | compose exec -T postgres pg_restore -U jsw -d jsw --no-owner --no-privileges --single-transaction --exit-on-error
-  n=$(psql_cf "with a as (update core_statuscheck set status = 'failed', finished = now(),
-      error = 'copied from the main checkout, not run in this instance' where status in ('queued', 'running') returning 1),
-    b as (update core_setupaction set status = 'failed', finished = now(),
-      error = 'copied from the main checkout, not run in this instance' where status in ('queued', 'running') returning 1)
-    select (select count(*) from a) + (select count(*) from b)")
-  log "  copied from the main checkout ($n queued or running job(s) marked failed)"
+  log "  copied from the main checkout"
+}
+
+# The live work the copy holds (runs, ops, checks, setup actions, landings) is failed, "copied from
+# the main database while live" (JSW-27), once the schema is this branch's (after migrate): only at
+# the start that copied it, before the services start, so none of it is the instance's own.
+fail_copied_live() {
+  local said
+  if [ -z "$(psql_cf "select to_regclass('public.$COPIED_MARKER')")" ]; then
+    log "  nothing to do (no copy at this start)"; return 0
+  fi
+  said=$(cd "$SERVER" && "$PY" manage.py fail_copied_live)
+  log "  $said"
 }
 
 migrate() { ( cd "$SERVER" && "$PY" manage.py migrate --noinput ) >&2; }
@@ -278,6 +291,21 @@ user.save()
   log "  $user"
 }
 
+# The runs the last stop left for dead (pipeline/dead_runs.py, JSW-27): failed while no Dagster runs
+# yet, before its daemon takes a run, so a one-at-a-time kind (the liveness sweep, the syncs) never
+# queues behind one for good. A run whose worker is alive is left alone. Fail-soft: Dagster starts
+# whatever it says (its output and errors in the Dagster log).
+fail_dead_runs() {
+  local said
+  mkdir -p "$LOGS"
+  if said=$(cd "$ROOT" && env "DAGSTER_HOME=$DAGSTER_HOME_DIR" bash -c 'set -a; . "$0"; set +a; exec "$@"' \
+      "$ENV_FILE" "$PY" -m pipeline.dead_runs 2>>"$LOGS/dagster.log"); then
+    log "  dagster: $said"
+  else
+    log "  dagster: $(warn "the dead-run check failed") (see $LOGS/dagster.log), started anyway"
+  fi
+}
+
 start_svc() {
   local name=$1 port; port=$(svc_port "$name")
   if alive "$name"; then log "  $name: already running (pid $(pid_of "$name"))"; return 0; fi
@@ -296,6 +324,7 @@ start_svc() {
       # start. Its Postgres settings come from the env file.
       mkdir -p "$DAGSTER_HOME_DIR"
       cp "$ROOT/pipeline/dagster.yaml" "$DAGSTER_HOME_DIR/dagster.yaml"
+      fail_dead_runs
       launch dagster "$ROOT" env "DAGSTER_HOME=$DAGSTER_HOME_DIR" \
         bash -c 'set -a; . "$0"; set +a; exec "$@"' "$ENV_FILE" \
         "$DAGSTER_BIN" dev -m pipeline.definitions -h "$BIND" -p "$DAGSTER_PORT" ;;
@@ -389,6 +418,7 @@ start() {
   step "Create the Dagster database" make_dagster_db
   [ "$MODE" = main ] || step "Copy the main database" copy_main_db
   step "Migrate the database" migrate
+  [ "$MODE" = main ] || step "Fail the copied live work" fail_copied_live
   [ "$MODE" = main ] || step "Create the UI-check staff user" ui_check_user
   step "Start the services" start_services
   step "Wait for the services" wait_services

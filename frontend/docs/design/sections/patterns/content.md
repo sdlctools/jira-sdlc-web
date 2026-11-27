@@ -15,14 +15,17 @@ Gallery: `/dev/design/patterns/content/MarkdownText`, `…/MermaidDiagram`.
   either direction), links and images (`markdownComponents`, one map for every
   Markdown the app shows).
 - **Safety** — rendered by `react-markdown` to React elements: nothing in the
-  text runs, raw HTML is dropped (`skipHtml`, no `rehype-raw`), and a link or an
-  image with any scheme but `http(s):` or `mailto:` (`isSafeHref`) is drawn as
-  its text.
+  text runs, raw HTML is dropped (`skipHtml`, no `rehype-raw`), or with
+  `htmlAsText` shown as its text (each HTML node becomes a text node: never an
+  element), and a link or an image with any scheme but `http(s):` or `mailto:`
+  (`isSafeHref`) is drawn as its text.
 - **Props** — `markdown`, `headingOffset?` (1), `internalLink?` (react-router's
   `Link`, from the screen), `taskLabels?` (a task box's words for a screen
   reader), `diagramLabels?` (with them a fenced `mermaid` block is drawn by
   `MermaidDiagram`; without, it stays code), `dense?` (body2, for a
-  transcript), `testId` (`-diagram` on each diagram).
+  transcript), `htmlAsText?` (raw HTML as its text: a preview of Markdown saved
+  as text, as a Jira description's, where `<KEY>` is a word), `testId`
+  (`-diagram` on each diagram).
 
 ## MermaidDiagram
 
