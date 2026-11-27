@@ -55,7 +55,7 @@ const instance = (over: Partial<IssueInstance>): IssueInstance => ({
   conflicts: [], urls: { "web app": "http://10.231.58.1:8790" }, checked_at: "2026-11-26T08:00:00Z", last_op: null,
   refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" },
   last_run: null, last_review: null, issue: { status: "In Review", done: false }, last_landing: null,
-  landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", ...over,
+  landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", retired_at: null, retired_by: "", ops: null, ...over,
 });
 
 const landing = (over: Partial<Landing>): Landing => ({
@@ -304,7 +304,7 @@ describe("the issue view", () => {
     setUp(true, LIVE);
     vi.mocked(workspace.requestInstanceOp).mockResolvedValue({
       id: 7, action: "stop", status: "queued", requested_by: "s", prior_state: "running", created: "2026-11-26T08:00:00Z", started: null,
-      finished: null, exit_code: null, failed_step: "", error: "", urls: {}, has_log: false,
+      finished: null, exit_code: null, failed_step: "", error: "", urls: {}, left: [], has_log: false,
     });
     renderApp("/issues/JSW-20/stack");
     const stack = await screen.findByTestId("issue-stack");
@@ -321,6 +321,40 @@ describe("the issue view", () => {
     await userEvent.click(await screen.findByRole("option", { name: /\/w\/old-JSW-20/ }));
     expect(workspace.getIssueWork).toHaveBeenLastCalledWith("JSW-20", 2);
     expect(await within(stack).findByTestId("issue-stack-instance-explain")).toHaveTextContent("claimed by a worktree that is gone");
+  });
+
+  it("shows a wiped instance's record on its Stack tab, and acts through none (JSW-26)", async () => {
+    const kept = instance({
+      id: 6, issue_key: "JSW-18", worktree_path: "/w/worktree-JSW-18", branch: "feature/JSW-18-x", n: 141, state: "wiped", urls: {},
+      retired_at: "2026-11-27T00:00:52Z", retired_by: "admin", status_text: "", behind: [], landing_refusal: "this instance was wiped: it is kept read-only",
+      ops: [{ id: 23, action: "wipe", status: "done", requested_by: "admin", prior_state: "", created: "2026-11-27T00:00:27Z",
+        started: "2026-11-27T00:00:45Z", finished: "2026-11-27T00:00:52Z", exit_code: null, failed_step: "", error: "", urls: {}, left: [], has_log: true }],
+    });
+    setUp(true, { ...WIPED, instances: [kept], shown: 6 });
+    renderApp("/issues/JSW-18/stack");
+    const record = await screen.findByTestId("issue-stack-kept");
+    expect(within(record).getByTestId("issue-stack-kept-retired")).toHaveTextContent("by admin");
+    expect(within(record).getByTestId("issue-stack-kept-left-nothing")).toBeInTheDocument();
+    expect(within(record).getByTestId("issue-stack-kept-op-23")).toBeInTheDocument();
+    expect(screen.queryByTestId("issue-stack-instance-actions")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+    // The executor's tab: its runs read only, no worktree to run in.
+    await userEvent.click(screen.getByRole("tab", { name: "Executor" }));
+    expect(await screen.findByTestId("issue-executor-no-instance")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run the executor…" })).not.toBeInTheDocument();
+    await expectNoAxeViolations(screen.getByTestId("issue-executor"));
+  });
+
+  it("puts a re-planned issue's live instance first, its wiped one in the picker after it", async () => {
+    const kept = instance({ id: 6, n: 58, state: "wiped", worktree_path: "/w/worktree-JSW-20", retired_at: "2026-11-25T10:00:00Z", retired_by: "admin", ops: [], behind: null, landing_refusal: null });
+    setUp(true, { ...LIVE, instances: [instance({}), kept] });
+    renderApp("/issues/JSW-20/stack");
+    const stack = await screen.findByTestId("issue-stack");
+    expect(within(stack).getByTestId("issue-stack-instance-explain")).toBeInTheDocument(); // the live one
+    vi.mocked(workspace.getIssueWork).mockResolvedValue({ ...LIVE, instances: [instance({}), kept], shown: 6 });
+    await userEvent.click(within(stack).getByRole("combobox", { name: "Instance" }));
+    await userEvent.click(await screen.findByRole("option", { name: /Wiped/ }));
+    expect(await within(stack).findByTestId("issue-stack-kept-explain")).toHaveTextContent("Instance 58 was wiped");
   });
 
   it("runs the executor in the issue's instance, and asks again while it runs", async () => {

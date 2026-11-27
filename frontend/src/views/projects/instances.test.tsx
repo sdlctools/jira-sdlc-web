@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
+import i18n from "../../i18n";
 import type { Instance, InstanceOp, Instances, Landing, MergeCheck, Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
@@ -62,7 +63,8 @@ const instance = (over: Partial<Instance>): Instance => ({
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
   last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null,
-  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], gate: null, created: "2026-11-26T07:00:00Z", ...over,
+  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], gate: null, created: "2026-11-26T07:00:00Z",
+  retired_at: null, retired_by: "", ops: null, ...over,
 });
 
 const executorRun = (over: Partial<SetupRun>): SetupRun => ({
@@ -75,7 +77,7 @@ const executorRun = (over: Partial<SetupRun>): SetupRun => ({
 const op = (over: Partial<InstanceOp>): InstanceOp => ({
   id: 7, action: "start", status: "done", requested_by: "s", prior_state: "absent", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:01:00Z", exit_code: 0, failed_step: "", error: "", urls: {},
-  has_log: true, ...over,
+  left: [], has_log: true, ...over,
 });
 
 const INSTANCES: Instances = {
@@ -543,6 +545,70 @@ describe("the Instances tab", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Review it" }));
     expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "", "reviewer", 4);
     expect(await screen.findByTestId("instance-CTA-1-review-profile")).toHaveTextContent("fable-high · claude-fable-5-2, high");
+  });
+
+  it("folds wiped and gone instances under Wiped (n), newest first, each its record read only (JSW-26)", async () => {
+    const wipe = op({ id: 30, action: "wipe", requested_by: "admin", finished: "2026-11-26T15:56:28Z", left: ["the branch feature/CTA-273-x: not the issue's own, kept"] });
+    const start = op({ id: 29, action: "start", finished: "2026-11-26T12:00:00Z" });
+    const wiped = instance({
+      id: 20, issue_key: "CTA-273", worktree_path: "/w/worktree-CTA-273", branch: "feature/CTA-273-x", n: 78, state: "wiped",
+      retired_at: "2026-11-26T15:56:28Z", retired_by: "admin", ops: [wipe, start], last_op: wipe, status_text: "", owner: "",
+      refusals: { start: "this instance was wiped: it is kept read-only", stop: "this instance was wiped: it is kept read-only",
+        teardown: "this instance was wiped: it is kept read-only", wipe: "this instance was wiped: it is kept read-only" },
+      last_run: executorRun({ id: 40, issue_key: "CTA-273", checkout_path: "/w/worktree-CTA-273", instance: 20, revisable: true }),
+    });
+    const gone = instance({ id: 21, issue_key: "CTA-2", worktree_path: "/w/CTA-2", branch: "", n: 57, state: "gone", retired_at: "2026-11-26T08:13:42Z", ops: [], status_text: "" });
+    setUp(true, { ...INSTANCES, instances: [gone, ...INSTANCES.instances, wiped] });
+    vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: wiped.last_run, history: [] });
+    vi.mocked(workspace.getInstanceOpLog).mockImplementation(async (_slug, _id, opId) =>
+      opId === 30 ? { text: "$ repos.sh remove-check\nsafe=yes\nwiped", truncated: false }
+        : { text: "", truncated: false, error: "its log was removed with the instance home", removed: true });
+    renderApp("/projects/cta/instances");
+    const section = await screen.findByTestId("instances-kept");
+    // The live rows as before; the kept ones only in the folded section, after them.
+    expect(screen.getByTestId("instance-CTA-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("instance-CTA-273")).not.toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: /Wiped \(2\)/ })).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(screen.getByTestId("instances-kept-summary"));
+    const rows = within(section).getAllByTestId(/^kept-\d+$/);
+    expect(rows.map((r) => r.dataset.testid)).toEqual(["kept-20", "kept-21"]); // newest wipe first
+    expect(screen.getByTestId("kept-20-state")).toHaveTextContent("Wiped");
+    expect(screen.getByTestId("kept-21-state")).toHaveTextContent("Gone");
+
+    await userEvent.click(screen.getByTestId("kept-20-summary"));
+    const record = await screen.findByTestId("kept-20-record");
+    expect(within(record).getByTestId("kept-20-record-explain")).toHaveTextContent("Instance 78 was wiped from here");
+    expect(within(record).getByTestId("kept-20-record-retired")).toHaveTextContent("by admin");
+    expect(within(record).getByRole("link", { name: "Open the issue's view" })).toHaveAttribute("href", "/issues/CTA-273");
+    expect(within(record).getByTestId("kept-20-record-facts-branch")).toHaveTextContent("feature/CTA-273-x");
+    expect(within(record).getByTestId("kept-20-record-left")).toHaveTextContent("not the issue's own, kept");
+    // Read only: no stack action, no run, follow-up or merge offered.
+    for (const name of ["Start", "Stop", "Tear down", "Wipe…", "Run the executor…", "Run the reviewer…", "Merge…", "Ask for changes…"]) {
+      expect(within(record).queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    // The wipe's log outlives the home; the start's says it went with it.
+    await userEvent.click(within(screen.getByTestId("kept-20-record-op-30")).getByRole("button", { name: "Show the log" }));
+    expect(await screen.findByTestId("kept-20-record-op-30-log")).toHaveTextContent("safe=yes");
+    await userEvent.click(within(screen.getByTestId("kept-20-record-op-29")).getByRole("button", { name: "Show the log" }));
+    expect(await screen.findByTestId("kept-20-record-op-29-log")).toHaveTextContent("Its log was removed with the instance home.");
+
+    await userEvent.click(screen.getByTestId("kept-21-summary"));
+    expect(await screen.findByTestId("kept-21-record-retired")).toHaveTextContent("Found gone");
+    expect(screen.queryByTestId("kept-21-record-left")).not.toBeInTheDocument();
+    expect(screen.getByTestId("kept-21-record-ops")).toHaveTextContent("No op of it is recorded.");
+    await expectNoAxeViolations(screen.getByTestId("instances"));
+  });
+
+  it("names the kept section and its record in Hebrew", async () => {
+    await i18n.changeLanguage("he");
+    const wiped = instance({ id: 20, issue_key: "CTA-273", n: 78, state: "wiped", retired_at: "2026-11-26T15:56:28Z", retired_by: "admin", ops: [] });
+    setUp(false, { ...INSTANCES, instances: [instance({}), wiped] });
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instances-kept-summary"));
+    expect(screen.getByTestId("instances-kept")).toHaveTextContent("נמחקו (1)");
+    await userEvent.click(screen.getByTestId("kept-20-summary"));
+    expect(await screen.findByTestId("kept-20-record-explain")).toHaveTextContent("מופע 78 נמחק מכאן");
+    expect(screen.getByTestId("kept-20-state")).toHaveTextContent("נמחק");
   });
 
   it("shows a refused read as the server said it", async () => {

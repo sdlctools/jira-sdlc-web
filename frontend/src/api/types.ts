@@ -44,8 +44,12 @@ export type Branch = { name: string };
 
 export type Worktree = { path: string; head: string; branch: string; locked: boolean; prunable: boolean };
 
-/** What was seen of an instance (slice 5a): `./stack status`'s exit code, then its home (`core/instances.py`). */
-export type InstanceState = "running" | "stopped" | "absent" | "stale" | "no_stack" | "error";
+/** What was seen of an instance (slice 5a): `./stack status`'s exit code, then its home (`core/instances.py`). `wiped`
+ * and `gone` are kept rows (JSW-26): the app's Wipe finished, or the worktree was removed outside the app. */
+export type InstanceState = "running" | "stopped" | "absent" | "stale" | "no_stack" | "error" | KeptState;
+
+/** A kept instance's state: read-only, never read again (JSW-26). */
+export type KeptState = "wiped" | "gone";
 
 /** `shares_n`: other worktrees of the project map to the same N; `held`: N's owner is another checkout. */
 export type InstanceConflict = { kind: "shares_n"; with: string[] } | { kind: "held"; with: string };
@@ -67,10 +71,13 @@ export type InstanceOp = {
   failed_step: string;
   error: string;
   urls: Record<string, string>;
+  /** A wipe: what it couldn't remove once the worktree went (JSW-26). */
+  left: string[];
   has_log: boolean;
 };
 
-export type InstanceOpLog = { text: string; truncated: boolean; error?: string };
+/** `removed`: the log was in the instance home, which a wipe removed (JSW-26). */
+export type InstanceOpLog = { text: string; truncated: boolean; error?: string; removed?: boolean };
 
 export type Instance = {
   id: number;
@@ -107,6 +114,11 @@ export type Instance = {
    * by hand on GitHub) and Merge isn't offered. */
   gate: InstanceGate | null;
   created: string;
+  /** Wiped or gone (JSW-26): when, and who asked for the wipe ("" when gone). */
+  retired_at: string | null;
+  retired_by: string;
+  /** A kept row's every op, newest first (its record, the wipe's among them); null for a live row. */
+  ops: InstanceOp[] | null;
 };
 
 export type InstanceGate = { phase: string; reason: string; read_at: string; merged: boolean };
@@ -132,7 +144,7 @@ export type IssueWork = {
   done_status: string;
   done: boolean;
   subtasks: { key: string; summary: string; status: string }[];
-  /** Newest first. */
+  /** The live one first, then the wiped and gone ones (JSW-26), each newest first. */
   instances: IssueInstance[];
   /** The instance the Stack and Landing tabs show (the newest, or the one asked for); null without one. */
   shown: number | null;
