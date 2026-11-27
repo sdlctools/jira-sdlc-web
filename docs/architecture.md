@@ -89,6 +89,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2), `owner`, `home`, the status report, `conflicts`, `urls` | a read model (slice 5a); the ops of 5b add what the app asked for. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises` | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
+| `Landing` | `project`, `instance`, `issue_key`, `branch`, `status`, `steps`, `merged`, `review_run`, `tips`, `error` | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
 | `Event` | as in ControlFreak | the UI's live feed |
@@ -113,10 +114,10 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
 - **Pools**: one main-checkout run per project (a setup step or the assigner), one run per worktree (the executor or the reviewer);
   `queue_run` refuses a second one, and Dagster holds the same line (JSW-18, `pipeline/dagster.yaml`): each run's request is
   tagged `jsw/checkout` (its worktree, or the project's `repo_path`), one per value, and `jsw/kind=setup-run` caps them at
-  10 on the machine. Instance ops are tagged `jsw/instance`, one per instance; the syncs and checks run one of a kind at a
-  time. A queued row whose Dagster run the sensor still sees waiting isn't expired, however long the queue.
-- **Lost work** (JSW-19, `core/liveness.py`): one rule for the four lifecycles Dagster runs (`Run`, `InstanceOp`,
-  `StatusCheck`, `SetupAction`). A queued row is lost once Dagster hasn't received or held its run for 10 min; a
+  10 on the machine. Instance ops are tagged `jsw/instance`, one per instance; landings `jsw/project`, one per project
+  (JSW-21); the syncs and checks run one of a kind at a time. A queued row whose Dagster run the sensor still sees waiting isn't expired, however long the queue.
+- **Lost work** (JSW-19, `core/liveness.py`): one rule for the five lifecycles Dagster runs (`Run`, `InstanceOp`,
+  `StatusCheck`, `SetupAction`, and `Landing` since JSW-21). A queued row is lost once Dagster hasn't received or held its run for 10 min; a
   running one once it hasn't heartbeaten (every 10 s, through its subprocesses too) for 45 s; a run also once its
   process is gone and it hasn't beaten for 30 s. A lost row finishes `failed` with the reason and its `*.finished`
   event; a lost run's process group is killed first (only when its pid's command line still names the run's own
@@ -133,6 +134,19 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`Issue approved by <user> at <UTC>`), read back from the comments; it gates nothing, and the
   executor and the reviewer run either way. Writes go as `JSW_REVIEW_ROLE` (the assigner), reads as
   `JSW_JIRA_ROLE`; each emits an event (`issue.edited`, `issue.approved`).
+- **Landing** (JSW-21, `core/landing.py`): the app merges. Once an issue's latest reviewer run is approved, staff press
+  **Merge** on its row: a `Landing` is queued, and the `landing` job runs a project's landings one at a time, in the
+  order they were asked for (`jsw/project`), so the second never lands on a base its approval didn't see without
+  waiting for the first. What to merge is `repos.sh gate`'s phase in the worktree, read each round: `review` → every
+  open PR is merged (`gh.sh pr merge --merge`, a merge commit); with member repos, `land` / `review-landing` → the
+  reviewer runs again in the worktree (it lands the member PRs and reviews the landing PR) and the landing waits for
+  it; APPROVED → the landing PR is merged; `merged` → done; anything else stops it with gate's reason. It stops at
+  the first failure, with its reason, and records each step. Before a merge the row shows what the manager's gate
+  (S4) will check, read live from GitHub, information only: the verdict, each open PR's checks (`gh.sh pr checks`),
+  whether it changes `.jst/`, `stack`, `stack.d/` or `.github/workflows/` (`gh.sh pr view --json files`), and its size.
+  Once landed, each merged PR's base tip is recorded; another worktree whose branch (root, or a member on a branch)
+  doesn't contain the latest tip shows **behind**, with a refresh by an executor run. A queued landing can be
+  cancelled; one that has started merging runs to its end.
 
 ## 7. Instances
 
@@ -396,3 +410,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-24 | An instance's number comes from the issue key; the app checks and records it. The executor starts the issue's instance in step 1; teardown stays the human's |
 | 2026-11-24 | Setup outputs land as a branch + PR to `development` |
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
+| 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced |
