@@ -17,11 +17,11 @@ OLD_FILE = (
 )
 
 
-def _write_env(home: Path):
+def _write_env(home: Path, env_file: Path | None = None):
     """Source ./stack (functions only) and run its env-file step for instance 7 in `home`."""
     script = f"""
         . {STACK}
-        N=7 H={home} ENV_FILE={home}/env PY={sys.executable}
+        N=7 H={home} ENV_FILE={env_file or home / "env"} PY={sys.executable}
         LOGS=$H/logs RUN=$H/run DAGSTER_HOME_DIR=$H/dagster PG_IP=10.231.7.20
         HOST=i7.localhost BIND=127.0.0.1 API_PORT=23018 DAGSTER_PORT=23019 FRONTEND_PORT=23020
         step "Write the instance's env file" write_instance_env
@@ -67,8 +67,19 @@ def test_an_unreadable_file_fails_the_step_and_stays(tmp_path):
         env.chmod(0o600)
     assert out.returncode != 0
     assert "::step-failed::Write the instance's env file" in out.stderr
+    assert "can't read" in out.stderr
     assert "secrets kept" not in out.stderr
     assert env.read_text() == OLD_FILE
+    assert _leftovers(tmp_path) == []
+
+
+def test_a_step_that_dies_after_mktemp_leaves_no_temp_file(tmp_path):
+    # The env file's directory is missing: the new file is written in the home, then its mv fails
+    # (an errexit, not one of the step's own refusals), so only the EXIT trap removes it.
+    out = _write_env(tmp_path, env_file=tmp_path / "missing" / "env")
+    assert out.returncode != 0
+    assert "::step-failed::Write the instance's env file" in out.stderr
+    assert not (tmp_path / "missing").exists()
     assert _leftovers(tmp_path) == []
 
 

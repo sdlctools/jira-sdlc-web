@@ -166,15 +166,19 @@ ADDRESS_COMMENT="# The addresses, rewritten by ./stack at every bootstrap:"
 write_instance_env() {
   [ -x "$PY" ] || { log "  no venv python at $PY"; return 1; }
   mkdir -p "$LOGS" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
-  local tmp keys said
+  local keys said
+  # The new file holds the secrets: removed whatever ends the step (a refusal, an errexit, a
+  # signal). Not `local`: the trap runs after the function returns, in step's subshell (the
+  # function's only caller), where a `local` would be unset and `set -u` stop the trap.
   tmp=$(mktemp "$H/.env.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
   if [ -f "$ENV_FILE" ]; then
     keys=$(printf '%s|' $ADDRESS_KEYS)
     # Every other line is kept (the secrets). grep's exit 1 is "no lines left"; any other failure
     # (the file unreadable, an I/O error) fails the step, the file left as it is.
     { grep -vxF "$ADDRESS_COMMENT" "$ENV_FILE" || [ $? -eq 1 ]; } \
       | { grep -vE "^(${keys%|})=" || [ $? -eq 1 ]; } >"$tmp" \
-      || { rm -f "$tmp"; log "  can't read $ENV_FILE: left as it is"; return 1; }
+      || { log "  can't read $ENV_FILE: left as it is"; return 1; }
     said="addresses rewritten (secrets kept): $ENV_FILE"
   else
     token() { "$PY" -c 'import secrets; print(secrets.token_urlsafe(48))'; }
@@ -209,12 +213,10 @@ write_instance_env() {
   local key
   for key in POSTGRES_PASSWORD DJANGO_SECRET_KEY; do
     grep -q "^$key=" "$tmp" && continue
-    rm -f "$tmp"
     log "  refused: the new env file would have no $key; $ENV_FILE left as it is"
     return 1
   done
   if [ -f "$ENV_FILE" ] && cmp -s "$tmp" "$ENV_FILE"; then
-    rm -f "$tmp"
     log "  present"
   else
     mv "$tmp" "$ENV_FILE"
