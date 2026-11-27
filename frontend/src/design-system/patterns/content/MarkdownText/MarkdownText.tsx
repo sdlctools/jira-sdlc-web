@@ -21,18 +21,40 @@ export type MarkdownTextProps = {
   diagramLabels?: MermaidDiagramLabels;
   /** Tighter: body2 text and smaller gaps, for a transcript's messages. */
   dense?: boolean;
+  /** Raw HTML shown as its text rather than dropped: a preview of Markdown that is saved as text (a Jira description), where `<KEY>` is a word, not a tag. */
+  htmlAsText?: boolean;
   testId: string;
 };
+
+type MdNode = { type: string; value?: string; children?: MdNode[] };
+const FLOW = new Set(["root", "blockquote", "listItem"]);
+
+/** `htmlAsText`'s remark plugin: each raw HTML node becomes its text (a block one, a paragraph of it). */
+function remarkHtmlAsText() {
+  const walk = (node: MdNode) => {
+    if (!node.children) return;
+    node.children = node.children.map((child) => {
+      if (child.type !== "html") {
+        walk(child);
+        return child;
+      }
+      const text: MdNode = { type: "text", value: child.value ?? "" };
+      return FLOW.has(node.type) ? { type: "paragraph", children: [text] } : text;
+    });
+  };
+  return (tree: MdNode) => walk(tree);
+}
 
 /**
  * **Markdown, drawn** — the text through `react-markdown` with GitHub's tables
  * and task lists (remark-gfm), every element mapped to the design system's
  * (`markdownComponents`). Nothing in the text runs: it becomes React elements,
- * raw HTML is dropped (no `rehype-raw`), and a link with any scheme but the
- * web's or mail's is drawn as its text. The text's direction follows its
+ * raw HTML is dropped (no `rehype-raw`; `htmlAsText` shows it as its text),
+ * and a link with any scheme but the web's or mail's is drawn as its text. The text's direction follows its
  * first letters (`dir="auto"`); code reads left to right.
  */
-function MarkdownText({ markdown, headingOffset = 1, internalLink, taskLabels, diagramLabels, dense = false, testId }: MarkdownTextProps) {
+function MarkdownText({ markdown, headingOffset = 1, internalLink, taskLabels, diagramLabels, dense = false, htmlAsText = false, testId }: MarkdownTextProps) {
+  const plugins = useMemo(() => (htmlAsText ? [remarkGfm, remarkHtmlAsText] : [remarkGfm]), [htmlAsText]);
   const done = taskLabels?.done;
   const open = taskLabels?.open;
   const diagram = diagramLabels?.diagram;
@@ -60,7 +82,7 @@ function MarkdownText({ markdown, headingOffset = 1, internalLink, taskLabels, d
         ...(dense ? { "& p, & li": { typography: "body2" }, "& p": { mb: 1 } } : {}),
       }}
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} skipHtml>
+      <ReactMarkdown remarkPlugins={plugins} components={components} skipHtml>
         {markdown}
       </ReactMarkdown>
     </Box>
