@@ -8,7 +8,8 @@ from datetime import timedelta
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import User
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -114,7 +115,7 @@ def test_the_api_refuses_a_kept_instances_actions_not_only_the_ui(project, tmp_p
         assert (r.status_code, r.json()["error"]) == (400, WIPED)
     r = staff.post(f"{base}/landings/", {}, format="json")
     assert (r.status_code, r.json()["error"]) == (409, WIPED)
-    shown = next(i for i in staff.get("/api/v1/projects/app/instances/").json()["instances"] if i["id"] == row.pk)
+    shown = staff.get(f"{base}/").json()  # its record, read when the row is opened
     assert shown["refusals"] == {action: WIPED for action in ACTIONS} and shown["landing_refusal"] == WIPED
 
 
@@ -148,6 +149,159 @@ def test_a_kept_instance_shows_its_record_and_reads_nothing(project, tmp_path, n
     after = Instance.objects.get(pk=row.pk)
     assert (after.state, after.retired_at, after.checked_at) == ("wiped", row.retired_at, row.checked_at)
     assert Event.objects.count() == before
+
+
+def _list_queries(api) -> tuple[int, dict]:
+    with CaptureQueriesContext(connection) as queries:
+        r = api.get("/api/v1/projects/app/instances/")
+    assert r.status_code == 200
+    return len(queries), r.json()
+
+
+@pytest.mark.django_db
+def test_the_instances_list_sends_kept_rows_light_and_its_cost_does_not_grow_with_them(project, tmp_path):
+    api = APIClient()
+    _instance(project, "APP-0", tmp_path / "worktree-APP-0")
+    first = _kept(project, "APP-1", tmp_path / "worktree-APP-1")
+    InstanceOp.objects.create(instance=first, action="start", status="done")
+    InstanceOp.objects.create(instance=first, action="wipe", status="done", left=["the home /h: in use"],
+                              finished=timezone.now())
+    Run.objects.create(project=project, kind="executor", issue_key="APP-1", checkout_path=first.worktree_path,
+                       instance=first)
+    JiraIssue.objects.create(project=project, key="APP-1", status="Done")
+    one, data = _list_queries(api)
+    assert [i["issue_key"] for i in data["instances"]] == ["APP-0"]
+    assert data["kept"] == [{
+        "id": first.pk, "kind": "issue", "worktree_path": first.worktree_path, "branch": "feature/APP-1-x",
+        "issue_key": "APP-1", "n": 7, "state": "wiped", "home": "", "created": data["kept"][0]["created"],
+        "retired_at": data["kept"][0]["retired_at"], "retired_by": "s", "left": ["the home /h: in use"]}]
+    for i in range(2, 12):  # ten more, each with ops, a run and a landing: the list asks no more for them
+        row = _kept(project, f"APP-{i}", tmp_path / f"worktree-APP-{i}", "gone" if i % 2 else "wiped")
+        InstanceOp.objects.create(instance=row, action="stop", status="done")
+        InstanceOp.objects.create(instance=row, action="wipe", status="done", finished=timezone.now())
+        Run.objects.create(project=project, kind="reviewer", issue_key=row.issue_key, checkout_path=row.worktree_path,
+                           instance=row)
+        Landing.objects.create(project=project, instance=row, issue_key=row.issue_key, worktree_path=row.worktree_path,
+                               branch=row.branch, status="done")
+    eleven, data = _list_queries(api)
+    assert len(data["kept"]) == 11 and eleven == one
+    assert next(k for k in data["kept"] if k["issue_key"] == "APP-3")["left"] == []
+
+
+@pytest.mark.django_db
+def test_a_kept_rows_record_is_read_for_that_instance_when_it_is_opened(project, tmp_path, no_reads):
+    row = _kept(project, "APP-1", tmp_path / "worktree-APP-1")
+    wipe = InstanceOp.objects.create(instance=row, action="wipe", status="done", left=[])
+    run = Run.objects.create(project=project, kind="executor", issue_key="APP-1", checkout_path=row.worktree_path,
+                             instance=row)
+    landed = Landing.objects.create(project=project, instance=row, issue_key="APP-1", worktree_path=row.worktree_path,
+                                    branch=row.branch, status="done")
+    data = APIClient().get(f"/api/v1/projects/app/instances/{row.pk}/").json()
+    assert [op["id"] for op in data["ops"]] == [wipe.pk]
+    assert (data["last_run"]["id"], data["last_landing"]["id"], data["state"]) == (run.pk, landed.pk, "wiped")
+    assert APIClient().get("/api/v1/projects/app/instances/999/").status_code == 404
+
+
+# --- an op ending on a row the sync retired meanwhile ----------------------------------------------
+
+
+@pytest.fixture
+def quiet(monkeypatch):
+    """The instance sync with nothing seen and no resource check; no git sync asked for after a wipe."""
+    monkeypatch.setattr(instances, "read_project_instances", lambda p: [])
+    monkeypatch.setattr("core.resources.sync_project_resources", lambda p: {"fails": 0})
+    monkeypatch.setattr(instance_ops, "request_refresh", lambda *a, **k: False)
+
+
+def _op_during(monkeypatch, row, action, during, fields=None, error=""):
+    """``run_op`` of a queued ``action`` on ``row`` whose commands run ``during`` (the race), then end."""
+    op = InstanceOp.objects.create(instance=row, action=action, status="queued", requested_by="s")
+
+    def execute(_op):
+        during()
+        if error:
+            raise instance_ops.OpError(error)
+        return fields or {}
+
+    monkeypatch.setattr(instance_ops, "execute", execute)
+    monkeypatch.setattr(instance_ops, "read_instance", lambda *a: instances.Seen(
+        worktree_path=row.worktree_path, branch=row.branch, issue_key=row.issue_key, n=row.n, state="error"))
+    return op, instance_ops.run_op(op.pk)
+
+
+def _gone_now(row):
+    Instance.objects.filter(pk=row.pk).update(state="gone", retired_at=timezone.now(), urls={}, conflicts=[])
+
+
+def _types(row):
+    return list(Event.objects.filter(subject_type="Instance", subject_id=row.pk).values_list("type", flat=True))
+
+
+@pytest.mark.django_db
+def test_the_sync_leaves_a_row_alone_while_its_wipe_is_queued_or_running(project, tmp_path, quiet):
+    rows = {}
+    for status in ("queued", "running", "done", "failed"):
+        rows[status] = _instance(project, f"APP-{len(rows) + 1}", tmp_path / f"worktree-{status}")  # no directory: gone
+        InstanceOp.objects.create(instance=rows[status], action="wipe", status=status)
+    instances.sync_project_instances(project)
+    states = {status: Instance.objects.get(pk=row.pk).state for status, row in rows.items()}
+    assert states == {"queued": "stopped", "running": "stopped", "done": "gone", "failed": "gone"}
+    assert [_types(rows[s]) for s in ("queued", "running")] == [[], []]
+
+
+@pytest.mark.django_db
+def test_a_wipe_ending_on_a_row_the_sync_found_gone_makes_it_wiped_and_says_gone_once(project, tmp_path, quiet,
+                                                                                      monkeypatch):
+    row = _instance(project, "APP-1", tmp_path / "worktree-APP-1")  # no directory: the wipe removed it
+    op, summary = _op_during(monkeypatch, row, "wipe", lambda: _gone_now(row), fields={"left": []})
+    after = Instance.objects.get(pk=row.pk)
+    assert (summary["status"], after.state, after.retired_by) == ("done", "wiped", "s")
+    assert after.retired_at == InstanceOp.objects.get(pk=op.pk).finished
+    assert _types(row) == ["instance.state"]  # gone → wiped; the sync's instance.gone (emitted there) is the one
+    assert Event.objects.filter(subject_type="Instance", subject_id=row.pk).get().payload["to"] == "wiped"
+
+
+@pytest.mark.django_db
+def test_a_wipe_racing_the_sync_itself_says_gone_once_with_its_wiper(project, tmp_path, quiet, monkeypatch):
+    row = _instance(project, "APP-1", tmp_path / "worktree-APP-1")
+    _op_during(monkeypatch, row, "wipe", lambda: instances.sync_project_instances(project), fields={"left": []})
+    after = Instance.objects.get(pk=row.pk)
+    assert (after.state, after.retired_by) == ("wiped", "s")
+    gone = Event.objects.filter(type="instance.gone", subject_id=row.pk)
+    assert [e.payload.get("wiped_by") for e in gone] == ["s"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("action, error", [("start", ""), ("stop", ""), ("teardown", ""), ("start", "boom"),
+                                           ("wipe", "repos.sh remove-check: not safe")])
+def test_an_op_ending_on_a_row_the_sync_found_gone_leaves_it_kept(project, tmp_path, quiet, monkeypatch, action,
+                                                                   error):
+    path = tmp_path / "worktree-APP-1"
+    path.mkdir()  # still there for a failed wipe: only the sync's word makes it gone
+    row = _instance(project, "APP-1", path, state="running", urls={"web": "http://x"})
+    op, summary = _op_during(monkeypatch, row, action, lambda: _gone_now(row),
+                             fields={"urls": {"web": "http://y"}} if action == "start" else {}, error=error)
+    after = Instance.objects.get(pk=row.pk)
+    assert (after.state, after.urls, after.retired_by) == ("gone", {}, "")
+    assert after.retired_at is not None and after.retired
+    assert InstanceOp.objects.get(pk=op.pk).status == ("failed" if error else "done")
+    assert summary["status"] == ("failed" if error else "done") and _types(row) == []
+    assert refusal(after, "start") == GONE
+
+
+@pytest.mark.django_db
+def test_an_op_ending_on_a_gone_row_with_a_new_worktree_at_its_path_finishes(project, tmp_path, quiet, monkeypatch):
+    path = tmp_path / "worktree-APP-1"
+    path.mkdir()
+    row = _instance(project, "APP-1", path)
+
+    def replanned():
+        _gone_now(row)
+        _instance(project, "APP-1", path, state="absent")  # the new worktree's row, the path's one live row
+
+    op, summary = _op_during(monkeypatch, row, "stop", replanned)
+    assert summary["status"] == "done" and InstanceOp.objects.get(pk=op.pk).status == "done"
+    assert sorted(Instance.objects.filter(worktree_path=str(path)).values_list("state", flat=True)) == ["absent", "gone"]
 
 
 @pytest.mark.django_db

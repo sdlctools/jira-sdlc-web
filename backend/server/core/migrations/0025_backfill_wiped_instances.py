@@ -11,7 +11,10 @@ wiped it, the event's time, the old row's id); each app wipe also left ``instanc
   since the previous row at the same path went.
 
 Idempotent (a row already there for the event is left alone, and so are runs and landings linked to one). The reverse
-drops every wiped and gone row, as the schema before JSW-26 had none.
+drops every wiped and gone row, as the schema before JSW-26 had none: the ones this backfill made, and the ones wiped
+or found gone after JSW-26 too, with all their ops (``CASCADE``; their runs and landings stay, with no instance). A
+forward run again rebuilds a row from its ``instance.gone`` and only a wipe's op from its events: a later row's start,
+stop and teardown ops are lost.
 """
 
 import re

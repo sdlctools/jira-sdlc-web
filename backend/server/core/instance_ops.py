@@ -485,16 +485,23 @@ def run_op(op_id: int) -> dict:
                 setattr(op, name, fields[name])
         op.save()
         row = Instance.objects.select_for_update().get(pk=instance.pk)
+        # The sync may have found the worktree gone while the op ran (JSW-26): the row is kept then, never live again.
+        before = row.state
         if wiped:  # the row is kept, wiped (JSW-26): its ops, runs and landings stay with it, read-only
             row.state, row.retired_at, row.retired_by = "wiped", op.finished, op.requested_by
             row.urls, row.conflicts = {}, []
             row.save()
             summary = {"action": op.action, "status": op.status, "error": op.error, "left": fields.get("left", [])}
             emit("instance_op.finished", op, summary)
-            emit("instance.gone", row, {"key": row.issue_key, "n": row.n, "path": row.worktree_path,
-                                        "wiped_by": op.requested_by})
+            if before in Instance.RETIRED:  # the sync said it went already: once is the record, the wipe says by whom
+                emit("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state})
+            else:
+                emit("instance.gone", row, {"key": row.issue_key, "n": row.n, "path": row.worktree_path,
+                                            "wiped_by": op.requested_by})
+        elif before in Instance.RETIRED:  # a start, stop or teardown (or a failed wipe) ending on a kept row: the op only
+            summary = {"action": op.action, "status": op.status, "error": op.error}
+            emit("instance_op.finished", op, summary)
         else:
-            before = row.state
             if seen is not None:
                 for name in instances.FIELDS:
                     if name != "conflicts":
