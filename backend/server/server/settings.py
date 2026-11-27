@@ -88,9 +88,9 @@ JSW_INSTANCE_HOME = os.environ.get("JSW_INSTANCE_HOME", "") if JSW_INSTANCE else
 # Where the app keeps its own files: run streams, imported transcript copies.
 JSW_DATA_ROOT = Path(os.path.expanduser(os.environ.get("JSW_DATA_ROOT", str(REPO_DIR / "data"))))
 
-# The frontend dev server (127.0.0.1:8790) proxies to this API: Vite sends Django the target
-# host while the browser sends Origin http://127.0.0.1:8790, so that origin must be trusted.
-# An instance sets its own origins in JSW_CSRF_TRUSTED_ORIGINS (a comma list).
+# The frontend dev server (127.0.0.1:8790) proxies to this API with the browser's Host kept
+# (Vite's changeOrigin: false, JSW-30), so its requests are same-origin; these defaults are
+# belt and braces. An instance sets its own origins in JSW_CSRF_TRUSTED_ORIGINS (a comma list).
 CSRF_TRUSTED_ORIGINS = [
     o.strip() for o in os.environ.get("JSW_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()
 ] or ["http://127.0.0.1:8790", "http://localhost:8790"]

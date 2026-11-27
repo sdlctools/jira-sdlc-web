@@ -52,7 +52,7 @@ const run = (over: Partial<SetupRun>): SetupRun => ({
 const instance = (over: Partial<IssueInstance>): IssueInstance => ({
   id: 4, kind: "issue", worktree_path: "/w/worktree-JSW-20", branch: "feature/JSW-20-profiles", issue_key: "JSW-20", n: 58,
   state: "running", owner: "/w/worktree-JSW-20", home: "/h/.local/state/jsw/i58", status_exit: 0, status_text: "api answers",
-  conflicts: [], urls: { "web app": "http://10.231.58.1:8790" }, checked_at: "2026-11-26T08:00:00Z", last_op: null,
+  conflicts: [], urls: { "web app": "http://i58.localhost:23173" }, checked_at: "2026-11-26T08:00:00Z", last_op: null,
   refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" },
   last_run: null, last_review: null, issue: { status: "In Review", done: false }, last_landing: null,
   landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", retired_at: null, retired_by: "", ops: null, read_only: "", ...over,
@@ -311,7 +311,7 @@ describe("the issue view", () => {
     const stack = await screen.findByTestId("issue-stack");
     expect(within(stack).getByTestId("issue-stack-instance-explain")).toBeInTheDocument();
     expect(within(stack).getByTestId("issue-stack-instance-report")).toHaveTextContent("api answers");
-    expect(within(stack).getByRole("link", { name: "http://10.231.58.1:8790" })).toBeInTheDocument();
+    expect(within(stack).getByRole("link", { name: "http://i58.localhost:23173" })).toBeInTheDocument();
     expect(within(stack).getByTestId("issue-stack-instance-teardown")).toBeDisabled();
     await userEvent.click(within(stack).getByRole("button", { name: "Stop" }));
     expect(workspace.requestInstanceOp).toHaveBeenCalledWith("jsw", 4, "stop");

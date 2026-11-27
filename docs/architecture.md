@@ -199,6 +199,13 @@ follow **stack contract v1** (`bootstrap`, `start`, `stop`, `teardown`,
 `status`, each `--instance N`; URLs as JSON on the last line). A project
 without services falls back to `.jst/bootstrap.sh` / `.jst/teardown.sh`.
 
+This app's own instance N serves at `i<N>.localhost`, on loopback at three ports from its
+`PORT_BASE` block (api, Dagster, frontend). Its Postgres stays on the instance's own Docker
+network, at `10.231.N.20`. Browsers resolve `*.localhost` to loopback themselves. Django answers
+only to the instance's name, so its host-only session cookie keeps each instance's sign-in apart
+from the others' and from the main checkout's (`127.0.0.1`). The start's `{"urls": …}` line, the
+Instances tab's links and `./stack status` give those names (JSW-30, `stack.d/README.md`).
+
 The app owns the **cross-project resource check**: instances of every project
 run on one PC, so each project's `stack.d/resources.conf` (name prefix, port
 block, subnet) is checked against all others and the host by the plugin's
@@ -367,10 +374,17 @@ INSTANCE_MIN=1
 INSTANCE_MAX=250
 PORT_BASE=23000
 PORT_COUNT=1000
+PORTS_PER_INSTANCE=3
 ```
 
 All free on 2026-11-24 (`ss -ltn`, docker networks, other projects'
-`resources.conf`).
+`resources.conf`). The main checkout binds 127.0.0.1 at the four fixed ports.
+Instance N binds 127.0.0.1 at `23000 + 3(N-1)` (api), `+1` (Dagster) and `+2`
+(frontend), named `i<N>.localhost`, so 250 instances use 23000-23749. Its
+Postgres is `10.231.N.20:5432` on its `10.231.N.0/24` network, with no host
+port (JSW-30; before it, the services bound the network's gateway
+`10.231.N.1` at the main checkout's ports). `stack.d/README.md` explains why a
+name per instance is needed: cookies are scoped by host, not by port.
 
 ## 11. Build order
 

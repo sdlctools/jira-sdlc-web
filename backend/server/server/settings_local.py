@@ -25,7 +25,8 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "django-insecure-jsw-dev-only-c
 DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
 JSW_STACK_CONFS_EXTRA = os.environ.get("JSW_STACK_CONFS_EXTRA", "")
 
-# An instance (./stack --instance N) serves on its own address: JSW_ALLOWED_HOSTS, a comma list.
+# An instance (./stack --instance N) answers only to its own name, i<N>.localhost (JSW-30), so its
+# session cookie is its own: JSW_ALLOWED_HOSTS, a comma list.
 ALLOWED_HOSTS = [
     h.strip() for h in os.environ.get("JSW_ALLOWED_HOSTS", "").split(",") if h.strip()
 ] or ["127.0.0.1", "localhost"]
