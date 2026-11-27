@@ -442,14 +442,16 @@ def test_waiting_for_the_reviewer_beats_until_it_ends(project, monkeypatch):
 def test_the_claim_locks_only_the_landings_own_row_as_postgres_requires(project, gh):  # noqa: F811
     """JSW-24: ``Landing.instance`` is nullable, so the claim's join to it is a LEFT OUTER one, and Postgres
     refuses ``FOR UPDATE`` on that side. The suite's guard (``pg_locking``) applies Postgres's rule on SQLite:
-    the claim as JSW-21 wrote it raises there, as it did on the stack, and the claim as it is now doesn't."""
+    the claim as JSW-21 wrote it raises there, as it did on the stack, and the claim as it is now doesn't. On
+    Postgres (CI) the refusal is Postgres's own, and it aborts the transaction: the atomic block is inside the
+    ``raises``, so its savepoint rolls back and the test goes on (JSW-28)."""
     from django.db import NotSupportedError, transaction
 
     one = _row(project, "DEM-1")
     _approve(one)
     landing = queue_landing(one, by="s")
-    with transaction.atomic():
-        with pytest.raises(NotSupportedError, match="nullable side of an outer join"):  # JSW-21's line 239
+    with pytest.raises(NotSupportedError, match="nullable side of an outer join"):  # JSW-21's line 239
+        with transaction.atomic():
             Landing.objects.select_for_update().select_related("project", "instance").filter(pk=landing.pk).first()
     with transaction.atomic():  # a non-null join only (an INNER one) is lockable whole
         assert Landing.objects.select_for_update().select_related("project").get(pk=landing.pk)
