@@ -11,10 +11,14 @@ from pipeline.setup import (
     CHECKOUT_TAG,
     INSTANCE_OP_KEY,
     INSTANCE_TAG,
+    LANDING_KEY,
+    PROJECT_TAG,
     SETUP_RUN_KEY,
     held_ids,
     instance_op,
     instance_op_request,
+    landing,
+    landing_request,
     setup_run,
     setup_run_request,
 )
@@ -22,12 +26,12 @@ from pipeline.setup import (
 COORDINATOR = yaml.safe_load((Path(__file__).resolve().parents[1] / "dagster.yaml").read_text())["run_coordinator"]
 LIMITS = COORDINATOR["config"]["tag_concurrency_limits"]
 JOBS = {j.name: j for j in defs.resolve_all_job_defs()}
-OWN_SLOTS = ("setup-run", "instance-op")  # limited by jsw/checkout and jsw/instance, not one of a kind
+OWN_SLOTS = ("setup-run", "instance-op", "landing")  # limited by jsw/checkout, jsw/instance, jsw/project
 
 
 def test_every_sync_job_and_the_liveness_sweep_are_scheduled_and_running_by_default():
     syncs = {"sync_git", "sync_jira", "sync_jira_full", "sync_conversations", "sync_instances"}
-    assert syncs | {"sync_instances_project", "instance_op", "liveness"} <= set(JOBS)
+    assert syncs | {"sync_instances_project", "instance_op", "landing", "liveness"} <= set(JOBS)
     schedules = {s.job_name: s for s in defs.schedules}
     assert set(schedules) == syncs | {"liveness"}
     assert all(s.default_status.value == "RUNNING" for s in schedules.values())
@@ -55,7 +59,7 @@ def test_every_other_kind_runs_one_at_a_time_and_skill_runs_have_a_machine_cap()
     assert not any(lim["key"] == "jsw/kind" and isinstance(lim.get("value"), dict) for lim in LIMITS)
     assert {"key": "jsw/kind", "value": "setup-run", "limit": 10} in LIMITS
     per_value = {lim["key"]: lim["limit"] for lim in LIMITS if isinstance(lim.get("value"), dict)}
-    assert per_value == {CHECKOUT_TAG: 1, INSTANCE_TAG: 1}
+    assert per_value == {CHECKOUT_TAG: 1, INSTANCE_TAG: 1, PROJECT_TAG: 1}
     assert COORDINATOR["config"]["max_concurrent_runs"] >= 10 + len(one_each)
 
 
@@ -65,6 +69,9 @@ def test_the_sensor_tags_a_run_with_its_checkout_and_an_op_with_its_instance():
     assert run.run_config == {"ops": {"run_setup_run": {"config": {"run_id": 7}}}}
     op = instance_op_request(3, 41)
     assert (op.run_key, op.job_name, op.tags) == ("instance-op-3", "instance_op", {INSTANCE_TAG: "41"})
+    land = landing_request(5, 2)
+    assert (land.run_key, land.job_name, land.tags) == ("landing-5", "landing", {PROJECT_TAG: "2"})
+    assert land.run_config == {"ops": {"run_landing": {"config": {"landing_id": 5}}}}
 
 
 def _run(job, request):
@@ -94,6 +101,16 @@ def test_ops_on_other_instances_run_side_by_side():
     assert _blocked([one], _run(instance_op, instance_op_request(3, 41)))
 
 
+def test_a_projects_landings_run_one_at_a_time_and_other_projects_beside_them():
+    first = _run(landing, landing_request(1, 7))
+    assert not _blocked([], first)
+    assert _blocked([first], _run(landing, landing_request(2, 7)))  # the same project's second waits
+    assert not _blocked([first], _run(landing, landing_request(3, 8)))  # another project's lands beside it
+    # Beside the skill runs it waits for (its reviewer run) and the machine's cap on them.
+    ten = [_run(setup_run, setup_run_request(i, f"/w/{i}")) for i in range(10)]
+    assert not _blocked(ten, first)
+
+
 def test_held_ids_are_the_rows_whose_run_dagster_holds_unfinished():
     instance = DagsterInstance.ephemeral()
 
@@ -104,5 +121,7 @@ def test_held_ids_are_the_rows_whose_run_dagster_holds_unfinished():
     ended = make(setup_run, f"{SETUP_RUN_KEY}6", {"ops": {"run_setup_run": {"config": {"run_id": 6}}}})
     instance.report_run_failed(ended)
     make(instance_op, f"{INSTANCE_OP_KEY}9", {"ops": {"run_instance_op": {"config": {"op_id": 9}}}})
+    make(landing, f"{LANDING_KEY}4", {"ops": {"run_landing": {"config": {"landing_id": 4}}}})
     assert held_ids(instance, "setup_run", SETUP_RUN_KEY) == [5]
     assert held_ids(instance, "instance_op", INSTANCE_OP_KEY) == [9]
+    assert held_ids(instance, "landing", LANDING_KEY) == [4]

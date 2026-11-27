@@ -22,6 +22,8 @@ import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
 import AssignerPanel from "./AssignerPanel";
 import ExecutorRunPanel from "./ExecutorRunPanel";
+import MergePanel from "./MergePanel";
+import { landingLive } from "./landingState";
 import ReviewerRunPanel from "./ReviewerRunPanel";
 import { useLoad } from "../shared/useLoad";
 
@@ -63,7 +65,9 @@ type When = (v: string) => string;
  * ask for a read now, and start, stop, tear down or wipe an instance (Dagster runs the stack; a teardown or a wipe, which
  * also removes the worktree, its branch and the instance home, is confirmed first).
  * While a read or an op is going, the tab asks again. An issue an assigner run created links to its review screen, and
- * says (when its row is open) whether it is approved: information only, nothing here waits for it (JSW-17).
+ * says (when its row is open) whether it is approved: information only, nothing here waits for it (JSW-17). Once its
+ * reviewer approves, staff merge it through the project's landing queue, and the rows its landing left behind say so
+ * (JSW-21, `MergePanel`).
  */
 export default function InstancesTab({ slug }: { slug: string }) {
   const { t, i18n } = useTranslation();
@@ -75,7 +79,9 @@ export default function InstancesTab({ slug }: { slug: string }) {
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const refreshing = data?.refreshing ?? false;
-  const live = refreshing || (data?.instances.some((i) => opLive(i.last_op) || opLive(i.last_run) || opLive(i.last_review)) ?? false);
+  const live =
+    refreshing ||
+    (data?.instances.some((i) => opLive(i.last_op) || opLive(i.last_run) || opLive(i.last_review) || landingLive(i.last_landing)) ?? false);
 
   const reload = () => getInstances(slug).then((next) => setLatest({ slug, data: next }), () => undefined);
 
@@ -217,6 +223,17 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
               testId={`${testId}-review-live`}
             />
           )}
+          {landingLive(instance.last_landing) && (
+            <StateBadge
+              state={instance.last_landing?.status === "queued" ? "waiting" : "running"}
+              label={t(`instances.landing.state.${instance.last_landing?.status ?? "queued"}`)}
+              size="small"
+              testId={`${testId}-landing-live`}
+            />
+          )}
+          {instance.behind.length > 0 && (
+            <StateBadge state="waiting" label={t("instances.landing.behindTitle")} size="small" testId={`${testId}-behind-badge`} />
+          )}
           {instance.conflicts.map((c) => (
             <StateBadge key={c.kind} state="waiting" label={t(`instances.conflict.${c.kind}`)} size="small" testId={`${testId}-conflict-${c.kind}`} />
           ))}
@@ -287,6 +304,7 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
         />
         {open && <ExecutorRunPanel slug={slug} instance={instance} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />}
         {open && <ReviewerRunPanel slug={slug} instance={instance} staff={staff} onChanged={onChanged} testId={`${testId}-review`} />}
+        <MergePanel slug={slug} instance={instance} staff={staff} open={open} when={when} onChanged={onChanged} testId={`${testId}-merge`} />
         {instance.status_text !== "" && (
           <Box>
             <Typography variant="subtitle2" component="h4">

@@ -10,6 +10,8 @@ import type {
   InstanceOpLog,
   Instances,
   Issue,
+  Landing,
+  MergeCheck,
   Overview,
   Page,
   Project,
@@ -50,6 +52,26 @@ export const requestInstanceOp = (slug: string, instanceId: number, action: Inst
 /** An op's log as the server keeps it (scrubbed; its last 64 KiB). */
 export const getInstanceOpLog = (slug: string, instanceId: number, opId: number) =>
   apiRequest<InstanceOpLog>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/ops/${opId}/log/`);
+
+/** What a merge would be checked against (JSW-21), read live from GitHub: verdict, checks, sensitive paths, size. */
+export const getMergeCheck = (slug: string, instanceId: number) =>
+  apiRequest<MergeCheck>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-check/`);
+
+/** Merge (staff): queue the issue's landing; the project's landings run one at a time, in order. */
+export const requestLanding = (slug: string, instanceId: number) =>
+  apiRequest<Landing>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/landings/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+
+/** Cancel a landing still queued (staff). */
+export const cancelLanding = (slug: string, landingId: number) =>
+  apiRequest<Landing>(`/projects/${encodeURIComponent(slug)}/landings/${landingId}/cancel/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
 
 /** Read them again now (staff): the server syncs git, then each instance, in Dagster. */
 export const refreshInstances = (slug: string) =>

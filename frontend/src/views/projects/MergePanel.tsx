@@ -1,0 +1,265 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import CallMergeRoundedIcon from "@mui/icons-material/CallMergeRounded";
+import SyncRoundedIcon from "@mui/icons-material/SyncRounded";
+
+import { refusalText } from "../../api/client";
+import { requestExecutorRun } from "../../api/setup";
+import type { Instance, Landing, MergeCheck, MergeCheckPr } from "../../api/types";
+import { cancelLanding, getMergeCheck, requestLanding } from "../../api/workspace";
+import { ConfirmDialog } from "../../design-system/components/dialogs";
+import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
+import { LoadingLine } from "../../design-system/components/states";
+import { useLoad } from "../shared/useLoad";
+import { LANDING_BADGE, landingLive, REFRESH_NOTE } from "./landingState";
+
+type Props = { slug: string; instance: Instance; staff: boolean; open: boolean; when: (v: string) => string; onChanged: () => void; testId: string };
+
+/**
+ * **Merge, through the project's landing queue** (JSW-21). Once the issue's latest reviewer run is approved, staff merge
+ * it from here: a landing merges its PR(s) (and, with member repos, the reviewer's landing PR), one landing at a time
+ * per project, in the order they were asked for. Before that the row shows what the manager's gate will check: the
+ * verdict, each PR's checks, sensitive paths, and its size (information only). A worktree whose branch doesn't contain
+ * what landed since says it is behind, with a refresh by an executor run.
+ */
+export default function MergePanel({ slug, instance, staff, open, when, onChanged, testId }: Props) {
+  const { t } = useTranslation();
+  const [confirming, setConfirming] = useState(false);
+  const [asking, setAsking] = useState<"merge" | "cancel" | "refresh" | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const landing = instance.last_landing;
+  const live = landingLive(landing);
+  const approved = instance.last_review?.outcome === "approved";
+  // The check reads GitHub: only for an approved issue whose row is open, and again once its review or landing changes.
+  const checkKey = `merge-check:${slug}:${instance.id}:${instance.last_review?.id ?? 0}:${landing?.id ?? 0}:${landing?.status ?? ""}`;
+  const showCheck = open && approved && !live && landing?.status !== "done";
+
+  const act = async (what: "merge" | "cancel" | "refresh", call: () => Promise<unknown>) => {
+    setAsking(what);
+    setRefused(null);
+    try {
+      await call();
+      onChanged();
+    } catch (cause) {
+      setRefused(refusalText(cause));
+    } finally {
+      setAsking(null);
+      setConfirming(false);
+    }
+  };
+
+  if (!instance.issue_key) return null;
+  return (
+    <Box data-testid={testId}>
+      <Typography variant="subtitle2" component="h4">{t("instances.landing.title")}</Typography>
+      <Stack sx={{ gap: 1, mt: 0.5 }}>
+        {instance.behind.length > 0 && (
+          <InlineAlert severity="warning" title={t("instances.landing.behindTitle")} testId={`${testId}-behind`}>
+            <Stack component="span" sx={{ gap: 0.5 }}>
+              {instance.behind.map((tip) => (
+                <span key={tip.repo}>
+                  {t(tip.repo === "." ? "instances.landing.behind" : "instances.landing.behindMember", { base: tip.base, key: tip.key, repo: tip.repo })}{" "}
+                  <span dir="ltr">{tip.sha.slice(0, 7)}</span>
+                </span>
+              ))}
+              {staff && (
+                <span>
+                  <Button
+                    size="small"
+                    startIcon={<SyncRoundedIcon />}
+                    disabled={asking !== null || instance.last_run?.status === "queued" || instance.last_run?.status === "running"}
+                    onClick={() => void act("refresh", () => requestExecutorRun(slug, instance.id, REFRESH_NOTE))}
+                    data-testid={`${testId}-refresh`}
+                  >
+                    {t("instances.landing.refresh")}
+                  </Button>
+                </span>
+              )}
+            </Stack>
+          </InlineAlert>
+        )}
+        {landing !== null && <LandingLine landing={landing} when={when} testId={`${testId}-landing`} />}
+        {showCheck && <CheckView key={checkKey} slug={slug} instance={instance} cacheKey={checkKey} testId={`${testId}-check`} />}
+        {!approved && landing === null && (
+          <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-not-approved`}>
+            {t("instances.landing.notApproved")}
+          </Typography>
+        )}
+        {staff && (
+          <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
+            {landing !== null && landing.status === "queued" ? (
+              <Button
+                variant="outlined"
+                disabled={asking !== null}
+                onClick={() => void act("cancel", () => cancelLanding(slug, landing.id))}
+                data-testid={`${testId}-cancel`}
+              >
+                {t("instances.landing.cancel")}
+              </Button>
+            ) : (
+              approved && landing?.status !== "done" && (
+                <Box component="span" title={instance.landing_refusal || undefined}>
+                  <Button
+                    variant="contained"
+                    startIcon={<CallMergeRoundedIcon />}
+                    disabled={instance.landing_refusal !== "" || live || asking !== null}
+                    onClick={() => setConfirming(true)}
+                    data-testid={`${testId}-merge`}
+                  >
+                    {t("instances.landing.merge")}
+                  </Button>
+                </Box>
+              )
+            )}
+          </Stack>
+        )}
+        {refused !== null && (
+          <InlineAlert severity="error" title={t("instances.landing.refused")} testId={`${testId}-refused`}>
+            <span dir="auto">{refused}</span>
+          </InlineAlert>
+        )}
+      </Stack>
+      <ConfirmDialog
+        open={confirming}
+        onClose={() => setConfirming(false)}
+        onConfirm={() => void act("merge", () => requestLanding(slug, instance.id))}
+        title={t("instances.landing.confirmTitle", { key: instance.issue_key })}
+        message={t("instances.landing.confirmMessage")}
+        confirmLabel={t("instances.landing.merge")}
+        cancelLabel={t("instances.op.cancel")}
+        busy={asking === "merge"}
+        testId={`${testId}-confirm`}
+      />
+    </Box>
+  );
+}
+
+function LandingLine({ landing, when, testId }: { landing: Landing; when: (v: string) => string; testId: string }) {
+  const { t } = useTranslation();
+  const last = landing.steps.length > 0 ? landing.steps[landing.steps.length - 1] : null;
+  const line =
+    landing.status === "queued"
+      ? landing.after.length > 0
+        ? t("instances.landing.status.queuedAfter", { keys: landing.after.join(", ") })
+        : t("instances.landing.status.queuedNext")
+      : landing.status === "running"
+        ? t("instances.landing.status.running", { step: last?.detail ?? "" })
+        : t(`instances.landing.status.${landing.status}`, { when: when(landing.finished ?? landing.created), by: landing.requested_by });
+  return (
+    <Stack sx={{ gap: 0.5 }} data-testid={testId}>
+      <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+        <StateBadge state={LANDING_BADGE[landing.status]} label={t(`instances.landing.state.${landing.status}`)} size="small" testId={`${testId}-badge`} />
+        <Typography variant="body2" component="span" dir="auto" data-testid={`${testId}-line`}>{line}</Typography>
+      </Stack>
+      {landing.status === "failed" && (
+        <InlineAlert severity="error" title={t("instances.landing.failed")} testId={`${testId}-error`}>
+          <span dir="auto">{landing.error}</span>
+        </InlineAlert>
+      )}
+      {landing.merged.length > 0 && (
+        <Typography variant="body2" component="div" sx={{ color: "text.secondary" }} data-testid={`${testId}-merged`}>
+          {t("instances.landing.merged")}{" "}
+          {landing.merged.map((url, i) => (
+            <span key={url}>
+              {i > 0 && ", "}
+              <a href={url} target="_blank" rel="noreferrer" dir="ltr">{url.replace(/^https:\/\/github\.com\//, "")}</a>
+            </span>
+          ))}
+        </Typography>
+      )}
+      {landing.steps.length > 0 && (
+        <Box component="ol" sx={{ m: 0, paddingInlineStart: 3, color: "text.secondary", typography: "caption" }} data-testid={`${testId}-steps`}>
+          {landing.steps.map((step, i) => (
+            <li key={i}>
+              {t(`instances.landing.step.${step.step}`)}: <span dir="ltr">{step.detail}</span>
+              {!step.ok && ` (${t("instances.landing.stepFailed")})`}
+            </li>
+          ))}
+        </Box>
+      )}
+    </Stack>
+  );
+}
+
+function CheckView({ slug, instance, cacheKey, testId }: { slug: string; instance: Instance; cacheKey: string; testId: string }) {
+  const { t } = useTranslation();
+  const loaded = useLoad(() => getMergeCheck(slug, instance.id), cacheKey);
+  if (loaded.loading) return <LoadingLine testId={`${testId}-loading`}>{t("instances.landing.checking")}</LoadingLine>;
+  if (loaded.data === undefined) return <InlineAlert severity="error" testId={`${testId}-load-error`}>{t("instances.landing.checkError")}</InlineAlert>;
+  const check: MergeCheck = loaded.data;
+  return (
+    <Stack sx={{ gap: 1 }} data-testid={testId}>
+      {check.review !== null && check.review.outcome === "approved" && (
+        <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-verdict`}>
+          <StateBadge state="done" label={t("instances.review.verdict.approved")} size="small" testId={`${testId}-verdict-badge`} />
+          <Typography variant="body2" component="span" dir="auto">{check.review.marker}</Typography>
+        </Stack>
+      )}
+      {check.error !== "" ? (
+        <InlineAlert severity="error" title={t("instances.landing.checkError")} testId={`${testId}-error`}>
+          <span dir="auto">{check.error}</span>
+        </InlineAlert>
+      ) : (
+        <Typography variant="caption" component="p" sx={{ color: "text.secondary" }} data-testid={`${testId}-phase`}>
+          {t("instances.landing.phase")} <span dir="ltr">{`${check.phase}: ${check.reason}`}</span>
+        </Typography>
+      )}
+      {check.prs.map((pr) => (
+        <PrCheck key={`${pr.slug}#${pr.number}`} pr={pr} testId={`${testId}-pr-${pr.number}`} />
+      ))}
+    </Stack>
+  );
+}
+
+function PrCheck({ pr, testId }: { pr: MergeCheckPr; testId: string }) {
+  const { t, i18n } = useTranslation();
+  const num = (v: number) => new Intl.NumberFormat(i18n.language).format(v);
+  const counts = pr.checks.counts;
+  const checksState: StateBadgeState =
+    counts === null ? "failed" : counts.fail + counts.cancel > 0 ? "failed" : counts.pending > 0 ? "waiting" : counts.pass > 0 ? "done" : "idle";
+  const checksLabel =
+    counts === null
+      ? t("instances.landing.checksUnknown")
+      : pr.checks.total === 0
+        ? t("instances.landing.checksNone")
+        : t("instances.landing.checksCounts", { pass: counts.pass, fail: counts.fail + counts.cancel, pending: counts.pending });
+  return (
+    <Stack sx={{ gap: 0.5 }} data-testid={testId}>
+      <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+        <a href={pr.url} target="_blank" rel="noreferrer" dir="ltr">{`${pr.slug}#${pr.number}`}</a>
+        <StateBadge state={checksState} label={checksLabel} size="small" testId={`${testId}-checks`} />
+        {pr.additions != null && pr.deletions != null && pr.changed_files != null && (
+          <Typography variant="body2" component="span" sx={{ color: "text.secondary" }} data-testid={`${testId}-size`}>
+            <span dir="ltr">{`+${num(pr.additions)} −${num(pr.deletions)}`}</span>
+            {" · "}
+            {t("instances.landing.files", { count: pr.changed_files, n: num(pr.changed_files) })}
+          </Typography>
+        )}
+      </Stack>
+      {pr.checks.error !== "" && <InlineAlert severity="warning" testId={`${testId}-checks-error`}><span dir="auto">{pr.checks.error}</span></InlineAlert>}
+      {pr.checks.failing.length > 0 && (
+        <InlineAlert severity="error" title={t("instances.landing.redChecks")} testId={`${testId}-red`}>
+          <span dir="ltr">{pr.checks.failing.map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name)).join(", ")}</span>
+        </InlineAlert>
+      )}
+      {pr.error !== "" && <InlineAlert severity="warning" testId={`${testId}-error`}><span dir="auto">{pr.error}</span></InlineAlert>}
+      {(pr.sensitive?.length ?? 0) > 0 && (
+        <InlineAlert severity="warning" title={t("instances.landing.sensitive")} testId={`${testId}-sensitive`}>
+          <span dir="ltr">{pr.sensitive?.join(", ")}</span>
+        </InlineAlert>
+      )}
+      {pr.error === "" && pr.files_complete === false && (
+        <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-partial`}>
+          {t("instances.landing.filesPartial", { listed: pr.files_listed ?? 0, total: pr.changed_files ?? 0 })}
+        </Typography>
+      )}
+      {pr.mergeable === "CONFLICTING" && (
+        <InlineAlert severity="warning" testId={`${testId}-conflicting`}>{t("instances.landing.conflicting")}</InlineAlert>
+      )}
+    </Stack>
+  );
+}

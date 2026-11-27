@@ -1,0 +1,438 @@
+"""JSW-21: merging from the app, through a landing queue.
+
+The plugin's real ``gh.sh`` runs a fake ``gh`` (``FAKE_GH``, on ``PATH``): it keeps each PR's state in
+``$HOME/gh/state.json``, logs every call it gets, merges, answers ``pr checks`` and ``pr view`` from
+files, and fails a merge when ``$HOME/gh/fail-merge-<slug>-<n>`` exists. ``repos.sh gate`` is a fake
+too (``FAKE_GATE``): it reads the issue's PRs from ``$HOME/gh/prs-<KEY>.json`` and their state from
+the same file, and decides the phase as the real one does.
+"""
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+from django.utils import timezone
+
+from core import landing as landings
+from core.git_sync import sync_project_git
+from core.instances import sync_project_instances
+from core.landing import LandingRefused, behind, cancel_landing, merge_check, queue_landing, run_landing
+from core.models import Event, Instance, JiraIssue, Landing, Project, Run
+from core.tests.test_instances import GIT, _git, home, make_repo, staff  # noqa: F401 - fixtures
+
+FAKE_GH = r"""#!/usr/bin/env python3
+import json, os, sys
+home = os.environ["HOME"]
+d = os.path.join(home, "gh")
+args = sys.argv[1:]
+with open(os.path.join(d, "log"), "a") as log:
+    log.write(" ".join(args) + (" token" if os.environ.get("GH_TOKEN") else " NO-TOKEN") + "\n")
+state_path = os.path.join(d, "state.json")
+state = json.load(open(state_path)) if os.path.exists(state_path) else {}
+def flag(name):
+    return args[args.index(name) + 1] if name in args else ""
+def name(slug, n):
+    return slug.replace("/", "_") + "-" + n
+if args[:2] == ["pr", "merge"]:
+    n, slug = args[2], flag("-R")
+    if "--merge" not in args:
+        sys.exit("a merge strategy is required")
+    if os.path.exists(os.path.join(d, "fail-merge-" + name(slug, n))):
+        sys.stderr.write("GraphQL: Pull request is not mergeable: the base branch policy prohibits the merge\n")
+        sys.exit(1)
+    state[f"{slug}#{n}"] = "MERGED"
+    json.dump(state, open(state_path, "w"))
+    sys.exit(0)
+if args[:2] in (["pr", "checks"], ["pr", "view"]):
+    n, slug = args[2], flag("-R")
+    path = os.path.join(d, args[1] + "-" + name(slug, n) + ".json")
+    if os.path.exists(path):
+        print(open(path).read())
+        sys.exit(1 if args[1] == "checks" and '"fail"' in open(path).read() else 0)
+    if args[1] == "checks":
+        sys.stderr.write("no checks reported on the 'feature/x' branch\n")
+        sys.exit(1)
+    print(json.dumps({"files": [{"path": "README.md"}], "additions": 3, "deletions": 1, "changedFiles": 1,
+                      "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}))
+    sys.exit(0)
+if args[:1] == ["api"] and "/branches/" in args[1]:
+    print(open(os.path.join(d, "tip")).read().strip() if os.path.exists(os.path.join(d, "tip")) else "0" * 40)
+    sys.exit(0)
+sys.exit("fake gh: unexpected " + " ".join(args))
+"""
+
+FAKE_GATE = r"""#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
+import json, os, re, sys
+d = os.path.join(os.environ["HOME"], "gh")
+branch = sys.argv[sys.argv.index("--branch") + 1]
+key = re.search(r"[A-Z]+-\d+", branch).group(0)
+prs = json.load(open(os.path.join(d, f"prs-{key}.json")))
+state_path = os.path.join(d, "state.json")
+state = json.load(open(state_path)) if os.path.exists(state_path) else {}
+rows = []
+for p in prs:
+    s = state.get(f"{p['slug']}#{p['n']}", "none")
+    rows.append((p["repo"], p["slug"], str(p["n"]) if s != "none" else "-", s, p.get("base", "development") if s != "none" else "-",
+                 p["url"] if s != "none" else "-"))
+root = next((r[3] for r in rows if r[0] == "."), "none")
+members = [r[3] for r in rows if r[0] != "." and r[3] != "none"]
+if not members:
+    phase, reason = {"none": ("none", "no PR"), "OPEN": ("review", "PR open"), "MERGED": ("merged", "PR merged")}[root]
+elif "OPEN" in members:
+    phase, reason = ("review", "member PRs open") if root == "none" else ("stop", "root PR open while members are")
+else:
+    phase, reason = {"none": ("land", "every member PR is merged; no root PR yet"),
+                     "OPEN": ("review-landing", "root PR open; every member PR is merged"),
+                     "MERGED": ("merged", "root PR merged")}[root]
+print(f"phase={phase}\nreason={reason}\nroot={root.lower()}\nmembers={'merged' if members else 'n/a'}")
+print("repo\tslug\tpr\tstate\tbase\turl")
+for r in rows:
+    print("\t".join(r))
+PY
+"""
+
+
+def _executable(path: Path, text: str) -> Path:
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+@pytest.fixture
+def gh(tmp_path, home, monkeypatch, settings):  # noqa: F811
+    """The fake gh on PATH (behind the plugin's real gh.sh) and the fake gate; ``$HOME/gh`` is their state."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _executable(bin_dir / "gh", FAKE_GH)
+    settings.JSW_REPOS_SH = _executable(tmp_path / "fake-repos.sh", FAKE_GATE)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    state = home / "gh"
+    state.mkdir()
+    return state
+
+
+@pytest.fixture
+def project(tmp_path, home, gh):  # noqa: F811
+    repo = make_repo(tmp_path)
+    (repo / ".jst").mkdir()
+    (repo / ".jst" / "jira-sdlc-tools.local.env").write_text("GITHUB_PAT_TOKEN = fake-pat-token\n")
+    p = Project.objects.create(slug="demo", name="Demo", repo_path=str(repo), jira_key="DEM")
+    sync_project_git(p)
+    sync_project_instances(p)
+    return p
+
+
+def _row(project, key):
+    return Instance.objects.get(project=project, issue_key=key)
+
+
+def _prs(gh, key, *prs, state="OPEN"):  # noqa: F811
+    (gh / f"prs-{key}.json").write_text(json.dumps(list(prs)))
+    path = gh / "state.json"
+    known = json.loads(path.read_text()) if path.exists() else {}
+    known.update({f"{p['slug']}#{p['n']}": state for p in prs if p["repo"] == "." or state != "none"})
+    path.write_text(json.dumps(known))
+
+
+def _pr(repo, n, slug="o/app"):
+    return {"repo": repo, "slug": slug, "n": n, "url": f"https://github.com/{slug}/pull/{n}"}
+
+
+def _approve(instance, outcome="approved"):
+    return Run.objects.create(project=instance.project, kind="reviewer", status="done", outcome=outcome,
+                              marker="APPROVED — looks good" if outcome == "approved" else "CHANGES REQUESTED — no",
+                              checkout_path=instance.worktree_path, issue_key=instance.issue_key, instance=instance,
+                              finished=timezone.now())
+
+
+def _merges(gh):  # noqa: F811
+    log = gh / "log"
+    return [line.split()[2] + " " + line.split()[4] for line in (log.read_text() if log.exists() else "").splitlines()
+            if line.startswith("pr merge")]
+
+
+def _land(instance):
+    landing = queue_landing(instance, by="s")
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    return landing
+
+
+@pytest.mark.django_db
+def test_an_approved_issue_is_merged_with_a_merge_commit_and_its_steps_are_recorded(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    (gh / "tip").write_text("a" * 40)
+    landing = _land(one)
+    assert landing.status == "done", landing.error
+    assert landing.merged == ["https://github.com/o/app/pull/11"]
+    assert [s["step"] for s in landing.steps] == ["gate", "merge", "gate"]
+    assert landing.tips == [{"repo": ".", "slug": "o/app", "base": "development", "sha": "a" * 40}]
+    log = (gh / "log").read_text()
+    assert "pr merge 11 -R o/app --merge token" in log and "NO-TOKEN" not in log  # gh.sh gave it the PAT
+    assert [e.type for e in Event.objects.filter(subject_type="Landing")] == [
+        "landing.queued", "landing.started", "landing.finished"]
+
+
+@pytest.mark.django_db
+def test_two_approved_issues_land_in_order_and_the_second_says_it_waits(project, gh):  # noqa: F811
+    one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _prs(gh, "DEM-2", _pr(".", 12))
+    _approve(one), _approve(two)
+    first, second = queue_landing(one, by="s"), queue_landing(two, by="s")
+    assert landings.landing_payload(second)["after"] == ["DEM-1"]
+    assert Event.objects.get(type="landing.queued", subject_id=second.pk).payload["after"] == ["DEM-1"]
+    with pytest.raises(LandingRefused, match="already queued"):
+        queue_landing(one, by="s")
+    run_landing(first.pk)
+    assert landings.landing_payload(Landing.objects.get(pk=second.pk))["after"] == []
+    run_landing(second.pk)
+    assert _merges(gh) == ["11 o/app", "12 o/app"]
+    assert set(Landing.objects.values_list("status", flat=True)) == {"done"}
+
+
+@pytest.mark.django_db
+def test_a_failed_merge_stops_the_landing_with_its_reason(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    (gh / "fail-merge-o_app-11").touch()
+    landing = _land(one)
+    assert landing.status == "failed"
+    assert landing.error == ("gh pr merge o/app#11 failed: GraphQL: Pull request is not mergeable: "
+                             "the base branch policy prohibits the merge")
+    assert landing.merged == [] and landing.steps[-1]["ok"] is False and landing.tips == []
+
+
+@pytest.mark.django_db
+def test_with_member_repos_the_reviewer_lands_them_and_its_landing_pr_merges_last(project, gh, monkeypatch):  # noqa: F811
+    one = _row(project, "DEM-1")
+    web, root = _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws")
+    _prs(gh, "DEM-1", web, root, state="none")
+    state = json.loads((gh / "state.json").read_text())
+    state.update({"o/web#5": "OPEN"})
+    state.pop("o/ws#9", None)
+    (gh / "state.json").write_text(json.dumps(state))
+    _approve(one)
+    waited = []
+
+    def reviewer_lands(run, beat):  # what the reviewer does: repos.sh land opens the landing PR; it approves it
+        waited.append((run.kind, run.note, run.checkout_path))
+        known = json.loads((gh / "state.json").read_text())
+        known["o/ws#9"] = "OPEN"
+        (gh / "state.json").write_text(json.dumps(known))
+        Run.objects.filter(pk=run.pk).update(status="done", outcome="approved", marker="APPROVED — landing ready",
+                                             finished=timezone.now())
+        run.refresh_from_db()
+        return run
+
+    monkeypatch.setattr(landings, "wait_run", reviewer_lands)
+    landing = _land(one)
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["5 o/web", "9 o/ws"]  # the member first, then the landing PR
+    assert [s["step"] for s in landing.steps] == ["gate", "merge", "gate", "review", "review", "gate", "merge", "gate"]
+    (kind, note, path), = waited
+    assert kind == "reviewer" and path == one.worktree_path and "the app merges it" in note
+    assert landing.review_run.requested_by == f"landing {landing.pk}"
+    assert {t["repo"] for t in landing.tips} == {".", "web"}
+
+
+@pytest.mark.django_db
+def test_a_reviewer_that_doesnt_approve_the_landing_stops_it(project, gh, monkeypatch):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"), state="none")
+    (gh / "state.json").write_text(json.dumps({"o/web#5": "MERGED"}))  # merged by hand already: phase land
+    _approve(one)
+
+    def rejects(run, beat):
+        Run.objects.filter(pk=run.pk).update(status="done", outcome="changes_requested",
+                                             marker="CHANGES REQUESTED — web isn't on development",
+                                             finished=timezone.now())
+        run.refresh_from_db()
+        return run
+
+    monkeypatch.setattr(landings, "wait_run", rejects)
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == []
+    assert landing.error.endswith("CHANGES REQUESTED — web isn't on development")
+
+
+@pytest.mark.django_db
+def test_gates_stop_is_the_landings_reason(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11), state="none")
+    (gh / "state.json").write_text("{}")
+    _approve(one)
+    landing = _land(one)
+    assert landing.status == "failed" and landing.error == "repos.sh gate stops the landing (none): no PR"
+
+
+@pytest.mark.django_db
+def test_merge_needs_an_approved_review_and_a_free_worktree(project, gh, staff):  # noqa: F811
+    one = _row(project, "DEM-1")
+    with pytest.raises(LandingRefused, match="hasn't run"):
+        queue_landing(one, by="s")
+    _approve(one, "changes_requested")
+    with pytest.raises(LandingRefused, match="isn't APPROVED"):
+        queue_landing(one, by="s")
+    executor = Run.objects.create(project=project, kind="executor", status="running", checkout_path=one.worktree_path)
+    with pytest.raises(LandingRefused, match="executor run is running"):
+        queue_landing(one, by="s")
+    Run.objects.filter(pk=executor.pk).update(status="done")
+    _approve(one)  # the reviewer, after the executor's fix
+    base = f"/api/v1/projects/demo/instances/{one.pk}"
+    assert staff.post(f"{base}/landings/", {}, format="json").status_code == 201
+    listed = staff.get("/api/v1/projects/demo/instances/").json()["instances"]
+    row = next(i for i in listed if i["issue_key"] == "DEM-1")
+    assert row["last_landing"]["status"] == "queued" and row["landing_refusal"] == ""
+    again = staff.post(f"{base}/landings/", {}, format="json")
+    assert again.status_code == 409 and "already queued" in again.json()["error"]
+    queued = Landing.objects.get()
+    assert staff.post(f"/api/v1/projects/demo/landings/{queued.pk}/cancel/", {}, format="json").status_code == 200
+    assert Landing.objects.get().status == "cancelled"
+    assert run_landing(queued.pk)["skipped"] == "not queued"
+    with pytest.raises(LandingRefused, match="only a queued one"):
+        cancel_landing(Landing.objects.get(), by="s")
+
+
+@pytest.mark.django_db
+def test_an_executor_run_since_the_approval_refuses_merge_until_the_reviewer_runs_again(project, gh, staff):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review = _approve(one)
+    refresh = Run.objects.create(project=project, kind="executor", status="done", checkout_path=one.worktree_path,
+                                 finished=timezone.now())  # e.g. the row's Refresh, once another issue landed
+    with pytest.raises(LandingRefused, match=f"an executor run since the approval \\(run {refresh.pk}, after reviewer "
+                                             f"run {review.pk}\\): re-run the reviewer"):
+        queue_landing(one, by="s")
+    base = f"/api/v1/projects/demo/instances/{one.pk}"
+    refused = staff.post(f"{base}/landings/", {}, format="json")
+    assert refused.status_code == 409 and "re-run the reviewer" in refused.json()["error"]
+    assert "re-run the reviewer" in merge_check(one)["refusal"]
+
+    # Queued after a new approval, then refreshed before it starts: land() refuses, nothing is merged.
+    _approve(one)
+    landing = queue_landing(one, by="s")
+    Run.objects.create(project=project, kind="executor", status="done", checkout_path=one.worktree_path,
+                       finished=timezone.now())
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed" and _merges(gh) == []
+    assert landing.error.startswith("not merged: an executor run since the approval")
+
+    # A failed executor run counts too: it may have pushed before it failed.
+    _approve(one)
+    Run.objects.create(project=project, kind="executor", status="failed", checkout_path=one.worktree_path,
+                       finished=timezone.now())
+    with pytest.raises(LandingRefused, match="re-run the reviewer"):
+        queue_landing(one, by="s")
+    _approve(one)
+    assert _land(one).status == "done"
+
+
+@pytest.mark.django_db
+def test_an_issue_with_sub_tasks_isnt_merged_from_the_app(project, gh, staff):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _approve(one)  # the reviewer's M-ALL-APPROVED verdict starts APPROVED too
+    JiraIssue.objects.create(project=project, key="DEM-9", type="Sub-task", parent_key="DEM-1")
+    with pytest.raises(LandingRefused, match="DEM-1 has sub-tasks: landing a multistep issue from the app isn't "
+                                             "designed yet"):
+        queue_landing(one, by="s")
+    refused = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/landings/", {}, format="json")
+    assert refused.status_code == 409 and "has sub-tasks" in refused.json()["error"]
+    assert Landing.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_a_lost_landing_is_failed_and_no_longer_blocks_the_next(project, gh):  # noqa: F811
+    from core import liveness
+
+    one = _row(project, "DEM-1")
+    _approve(one)
+    stuck = queue_landing(one, by="s")
+    Landing.objects.filter(pk=stuck.pk).update(status="running", started=timezone.now(),
+                                               heartbeat_at=timezone.now() - liveness.RUNNING_LOST_AFTER * 2)
+    assert liveness.sweep(project) == {"landings": [stuck.pk]}
+    stuck.refresh_from_db()
+    assert stuck.status == "failed" and stuck.error.startswith("lost: no heartbeat")
+    assert queue_landing(one, by="s").status == "queued"
+
+
+@pytest.mark.django_db
+def test_the_check_before_a_merge_shows_red_checks_sensitive_paths_and_the_size(project, gh, staff):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    (gh / "checks-o_app-11.json").write_text(json.dumps([
+        {"name": "tests", "state": "FAILURE", "bucket": "fail", "link": "https://ci/1", "workflow": "ci"},
+        {"name": "lint", "state": "SUCCESS", "bucket": "pass", "link": "", "workflow": "ci"},
+        {"name": "e2e", "state": "IN_PROGRESS", "bucket": "pending", "link": "", "workflow": "ci"}]))
+    (gh / "view-o_app-11.json").write_text(json.dumps({
+        "files": [{"path": "stack.d/resources.conf"}, {"path": "src/a.py"}, {"path": ".github/workflows/ci.yml"},
+                  {"path": "stacked.md"}],
+        "additions": 2134, "deletions": 10, "changedFiles": 18, "mergeable": "MERGEABLE", "mergeStateStatus": "UNSTABLE"}))
+    check = staff.get(f"/api/v1/projects/demo/instances/{one.pk}/merge-check/").json()
+    assert check["error"] == "" and check["refusal"] == "" and check["phase"] == "review"
+    assert check["review"]["outcome"] == "approved"
+    (pr,) = check["prs"]
+    assert pr["number"] == 11 and pr["checks"]["counts"] == {"pass": 1, "fail": 1, "pending": 1, "skipping": 0, "cancel": 0}
+    assert pr["checks"]["failing"] == [{"name": "tests", "workflow": "ci", "link": "https://ci/1"}]
+    assert pr["sensitive"] == ["stack.d/resources.conf", ".github/workflows/ci.yml"]
+    assert (pr["additions"], pr["deletions"], pr["changed_files"]) == (2134, 10, 18)
+    assert pr["files_complete"] is False  # 4 of 18 listed: a sensitive one could be among the rest
+    # No checks at all is an empty list, not an error.
+    (gh / "checks-o_app-11.json").unlink()
+    assert merge_check(one)["prs"][0]["checks"] == {"error": "", "counts": dict.fromkeys(landings.CHECK_BUCKETS, 0),
+                                                    "failing": [], "total": 0}
+
+
+def _commit_on_development(project):
+    _git(project.repo_path, *GIT, "commit", "-q", "--allow-empty", "-m", "DEM-1 landed")
+    return subprocess.run(["git", "-C", project.repo_path, "rev-parse", "development"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
+@pytest.mark.django_db
+def test_after_a_landing_the_other_worktrees_show_behind_until_they_merge_it(project, gh, staff):  # noqa: F811
+    one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    tip = _commit_on_development(project)  # what the merge left on development
+    (gh / "tip").write_text(tip)
+    assert _land(one).status == "done"
+    assert behind(two) == [{"repo": ".", "base": "development", "key": "DEM-1", "sha": tip}]
+    assert behind(Instance.objects.get(pk=one.pk)) == []  # its own landing doesn't count
+    listed = {i["issue_key"]: i for i in staff.get("/api/v1/projects/demo/instances/").json()["instances"]}
+    assert listed["DEM-2"]["behind"][0]["key"] == "DEM-1" and listed["DEM-1"]["behind"] == []
+    _git(two.worktree_path, *GIT, "merge", "-q", "--no-edit", "development")  # an executor run's refresh
+    assert behind(two) == []
+    # A tip the worktree never fetched is behind too.
+    (gh / "tip").write_text("f" * 40)
+    Landing.objects.filter(status="done").update(tips=[{"repo": ".", "slug": "o/app", "base": "development",
+                                                        "sha": "f" * 40}])
+    assert behind(two)[0]["sha"] == "f" * 40
+
+
+@pytest.mark.django_db
+def test_waiting_for_the_reviewer_beats_until_it_ends(project, monkeypatch):
+    one = _row(project, "DEM-1")
+    run = Run.objects.create(project=project, kind="reviewer", status="running", checkout_path=one.worktree_path)
+    monkeypatch.setattr(landings, "WAIT_POLL_S", 0)
+    beats = []
+
+    def beat():  # the run ends after the landing's third beat
+        beats.append(1)
+        if len(beats) == 3:
+            Run.objects.filter(pk=run.pk).update(status="failed", error="exit 1", finished=timezone.now())
+        return True
+
+    assert landings.wait_run(run, beat).status == "failed" and len(beats) == 3
+    Run.objects.filter(pk=run.pk).update(status="running", finished=None)
+    with pytest.raises(landings.LandingError, match="ended elsewhere"):
+        landings.wait_run(run, lambda: False)  # the landing was found lost: it stops waiting

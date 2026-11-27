@@ -3,7 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
-import type { Instance, InstanceOp, Instances, Project } from "../../api/types";
+import type { Instance, InstanceOp, Instances, Landing, MergeCheck, Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
 
@@ -27,6 +27,9 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   refreshInstances: vi.fn(),
   requestInstanceOp: vi.fn(),
   getInstanceOpLog: vi.fn(),
+  getMergeCheck: vi.fn(),
+  requestLanding: vi.fn(),
+  cancelLanding: vi.fn(),
 }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
@@ -44,6 +47,7 @@ import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { PROFILES, PROJECT_PROFILES } from "../../test/profiles";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
+import { REFRESH_NOTE } from "./landingState";
 
 const PROJECT = {
   id: 1, slug: "cta", name: "Chess trainer", repo_path: "/p/cta", jira_key: "CTA", jira_url: "", statuses: [], kind: "single",
@@ -57,7 +61,8 @@ const instance = (over: Partial<Instance>): Instance => ({
   id: 1, kind: "issue", worktree_path: "/w/worktree-CTA-1", branch: "feature/CTA-1-a", issue_key: "CTA-1", n: 47,
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
-  last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null, ...over,
+  last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null,
+  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], ...over,
 });
 
 const executorRun = (over: Partial<SetupRun>): SetupRun => ({
@@ -374,6 +379,94 @@ describe("the Instances tab", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Review it" }));
     expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "", "reviewer", null);
     await expectNoAxeViolations(screen.getByTestId("instance-CTA-1-review"));
+  });
+
+  describe("merging through the landing queue (JSW-21)", () => {
+    const approved = executorRun({ id: 40, kind: "reviewer", outcome: "approved", marker: "APPROVED — ready to merge" });
+    const landing = (over: Partial<Landing>): Landing => ({
+      id: 5, issue_key: "CTA-1", status: "queued", requested_by: "s", created: "2026-11-26T09:00:00Z", started: null, finished: null,
+      steps: [], merged: [], tips: [], review_run: null, error: "", after: [], ...over,
+    });
+    const CHECK: MergeCheck = {
+      refusal: "", review: approved, phase: "review", reason: "PR #11 open", error: "",
+      prs: [{
+        repo: ".", slug: "o/cta", number: 11, url: "https://github.com/o/cta/pull/11", base: "development", error: "",
+        checks: { error: "", counts: { pass: 3, fail: 1, pending: 0, skipping: 0, cancel: 0 }, total: 4,
+          failing: [{ name: "tests", workflow: "ci", link: "https://ci/1" }] },
+        additions: 2134, deletions: 10, changed_files: 18, sensitive: ["stack.d/resources.conf"], files_listed: 18, files_complete: true,
+        mergeable: "MERGEABLE", merge_state: "UNSTABLE",
+      }],
+    };
+    const withRow = (over: Partial<Instance>) => ({ ...INSTANCES, instances: [instance(over), ...INSTANCES.instances.slice(1)] });
+
+    it("shows what the gate will check before a merge, and queues the landing once confirmed", async () => {
+      setUp(true, withRow({ last_review: approved, landing_refusal: "" }));
+      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+      vi.mocked(workspace.getMergeCheck).mockResolvedValue(CHECK);
+      vi.mocked(workspace.requestLanding).mockResolvedValue(landing({}));
+      renderApp("/projects/cta/instances");
+      await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+      const check = await screen.findByTestId("instance-CTA-1-merge-check");
+      expect(workspace.getMergeCheck).toHaveBeenCalledWith("cta", 1);
+      expect(within(check).getByTestId("instance-CTA-1-merge-check-verdict")).toHaveTextContent("APPROVED — ready to merge");
+      expect(within(check).getByTestId("instance-CTA-1-merge-check-pr-11-checks")).toHaveTextContent("Checks: 3 passed, 1 failed, 0 pending");
+      expect(within(check).getByTestId("instance-CTA-1-merge-check-pr-11-red")).toHaveTextContent("ci / tests");
+      expect(within(check).getByTestId("instance-CTA-1-merge-check-pr-11-sensitive")).toHaveTextContent("stack.d/resources.conf");
+      expect(within(check).getByTestId("instance-CTA-1-merge-check-pr-11-size")).toHaveTextContent("+2,134 −10 · 18 files");
+      await expectNoAxeViolations(screen.getByTestId("instance-CTA-1-merge"));
+
+      await userEvent.click(screen.getByRole("button", { name: "Merge…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Merge CTA-1?" });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Merge…" }));
+      expect(workspace.requestLanding).toHaveBeenCalledWith("cta", 1);
+    });
+
+    it("says why Merge waits, without a verdict to merge on", async () => {
+      setUp(true);
+      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+      renderApp("/projects/cta/instances");
+      await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+      expect(await screen.findByTestId("instance-CTA-1-merge-not-approved")).toHaveTextContent("APPROVED");
+      expect(screen.queryByRole("button", { name: "Merge…" })).not.toBeInTheDocument();
+      expect(workspace.getMergeCheck).not.toHaveBeenCalled();
+    });
+
+    it("shows a queued landing waiting for the ones before it, and cancels it", async () => {
+      setUp(true, withRow({ last_review: approved, last_landing: landing({ after: ["CTA-9"] }) }));
+      vi.mocked(workspace.cancelLanding).mockResolvedValue(landing({ status: "cancelled" }));
+      renderApp("/projects/cta/instances");
+      expect(await screen.findByTestId("instance-CTA-1-landing-live")).toHaveTextContent("Landing queued");
+      expect(screen.getByTestId("instance-CTA-1-merge-landing-line")).toHaveTextContent("Lands after CTA-9");
+      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+      await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+      await userEvent.click(await screen.findByRole("button", { name: "Cancel the landing" }));
+      expect(workspace.cancelLanding).toHaveBeenCalledWith("cta", 5);
+    });
+
+    it("shows where a landing stopped, and what it merged", async () => {
+      setUp(false, withRow({ last_review: approved, last_landing: landing({
+        status: "failed", finished: "2026-11-26T09:05:00Z", merged: ["https://github.com/o/web/pull/5"],
+        error: "the reviewer didn't approve the landing (run 41): CHANGES REQUESTED — web isn't on development",
+        steps: [{ step: "gate", ok: true, detail: "review: member PRs open", at: "" }, { step: "merge", ok: true, detail: "o/web#5 merged into development", at: "" }],
+      }) }));
+      renderApp("/projects/cta/instances");
+      expect(await screen.findByTestId("instance-CTA-1-merge-landing-error")).toHaveTextContent("CHANGES REQUESTED — web isn't on development");
+      expect(screen.getByTestId("instance-CTA-1-merge-landing-merged")).toHaveTextContent("o/web/pull/5");
+      expect(screen.getByTestId("instance-CTA-1-merge-landing-steps")).toHaveTextContent("merge: o/web#5 merged into development");
+    });
+
+    it("says a worktree is behind once another issue landed, and refreshes it with an executor run", async () => {
+      setUp(true, withRow({ behind: [{ repo: ".", base: "development", key: "CTA-9", sha: "abcdef0123456789abcdef0123456789abcdef01" }] }));
+      vi.mocked(setupApi.requestExecutorRun).mockResolvedValue(executorRun({ status: "queued" }));
+      renderApp("/projects/cta/instances");
+      expect(await screen.findByTestId("instance-CTA-1-behind-badge")).toHaveTextContent("Behind its base");
+      const alert = screen.getByTestId("instance-CTA-1-merge-behind");
+      expect(alert).toHaveTextContent("doesn't contain development since CTA-9 landed: abcdef0");
+      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+      await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+      await userEvent.click(await within(alert).findByRole("button", { name: "Refresh it with an executor run" }));
+      expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, REFRESH_NOTE);
+    });
   });
 
   it("shows each run's worker profile and its cost, and old runs on the default model (JSW-20)", async () => {

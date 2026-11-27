@@ -8,6 +8,9 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action}`` | staff | start, stop or tear down (slice 5b): 201 with the op, 409 with the reason it can't now |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?, profile?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
+| ``GET projects/<slug>/instances/<id>/merge-check/`` | anyone | before a Merge (JSW-21): the reviewer's verdict, ``repos.sh gate``'s phase, each open PR's checks, sensitive paths and size, read live from GitHub |
+| ``GET/POST projects/<slug>/instances/<id>/landings/`` | anyone / staff | the issue's landings; queue one (Merge): 201, or 409 with the reason it can't now |
+| ``POST projects/<slug>/landings/<id>/cancel/`` | staff | cancel a queued landing: 200, or 409 once it has started |
 | ``GET/POST projects/<slug>/assigner/`` ``{request, profile?}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
@@ -29,12 +32,13 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Commit, Conversation, Event, Instance, InstanceOp, JiraIssue, Project
+from .models import Commit, Conversation, Event, Instance, InstanceOp, JiraIssue, Landing, Project
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
+from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
 from . import profiles
@@ -183,6 +187,40 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         except ReviewError as exc:
             return Response({"error": str(exc), "reason": exc.reason}, status=exc.status)
         return Response(issue, status=201 if posted else 200)
+
+    @action(detail=True, methods=["get"], url_path=r"instances/(?P<instance_id>[0-9]+)/merge-check")
+    def instance_merge_check(self, request, slug=None, instance_id=None):
+        instance = get_object_or_404(Instance, project=self.get_object(), pk=instance_id)
+        return Response(merge_check(instance))
+
+    @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/landings",
+            authentication_classes=[SessionAuthentication])
+    def instance_landings(self, request, slug=None, instance_id=None):
+        project = self.get_object()
+        instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        if request.method == "GET":
+            landings = project.landings.filter(worktree_path=instance.worktree_path).order_by("-created")
+            return Response({"latest": landing_payload(landings.first()),
+                             "history": [landing_payload(landing) for landing in landings[:10]]})
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        try:
+            landing = queue_landing(instance, by=request.user.get_username())
+        except LandingRefused as exc:
+            return Response({"error": str(exc)}, status=409)
+        return Response(landing_payload(landing), status=201)
+
+    @action(detail=True, methods=["post"], url_path=r"landings/(?P<landing_id>[0-9]+)/cancel",
+            authentication_classes=[SessionAuthentication])
+    def landing_cancel(self, request, slug=None, landing_id=None):
+        project = self.get_object()
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        landing = get_object_or_404(Landing, project=project, pk=landing_id)
+        try:
+            return Response(landing_payload(cancel_landing(landing, by=request.user.get_username())))
+        except LandingRefused as exc:
+            return Response({"error": str(exc)}, status=409)
 
     @action(detail=True, methods=["get"], url_path=r"instances/(?P<instance_id>[0-9]+)/ops/(?P<op_id>[0-9]+)/log")
     def instance_op_log(self, request, slug=None, instance_id=None, op_id=None):
