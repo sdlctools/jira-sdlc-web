@@ -208,8 +208,9 @@ def test_runs_on_another_worktree_and_the_assigner_are_refused(demo, be_instance
     be_instance(own.worktree_path, n=own.n)
     for kind in ("executor", "reviewer"):
         _refused(staff.post(f"/api/v1/projects/demo/instances/{other.pk}/runs/", {"kind": kind}, format="json"))
-    _refused(staff.post("/api/v1/projects/demo/assigner/", {"request": "plan it"}, format="json"),
-             words="doesn't run the assigner")
+    for request in ("plan it", ""):  # refused before the request is checked
+        _refused(staff.post("/api/v1/projects/demo/assigner/", {"request": request}, format="json"),
+                 words="doesn't run the assigner")
     _refused(staff.post("/api/v1/projects/demo/setup/runs/", {"kind": "survey"}, format="json"))
     assert not Run.objects.exists()
     assert queue_executor(own, by="s").checkout_path == own.worktree_path  # its own: queued
@@ -226,6 +227,7 @@ def test_cancel_revise_and_answer_on_another_worktrees_run_are_refused(demo, be_
                                 expires_at=timezone.now() + timedelta(hours=1))
     be_instance(own.worktree_path, n=own.n)
     _refused(staff.post(f"/api/v1/projects/demo/runs/{done.pk}/revise/", {"note": "again"}, format="json"))
+    _refused(staff.post(f"/api/v1/projects/demo/runs/{done.pk}/revise/", {"note": ""}, format="json"))  # before its checks
     _refused(staff.post(f"/api/v1/projects/demo/runs/{running.pk}/cancel/", {}, format="json"))
     _refused(staff.post(f"/api/v1/projects/demo/runs/{running.pk}/asks/{ask.pk}/answer/", {"allow": True},
                         format="json"))

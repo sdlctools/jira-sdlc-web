@@ -199,6 +199,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
 
 def queue_assigner(project: Project, *, by: str, request: str, profile=None) -> Run:
     """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees."""
+    instance_guard.check(instance_guard.assigner_refusal())  # first: an instance says so before anything else (JSW-29)
     if not (request or "").strip():
         raise RunRefused("say what to plan")
     return queue_run(project, "assigner", by=by, note=request, profile=profile)
@@ -209,6 +210,7 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
     the issue's key comes from its branch."""
     if kind not in WORKTREE_KINDS:
         raise RunRefused(f"kind must be one of {', '.join(WORKTREE_KINDS)}")
+    instance_guard.check(instance_guard.instance_refusal(instance))  # before the row's own refusals (JSW-29)
     if instance.retired:
         raise RunRefused(instance.retired_refusal)
     if instance.state == "stale":
@@ -218,6 +220,7 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
 
 def queue_revision(run: Run, *, by: str, note: str) -> Run:
     """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile."""
+    instance_guard.check(instance_guard.run_refusal(run))  # before the run's own refusals (JSW-29)
     if run.status not in REVISABLE or not run.session_id:
         raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
     if not (note or "").strip():
