@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0031_agent_sessions'),
+        ('core', '0032_outbox_contract_and_run_report'),
     ]
 
     operations = [

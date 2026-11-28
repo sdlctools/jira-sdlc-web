@@ -7,6 +7,7 @@ from .auth_views import LoginView, LogoutView, SessionView
 from .credential_views import CredentialProfilesView, CredentialProfileView
 from .price_views import PricesView
 from .profile_views import ProfilesView, ProfileView
+from .stream_views import EventsStream, RunDetail, RunStream
 from .views import (
     ActiveView,
     CommitViewSet,
@@ -49,5 +50,9 @@ urlpatterns = [
     path("agent/lead-seat/", LeadSeatView.as_view(), name="agent-lead-seat"),
     path("setup-runs/<int:run_id>/asks/", RunAsksView.as_view(), name="run-asks"),
     path("setup-runs/<int:run_id>/asks/<int:ask_id>/", RunAskView.as_view(), name="run-ask"),
+    # The live reads (JSW-42), before the router's events/<pk>/.
+    path("events/stream/", EventsStream.as_view(), name="events-stream"),
+    path("runs/<int:run_id>/", RunDetail.as_view(), name="run-detail"),
+    path("runs/<int:run_id>/stream/", RunStream.as_view(), name="run-stream"),
     path("", include(router.urls)),
 ]

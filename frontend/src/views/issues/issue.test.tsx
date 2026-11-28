@@ -49,6 +49,7 @@ import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { baseRow, grant, grantsPayload, mergeConflicts, mergeGrant, NO_MERGE } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
+import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { ISSUE_POLL_MS } from "./IssueMain";
 import { RUN_DEFAULTS } from "../../test/runs";
 
@@ -478,6 +479,30 @@ describe("the issue view", () => {
     expect(vi.mocked(workspace.getIssueWork).mock.calls.length).toBeGreaterThan(calls);
   });
 
+  it("reads again on the issue's events, and doesn't poll while the event stream is up (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    // Counted below: the earlier tests' calls don't count.
+    vi.mocked(workspace.getIssueWork).mockClear();
+    vi.mocked(workspace.getActiveIssues).mockClear();
+    setUp(true, { ...LIVE, live: "running", running: true });
+    renderApp("/issues/JSW-20");
+    await waitFor(() => expect(screen.getByTestId("issue-live")).toHaveTextContent("Running"));
+    const stream = openEventStream();
+    await waitFor(() => expect(workspace.getIssueWork).toHaveBeenCalledTimes(2));  // the stream came up: read once
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ISSUE_POLL_MS * 10);
+    });
+    expect(workspace.getIssueWork).toHaveBeenCalledTimes(2);
+    stream.send(appEvent({ type: "run.finished", issue_key: "JSW-21", project_slug: "jsw" }));  // another issue's
+    await act(async () => undefined);
+    expect(workspace.getIssueWork).toHaveBeenCalledTimes(2);
+    vi.mocked(workspace.getIssueWork).mockResolvedValue({ ...LIVE, live: "", running: false });
+    stream.send(appEvent({ type: "run.finished", issue_key: "JSW-20", project_slug: "jsw", subject_type: "Run" }));
+    await waitFor(() => expect(workspace.getIssueWork).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.queryByText("Running")).not.toBeInTheDocument());
+  });
+
   it("shows the description as the review screen does", async () => {
     setUp(false, WIPED);
     vi.mocked(reviewApi.getIssueReview).mockResolvedValue({
@@ -546,6 +571,29 @@ describe("the Active page", () => {
     expect(within(rest).getByTestId("active-rest-merge-JSW-29-pair-JSW-30")).toHaveTextContent("Conflicts with JSW-30 in stack");
     expect(within(rest).getByTestId("active-rest-merge-JSW-30-pair-JSW-29")).toHaveTextContent("Conflicts with JSW-29 in stack");
     await expectNoAxeViolations(waiting);
+  });
+
+  it("reads again when work in flight moves, and doesn't poll while the event stream is up (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    // Counted below: the earlier tests' calls don't count.
+    vi.mocked(workspace.getIssueWork).mockClear();
+    vi.mocked(workspace.getActiveIssues).mockClear();
+    signIn(false);
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue({ live: true, rows: [active({})] });
+    renderApp("/active");
+    await screen.findByTestId("active-rest-link-JSW-20");
+    const stream = openEventStream();
+    await waitFor(() => expect(workspace.getActiveIssues).toHaveBeenCalledTimes(2));  // the stream came up: read once
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ISSUE_POLL_MS * 10);
+    });
+    expect(workspace.getActiveIssues).toHaveBeenCalledTimes(2);
+    stream.send(appEvent({ type: "backlog_item.added", project_slug: "jsw" }));  // not work in flight
+    await act(async () => undefined);
+    expect(workspace.getActiveIssues).toHaveBeenCalledTimes(2);
+    stream.send(appEvent({ type: "landing.finished", project_slug: "pgn", issue_key: "PGN-4" }));  // any project's
+    await waitFor(() => expect(workspace.getActiveIssues).toHaveBeenCalledTimes(3));
   });
 
   it("reads right to left in Hebrew, the keys left to right", async () => {

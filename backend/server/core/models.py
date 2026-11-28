@@ -678,6 +678,10 @@ class Run(models.Model):
         default=dict, blank=True,
         help_text="its requests' tokens, read once from its stream at its end (JSW-38, core.run_costs): the model, the "
                   "turns, the first and last request's usage, the session's size, the last request's time and source")
+    report = models.TextField(blank=True, help_text="the skill's final result text, kept at its end (JSW-42)")
+    prs = models.JSONField(
+        default=list, blank=True,
+        help_text="the pull requests its report lists, kept at its end (JSW-42): [{url, slug, number}], in order")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -1058,6 +1062,9 @@ class Event(models.Model):
 
     type = models.CharField(max_length=60, db_index=True)
     project = models.ForeignKey(Project, on_delete=models.PROTECT, null=True, blank=True, related_name="events")
+    issue_key = models.CharField(
+        max_length=40, blank=True, db_index=True,
+        help_text="the issue it is about (events/?issue=, JSW-42): its subject's, or its payload's key; blank = none")
     subject_type = models.CharField(max_length=30)
     subject_id = models.BigIntegerField()
     payload = models.JSONField(default=dict, blank=True)

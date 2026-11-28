@@ -41,7 +41,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Commit, Conversation, Event, Grant, Instance, InstanceOp, JiraIssue, Landing, Project, ToolRule
+from .models import Commit, Conversation, Grant, Instance, InstanceOp, JiraIssue, Landing, Project, ToolRule
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .backlog_views import ProjectBacklogActions
@@ -50,7 +50,7 @@ from .actors import AUTH, actor_allows, actor_name, actor_of
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
-from . import conflicts, grants, merge_policy, merge_screen, resolutions, tool_rules
+from . import conflicts, events, grants, merge_policy, merge_screen, resolutions, tool_rules
 from .issue_work import active_issues, issue_work, project_of
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
@@ -533,25 +533,28 @@ class OverviewView(APIView):
 
 
 class EventViewSet(viewsets.ReadOnlyModelViewSet):
-    """Events after a cursor; ``?wait=N`` (0-60 s) long-polls until one exists (ControlFreak's)."""
+    """The outbox (``docs/events.md``, JSW-42): events after a cursor (``after=<id>``), filtered as
+    ``core.events.filtered`` reads them (``project``, ``issue``, ``subject``, ``types``, ``include=sync``).
+
+    ``?wait=N`` (0-60 s) holds the answer until one matches or N seconds pass: it waits on ``LISTEN jsw_events``
+    (``core.events.Listener``), so it answers as soon as the event's transaction commits, from any process. The
+    stream of the same events is ``events/stream`` (``core.stream_views``)."""
 
     serializer_class = EventSerializer
 
     def get_queryset(self):
-        qs = Event.objects.all().order_by("id")
         params = self.request.query_params
-        if params.get("project"):
-            qs = qs.filter(project__slug=params["project"])
-        after = params.get("after")
-        if after is not None:
-            try:
-                after_id = int(after)
-            except (TypeError, ValueError):
-                raise ValidationError({"after": "must be a non-negative integer"}) from None
-            if after_id < 0:
-                raise ValidationError({"after": "must be a non-negative integer"})
-            qs = qs.filter(id__gt=after_id)
-        return qs
+        try:
+            qs = events.filtered(params)
+            after_id = events.cursor_of(params.get("after"))
+        except events.BadFilter as exc:
+            raise ValidationError({exc.field: str(exc)}) from None
+        return qs if after_id is None else qs.filter(id__gt=after_id)
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["X-Events-Version"] = str(events.EVENTS_VERSION)
+        return response
 
     def list(self, request, *args, **kwargs):
         raw = request.query_params.get("wait")
@@ -564,9 +567,12 @@ class EventViewSet(viewsets.ReadOnlyModelViewSet):
         if not 0 <= wait <= 60:
             raise ValidationError({"wait": "must be an integer between 0 and 60"})
         deadline = time.monotonic() + wait
-        while wait and not self.filter_queryset(self.get_queryset()).exists():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(1.0, remaining))
+        if wait:
+            # LISTEN first, then read: an event committed between the two still wakes the wait.
+            with events.Listener() as listener:
+                while not self.filter_queryset(self.get_queryset()).exists():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    listener.wait(remaining)
         return super().list(request, *args, **kwargs)

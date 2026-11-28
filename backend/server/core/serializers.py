@@ -241,6 +241,13 @@ class ConversationSerializer(serializers.ModelSerializer):
 
 
 class EventSerializer(serializers.ModelSerializer):
+    """An event as ``docs/events.md`` gives it: ``project`` its id, ``project_slug`` its slug (null for none)."""
+
+    project_slug = serializers.SerializerMethodField()
+
     class Meta:
         model = Event
-        fields = ["id", "type", "project", "subject_type", "subject_id", "payload", "created"]
+        fields = ["id", "type", "project", "project_slug", "issue_key", "subject_type", "subject_id", "payload", "created"]
+
+    def get_project_slug(self, event) -> str | None:
+        return event.project.slug if event.project_id else None

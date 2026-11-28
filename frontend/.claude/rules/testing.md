@@ -38,7 +38,10 @@ error) and excluded from `tsconfig.app.json`.
   measures text with them. An editor's text is read with `EditorView.findFromDOM(box.closest(".cm-editor"))`, its
   textbox is the content element (`role="textbox"`, `aria-readonly` when read only), not an `<input>`.
 - After each test: unmount, `vi.restoreAllMocks()`, `localStorage.clear()` (the language, the theme, MUI's colour
-  mode), the address back to `/`, the language back to English. So a test that changes any of them needs no cleanup.
+  mode), the address back to `/`, the language back to English, a new event hub, no fake `EventSource`, the tab
+  visible. So a test that changes any of them needs no cleanup.
+- No `EventSource` (jsdom has none): the app's event stream (`api/events.ts`, JSW-42) is never up, so every screen
+  keeps its fallback poll. A test of the live path installs the fake (`eventSource.ts`, below).
 
 ## 3. Helpers — `src/test/`
 
@@ -48,6 +51,7 @@ error) and excluded from `tsconfig.app.json`.
 | `expectNoAxeViolations(context, options?)` (`axe.ts`) | Fails on any WCAG 2.2 A/AA violation in `context`. `color-contrast` and `target-size` are off (jsdom paints and lays out nothing). For a whole page pass `document.documentElement` and `{ enable: PAGE_STRUCTURE_RULES }`. |
 | `stubNarrowViewport()` (`viewport.ts`) | Every `max-width` query answers yes: the shell is under its breakpoint and the sidebar is a drawer. |
 | `stubReducedMotion()` (`reducedMotion.ts`) | `prefers-reduced-motion: reduce` answers yes. |
+| `installEventSource()`, `openEventStream()`, `openStreams()`, `setTabHidden(hidden)`, `appEvent({type, …})` (`eventSource.ts`) | A fake `EventSource` for one test: the tab's one stream (`stream.send(appEvent(…))`, `stream.fail()`), which also carries a followed run's lines (`runs=` in its URL; `send({run, line, offset, entries}, { event: "line" })`, `{ event: "run_end" }`); `setTabHidden` hides or shows the tab (the stream closes, and resumes from its last id). With the stream up, or the tab hidden, a screen must not poll: advance the timers and count the API mock's calls (`mockClear()` it first: a module mock's calls outlive `restoreAllMocks`). |
 
 To render one component rather than the app, wrap it in `<AppThemeWithLang>` (and a `MemoryRouter` if it links), as
 `Sidebar.test.tsx` does.

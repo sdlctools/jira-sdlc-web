@@ -228,8 +228,10 @@ def test_an_approved_issue_is_merged_with_a_merge_commit_and_its_steps_are_recor
     # JSW_LANDING for its merge only (JSW-44): gh.sh refuses pr merge without it; no other call has it.
     assert f"pr merge 11 -R o/app --merge token landing={landing.pk}" in log
     assert [line for line in log.splitlines() if "landing=" in line and not line.startswith("pr merge")] == []
+    # Each step is an event too (JSW-42): the tab follows the landing as it goes.
     assert [e.type for e in Event.objects.filter(subject_type="Landing")] == [
-        "landing.queued", "landing.started", "landing.finished"]
+        "landing.queued", "landing.started", *["landing.step"] * 4, "landing.finished"]
+    assert [e.payload["step"] for e in Event.objects.filter(type="landing.step")] == ["gate", "merge", "gate", "conflicts"]
 
 
 @pytest.mark.django_db

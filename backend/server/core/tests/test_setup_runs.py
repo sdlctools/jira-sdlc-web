@@ -125,7 +125,7 @@ def test_the_stream_reads_as_entries_from_an_offset(project, fake_claude):
     path = setup_runs.run_dir(run) / "stream.jsonl"
     with open(path, "a") as f:
         f.write('{"type": "assistant", "message": {"content": [{"type": "text", "text": "mor')
-    assert read_stream(run, first["offset"]) == {"entries": [], "offset": first["offset"], "status": "done"}
+    assert read_stream(run, first["offset"]) == {"entries": [], "offset": first["offset"], "lines": 0, "status": "done"}
 
 
 @pytest.mark.django_db

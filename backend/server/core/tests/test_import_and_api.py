@@ -105,9 +105,9 @@ def test_api_reads(tmp_path, settings):
 def test_emit_needs_a_transaction():
     p = Project.objects.create(slug="p", name="P", repo_path="/p")
     with pytest.raises(RuntimeError):
-        emit("x", p)
+        emit("project.registered", p)
     with transaction.atomic():
-        e = emit("x", p, {"a": 1})
+        e = emit("project.registered", p, {"a": 1})
     assert (e.project_id, e.subject_type, e.payload) == (p.pk, "Project", {"a": 1})
 
 

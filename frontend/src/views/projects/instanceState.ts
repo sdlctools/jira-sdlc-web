@@ -33,3 +33,7 @@ export const isKept = (instance: { state: InstanceState }): instance is { state:
 export const opLive = (op: { status: string } | null) => op !== null && (op.status === "queued" || op.status === "running");
 
 export type When = (v: string) => string;
+
+/** The events that change what an instance's row shows (`docs/events.md`, JSW-42): the rows, their ops, runs, asks,
+ * landings and pauses, grants, the issue's approval. */
+export const INSTANCE_FAMILIES = ["instance.", "instances.", "instance_op.", "run.", "ask.", "landing.", "resolution.", "grant.", "issue."] as const;
