@@ -33,7 +33,7 @@ env:
   # The jira-sdlc plugin whose scripts the backend tests run (JSW_PLUGIN_ROOT): sdlctools/jira-sdlc-tools at
   # the commit the jira-sdlc workspace records for its jira-sdlc-plugin member. Bump it deliberately, with
   # the workspace's pointer, when the app starts relying on a newer script.
-  JSW_PLUGIN_REF: e9fc7a944b5981cbb8d5aa9a4e8de0c29db4dd35  # JSW-32: repos.sh conflicts, the gate's phase=conflict
+  JSW_PLUGIN_REF: 538b5b55bd312851fe8cba55c5cc738cb5d788ee  # JSW-37: credential profiles (_jst_config.sh, the credentials row); re-pin to the plugin PR's merge commit
 
 jobs:
   backend:

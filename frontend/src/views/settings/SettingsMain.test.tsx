@@ -1,0 +1,44 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, within } from "@testing-library/react";
+
+import { renderApp } from "../../test/renderApp";
+
+vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
+vi.mock("../../api/credentialProfiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/credentialProfiles")>()),
+  getCredentialProfiles: vi.fn(),
+}));
+vi.mock("../../api/prices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/prices")>()),
+  getPrices: vi.fn(),
+}));
+import * as authApi from "../../api/auth";
+import * as credentialsApi from "../../api/credentialProfiles";
+import * as pricesApi from "../../api/prices";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: null, own: null });
+  vi.mocked(credentialsApi.getCredentialProfiles).mockResolvedValue({ folder: "", default: "", read_only: "", profiles: [] });
+  vi.mocked(pricesApi.getPrices).mockResolvedValue({
+    models: [], window_k_usd: null, resume_short_max_tokens: 200_000, resume_long_max_tokens: 100_000,
+    resume_defaults: { short: 200_000, long: 100_000 }, window_updated_by: "", window_updated: null,
+  });
+});
+
+/** JSW-37 added Credential profiles and JSW-38 added Prices to the same tab list: neither may drop the other. */
+describe("Settings tabs", () => {
+  it("lists every tab, credential profiles and prices both, in order", async () => {
+    renderApp("/settings/appearance");
+    const tabs = within(await screen.findByTestId("settings-tabs")).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Appearance", "Worker profiles", "Credential profiles", "Prices"]);
+  });
+
+  it.each([
+    ["/settings/credentials", "Credential profiles"],
+    ["/settings/prices", "Prices"],
+  ])("%s selects its own tab", async (path, name) => {
+    renderApp(path);
+    expect(await screen.findByRole("tab", { name, selected: true })).toBeInTheDocument();
+  });
+});

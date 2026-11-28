@@ -5,24 +5,29 @@ import Box from "@mui/material/Box";
 import { PanelTabs } from "../../design-system/components/tabs";
 import ScreenHeader from "../shared/ScreenHeader";
 import AppearanceTab from "./AppearanceTab";
+import CredentialProfilesTab from "./CredentialProfilesTab";
 import PricesTab from "./PricesTab";
 import ProfilesTab from "./ProfilesTab";
 import { usePageTitle } from "../main/pageTitle";
 
 /** The tabs of `/settings/<tab>`. Settings is reached from the header's icon (`views/main/Layout.tsx`), not the sidebar. */
-const TABS = ["appearance", "profiles", "prices"] as const;
+const TABS = ["appearance", "profiles", "credentials", "prices"] as const;
 type SettingsTab = (typeof TABS)[number];
 
 /** Each tab's name: its page title and its tab's label. */
 const TAB_TITLE: Record<SettingsTab, string> = {
-  appearance: "nav.settingsAppearance", profiles: "nav.settingsProfiles", prices: "nav.settingsPrices",
+  appearance: "nav.settingsAppearance",
+  profiles: "nav.settingsProfiles",
+  credentials: "nav.settingsCredentials",
+  prices: "nav.settingsPrices",
 };
 
 const isTab = (tab: string | undefined): tab is SettingsTab => TABS.includes(tab as SettingsTab);
 
 /**
  * **Settings**, one tab per segment of `/settings/<tab>`: this device's appearance, the workspace's worker profiles
- * (JSW-20) and its model prices (JSW-38). `/settings` and an unknown tab land on the first.
+ * (JSW-20), the machine's credential profiles (JSW-37, staff) and its model prices (JSW-38). `/settings` and an unknown
+ * tab land on the first.
  */
 export default function SettingsMain() {
   const { t } = useTranslation();
@@ -44,6 +49,7 @@ export default function SettingsMain() {
       />
       {current === "appearance" && <AppearanceTab />}
       {current === "profiles" && <ProfilesTab />}
+      {current === "credentials" && <CredentialProfilesTab />}
       {current === "prices" && <PricesTab />}
     </Box>
   );

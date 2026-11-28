@@ -28,13 +28,15 @@ import WorkflowTrialPanel from "./WorkflowTrialPanel";
 export default function SetupTab({ slug }: { slug: string }) {
   const { t } = useTranslation();
   const staff = useIsStaff();
-  const loaded = useLoad(() => getSetup(slug), `setup:${slug}`);
+  // Bumped when the credentials' source changes (JSW-37): the team file and the local file both moved.
+  const [version, setVersion] = useState(0);
+  const loaded = useLoad(() => getSetup(slug), `setup:${slug}:${version}`);
   if (loaded.loading) return <LoadingLine testId="setup-loading">{t("setup.loading")}</LoadingLine>;
   const setup = loaded.data;
   if (setup === undefined) return <InlineAlert severity="error" testId="setup-error">{t("setup.error")}</InlineAlert>;
   // An instance writes no project's checkout but its own (JSW-29): the steps read as they do without staff, the profiles
   // (the app's own rows) stay editable.
-  return <SetupBody slug={slug} setup={setup} staff={staff && setup.read_only === ""} profilesStaff={staff} />;
+  return <SetupBody slug={slug} setup={setup} staff={staff && setup.read_only === ""} profilesStaff={staff} onReload={() => setVersion((v) => v + 1)} />;
 }
 
 /** Ready to try the workflow: the team file names the key and the four statuses. */
@@ -42,7 +44,7 @@ const trialReady = (team: TeamConfig | null) =>
   team !== null && team.exists && ["PROJECT_KEY", "STATUS_TODO", "STATUS_IN_PROGRESS", "STATUS_IN_REVIEW", "STATUS_DONE"]
     .every((k) => team.values[k as keyof TeamConfig["values"]] !== "");
 
-function SetupBody({ slug, setup, staff, profilesStaff }: { slug: string; setup: Setup; staff: boolean; profilesStaff: boolean }) {
+function SetupBody({ slug, setup, staff, profilesStaff, onReload }: { slug: string; setup: Setup; staff: boolean; profilesStaff: boolean; onReload: () => void }) {
   const { t } = useTranslation();
   // The saved team config, as the form last wrote it: the trial follows it without a reload.
   const [team, setTeam] = useState(setup.team_config);
@@ -67,7 +69,15 @@ function SetupBody({ slug, setup, staff, profilesStaff }: { slug: string; setup:
       ) : (
         <Box sx={{ display: "grid", gap: 3, gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" }, alignItems: "start" }}>
           <TeamConfigForm slug={slug} initial={setup.team_config} branchAction={setup.actions.base_branch} staff={staff} onSaved={setTeam} />
-          <SecretsForm slug={slug} initial={setup.secrets} staff={staff} />
+          <SecretsForm
+            slug={slug}
+            initial={setup.secrets}
+            staff={staff}
+            named={team?.values.JST_CREDENTIALS ?? ""}
+            source={check?.credentials ?? setup.credentials ?? null}
+            offers={setup.credential_offers ?? []}
+            onSource={onReload}
+          />
         </Box>
       )}
       {setup.checkout_present && (

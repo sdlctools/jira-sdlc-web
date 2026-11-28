@@ -7,6 +7,7 @@
 | ``GET projects/<slug>/setup/`` | anyone | the team config, which secrets are set, the latest check |
 | ``PUT projects/<slug>/setup/team-config/`` | staff | write ``.jst/jira-sdlc-tools.env`` |
 | ``POST projects/<slug>/setup/secrets/`` ``{KEY: value}`` | staff | write keys into ``.jst/jira-sdlc-tools.local.env``; answers which keys are set |
+| ``POST projects/<slug>/setup/credentials/`` ``{profile: name}`` or ``{profile: null}`` | staff | run on a credential profile (``JST_CREDENTIALS`` in the team file, the group out of the local file), or back on the project's own; queues a check (JSW-37) |
 | ``GET/POST projects/<slug>/setup/check/`` | anyone / staff | the latest statuscheck; queue a new one |
 | ``GET projects/<slug>/setup/jira-projects/`` | staff | the Jira projects the read credential sees (jst-install 3b) |
 | ``GET projects/<slug>/setup/jira-statuses/?key=K`` | staff | that project's statuses and issue types |
@@ -32,7 +33,7 @@ from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from . import instance_guard, jst_config, registration
+from . import credential_profiles, instance_guard, jst_config, registration
 from .auth_views import object_body_response, staff_required_response
 from .events import emit
 from .jira_board import board_projects, board_statuses
@@ -47,7 +48,7 @@ from .statuscheck import check_payload, plugin_problem, queue_check
 
 def _refused(exc: Exception, status: int = 400) -> Response:
     body = {"error": str(exc)}
-    if isinstance(exc, jst_config.ConfigError) and exc.fields:
+    if isinstance(exc, (jst_config.ConfigError, credential_profiles.ProfileRefused)) and exc.fields:
         body["fields"] = exc.fields
     return Response(body, status=status)
 
@@ -67,6 +68,7 @@ def team_config_payload(project: Project) -> dict:
             "PRODUCTION_BRANCH": project.production_branch,
             **{k: (project.statuses[i] if i < len(project.statuses) else "") for i, k in enumerate(jst_config.STATUS_KEYS)},
             "JST_MEMBERS": project.members,
+            "JIRA_ACCOUNT_URL": project.jira_url, "JST_CREDENTIALS": "",
         },
         "submodules": [m["path"] for m in registration.submodules(project.repo_path)],
         "branches": registration.branches(project.repo_path),
@@ -85,6 +87,11 @@ def setup_payload(project: Project) -> dict:
         "team_config": team_config_payload(project) if present else None,
         "secrets": jst_config.local_env_state(checkout) if present else None,
         "check": check_payload(project.status_checks.order_by("-created").first()),
+        # The credentials row as the latest finished check read it: still shown while a newer check runs (JSW-37).
+        "credentials": credential_profiles.credential_source_of(project),
+        # The complete profiles for the project's GitHub owner: what the credentials step offers (JSW-37).
+        "credential_offers": credential_profiles.offers(credential_profiles.owner_of_remote(registration.origin(checkout)))
+        if present else [],
         "actions": latest_actions(project),
         "runs": latest_runs(project),
         "plugin_problem": plugin_problem(),
@@ -156,6 +163,29 @@ class ProjectSetupActions:
             # The key names only: the event feed is readable without a session.
             emit("project.secrets_written", project, {"by": request.user.get_username(), "keys": written})
         return Response(jst_config.local_env_state(project.repo_path))
+
+    @action(detail=True, methods=["post"], url_path="setup/credentials", authentication_classes=[SessionAuthentication])
+    def credentials(self, request, slug=None):
+        if (refused := _guard(request)) is not None:
+            return refused
+        project = self.get_object()
+        instance_guard.check(instance_guard.project_refusal(project))  # before the checks (JSW-29)
+        name = request.data.get("profile")
+        try:
+            if name is not None:
+                name = credential_profiles.checked_name(name)
+                if not credential_profiles.profile_path(name).is_file():
+                    raise credential_profiles.ProfileRefused(f"no profile {name}", {"profile": "no such profile"})
+            jst_config.set_team_value(project.repo_path, "JST_CREDENTIALS", name)
+            # A key of the group left in the local file would make the project its own source again.
+            removed = jst_config.remove_local_credentials(project.repo_path) if name else []
+        except (jst_config.ConfigError, credential_profiles.ProfileRefused) as exc:
+            return _refused(exc)
+        with transaction.atomic():
+            emit("project.credentials_source_set", project,
+                 {"by": request.user.get_username(), "profile": name, "removed_keys": removed})
+        queue_check(project, by=request.user.get_username())
+        return Response(setup_payload(project))
 
     @action(detail=True, methods=["get", "post"], url_path="setup/check", authentication_classes=[SessionAuthentication])
     def setup_check(self, request, slug=None):

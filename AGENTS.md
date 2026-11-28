@@ -8,8 +8,10 @@ get wrong.
   import and the sync jobs. Never model the issue lifecycle again in Django.
 - **The plugin holds the process logic.** What a skill also decides (a feature's phase, the next
   action) comes from the plugin's scripts (`statuscheck.sh`, `repos.sh gate`), not from Python.
-- **Secrets are write-only.** Never read, print or log `.jst/jira-sdlc-tools.local.env`; learn
-  what you need from statuscheck's rows.
+- **Secrets are write-only.** Never read, print or log `.jst/jira-sdlc-tools.local.env` or a
+  credential profile (`~/.config/jira-sdlc/profiles/`, JSW-37); learn what you need from
+  statuscheck's rows (`credentials` names the source). Tests run on a scratch `XDG_CONFIG_HOME`
+  (`core/tests/conftest.py`), never the machine's profiles.
 - **Every status change emits an Event**, through `core.events.emit`, called last in its
   transaction; never git or a subprocess between `emit` and the commit.
 - **Dagster runs are steps, not lifecycles**: long-lived things are rows with their own state,

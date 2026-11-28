@@ -25,7 +25,8 @@ export const TEAM_KEYS = [
   "STATUS_DONE",
 ] as const;
 export type TeamKey = (typeof TEAM_KEYS)[number];
-export type TeamConfigValues = Record<TeamKey, string> & { JST_MEMBERS: string[] };
+/** Optional: left out, the file keeps its line (JSW-37: the site is the project's; the profile it runs on). */
+export type TeamConfigValues = Record<TeamKey, string> & { JST_MEMBERS: string[]; JIRA_ACCOUNT_URL?: string; JST_CREDENTIALS?: string };
 
 /** The local file's keys (`.jst/jira-sdlc-tools.local.env`), in the form's order. */
 export const LOCAL_KEYS = [
@@ -78,7 +79,18 @@ export type Secrets = {
   ignored: boolean;
   tracked: boolean;
   keys: { key: LocalKey; state: SecretState; secret: boolean }[];
+  /** How much of the credential group the file sets: any of it makes the file their source, and then all seven. */
+  credential_group: "none" | "all" | "partial";
 };
+
+/** statuscheck's `credentials` row (JSW-37): where the project's credentials come from, never a value. */
+export type CredentialSource =
+  | { source: "project"; profile: null; detail: string }
+  | { source: "profile"; profile: string; path: string; via: string; owners: string[]; detail: string }
+  | { source: "error"; profile: string | null; detail: string; remedy: string };
+
+/** A complete profile whose owners include the project's GitHub owner. */
+export type CredentialOffer = { name: string; owners: string[]; default: boolean; private: boolean };
 
 export type CheckRowStatus = "OK" | "FAIL" | "WARN" | "INFO";
 export type CheckRow = { name: string; status: CheckRowStatus; detail: string; remedy: string; role: string | null };
@@ -100,6 +112,8 @@ export type StatusCheck = {
   sections: CheckSection[];
   /** The main checkout's base branch against origin's, as fetched when the check ran; null when either is missing. */
   base_sync: { base: string; ahead: number; behind: number } | null;
+  /** The credentials row, parsed; null before a check, or with a plugin before JSW-37. */
+  credentials?: CredentialSource | null;
 };
 
 /** A setup step the app does once a human confirms it (`core/setup_actions.py`), run by Dagster. */
@@ -276,6 +290,9 @@ export type Setup = {
   plugin_problem: string | null;
   /** Why this app doesn't write the project's checkout ("" = it does): an instance, on any but its own (JSW-29). */
   read_only: string;
+  credential_offers: CredentialOffer[];
+  /** The credentials row of the latest finished check (the newest may still run). */
+  credentials?: CredentialSource | null;
 };
 
 /** A refusal's per-field reasons (`{"error": …, "fields": {KEY: reason}}`); English, shown as data. */
@@ -305,6 +322,10 @@ export const writeTeamConfig = (slug: string, values: TeamConfigValues) =>
 
 export const writeSecrets = (slug: string, values: Partial<Record<LocalKey, string>>) =>
   apiRequest<Secrets>(at(slug, "setup/secrets/"), send("POST", values));
+
+/** Run on a credential profile (`null`: on the project's own credentials again); a check is queued. */
+export const setCredentials = (slug: string, profile: string | null) =>
+  apiRequest<Setup>(at(slug, "setup/credentials/"), send("POST", { profile }));
 
 export const getJiraProjects = (slug: string) => apiRequest<{ projects: JiraProject[] }>(at(slug, "setup/jira-projects/"));
 

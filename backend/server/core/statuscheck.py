@@ -51,7 +51,7 @@ RERUN_HINT = "run the checks again from the Setup tab"
 # jst-install's row map (skills/jst-install/SKILL.md, "Verification: statuscheck, read backwards"):
 # the rows each of its first three sections settles. Section 4 is every row, for all three roles.
 SECTIONS = (
-    ("tooling", ("jst_dir", "env_local", "env_local_ignored", "platform")),
+    ("tooling", ("jst_dir", "env_local", "env_local_ignored", "credentials", "platform")),
     ("github", ("git_repo", "gh_auth", "gh_repo_access", "base_branch", "production_branch", "branch_pair",
                 "worktrees_dir", "repo_strategy", "member_repo")),
     ("jira", ("env_config", "jira_account_url", "jira_auth", "jira_project")),
@@ -193,6 +193,34 @@ def _account_url(results: dict) -> str | None:
     return None
 
 
+# statuscheck's credentials row (JSW-37): the source, never a value.
+CRED_PROFILE_RE = re.compile(r"^profile (\S+) \((.+?)\) · via (.+?) · owners match \((.*)\)$")
+CRED_NAME_RES = (re.compile(r"profile '([^']+)'"), re.compile(r"profiles/([^/\s]+)\.env"))
+
+
+def credential_source(results: dict) -> dict | None:
+    """Where the project's credentials come from, as its check read them; None when no table had the row.
+
+    ``{"source": "project"}``, ``{"source": "profile", "profile", "path", "via", "owners"}``, or
+    ``{"source": "error", "profile"?, "detail", "remedy"}`` (the row FAILed: a partial set, a missing or open profile,
+    an owner mismatch, no credentials).
+    """
+    for role in ROLES:
+        rows = (results.get(role) or {}).get("rows") or []
+        row = next((r for r in rows if r["name"] == "credentials"), None)
+        if row is None:
+            continue
+        detail = row["detail"]
+        if row["status"] == "OK" and detail.startswith("project .jst/"):
+            return {"source": "project", "profile": None, "detail": detail}
+        if row["status"] == "OK" and (m := CRED_PROFILE_RE.match(detail)):
+            return {"source": "profile", "profile": m.group(1), "path": m.group(2), "via": m.group(3),
+                    "owners": m.group(4).split(), "detail": detail}
+        name = next((m.group(1) for r in CRED_NAME_RES if (m := r.search(detail))), None)
+        return {"source": "error", "profile": name, "detail": detail, "remedy": row.get("remedy", "")}
+    return None
+
+
 def run_check(check_id: int) -> dict:
     """Run a queued check (once: a check no longer queued is left alone); its summary."""
     with transaction.atomic():
@@ -318,5 +346,6 @@ def check_payload(check: StatusCheck | None) -> dict | None:
         "error": check.error,
         "titles": {role: r.get("title", "") for role, r in check.results.items()},
         "sections": checklist(check.results) if check.results else [],
+        "credentials": credential_source(check.results) if check.results else None,
         "base_sync": base_sync(check.project),
     }
