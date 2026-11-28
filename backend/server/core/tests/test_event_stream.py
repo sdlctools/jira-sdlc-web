@@ -317,7 +317,7 @@ def test_the_migration_gives_the_events_already_kept_their_issue_and_project(pro
               _emit("issue.approved", project, {"key": "APP-9"})):
         Event.objects.filter(pk=e.pk).update(issue_key="")
     Event.objects.filter(subject_type__in=["InstanceOp", "RunAsk"]).update(project=None)  # as before JSW-42
-    import_module("core.migrations.0031_outbox_contract_and_run_report").backfill_issue_keys(apps, None)
+    import_module("core.migrations.0032_outbox_contract_and_run_report").backfill_issue_keys(apps, None)
     kept = {e.subject_type: (e.issue_key, e.project_id) for e in Event.objects.all()}
     assert kept == {"Run": ("APP-8", project.pk), "InstanceOp": ("APP-7", project.pk), "RunAsk": ("APP-8", project.pk),
                     "Project": ("APP-9", project.pk)}

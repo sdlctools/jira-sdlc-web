@@ -1064,3 +1064,52 @@ class Event(models.Model):
 
     def __str__(self):
         return f"{self.id} {self.type}"
+
+
+class AgentSession(models.Model):
+    """A coding assistant's session with the app (JSW-41, ``core.agents``): its role, lane and scopes, and who it
+    acts for.
+
+    A staff user creates one on Settings → Agents, which shows a **start code** once: single use, ten minutes
+    (``code_hash``, ``code_expires_at``). ``POST agent/exchange`` trades it for a **bearer token**; only the sha256 of
+    either is kept (as ``Run.ask_token_hash``), and the code's is blanked once used. The token works until
+    ``expires_at`` (12 h by default) or a revoke. ``role`` is ``lead`` or ``manager``; ``lane`` the issue keys a
+    manager may act on (empty: any issue); ``scopes`` what it may do (``core.actors.SCOPES``). Every row and event it
+    writes names it for its user: ``manager-2 for admin`` (``core.actors.Actor.name``).
+    """
+
+    ROLES = [("lead", "lead"), ("manager", "manager")]
+
+    label = models.CharField(max_length=20, help_text="its name in every row it writes: manager-2")
+    role = models.CharField(max_length=10, choices=ROLES)
+    lane = models.JSONField(default=list, blank=True, help_text="issue keys a manager may act on; [] = any issue")
+    scopes = models.JSONField(default=list, blank=True)
+    user = models.ForeignKey("auth.User", on_delete=models.CASCADE, related_name="agent_sessions",
+                             help_text="the staff user who created it, whom it acts for")
+    created = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(help_text="the token's end")
+    code_hash = models.CharField(max_length=64, blank=True, db_index=True,
+                                 help_text="sha256 of the start code; blank once exchanged")
+    code_expires_at = models.DateTimeField()
+    exchanged_at = models.DateTimeField(null=True, blank=True)
+    token_hash = models.CharField(max_length=64, blank=True, db_index=True, help_text="sha256 of the bearer token")
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.CharField(max_length=40, blank=True)
+    last_call_at = models.DateTimeField(null=True, blank=True)
+    last_call = models.CharField(max_length=200, blank=True, help_text="its last request: method and path")
+
+    class Meta:
+        ordering = ["-created", "-pk"]
+
+    def __str__(self):
+        return f"{self.label} ({self.role}) for {self.user}"
+
+
+class LeadSeat(models.Model):
+    """The lead seat (JSW-41, ``core.agents``): one row, pk 1. Who holds it: the user (``session`` null, and no row
+    at all), or a lead agent session. Taking it is explicit (``POST agent/lead-seat``); the other holder's lead
+    actions (``plan``) are then refused. A revoked or expired holder's seat is the user's again."""
+
+    session = models.ForeignKey(AgentSession, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    taken_by = models.CharField(max_length=40, blank=True)
+    taken_at = models.DateTimeField(null=True, blank=True)

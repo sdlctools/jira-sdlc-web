@@ -215,7 +215,8 @@ def ask_for_permit(ask: RunAsk) -> dict:
 # --- the human's side ----------------------------------------------------------------------------
 
 
-def _decide(ask_id: int, kind: str, fields: dict, by: str, *, scope: str = "", rule: str = "") -> RunAsk:
+def _decide(ask_id: int, kind: str, fields: dict, by: str, *, scope: str = "", rule: str = "",
+            agent: bool = False) -> RunAsk:
     with transaction.atomic():
         ask = RunAsk.objects.select_for_update().select_related("setup_run").get(pk=ask_id)
         instance_guard.check(instance_guard.run_refusal(ask.setup_run))  # JSW-29
@@ -228,7 +229,8 @@ def _decide(ask_id: int, kind: str, fields: dict, by: str, *, scope: str = "", r
             raise AskRefused(f"ask {ask.pk} is {ask.status}")
         for name, value in fields.items():
             setattr(ask, name, value)
-        ask.decided_by, ask.decided_at = f"human:{by}"[:100], timezone.now()
+        # ``human:<user>`` on the human's card; an agent's answer (JSW-41) as the agent: ``manager-2 for admin``.
+        ask.decided_by, ask.decided_at = (by if agent else f"human:{by}")[:100], timezone.now()
         ask.scope, ask.rule = scope, rule
         if scope == "project":  # "Allow for this project from now on": the rule joins the project's (JSW-38)
             try:
@@ -245,11 +247,12 @@ def _decide(ask_id: int, kind: str, fields: dict, by: str, *, scope: str = "", r
 SCOPES = ("run", "project")
 
 
-def answer_question(ask: RunAsk, *, by: str, answers=None, reply="", scope="") -> RunAsk:
+def answer_question(ask: RunAsk, *, by: str, answers=None, reply="", scope="", agent: bool = False) -> RunAsk:
+    """Answer a question card; ``agent``: by an agent session (JSW-41), recorded as itself, not as the human."""
     if scope:  # questions always reach the human: nothing allows them ahead (JSW-38)
         raise AskRefused("a question is answered each time: it takes no run or project scope")
     answers, reply = validate_answers(ask.questions, answers, reply)
-    return _decide(ask.pk, "question", {"status": "answered", "answers": answers, "reply": reply}, by)
+    return _decide(ask.pk, "question", {"status": "answered", "answers": answers, "reply": reply}, by, agent=agent)
 
 
 def decide_permission(ask: RunAsk, *, by: str, allow, note="", scope="", rule="") -> RunAsk:

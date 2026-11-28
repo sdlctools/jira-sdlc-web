@@ -161,6 +161,15 @@ A run of the executor, the reviewer or the assigner is `run.*`; a Setup tab step
 | `backlog_request.planned` | BacklogRequest | `by`, `run`, `keys` (the issues it created) |
 | `backlog_request.failed` | BacklogRequest | `by`, `run` and `error`, or `error` and `stopped: true` (staff stopped it) |
 
+### Agents' identity (JSW-41)
+
+| type | subject | payload |
+| -- | -- | -- |
+| `agent.session_created` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its user), `by` |
+| `agent.session_started` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its start code was exchanged for its token) |
+| `agent.session_revoked` | AgentSession | `label`, `role`, `lane`, `scopes`, `for`, `by` |
+| `agent.lead_seat_taken` | LeadSeat | `holder` (a session's label, or `user`), `session` (its id, or null), `by` |
+
 ### Worker profiles and costs
 
 | type | subject | payload |

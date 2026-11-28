@@ -1,5 +1,7 @@
-r"""The read API. Reads are open (the stack binds to 127.0.0.1); every human action needs a staff
-session (``auth_views.staff_required_response``): onboarding's are in ``setup_views``.
+r"""The read API. Reads are open (the stack binds to 127.0.0.1); every write asks the actor model
+(``core.actors.actor_allows``, JSW-41): "staff" below is a staff session, or an agent's token with the scope named in
+its docstring's table (``run``, ``sync``, ``command``, ``plan``; a landing, the merge screen, grants, tool rules,
+profiles and an issue's approval stay the user's). Onboarding's are in ``setup_views``.
 
 | endpoint | who | what |
 | -- | -- | -- |
@@ -33,7 +35,6 @@ from pathlib import Path
 from django.conf import settings
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -43,7 +44,8 @@ from .models import Commit, Conversation, Grant, Instance, InstanceOp, JiraIssue
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .backlog_views import ProjectBacklogActions
-from .auth_views import CsrfErrorMixin, staff_required_response
+from .auth_views import CsrfErrorMixin
+from .actors import AUTH, actor_allows, actor_name
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
@@ -89,14 +91,14 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         project = self.get_object()
         return Response(WorktreeSerializer(project.worktrees.all(), many=True).data)
 
-    @action(detail=True, methods=["get", "post"], authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "post"], authentication_classes=AUTH)
     def instances(self, request, slug=None):
         project = self.get_object()
         status = 200
         if request.method == "POST":
-            if (refused := staff_required_response(request)) is not None:
+            if (refused := actor_allows(request, "sync")) is not None:
                 return refused
-            status = 202 if request_refresh(project, by=request.user.get_username()) else 200
+            status = 202 if request_refresh(project, by=actor_name(request)) else 200
         return Response({
             "has_stack": has_stack(project.repo_path),
             "synced_at": project.instances_synced_at,
@@ -121,90 +123,94 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         return Response(InstanceSerializer(instance).data)
 
     @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/ops",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def instance_ops(self, request, slug=None, instance_id=None):
         project = self.get_object()
-        if (refused := staff_required_response(request)) is not None:
-            return refused
         if not isinstance(request.data, dict) or not isinstance(request.data.get("action"), str):
+            if (refused := actor_allows(request, "command")) is not None:
+                return refused
             return Response({"error": "body must be {\"action\": \"start\" | \"stop\" | \"teardown\" | \"wipe\"}"}, status=400)
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        scope = "wipe" if request.data["action"] == "wipe" else "command"
+        if (refused := actor_allows(request, scope, instance.issue_key, project=project)) is not None:
+            return refused
         try:
-            op = queue_op(instance, request.data["action"], by=request.user.get_username())
+            op = queue_op(instance, request.data["action"], by=actor_name(request))
         except OpRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(op_payload(op), status=201)
 
-    @action(detail=True, methods=["get", "post"], authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "post"], authentication_classes=AUTH)
     def assigner(self, request, slug=None):
         project = self.get_object()
         if request.method == "GET":
             return Response(assigner_runs(project))
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "plan")) is not None:
             return refused
         if not isinstance(request.data, dict):
             return Response({"error": "body must be an object"}, status=400)
         try:
-            run = queue_assigner(project, by=request.user.get_username(), request=str(request.data.get("request") or ""),
+            run = queue_assigner(project, by=actor_name(request), request=str(request.data.get("request") or ""),
                                  profile=profiles.pick(request.data.get("profile")))
         except (RunRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/runs",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def instance_runs(self, request, slug=None, instance_id=None):
         project = self.get_object()
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
         if request.method == "GET":
             return Response(instance_runs(instance, request.query_params.get("kind") or "executor"))
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "run", instance.issue_key)) is not None:
             return refused
         if not isinstance(request.data, dict):
             return Response({"error": "body must be an object"}, status=400)
         try:
-            run = queue_executor(instance, by=request.user.get_username(), note=str(request.data.get("note") or ""),
+            run = queue_executor(instance, by=actor_name(request), note=str(request.data.get("note") or ""),
                                  kind=str(request.data.get("kind") or "executor"),
                                  profile=profiles.pick(request.data.get("profile")))
         except (RunRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)
 
-    @action(detail=True, methods=["get", "put"], authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "put"], authentication_classes=AUTH)
     def profiles(self, request, slug=None):
         project = self.get_object()
         if request.method == "PUT":
-            if (refused := staff_required_response(request)) is not None:
+            if (refused := actor_allows(request, "settings")) is not None:
                 return refused
             try:
-                profiles.set_project_defaults(project, request.data, by=request.user.get_username())
+                profiles.set_project_defaults(project, request.data, by=actor_name(request))
             except profiles.ProfileRefused as exc:
                 return profile_refused(exc)
         return Response({"defaults": profiles.project_defaults(project), "profiles": profiles.all_profiles()})
 
     @action(detail=True, methods=["get", "patch"], url_path=r"issues/(?P<key>[^/]+)/review",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def issue_review(self, request, slug=None, key=None):
         project = self.get_object()
         try:
             if request.method == "GET":
                 return Response(read_issue(project, key))
-            if (refused := staff_required_response(request)) is not None:
+            # An issue's review edit isn't planning for a staff session: the lead seat doesn't take it from them.
+            if (refused := actor_allows(request, "plan", key, seat=False)) is not None:
                 return refused
             if not isinstance(request.data, dict):
                 return Response({"error": "body must be an object"}, status=400)
-            return Response(save_edits(project, key, request.data, by=request.user.get_username()))
+            return Response(save_edits(project, key, request.data, by=actor_name(request)))
         except ReviewError as exc:
             return Response({"error": str(exc), "reason": exc.reason}, status=exc.status)
 
     @action(detail=True, methods=["post"], url_path=r"issues/(?P<key>[^/]+)/review/approve",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def issue_approve(self, request, slug=None, key=None):
         project = self.get_object()
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "approve", key)) is not None:
             return refused
         try:
-            issue, posted = approve(project, key, by=request.user.get_username())
+            issue, posted = approve(project, key, by=actor_name(request))
         except ReviewError as exc:
             return Response({"error": str(exc), "reason": exc.reason}, status=exc.status)
         return Response(issue, status=201 if posted else 200)
@@ -215,14 +221,14 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         return Response(merge_check(instance))
 
     @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/conflicts/refresh",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def instance_conflicts_refresh(self, request, slug=None, instance_id=None):
         """The merge-conflict card's Refresh (staff, JSW-32): ``repos.sh conflicts`` and the gate, read again now for
         this worktree; a gate that no longer reads ``conflict`` lifts the pause. Not the Behind Refresh (an executor run)."""
         project = self.get_object()
-        if (refused := staff_required_response(request)) is not None:
-            return refused
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        if (refused := actor_allows(request, "sync", instance.issue_key)) is not None:
+            return refused
         try:
             instance = conflicts.refresh(instance)
         except LandingRefused as exc:
@@ -232,17 +238,20 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
                                   "read_at": instance.gate_read_at}})
 
     @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/resolution",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def instance_resolution(self, request, slug=None, instance_id=None):
         """The merge-conflict card's question (staff, JSW-33): ``agent`` lets the agent resolve the pause (the executor
         in resolve mode; ``for_issue`` also sets the issue's grant), ``review`` reviews a resolution that wasn't
         approved again. "Resolve it myself" is the worktree and Refresh: no call of its own."""
         project = self.get_object()
-        if (refused := staff_required_response(request)) is not None:
-            return refused
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
         body = request.data if isinstance(request.data, dict) else {}
-        by = request.user.get_username()
+        if (refused := actor_allows(request, "run", instance.issue_key)) is not None:
+            return refused
+        # ``for_issue`` also sets the issue's grant: a grant is the user's.
+        if body.get("for_issue") is True and (refused := actor_allows(request, "grant")) is not None:
+            return refused
+        by = actor_name(request)
         try:
             if body.get("action") == "agent":
                 resolutions.start(instance, by=by, for_issue=body.get("for_issue") is True)
@@ -257,7 +266,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         return Response({"merge": conflicts.summary(instance)}, status=201)
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/merge-screen",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def instance_merge_screen(self, request, slug=None, instance_id=None):
         """The three-way merge screen (JSW-34): GET its state (the open session, each repo's conflicted files); POST
         (staff) ``{"action": "open" | "again" | "save" | "abandon"}``: open starts the merge in the worktree (or
@@ -267,10 +276,10 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
         if request.method == "GET":
             return Response(merge_screen.state(instance))
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "merge-screen", instance.issue_key)) is not None:
             return refused
         body = request.data if isinstance(request.data, dict) else {}
-        by, act = request.user.get_username(), body.get("action")
+        by, act = actor_name(request), body.get("action")
         calls = {"open": lambda: merge_screen.open_screen(instance, by=by),
                  "again": lambda: merge_screen.open_screen(instance, by=by, again=True),
                  "save": lambda: merge_screen.save(instance, by=by),
@@ -283,7 +292,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
             return Response({"error": str(exc), "state": merge_screen.state(instance)}, status=409)
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/merge-screen/file",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def instance_merge_screen_file(self, request, slug=None, instance_id=None):
         """One conflicted file of the screen's merge (JSW-34): GET ``?repo=&path=`` its stages (base, ours, theirs) and
         the result as the worktree has it; POST (staff) ``{"repo", "path", "text"}`` writes the result and stages it."""
@@ -293,76 +302,76 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
             if request.method == "GET":
                 return Response(merge_screen.read_file(instance, str(request.query_params.get("repo") or "."),
                                                        str(request.query_params.get("path") or "")))
-            if (refused := staff_required_response(request)) is not None:
+            if (refused := actor_allows(request, "merge-screen", instance.issue_key)) is not None:
                 return refused
             body = request.data if isinstance(request.data, dict) else {}
             return Response(merge_screen.write_file(instance, str(body.get("repo") or "."), str(body.get("path") or ""),
-                                                    body.get("text"), by=request.user.get_username()))
+                                                    body.get("text"), by=actor_name(request)))
         except (merge_screen.MergeRefused, merge_screen.MergeFailed) as exc:
             return Response({"error": str(exc)}, status=409)
 
-    @action(detail=True, methods=["get", "post"], authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "post"], authentication_classes=AUTH)
     def grants(self, request, slug=None):
         project = self.get_object()
         if request.method == "GET":
             return Response(grants.grants_payload(project, str(request.query_params.get("issue") or "")))
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "grant")) is not None:
             return refused
         body = request.data if isinstance(request.data, dict) else {}
         try:
             grant = grants.set_grant(project, scope=str(body.get("scope") or ""), level=str(body.get("level") or ""),
                                      issue_key=str(body.get("issue_key") or ""), allow=body.get("allow", True),
-                                     by=request.user.get_username(), expires_at=body.get("expires_at"))
+                                     by=actor_name(request), expires_at=body.get("expires_at"))
         except grants.GrantRefused as exc:
             return Response({"error": str(exc)}, status=400)
         return Response({"grant": grants.payload(grant),
                          **grants.grants_payload(project, grant.issue_key)}, status=201)
 
     @action(detail=True, methods=["post"], url_path=r"grants/(?P<grant_id>[0-9]+)/clear",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def grant_clear(self, request, slug=None, grant_id=None):
         project = self.get_object()
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "grant")) is not None:
             return refused
         grant = get_object_or_404(Grant, project=project, pk=grant_id)
         try:
-            grant = grants.clear_grant(grant, by=request.user.get_username())
+            grant = grants.clear_grant(grant, by=actor_name(request))
         except grants.GrantRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response({"grant": grants.payload(grant), **grants.grants_payload(project, grant.issue_key)})
 
-    @action(detail=True, methods=["get", "post"], url_path="tool-rules", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "post"], url_path="tool-rules", authentication_classes=AUTH)
     def tool_rules(self, request, slug=None):
         project = self.get_object()
         if request.method == "GET":
             return Response(tool_rules.rules_payload(project, str(request.query_params.get("issue") or "")))
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "settings")) is not None:
             return refused
         body = request.data if isinstance(request.data, dict) else {}
         try:
             row = tool_rules.set_rule(project, rule=body.get("rule"), level=str(body.get("level") or ""),
                                       issue_key=str(body.get("issue_key") or ""), allow=body.get("allow", True),
-                                      by=request.user.get_username())
+                                      by=actor_name(request))
         except tool_rules.RuleRefused as exc:
             return Response({"error": str(exc)}, status=400)
         return Response({"tool_rule": tool_rules.payload(row), **tool_rules.rules_payload(project, row.issue_key)},
                         status=201)
 
     @action(detail=True, methods=["post"], url_path=r"tool-rules/(?P<rule_id>[0-9]+)/clear",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def tool_rule_clear(self, request, slug=None, rule_id=None):
         project = self.get_object()
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "settings")) is not None:
             return refused
         row = get_object_or_404(ToolRule, project=project, pk=rule_id)
         try:
-            row = tool_rules.clear_rule(row, by=request.user.get_username())
+            row = tool_rules.clear_rule(row, by=actor_name(request))
         except tool_rules.RuleRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response({"tool_rule": tool_rules.payload(row), **tool_rules.rules_payload(project, row.issue_key)})
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/landings",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def instance_landings(self, request, slug=None, instance_id=None):
         project = self.get_object()
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
@@ -370,23 +379,23 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
             landings = instance.own_landings().order_by("-created")
             return Response({"latest": landing_payload(landings.first()),
                              "history": [landing_payload(landing) for landing in landings[:10]]})
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "land", instance.issue_key)) is not None:
             return refused
         try:
-            landing = queue_landing(instance, by=request.user.get_username())
+            landing = queue_landing(instance, by=actor_name(request))
         except LandingRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(landing_payload(landing), status=201)
 
     @action(detail=True, methods=["post"], url_path=r"landings/(?P<landing_id>[0-9]+)/cancel",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def landing_cancel(self, request, slug=None, landing_id=None):
         project = self.get_object()
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "land")) is not None:
             return refused
         landing = get_object_or_404(Landing, project=project, pk=landing_id)
         try:
-            return Response(landing_payload(cancel_landing(landing, by=request.user.get_username())))
+            return Response(landing_payload(cancel_landing(landing, by=actor_name(request))))
         except LandingRefused as exc:
             return Response({"error": str(exc)}, status=409)
 
@@ -400,15 +409,15 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
 class ResourcesView(CsrfErrorMixin, APIView):
     """The workspace's resources (slice 5c): what each project's stack claims, and whether it clashes."""
 
-    authentication_classes = [SessionAuthentication]
+    authentication_classes = AUTH
 
     def get(self, request):
         return Response(workspace_payload())
 
     def post(self, request):
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "sync")) is not None:
             return refused
-        by = request.user.get_username()
+        by = actor_name(request)
         asked = [p.slug for p in Project.objects.order_by("slug") if conf_path(p) and request_refresh(p, by=by)]
         return Response({**workspace_payload(), "asked": asked}, status=202)
 

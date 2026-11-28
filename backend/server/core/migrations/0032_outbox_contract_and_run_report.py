@@ -54,7 +54,7 @@ def backfill_issue_keys(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0030_tool_rules_and_run_costs'),
+        ('core', '0031_agent_sessions'),
     ]
 
     operations = [

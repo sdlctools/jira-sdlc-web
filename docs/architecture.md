@@ -44,6 +44,19 @@ pipelines.
 6. **Local only, one staff user.** Every port binds to 127.0.0.1 or an
    instance gateway; human actions need a Django session (CSRF included), as
    in ControlFreak.
+7. **One actor model** (JSW-41). A write's caller is a staff session or an
+   agent session's bearer token (`core/agents.py`: a start code from Settings →
+   Agents, single use and ten minutes, traded at `POST agent/exchange/`; only
+   sha256s kept). Every write asks `core.actors.actor_allows(request, scope,
+   issue)`: staff may do what it always could; an agent only its scopes
+   (`read`, `run`, `answer` on an issue run's question cards, `sync`,
+   `command`, `plan` for the lead seat's holder, which an assigner's
+   question cards need too, `merge`), a manager only on its lane's issues
+   (a run without an issue is never "any issue"), `done` and `wipe`
+   only with the user's grant, and never an issue's approval, a permission
+   card, a landing (until JSW-44), the merge screen, grants or settings. `by`
+   on every row and event is `actor_name(request)`: `manager-2 for admin`. A
+   revoked or expired token is a 401 on any endpoint.
 
 ## 3. Lineage: what comes from where
 
@@ -53,7 +66,7 @@ here. Each copied file starts with `# copied from controlfreak@<sha>: <path>`.
 | Area | What |
 |---|---|
 | Stack | `./stack` + `stack.d/` (stack contract v1), `ops/docker-compose.yml`, the settings split (`settings.py` / `settings_local.py` / `settings_pytest.py`), `.env.local` handling |
-| Backend | DRF + drf-spectacular, Django session auth, the `Event` outbox (`emit()` with the advisory lock) and long-poll `events/?after=&wait=` (since JSW-42 a documented contract, [events.md](events.md), woken by `LISTEN`/`NOTIFY` and streamed as server-sent events) |
+| Backend | DRF + drf-spectacular, Django session auth (and the app's own agent tokens, JSW-41), the `Event` outbox (`emit()` with the advisory lock) and long-poll `events/?after=&wait=` (since JSW-42 a documented contract, [events.md](events.md), woken by `LISTEN`/`NOTIFY` and streamed as server-sent events) |
 | Execution | the `run_turn` op's `claude -p --output-format stream-json --verbose` argv and `--resume`, the growing-stream reader (`pipeline/limits.py`), the `instance_op` job (allow-listed env, scrubbed logs, URLs from the last line), the sweeps, later `permit_mcp.py` |
 | Reading | `core/transcript.py` (`cf.transcript/1`: one entry list for a stream-json file or a Claude Code session), the `Conversation` / `TurnUsage` usage model |
 | Frontend | start from `react-mui-app-boilerplate-2026`, then ControlFreak's blocks: `StateBadge`, `DataTable`, `TraceTimeline`, `ConversationView`, `EventsClient`, `CommitGraph`, the decision cards; the four tiers (base, patterns, blocks, screens) and their conventions tests |
@@ -95,7 +108,8 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes` | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
 | `ModelPrice`, `CostSetting` | `model`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output` (per MTok), `updated_by`; one row: `window_k_usd` (K), `resume_short_max_tokens`, `resume_long_max_tokens` (the badge's session sizes) | the prices that make a run's tokens API-equivalent dollars, and K, dollars per 1% of the 5-hour window (JSW-38, §6 *Costs*) |
-| `Grant` | `project`, `scope` (`resolve-conflicts`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
+| `AgentSession`, `LeadSeat` | `label`, `role` (`lead` / `manager`), `lane` (issue keys), `scopes`, `user` (whom it acts for), `expires_at`, `code_hash` / `code_expires_at` / `exchanged_at`, `token_hash`, `revoked_at` / `revoked_by`, `last_call_at` / `last_call`; one row: `session` (null = the user's), `taken_by`, `taken_at` | a coding assistant's identity and what it may do (JSW-41, §2 principle 7); the lead seat says who may plan |
+| `Grant` | `project`, `scope` (`resolve-conflicts`, `done`, `wipe`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
 | `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`; `abandoned`, JSW-34), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error`, `screen` (the merge screen's session: heads before, each repo's base and files, when pushed; JSW-34) | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
 | `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep and every read for a run that ended unseen; a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |

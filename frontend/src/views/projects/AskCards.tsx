@@ -238,7 +238,8 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
 /** A decided ask in a word or a list: drawn in the step's list, or under its tool call in the transcript. */
 export function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
   const { t, i18n } = useTranslation();
-  const who = ask.decided_by.startsWith("human:") ? ask.decided_by.slice("human:".length) : "";
+  // `human:<user>` on the human's card; an agent's answer is its own name, `manager-2 for admin` (JSW-41).
+  const who = ask.decided_by.startsWith("human:") ? ask.decided_by.slice("human:".length) : ask.decided_by;
   const when = (v: string | null) => (v === null ? "" : new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)));
   let what: string;
   if (ask.status === "expired") {

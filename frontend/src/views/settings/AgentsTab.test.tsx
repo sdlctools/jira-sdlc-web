@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { expectNoAxeViolations } from "../../test/axe";
+import { renderApp } from "../../test/renderApp";
+import type { AgentSession, AgentSessions } from "../../api/agents";
+
+vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
+vi.mock("../../api/agents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/agents")>()),
+  getAgentSessions: vi.fn(),
+  createAgentSession: vi.fn(),
+  revokeAgentSession: vi.fn(),
+  takeLeadSeat: vi.fn(),
+}));
+import * as authApi from "../../api/auth";
+import * as api from "../../api/agents";
+
+const signIn = (staff: boolean) =>
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+
+const session = (over: Partial<AgentSession> = {}): AgentSession => ({
+  id: 1, label: "manager-2", role: "manager", lane: ["JSW-41"], scopes: ["read", "run"], for: "s", name: "manager-2 for s",
+  state: "live", created: "2026-11-28T10:00:00Z", expires_at: "2026-11-28T22:00:00Z", code_expires_at: "2026-11-28T10:10:00Z",
+  exchanged_at: "2026-11-28T10:01:00Z", revoked_at: null, revoked_by: "", last_call_at: "2026-11-28T10:05:00Z",
+  last_call: "POST /api/v1/projects/jsw/instances/3/runs/", holds_seat: false, ...over,
+});
+
+const payload = (over: Partial<AgentSessions> = {}): AgentSessions => ({
+  sessions: [session(), session({ id: 2, label: "lead-1", role: "lead", lane: [], scopes: ["read", "plan"], name: "lead-1 for s", holds_seat: true }),
+    session({ id: 3, label: "manager-1", name: "manager-1 for s", state: "revoked", revoked_at: "2026-11-28T11:00:00Z" })],
+  seat: { holder: "agent", session: 2, label: "lead-1", taken_by: "lead-1 for s", taken_at: "2026-11-28T10:02:00Z" },
+  default_hours: 12, code_minutes: 10, ...over,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(api.getAgentSessions).mockResolvedValue(payload());
+});
+
+describe("Settings → Agents", () => {
+  it("lists the sessions with their role, lane, scopes and last call, says who holds the seat, and passes axe", async () => {
+    signIn(true);
+    renderApp("/settings/agents");
+    expect(await screen.findByRole("tab", { name: "Agents", selected: true })).toBeInTheDocument();
+    const table = await screen.findByRole("table", { name: "Agents" });
+    await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(4));
+    expect(within(table).getAllByText("JSW-41")).toHaveLength(2);  // the two managers' lanes
+    expect(within(table).getAllByText("POST /api/v1/projects/jsw/instances/3/runs/")).toHaveLength(3);
+    expect(screen.getByTestId("agent-3-state")).toHaveTextContent("Revoked");
+    expect(screen.queryByTestId("agent-3-revoke")).not.toBeInTheDocument();
+    expect(screen.getByTestId("agents-seat-holder")).toHaveTextContent("lead-1's");
+    await expectNoAxeViolations(screen.getByTestId("agents-tab"));
+  });
+
+  it("is staff only", async () => {
+    signIn(false);
+    renderApp("/settings/agents");
+    expect(await screen.findByTestId("agents-staff-only")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("creates a manager's session with its lane and shows its start code once", async () => {
+    signIn(true);
+    vi.mocked(api.createAgentSession).mockResolvedValue({ session: session({ state: "waiting" }), code: "the-start-code" });
+    renderApp("/settings/agents");
+    await userEvent.click(await screen.findByTestId("agents-new"));
+    expect(screen.getByTestId("agents-form-scope-plan")).toBeDisabled();  // a manager can't plan
+    await userEvent.type(screen.getByTestId("agents-form-lane"), "JSW-41, JSW-42");
+    await userEvent.type(screen.getByTestId("agents-form-label"), "manager-2");
+    await userEvent.click(screen.getByRole("button", { name: "Create the start code" }));
+    expect(api.createAgentSession).toHaveBeenCalledWith({
+      role: "manager", label: "manager-2", lane: ["JSW-41", "JSW-42"], scopes: ["read", "run", "answer"], expires_hours: 12 });
+    expect(await screen.findByTestId("agents-code")).toHaveTextContent("manager-2 for s");
+    expect(screen.getByDisplayValue("the-start-code")).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("agents-code-done"));
+    expect(screen.queryByDisplayValue("the-start-code")).not.toBeInTheDocument();
+  });
+
+  it("revokes a session and takes the seat back for the user", async () => {
+    signIn(true);
+    vi.mocked(api.revokeAgentSession).mockResolvedValue({ session: session({ state: "revoked" }), seat: payload().seat });
+    vi.mocked(api.takeLeadSeat).mockResolvedValue({ holder: "user", session: null, label: "", taken_by: "s", taken_at: null });
+    renderApp("/settings/agents");
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke manager-2" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Revoke" }));
+    expect(api.revokeAgentSession).toHaveBeenCalledWith(1);
+    expect(await screen.findByTestId("agents-revoked")).toHaveTextContent("manager-2 revoked.");
+    await userEvent.click(await screen.findByTestId("agents-take-seat"));
+    expect(api.takeLeadSeat).toHaveBeenCalled();
+    expect(await screen.findByTestId("agents-seat-taken")).toBeInTheDocument();
+  });
+});
