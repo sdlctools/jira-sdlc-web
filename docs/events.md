@@ -10,7 +10,8 @@ list, and when the version above isn't `core.events.EVENTS_VERSION`.
 
 **Versioning.** Adding a type, or a key to a payload, is not a new version: a reader ignores what it doesn't know.
 Renaming or removing a type, or a payload key, or changing a key's meaning, is version 2. Every events response says
-its version in the `X-Events-Version` header.
+its version in the `X-Events-Version` header, and `GET /status/version/` says it beside the API's own
+(`{"api", "events"}`, `core/version.py`): `jsw` checks both before every call (JSW-43).
 
 ## An event
 

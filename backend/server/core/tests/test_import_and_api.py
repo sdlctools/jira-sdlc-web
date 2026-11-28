@@ -115,6 +115,16 @@ def test_health(client):
     assert client.get("/status/health/").json() == {"status": "ok"}
 
 
+def test_version_is_the_api_and_the_events_version(client):
+    """``jsw``'s handshake (JSW-43): no database, no sign-in; the events number is the outbox contract's."""
+    from core.events import EVENTS_VERSION
+    from core.version import API_VERSION
+
+    response = client.get("/status/version/", HTTP_AUTHORIZATION="Bearer not-a-token")
+    assert response.status_code == 200
+    assert response.json() == {"api": API_VERSION, "events": EVENTS_VERSION} == {"api": 1, "events": 1}
+
+
 @pytest.mark.django_db
 def test_login_is_staff_only():
     from django.contrib.auth.models import User
