@@ -794,6 +794,20 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(screen.queryByRole("region", { name: "Asked during the run" })).not.toBeInTheDocument();
   });
 
+  it("names the agent that answered a question as itself (JSW-41: no human: prefix)", async () => {
+    const ended = run({ status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written" });
+    arrange(STAFF, { ...SETUP, runs: { survey: ended, stack: null, history: [ended] } });
+    const answered = ask({ status: "answered", decided_by: "manager-2 for admin", answers: [
+      { id: "q1", pick: ["Keep the old bases"], text: "" }, { id: "q2", pick: ["Kafka"], text: "" }] });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(ended, [
+      { kind: "tool", id: "toolu_q", name: "AskUserQuestion", summary: "{}" },
+      { kind: "tool_result", id: "toolu_q", is_error: false, text: "Your questions have been answered" },
+    ], 100, [answered]));
+    renderApp("/projects/demo/setup");
+    const transcript = await screen.findByRole("list", { name: "The run's transcript" });
+    expect(await within(transcript).findByTestId("setup-run-survey-asks-5-decided")).toHaveTextContent("Answered by manager-2 for admin:");
+  });
+
   it("reads the survey's document, its diagram drawn, and says where it was read", async () => {
     arrange();
     vi.mocked(setupApi.getSurveyDocument)

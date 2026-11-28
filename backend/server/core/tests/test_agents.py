@@ -83,7 +83,7 @@ def test_a_revoked_or_expired_or_unknown_token_gets_401_even_on_a_read(staff, pr
     assert client(token).get("/api/v1/projects/").status_code == 200
     r = staff.post(f"{SESSIONS}{session.pk}/revoke/", format="json")
     assert r.status_code == 200 and r.json()["session"]["state"] == "revoked"
-    for path in ("/api/v1/projects/", "/api/v1/agent/me/", "/api/v1/projects/app/instances/"):
+    for path in ("/api/v1/projects/", "/api/v1/agent/me/", "/api/v1/projects/app/instances/", "/api/v1/auth/session/"):
         refused = client(token).get(path)
         assert refused.status_code == 401, path
         assert refused.json() == {"error": "m1's session was revoked"}
@@ -94,6 +94,13 @@ def test_a_revoked_or_expired_or_unknown_token_gets_401_even_on_a_read(staff, pr
     AgentSession.objects.filter(pk=session.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
     assert client(token).get("/api/v1/projects/").json() == {"error": "m2's session expired"}
     assert client("not-a-token").post("/api/v1/projects/app/instances/").status_code == 401
+    assert client(token).get("/api/v1/auth/session/").json() == {"error": "m2's session expired"}
+    bad = client("not-a-token").get("/api/v1/auth/session/")
+    assert (bad.status_code, bad.json()) == (401, {"error": "unknown agent token"})
+    # A live token: the session says who it is, never staff.
+    live, _ = token_for(label="m3")
+    me = client(live).get("/api/v1/auth/session/").json()
+    assert (me["authenticated"], me["username"], me["is_staff"]) == (True, "m3 for s", False)
 
 
 @pytest.mark.django_db
@@ -212,9 +219,57 @@ def test_an_agent_answers_a_question_card_never_a_permission_card(project, insta
     r = client(token).post(f"{base}/{question.pk}/answer/", {"answers": answers}, format="json")
     assert r.status_code == 200, r.json()
     question.refresh_from_db()
-    assert question.decided_by == "human:manager-1 for s"  # "human:" = answered on its card, which shows the name
+    assert question.decided_by == "manager-1 for s"  # the agent, never "human:"
     event = Event.objects.filter(type="ask.answered", subject_id=question.pk).get()
     assert event.payload["by"] == "manager-1 for s"
+
+
+@pytest.mark.django_db
+def test_a_question_card_on_a_run_without_an_issue_is_planning_or_the_users(project, staff):  # noqa: F811
+    """An assigner's questions steer the plan: ``plan``, so the lead seat's holder only. An onboarding run's are the
+    user's. Neither run has an issue, which must never pass as "any issue" for a manager with no lane."""
+    answers = [{"id": "q1", "pick": ["Keep the old bases"]}, {"id": "q2", "pick": ["Kafka"]}]
+    assigner = Run.objects.create(project=project, kind="assigner", status="running")
+    survey = Run.objects.create(project=project, kind="survey", status="running")
+
+    def card(run):
+        ask = asks.file_ask(run, {"tool_name": "AskUserQuestion", "input": QUESTION})
+        return f"/api/v1/projects/app/runs/{run.pk}/asks/{ask.pk}/answer/"
+
+    free, _ = token_for(scopes=("read", "run", "answer"), label="m-free")
+    lead, _ = token_for("lead", scopes=("read", "answer", "plan"), label="lead-1")
+    assigner_card, survey_card = card(assigner), card(survey)
+    r = client(free).post(assigner_card, {"answers": answers}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "m-free has no plan scope"})
+    r = client(lead).post(assigner_card, {"answers": answers}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "the lead seat is the user's"})
+    for token, name in ((free, "m-free"), (lead, "lead-1")):
+        r = client(token).post(survey_card, {"answers": answers}, format="json")
+        assert (r.status_code, r.json()) == (403, {"error": f"{name} can't change settings: that is the user's"})
+    # The seat's holder answers the assigner's card; the onboarding card stays the user's, who answers it.
+    assert client(lead).post(SEAT, format="json").status_code == 200
+    r = client(lead).post(assigner_card, {"answers": answers}, format="json")
+    assert r.status_code == 200, r.json()
+    assert client(lead).post(survey_card, {"answers": answers}, format="json").status_code == 403
+    assert staff.post(survey_card, {"answers": answers}, format="json").status_code == 200
+
+
+@pytest.mark.django_db
+def test_staff_edit_an_issue_under_review_while_an_agent_holds_the_seat(project, staff, monkeypatch):  # noqa: F811
+    """An issue's review edit isn't planning for a staff session; an agent still needs plan and the seat."""
+    monkeypatch.setattr("core.views.save_edits", lambda project, key, data, by: {"key": key, "by": by})
+    url = "/api/v1/projects/app/issues/APP-7/review/"
+    lead, _ = token_for("lead", scopes=("read", "plan"), label="lead-1")
+    manager, _ = token_for(label="mgr")
+    assert client(lead).patch(url, {"summary": "x", "base": {}}, format="json").json() == {
+        "error": "the lead seat is the user's"}
+    assert client(manager).patch(url, {"summary": "x", "base": {}}, format="json").json() == {
+        "error": "mgr has no plan scope"}
+    assert client(lead).post(SEAT, format="json").status_code == 200
+    r = staff.patch(url, {"summary": "x", "base": {}}, format="json")
+    assert (r.status_code, r.json()) == (200, {"key": "APP-7", "by": "s"})
+    r = client(lead).patch(url, {"summary": "x", "base": {}}, format="json")
+    assert (r.status_code, r.json()) == (200, {"key": "APP-7", "by": "lead-1 for s"})
 
 
 @pytest.mark.django_db
@@ -242,9 +297,13 @@ def test_a_lead_plans_a_request_only_while_it_holds_the_seat(project, staff, mon
     api.post(SEAT, format="json")
     agents.revoke(lead, by="s")
     assert agents.seat_holder() is None
-    # A manager can't take the seat; a lead without it acts as a manager with no lane.
+    # A manager can't take the seat, nor a lead without plan; a lead without the seat acts as a manager with no lane.
     manager_token, _ = token_for(label="mgr")
     assert client(manager_token).post(SEAT, format="json").status_code == 403
+    no_plan, _ = token_for("lead", scopes=("read", "run"), label="lead-3")
+    r = client(no_plan).post(SEAT, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "lead-3 has no plan scope: the seat is for planning"})
+    assert agents.seat_holder() is None
     other_token, other = token_for("lead", scopes=("read", "run", "plan"), label="lead-2")
     assert refusal(Actor("agent", None, other), "run", "ANY-1") == ""
     assert "seat" in refusal(Actor("agent", None, other), "plan")

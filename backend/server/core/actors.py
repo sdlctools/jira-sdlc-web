@@ -6,23 +6,25 @@ a 403 with the reason: ``{"error": "manager-2 has no merge scope"}``. ``actor_na
 ``requested_by`` every row and event records: the staff user's name, or ``manager-2 for admin``, never free text.
 
 **A staff session may do everything it may today**, with one exception it chooses: while a lead agent holds the
-lead seat, the user's own ``plan`` is refused until they take the seat back (Settings → Agents). **An agent only
+lead seat, the user's own requests and assigner (``plan``) are refused until they take the seat back (Settings → Agents); an
+issue's review edit and the backlog's items stay theirs. **An agent only
 what its scopes allow**, and an issue-scoped action only on its lane's issues (no lane = any issue):
 
 | scope | lets an agent | issue-scoped |
 | -- | -- | -- |
 | ``read`` | the reads (open to anyone today, as the stack binds to 127.0.0.1) | |
 | ``run`` | queue the executor or the reviewer, a revision, cancel a run; the merge-conflict card's agent and review | yes |
-| ``answer`` | answer a run's question card (``RunAsk.kind == "question"``) | yes |
+| ``answer`` | answer an executor's or a reviewer's question card (``RunAsk.kind == "question"``) | yes |
 | ``sync`` | read again now: the instances, the resources, a statuscheck, an instance's conflicts | the conflicts' |
 | ``command`` | an instance's start, stop and teardown (not wipe) | yes |
-| ``plan`` | the backlog's triage and requests, an issue's review edits, the assigner: **the lead seat's holder only** | the review's |
+| ``plan`` | the backlog's triage and requests, an issue's review edits, the assigner and its question cards, taking the lead seat: **the lead seat's holder only** | the review's |
 | ``merge`` | defined here, used by merge by policy (JSW-44); the Merge button's landing stays the user's | yes |
 
 **Granted, never standing** (``GRANTED``): ``done`` and ``wipe`` (wipe also needs ``command``), only with the user's
 grant for the issue (``core.grants``: the issue's, else the project's). **Never an agent's, whatever its scopes**
 (``USER_ONLY``): approving an issue, answering a permission card, a landing (until JSW-44), the merge screen, grants,
-tool rules, worker and credential profiles, prices, onboarding, and agent sessions themselves.
+tool rules, worker and credential profiles, prices, onboarding (its runs' question cards included), and agent sessions
+themselves.
 
 A lead session without the seat acts as a manager with no lane. Bearer tokens are checked on every endpoint (the
 default authentication class): an unknown, revoked or expired one is a 401, ``{"error": reason}``.
@@ -183,14 +185,16 @@ def _seat_refusal(actor: Actor) -> str:
     return ""
 
 
-def refusal(actor: Actor, scope: str, issue: str | None = None, project=None) -> str:
-    """Why ``actor`` may not do ``scope`` (on ``issue``: "" for a thing without one), or "" when it may."""
+def refusal(actor: Actor, scope: str, issue: str | None = None, project=None, *, seat: bool = True) -> str:
+    """Why ``actor`` may not do ``scope`` (on ``issue``: "" for a thing without one), or "" when it may. ``seat``
+    False: a ``plan`` action the lead seat doesn't take from a staff session (an issue's review edit, an item's
+    triage); an agent still needs ``plan`` and the seat for it."""
     if scope not in SCOPES and scope not in GRANTED and scope not in USER_ONLY:
         raise ValueError(f"unknown scope {scope}")
     if actor.kind == "none":
         return "staff session required"
     if actor.kind == "staff":
-        return _seat_refusal(actor) if scope == "plan" else ""
+        return _seat_refusal(actor) if scope == "plan" and seat else ""
     session = actor.session
     if scope in USER_ONLY:
         return f"{session.label} can't {USER_ONLY[scope]}: that is the user's"
@@ -220,8 +224,8 @@ def signed_in(request) -> Response | None:
     return Response({"error": "staff session required"}, status=403) if actor_of(request).kind == "none" else None
 
 
-def actor_allows(request, scope: str, issue: str | None = None, *, project=None) -> Response | None:
+def actor_allows(request, scope: str, issue: str | None = None, *, project=None, seat: bool = True) -> Response | None:
     """None when the request's actor may do ``scope`` (on ``issue``), else the 403 that says why. ``project`` is
-    needed for the granted scopes (``done``, ``wipe``)."""
-    reason = refusal(actor_of(request), scope, issue, project)
+    needed for the granted scopes (``done``, ``wipe``); ``seat`` as ``refusal``'s."""
+    reason = refusal(actor_of(request), scope, issue, project, seat=seat)
     return Response({"error": reason}, status=403) if reason else None

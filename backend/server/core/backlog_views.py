@@ -43,17 +43,14 @@ def _staff(request, what: str, *, seat: bool = False):
     """The lead's work (``core.actors``: ``plan``): a staff session, or the lead agent holding the lead seat. Nobody
     else signed in: "only staff …", as before agents. ``seat``: a request's edit or plan, which a staff session too
     does only while the user holds the seat; an item's triage stays every staff session's."""
-    actor = actor_of(request)
-    if actor.kind == "none":
+    if actor_of(request).kind == "none":
         return Response({"error": f"only staff {what}"}, status=403)
-    if actor.kind == "staff" and not seat:
-        return None
-    return actor_allows(request, "plan")
+    return actor_allows(request, "plan", seat=seat)
 
 
 def _may_triage(request) -> bool:
     actor = actor_of(request)
-    return actor.kind == "staff" or (actor.agent and not refusal(actor, "plan"))
+    return actor.kind != "none" and not refusal(actor, "plan", seat=False)
 
 
 def _user(request):

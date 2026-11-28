@@ -245,7 +245,7 @@ export type RunAsk = {
   answers: AskAnswer[];
   reply: string;
   note: string;
-  /** `human:<user>`, `timeout`, `run ended`, `run cancelled`. */
+  /** `human:<user>`, an agent's name (`manager-2 for admin`, JSW-41), `timeout`, `run ended`, `run cancelled`. */
   decided_by: string;
   decided_at: string | null;
   expires_at: string | null;

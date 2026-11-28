@@ -194,7 +194,8 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         try:
             if request.method == "GET":
                 return Response(read_issue(project, key))
-            if (refused := actor_allows(request, "plan", key)) is not None:
+            # An issue's review edit isn't planning for a staff session: the lead seat doesn't take it from them.
+            if (refused := actor_allows(request, "plan", key, seat=False)) is not None:
                 return refused
             if not isinstance(request.data, dict):
                 return Response({"error": "body must be an object"}, status=400)

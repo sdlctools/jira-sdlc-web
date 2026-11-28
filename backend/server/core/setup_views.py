@@ -35,7 +35,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from . import credential_profiles, instance_guard, jst_config, registration
-from .actors import AUTH, actor_allows, actor_name, signed_in
+from .actors import AUTH, actor_allows, actor_name, actor_of, signed_in
 from .auth_views import object_body_response
 from .events import emit
 from .jira_board import board_projects, board_statuses
@@ -68,6 +68,17 @@ RUN_SCOPE = {"executor": "run", "reviewer": "run", "assigner": "plan"}
 def _run_scope(run) -> tuple[str, str | None]:
     scope = RUN_SCOPE.get(run.kind, "settings")
     return scope, (run.issue_key if scope == "run" else None)
+
+
+def _answer_scope(run, ask) -> tuple[str, str | None]:
+    """What answering ``ask`` asks for: a permission card is never an agent's; a question card is ``answer`` on an
+    executor's or a reviewer's issue, ``plan`` on an assigner's (its answers steer the plan: the lead seat's), the
+    user's on an onboarding run's. Only an issue run's card is lane-checked, so a run without an issue never passes
+    as "any issue"."""
+    if ask.kind != "question":
+        return "permission", run.issue_key
+    scope, issue = _run_scope(run)
+    return ("answer", issue) if scope == "run" else (scope, None)
 
 
 def team_config_payload(project: Project) -> dict:
@@ -336,9 +347,7 @@ class ProjectSetupActions:
         ask = run.asks.filter(pk=ask_id).first() if run is not None else None
         if ask is None:
             return Response({"error": f"no ask {ask_id} in run {run_id} of this project"}, status=404)
-        # A question card is ``answer`` on the run's issue; a permission card is never an agent's.
-        scope = "answer" if ask.kind == "question" else "permission"
-        if (refused := actor_allows(request, scope, run.issue_key)) is not None:
+        if (refused := actor_allows(request, *_answer_scope(run, ask))) is not None:
             return refused
         by = actor_name(request)
         try:
@@ -346,7 +355,8 @@ class ProjectSetupActions:
             scope = request.data.get("scope") or ""
             if ask.kind == "question":
                 ask = asks.answer_question(ask, by=by, answers=request.data.get("answers"),
-                                           reply=request.data.get("reply") or "", scope=scope)
+                                           reply=request.data.get("reply") or "", scope=scope,
+                                           agent=actor_of(request).agent)
             else:
                 ask = asks.decide_permission(ask, by=by, allow=request.data.get("allow"),
                                              note=request.data.get("note") or "", scope=scope,

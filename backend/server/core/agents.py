@@ -215,9 +215,11 @@ def seat_holder() -> AgentSession | None:
 
 
 def take_seat(session: AgentSession | None, *, by: str) -> LeadSeat:
-    """Give the seat to ``session`` (a live lead), or to the user (None)."""
+    """Give the seat to ``session`` (a live lead holding ``plan``), or to the user (None)."""
     if session is not None and (session.role != "lead" or not is_live(session)):
         raise AgentRefused(f"{session.label} isn't a live lead session: only a lead takes the seat", 403)
+    if session is not None and "plan" not in session.scopes:
+        raise AgentRefused(f"{session.label} has no plan scope: the seat is for planning", 403)
     with transaction.atomic():
         seat, _ = LeadSeat.objects.select_for_update().get_or_create(pk=SEAT_PK)
         seat.session, seat.taken_by, seat.taken_at = session, by[:40], timezone.now()

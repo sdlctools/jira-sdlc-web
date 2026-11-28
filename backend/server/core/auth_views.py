@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from .actors import AUTH
 from .instance_guard import payload as instance_payload
 
 
@@ -58,7 +59,8 @@ class CsrfErrorMixin:
 
 @method_decorator(ensure_csrf_cookie, name="dispatch")
 class SessionView(CsrfErrorMixin, APIView):
-    authentication_classes = [SessionAuthentication]
+    # A bearer token too (JSW-41): a bad, revoked or expired one is a 401 here as on every endpoint.
+    authentication_classes = AUTH
 
     def get(self, request):
         return Response(session_payload(request), status=200)

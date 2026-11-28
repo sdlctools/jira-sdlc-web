@@ -1445,7 +1445,7 @@ const en = {
       fields: { role: "Role", label: "Label (optional)", lane: "Lane: issue keys", scopes: "Scopes", hours: "Expires after (hours)" },
       help: {
         manager: "A manager drives the issues of its lane through their runs.",
-        lead: "A lead plans (the assigner, the backlog's requests) while it holds the lead seat; without it, it acts as a manager with no lane.",
+        lead: "A lead with the plan scope takes the lead seat and plans (the assigner, its questions, the backlog's requests) while it holds it; without the seat it acts as a manager with no lane.",
         label: "Its name in every row: lowercase letters, digits and dashes. Empty: manager-N or lead-N.",
         lane: "Comma or space separated, e.g. JSW-41, JSW-42. Empty: any issue.",
         hours: "The token's lifetime: 1 to 168 hours.",

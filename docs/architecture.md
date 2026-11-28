@@ -49,8 +49,10 @@ pipelines.
    Agents, single use and ten minutes, traded at `POST agent/exchange/`; only
    sha256s kept). Every write asks `core.actors.actor_allows(request, scope,
    issue)`: staff may do what it always could; an agent only its scopes
-   (`read`, `run`, `answer`, `sync`, `command`, `plan` for the lead seat's
-   holder, `merge`), a manager only on its lane's issues, `done` and `wipe`
+   (`read`, `run`, `answer` on an issue run's question cards, `sync`,
+   `command`, `plan` for the lead seat's holder, which an assigner's
+   question cards need too, `merge`), a manager only on its lane's issues
+   (a run without an issue is never "any issue"), `done` and `wipe`
    only with the user's grant, and never an issue's approval, a permission
    card, a landing (until JSW-44), the merge screen, grants or settings. `by`
    on every row and event is `actor_name(request)`: `manager-2 for admin`. A
