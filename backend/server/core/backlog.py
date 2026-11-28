@@ -30,8 +30,12 @@ question ends ``done`` with no Assignment report, and the human's reply is a rev
 | ``done`` with the report and no keys | ``failed``: "the assigner created no issues"; the items ``triaged`` |
 | ``failed`` / ``cancelled`` | ``failed`` with its error (or "cancelled"); the items ``triaged`` |
 
-Each request moves once, under its row's lock (``_move``). ``stop`` ends a planning request whose assigner waits for a
-reply nobody will give: ``failed``, its items ``triaged``.
+A run that ended with its report moves its request only once its keys are filtered to the issues it created
+(``Run.keys_kept_at``, set by ``setup_runs.keep_made`` in ``after_run``): a read between the run's end and ``after_run``
+leaves the request planning. A run whose ``after_run`` never ran has its keys filtered by ``advance`` after
+``KEYS_GRACE``. Each request moves once, under its row's lock (``_move``). ``stop`` ends a planning request whose assigner waits for a
+reply nobody will give: ``failed``, its items ``triaged``, and the run's question closed (``Run.reply_closed``: no reply
+from anywhere after it).
 
 Every change emits its event through ``core.events.emit``, last in its transaction, with its actor (``by``):
 ``backlog_item.<added|edited|triaged|merged|rejected|reopened|in_request|returned|planned>`` and
@@ -41,6 +45,7 @@ Every change emits its event through ``core.events.emit``, last in its transacti
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from django.db import transaction
 from django.db.models import Count, Q
@@ -56,6 +61,8 @@ REFS_MAX = 50
 REF_MAX = 300
 BY_MAX = 100
 REASON_MAX = 2000
+# How long a run that ended with its report may wait for after_run to filter its keys before advance does it itself.
+KEYS_GRACE = timedelta(minutes=10)
 EDITABLE = ("new", "triaged")  # an item's fields, and the states merge and reject start from
 ITEM_FIELDS = ("title", "what", "why", "urgency", "impact", "source", "refs", "run")
 STATUS_ORDER = [s for s, _ in BacklogItem.STATUSES]
@@ -490,6 +497,8 @@ def _outcome(run: Run | None) -> tuple[str, list[str], str] | None:
     if run.status == "done":
         if run.marker != ASSIGNMENT_MARKER:
             return None  # it asked: the reply is a revision
+        if run.keys_kept_at is None:
+            return None  # its keys are still every one its report names: after_run keeps the ones it made first
         if run.issue_keys:
             return "planned", list(run.issue_keys), ""
         return "failed", [], "the assigner created no issues"
@@ -551,12 +560,31 @@ def run_ended(run: Run) -> None:
         log.exception("backlog: after run %s ended", run.pk)
 
 
+def _catch_up(req_pk: int) -> BacklogRequest | None:
+    """One planning request moved on, if its run has ended. A run that ended with its report but whose keys
+    ``after_run`` never filtered (the app went down between the two) has them filtered here once it has been finished
+    for ``KEYS_GRACE``: before that, ``after_run`` may still be reading Jira back."""
+    from django.utils import timezone
+
+    from .setup_runs import ASSIGNMENT_MARKER, keep_made
+
+    req = BacklogRequest.objects.filter(pk=req_pk, status="planning").select_related("run").first()
+    if req is None:
+        return None
+    run = newest_run(req.run) if req.run_id else None
+    if (run is not None and run.status == "done" and run.marker == ASSIGNMENT_MARKER and run.keys_kept_at is None
+            and run.finished is not None and timezone.now() - run.finished > KEYS_GRACE):
+        log.info("backlog: run %s ended %s ago with its keys unfiltered: filtering them", run.pk, KEYS_GRACE)
+        keep_made(run)
+    return _move(req_pk)
+
+
 def advance(project: Project) -> int:
     """Every planning request of ``project`` whose run has ended moves on (a run that ended while the app was down, or
     was finished by the liveness sweep). Idempotent: how many moved."""
     moved = 0
     for pk in project.backlog_requests.filter(status="planning").values_list("pk", flat=True):
-        moved += _move(pk) is not None
+        moved += _catch_up(pk) is not None
     return moved
 
 
@@ -569,15 +597,25 @@ def stop(req: BacklogRequest, *, by: str) -> BacklogRequest:
         raise BacklogRefused(f"request {req.pk} is {req.status}: only a planning request is stopped")
     if not waiting_for_reply(newest_run(req.run)):
         raise BacklogRefused(f"request {req.pk}'s assigner run is still going: cancel the run instead")
+    from . import asks
+
     with transaction.atomic():
         req = _lock_request(req)
-        if req.status != "planning" or not waiting_for_reply(newest_run(req.run)):
+        # The project's lock, as a reply's queue_run takes it: a reply queued meanwhile, or one after this, is decided
+        # against what this transaction leaves (the run's question closed).
+        Project.objects.select_for_update().filter(pk=req.project_id).first()
+        waiting = newest_run(req.run)
+        if req.status != "planning" or not waiting_for_reply(waiting):
             raise BacklogRefused(f"request {req.pk} has moved on: read it again")
         items = list(BacklogItem.objects.select_for_update().filter(request=req))
         for item in items:
             _return(item)
         req.status, req.error = "failed", f"stopped by {by} while the assigner waited for a reply"
         req.save()
+        # Its question can't be answered now, from here or the Setup tab: a reply would plan issues no request records.
+        Run.objects.filter(pk=waiting.pk).update(
+            reply_closed=f"backlog request {req.pk} stopped waiting for this reply ({by})"[:300])
+        asks.expire_for_run(waiting.pk, "its backlog request stopped waiting")
         emit("backlog_request.failed", req, {"by": by, "error": req.error, "stopped": True})
         for item in items:
             _emit_item("returned", item, by, request=req.pk, why=req.error)
@@ -687,6 +725,6 @@ def list_requests(project: Project) -> dict:
 def read_request(req: BacklogRequest) -> dict:
     """A request in full; a planning one whose run ended unseen moves first."""
     if req.status == "planning":
-        _move(req.pk)
+        _catch_up(req.pk)
         req.refresh_from_db()
     return request_payload(req, detail=True)

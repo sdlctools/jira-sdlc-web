@@ -201,6 +201,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
             if latest is None or latest.pk != revises.pk:
                 raise RunRefused(f"only the latest {revises.get_kind_display()} run can be revised")
+            if latest.reply_closed:  # under the project's lock: a Stop that just closed it wins (JSW-35)
+                raise RunRefused(latest.reply_closed)
         run = Run.objects.create(
             project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
             issue_key=instance.issue_key if in_worktree else "", checkout_path=instance.worktree_path if in_worktree else "",
@@ -239,6 +241,8 @@ def queue_revision(run: Run, *, by: str, note: str) -> Run:
         raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
     if not (note or "").strip():
         raise RunRefused("say what to change")
+    if run.reply_closed:  # its question was given up on (a backlog request's Stop, JSW-35)
+        raise RunRefused(run.reply_closed)
     if run.instance is not None and run.instance.retired:  # a revision resumes in the worktree, which is gone
         raise RunRefused(run.instance.retired_refusal)
     return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance)
@@ -592,6 +596,17 @@ def made_by(run: Run, keys: list[str]) -> list[str]:
     return [key for key in keys if made(key)]
 
 
+def keep_made(run: Run) -> list[str]:
+    """An assigner run's ``issue_keys`` filtered to the issues it created (``made_by``), and ``keys_kept_at`` set: until
+    then its keys are every one its report names, which a backlog request never plans with (JSW-35). ``after_run`` calls
+    it once Jira is read back; ``core.backlog.advance`` does, after a grace period, for a run whose ``after_run`` never
+    ran (the app went down in between)."""
+    kept = made_by(run, run.issue_keys) if run.issue_keys else []
+    run.issue_keys, run.keys_kept_at = kept, timezone.now()
+    Run.objects.filter(pk=run.pk).update(issue_keys=kept, keys_kept_at=run.keys_kept_at)
+    return kept
+
+
 def after_run(run: Run) -> None:
     """What an executor or assigner run changed, read back (best effort: a failure here keeps the
     run's outcome): issues and their status from Jira, branches and worktrees from git, and the
@@ -609,11 +624,8 @@ def after_run(run: Run) -> None:
         except errors:
             pass
     # Now that Jira's issues are read back, an assigner run keeps only the ones it created.
-    if run.kind == "assigner" and run.issue_keys:
-        kept = made_by(run, run.issue_keys)
-        if kept != run.issue_keys:
-            run.issue_keys = kept
-            Run.objects.filter(pk=run.pk).update(issue_keys=kept)
+    if run.kind == "assigner":
+        keep_made(run)
     # The hook started the instance, not the app: its URLs are the hook's last line, in the transcript.
     urls = hook_urls(run) if run.kind == "executor" else {}
     if urls and run.instance_id:
@@ -668,7 +680,9 @@ def payload(run: Run | None) -> dict | None:
         "waiting": run.asks.filter(status="pending").count() if run.status == "running" else 0,
         # Ask for changes (slice 4c): the run it revises, and whether it can be revised itself.
         "revises": run.revises_id,
-        "revisable": run.status in REVISABLE and bool(run.session_id),
+        "revisable": run.status in REVISABLE and bool(run.session_id) and not run.reply_closed,
+        # Why its question can no longer be answered ("" = it can): a backlog request stopped waiting (JSW-35).
+        "reply_closed": run.reply_closed,
         # An executor run (slice 6a): its issue, its worktree and its instance.
         "issue_key": run.issue_key, "checkout_path": run.checkout_path, "instance": run.instance_id,
         # An assigner run (slice 6b): the issues it created.

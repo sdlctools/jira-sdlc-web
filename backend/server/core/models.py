@@ -655,6 +655,13 @@ class Run(models.Model):
     heads = models.JSONField(
         default=dict, blank=True,
         help_text="a reviewer run: each repo's origin/<branch> tip when it ended, what its verdict covers (JSW-33)")
+    keys_kept_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text="an assigner run: when issue_keys were filtered to the issues it created (setup_runs.keep_made, "
+                  "JSW-35); null = still every key its report names")
+    reply_closed = models.CharField(
+        max_length=300, blank=True,
+        help_text="why the question this run ended with can no longer be answered (a backlog request's Stop, JSW-35)")
 
     class Meta:
         ordering = ["project", "-created"]

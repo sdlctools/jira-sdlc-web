@@ -12,7 +12,7 @@ from rest_framework.test import APIClient
 
 from core import backlog, liveness, setup_runs
 from core.backlog import BacklogRefused
-from core.models import BacklogItem, BacklogRequest, Event, JiraIssue, Run
+from core.models import BacklogItem, BacklogRequest, Event, JiraIssue, Run, RunAsk
 from core.tests.test_executor_runs import synced  # noqa: F401 - fixtures
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
 
@@ -281,9 +281,36 @@ def test_a_waiting_request_can_be_stopped(project, fake_claude, monkeypatch, syn
     with pytest.raises(BacklogRefused, match="still going"):
         backlog.stop(req, by="s")
     setup_runs.run_setup(req.run.pk)
+    question = Run.objects.get(pk=req.run_id)
+    assert setup_runs.payload(question)["revisable"] is True
+    pending = RunAsk.objects.create(setup_run=question, kind="question", status="pending")
     stopped = staff.post(f"{REQUESTS}{req.pk}/stop/").json()
     assert (stopped["status"], stopped["error"]) == ("failed", "stopped by s while the assigner waited for a reply")
     assert set(BacklogItem.objects.values_list("status", flat=True)) == {"triaged"}
+    # Its question is closed: no reply from the Setup tab, the Instances tab or anywhere else.
+    question.refresh_from_db()
+    assert question.reply_closed == f"backlog request {req.pk} stopped waiting for this reply (s)"
+    assert (setup_runs.payload(question)["revisable"], setup_runs.payload(question)["reply_closed"]) == (
+        False, question.reply_closed)
+    assert setup_runs.assigner_runs(project)["latest"]["revisable"] is False
+    with pytest.raises(setup_runs.RunRefused, match="stopped waiting for this reply"):
+        setup_runs.queue_revision(question, by="s", note="The analysis board.")
+    r = staff.post(f"/api/v1/projects/app/runs/{question.pk}/revise/", {"note": "The analysis board."}, format="json")
+    assert (r.status_code, r.json()["error"]) == (400, question.reply_closed)
+    pending.refresh_from_db()
+    assert pending.status == "expired"
+    assert Run.objects.filter(revises=question).count() == 0
+
+
+@pytest.mark.django_db
+def test_a_reply_checks_the_closed_question_under_the_projects_lock(project, fake_claude, monkeypatch, synced):  # noqa: F811
+    """A Stop that commits between a reply's first check and its queue_run still wins: queue_run reads it again."""
+    req, _items = plan_one(project, monkeypatch, "assigner_asks")
+    setup_runs.run_setup(req.run.pk)
+    question = Run.objects.get(pk=req.run_id)  # read before the Stop: reply_closed still empty
+    backlog.stop(req, by="s")
+    with pytest.raises(setup_runs.RunRefused, match="stopped waiting for this reply"):
+        setup_runs.queue_run(project, "assigner", by="s", note="late reply", revises=question)
 
 
 @pytest.mark.django_db
@@ -303,8 +330,9 @@ def test_a_run_that_ended_while_the_app_was_down_moves_its_request_once(project,
     items = triaged(project)
     req = backlog.plan(backlog.make_request(project, [i.pk for i in items], title="R", by="s"), by="s")
     # The run ended and nothing told the backlog (the app was down): found on the sweep.
+    # (after_run filtered its keys; the backlog's own move is what didn't happen)
     Run.objects.filter(pk=req.run_id).update(status="done", finished=timezone.now(), marker="Assignment report",
-                                             issue_keys=["APP-40"])
+                                             issue_keys=["APP-40"], keys_kept_at=timezone.now())
     liveness.sweep(project)
     liveness.sweep(project)
     req.refresh_from_db()
@@ -318,6 +346,63 @@ def test_a_run_that_ended_while_the_app_was_down_moves_its_request_once(project,
     assert staff.get(f"{REQUESTS}{req2.pk}/").json()["status"] == "failed"
     assert staff.get(f"{REQUESTS}{req2.pk}/").json()["error"] == "lost: no heartbeat"
     assert Event.objects.filter(type="backlog_request.failed").count() == 1
+
+
+@pytest.mark.django_db
+def test_a_read_before_after_run_keeps_the_keys_leaves_it_planning(project, fake_claude, monkeypatch, synced, staff):  # noqa: F811
+    """Review of #44 (run 127): the run is saved done with every key its report names; only after_run keeps the ones
+    it made. A read in between (the panel's poll, a list, the sweep) must not plan the request with the rest."""
+    req, items = plan_one(project, monkeypatch, "assigner")
+    old = (timezone.now() - timedelta(days=1)).isoformat(timespec="milliseconds")
+    JiraIssue.objects.create(project=project, key="APP-13", created=old)  # named by its report, made before the run
+    seen = []
+
+    def read_in_the_gap(_project):  # after_run's Jira sync: the run is done, its keys not filtered yet
+        run = Run.objects.get(pk=req.run_id)
+        assert (run.status, run.issue_keys, run.keys_kept_at) == ("done", ["APP-12", "APP-13", "APP-14"], None)
+        seen.append(staff.get(f"{REQUESTS}{req.pk}/").json()["status"])
+        seen.append(backlog.list_items(project)["counts"]["planned"])
+        liveness.sweep(project)
+        seen.append(BacklogRequest.objects.get(pk=req.pk).status)
+
+    monkeypatch.setattr("core.jira_sync.sync_project_jira", read_in_the_gap)
+    setup_runs.run_setup(req.run.pk)
+    assert seen == ["planning", 0, "planning"]
+    req.refresh_from_db()
+    assert (req.status, req.issue_keys) == ("planned", ["APP-12", "APP-14"])
+    assert {tuple(i.issue_keys) for i in BacklogItem.objects.filter(pk__in=[i.pk for i in items])} == {("APP-12", "APP-14")}
+    assert Event.objects.filter(type="backlog_request.planned").get().payload["keys"] == ["APP-12", "APP-14"]
+
+
+@pytest.mark.django_db
+def test_a_run_whose_after_run_never_ran_has_its_keys_filtered_by_the_sweep_after_a_grace(project):  # noqa: F811
+    items = triaged(project, 1)
+    req = backlog.plan(backlog.make_request(project, [i.pk for i in items], title="R", by="s"), by="s")
+    old = (timezone.now() - timedelta(days=1)).isoformat(timespec="milliseconds")
+    JiraIssue.objects.create(project=project, key="APP-40", created=old)
+    # As _run_claimed leaves it, and then the app went down: no after_run.
+    Run.objects.filter(pk=req.run_id).update(
+        status="done", started=timezone.now() - timedelta(minutes=3), finished=timezone.now() - timedelta(minutes=1),
+        marker="Assignment report", issue_keys=["APP-12", "APP-40"])
+    liveness.sweep(project)
+    req.refresh_from_db()
+    assert req.status == "planning"  # within the grace: after_run may still be reading Jira back
+    Run.objects.filter(pk=req.run_id).update(started=timezone.now() - timedelta(minutes=15),
+                                             finished=timezone.now() - backlog.KEYS_GRACE - timedelta(minutes=1))
+    liveness.sweep(project)
+    req.refresh_from_db()
+    run = Run.objects.get(pk=req.run_id)
+    assert (req.status, req.issue_keys, run.issue_keys) == ("planned", ["APP-12"], ["APP-12"])
+    assert run.keys_kept_at is not None
+    # Nothing made at all: failed, past the grace too.
+    items = triaged(project, 1)
+    req2 = backlog.plan(backlog.make_request(project, [i.pk for i in items], title="R2", by="s"), by="s")
+    Run.objects.filter(pk=req2.run_id).update(
+        status="done", started=timezone.now() - timedelta(minutes=15), finished=timezone.now() - timedelta(minutes=11),
+        marker="Assignment report", issue_keys=["APP-40"])
+    assert backlog.advance(project) == 1
+    req2.refresh_from_db()
+    assert (req2.status, req2.error) == ("failed", "the assigner created no issues")
 
 
 @pytest.mark.django_db
