@@ -99,6 +99,12 @@ function RulesBody({ slug, issueKey, staff, initial, testId }: Omit<Props, "issu
                       <Typography component="span" variant="caption" sx={{ color: "text.secondary" }}>
                         {t("toolRules.setBy", { by: row.set_by, when: when(row.set_at) })}
                         {row.source_ask !== null && ` ${t("toolRules.fromCard")}`}
+                        {" · "}
+                        <span data-testid={`${testId}-rule-${row.id}-uses`}>
+                          {row.last_used === null
+                            ? t("toolRules.uses", { count: row.uses })
+                            : t("toolRules.usesLast", { count: row.uses, when: when(row.last_used) })}
+                        </span>
                       </Typography>
                       {row.refused !== "" && (
                         <Typography component="span" variant="caption" sx={{ color: "error.main" }} data-testid={`${testId}-rule-${row.id}-refused`}>

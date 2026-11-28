@@ -254,7 +254,8 @@ def answer_question(ask: RunAsk, *, by: str, answers=None, reply="", scope="") -
 
 def decide_permission(ask: RunAsk, *, by: str, allow, note="", scope="", rule="") -> RunAsk:
     """Allow or deny; an allow with ``scope`` ``run`` also allows ``rule`` (the card's proposal, maybe narrowed) for
-    the rest of the run and its revisions, ``project`` for the project's runs from now on (JSW-38)."""
+    the rest of the run and its revisions, ``project`` for the project's runs from now on (JSW-38). A Bash call takes
+    only ``run``, and its rule is its exact command: no prefix, no project rule (the user's decision, 2026-11-28)."""
     if not isinstance(allow, bool):
         raise AskRefused("allow must be true or false")
     scope = scope if isinstance(scope, str) else None
@@ -264,10 +265,19 @@ def decide_permission(ask: RunAsk, *, by: str, allow, note="", scope="", rule=""
         raise AskRefused("a question is answered each time: it takes no run or project scope")
     if scope and not allow:
         raise AskRefused("only an allow has a scope")
-    if scope:
+    if scope and ask.tool_name == "Bash":
+        if scope != "run":
+            raise AskRefused(f"can't allow it for the project: {tool_rules.BASH_REFUSED}")
+        exact = tool_rules.bash_run_rule((ask.input or {}).get("command"))
+        if not exact:
+            raise AskRefused("can't allow it for the run: the call has no command")
+        if isinstance(rule, str) and rule.strip() and rule != exact:
+            raise AskRefused("a Bash command is allowed for the run by its exact string only: the rule can't be changed")
+        rule = exact
+    elif scope:
         try:
             rule = tool_rules.check(rule if isinstance(rule, str) and rule.strip() else tool_rules.propose(
-                ask.tool_name, ask.input) or ask.tool_name)
+                ask.tool_name, ask.input) or ask.tool_name, level=scope)
         except tool_rules.RuleRefused as exc:
             raise AskRefused(f"can't allow it for the {scope}: {exc}") from None
         if tool_rules.parse(rule)[0] != ask.tool_name:

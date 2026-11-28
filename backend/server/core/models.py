@@ -666,6 +666,10 @@ class Run(models.Model):
         default=list, blank=True,
         help_text="the --allowedTools it was queued with (JSW-38): [{rule, source, id}], source fixed, project, issue "
                   "or run (a rule its chain's human allowed for the run); empty = a run from before, the fixed list")
+    rule_uses = models.JSONField(
+        default=dict, blank=True,
+        help_text="the tool calls each project or issue rule covered in its stream, read at its end (JSW-38): "
+                  "{rule id: {count, last}}")
     usage = models.JSONField(
         default=dict, blank=True,
         help_text="its requests' tokens, read once from its stream at its end (JSW-38, core.run_costs): the model, the "
@@ -917,7 +921,8 @@ class RunAsk(models.Model):
     # JSW-38: a human's allow can also allow the same rule for the rest of the run (and its revisions) or for the
     # project; an ask a rule allowed has no card (``decided_by`` rule:<source>:<id>) and names that rule here.
     scope = models.CharField(max_length=10, blank=True, help_text="'run' or 'project': what the human's allow set")
-    rule = models.CharField(max_length=300, blank=True, help_text="the rule it set (scope), or the one that allowed it")
+    rule = models.TextField(blank=True, help_text="the rule it set (scope; a Bash call's exact command), or the one that "
+                                                  "allowed it")
     tool_rule = models.ForeignKey(ToolRule, on_delete=models.SET_NULL, null=True, blank=True, related_name="asks",
                                   help_text="the project or issue rule it set or was allowed by")
 

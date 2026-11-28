@@ -50,29 +50,38 @@ describe("a permission card's allows (JSW-38)", () => {
     await expectNoAxeViolations(card);
   });
 
-  it("says when the proposed rule would run code the run wrote", () => {
+  it("offers a Bash command only once, for this run by its exact string, or deny", async () => {
+    const user = userEvent.setup();
+    const onAnswer = vi.fn().mockResolvedValue(undefined);
     wrap(
       <RunAsks
-        asks={[ask({ tool_name: "Bash", input: { command: "make test" }, proposed_rule: "Bash(make test:*)", proposed_rule_runs_code: true }),
-          ask({ id: 8, tool_name: "Bash", input: { command: "ls /tmp" }, proposed_rule: "Bash(ls:*)" })]}
+        asks={[ask({ tool_name: "Bash", input: { command: "make test" }, proposed_rule: "Bash(make test)", proposed_rule_runs_code: true }),
+          ask({ id: 8, tool_name: "Bash", input: { command: "ls /tmp" }, proposed_rule: "Bash(ls /tmp)" })]}
         staff
-        onAnswer={vi.fn()}
+        onAnswer={onAnswer}
         testId="asks"
       />,
     );
+    const card = screen.getByTestId("asks-7");
+    expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["Allow once", "Allow for this run", "Deny"]);
+    expect(within(card).queryByRole("textbox", { name: "The rule to allow" })).not.toBeInTheDocument();
+    expect(within(card).getByText(/by its exact string/)).toBeInTheDocument();
     expect(screen.getByTestId("asks-7-runs-code")).toHaveTextContent("runs whatever code the run has written");
     expect(screen.queryByTestId("asks-8-runs-code")).not.toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "Allow for this run" }));
+    expect(onAnswer).toHaveBeenLastCalledWith(expect.objectContaining({ id: 7 }), { allow: true, note: "", scope: "run" });
+    await expectNoAxeViolations(card);
   });
 
   it("sends the project scope, and shows the server's refusal", async () => {
     const user = userEvent.setup();
-    const onAnswer = vi.fn().mockRejectedValue(new ApiError(400, "the rule is for Bash, and this call is Monitor", { error: "the rule is for Bash, and this call is Monitor" }));
+    const onAnswer = vi.fn().mockRejectedValue(new ApiError(400, "the rule is for WebSearch, and this call is Monitor", { error: "the rule is for WebSearch, and this call is Monitor" }));
     wrap(<RunAsks asks={[ask()]} staff onAnswer={onAnswer} testId="asks" />);
     const field = screen.getByRole("textbox", { name: "The rule to allow" });
     await user.clear(field);
-    await user.type(field, "Bash(ls:*)");
+    await user.type(field, "WebSearch");
     await user.click(screen.getByRole("button", { name: "Allow for this project" }));
-    expect(onAnswer).toHaveBeenLastCalledWith(expect.anything(), { allow: true, note: "", scope: "project", rule: "Bash(ls:*)" });
+    expect(onAnswer).toHaveBeenLastCalledWith(expect.anything(), { allow: true, note: "", scope: "project", rule: "WebSearch" });
     expect(await screen.findByTestId("asks-7-refused")).toHaveTextContent("this call is Monitor");
   });
 
@@ -89,7 +98,7 @@ describe("a permission card's allows (JSW-38)", () => {
     );
     expect(screen.queryByRole("button", { name: "Allow for this run" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Allow for this project" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument();
   });
 
   it("says which rule allowed an ask with no card, and who set it when", () => {
@@ -185,10 +194,11 @@ describe("resume or start fresh (JSW-38)", () => {
 
 const rule = (over: Partial<ToolRule> = {}): ToolRule => ({
   id: 3, rule: "WebFetch(domain:docs.djangoproject.com)", level: "project", issue_key: "", allow: true, set_by: "ada",
-  set_at: "2026-11-28T10:00:00Z", cleared_by: "", cleared_at: null, state: "active", source_ask: null, refused: "", ...over,
+  set_at: "2026-11-28T10:00:00Z", cleared_by: "", cleared_at: null, state: "active", source_ask: null, refused: "", uses: 0,
+  last_used: null, ...over,
 });
 const RULES = (over: Partial<ToolRules> = {}): ToolRules => ({
-  fixed: ["Bash", "Read", "Grep", "Glob", "Write", "Edit"], tools: ["Monitor", "WebFetch"], project: [rule()], issue: [],
+  fixed: ["Bash", "Read", "Grep", "Glob", "Write", "Edit"], tools: ["Monitor", "WebFetch"], own_commands: [], project: [rule()], issue: [],
   effective: [rule()], history: [rule()], ...over,
 });
 
@@ -228,10 +238,15 @@ describe("the allowed tools panel (JSW-38)", () => {
     expect(await screen.findByTestId("rules-rule-5-state")).toHaveTextContent("Denied");
   });
 
-  it("marks a row from before the check tightened as in force no more", async () => {
-    vi.mocked(rulesApi.getToolRules).mockResolvedValue(RULES({ project: [rule({ id: 6, rule: "Bash(\\bash:*)", refused: "\\bash isn't a plain command name" })], effective: [] }));
+  it("marks an old Bash row as in force no more, and shows each rule's uses", async () => {
+    vi.mocked(rulesApi.getToolRules).mockResolvedValue(RULES({
+      project: [rule({ uses: 3, last_used: "2026-11-28T10:02:00Z" }), rule({ id: 6, rule: "Bash(npm run test:*)", refused: "a prefix leaks" })],
+      effective: [rule()],
+    }));
     wrap(<ToolRulesPanel slug="demo" staff testId="rules" />);
-    expect(await screen.findByTestId("rules-rule-6-refused")).toHaveTextContent("In force no more: the check refuses it now. \\bash isn't a plain command name");
+    expect(await screen.findByTestId("rules-rule-6-refused")).toHaveTextContent("In force no more: the check refuses it now. a prefix leaks");
+    expect(screen.getByTestId("rules-rule-3-uses")).toHaveTextContent(/^used 3 times, last .+/);
+    expect(screen.getByTestId("rules-rule-6-uses")).toHaveTextContent("used 0 times");
   });
 
   it("is read only without staff", async () => {

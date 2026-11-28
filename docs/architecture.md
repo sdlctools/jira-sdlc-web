@@ -119,29 +119,32 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`--resume`, the same session and checkout) with your note. An executor's or reviewer's run also offers
   **Start fresh**, a new run with the findings quoted as its note, beside a table of what each would cost (§6 *Costs*).
 - **Allowed tools** (JSW-38, `core/tool_rules.py`): every run has the fixed `--allowedTools` (Bash, Read, Grep, Glob,
-  Write, Edit) and `--disallowedTools NotebookEdit`; a project adds rules in Claude Code's own syntax
-  (`WebFetch(domain:…)`, `Monitor`, `Bash(npm run test:*)`), checked when set (a known tool, well formed; never a fixed
-  tool alone, `NotebookEdit`, `AskUserQuestion` or `mcp__jsw__permit`), at the project level or an issue's (which wins
-  for its rule either way). `queue_run` records the list on the run (`Run.allowed_tools`, with each rule's source) and
-  passes it after the fixed ones. A permission card also offers **Allow for this run** (the card's proposed rule, which
-  the human can narrow: the rest of the run and its revisions) and **Allow for this project** (a project rule, staff,
-  with the ask it came from). The check runs on the server, in `core.asks.file_ask`: a permission ask a rule a human set
-  covers is recorded `allowed` with `decided_by` `rule:<run|project|issue>:<id>` and its `ask.answered` event, never a
-  card, and the run's list says which rule allowed it, set by whom and when. `permit_mcp.py` is unchanged: it hands
-  back allow as for any decided ask. A question is never matched, and refuses a run or project scope. A Bash prefix or
-  wildcard rule never covers a command with a second command in it (`;`, `&&`, `|`, a redirection, a substitution),
-  and is refused, proposed never, and matched never on a command that runs other commands or code (a shell, an
-  interpreter, a wrapper such as `env`, `sudo`, `xargs`, `find`, `timeout`, `docker`, `ssh`, `pwsh`, `rm`, and `git`
-  given `-c`, `--config-env` or `--exec-path`): those are allowed by their exact command only, since the chain check
-  can't see inside a quoted argument (`bash -c '…; curl …'`). So is any first word that isn't a plain command name
-  (letters, digits and `_./+-`): the shell reads `\bash`, `"bash"`, `b''ash`, `$SHELL` or `${BASH}` only after its quotes,
-  escapes and variables. A row saved before a check tightened stays for the record, marked, and is in force nowhere:
-  not in the app's check, and not in the `--allowedTools` a run starts with (Claude Code matches its own list). **A rule
-  for a build or test command** (`make`, `npm run`, `pytest`, `cargo test`, a script such as `./stack`, an interpreter
-  given a file) lets that command run whatever code the run has written (a Makefile, `package.json`'s scripts, a test
-  file): allowing one trusts the run's own code, and the card says so when it proposes one. A WebFetch domain
-  rule matches only an http(s) URL with no backslash, whitespace or control character: Claude Code reads URLs as WHATWG
-  does and this app with Python's `urlparse`, and those disagree on `https://evil.example\@docs.djangoproject.com/`.
+  Write, Edit) and `--disallowedTools NotebookEdit`; any other call is a permission card. Two standing answers cut the
+  cards down:
+  - **Tool rules** (`Monitor`, `WebSearch`, `WebFetch(domain:…)`, `Skill(<name>)`), in Claude Code's own syntax,
+    checked when set (a known tool, well formed; never a fixed tool alone, `NotebookEdit`, `AskUserQuestion` or
+    `mcp__jsw__permit`), at the project level or an issue's (which wins for its rule either way), or for one run from
+    its card. `queue_run` records the list on the run (`Run.allowed_tools`, with each rule's source) and passes it after
+    the fixed ones. A WebFetch domain rule matches only an http(s) URL with no backslash, whitespace or control
+    character: Claude Code reads URLs as WHATWG does and this app with Python's `urlparse`, and those disagree on
+    `https://evil.example\@docs.djangoproject.com/`. The rules panel shows each rule's uses and the last one, read from
+    each run's stream at its end (`Run.rule_uses`).
+  - **Bash is exact and run-scoped** (the user's decision, 2026-11-28). A Bash card offers Allow once, Allow for this
+    run (that exact command string, for the rest of the run and its revisions, then gone) and Deny. There are no
+    project or issue Bash rules, no prefixes and no wildcards, because a prefix rule leaks: most commands run others
+    given the right arguments (`git -c core.pager=…`, `npm run`, `sed e`, `tar --to-command`, `rsync -e`,
+    `find -exec`), and the shell rewrites the first word before it runs it (`\bash`, `$SHELL`); every list of
+    exceptions missed one. A run's Bash rule matches by string equality, on the server only, and is never passed to
+    `--allowedTools` (Claude Code would read a `*` in it as a wildcard). The one exception is our own commands
+    (`OWN_COMMANDS`, empty until A0a ships `jsw`), whose prefix rules a project may set. A Bash rule saved before the
+    decision stays for the record, marked, and is in force nowhere: not in the app's check, and not in the
+    `--allowedTools` a run starts with. **A build or test command** (`make`, `npm run`, `pytest`, a script such as
+    `./stack`, an interpreter given a file) runs whatever code the run has written: allowing it for the run trusts the
+    run's own code, and its card says so.
+  - **The check** runs on the server, in `core.asks.file_ask`: a permission ask a rule a human set covers is recorded
+    `allowed` with `decided_by` `rule:<run|project|issue>:<id>` and its `ask.answered` event, never a card, and the
+    run's list says which rule allowed it, set by whom and when. `permit_mcp.py` is unchanged. A question is never
+    matched, and refuses a run or project scope.
 - **Pools**: one main-checkout run per project (a setup step or the assigner), one run per worktree (the executor or the reviewer);
   `queue_run` refuses a second one, and Dagster holds the same line (JSW-18, `pipeline/dagster.yaml`): each run's request is
   tagged `jsw/checkout` (its worktree, or the project's `repo_path`), one per value, and `jsw/kind=setup-run` caps them at
@@ -622,5 +625,5 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings |
 | 2026-11-28 | Out of the pause (JSW-33): the agent (the executor's resolve mode) or a hand resolution, then always the resolution review before anything resumes; grants (a project default, overridden per issue either way) answer the pause's question, sensitive paths always ask; a landing that meets a conflict pauses rather than fails, and resumes as a new landing; an approval covers only the branch tips its run ended on |
 | 2026-11-28 | Resolve it myself (JSW-34): a three-way merge screen in the app, which merges, commits and pushes in the worktree with the plugin's `sync` and `push`; the pause lifts only when the gate stops reading `conflict`, then the resolution review runs; a screen session holds the worktree until it is saved or abandoned; the editor waits for the user's approval of a dependency |
-| 2026-11-28 | Fewer asks, never fewer humans (JSW-38): a project's allowed tools are rules in Claude Code's own syntax, checked when set and passed through; "allow for this run" and "allow for this project" on a permission card; the automatic allow is decided on the server (`asks.file_ask`), never in the agent's process, recorded with the rule a human set; questions always reach the human. A follow-up shows resume or fresh with each one's API-equivalent estimate from the run's own tokens, prices a staff table |
+| 2026-11-28 | Fewer asks, never fewer humans (JSW-38): a project's allowed tools are rules in Claude Code's own syntax, checked when set and passed through; "allow for this run" and "allow for this project" on a permission card; the automatic allow is decided on the server (`asks.file_ask`), never in the agent's process, recorded with the rule a human set; questions always reach the human. Bash is allowed once or for a run by its exact string, never by a project rule or a prefix (prefix rules leak), our own commands excepted. A follow-up shows resume or fresh with each one's API-equivalent estimate from the run's own tokens, prices a staff table |
 | 2026-11-28 | The merge screen's editor is CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `search`, `merge`; MIT), approved by the admin over Monaco (megabytes, two-way diff only, weak right-to-left) and plain text fields (no line numbers, no change marks). It is the screen's own (`views/projects/MergeCodeEditor.tsx`), not a design-system component, so it stays in the screen's lazy chunk: 4.36 → 111 kB gzip there, nothing in the main one |

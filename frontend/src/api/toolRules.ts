@@ -18,15 +18,20 @@ export type ToolRule = {
   state: "active" | "cleared";
   /** The permission card whose "Allow for this project" set it. */
   source_ask: number | null;
-  /** Why the check refuses this rule today (a row from before it tightened): kept, in force no more; "" otherwise. */
+  /** Why the check refuses this rule today (a Bash rule from before the decision): kept, in force no more; "" otherwise. */
   refused: string;
+  /** The tool calls it covered in the project's runs (read at each run's end), and the last one's time. */
+  uses: number;
+  last_used: string | null;
 };
 
 export type ToolRules = {
   /** Every run's own allowed tools: a project can't remove them. */
   fixed: string[];
-  /** The tool names a rule may use. */
+  /** The tool names a rule may use (Bash isn't one: a Bash command is allowed once or for a run, on its card). */
   tools: string[];
+  /** Our own commands, whose prefix rules (`Bash(jsw:*)`) a project may set; empty until A0a ships `jsw`. */
+  own_commands: string[];
   project: ToolRule[];
   issue: ToolRule[];
   /** The allow rules in force (for the issue, with one). */

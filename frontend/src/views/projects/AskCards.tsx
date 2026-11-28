@@ -169,9 +169,12 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
   const [rule, setRule] = useState(ask.proposed_rule);
   const { busy, error, send } = useSend(onAnswer, ask);
   const ruled = ask.proposed_rule !== "";
+  // Bash (the user's decision, 2026-11-28): Allow once, Allow for this run by the exact command, or Deny; its rule
+  // can't be edited and there is no project rule (a prefix leaks: git, npm, sed, tar, rsync … run other commands).
+  const bash = ask.tool_name === "Bash";
   return (
     <CardFrame title={t("setup.asks.permissionTitle", { tool: ask.tool_name })} testId={testId}>
-      <Typography variant="body2" sx={{ mb: 1 }}>{t("setup.asks.permissionIntro")}</Typography>
+      <Typography variant="body2" sx={{ mb: 1 }}>{t(bash ? "setup.asks.bashIntro" : "setup.asks.permissionIntro")}</Typography>
       <Box
         component="pre"
         dir="ltr"
@@ -189,7 +192,7 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
       {staff ? (
         <Stack sx={{ gap: 1.5 }}>
           <TextInputField label={t("setup.asks.note")} value={note} onChange={setNote} disabled={busy} dir="auto" testId={`${testId}-note`} />
-          {ruled && (
+          {ruled && !bash && (
             <TextInputField
               label={t("setup.asks.rule")}
               helperText={t("setup.asks.ruleHelp")}
@@ -211,11 +214,11 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
               {t("setup.asks.allow")}
             </Button>
             {ruled && (
-              <Button variant="outlined" disabled={busy || rule.trim() === ""} onClick={() => void send({ allow: true, note, scope: "run", rule })} data-testid={`${testId}-allow-run`}>
+              <Button variant="outlined" disabled={busy || rule.trim() === ""} onClick={() => void send(bash ? { allow: true, note, scope: "run" } : { allow: true, note, scope: "run", rule })} data-testid={`${testId}-allow-run`}>
                 {t("setup.asks.allowRun")}
               </Button>
             )}
-            {ruled && (
+            {ruled && !bash && (
               <Button variant="outlined" disabled={busy || rule.trim() === ""} onClick={() => void send({ allow: true, note, scope: "project", rule })} data-testid={`${testId}-allow-project`}>
                 {t("setup.asks.allowProject")}
               </Button>

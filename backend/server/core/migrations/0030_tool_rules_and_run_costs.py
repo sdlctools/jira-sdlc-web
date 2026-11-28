@@ -68,13 +68,18 @@ class Migration(migrations.Migration):
         ),
         migrations.AddField(
             model_name='run',
+            name='rule_uses',
+            field=models.JSONField(blank=True, default=dict, help_text='the tool calls each project or issue rule covered in its stream, read at its end (JSW-38): {rule id: {count, last}}'),
+        ),
+        migrations.AddField(
+            model_name='run',
             name='usage',
             field=models.JSONField(blank=True, default=dict, help_text="its requests' tokens, read once from its stream at its end (JSW-38, core.run_costs): the model, the turns, the first and last request's usage, the session's size, the last request's time and source"),
         ),
         migrations.AddField(
             model_name='runask',
             name='rule',
-            field=models.CharField(blank=True, help_text='the rule it set (scope), or the one that allowed it', max_length=300),
+            field=models.TextField(blank=True, help_text="the rule it set (scope; a Bash call's exact command), or the one that allowed it"),
         ),
         migrations.AddField(
             model_name='runask',

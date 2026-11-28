@@ -483,6 +483,7 @@ def _run_claimed(run: Run, token: str) -> dict:
     else:
         marker, outcome, pr_url = marker_of(text)
     usage = run_costs.read_usage(stream, timezone.now())
+    uses = tool_rules.rule_uses(run, stream)  # each project or issue rule's matched calls, for the panel (JSW-38)
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in ("running", "cancelled") or run.finished is not None:
@@ -492,6 +493,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         run.marker, run.outcome, run.pr_url, run.issue_keys, run.heads = marker, outcome, pr_url, keys, heads
         run.cost_usd = (final or {}).get("total_cost_usd")
         run.usage = usage  # its requests' tokens, for its costs and a follow-up's estimate (JSW-38)
+        run.rule_uses = uses
         if run.status == "cancelled" or (result is not None and result.stopped):
             run.status = "cancelled"
         elif exit_code == 0 and final is not None and not final.get("is_error"):

@@ -1,37 +1,45 @@
 """Allowed tools per project, and "allow for this run" (JSW-38; ``backlog/agent-run-log-parallel-01.md`` P13).
 
-Every run gets the fixed ``--allowedTools`` (``FIXED``, ``setup_runs.ALLOWED_TOOLS``); any other tool reaches the run's
-permit server as a permission card. A project can trust more: **rules** in Claude Code's own syntax (``WebFetch``,
-``WebFetch(domain:docs.djangoproject.com)``, ``Monitor``, ``Bash(npm run test:*)``), passed through as is.
+Every run gets the fixed ``--allowedTools`` (``FIXED``, ``setup_runs.ALLOWED_TOOLS``); any other call reaches the run's
+permit server as a permission card. Two kinds of standing answer cut the cards down:
 
-**A rule** is checked when it is set (``check``), never at queue time: a known tool (``TOOLS``), well formed (``Name``
-or ``Name(specifier)``; WebFetch's specifier ``domain:<host>``, Bash's a command, ``prefix:*`` or with ``*``). Refused:
-a fixed tool alone (already allowed), ``NotebookEdit`` (disallowed), ``AskUserQuestion`` (questions always reach the
-human), the run's own ``mcp__jsw__permit``, a specifier on a tool that takes none (path rules aren't supported), and a
-prefix or wildcard Bash rule on a command that runs other commands or code (``RUNNERS``: a shell, an interpreter, a
-wrapper, ``rm``), which would cover any command: those are allowed by their exact command only.
+**Tool rules** (``Monitor``, ``WebSearch``, ``WebFetch(domain:docs.djangoproject.com)``, ``Skill(claude-api)``), in
+Claude Code's own syntax, passed through as is. Checked when set (``check``), never at queue time: a known tool
+(``TOOLS``), well formed (``Name`` or ``Name(specifier)``: WebFetch's ``domain:<host>``, Skill's a skill's name).
+Refused: a fixed tool alone (already allowed), ``NotebookEdit`` (disallowed), ``AskUserQuestion`` (questions always reach
+the human), the run's own ``mcp__jsw__permit``, a specifier on a tool that takes none (no path rules). A rule is set
+"for this run" from a card, or "for this project" from a card or the Setup tab.
+
+**Bash is exact and run-scoped** (the user's decision, 2026-11-28). A Bash card offers Allow once, Allow for this run
+(that exact command string, for the rest of the run and its revisions, then gone) and Deny. There are no project or
+issue Bash rules, no prefixes, no wildcards: a prefix rule leaks, since most commands run others given the right
+arguments (``git -c core.pager=…``, ``npm run``, ``sed e``, ``tar --to-command``, ``rsync -e``, ``find -exec``), and
+the shell rewrites the first word before it runs it (``\\bash``, ``$SHELL``). A run's Bash rule matches by exact string
+equality, on the server only: it is never passed to ``--allowedTools``, where Claude Code would read a ``*`` in the
+command as a wildcard. The one exception is **our own commands** (``OWN_COMMANDS``, empty until A0a ships ``jsw``):
+their prefix rules (``Bash(jsw:*)``) may be saved at the project level.
+
+**Rows** (``models.ToolRule``) are kept like grants (``core.grants``): a project level, or an issue level for one key,
+allow or deny; for each rule the issue's row wins over the project's. Setting one clears the one it replaces; each set
+and clear emits an event (``tool_rule.set``, ``tool_rule.cleared``); staff only. A row the check refuses today (a Bash
+rule saved before the decision) is kept for the record, marked, and in force nowhere.
+
+**A run's list** (``allowed_for``, at queue time): the fixed tools, the rules in force for its issue, and, for a
+revision, its chain's "for this run" tool rules; recorded on the run (``Run.allowed_tools``, with each one's source) and
+passed after the fixed ones (``passable``, at start, drops any the check refuses today).
+
+**The check** (``rule_for``, from ``core.asks.file_ask``, on the server, before any card exists): a permission ask a rule
+a human set covers is never a card: it is recorded ``allowed`` with ``decided_by`` ``rule:<source>:<id>``. Questions
+are never checked. **Uses** (``rule_uses``, read at a run's end from its stream): each project or issue rule's matched
+tool calls, which the panel sums with the last one's time.
 
 **A URL** is read for its host only when no two parsers could disagree on it (``_host``): http(s), and no backslash,
 whitespace or control character, since Claude Code reads it as WHATWG does and this app with Python's ``urlparse``.
-
-**Rows** (``models.ToolRule``) are kept like grants (``core.grants``): a project level, or an issue level for one key,
-allow or deny; for each rule the issue's row wins over the project's, so an issue can add a rule or deny a project's
-for itself. Setting one clears the one it replaces; each set and clear emits an event (``tool_rule.set``,
-``tool_rule.cleared``); staff only.
-
-**A run's list** (``allowed_for``, at queue time): the fixed tools, the rules in force for its issue, and, for a
-revision, every rule its chain's human allowed "for this run" (an ask's ``scope`` ``run``). Recorded on the run
-(``Run.allowed_tools``, with where each came from) and passed after the fixed ones.
-
-**The check** (``rule_for``, from ``core.asks.file_ask``, on the server, before any card exists): a permission ask that
-a rule a human set covers (its chain's run rules, the run's recorded ones, the project's and the issue's in force now,
-for one added mid-run) is never a card: it is recorded ``allowed`` with ``decided_by`` ``rule:<source>:<id>``. The
-permit server then hands back allow as for any decided ask, and stays stdlib-only; the list never sits where the
-agent's process can write it. Questions are never checked: they always reach the human.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from urllib.parse import urlparse
 
@@ -48,52 +56,37 @@ RULE_MAX = 300
 HISTORY = 30
 CHAIN_MAX = 50
 PERMIT_TOOL = "mcp__jsw__permit"
+# Our own commands (A0a's ``jsw``, when it ships): the one Bash prefix a project may allow. Empty in this change.
+OWN_COMMANDS: tuple[str, ...] = ()
 # The tools a rule may name, with the specifier each takes: None (the tool alone), "domain" (WebFetch's
-# ``domain:<host>``) or "command" (Bash's command, exact, ``prefix:*`` or with ``*``). A fixed tool takes a rule only
-# with a specifier: Bash's still asks for some commands (outside the worktree, say), which a narrower rule answers.
+# ``domain:<host>``), "name" (Skill's skill name), "command" (Bash: a run's exact command, or our own commands' prefix).
 TOOLS: dict[str, str | None] = {
     "Bash": "command", "Read": None, "Grep": None, "Glob": None, "Write": None, "Edit": None,
-    "WebFetch": "domain", "WebSearch": None, "Monitor": None, "Agent": None, "Task": None, "TaskOutput": None,
-    "TaskStop": None, "TodoWrite": None, "Skill": None, "SlashCommand": None, "ToolSearch": None, "BashOutput": None,
-    "KillShell": None, "LSP": None, "ExitPlanMode": None, "EnterPlanMode": None, "EnterWorktree": None,
-    "ExitWorktree": None, "PushNotification": None, "ScheduleWakeup": None, "CronCreate": None, "CronDelete": None,
-    "CronList": None, "Workflow": None,
+    "WebFetch": "domain", "WebSearch": None, "Monitor": None, "Skill": "name", "Agent": None, "Task": None,
+    "TaskOutput": None, "TaskStop": None, "TodoWrite": None, "SlashCommand": None, "ToolSearch": None,
+    "BashOutput": None, "KillShell": None, "LSP": None, "ExitPlanMode": None, "EnterPlanMode": None,
+    "EnterWorktree": None, "ExitWorktree": None, "PushNotification": None, "ScheduleWakeup": None, "CronCreate": None,
+    "CronDelete": None, "CronList": None, "Workflow": None,
 }
 REFUSED = {
     "NotebookEdit": "NotebookEdit is disallowed for every run (--disallowedTools)",
     "AskUserQuestion": "questions always reach the human: AskUserQuestion can't be allowed",
     PERMIT_TOOL: f"{PERMIT_TOOL} is the run's own permit server, not a tool to allow",
 }
+BASH_REFUSED = ("a Bash command is allowed once or for this run, by its exact string, on its card: a project or issue "
+                "rule for it would be a prefix, and a prefix leaks (git, npm, sed, tar, rsync … run other commands)")
 RULE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?:\((.*)\))?$")
 HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
-WORD_RE = re.compile(r"^[A-Za-z0-9_][\w.+-]*$")  # a subcommand (``npm run``), never a flag: part of the prefix
-# Commands that run another command, or code, given as their arguments: a shell, an interpreter, a wrapper. A prefix
-# rule on one of them (``Bash(bash -c:*)``, ``Bash(env:*)``) covers any command at all, and the chain check sees only
-# the outer shell, never inside the quoted argument; so their rules are exact, never a prefix or a wildcard. ``rm`` too:
-# a prefix covers ``rm -rf``.
-RUNNERS = frozenset({
-    "bash", "sh", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "busybox",
-    "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "tclsh", "osascript", "awk", "gawk",
-    "env", "sudo", "doas", "su", "xargs", "find", "eval", "exec", "source", ".", "command", "builtin", "nohup",
-    "timeout", "nice", "ionice", "time", "watch", "stdbuf", "setsid", "strace", "ltrace", "chroot", "unshare", "flock",
-    "parallel", "script", "rm",
-    "pwsh", "powershell", "docker", "podman", "ssh",  # a shell; they run what they're given
-})
-# A plain command name, as the shell runs it: anything else (``\\bash``, ``"bash"``, ``b''ash``, ``$SHELL``,
-# ``${BASH}``) is read only after its quotes, escapes and variables, so it could be any command (run 140).
-PLAIN_WORD_RE = re.compile(r"^[A-Za-z0-9_./+-]+$")
-# git's options before its subcommand that run a command of their own (``-c core.pager=…``, ``--exec-path``), and the
-# ones that take the next word as their value.
-GIT_VALUE_OPTIONS = ("-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix")
-# Build and test commands: a rule for one lets it run whatever code the run has written (a Makefile, package.json's
-# scripts, a test file, a build script), as does a script of the repository's own (``./x.sh``).
+SKILL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
+OWN_WORD_RE = re.compile(r"^[A-Za-z0-9_][\w.-]*$")
+# Only the card's warning reads these: a build or test command, a script of the repository's own (``./x.sh``) or an
+# interpreter given a file runs whatever code the run has written (a Makefile, package.json's scripts, a test file).
 BUILDERS = frozenset({
     "make", "gmake", "cmake", "ninja", "meson", "bazel", "npm", "pnpm", "yarn", "pytest", "py.test", "tox", "nox",
     "cargo", "go", "gradle", "gradlew", "mvn", "mvnw", "ant", "rake", "bundle", "just", "task", "jest", "vitest",
-    "mocha", "phpunit", "ctest", "dotnet", "swift", "mix", "stack",
+    "mocha", "phpunit", "ctest", "dotnet", "swift", "mix", "stack", "uv", "npx",
 })
-RUNNER_RE = re.compile(r"^(python|pypy|pip|pipx|uv|uvx|npx|pnpx)[\d.]*$")  # python3, python3.14, pypy3 …
-ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # FOO=1 bash -c …: the command is the word after it
+INTERPRETERS_RE = re.compile(r"^(python[\d.]*|pypy[\d.]*|node|deno|bun|bash|sh|zsh|perl|ruby|php)$")
 
 
 class RuleRefused(ValueError):
@@ -119,9 +112,19 @@ def parse(rule: str) -> tuple[str, str | None]:
     return m.group(1), m.group(2)
 
 
-def check(rule: str) -> str:
-    """The rule as it is kept and passed (stripped), once it is known and well formed; ``RuleRefused`` with the
-    reason otherwise."""
+def _own_prefix(spec: str) -> str:
+    """The command an own-command prefix rule (``jsw:*``, ``jsw backlog:*``) covers, or "" for any other Bash rule."""
+    if not spec.endswith(":*"):
+        return ""
+    words = spec[:-2].split()
+    if not words or words[0] not in OWN_COMMANDS or not all(OWN_WORD_RE.match(w) for w in words):
+        return ""
+    return " ".join(words)
+
+
+def check(rule: str, *, level: str = "project") -> str:
+    """The rule as it is kept and passed (stripped), at ``level`` (``project``, ``issue``, or ``run`` for a card's "for
+    this run"; a Bash call's run rule is ``bash_run_rule``'s, never this); ``RuleRefused`` with the reason otherwise."""
     if isinstance(rule, str) and rule.strip().split("(", 1)[0] in REFUSED:
         raise RuleRefused(REFUSED[rule.strip().split("(", 1)[0]])
     name, spec = parse(rule)
@@ -130,6 +133,12 @@ def check(rule: str) -> str:
     if name not in TOOLS:
         raise RuleRefused(f"unknown tool: {name}")
     kind = TOOLS[name]
+    if kind == "command":
+        if spec is None:
+            raise RuleRefused(f"{name} is allowed for every run already")
+        if level == "project" and (own := _own_prefix(spec.strip())):
+            return f"Bash({own}:*)"
+        raise RuleRefused(BASH_REFUSED)
     if spec is None:
         if name in FIXED:
             raise RuleRefused(f"{name} is allowed for every run already")
@@ -144,130 +153,63 @@ def check(rule: str) -> str:
         if host is None or not HOST_RE.match(host):
             raise RuleRefused("WebFetch's specifier is domain:<host>, as in WebFetch(domain:docs.djangoproject.com)")
         return f"WebFetch(domain:{host.lower()})"
-    if spec.strip("*: ") == "":
-        raise RuleRefused(f"{name}({spec}) is every command: {name} is allowed for every run already")
-    if "(" in spec or ")" in spec:
-        raise RuleRefused("a command rule can't hold parentheses")
-    if _wide(spec) and (reason := _runner(spec)):
-        raise RuleRefused(f"{reason}: a prefix or wildcard rule on it covers any command. Allow that exact command "
-                          f"instead, as Bash(<the command>)")
-    return f"{name}({spec})"
+    if not SKILL_RE.match(spec):
+        raise RuleRefused("Skill's specifier is a skill's name, as in Skill(claude-api) or Skill(jira-sdlc:jst-status)")
+    return f"Skill({spec})"
 
 
-def _wide(spec: str) -> bool:
-    """A command rule that covers more than one command: a ``prefix:*``, or a wildcard."""
-    return spec.endswith(":*") or "*" in spec
+def bash_run_rule(command) -> str:
+    """A Bash card's "for this run" rule: ``Bash(<the exact command>)``, any characters, matched by equality only."""
+    return f"Bash({command})" if isinstance(command, str) and command.strip() else ""
 
 
-def _runner(command: str) -> str:
-    """Why a command's first word runs other commands or code (a shell, an interpreter, a wrapper, ``rm``, an
-    environment assignment, a wildcard), or "" when it doesn't."""
-    command = command.strip()
-    words = (command[:-2] if command.endswith(":*") else command).split()  # a prefix rule's own ":*" isn't the word's
-    first = words[0] if words else ""
-    if not first:
+def propose(tool_name: str, tool_input: dict) -> str:
+    """The rule a permission card offers for "allow for this run" (and, but for Bash, "for this project"): the tool
+    alone (Monitor, WebSearch), ``WebFetch(domain:<host>)``, ``Skill(<name>)``, or a Bash call's exact command; "" when
+    no rule fits the call (a URL two parsers could read differently, a path tool)."""
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if tool_name == "Bash":
+        return bash_run_rule(tool_input.get("command"))
+    if tool_name == "WebFetch":
+        host = _host(tool_input.get("url"))
+        if not host:  # never WebFetch, any URL
+            return ""
+        proposal = f"WebFetch(domain:{host})"
+    elif tool_name == "Skill":
+        proposal = f"Skill({tool_input.get('skill') or ''})"
+    else:
+        proposal = tool_name
+    try:
+        return check(proposal, level="run")
+    except RuleRefused:
         return ""
-    if ASSIGNMENT_RE.match(first):
-        return f"{first} sets the environment of the command after it"
-    if "*" in first:
-        return "a wildcard first word could be any command"
-    if not PLAIN_WORD_RE.match(first):
-        return f"{first} isn't a plain command name: the shell reads it only after its quotes, escapes and variables"
-    base = first.rsplit("/", 1)[-1]
-    if base in RUNNERS or RUNNER_RE.match(base):
-        return f"{base} runs other commands or code" if base != "rm" else "rm removes anything it is given, -r included"
-    if base == "git" and _git_runs(words[1:]):
-        return "git -c (or --config-env, --exec-path) can run any command"
-    return ""
-
-
-def _git_runs(args: list[str]) -> bool:
-    """git's options before its subcommand set one that runs a command (``-c core.pager=…``, ``--config-env``,
-    ``--exec-path``)."""
-    i = 0
-    while i < len(args):
-        word = args[i]
-        if word == "-c" or (word.startswith("-c") and not word.startswith("--")) or word.startswith(("--config-env",
-                                                                                                    "--exec-path")):
-            return True
-        if word in GIT_VALUE_OPTIONS:
-            i += 2
-            continue
-        if not word.startswith("-"):
-            return False  # the subcommand: what comes after is its own (git log -c is a diff option)
-        i += 1
-    return False
 
 
 def runs_written_code(rule: str) -> bool:
-    """A Bash rule for a build or test command (``make``, ``npm run``, ``pytest`` …), a script of the repository's
-    own (``./x.sh``), or an interpreter given a file: it lets that command run whatever code the run has written."""
-    try:
-        name, spec = parse(rule)
-    except RuleRefused:
+    """A Bash rule for a build or test command (``make``, ``npm run``, ``pytest`` …), a script of the repository's own
+    (``./x.sh``) or an interpreter given a file: allowed, it runs whatever code the run has written."""
+    if not isinstance(rule, str) or not rule.startswith("Bash(") or not rule.endswith(")"):
         return False
-    if name != "Bash" or not spec:
-        return False
-    words = (spec[:-2] if spec.endswith(":*") else spec).split()
+    words = rule[len("Bash("):-1].removesuffix(":*").split()
     first = words[0] if words else ""
     base = first.rsplit("/", 1)[-1]
-    if base in BUILDERS or "/" in first:
+    if "/" in first or base in BUILDERS:
         return True
-    interpreter = base in RUNNERS - {"rm", "find", "xargs", "env", "sudo", "doas", "su", "nohup", "timeout"} or bool(
-        RUNNER_RE.match(base))
-    return interpreter and len(words) > 1 and not words[1].startswith("-")
+    return bool(INTERPRETERS_RE.match(base)) and len(words) > 1 and not words[1].startswith("-")  # a file, not -c
 
 
-def allowed(rule: str) -> bool:
-    """Would ``check`` take this rule today? A row from before a check tightened (run 140: ``Bash(\\bash:*)``) is no
-    longer in force, nor passed to a run's ``--allowedTools``: Claude Code matches its own list."""
+def refusal(rule: str, level: str = "project") -> str:
+    """Why ``check`` refuses this rule at ``level`` today; "" when it takes it. A row from before (a Bash rule saved at
+    the project level) is no longer in force, nor passed to a run's ``--allowedTools``."""
     try:
-        check(rule)
-    except RuleRefused:
-        return False
-    return True
-
-
-def refusal(rule: str) -> str:
-    """Why ``check`` refuses this rule today; "" when it takes it."""
-    try:
-        check(rule)
+        check(rule, level=level)
     except RuleRefused as exc:
         return str(exc)
     return ""
 
 
-def propose(tool_name: str, tool_input: dict) -> str:
-    """The rule a permission card offers for "allow for this run": the tool alone (Monitor, WebSearch),
-    ``WebFetch(domain:<host>)`` for a fetch, a command prefix for Bash (its first word, and a subcommand after it,
-    never a flag), or the exact command for a shell, an interpreter, a wrapper or ``rm``; "" when no rule fits the
-    call (a URL two parsers could read differently, a runner's command with a wildcard or parentheses in it)."""
-    tool_input = tool_input if isinstance(tool_input, dict) else {}
-    if tool_name == "WebFetch":
-        host = _host(tool_input.get("url"))
-        if not host:  # a URL read two ways, or not http(s): no rule, the card's Allow alone (never WebFetch, any URL)
-            return ""
-        proposal = f"WebFetch(domain:{host})"
-    elif tool_name == "Bash":
-        command = str(tool_input.get("command") or "").strip()
-        words = command.split()
-        if not words:
-            return ""
-        if _runner(command):
-            # A shell, an interpreter, a wrapper or rm: that exact command, never a prefix. One with a wildcard in it
-            # would read as a wildcard rule: no rule fits.
-            if "*" in command:
-                return ""
-            proposal = f"Bash({command})"
-        else:
-            prefix = words[0] if len(words) == 1 or not WORD_RE.match(words[1]) else f"{words[0]} {words[1]}"
-            proposal = f"Bash({prefix}:*)"
-    else:
-        proposal = tool_name
-    try:
-        return check(proposal)
-    except RuleRefused:
-        return ""
+def allowed(rule: str, level: str = "project") -> bool:
+    return refusal(rule, level) == ""
 
 
 UNSAFE_URL_RE = re.compile(r"[\\\s\x00-\x1f\x7f]")
@@ -293,8 +235,7 @@ def _host(url) -> str:
 
 def _plain(command: str) -> bool:
     """A command with no second command in it: no ``;``, ``&``, ``|``, redirection, newline or substitution outside
-    single quotes. A prefix or wildcard rule matches only such a command, so it never lets ``x && rm …`` through:
-    a card is what a doubt gets."""
+    single quotes. An own command's prefix rule matches only such a command."""
     quote = ""
     i = 0
     while i < len(command):
@@ -317,8 +258,22 @@ def _plain(command: str) -> bool:
     return quote == ""
 
 
-def matches(rule: str, tool_name: str, tool_input: dict) -> bool:
-    """Does ``rule`` cover this call? Never wider than Claude Code's own reading: a doubt doesn't match."""
+def matches(rule: str, tool_name: str, tool_input: dict, *, source: str = "project") -> bool:
+    """Does ``rule`` (from ``source``: ``run``, ``project`` or ``issue``) cover this call? Never wider than Claude
+    Code's own reading: a doubt doesn't match. Bash: a run's rule by the exact command string, a project's only as our
+    own command's prefix, nothing else."""
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if not isinstance(rule, str):
+        return False
+    if tool_name == "Bash" or rule.startswith("Bash("):
+        command = tool_input.get("command")
+        if tool_name != "Bash" or not isinstance(command, str) or not rule.endswith(")"):
+            return False
+        if source == "run":
+            return rule == bash_run_rule(command)
+        own = _own_prefix(rule[len("Bash("):-1].strip()) if source == "project" else ""
+        stripped = command.strip()
+        return bool(own) and _plain(stripped) and (stripped == own or stripped.startswith(own + " "))
     try:
         name, spec = parse(rule)
     except RuleRefused:
@@ -327,26 +282,11 @@ def matches(rule: str, tool_name: str, tool_input: dict) -> bool:
         return False
     if spec is None:
         return True
-    tool_input = tool_input if isinstance(tool_input, dict) else {}
     if TOOLS.get(name) == "domain":
         host = _host(tool_input.get("url"))
         return bool(host) and spec.startswith("domain:") and host == spec[len("domain:"):].lower()
-    if TOOLS.get(name) == "command":
-        command = tool_input.get("command")
-        if not isinstance(command, str):
-            return False
-        command = command.strip()
-        # Never a wide rule on a runner, whatever a row from before holds, nor one covering a command that turns out to
-        # be a runner (Bash(git:*) and git -c core.pager=… log; a first word in quotes or with a variable).
-        if _wide(spec) and (_runner(spec) or _runner(command)):
-            return False
-        if spec.endswith(":*"):
-            prefix = spec[:-2].strip()
-            return _plain(command) and (command == prefix or command.startswith(prefix + " "))
-        if "*" in spec:
-            pattern = ".*".join(re.escape(part) for part in spec.split("*"))
-            return _plain(command) and re.fullmatch(pattern, command, flags=re.DOTALL) is not None
-        return command == spec.strip()
+    if TOOLS.get(name) == "name":
+        return tool_input.get("skill") == spec.strip()
     return False
 
 
@@ -359,7 +299,7 @@ def active(rows):
 
 def in_force(project: Project, issue_key: str = "") -> list[ToolRule]:
     """The allow rules in force for ``issue_key`` (its project's without one): per rule, the issue's row, else the
-    project's; a deny is none."""
+    project's; a deny is none, and so is a row the check refuses today."""
     where = Q(level="project") | Q(level="issue", issue_key=issue_key) if issue_key else Q(level="project")
     rows = active(project.tool_rules.filter(where))
     chosen: dict[str, ToolRule] = {}
@@ -367,15 +307,15 @@ def in_force(project: Project, issue_key: str = "") -> list[ToolRule]:
         held = chosen.get(row.rule)
         if held is None or row.level == "issue" or held.level == "project":
             chosen[row.rule] = row
-    return [row for row in chosen.values() if row.allow and allowed(row.rule)]
+    return [row for row in chosen.values() if row.allow and allowed(row.rule, row.level)]
 
 
 def set_rule(project: Project, *, rule: str, level: str, issue_key: str = "", allow: bool = True, by: str,
              source_ask: RunAsk | None = None) -> ToolRule:
     """A new rule in force at its level, replacing (clearing) the one for the same rule there."""
-    rule = check(rule)
     if level not in LEVELS:
         raise RuleRefused("level must be project or issue")
+    rule = check(rule, level=level)
     issue_key = (issue_key or "").strip() if level == "issue" else ""
     if level == "issue" and not issue_key:
         raise RuleRefused("an issue's rule needs its issue_key")
@@ -424,68 +364,140 @@ def chain(run: Run | None) -> list[int]:
     return ids
 
 
+def _run_rule_ok(ask: RunAsk) -> bool:
+    """A "for this run" rule still good: a Bash call's exact command, or a tool rule the check takes."""
+    if ask.tool_name == "Bash":
+        return ask.rule == bash_run_rule((ask.input or {}).get("command"))
+    return allowed(ask.rule, "run")
+
+
 def run_rules(run: Run | None) -> list[dict]:
     """The rules a human allowed "for this run" on a card of ``run``'s chain, oldest first."""
     ids = chain(run)
     if not ids:
         return []
     asks = RunAsk.objects.filter(setup_run_id__in=ids, kind="permission", scope="run", status="allowed").exclude(rule="")
-    return [{"rule": a.rule, "source": "run", "id": a.pk} for a in asks.order_by("pk") if allowed(a.rule)]
+    return [{"rule": a.rule, "source": "run", "id": a.pk} for a in asks.order_by("pk") if _run_rule_ok(a)]
+
+
+def passable(entries: list[dict]) -> list[dict]:
+    """The entries of a run's list that go to ``--allowedTools``: the fixed tools, and the rules the check takes today at
+    their level. A Bash run rule never does: it matches on the server, by equality, where a ``*`` is no wildcard."""
+    out = []
+    for e in entries:
+        source, rule = e.get("source"), str(e.get("rule") or "")
+        if source == "fixed" or (rule and allowed(rule, source if source in LEVELS else "run")):
+            out.append(e)
+    return out
 
 
 def allowed_for(project: Project, issue_key: str = "", revises: Run | None = None) -> list[dict]:
-    """A new run's ``--allowedTools``: the fixed ones, the rules in force for its issue, and a revision's chain's run
-    rules; each ``{rule, source, id}``, once."""
+    """A new run's ``--allowedTools``: the fixed ones, the rules in force for its issue, and a revision's chain's "for
+    this run" tool rules; each ``{rule, source, id}``, once."""
     entries = [{"rule": tool, "source": "fixed", "id": None} for tool in FIXED]
     entries += [{"rule": r.rule, "source": r.level, "id": r.pk} for r in in_force(project, issue_key)]
-    entries += run_rules(revises)
+    entries += passable(run_rules(revises))
     seen: set[str] = set()
     return [e for e in entries if not (e["rule"] in seen or seen.add(e["rule"]))]
 
 
 def rule_for(run: Run, tool_name: str, tool_input: dict) -> dict | None:
     """The rule a human set that covers this permission ask of ``run``, ``{rule, source, id}``, or None (a card)."""
-    candidates = [*run_rules(run), *passable([e for e in (run.allowed_tools or []) if e.get("source") != "fixed"]),
+    recorded = passable([e for e in (run.allowed_tools or []) if e.get("source") != "fixed"])
+    candidates = [*run_rules(run), *recorded,
                   *[{"rule": r.rule, "source": r.level, "id": r.pk} for r in in_force(run.project, run.issue_key)]]
     for entry in candidates:
-        if entry.get("id") is not None and matches(str(entry.get("rule") or ""), tool_name, tool_input):
+        if entry.get("id") is not None and matches(str(entry.get("rule") or ""), tool_name, tool_input,
+                                                   source=str(entry.get("source"))):
             return entry
     return None
-
-
-def passable(entries: list[dict]) -> list[dict]:
-    """A recorded ``--allowedTools`` list without the rules ``check`` refuses today (a fixed tool always passes)."""
-    return [e for e in entries if e.get("source") == "fixed" or allowed(str(e.get("rule") or ""))]
 
 
 def decided_by(entry: dict) -> str:
     return f"rule:{entry['source']}:{entry['id']}"
 
 
+def rule_uses(run: Run, stream) -> dict:
+    """``{rule id: {count, last}}``: the run's tool calls (its stream) that a project or issue rule it ran with, or one
+    that allowed an ask of it, covered. Read once at its end into ``Run.rule_uses``."""
+    entries = [e for e in passable(run.allowed_tools or []) if e.get("source") in LEVELS and e.get("id") is not None]
+    known = {e["id"] for e in entries}
+    for ask in run.asks.filter(decided_by__startswith="rule:").exclude(decided_by__startswith="rule:run:"):
+        source, _, ident = ask.decided_by[len("rule:"):].partition(":")
+        if ident.isdigit() and int(ident) not in known and ask.rule:
+            entries.append({"rule": ask.rule, "source": source, "id": int(ident)})
+            known.add(int(ident))
+    if not entries:
+        return {}
+    uses: dict[str, dict] = {}
+    try:
+        with open(stream, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"tool_use"' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict) or event.get("type") != "assistant":
+                    continue
+                for block in (event.get("message") or {}).get("content") or []:
+                    if not isinstance(block, dict) or block.get("type") != "tool_use":
+                        continue
+                    for e in entries:
+                        if matches(e["rule"], str(block.get("name") or ""), block.get("input") or {}, source=e["source"]):
+                            seen = uses.setdefault(str(e["id"]), {"count": 0, "last": None})
+                            seen["count"] += 1
+                            seen["last"] = event.get("timestamp") or seen["last"]
+                            break
+    except OSError:
+        return {}
+    return uses
+
+
 # --- reading -------------------------------------------------------------------------------------
 
 
-def payload(row: ToolRule | None) -> dict | None:
+def uses_of(project: Project) -> dict[int, dict]:
+    """Each rule's matched calls over the project's runs: ``{rule id: {count, last}}``."""
+    total: dict[int, dict] = {}
+    for run_uses in project.runs.exclude(rule_uses={}).values_list("rule_uses", flat=True):
+        for ident, use in (run_uses or {}).items():
+            if not str(ident).isdigit() or not isinstance(use, dict):
+                continue
+            into = total.setdefault(int(ident), {"count": 0, "last": None})
+            into["count"] += int(use.get("count") or 0)
+            if use.get("last") and (into["last"] is None or use["last"] > into["last"]):
+                into["last"] = use["last"]
+    return total
+
+
+def payload(row: ToolRule | None, uses: dict[int, dict] | None = None) -> dict | None:
     if row is None:
         return None
+    use = (uses or {}).get(row.pk) or {"count": 0, "last": None}
     return {"id": row.pk, "rule": row.rule, "level": row.level, "issue_key": row.issue_key, "allow": row.allow,
             "set_by": row.set_by, "set_at": row.set_at, "cleared_by": row.cleared_by, "cleared_at": row.cleared_at,
             "state": "cleared" if row.cleared_at is not None else "active", "source_ask": row.source_ask_id,
-            # A row from before a check tightened: kept for the record, in force no more (run 140).
-            "refused": refusal(row.rule) if row.allow else ""}
+            # A row from before a check tightened (a Bash rule): kept for the record, in force no more.
+            "refused": refusal(row.rule, row.level) if row.allow else "",
+            # The calls it covered in the project's runs, and the last one's time (each run's, read at its end).
+            "uses": use["count"], "last_used": use["last"]}
 
 
 def rules_payload(project: Project, issue_key: str = "") -> dict:
     """What the Setup tab (and an issue's view, with ``issue_key``) shows: the fixed tools, the project's rules in
-    force, the issue's, what is in force for it, the known tools, and the history (newest first)."""
+    force, the issue's, what is in force for it, the known tools, our own commands, and the history (newest first)."""
     rows = active(project.tool_rules.all())
     history = project.tool_rules.all()
     if issue_key:
         history = history.filter(Q(level="project") | Q(issue_key=issue_key))
+    uses = uses_of(project)
     return {
-        "fixed": list(FIXED), "tools": sorted(TOOLS), "levels": list(LEVELS),
-        "project": [payload(r) for r in rows.filter(level="project").order_by("rule")],
-        "issue": [payload(r) for r in rows.filter(level="issue", issue_key=issue_key).order_by("rule")] if issue_key else [],
-        "effective": [payload(r) for r in sorted(in_force(project, issue_key), key=lambda r: r.rule)],
-        "history": [payload(r) for r in history.order_by("-set_at", "-pk")[:HISTORY]],
+        "fixed": list(FIXED), "tools": sorted(t for t in TOOLS if t != "Bash"), "levels": list(LEVELS),
+        "own_commands": list(OWN_COMMANDS),
+        "project": [payload(r, uses) for r in rows.filter(level="project").order_by("rule")],
+        "issue": [payload(r, uses) for r in rows.filter(level="issue", issue_key=issue_key).order_by("rule")] if issue_key else [],
+        "effective": [payload(r, uses) for r in sorted(in_force(project, issue_key), key=lambda r: r.rule)],
+        "history": [payload(r, uses) for r in history.order_by("-set_at", "-pk")[:HISTORY]],
     }
