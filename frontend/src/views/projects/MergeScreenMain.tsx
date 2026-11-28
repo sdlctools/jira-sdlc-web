@@ -146,6 +146,12 @@ export default function MergeScreenMain() {
         <Stack sx={{ gap: 1 }} data-testid="merge-screen-start">
           <Typography>{state.merge.conflict ? t("mergeScreen.intro") : t("mergeScreen.notPaused")}</Typography>
           {state.merge.reason !== "" && <Typography variant="body2" dir="ltr" data-testid="merge-screen-reason">{state.merge.reason}</Typography>}
+          {/* Abandoned: what it left (a repo kept at a merge its push put on origin already, F4). */}
+          {res !== null && res.screen && res.status === "abandoned" && res.error !== "" && (
+            <InlineAlert severity="info" title={t("mergeScreen.abandoned")} testId="merge-screen-abandoned">
+              <span dir="auto">{res.error}</span>
+            </InlineAlert>
+          )}
           {state.refusal !== "" && (
             <InlineAlert severity="info" title={t("mergeScreen.cantNow")} testId="merge-screen-refusal">
               <span dir="auto">{state.refusal}</span>

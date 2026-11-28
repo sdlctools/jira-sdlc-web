@@ -342,6 +342,7 @@ const en = {
     abandon: "Abandon the merge",
     abandonTitle: "Abandon this merge?",
     abandonMessage: "The merge is aborted in each repo it touched, and its commits that weren't pushed are undone. The worktree is left as it was, and the card asks again.",
+    abandoned: "The last merge was abandoned",
     keep: "Keep working",
     pushedTitle: "Merged and pushed",
     reviewRuns: "The gate no longer reads a conflict. The resolution review is queued (run {{run}}); the flow resumes once it approves.",

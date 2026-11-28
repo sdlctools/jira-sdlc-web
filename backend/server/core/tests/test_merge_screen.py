@@ -498,6 +498,125 @@ printf 'synced=lib app\n'
     assert {m: _out(wt / m, "rev-parse", "HEAD") for m in heads} == heads
 
 
+def _member_pushed_root_refused(screen, gh, tmp_path):  # noqa: F811
+    """A member ``app`` conflicts with its base; the save's push pushes app, then the root's push fails."""
+    sync = r"""#!/usr/bin/env bash
+git -C app fetch -q origin development
+if ! git -C app merge -q --no-edit origin/development >/dev/null 2>&1; then
+  printf 'conflict=app\nfiles=%s\n' "$(git -C app diff --name-only --diff-filter=U | paste -sd' ' -)"; exit 1
+fi
+printf 'synced=app\n'
+"""
+    push = r"""#!/usr/bin/env bash
+git -C app push -q origin HEAD:feature/DEM-1-a || { echo "error=app: push failed"; exit 1; }
+echo "error=the root: push refused"; exit 1
+"""
+    _executable(gh / "sync.sh", sync)
+    _executable(gh / "push.sh", push)
+    wt = Path(screen.worktree_path)
+    origin, seed = tmp_path / "app.git", tmp_path / "app-seed"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "development", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(seed))
+    (seed / "f").write_text("1\n")
+    _commit_all(seed, "first")
+    _git(seed, "push", "-q", "origin", "development")
+    app = wt / "app"
+    _git(tmp_path, "clone", "-q", "-b", "development", str(origin), str(app))
+    _git(app, "config", "user.name", "T")
+    _git(app, "config", "user.email", "t@x")
+    _git(app, "switch", "-q", "-c", "feature/DEM-1-a")
+    (app / "f").write_text("ours\n")
+    _commit_all(app, "ours")
+    _git(app, "push", "-q", "-u", "origin", "feature/DEM-1-a")
+    (seed / "f").write_text("theirs\n")
+    _commit_all(seed, "theirs")
+    _git(seed, "push", "-q", "origin", "development")
+    (gh / "conflicts-DEM-1.tsv").write_text("app\torigin/development\tconflict\tf\n")
+    _read(screen)
+    before = _out(app, "rev-parse", "HEAD")
+    merge_screen.open_screen(screen, by="ada")
+    merge_screen.write_file(screen, "app", "f", "both\n", by="ada")
+    with pytest.raises(merge_screen.MergeFailed, match="push refused"):
+        merge_screen.save(screen, by="ada")
+    assert not merge_screen.state(screen)["pushed"]
+    return app, before
+
+
+@pytest.mark.django_db
+def test_abandon_after_a_partial_push_keeps_the_members_pushed_merge(screen, gh, tmp_path):  # noqa: F811
+    """F4 (review run 119): the member pushed, the root's push failed, so the session reads unpushed; abandon must
+    not reset the member behind its own merge on GitHub, and it says it kept it."""
+    app, before = _member_pushed_root_refused(screen, gh, tmp_path)
+    merged = _out(app, "rev-parse", "HEAD")
+    assert merged != before and _out(app, "ls-remote", "origin", "refs/heads/feature/DEM-1-a").split()[0] == merged
+    root = _out(Path(screen.worktree_path), "rev-parse", "HEAD")
+    state = merge_screen.abandon(screen, by="ada")
+    assert _out(app, "rev-parse", "HEAD") == merged  # not reset behind origin
+    assert _out(Path(screen.worktree_path), "rev-parse", "HEAD") == root
+    assert state["session"] is None and state["merge"]["resolution"]["status"] == "abandoned"
+    error = Resolution.objects.get().error
+    assert error.startswith("abandoned on the merge screen by ada; kept app at ") and merged[:12] in error
+    assert "on origin/feature/DEM-1-a already" in error
+    st = merge_screen.open_screen(screen, by="ada")  # the card asks again, and the kept merge isn't "not pushed"
+    assert st["session"]["status"] == "resolving"
+
+
+@pytest.mark.django_db
+def test_abandon_refuses_to_reset_when_origin_cannot_be_read(screen, gh, tmp_path):  # noqa: F811
+    """F4: a fetch that fails is a problem, never "not pushed": the member's merge stays, the session stays open."""
+    app, _before = _member_pushed_root_refused(screen, gh, tmp_path)
+    merged = _out(app, "rev-parse", "HEAD")
+    _git(app, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    with pytest.raises(merge_screen.MergeFailed, match="app: git fetch origin failed"):
+        merge_screen.abandon(screen, by="ada")
+    assert _out(app, "rev-parse", "HEAD") == merged
+    assert Resolution.objects.get().status == "resolving"
+
+
+@pytest.mark.django_db
+def test_a_failed_push_reopened_and_saved_again_pushes_the_screens_commit(screen, gh):  # noqa: F811
+    """Review run 119's hand check: the push fails, the page reloads (open again), the save is retried."""
+    wt = Path(screen.worktree_path)
+    _executable(gh / "push.sh", "#!/usr/bin/env bash\necho 'error=the root: push refused'; exit 1\n")
+    merge_screen.open_screen(screen, by="ada")
+    merge_screen.write_file(screen, ".", "a.txt", BASE_TEXT.replace("shared", "both"), by="ada")
+    _git(wt, "checkout", "--theirs", "bin.dat")
+    _git(wt, "add", "bin.dat")
+    with pytest.raises(merge_screen.MergeFailed, match="push refused"):
+        merge_screen.save(screen, by="ada")
+    committed = _out(wt, "rev-parse", "HEAD")
+    st = merge_screen.state(screen)
+    assert st["can_save"] and not st["pushed"] and "push refused" in st["error"]
+    st = merge_screen.open_screen(screen, by="ada")  # the screen's own unpushed commit isn't refused (m3)
+    assert st["session"]["status"] == "resolving" and st["can_save"]
+    assert not merge_screen.mid_merge(str(wt)) and _out(wt, "rev-parse", "HEAD") == committed  # no second merge
+    (gh / "push.sh").unlink()
+    merge_screen.save(screen, by="ada")
+    assert _out(wt, "rev-parse", "HEAD") == committed
+    assert _out(wt, "rev-parse", "refs/remotes/origin/feature/DEM-1-a") == committed
+    res = Resolution.objects.get()
+    assert res.status == "reviewing" and res.review_run is not None
+
+
+@pytest.mark.django_db
+def test_two_failed_pushes_then_a_retry_pushes_the_screens_commit(screen, gh):  # noqa: F811
+    wt = Path(screen.worktree_path)
+    _executable(gh / "push.sh", "#!/usr/bin/env bash\necho 'error=the root: push refused'; exit 1\n")
+    merge_screen.open_screen(screen, by="ada")
+    _git(wt, "checkout", "--ours", "a.txt", "bin.dat")
+    _git(wt, "add", "a.txt", "bin.dat")
+    for _ in range(2):
+        with pytest.raises(merge_screen.MergeFailed, match="push refused"):
+            merge_screen.save(screen, by="ada")
+    committed = _out(wt, "rev-parse", "HEAD")
+    assert _out(wt, "rev-list", "--count", "--merges", "refs/remotes/origin/feature/DEM-1-a..HEAD") == "1"  # one merge
+    (gh / "push.sh").unlink()
+    merge_screen.save(screen, by="ada")
+    assert _out(wt, "rev-parse", "refs/remotes/origin/feature/DEM-1-a") == committed
+    res = Resolution.objects.get()
+    assert res.status == "reviewing" and res.review_run is not None
+
+
 # --- what the screen can't show ---------------------------------------------------------------------
 
 

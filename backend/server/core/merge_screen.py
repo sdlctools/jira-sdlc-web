@@ -574,38 +574,66 @@ def lift_pushed(instance: Instance) -> None:
     _lifted(instance.pk, res.conflict or instance.gate_reason)
 
 
+def _on_origin(path: str, branch: str) -> tuple[bool, str]:
+    """Whether ``path``'s HEAD is on ``origin/<branch>`` already, after a fetch: ``(on, problem)``. A save whose
+    ``repos.sh push`` failed part way pushed the members before the root, so a member's merge can be on GitHub while
+    the session reads unpushed. A fetch that fails is a problem, never "not pushed"."""
+    code, out, err = _git(path, "fetch", "-q", "--no-recurse-submodules", "origin", timeout=PUSH_TIMEOUT_S)
+    if code != 0:
+        return False, f"git fetch origin failed: {_said(code, out, err)}"
+    if not _oid(path, f"refs/remotes/origin/{branch}"):
+        return False, ""  # the branch isn't on origin: nothing of it was pushed
+    code, out, err = _git(path, "merge-base", "--is-ancestor", "HEAD", f"refs/remotes/origin/{branch}")
+    if code not in (0, 1):
+        return False, f"git merge-base failed: {_said(code, out, err)}"
+    return code == 0, ""
+
+
 def abandon(instance: Instance, *, by: str) -> dict:
     """Leave the worktree as the session found it: ``git merge --abort`` in each repo mid-merge, and the session's
-    commits nobody pushed reset away (``git reset --keep``). What was pushed stays."""
+    commits nobody pushed reset away (``git reset --keep``). What was pushed stays: the session's pushed heads (Merge
+    again), and a repo whose HEAD is on ``origin/<branch>`` already (a push that failed after it), which the result
+    names."""
     instance_guard.check(instance_guard.instance_refusal(instance))
     with _locked(instance):
         res = session(instance)
         if res is None:
             raise MergeRefused("no merge is open on the screen for this worktree")
         screen = res.screen or {}
-        problems = []
+        problems, kept_pushed = [], []
         for repo in sorted(set(screen.get("repos", {})) | set(screen.get("heads", {}))):
             path = _dir(instance, repo)
+            name = "the root" if repo == "." else repo
             if mid_merge(path):
                 code, out, err = _git(path, "merge", "--abort")
                 if code != 0:
-                    problems.append(f"{repo}: git merge --abort failed: {_said(code, out, err)}")
+                    problems.append(f"{name}: git merge --abort failed: {_said(code, out, err)}")
                     continue
             before = screen.get("heads", {}).get(repo, "")
             if before and not screen.get("pushed") and _head(path) != before:
                 code, _, _ = _git(path, "merge-base", "--is-ancestor", before, "HEAD")
                 if code == 0:
-                    code, out, err = _git(path, "reset", "-q", "--keep", before)
-                    if code != 0:
-                        problems.append(f"{repo}: git reset --keep failed: {_said(code, out, err)}")
+                    on, problem = _on_origin(path, instance.branch)
+                    if problem:
+                        problems.append(f"{name}: {problem}")
+                    elif on:
+                        kept_pushed.append(f"{name} at {_head(path)[:12]}")
+                    else:
+                        code, out, err = _git(path, "reset", "-q", "--keep", before)
+                        if code != 0:
+                            problems.append(f"{name}: git reset --keep failed: {_said(code, out, err)}")
         if problems:
             _save_screen(res, dict(screen), "; ".join(problems))
             raise MergeFailed("; ".join(problems))
+        error = f"abandoned on the merge screen by {by}"
+        if kept_pushed:
+            error += (f"; kept {', '.join(kept_pushed)}, not reset: on origin/{instance.branch} already "
+                      "(the save's push stopped after it)")
         with transaction.atomic():
             row = Resolution.objects.select_for_update().get(pk=res.pk)
             if row.status != "resolving":
                 return state(instance)
-            row.status, row.error, row.finished = "abandoned", f"abandoned on the merge screen by {by}"[:2000], timezone.now()
+            row.status, row.error, row.finished = "abandoned", error[:2000], timezone.now()
             row.save(update_fields=["status", "error", "finished"])
             emit("resolution.finished", row, {"key": row.issue_key, "status": "abandoned", "by": by})
     return state(instance)

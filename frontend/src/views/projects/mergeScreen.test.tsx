@@ -229,6 +229,23 @@ describe("the three-way merge screen (JSW-34)", () => {
     expect(await screen.findByTestId("merge-screen-refused")).toHaveTextContent("app: git merge --abort failed");
   });
 
+  it("says what an abandon kept: a repo whose merge a push put on origin already (F4)", async () => {
+    setUp(true, open());
+    const error = "abandoned on the merge screen by s; kept app at 3ee4fcd0aa11, not reset: on origin/feature/CTA-1-a already (the save's push stopped after it)";
+    const abandoned = resolution({ id: 7, status: "abandoned", by: "hand", started_by: "s", resolver_run: null, screen: true, error });
+    vi.mocked(workspace.mergeScreenAction).mockResolvedValue(
+      state({ merge: mergeConflicts({ paused: true, conflict: true, reason: "conflicts with origin/development in the root: a.txt", resolution: abandoned }) }));
+    renderApp(PATH);
+    await userEvent.click(await screen.findByRole("button", { name: "Abandon the merge" }));
+    const dialog = await screen.findByRole("dialog", { name: "Abandon this merge?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Abandon the merge" }));
+    const note = await screen.findByTestId("merge-screen-abandoned");
+    expect(note).toHaveTextContent("The last merge was abandoned");
+    expect(note).toHaveTextContent("kept app at 3ee4fcd0aa11, not reset");
+    expect(await screen.findByRole("button", { name: "Start the merge" })).toBeEnabled(); // once the dialog has closed
+    await expectNoAxeViolations(screen.getByTestId("merge-screen"));
+  });
+
   it("reads the gate again after a push it wasn't read after, or merges the base again", async () => {
     const pushed = state({ session: { ...session, pushed: true }, pushed: true, error: "pushed, but the gate couldn't be read: timed out",
                            repos: [{ ...files(true)[0], merging: false, committed: "3ee4fcd0", files: [{ path: "a.txt", kind: "text", reason: "", resolved: true }] }] });
