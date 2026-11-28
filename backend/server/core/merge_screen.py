@@ -13,9 +13,9 @@ abandoned. Meanwhile no run, landing, wipe or agent resolution starts in the wor
 
 | step | what runs in the worktree | the session |
 | -- | -- | -- |
-| **open** (``open_screen``) | the merge, the executor's way: ``repos.sh sync`` for members (it commits the clean ones and stops at the first conflict), ``git merge --no-ff --no-commit origin/<base>`` in the root; only in the repos the conflict rows name | ``screen.heads``: each repo's HEAD before, to abandon to; ``screen.repos``: each repo's base and conflicted files |
-| **a file** (``read_file``, ``write_file``) | ``git ls-files -u`` and ``git cat-file`` read the stages (``:1:`` base, ``:2:`` ours, ``:3:`` theirs); the result is written to the file and staged (``git add``). A binary file, a member pointer, a symlink, a file deleted on one side or one too large is refused: the screen says so and points to the worktree | |
-| **save** (``save``) | each repo mid-merge is committed once nothing in it is unmerged, then ``repos.sh sync`` again while a member conflicted (the next member may conflict: the screen shows it), then ``repos.sh push`` (members first, the root last), then the gate | ``screen.pushed``; the gate's lift (``resolutions.gate_moved``) moves it to ``reviewing`` |
+| **open** (``open_screen``) | the merge, the executor's way: ``repos.sh sync`` for members (it commits the clean ones and stops at the first conflict), ``git merge --no-ff --no-commit origin/<base>`` in the root; only in the repos the conflict rows name. Refused with uncommitted changes, or commits on the branch not pushed yet (the save would push them) | ``screen.heads``: each conflicting repo's and every member's HEAD before, to abandon to (Merge again: the pushed heads); ``screen.repos``: each repo's base and conflicted files |
+| **a file** (``read_file``, ``write_file``) | ``git ls-files -u`` and ``git cat-file`` read the stages (``:1:`` base, ``:2:`` ours, ``:3:`` theirs); the result is written to the file and staged (``git add``). A binary file, a member pointer, a symlink, a file deleted on one side or one too large is refused: the screen says so and points to the worktree; so is a write into a repo whose merge is committed (its files read only) | |
+| **save** (``save``) | each repo mid-merge is committed once nothing in it is unmerged, then ``repos.sh sync`` again while a member conflicted (the next member may conflict: the screen shows it), then ``repos.sh push`` (members first, the root last), then the gate | ``screen.pushed``; the gate's lift (``resolutions.gate_moved``, or ``lift_pushed`` when it lifted mid-merge) moves it to ``reviewing`` |
 | **abandon** (``abandon``) | ``git merge --abort`` in each repo mid-merge, and the commits the session made and didn't push are reset (``git reset --keep`` to ``screen.heads``) | ``abandoned`` |
 
 The merge commit is an ordinary merge of ``origin/<base>`` whose parents conflict, which ``repos.sh resolutions``
@@ -37,7 +37,7 @@ from django.utils import timezone
 
 from . import instance_guard
 from .events import emit
-from .landing import LIVE, _run, _said
+from .landing import LIVE, _run, _said, submodule_paths
 from .models import Instance, Resolution
 
 GIT_TIMEOUT_S = 60
@@ -306,6 +306,33 @@ def _start_merges(instance: Instance, res: Resolution, screen: dict) -> None:
         _save_screen(res, screen)
 
 
+def _is_repo(path: str) -> bool:
+    """A repo of its own: a member not checked out has no ``.git``, and git run there would act on the root."""
+    return os.path.exists(os.path.join(path, ".git"))
+
+
+def _repos(instance: Instance) -> list[str]:
+    """Each repo a session may move: the ones that conflict, and every member checked out (``repos.sh sync`` merges
+    each member's base, the clean ones too). Members before the root."""
+    members = [m for m in submodule_paths(instance.worktree_path) if _is_repo(_dir(instance, m))]
+    return sorted({repo for repo, _ in _targets(instance)} | set(members), key=lambda r: (r == ".", r))
+
+
+def _heads(instance: Instance, repos) -> dict[str, str]:
+    """Each repo's HEAD now: what abandon resets to."""
+    return {repo: _head(_dir(instance, repo)) for repo in repos if _is_repo(_dir(instance, repo))}
+
+
+def _unpushed(path: str, branch: str) -> int:
+    """How many commits on ``branch`` (when it is checked out in ``path``) no ``origin`` ref has: ``repos.sh push``
+    would push them with the screen's merge."""
+    code, out, _ = _git(path, "symbolic-ref", "-q", "--short", "HEAD")
+    if code != 0 or out.strip() != branch:
+        return 0
+    code, out, _ = _git(path, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")
+    return int(out.strip()) if code == 0 and out.strip().isdigit() else 0
+
+
 def open_screen(instance: Instance, *, by: str, again: bool = False) -> dict:
     """Open the screen on ``instance``'s pause: a new session that starts the merge, or the open one (its merges
     carried on). ``again``: after a push the gate still read ``conflict`` (the base moved again): merge it once more."""
@@ -313,15 +340,21 @@ def open_screen(instance: Instance, *, by: str, again: bool = False) -> dict:
     with _locked(instance):
         res = session(instance)
         if res is None:
-            heads, dirty = {}, []
+            dirty, ahead = [], []
             for repo, _ in _targets(instance):
                 path = _dir(instance, repo)
                 code, out, _ = _git(path, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
                 if code != 0 or (out.strip() and not mid_merge(path)):
                     dirty.append("the root" if repo == "." else repo)
-                heads[repo] = _head(path)
             if dirty:
                 raise MergeRefused(f"uncommitted changes in {', '.join(dirty)}: commit or stash them in the worktree first")
+            for repo in sorted({".", *_repos(instance)}, key=lambda r: (r == ".", r)):
+                if n := _unpushed(_dir(instance, repo), instance.branch):
+                    ahead.append(f"{'the root' if repo == '.' else repo} ({n})")
+            if ahead:
+                raise MergeRefused(f"commits on {instance.branch} not pushed yet in {', '.join(ahead)}: the save would "
+                                   "push them with the merge. Push them (or reset them away) in the worktree first")
+            heads = _heads(instance, _repos(instance))
             with transaction.atomic():
                 locked = Instance.objects.select_for_update().get(pk=instance.pk)
                 if session(locked) is None and (why := refusal(locked)):
@@ -339,7 +372,9 @@ def open_screen(instance: Instance, *, by: str, again: bool = False) -> dict:
                 raise MergeRefused("a merge is still in progress here: save it first")
             for entry in screen["repos"].values():
                 entry.update(committed="", files={}, merged=False)
-            screen.update(synced=False, pushed="")
+            # What was pushed stays: abandon from here goes back to these heads, never behind the pushed merge.
+            heads = _heads(instance, set(screen.get("heads", {})) | set(screen["repos"]) | set(_repos(instance)))
+            screen.update(synced=False, pushed="", heads=heads)
             _save_screen(res, screen, "")
         try:
             _start_merges(instance, res, screen)
@@ -374,9 +409,11 @@ def read_file(instance: Instance, repo: str, file: str) -> dict:
            "labels": {"ours": instance.branch, "theirs": f"origin/{entry.get('base') or ''}"}}
     if kind != "text":
         return out
-    if resolved:  # staged already: the stages are gone, so read the merge's own commits
-        code, mb, _ = _git(path, "merge-base", "HEAD", "MERGE_HEAD")
-        revs = {"base": mb.strip() if code == 0 else "", "ours": "HEAD", "theirs": "MERGE_HEAD"}
+    if resolved:  # staged already: the stages are gone, so read the merge's own commits (its parents, once committed)
+        ours, theirs = ("HEAD", "MERGE_HEAD") if mid_merge(path) or not entry.get("committed") else \
+            (f"{entry['committed']}^1", f"{entry['committed']}^2")
+        code, mb, _ = _git(path, "merge-base", ours, theirs)
+        revs = {"base": mb.strip() if code == 0 else "", "ours": ours, "theirs": theirs}
         for name, rev in revs.items():
             if rev:
                 out[name] = _text(_git_bytes(path, "cat-file", "blob", f"{rev}:{file}"))[0]
@@ -400,6 +437,9 @@ def write_file(instance: Instance, repo: str, file: str, text: str, *, by: str) 
         raise MergeRefused("text must be a string")
     with _locked(instance):
         _res, entry, path = _session_file(instance, repo, file)
+        if not mid_merge(path):  # committed already: an edit now would stay staged outside any commit, never pushed
+            raise MergeRefused(f"{file}: the merge in {'the root' if repo == '.' else repo} is committed already, "
+                               "so its files can't change here (Abandon starts over)")
         kind = kind_of(path, file) if _stages(path, file) else entry["files"][file]
         if kind != "text":
             raise MergeRefused(f"{file}: {NOT_TEXT[kind]}")
@@ -504,6 +544,8 @@ def save(instance: Instance, *, by: str) -> dict:
                                             "commits": {r: e.get("committed") for r, e in repos.items() if e.get("committed")}})
     # The gate decides the pause, never this module: its lift moves the session to its review (gate_moved).
     found = check_instance(instance, [o for o in live_instances(instance.project) if o.pk != instance.pk], gate=True)
+    if not found.get("gate_error"):
+        lift_pushed(instance)
     instance.refresh_from_db()
     res.refresh_from_db()
     if found.get("gate_error"):
@@ -513,6 +555,23 @@ def save(instance: Instance, *, by: str) -> dict:
         Resolution.objects.filter(pk=res.pk).update(
             error=f"pushed, but the gate still reads conflict: {instance.gate_reason}. Merge the base again"[:2000])
     return state(instance)
+
+
+def lift_pushed(instance: Instance) -> None:
+    """After a gate read: a pushed session whose gate no longer reads ``conflict`` is the hand resolution, so its
+    review runs (``resolutions._lifted``). ``gate_moved`` does that only on a change of phase, and the gate may have
+    lifted while the session was still mid-merge (a sync or a Refresh read it then, and ``_lifted`` left the session
+    to its save): the save's own read, or Read the gate again, is then ``review`` → ``review``. Still the gate's own
+    answer, never the app's reading of the merge."""
+    from .resolutions import LIFTS, _lifted
+
+    instance.refresh_from_db()
+    res = session(instance)
+    if res is None or not (res.screen or {}).get("pushed") or instance.gate_phase not in LIFTS:
+        return
+    if any(mid_merge(path) for path in repo_dirs(instance, res)):
+        return
+    _lifted(instance.pk, res.conflict or instance.gate_reason)
 
 
 def abandon(instance: Instance, *, by: str) -> dict:

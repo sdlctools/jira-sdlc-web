@@ -23,6 +23,8 @@ type Props = {
   path: string;
   /** Staff on the app that may act on this worktree. */
   acts: boolean;
+  /** The file's repo is still mid-merge: once its merge is committed, its files are read only (the server refuses a write). */
+  merging: boolean;
   /** The user's unsaved result, when there is one (kept by the screen across files). */
   draft: string | undefined;
   onDraft: (text: string | undefined) => void;
@@ -43,13 +45,14 @@ const ROWS = 12;
  * both, by its buttons or the keyboard (in the result: Alt+↓/↑ the next or previous hunk, Alt+1/2/3 take ours, theirs,
  * both; Alt+PageDown/PageUp the next or previous file; Ctrl+S saves the file). Saving writes the result to the worktree
  * and stages it; the server refuses one that still has a marker. A file the screen can't show (binary, a member
- * pointer, a symlink, deleted on one side, too large) says why and points to the worktree.
+ * pointer, a symlink, deleted on one side, too large) says why and points to the worktree. A file whose repo's merge is
+ * committed already (a member saved while the next one conflicts, or a push that failed) is shown read only.
  *
  * Each pane is a CodeMirror 6 editor (`MergeCodeEditor`: line numbers, undo, search, the lines that differ from the
  * base marked), the three sides read only; the code stays left to right on a Hebrew page. The hunk actions work on the
  * editor's text, each take one change its undo reverts.
  */
-export default function MergeFilePanel({ slug, instanceId, repo, path, acts, draft, onDraft, onSaved, onStepFile, version, testId }: Props) {
+export default function MergeFilePanel({ slug, instanceId, repo, path, acts: staff, merging, draft, onDraft, onSaved, onStepFile, version, testId }: Props) {
   const { t } = useTranslation();
   const loaded = useLoad<MergeFile>(() => getMergeFile(slug, instanceId, repo, path), `${repo}:${path}:${version}`);
   const file = loaded.data;
@@ -58,6 +61,8 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts, dra
   const [current, setCurrent] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  /** Edits are possible: staff, and the repo's merge not committed yet. */
+  const acts = staff && merging;
 
   if (file === undefined && loaded.loading) return <LoadingLine testId={`${testId}-loading`}>{t("mergeScreen.fileLoading")}</LoadingLine>;
   if (file === undefined) {
@@ -223,6 +228,11 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts, dra
         <Typography variant="caption" id={`${ids}-keys`} sx={{ color: "text.secondary" }}>
           {t("mergeScreen.keys")}
         </Typography>
+        {!merging && (
+          <Typography variant="body2" data-testid={`${testId}-committed`}>
+            {t("mergeScreen.committedReadOnly")}
+          </Typography>
+        )}
       </Stack>
       <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }}>
         <Button variant="contained" disabled={!acts || busy || hunks.length > 0} onClick={() => void save()} data-testid={`${testId}-save`}>

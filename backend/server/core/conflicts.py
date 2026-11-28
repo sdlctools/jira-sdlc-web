@@ -153,6 +153,9 @@ def refresh(instance: Instance) -> Instance:
     found = check_instance(instance, [o for o in live_instances(instance.project) if o.pk != instance.pk], gate=True)
     if found["gate_error"]:
         raise LandingRefused(found["gate_error"])
+    from .merge_screen import lift_pushed
+
+    lift_pushed(instance)  # a screen session pushed while the gate had already lifted: its review runs now (JSW-34)
     instance.refresh_from_db()
     return instance
 

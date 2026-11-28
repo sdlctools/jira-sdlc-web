@@ -323,6 +323,7 @@ const he: typeof en = {
     undoEdits: "לבטל את העריכות שלי",
     fileSaved: "נשמר והוכן ל-commit.",
     fileReady: "לא נותרו קטעים: שמרו את הקובץ.",
+    committedReadOnly: "המיזוג במאגר הזה כבר נשמר ב-commit: הקבצים שלו לקריאה בלבד כאן. נטישה מתחילה את המיזוג מחדש.",
     hunksLeft: "קטעים שנותרו: {{count}}.",
     save: "לשמור את המיזוג ולדחוף",
     saving: "עושה commit ו-push…",

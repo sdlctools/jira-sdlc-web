@@ -260,6 +260,26 @@ describe("the three-way merge screen (JSW-34)", () => {
     expect(screen.getByRole("button", { name: "Next hunk" })).toBeEnabled();
   });
 
+  it("shows a file of a repo whose merge is committed read only, while the next member's merge is open", async () => {
+    // app saved (committed, not pushed), lib conflicts next: app's file can't change any more (the server refuses it).
+    const app = { repo: "app", base: "development", merging: false, waiting: false, committed: "3ee4fcd0",
+                  files: [{ path: "a.txt", kind: "text" as const, reason: "", resolved: true }] };
+    const lib = { ...app, repo: "lib", merging: true, committed: "", files: [{ path: "a.txt", kind: "text" as const, reason: "", resolved: false }] };
+    setUp(true, state({ session, repos: [app, lib], unresolved: 1 }));
+    vi.mocked(workspace.getMergeFile).mockImplementation(async (_s, _i, repo) =>
+      repo === "app" ? { ...textFile, repo, resolved: true, result: "one\nboth\nend\n" } : { ...textFile, repo });
+    renderApp(PATH);
+    const nav = await screen.findByRole("navigation", { name: "Conflicted files" });
+    expect(textOf(await screen.findByRole("textbox", { name: "Result" }))).toBe(MARKED); // lib's, the one to resolve
+    expect(screen.queryByTestId("merge-file-committed")).not.toBeInTheDocument();
+    await userEvent.click(within(nav).getAllByRole("button", { name: /a\.txt/ })[0]); // app's, listed first
+    await waitFor(() => expect(textOf(screen.getByRole("textbox", { name: "Result" }))).toBe("one\nboth\nend\n"));
+    expect(screen.getByRole("textbox", { name: "Result" })).toHaveAttribute("aria-readonly", "true");
+    expect(screen.getByTestId("merge-file-committed")).toHaveTextContent("committed already");
+    expect(screen.getByRole("button", { name: "Save this file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Take ours" })).toBeDisabled();
+  });
+
   it("reads right to left in Hebrew, the code left to right", async () => {
     await i18n.changeLanguage("he");
     setUp(true, open());

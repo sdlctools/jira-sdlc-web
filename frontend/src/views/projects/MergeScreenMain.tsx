@@ -218,6 +218,7 @@ export default function MergeScreenMain() {
                   repo={shown.repo}
                   path={shown.path}
                   acts={acts}
+                  merging={state.repos.find((r) => r.repo === shown.repo)?.merging ?? false}
                   draft={drafts[fileKey(shown)]}
                   onDraft={(text) =>
                     setDrafts((d) => {

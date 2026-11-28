@@ -330,6 +330,7 @@ const en = {
     undoEdits: "Undo my edits",
     fileSaved: "Saved and staged.",
     fileReady: "No hunks left: save the file.",
+    committedReadOnly: "This repo's merge is committed already: its files are read only here. Abandon starts the merge over.",
     hunksLeft: "Hunks left: {{count}}.",
     save: "Save the merge and push",
     saving: "Committing and pushing…",
