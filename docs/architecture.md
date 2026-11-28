@@ -230,8 +230,10 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   and resets the session's unpushed commits (`git reset --keep` to the heads it started from), so the worktree is
   never left mid-merge; the resolution is `abandoned` and the card asks again. One screen action at a time per
   worktree (a lock file in its git directory); the actions are staff's, and an instance's app does them only on its
-  own worktree (`instance_guard`). The editor is the design system's text field for now: a code editor is a new
-  dependency, proposed on the issue and waiting for the user's approval.
+  own worktree (`instance_guard`). Each pane is a CodeMirror 6 editor (approved 2026-11-28; the three sides read
+  only, the result editable): line numbers, undo, search, CodeMirror's keymaps, and the lines that differ from the
+  base marked; the takes are changes in the editor, so its undo reverts one. CodeMirror ships in the screen's lazy
+  chunk only (`frontend/docs/design/README.md`, *Dependencies outside the design system*).
 - **An approval covers what its reviewer saw** (JSW-33): besides "no executor run since", a reviewer run keeps each
   repo's `origin/<branch>` tip as it ended (`Run.heads`, read from git's files), and Merge is refused once a tip, as
   last fetched in the worktree, moved past it (a merge resolved by hand and pushed, with no run): "the branch moved
@@ -572,3 +574,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings |
 | 2026-11-28 | Out of the pause (JSW-33): the agent (the executor's resolve mode) or a hand resolution, then always the resolution review before anything resumes; grants (a project default, overridden per issue either way) answer the pause's question, sensitive paths always ask; a landing that meets a conflict pauses rather than fails, and resumes as a new landing; an approval covers only the branch tips its run ended on |
 | 2026-11-28 | Resolve it myself (JSW-34): a three-way merge screen in the app, which merges, commits and pushes in the worktree with the plugin's `sync` and `push`; the pause lifts only when the gate stops reading `conflict`, then the resolution review runs; a screen session holds the worktree until it is saved or abandoned; the editor waits for the user's approval of a dependency |
+| 2026-11-28 | The merge screen's editor is CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `search`, `merge`; MIT), approved by the admin over Monaco (megabytes, two-way diff only, weak right-to-left) and plain text fields (no line numbers, no change marks). It is the screen's own (`views/projects/MergeCodeEditor.tsx`), not a design-system component, so it stays in the screen's lazy chunk: 4.36 → 111 kB gzip there, nothing in the main one |
