@@ -32,6 +32,7 @@ import IssueReviewPanel from "../projects/IssueReviewPanel";
 import MergePanel, { LandingLine } from "../projects/MergePanel";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
+import ToolRulesPanel from "../shared/ToolRulesPanel";
 import ReviewerRunPanel from "../projects/ReviewerRunPanel";
 import { isLive } from "../projects/useSetupRun";
 import ConversationsTable from "../shared/ConversationsTable";
@@ -231,6 +232,8 @@ export default function IssueMain() {
             onChanged={reload}
             testId="issue-grants"
           />
+          {/* The tools this issue's runs may use without asking, beyond the project's (JSW-38). */}
+          <ToolRulesPanel key={`rules:${key}`} slug={slug} issueKey={key} staff={staff} testId="issue-tool-rules" />
           {work.landings.length > 1 && (
             <Box>
               <Typography variant="subtitle2" component="h3" sx={{ mb: 1 }}>{t("issue.earlierLandings")}</Typography>

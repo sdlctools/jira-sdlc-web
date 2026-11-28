@@ -15,7 +15,7 @@ import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-syst
 import { TextInputField } from "../../design-system/components/forms";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
-import RunProfileField, { RunCostText, RunProfileText } from "./RunProfileField";
+import RunProfileField, { RunCostLine, RunProfileText } from "./RunProfileField";
 import SurveyDocument from "./SurveyDocument";
 import { isLive, useSetupRun } from "./useSetupRun";
 
@@ -146,7 +146,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               : run.status === "queued" || run.status === "running" ? t(`setup.runs.live.${run.status}`) : t("setup.runs.ending")}
             {run.requested_by !== "" && ` · ${t("setup.runs.by", { who: run.requested_by })}`}
             {" · "}<RunProfileText run={run} testId={`${id}-profile`} />
-            {run.cost_usd !== null && <> · <RunCostText cost={run.cost_usd} /></>}
+            <RunCostLine run={run} testId={`${id}-cost`} />
           </Typography>
           {run.revises !== null && (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${id}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>

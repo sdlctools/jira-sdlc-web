@@ -7,6 +7,7 @@ import { InlineAlert } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
+import ToolRulesPanel from "../shared/ToolRulesPanel";
 import { useLoad } from "../shared/useLoad";
 import RoleProfilesForm from "./RoleProfilesForm";
 import SecretsForm from "./SecretsForm";
@@ -83,6 +84,8 @@ function SetupBody({ slug, setup, staff, profilesStaff }: { slug: string; setup:
       <RoleProfilesForm slug={slug} staff={profilesStaff} />
       {/* The project's standing answer to the merge-conflict question (JSW-33): the app's own rows, as the profiles. */}
       <ResolveGrantPanel slug={slug} staff={profilesStaff} testId="setup-grants" />
+      {/* The tools its runs may use without asking, beyond the fixed ones (JSW-38): the app's own rows, as the grants. */}
+      <ToolRulesPanel slug={slug} staff={profilesStaff} testId="setup-tool-rules" />
     </Box>
   );
 }
