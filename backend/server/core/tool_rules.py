@@ -7,7 +7,12 @@ permit server as a permission card. A project can trust more: **rules** in Claud
 **A rule** is checked when it is set (``check``), never at queue time: a known tool (``TOOLS``), well formed (``Name``
 or ``Name(specifier)``; WebFetch's specifier ``domain:<host>``, Bash's a command, ``prefix:*`` or with ``*``). Refused:
 a fixed tool alone (already allowed), ``NotebookEdit`` (disallowed), ``AskUserQuestion`` (questions always reach the
-human), the run's own ``mcp__jsw__permit``, and a specifier on a tool that takes none (path rules aren't supported).
+human), the run's own ``mcp__jsw__permit``, a specifier on a tool that takes none (path rules aren't supported), and a
+prefix or wildcard Bash rule on a command that runs other commands or code (``RUNNERS``: a shell, an interpreter, a
+wrapper, ``rm``), which would cover any command: those are allowed by their exact command only.
+
+**A URL** is read for its host only when no two parsers could disagree on it (``_host``): http(s), and no backslash,
+whitespace or control character, since Claude Code reads it as WHATWG does and this app with Python's ``urlparse``.
 
 **Rows** (``models.ToolRule``) are kept like grants (``core.grants``): a project level, or an issue level for one key,
 allow or deny; for each rule the issue's row wins over the project's, so an issue can add a rule or deny a project's
@@ -61,7 +66,20 @@ REFUSED = {
 }
 RULE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?:\((.*)\))?$")
 HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
-WORD_RE = re.compile(r"^-{0,2}[A-Za-z0-9_][\w.+-]*$")  # a subcommand or a flag: part of the prefix
+WORD_RE = re.compile(r"^[A-Za-z0-9_][\w.+-]*$")  # a subcommand (``npm run``), never a flag: part of the prefix
+# Commands that run another command, or code, given as their arguments: a shell, an interpreter, a wrapper. A prefix
+# rule on one of them (``Bash(bash -c:*)``, ``Bash(env:*)``) covers any command at all, and the chain check sees only
+# the outer shell, never inside the quoted argument; so their rules are exact, never a prefix or a wildcard. ``rm`` too:
+# a prefix covers ``rm -rf``.
+RUNNERS = frozenset({
+    "bash", "sh", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "busybox",
+    "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "tclsh", "osascript", "awk", "gawk",
+    "env", "sudo", "doas", "su", "xargs", "find", "eval", "exec", "source", ".", "command", "builtin", "nohup",
+    "timeout", "nice", "ionice", "time", "watch", "stdbuf", "setsid", "strace", "ltrace", "chroot", "unshare", "flock",
+    "parallel", "script", "rm",
+})
+RUNNER_RE = re.compile(r"^(python|pypy|pip|pipx|uv|uvx|npx|pnpx)[\d.]*$")  # python3, python3.14, pypy3 …
+ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # FOO=1 bash -c …: the command is the word after it
 
 
 class RuleRefused(ValueError):
@@ -116,22 +134,58 @@ def check(rule: str) -> str:
         raise RuleRefused(f"{name}({spec}) is every command: {name} is allowed for every run already")
     if "(" in spec or ")" in spec:
         raise RuleRefused("a command rule can't hold parentheses")
+    if _wide(spec) and (reason := _runner(spec)):
+        raise RuleRefused(f"{reason}: a prefix or wildcard rule on it covers any command. Allow that exact command "
+                          f"instead, as Bash(<the command>)")
     return f"{name}({spec})"
+
+
+def _wide(spec: str) -> bool:
+    """A command rule that covers more than one command: a ``prefix:*``, or a wildcard."""
+    return spec.endswith(":*") or "*" in spec
+
+
+def _runner(command: str) -> str:
+    """Why a command's first word runs other commands or code (a shell, an interpreter, a wrapper, ``rm``, an
+    environment assignment, a wildcard), or "" when it doesn't."""
+    command = command.strip()
+    words = (command[:-2] if command.endswith(":*") else command).split()  # a prefix rule's own ":*" isn't the word's
+    first = words[0] if words else ""
+    if ASSIGNMENT_RE.match(first):
+        return f"{first} sets the environment of the command after it"
+    if "*" in first:
+        return "a wildcard first word could be any command"
+    base = first.rsplit("/", 1)[-1]
+    if base in RUNNERS or RUNNER_RE.match(base):
+        return f"{base} runs other commands or code" if base != "rm" else "rm removes anything it is given, -r included"
+    return ""
 
 
 def propose(tool_name: str, tool_input: dict) -> str:
     """The rule a permission card offers for "allow for this run": the tool alone (Monitor, WebSearch),
-    ``WebFetch(domain:<host>)`` for a fetch, a command prefix for Bash; "" when no rule fits the call."""
+    ``WebFetch(domain:<host>)`` for a fetch, a command prefix for Bash (its first word, and a subcommand after it,
+    never a flag), or the exact command for a shell, an interpreter, a wrapper or ``rm``; "" when no rule fits the
+    call (a URL two parsers could read differently, a runner's command with a wildcard or parentheses in it)."""
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     if tool_name == "WebFetch":
         host = _host(tool_input.get("url"))
-        proposal = f"WebFetch(domain:{host})" if host else "WebFetch"
+        if not host:  # a URL read two ways, or not http(s): no rule, the card's Allow alone (never WebFetch, any URL)
+            return ""
+        proposal = f"WebFetch(domain:{host})"
     elif tool_name == "Bash":
-        words = str(tool_input.get("command") or "").split()
+        command = str(tool_input.get("command") or "").strip()
+        words = command.split()
         if not words:
             return ""
-        prefix = words[0] if len(words) == 1 or not WORD_RE.match(words[1]) else f"{words[0]} {words[1]}"
-        proposal = f"Bash({prefix}:*)"
+        if _runner(command):
+            # A shell, an interpreter, a wrapper or rm: that exact command, never a prefix. One with a wildcard in it
+            # would read as a wildcard rule: no rule fits.
+            if "*" in command:
+                return ""
+            proposal = f"Bash({command})"
+        else:
+            prefix = words[0] if len(words) == 1 or not WORD_RE.match(words[1]) else f"{words[0]} {words[1]}"
+            proposal = f"Bash({prefix}:*)"
     else:
         proposal = tool_name
     try:
@@ -140,10 +194,23 @@ def propose(tool_name: str, tool_input: dict) -> str:
         return ""
 
 
+UNSAFE_URL_RE = re.compile(r"[\\\s\x00-\x1f\x7f]")
+
+
 def _host(url) -> str:
+    """The host of an http(s) URL, or "" for any URL two parsers could read differently. Claude Code reads URLs as the
+    WHATWG standard does (Node's ``URL``), where ``\\`` ends the host and tabs and newlines are dropped; Python's
+    ``urlparse`` doesn't, so ``https://evil.example\\@docs.djangoproject.com/`` is ``docs.djangoproject.com`` here and
+    ``evil.example`` there. So a backslash, whitespace or a control character anywhere is no host, and so is any other
+    scheme (``file://docs.djangoproject.com/…``): a doubt gets a card."""
+    if not isinstance(url, str) or not url or UNSAFE_URL_RE.search(url):
+        return ""
     try:
-        host = urlparse(str(url or "")).hostname or ""
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
     except ValueError:
+        return ""
+    if parsed.scheme.lower() not in ("http", "https"):
         return ""
     return host.lower() if HOST_RE.match(host) else ""
 
@@ -193,6 +260,8 @@ def matches(rule: str, tool_name: str, tool_input: dict) -> bool:
         if not isinstance(command, str):
             return False
         command = command.strip()
+        if _wide(spec) and _runner(spec):  # never one on a runner, whatever a row from before holds
+            return False
         if spec.endswith(":*"):
             prefix = spec[:-2].strip()
             return _plain(command) and (command == prefix or command.startswith(prefix + " "))
