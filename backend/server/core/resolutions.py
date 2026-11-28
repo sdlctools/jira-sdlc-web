@@ -66,8 +66,13 @@ def latest(instance: Instance) -> Resolution | None:
 
 
 def is_resolver(run: Run) -> bool:
-    """An executor run asked for resolve mode (its note's first line)."""
-    return run.kind == "executor" and (run.note or "").split("\n", 1)[0].strip() == MODE_LINE
+    """An executor run asked for resolve mode (its note's first line), or the resume of one that stopped on the usage
+    limit (JSW-47: it carries on the same resolve, and ends on the same marker)."""
+    if run.kind != "executor":
+        return False
+    if (run.note or "").split("\n", 1)[0].strip() == MODE_LINE:
+        return True
+    return run.limit_resume and run.revises is not None and run.revises.pk != run.pk and is_resolver(run.revises)
 
 
 def resolver_marker(text: str) -> tuple[str, str]:
@@ -81,6 +86,11 @@ def resolver_marker(text: str) -> tuple[str, str]:
     return "", ""
 
 
+def _limit_stopped(run: Run | None) -> bool:
+    """The resolution's run stopped on the usage limit (JSW-47): it waits for its resume, not failed."""
+    return run is not None and run.finished is not None and run.outcome == "limit_stopped"
+
+
 def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
     """Why the issue stays paused once the gate no longer reads ``conflict`` ("" when it doesn't): its latest
     resolution is under way, or wasn't approved. ``review_of``: that resolution's own review may start."""
@@ -90,12 +100,19 @@ def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
     if res.status == "resolving" and res.by == "hand":
         return (f"{res.started_by or 'someone'} is resolving the merge conflict on the merge screen (resolution "
                 f"{res.pk}): nothing else starts until it is saved or abandoned")
+    stopped = _limit_stopped(res.resolver_run if res.status == "resolving" else res.review_run)
     if res.status == "resolving":
+        if stopped:
+            return (f"the agent resolving the merge conflict stopped on the usage limit (run {res.resolver_run_id}): "
+                    "resume it after the reset; nothing else starts until then")
         return f"the agent is resolving the merge conflict (run {res.resolver_run_id}): nothing else starts until then"
     if res.status == "reviewing":
         if review_of is not None and review_of.pk == res.pk:
             return ""
         run = f" (run {res.review_run_id})" if res.review_run_id else ""
+        if stopped:
+            return (f"the merge conflict's resolution review stopped on the usage limit{run}: resume it after the "
+                    "reset; nothing else starts until it approves")
         return f"the merge conflict's resolution waits for its review{run}: nothing else starts until it approves"
     if res.status == "failed" and instance.gate_phase != "conflict":
         return (f"the merge conflict's resolution wasn't approved: {res.error or 'no reason given'}. Fix it, then "
@@ -252,6 +269,8 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
     """The resolver run ended: read the gate again in its worktree, then queue the review or fail it."""
     from .conflicts import check_instance, live_instances
 
+    if run.outcome == "limit_stopped":  # an interruption (JSW-47): its resume carries the resolution on
+        return
     instance = Instance.objects.select_related("project").filter(pk=res.instance_id).first()
     if instance is None or instance.retired:
         _finish(res, "failed", "the worktree's instance is gone")
@@ -279,6 +298,8 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
 
 
 def _review_ended(res: Resolution, run: Run) -> None:
+    if run.outcome == "limit_stopped":  # an interruption, not a verdict (JSW-47): its resume reviews on
+        return
     if run.outcome == "approved":
         if (row := _finish(res, "approved")) is not None:  # only the run that approved it resumes the landings
             resume(row)
@@ -309,6 +330,8 @@ def advance(project) -> dict:
     run) finishes. ``{queued, finished}``."""
     done = {"queued": 0, "finished": 0}
     for res in project.resolutions.filter(status__in=Resolution.LIVE).select_related("resolver_run", "review_run"):
+        if _limit_stopped(res.resolver_run if res.status == "resolving" else res.review_run):
+            continue  # it waits for its resume after the usage limit's reset (JSW-47)
         if res.status == "resolving" and res.resolver_run is not None and res.resolver_run.finished is not None:
             _resolver_ended(res, res.resolver_run)
             done["finished"] += 1

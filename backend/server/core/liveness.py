@@ -8,7 +8,7 @@ worktree; a lost op disables every button of its instance. This module notices, 
 
 | the row | lost when |
 | -- | -- |
-| ``queued`` | Dagster never received its run within ``QUEUED_LOST_AFTER``, or hasn't held it for that long (``dagster_seen_at``, the sensor's ``note_held``: a run waiting in Dagster's queue is seen every tick, however long the queue, JSW-18) |
+| ``queued`` | Dagster never received its run within ``QUEUED_LOST_AFTER``, or hasn't held it for that long (``dagster_seen_at``, the sensor's ``note_held``: a run waiting in Dagster's queue is seen every tick, however long the queue, JSW-18); a ``Run`` with a ``not_before`` (a resume after the usage limit's reset, JSW-47) counts from then, not from ``created`` |
 | ``running`` | no heartbeat for ``RUNNING_LOST_AFTER``: every lifecycle beats every ``HEARTBEAT_S`` while it works, through its subprocesses too (``worker_proc.beating``) |
 | a ``running`` ``Run`` | also: its process is gone (``Run.pid``, matched against the run's own marker) and it hasn't beaten for ``PROCESS_GONE_AFTER`` |
 | a ``cancelled`` ``Run`` with no ``finished`` | it hasn't beaten for ``RUNNING_LOST_AFTER``: the worker that should have stopped it is gone |
@@ -106,7 +106,12 @@ def lost(row, now=None) -> str:
     """Why a live row counts as lost ("" while it doesn't, or when it isn't live): the module's table."""
     now = now or timezone.now()
     if row.status == "queued":
-        return queued_lost(row.created, row.dagster_seen_at, now)
+        since = row.created
+        if (not_before := getattr(row, "not_before", None)) is not None:  # it waits for the reset (JSW-47)
+            if now < not_before:
+                return ""
+            since = max(since, not_before)
+        return queued_lost(since, row.dagster_seen_at, now)
     if row.status != "running":
         return ""
     quiet = _quiet(row, now)

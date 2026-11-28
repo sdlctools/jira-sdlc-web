@@ -39,6 +39,15 @@ skill's. It asks and ends like any run.
 and the PR's URL. ``done`` = the process ended on its own with a result; ``failed`` = an exit
 code, a timeout or no result, or anything that went wrong after the claim; ``cancelled`` = the
 human stopped it. A row ``core.liveness`` finished meanwhile (lost) is left as it found it.
+
+**Live activity and the usage limit** (JSW-47, ``core.run_activity``): each heartbeat keeps on the row what the
+stream last showed (its last line's time, its last tool call, turns, context, cost so far) and emits ``run.activity``.
+A run whose result is the API's 429 after a ``rejected`` rate-limit event ends ``failed`` with ``outcome``
+``limit_stopped``, its window and reset time kept (``limit_window``, ``limit_resets_at``), and ``run.limit_stopped``
+emitted: an interruption, not a crash. ``queue_resume`` resumes its session with ``RESUME_NOTE`` (a revision,
+``limit_resume``): at once when the reset has passed, else not before it (``not_before``: the sensor doesn't request
+the row earlier, and ``core.liveness`` counts its queued time from then). It holds its worktree while it waits, and a
+cancel cancels it like any queued run.
 """
 
 from __future__ import annotations
@@ -48,14 +57,15 @@ import os
 import re
 import sys
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import asks, instance_guard, instances, liveness, profiles, run_costs, statuscheck, tool_rules, transcript, worker_proc
+from . import (asks, instance_guard, instances, liveness, profiles, run_activity, run_costs, statuscheck, tool_rules,
+               transcript, worker_proc)
 from .events import emit
 from .safe_git import safe_git
 from .models import JiraIssue, Project, Run
@@ -90,6 +100,13 @@ NOTE_MAX = 2000
 REQUEST_MAX = 8000  # an assigner's request: the work to plan, in the human's words
 ASSIGNMENT_MARKER = "Assignment report"  # the assigner's report starts with it (its step 7)
 REVISABLE = ("done", "failed")
+# A resume after the usage limit's reset (JSW-47): the note it is queued with, and the prompt that frames it.
+RESUME_NOTE = "You stopped on the usage limit at {at}; continue where you stopped."
+RESUME_PROMPT = """{note}
+
+Carry on with what this session was asked to do, in the same place (the same checkout or worktree and branch), and end
+as it asks you to end. Ask (AskUserQuestion) if something is unclear.
+"""
 REVISION_PROMPT = """The human read what you did in this session and asks for changes:
 
 {note}
@@ -147,12 +164,14 @@ def note_held(run_ids: list[int]) -> int:
 
 
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
-              instance=None, profile=None, resolution=None) -> Run:
+              instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else the project's default for its role,
     ``core.profiles.resolve``); a revision keeps its run's. ``resolution``: a reviewer run that is that merge-conflict
-    resolution's review (JSW-33), the one review the pause lets start."""
+    resolution's review (JSW-33), the one review the pause lets start; with ``revises``, the resolution whose resolver or
+    review run that was, which this run takes over (a resume after the usage limit, JSW-47). ``not_before``: a queued
+    row not started before then; ``limit_resume``: the run resumes one stopped on the usage limit (JSW-47)."""
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     in_worktree = kind in WORKTREE_KINDS
@@ -211,9 +230,17 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             issue_key=key, checkout_path=instance.worktree_path if in_worktree else "",
             instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort,
             # Recorded like the profile's model (JSW-38): the rules in force now, and a revision's chain's run rules.
-            allowed_tools=tool_rules.allowed_for(project, key, revises))
+            allowed_tools=tool_rules.allowed_for(project, key, revises), not_before=not_before,
+            limit_resume=limit_resume)
+        if resolution is not None and revises is not None:  # the resume carries the resolution on (JSW-47)
+            from .models import Resolution
+
+            Resolution.objects.filter(pk=resolution.pk, resolver_run=revises).update(resolver_run=run)
+            Resolution.objects.filter(pk=resolution.pk, review_run=revises).update(review_run=run)
         emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
-                                         "key": run.issue_key, "profile": chosen.name if chosen else None})
+                                         "key": run.issue_key, "profile": chosen.name if chosen else None,
+                                         **({"not_before": not_before.isoformat()} if not_before else {}),
+                                         **({"resume": True} if limit_resume else {})})
     return run
 
 
@@ -251,6 +278,35 @@ def queue_revision(run: Run, *, by: str, note: str) -> Run:
     if run.instance is not None and run.instance.retired:  # a revision resumes in the worktree, which is gone
         raise RunRefused(run.instance.retired_refusal)
     return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance)
+
+
+def resumable(run: Run) -> bool:
+    """A run stopped on the usage limit that can be resumed (``queue_resume``)."""
+    return (run.outcome == "limit_stopped" and run.status in REVISABLE and bool(run.session_id)
+            and not run.reply_closed)
+
+
+def queue_resume(run: Run, *, by: str, now=None) -> Run:
+    """"Resume after the reset" (JSW-47): a revision of ``run``'s session with ``RESUME_NOTE``, at once when its
+    window's reset has passed (or isn't known), else not before it. A resolution's resolver or review that stopped is
+    carried on by the resume (its run is the resume's now)."""
+    instance_guard.check(instance_guard.run_refusal(run))  # JSW-29
+    if run.outcome != "limit_stopped":
+        raise RunRefused(f"run {run.pk} didn't stop on the usage limit: ask for changes instead")
+    if not resumable(run):
+        raise RunRefused(run.reply_closed or f"run {run.pk} is {run.status}: only a run that ended with a session can be "
+                         "resumed")
+    if run.instance is not None and run.instance.retired:
+        raise RunRefused(run.instance.retired_refusal)
+    now = now or timezone.now()
+    at = (run.finished or now).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    not_before = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > now else None
+    from .models import Resolution
+
+    resolution = (Resolution.objects.filter(resolver_run=run, status="resolving").first()
+                  or Resolution.objects.filter(review_run=run, status="reviewing").first())
+    return queue_run(run.project, run.kind, by=by, note=RESUME_NOTE.format(at=at), revises=run, instance=run.instance,
+                     resolution=resolution, not_before=not_before, limit_resume=True)
 
 
 def cancel_run(run: Run, *, by: str) -> Run:
@@ -322,6 +378,8 @@ def write_mcp_config(path: Path, run: Run, token: str) -> None:
 
 def prompt(run: Run) -> str:
     if run.revises_id:
+        if run.limit_resume:  # JSW-47: whatever the skill, it carries on as it was asked to
+            return RESUME_PROMPT.format(note=run.note)
         if run.kind == "assigner":
             return REPLY_PROMPT.format(note=run.note)
         if run.kind == "reviewer":
@@ -456,11 +514,19 @@ def _run_claimed(run: Run, token: str) -> dict:
     def on_start(pid: int) -> None:
         Run.objects.filter(pk=run.pk).update(pid=pid)
 
+    tail = run_activity.Tail(stream, run.model)  # its activity, read on each beat (JSW-47)
+
+    def beat() -> bool:
+        wanted = _heartbeat(run.pk)
+        if wanted:
+            tail.update(run)
+        return wanted
+
     try:
         with open(folder / "prompt.md", "rb") as stdin, open(stream, "wb") as out, open(stderr, "wb") as err:
             result = worker_proc.run_in_group(
                 command(run, mcp_config), timeout_s=TIMEOUTS[run.kind].total_seconds(),
-                heartbeat=lambda: _heartbeat(run.pk), heartbeat_s=HEARTBEAT_S, on_start=on_start,
+                heartbeat=beat, heartbeat_s=HEARTBEAT_S, on_start=on_start,
                 paused=lambda: asks.run_waiting(run.pk),
                 cwd=run.checkout_path or run.project.repo_path, env=_env(), stdin=stdin, stdout=out, stderr=err,
             )
@@ -496,7 +562,10 @@ def _run_claimed(run: Run, token: str) -> dict:
     else:
         marker, outcome, pr_url = marker_of(text)
     usage = run_costs.read_usage(stream, timezone.now())
-    uses = tool_rules.rule_uses(run, stream)  # each project or issue rule's matched calls, for the panel (JSW-38)
+    uses = tool_rules.rule_uses(run, stream)
+    limit = run_activity.limit_stop(stream, final) if exit_code is not None else None  # JSW-47
+    tail.read()  # what arrived since the last beat: the row's last activity is the run's last
+    last = tail.activity()  # each project or issue rule's matched calls, for the panel (JSW-38)
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in ("running", "cancelled") or run.finished is not None:
@@ -508,16 +577,26 @@ def _run_claimed(run: Run, token: str) -> dict:
         run.usage = usage  # its requests' tokens, for its costs and a follow-up's estimate (JSW-38)
         run.rule_uses = uses
         run.report, run.prs = text, prs_in(text)  # what it reported, and the PRs the report lists (JSW-42)
+        run.activity, run.last_line_at = last, tail.at or run.last_line_at
         if run.status == "cancelled" or (result is not None and result.stopped):
             run.status = "cancelled"
         elif exit_code == 0 and final is not None and not final.get("is_error"):
             run.status = "done"
+        elif limit is not None:  # an interruption, not a verdict: failed, and its outcome says why (JSW-47)
+            run.status, run.outcome = "failed", "limit_stopped"
+            run.limit_window, run.limit_resets_at = limit["window"], limit["resets_at"]
+            resets = limit["resets_at"].isoformat() if limit["resets_at"] else "at an unknown time"
+            run.error = f"stopped on the usage limit ({limit['window'] or 'unknown window'}), resets {resets}"
         else:
             run.status = "failed"
             tail = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
             run.error = why or (f"exit {exit_code}" + (f": {tail}" if tail else "")) or "no result"
         run.save()
         emit(event(run, "finished"), run, {"status": run.status, "outcome": run.outcome, "pr_url": run.pr_url})
+        if run.outcome == "limit_stopped":
+            emit(event(run, "limit_stopped"), run, {
+                "key": run.issue_key, "window": run.limit_window,
+                "resets_at": run.limit_resets_at.isoformat() if run.limit_resets_at else None})
     if run.kind in (*WORKTREE_KINDS, "assigner"):
         after_run(run)
     return {"run": run.pk, "status": run.status, "outcome": run.outcome, "marker": run.marker}
@@ -694,13 +773,14 @@ def hook_urls(run: Run) -> dict:
 def payload(run: Run | None) -> dict | None:
     if run is None:
         return None
+    waiting = run.asks.filter(status="pending").count() if run.status == "running" else 0
     return {
         "id": run.pk, "kind": run.kind, "status": run.status, "requested_by": run.requested_by, "note": run.note,
         "created": run.created, "started": run.started, "finished": run.finished, "session_id": run.session_id,
         "exit_code": run.exit_code, "outcome": run.outcome, "marker": run.marker, "pr_url": run.pr_url,
         "cost_usd": run.cost_usd, "error": run.error,
         # A pending question or permission: the run waits for the human (slice 4b).
-        "waiting": run.asks.filter(status="pending").count() if run.status == "running" else 0,
+        "waiting": waiting,
         # Ask for changes (slice 4c): the run it revises, and whether it can be revised itself.
         "revises": run.revises_id,
         "revisable": run.status in REVISABLE and bool(run.session_id) and not run.reply_closed,
@@ -719,6 +799,14 @@ def payload(run: Run | None) -> dict | None:
         # that missed the cache, and what a follow-up would cost (resume or fresh).
         "allowed_tools": run.allowed_tools or [{"rule": t, "source": "fixed", "id": None} for t in ALLOWED_TOOLS],
         **run_costs.costs_payload(run),
+        # JSW-47: what its stream last showed ({at, tool, turns, context, cost_usd}; {} before its first line), quiet
+        # minutes once its stream is quiet for the threshold (null otherwise, or while it waits on a card), a limit
+        # stop ({window, resets_at}, else null) and whether it can be resumed, and a queued row's not-before time.
+        "activity": run.activity or {}, "last_line_at": run.last_line_at,
+        "quiet_min": run_activity.quiet_min(run, waiting=waiting > 0) if run.status == "running" else None,
+        "quiet_after_min": settings.JSW_RUN_QUIET_MIN,
+        "limit": run_activity.limit_payload(run), "resumable": resumable(run),
+        "not_before": run.not_before, "limit_resume": run.limit_resume,
     }
 
 

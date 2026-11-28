@@ -432,3 +432,37 @@ def test_a_review_ending_on_a_resolution_already_ended_resumes_nothing(project, 
     resolutions._review_ended(res, review)
     held.refresh_from_db()
     assert held.status == "resumed" and Landing.objects.filter(resumes=held).count() == 1
+
+
+# --- JSW-47: a resolution's run stopped on the usage limit -------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_resolver_stopped_on_the_limit_keeps_its_resolution_and_its_resume_carries_it_on(project, gh):  # noqa: F811
+    from core.setup_runs import prompt, queue_resume
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _pause(gh)
+    _read(one)
+    res = resolutions.start(one, by="s")
+    resolver = res.resolver_run
+    resolver.session_id, resolver.limit_window = "sess-1", "five_hour"
+    resolver.limit_resets_at = timezone.now() - timedelta(minutes=1)
+    resolver.save()
+    _finish(resolver, outcome="limit_stopped", marker="", status="failed")
+    res.refresh_from_db()
+    assert res.status == "resolving" and res.error == ""  # an interruption, not a failed resolution
+    resolutions.advance(project)  # the sweep doesn't fail it either
+    res.refresh_from_db()
+    assert res.status == "resolving"
+    assert "stopped on the usage limit" in resolutions.blocking(one)
+    resumed = queue_resume(resolver, by="s")
+    res.refresh_from_db()
+    assert res.resolver_run_id == resumed.pk  # the resume is the resolution's resolver now
+    assert resolutions.is_resolver(resumed)  # its marker is read as the resolver's
+    assert prompt(resumed).startswith(resumed.note)
+    _resolve(gh)
+    _finish(resumed, outcome="resolved", marker="CONFLICT RESOLVED .@abc1234")
+    res.refresh_from_db()
+    assert res.status == "reviewing" and res.review_run is not None

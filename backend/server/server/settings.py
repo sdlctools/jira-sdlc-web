@@ -141,6 +141,8 @@ JSW_CLAUDE_BIN = os.environ.get("JSW_CLAUDE_BIN", "claude")
 JSW_API_URL = os.environ.get("JSW_API_URL", "http://127.0.0.1:8590/api/v1")
 JSW_ASK_TIMEOUT_S = int(os.environ.get("JSW_ASK_TIMEOUT_S", "3600"))
 JSW_PERMIT_POLL_S = float(os.environ.get("JSW_PERMIT_POLL_S", "3"))
+# JSW-47: a live run whose stream showed no line for this many minutes reads "quiet for N min" (it may have hung).
+JSW_RUN_QUIET_MIN = int(os.environ.get("JSW_RUN_QUIET_MIN", "10"))
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
 # The role a review's writes go as (core/issue_review.py, JSW-17): an edit and the approval comment on an

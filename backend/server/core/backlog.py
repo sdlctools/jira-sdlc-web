@@ -494,6 +494,8 @@ def _outcome(run: Run | None) -> tuple[str, list[str], str] | None:
         return "failed", [], "its assigner run is gone"
     if run_live(run):
         return None
+    if run.outcome == "limit_stopped":
+        return None  # stopped on the usage limit (JSW-47): an interruption; its resume (a revision) plans on
     if run.status == "done":
         if run.marker != ASSIGNMENT_MARKER:
             return None  # it asked: the reply is a revision
