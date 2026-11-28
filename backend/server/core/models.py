@@ -769,8 +769,9 @@ class Grant(models.Model):
 class ToolRule(models.Model):
     """A tool a project's runs may use without asking, beyond the fixed ones (JSW-38; ``core.tool_rules``).
 
-    ``rule`` is Claude Code's own rule syntax, passed through to ``--allowedTools`` (``WebFetch``,
-    ``WebFetch(domain:docs.djangoproject.com)``, ``Bash(npm run test:*)``), checked when it is set, never at queue time.
+    ``rule`` is Claude Code's own rule syntax, passed through to ``--allowedTools`` (``Monitor``,
+    ``WebFetch(domain:docs.djangoproject.com)``, ``Skill(claude-api)``), checked when it is set, never at queue time.
+    Never a Bash rule (a Bash command is allowed once or for a run, on its card), but our own commands' prefixes.
     Kept like a grant: a ``level`` (``project``, or ``issue`` with its key, which wins for that rule either way),
     ``allow`` or deny, never edited or deleted: setting one clears the one it replaces (same rule, level and key), a
     cleared one is kept for the record. ``source_ask``: the permission card whose "Allow for this project" set it.
