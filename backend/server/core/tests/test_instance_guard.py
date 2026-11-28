@@ -506,6 +506,10 @@ GUARDED = {
     ("put", "ProjectViewSet.team_config"): ("projects/demo/setup/team-config/", {
         "PROJECT_KEY": "DEM", "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main"}),
     ("post", "ProjectViewSet.secrets"): ("projects/demo/setup/secrets/", {"JIRA_ACCOUNT_URL": "x.atlassian.net"}),
+    ("post", "ProjectViewSet.credentials"): ("projects/demo/setup/credentials/", {"profile": None}),
+    # The machine's credential profiles (JSW-37): real files outside the instance's home.
+    ("post", "CredentialProfilesView.post"): ("credential-profiles/", {"name": "acme", "PROFILE_GITHUB_OWNERS": "acme"}),
+    ("patch", "CredentialProfileView.patch"): ("credential-profiles/acme/", {"PROFILE_GITHUB_OWNERS": "acme"}),
     ("post", "ProjectViewSet.register"): ("projects/register/", {"slug": "other", "name": "Other",
                                                                   "repo_path": "{other_repo}"}),
     ("patch", "ProjectViewSet.issue_review"): ("projects/demo/issues/DEM-2/review/", {

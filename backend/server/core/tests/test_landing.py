@@ -162,7 +162,9 @@ def gh(tmp_path, home, monkeypatch, settings):  # noqa: F811
 def project(tmp_path, home, gh):  # noqa: F811
     repo = make_repo(tmp_path)
     (repo / ".jst").mkdir()
-    (repo / ".jst" / "jira-sdlc-tools.local.env").write_text("GITHUB_PAT_TOKEN = fake-pat-token\n")
+    # The whole credential group (JSW-37: the plugin refuses a partial set), dummy values.
+    (repo / ".jst" / "jira-sdlc-tools.local.env").write_text("GITHUB_PAT_TOKEN = fake-pat-token\n" + "".join(
+        f"JIRA_{r}_EMAIL = {r.lower()}@example.invalid\nJIRA_{r}_TOKEN = fake\n" for r in ("ASSIGNER", "EXECUTOR", "REVIEWER")))
     p = Project.objects.create(slug="demo", name="Demo", repo_path=str(repo), jira_key="DEM")
     sync_project_git(p)
     sync_project_instances(p)

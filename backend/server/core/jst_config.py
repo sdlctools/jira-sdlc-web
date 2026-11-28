@@ -2,8 +2,13 @@
 
 | file | holds | here |
 | -- | -- | -- |
-| ``jira-sdlc-tools.env`` | ``PROJECT_KEY``, the two branches, the four ``STATUS_*``, ``JST_MEMBERS`` (committed, secret-free) | read freely, written from the team-config form |
-| ``jira-sdlc-tools.local.env`` | ``WORKTREES_DIR``, ``JIRA_ACCOUNT_URL``, the three Jira role pairs, ``GITHUB_PAT_TOKEN`` (gitignored) | **write-only** (principle 5) |
+| ``jira-sdlc-tools.env`` | ``PROJECT_KEY``, the site (``JIRA_ACCOUNT_URL``), the two branches, the four ``STATUS_*``, ``JST_MEMBERS``, ``JST_CREDENTIALS`` (committed, secret-free) | read freely, written from the team-config form |
+| ``jira-sdlc-tools.local.env`` | ``WORKTREES_DIR``, maybe a ``JIRA_ACCOUNT_URL`` override, and the credential group — the three Jira role pairs and ``GITHUB_PAT_TOKEN`` — unless a credential profile supplies it (gitignored) | **write-only** (principle 5) |
+
+**The credential group comes from one source** (the plugin's ``_jst_config.sh``, JSW-37): this file when it sets
+any of the seven keys (then all seven), else the profile ``JST_CREDENTIALS`` names (``core.credential_profiles``),
+else the machine default. Which one a project really runs on is statuscheck's ``credentials`` row, never worked
+out here.
 
 **The grammar is the plugin's** (``statuscheck.sh``'s ``cfg``, ``jira.sh``'s ``_cfg``): a line
 ``NAME = value``, spaces optional around ``=``, the value everything after it with surrounding
@@ -41,9 +46,15 @@ LOCAL_FILE = "jira-sdlc-tools.local.env"
 GITIGNORE_RULE = LOCAL_FILE
 
 STATUS_KEYS = ("STATUS_TODO", "STATUS_IN_PROGRESS", "STATUS_IN_REVIEW", "STATUS_DONE")
-TEAM_KEYS = ("PROJECT_KEY", "DEFAULT_BASE_BRANCH", "PRODUCTION_BRANCH", *STATUS_KEYS, "JST_MEMBERS")
+REQUIRED_TEAM_KEYS = ("PROJECT_KEY", "DEFAULT_BASE_BRANCH", "PRODUCTION_BRANCH", *STATUS_KEYS)
+# Optional: a form that leaves one out keeps the file's line; an empty value removes it.
+OPTIONAL_TEAM_KEYS = ("JIRA_ACCOUNT_URL", "JST_CREDENTIALS")
+TEAM_KEYS = (*REQUIRED_TEAM_KEYS, *OPTIONAL_TEAM_KEYS, "JST_MEMBERS")
 ROLES = ("assigner", "executor", "reviewer")
 SECRET_KEYS = ("GITHUB_PAT_TOKEN", *(f"JIRA_{r.upper()}_TOKEN" for r in ROLES))
+# The credential group (the plugin's JST_CRED_KEYS): one source for all seven, never mixed per key.
+CREDENTIAL_KEYS = (*(f"JIRA_{r.upper()}_{half}" for r in ROLES for half in ("EMAIL", "TOKEN")), "GITHUB_PAT_TOKEN")
+PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 LOCAL_KEYS = (
     "WORKTREES_DIR",
     "JIRA_ACCOUNT_URL",
@@ -207,7 +218,9 @@ def config_fields(values: dict | None) -> dict:
     if values is None:
         return {}
     statuses = [values[k] for k in STATUS_KEYS if values[k]]
+    site = {"jira_url": values["JIRA_ACCOUNT_URL"]} if values.get("JIRA_ACCOUNT_URL") else {}
     return {
+        **site,
         "jira_key": values["PROJECT_KEY"],
         "default_base_branch": values["DEFAULT_BASE_BRANCH"],
         "production_branch": values["PRODUCTION_BRANCH"],
@@ -228,7 +241,7 @@ def checked_team_config(repo: str, data, submodule_paths: list[str]) -> dict:
         raise ConfigError("body must be an object")
     errors: dict[str, str] = {}
     out: dict = {}
-    for key in TEAM_KEYS[:-1]:
+    for key in REQUIRED_TEAM_KEYS:
         try:
             out[key] = clean_value(key, data.get(key, ""))
         except ConfigError as exc:
@@ -236,6 +249,19 @@ def checked_team_config(repo: str, data, submodule_paths: list[str]) -> dict:
             continue
         if not out[key]:
             errors[key] = "required"
+    for key in OPTIONAL_TEAM_KEYS:
+        if key not in data or data[key] is None:
+            continue
+        try:
+            out[key] = clean_value(key, data[key])
+        except ConfigError as exc:
+            errors.update(exc.fields)
+    if out.get("JIRA_ACCOUNT_URL"):
+        out["JIRA_ACCOUNT_URL"] = re.sub(r"^[A-Za-z]+://", "", out["JIRA_ACCOUNT_URL"]).rstrip("/")
+        if not HOST_RE.match(out["JIRA_ACCOUNT_URL"]):
+            errors["JIRA_ACCOUNT_URL"] = "the site's host, like your-site.atlassian.net"
+    if out.get("JST_CREDENTIALS") and not PROFILE_NAME_RE.match(out["JST_CREDENTIALS"]):
+        errors["JST_CREDENTIALS"] = "a profile name: letters, digits, '.', '_' and '-'"
     key = out.get("PROJECT_KEY")
     if key and not PROJECT_KEY_RE.match(key):
         errors["PROJECT_KEY"] = "a Jira project key: capital letters and digits, starting with a letter (2-10)"
@@ -269,10 +295,24 @@ def write_team_config(repo: str, values: dict) -> list[str]:
     if text is None:
         text = "# jira-sdlc team settings: committed and secret-free (skills/_shared/project-config.md)\n"
         made.append(f"{JST_DIR}/{TEAM_FILE}")
-    updates: dict[str, str | None] = {k: values[k] for k in TEAM_KEYS[:-1]}
+    updates: dict[str, str | None] = {k: values[k] for k in REQUIRED_TEAM_KEYS}
+    updates.update({k: values[k] or None for k in OPTIONAL_TEAM_KEYS if k in values})
     updates["JST_MEMBERS"] = " ".join(values["JST_MEMBERS"]) or None
     _write_atomic(path, set_values(text, updates), _mode_of(path, 0o644))
     return made
+
+
+def set_team_value(repo: str, key: str, value: str | None) -> None:
+    """One optional key of the team file (``JST_CREDENTIALS``, ``JIRA_ACCOUNT_URL``) set, or removed for None."""
+    if key not in OPTIONAL_TEAM_KEYS:
+        raise ConfigError(f"{key} isn't set on its own", {key: "not an optional team key"})
+    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
+    ensure_scaffold(repo)
+    path = jst_dir(repo) / TEAM_FILE
+    text = _read(path)
+    if text is None:
+        text = "# jira-sdlc team settings: committed and secret-free (skills/_shared/project-config.md)\n"
+    _write_atomic(path, set_values(text, {key: value}), _mode_of(path, 0o644))
 
 
 # --- the local file: write-only ----------------------------------------------------------------
@@ -309,6 +349,7 @@ def local_env_state(repo: str) -> dict:
         text, mode = None, None
     template = local_template() or ""
     keys = []
+    group = 0
     for key in LOCAL_KEYS:
         value = get_value(text, key) if text is not None else None
         placeholder = get_value(template, key)
@@ -319,6 +360,7 @@ def local_env_state(repo: str) -> dict:
         else:
             state = "set"
         keys.append({"key": key, "state": state, "secret": key in SECRET_KEYS or key.endswith("_TOKEN")})
+        group += key in CREDENTIAL_KEYS and state != "unset"
     return {
         "path": f"{JST_DIR}/{LOCAL_FILE}",
         "exists": text is not None,
@@ -327,6 +369,8 @@ def local_env_state(repo: str) -> dict:
         "ignored": local_ignored(repo),
         "tracked": local_tracked(repo),
         "keys": keys,
+        # The plugin's rule (JSW-37): any key of the group set here makes this file the source, and then all seven.
+        "credential_group": "none" if not group else "all" if group == len(CREDENTIAL_KEYS) else "partial",
     }
 
 
@@ -386,6 +430,25 @@ def write_local_env(repo: str, updates: dict[str, str]) -> list[str]:
     text = _read(path)
     if text is None:
         text = local_template() or ""
+        if not any(k in CREDENTIAL_KEYS for k in updates):
+            # Not the credentials (a profile has them): the template's placeholders would make this file their source.
+            text = set_values(text, {k: None for k in CREDENTIAL_KEYS})
     new_text = set_values(text, dict(updates))
     _write_atomic(path, new_text, 0o600)
     return sorted(updates)
+
+
+@sensitive_variables("text", "new_text")
+def remove_local_credentials(repo: str) -> list[str]:
+    """Drop the credential group from the local file, so a profile can be its source; the keys it removed."""
+    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
+    path = jst_dir(repo) / LOCAL_FILE
+    text = _read(path)
+    if text is None:
+        return []
+    removed = [k for k in CREDENTIAL_KEYS if get_value(text, k) is not None]
+    if removed:
+        if local_tracked(repo):
+            raise ConfigError(f"{JST_DIR}/{LOCAL_FILE} is tracked by git: untrack it first (git rm --cached), then rotate its tokens")
+        _write_atomic(path, set_values(text, {k: None for k in CREDENTIAL_KEYS}), _mode_of(path, 0o600) & 0o600 or 0o600)
+    return removed

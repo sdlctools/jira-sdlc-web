@@ -17,6 +17,13 @@ def fresh_cache():
 
 
 @pytest.fixture(autouse=True)
+def scratch_config_home(tmp_path, monkeypatch):
+    """Credential profiles (JSW-37) live under $XDG_CONFIG_HOME: no test reads or writes the machine's real ones."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def postgres_locking(monkeypatch):
     """Every locking query a test runs is held to Postgres's rule, which SQLite doesn't apply (JSW-24). On
     Postgres (CI, ``settings_pytest_pg``: JSW-28) the guard is off: Postgres applies its own rule."""
