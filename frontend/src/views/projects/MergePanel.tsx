@@ -15,6 +15,7 @@ import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
+import { MergeConflictCard } from "../shared/MergeConflicts";
 import SignInHint from "../shared/SignInHint";
 import { useLoad } from "../shared/useLoad";
 import { LANDING_BADGE, landingLive, REFRESH_NOTE } from "./landingState";
@@ -43,7 +44,8 @@ type Props = {
  * it from here: a landing merges its PR(s) (and, with member repos, the reviewer's landing PR), one landing at a time
  * per project, in the order they were asked for. Before that the row shows what the manager's gate will check: the
  * verdict, each PR's checks, sensitive paths, and its size (information only). A worktree whose branch doesn't contain
- * what landed since says it is behind, with a refresh by an executor run.
+ * what landed since says it is behind, with a refresh by an executor run. A merge conflict with its base pauses the issue
+ * (JSW-32: the plugin's gate reads `conflict`): the card above it says so, and Merge is refused with its reason.
  */
 export default function MergePanel({ slug, issueKey, instance, landing, review, lastRun, noInstance = "", staff, open, when, onChanged, testId }: Props) {
   const { t } = useTranslation();
@@ -87,6 +89,17 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
     <Box data-testid={testId}>
       <Typography variant="subtitle2" component="h4">{t("instances.landing.title")}</Typography>
       <Stack sx={{ gap: 1, mt: 0.5 }}>
+        {instance !== null && instance.merge !== undefined && (
+          <MergeConflictCard
+            slug={slug}
+            instanceId={instance.id}
+            merge={instance.merge}
+            acts={acts}
+            when={when}
+            onChanged={onChanged}
+            testId={`${testId}-conflicts`}
+          />
+        )}
         {instance !== null && behind.length > 0 && (
           <InlineAlert severity="warning" title={t("instances.landing.behindTitle")} testId={`${testId}-behind`}>
             <Stack component="span" sx={{ gap: 0.5 }}>

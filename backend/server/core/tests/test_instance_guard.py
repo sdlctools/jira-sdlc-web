@@ -473,6 +473,7 @@ GUARDED = {
     ("post", "ProjectViewSet.instance_ops"): ("projects/demo/instances/{other}/ops/", {"action": "stop"}),
     ("post", "ProjectViewSet.instance_runs"): ("projects/demo/instances/{other}/runs/", {"kind": "executor"}),
     ("post", "ProjectViewSet.instance_landings"): ("projects/demo/instances/{other}/landings/", {}),
+    ("post", "ProjectViewSet.instance_conflicts_refresh"): ("projects/demo/instances/{other}/conflicts/refresh/", {}),
     ("post", "ProjectViewSet.landing_cancel"): ("projects/demo/landings/{landing}/cancel/", {}),
     ("post", "ProjectViewSet.assigner"): ("projects/demo/assigner/", {"request": "plan it"}),
     ("post", "ProjectViewSet.run_cancel"): ("projects/demo/runs/{running}/cancel/", {}),

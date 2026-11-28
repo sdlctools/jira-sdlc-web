@@ -184,6 +184,12 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for {where} (run {busy.pk})")
         if in_worktree and instance.ops.filter(action="wipe", status__in=LIVE).exists():
             raise RunRefused("a wipe of this worktree is under way")
+        if kind == "reviewer":  # every way a review starts meets here: the issue, a revision, a landing (JSW-32)
+            from .landing import paused
+
+            instance.refresh_from_db(fields=["gate_phase", "gate_reason"])
+            if reason := paused(instance):
+                raise RunRefused(reason)
         if revises is not None:
             latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
             if latest is None or latest.pk != revises.pk:
@@ -367,6 +373,13 @@ def run_setup(run_id: int) -> dict:
     run, token = claimed
     if reason := instance_guard.run_refusal(run):  # a run the copied database holds, or one asked before (JSW-29)
         return _fail(run, reason)
+    if run.kind == "reviewer" and run.instance_id is not None:  # queued before the pause, starting after it (JSW-32)
+        from .landing import paused
+        from .models import Instance
+
+        instance = Instance.objects.filter(pk=run.instance_id).first()
+        if instance is not None and (reason := paused(instance)):
+            return _fail(run, reason)
     try:
         return _run_claimed(run, token)
     except Exception as exc:  # noqa: BLE001 - the row must finish

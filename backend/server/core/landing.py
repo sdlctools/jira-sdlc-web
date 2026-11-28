@@ -22,6 +22,7 @@ round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts o
 | ``review`` | merges every OPEN PR of the set (the issue's PR, or each member's), ``gh.sh pr merge N -R <slug> --merge``: a merge commit, as the reviewer's landing expects |
 | ``land``, ``review-landing`` | (member repos) runs the reviewer again in the worktree and waits for it: it lands the member PRs and reviews the landing PR. APPROVED → the landing PR is merged the same way; anything else stops the landing with the verdict |
 | ``merged`` | done: the set has landed |
+| ``conflict`` | stops, merging nothing in that round: the issue is paused (JSW-32), the base moved under it |
 | ``none``, ``stop`` | stops, with gate's reason |
 
 It stops at the first failure, with its reason (``error``); ``steps`` records each one. A claim that raises
@@ -30,6 +31,11 @@ fails the row at once with its error (JSW-24), rather than leaving it queued for
 
 **The gate's last answer** (``remember_gate``) is kept on the instance wherever the gate is read anyway (the merge
 check, each round of a landing), never on a poll (it calls GitHub). It is how the app knows an issue merged outside it.
+
+**The merge-conflict pause** (JSW-32, ``paused``): while the gate's last answer is ``conflict``, Merge is refused (here,
+in ``refusal``, so ``queue_landing``, ``land`` and the merge check all say it), a landing round that reads it stops, and
+so does every reviewer run (``setup_runs.queue_run``, and ``run_setup`` for one queued before the pause). Executor runs aren't: they are the way out. After a landing, the
+project's other live worktrees are checked again (``core.conflicts.check_project``): its base moved.
 
 **Before merging** (``merge_check``, read on request when the row asks): what the manager's gate (S4) will
 check, shown, never enforced here: the reviewer's verdict, each open PR's CI (its head commit's
@@ -43,7 +49,7 @@ checked out on a branch) doesn't contain the latest landed tip of that repo, rea
 ``git merge-base --is-ancestor`` (an unknown commit is behind too: the branch never fetched it).
 
 **What runs, and with what.** ``gh.sh`` (the project's PAT per request, JST-331) and ``repos.sh`` run
-in the project's checkouts with ``instances.stack_env`` (plus the proxy variables), never the app's own
+in the project's checkouts with ``instances.stack_env`` (plus the proxy and SSH agent variables), never the app's own
 secrets; each step heartbeats the row (``worker_proc.beating``), and ``core.liveness`` owns when a
 landing is lost (the waits on the reviewer beat too). Every status change emits an event
 (``landing.*``).
@@ -75,6 +81,8 @@ GATE_TIMEOUT_S = 180
 MAX_ROUNDS = 5
 WAIT_POLL_S = liveness.HEARTBEAT_S
 PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+# git over SSH: repos.sh gate and conflicts fetch from the project's remotes (JSW-32), as a skill run does.
+SSH_ENV = ("SSH_AUTH_SOCK", "SSH_AGENT_PID")
 SENSITIVE_DIRS = (".jst/", "stack.d/", ".github/workflows/")
 SENSITIVE_FILES = ("stack",)
 GATE_HEADER = "repo\tslug\tpr\tstate\tbase\turl"
@@ -109,7 +117,7 @@ def sensitive(path: str) -> bool:
 
 def _env() -> dict:
     env = stack_env()
-    env.update({k: os.environ[k] for k in PROXY_ENV if os.environ.get(k)})
+    env.update({k: os.environ[k] for k in (*PROXY_ENV, *SSH_ENV) if os.environ.get(k)})
     return env
 
 
@@ -188,6 +196,15 @@ def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
     return latest is None or instance.gate_read_at > latest.created
 
 
+def paused(instance: Instance) -> str:
+    """Why the issue is paused by a merge conflict ("" when it isn't): the gate's last answer is ``conflict`` (JSW-32).
+    The plugin decides it; this only reads what the gate said."""
+    if instance.gate_phase != "conflict":
+        return ""
+    return (f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}. Merge the base into "
+            "the branch in its worktree, resolve, push, then Refresh")
+
+
 def latest_review(instance: Instance) -> Run | None:
     return instance.own_runs().filter(kind="reviewer").order_by("-created", "-pk").first()
 
@@ -216,6 +233,8 @@ def refusal(instance: Instance) -> str:
         return "a wipe of this worktree is under way"
     if JiraIssue.objects.filter(project=instance.project, parent_key=instance.issue_key).exists():
         return f"{instance.issue_key} has sub-tasks: landing a multistep issue from the app isn't designed yet"
+    if reason := paused(instance):  # before the verdict: an approval doesn't make a conflicting branch mergeable
+        return reason
     latest = latest_worktree_run(instance)
     if merged_by_gate(instance, latest):
         return f"already merged: repos.sh gate reads merged ({instance.gate_reason or 'no reason given'})"
@@ -383,6 +402,8 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         opens = [row for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
         if phase == "merged":
             return gate
+        if phase == "conflict":  # the base moved under the landing (a hand merge on GitHub, say): nothing more merges
+            raise LandingError(f"paused: repos.sh gate reads conflict ({reason}), so nothing is merged")
         if phase == "review" or (phase == "review-landing" and reviewed):
             if not opens:
                 raise LandingError(f"repos.sh gate reads {phase}, but no PR is open: {reason}")
@@ -413,6 +434,20 @@ def base_tips(landing: Landing, gate: dict, progress: _Progress) -> list[dict]:
     return tips
 
 
+def recheck(landing: Landing, progress: _Progress) -> None:
+    """The base moved: the project's other live worktrees are checked for conflicts again (JSW-32), each against the
+    new base and the others. What it finds is kept on their instances; it never fails the landing, which has landed."""
+    from .conflicts import check_project
+
+    try:
+        done = check_project(landing.project, skip={landing.worktree_path})
+    except Exception as exc:  # noqa: BLE001 - the landing is done; the next instance sync checks again
+        progress.step("conflicts", f"{type(exc).__name__}: {exc}", ok=False)
+        return
+    progress.step("conflicts", f"{done['checked']} worktree(s) checked, {done['paused']} paused, "
+                               f"{done['failed']} unreadable", ok=done["failed"] == 0)
+
+
 def run_landing(landing_id: int) -> dict:
     """Dagster's op: claim the landing, land it, record how it ended. The row finishes whatever goes wrong,
     the claim included."""
@@ -431,6 +466,7 @@ def run_landing(landing_id: int) -> dict:
         try:
             gate = land(landing, progress, beat)
             tips = base_tips(landing, gate, progress)
+            recheck(landing, progress)
         except LandingError as exc:
             error = str(exc)
         except Exception as exc:  # noqa: BLE001 - the row must finish

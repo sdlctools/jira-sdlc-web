@@ -86,7 +86,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
-| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts`, `urls` | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
+| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile`, `ProjectProfile` | `name`, `model`, `effort`, `note`, `retired`; `project`, `role`, `profile` | workspace-level worker profiles and a project's default per role (JSW-20, §6 *Profiles*) |
@@ -166,6 +166,23 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   round of a landing; never on a poll, it calls GitHub), and a `merged` read since the worktree's latest run means
   the PRs landed, through the app or by hand on GitHub: no Merge is offered (a landing is refused with that reason),
   and the issue isn't "approved, not merged yet".
+- **The merge-conflict pause** (JSW-32, `core/conflicts.py`; part A of three, B and C add the agent's resolution and a
+  three-way merge screen): a merge conflict is a state of the issue's flow that pauses it, and the plugin decides it.
+  `repos.sh conflicts` dry-runs each live issue branch's merge (`git merge-tree`, no GitHub API) with its base and
+  with the project's other live issue branches; it runs after every landing (for the other worktrees: the base moved),
+  in the instance sync, and on the card's **Refresh**, and its rows are kept on the instance. Where a branch conflicts
+  with its base, or the instance is paused already, the app reads `repos.sh gate`, whose `phase=conflict` *is* the
+  pause (kept as the gate's last answer): the issue view, `/active` (waiting on you) and the Instances tab show
+  **Paused: merge conflict** with the gate's reason and the files, and the way out by hand (merge the base in the
+  worktree, resolve, push, Refresh). While it reads `conflict`, nothing starts a review, a landing or a Merge: Merge
+  is refused (`landing.refusal`, which `queue_landing`, a queued landing's start and the merge check share), a
+  landing round that reads it stops having merged nothing more, and every reviewer run is refused where they all
+  meet (`setup_runs.queue_run`: from the issue, a revision, the landing's own), and one queued before the pause fails
+  when it starts (`run_setup`). Executor runs aren't: they are the
+  way out. Two open branches that conflict with each other are a warning on both ("conflicts with JSW-29 in
+  `stack`"), never a pause: neither base has moved yet. Member pointers two landings both moved are no pause either:
+  the plugin's landing merges the base in itself. A hand merge on GitHub can't be stopped from here; use one landing
+  path per issue (the app's Merge, or GitHub alone).
 - **The issue view and Active** (JSW-23, `core/issue_work.py`): an issue's work is reached by its key, not through its
   project's instance. `/issues/<KEY>/<tab>` (Overview, Description, Assigner, Executor, Reviewer, Stack, Landing,
   Conversations) reads one endpoint, `GET issues/<KEY>/work/`, which finds the issue's runs by `Run.issue_key` (the
@@ -487,3 +504,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-27 | An instance's app acts only on its own worktree (JSW-29, §7): marked by `JSW_INSTANCE` in its env file, never by `JSW_MAIN_CHECKOUT` or the bind address; unknown own checkout fails closed |
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |
 | 2026-11-27 | An instance's number is the worktree's claim, never recomputed from the key (JSW-31, superseding 2026-11-24's): `instance.sh assign` picks it (the key's hash when free), every row, op and hook reads it with `lookup`; the `shares_n` conflict is gone |
+| 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings |

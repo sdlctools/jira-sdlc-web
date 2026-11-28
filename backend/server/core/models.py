@@ -123,7 +123,12 @@ class Instance(models.Model):
     N: each row's is its own claim (JSW-31; until then a hash of the key, which two keys could share).
 
     ``gate_*`` is the plugin's ``repos.sh gate`` as last read in the worktree (``core.landing.remember_gate``): the
-    sync leaves it alone, and clears it when the worktree's branch changes.
+    sync leaves it alone, and clears it when the worktree's branch changes. ``gate_phase == "conflict"`` is the merge
+    conflict pause (JSW-32): nothing reviews, lands or merges the issue until the gate reads otherwise.
+
+    ``merge_*`` is the plugin's ``repos.sh conflicts`` as last read here (``core.conflicts``): its rows against the base
+    and against the project's other live issue branches, or why it couldn't be read. Not ``conflicts``, which are
+    instance-number claims.
     """
 
     KINDS = [("issue", "issue worktree"), ("playground", "playground")]
@@ -151,6 +156,10 @@ class Instance(models.Model):
     gate_phase = models.CharField(max_length=20, blank=True, help_text="repos.sh gate's phase= when last read")
     gate_reason = models.CharField(max_length=500, blank=True)
     gate_read_at = models.DateTimeField(null=True, blank=True)
+    # ``repos.sh conflicts``'s last answer here (JSW-32): ``[{repo, against, result, files, reason, base, key}]``.
+    merge_conflicts = models.JSONField(default=list, blank=True, help_text="repos.sh conflicts' rows when last read")
+    merge_error = models.CharField(max_length=500, blank=True, help_text="why repos.sh conflicts couldn't be read")
+    merge_checked_at = models.DateTimeField(null=True, blank=True)
     retired_at = models.DateTimeField(null=True, blank=True, help_text="wiped or gone: when (JSW-26)")
     retired_by = models.CharField(max_length=40, blank=True, help_text="wiped: who asked for the wipe")
 

@@ -13,8 +13,8 @@ instance it shows (the newest, or the one asked for) gets ``InstanceSerializer``
 
 The Active page (``GET active/``) lists every project's issues in flight: an issue with an instance whose Jira status
 isn't its project's Done, and any issue with a run, op or landing queued or running. They come in four groups:
-waiting on you (a run's question or permission, a reviewer-approved issue not merged yet: no landing of it done, and
-``repos.sh gate`` not read as merged since), running, the rest, and the
+waiting on you (a run's question or permission, an issue paused by a merge conflict (JSW-32), a reviewer-approved issue
+not merged yet: no landing of it done, and ``repos.sh gate`` not read as merged since), running, the rest, and the
 quiet ones: no stack and no run, nothing going (an old worktree whose issue never left review), which the page folds
 away (JSW-25).
 """
@@ -24,6 +24,7 @@ import re
 from django.db.models import Count, Q, Sum
 
 from . import instance_guard
+from .conflicts import summary as conflict_summary
 from .landing import landing_payload
 from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
 from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
@@ -73,7 +74,9 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
                 .filter(Q(created__gt=latest.created) | Q(review_run=latest)).exists()
                 and not Instance.objects.filter(pk__in=instance_ids, gate_phase="merged",
                                                 gate_read_at__gt=latest.created).exists())
-    waiting = "ask" if asking else "approved" if approved and not running else ""
+    # Paused by a merge conflict (JSW-32): the gate's ``conflict`` waits on a human, before any approval does.
+    paused = Instance.objects.filter(pk__in=instance_ids, gate_phase="conflict").exists()
+    waiting = "ask" if asking else "conflict" if paused and not running else "approved" if approved and not running else ""
     return {"live": "waiting" if waiting else "running" if running else "", "waiting_on": waiting, "running": running}
 
 
@@ -174,6 +177,7 @@ def active_issues() -> dict:
             "project": {"slug": project.slug, "name": project.name, "jira_key": project.jira_key},
             "status": status,
             "stack": {"n": own[0].n, "state": own[0].state} if own else None,
+            "merge": conflict_summary(own[0]) if own else None,  # JSW-32: the pause and the pairwise warnings
             "latest_run": ({"kind": latest.kind, "status": latest.status, "created": latest.created}
                            if latest is not None else None),
             "read_only": instance_guard.issue_refusal(project, key),  # JSW-29

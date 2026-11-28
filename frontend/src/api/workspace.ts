@@ -15,6 +15,7 @@ import type {
   IssueWork,
   Landing,
   MergeCheck,
+  MergeConflicts,
   Overview,
   Page,
   Project,
@@ -63,6 +64,13 @@ export const getInstanceOpLog = (slug: string, instanceId: number, opId: number)
 /** What a merge would be checked against (JSW-21), read live from GitHub: verdict, checks, sensitive paths, size. */
 export const getMergeCheck = (slug: string, instanceId: number) =>
   apiRequest<MergeCheck>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-check/`);
+
+/** The merge-conflict card's Refresh (staff, JSW-32): `repos.sh conflicts` and the gate, read again for the worktree. */
+export const refreshConflicts = (slug: string, instanceId: number) =>
+  apiRequest<{ merge: MergeConflicts; gate: { phase: string; reason: string; read_at: string | null } }>(
+    `/projects/${encodeURIComponent(slug)}/instances/${instanceId}/conflicts/refresh/`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+  );
 
 /** Merge (staff): queue the issue's landing; the project's landings run one at a time, in order. */
 export const requestLanding = (slug: string, instanceId: number) =>
