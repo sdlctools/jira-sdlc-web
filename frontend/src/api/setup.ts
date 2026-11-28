@@ -153,6 +153,8 @@ export type SetupRun = {
   revises: number | null;
   /** It ended with a session: changes can be asked for (when it is its step's latest run). */
   revisable: boolean;
+  /** Why its question can no longer be answered (a backlog request stopped waiting for the reply, JSW-35); "" = it can. */
+  reply_closed?: string;
   /** An executor run's issue, worktree and instance (slice 6a); empty for a Setup step's. */
   issue_key: string;
   checkout_path: string;

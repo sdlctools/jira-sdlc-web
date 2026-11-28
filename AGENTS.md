@@ -46,3 +46,39 @@ from the plugin **checkout** at `JSW_PLUGIN_ROOT`: by default the sibling member
 `~/.claude/plugins/cache/`: it lags, and before 0.9.5 its statuscheck logs the machine's
 `gh` out and in (fixed by JST-331). Work started in the workspace is tracked in Jira
 project JSW (the workspace's `.jst/`); the plugin repo on its own uses JST.
+
+## The backlog from a session (JSW-35)
+
+Findings and requests go into the app's backlog (`core/backlog.py`, the project's **Backlog** tab), not into
+markdown. A coding-assistant session uses `manage.py backlog` until A0a's `jsw`; run it from `backend/server/` in the
+main checkout (`$PWD/../../venv/bin/python manage.py backlog …`), which writes the main app's database:
+
+```bash
+manage.py backlog add --project <slug> --title T --by "<session label>" [--what W | --what-file F] [--why W | --why-file F] \
+    [--urgency now|soon|later] [--impact high|medium|low] [--source human|session|run|review|lead|manager] [--ref R]… [--run <id>]
+manage.py backlog list --project <slug> [--status S] [--urgency U] [--impact I] [--source S] [--q TEXT]   # several values: a,b
+manage.py backlog show <id>
+manage.py backlog edit <id> --by B [--title …] [--what … | --what-file …] [--why …] [--urgency …] [--impact …] [--ref R… | --no-refs]
+manage.py backlog triage <id> --by B
+manage.py backlog merge <id> --into <id> --by B
+manage.py backlog reject <id> --reason R --by B
+manage.py backlog reopen <id> --by B
+manage.py backlog request make <id>… --title T --by B     # triaged items, in this order: a draft, its text prefilled
+manage.py backlog request show <id>
+```
+
+`add`'s source defaults to `session`; `--what-file -` reads stdin. Planning a request isn't a command: it stays the
+human's **Plan it** on the tab. **The output is a contract** (sessions parse it; `core/tests/test_backlog.py`
+`test_the_commands_json_is_stable` fixes it): one JSON document on stdout; a refusal is its reason on stderr and exit
+1 (a bad argument: argparse's usage, exit 2).
+
+- an item (`add`, `show`, `edit`, `triage`, `merge`, `reject`, `reopen`): `id, project, title, what, why, urgency,
+  impact, source, by, added_by_user, run, refs, status, merged_into, request, issue_keys, issues, reject_reason,
+  created, updated, merged_into_item, merged_items, requests, history`; `issues` is `[{key, summary, status, known}]`,
+  the planned issues as the Jira read model has them now; `history` is `[{id, type, payload, created}]`, its events.
+- `list`: `{items: [the item's fields up to updated], counts: {new, triaged, in_request, planned, merged, rejected}}`.
+- a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run,
+  waiting_for_reply, issue_keys, issues, error, by, created, updated, run_detail, history`; `items` is
+  `[{id, title, status, position}]`.
+
+Adding a field is fine; renaming or removing one is a change to every session's parser.

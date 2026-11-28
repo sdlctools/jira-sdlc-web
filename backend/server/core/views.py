@@ -40,6 +40,7 @@ from rest_framework.views import APIView
 from .models import Commit, Conversation, Event, Grant, Instance, InstanceOp, JiraIssue, Landing, Project
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
+from .backlog_views import ProjectBacklogActions
 from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
@@ -67,7 +68,7 @@ from .serializers import (
 )
 
 
-class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModelViewSet):
+class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions, viewsets.ReadOnlyModelViewSet):
     queryset = Project.objects.all().order_by("slug")
     serializer_class = ProjectSerializer
     lookup_field = "slug"

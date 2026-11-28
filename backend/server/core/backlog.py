@@ -1,0 +1,730 @@
+"""The backlog (JSW-35; ``backlog/agent-team.md`` §6, slice B1): findings and requests collected, triaged, combined into
+a request and sent to the assigner, so the work after it is planned from one place.
+
+It is the app's own intake data, not a second Jira: an item's status ends at ``planned`` (the issue keys its request's
+assigner run created), and whether those issues are done is read from ``JiraIssue`` when an item is shown, never
+stored on it (``AGENTS.md``: never model the issue lifecycle again).
+
+**Items** (``BacklogItem``): ``add`` → ``new``; ``triage`` → ``triaged``; ``merge`` (new or triaged, into another item
+of the project that isn't itself, merged or rejected) → ``merged``; ``reject`` (new or triaged, with a reason) →
+``rejected``; ``reopen`` takes merged and rejected back to ``new``. ``edit`` changes a new or triaged item's fields; a
+user who isn't staff edits only the new items they added from the web (``user``).
+
+**Requests** (``BacklogRequest``): ``make_request`` takes triaged items (in the order given) into a ``draft`` whose
+text is prefilled from them (``prefill``) → the items are ``in_request``. A draft's title, text and items are edited
+(``edit_request``; an item it drops is ``triaged`` again) or it is discarded (``discard_request``: its items back to
+``triaged``). ``plan`` queues the assigner with its text (``setup_runs.queue_assigner``) → ``planning``; its refusals
+(an instance's guard, another main-checkout run live for the project, the text's length) are the request's, which
+stays a draft.
+
+**A request's run ends** (``run_ended``, from ``setup_runs.after_run`` once its keys are filtered, from a cancel or a
+run that broke; ``advance``, from the liveness sweep and every read, for a run that ended where nothing told the
+backlog). The request follows its run's revision chain, the newest run that revises it: an assigner that asked a
+question ends ``done`` with no Assignment report, and the human's reply is a revision. So:
+
+| its newest run | the request |
+| -- | -- |
+| live | stays ``planning`` |
+| ``done`` without the Assignment report | stays ``planning``: the assigner waits for a reply (``waiting``) |
+| ``done`` with the report and kept keys | ``planned`` with the keys; each item ``planned`` with them |
+| ``done`` with the report and no keys | ``failed``: "the assigner created no issues"; the items ``triaged`` |
+| ``failed`` / ``cancelled`` | ``failed`` with its error (or "cancelled"); the items ``triaged`` |
+
+A run that ended with its report moves its request only once its keys are filtered to the issues it created
+(``Run.keys_kept_at``, set by ``setup_runs.keep_made`` in ``after_run``): a read between the run's end and ``after_run``
+leaves the request planning. A run whose ``after_run`` never ran has its keys filtered by ``advance`` after
+``KEYS_GRACE``. Each request moves once, under its row's lock (``_move``). ``stop`` ends a planning request whose assigner waits for a
+reply nobody will give: ``failed``, its items ``triaged``, and the run's question closed (``Run.reply_closed``: no reply
+from anywhere after it).
+
+Every change emits its event through ``core.events.emit``, last in its transaction, with its actor (``by``):
+``backlog_item.<added|edited|triaged|merged|rejected|reopened|in_request|returned|planned>`` and
+``backlog_request.<made|edited|discarded|planning|planned|failed>``.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+
+from django.db import transaction
+from django.db.models import Count, Q
+
+from .events import emit
+from .models import BacklogItem, BacklogRequest, BacklogRequestItem, Event, JiraIssue, Project, Run
+
+log = logging.getLogger(__name__)
+
+TITLE_MAX = 300
+TEXT_MAX = 20_000  # an item's what or why
+REFS_MAX = 50
+REF_MAX = 300
+BY_MAX = 100
+REASON_MAX = 2000
+# How long a run that ended with its report may wait for after_run to filter its keys before advance does it itself.
+KEYS_GRACE = timedelta(minutes=10)
+EDITABLE = ("new", "triaged")  # an item's fields, and the states merge and reject start from
+ITEM_FIELDS = ("title", "what", "why", "urgency", "impact", "source", "refs", "run")
+STATUS_ORDER = [s for s, _ in BacklogItem.STATUSES]
+CHOICES = {"urgency": [c for c, _ in BacklogItem.URGENCIES], "impact": [c for c, _ in BacklogItem.IMPACTS],
+           "source": [c for c, _ in BacklogItem.SOURCES]}
+
+
+class BacklogRefused(ValueError):
+    """Why the backlog won't do it; ``status`` is the HTTP answer the API gives (409: not in this state, 400: a bad
+    value, 403: not yours to do)."""
+
+    def __init__(self, reason: str, status: int = 409):
+        super().__init__(reason)
+        self.status = status
+
+
+def _request_max() -> int:
+    from .setup_runs import REQUEST_MAX
+
+    return REQUEST_MAX
+
+
+# --- values ---------------------------------------------------------------------------------------
+
+
+def _text(value, field: str, limit: int, *, required: bool = False) -> str:
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise BacklogRefused(f"{field} must be text", 400)
+    value = value.strip()
+    if required and not value:
+        raise BacklogRefused(f"say the {field}", 400)
+    if len(value) > limit:
+        raise BacklogRefused(f"the {field} is longer than {limit} characters", 400)
+    return value
+
+
+def _choice(value, field: str) -> str:
+    if value not in CHOICES[field]:
+        raise BacklogRefused(f"{field} must be one of {', '.join(CHOICES[field])}", 400)
+    return value
+
+
+def _refs(value) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [part for part in value.replace(",", "\n").splitlines()]
+    if not isinstance(value, list) or not all(isinstance(ref, str) for ref in value):
+        raise BacklogRefused("refs must be a list of text", 400)
+    refs = list(dict.fromkeys(ref.strip() for ref in value if ref.strip()))
+    if len(refs) > REFS_MAX:
+        raise BacklogRefused(f"at most {REFS_MAX} refs", 400)
+    if any(len(ref) > REF_MAX for ref in refs):
+        raise BacklogRefused(f"a ref is longer than {REF_MAX} characters", 400)
+    return refs
+
+
+def _run(project: Project, value) -> Run | None:
+    if value in (None, ""):
+        return None
+    try:
+        pk = int(value)
+    except (TypeError, ValueError):
+        raise BacklogRefused("run must be a run's id", 400) from None
+    run = project.runs.filter(pk=pk).first()
+    if run is None:
+        raise BacklogRefused(f"no run {pk} for this project", 400)
+    return run
+
+
+def _by(by: str) -> str:
+    by = (by or "").strip()
+    if not by:
+        raise BacklogRefused("say who you are (by)", 400)
+    return by[:BY_MAX]
+
+
+def _values(project: Project, data: dict, fields) -> dict:
+    """The item fields ``data`` names, checked."""
+    out = {}
+    for field in fields:
+        if field not in data:
+            continue
+        value = data[field]
+        if field == "title":
+            out[field] = _text(value, "title", TITLE_MAX, required=True)
+        elif field in ("what", "why"):
+            out[field] = _text(value, field, TEXT_MAX)
+        elif field in CHOICES:
+            out[field] = _choice(value, field)
+        elif field == "refs":
+            out[field] = _refs(value)
+        elif field == "run":
+            out[field] = _run(project, value)
+    return out
+
+
+# --- items ----------------------------------------------------------------------------------------
+
+
+def _lock(item: BacklogItem) -> BacklogItem:
+    return BacklogItem.objects.select_for_update().get(pk=item.pk)
+
+
+def _emit_item(what: str, item: BacklogItem, by: str, **extra) -> None:
+    emit(f"backlog_item.{what}", item, {"by": by, "status": item.status, **extra})
+
+
+def add(project: Project, data: dict, *, by: str, user=None) -> BacklogItem:
+    """A new item: ``title`` (required), ``what``, ``why``, ``urgency``, ``impact``, ``source``, ``refs``, ``run``."""
+    if not isinstance(data, dict):
+        raise BacklogRefused("body must be an object", 400)
+    by = _by(by)
+    if "title" not in data:
+        raise BacklogRefused("say the title", 400)
+    values = _values(project, data, ITEM_FIELDS)
+    with transaction.atomic():
+        item = BacklogItem.objects.create(project=project, by=by, user=user if user and user.is_authenticated else None,
+                                          **values)
+        _emit_item("added", item, by, title=item.title, source=item.source)
+    return item
+
+
+def may_edit(item: BacklogItem, user, *, staff: bool) -> str:
+    """Why ``user`` can't edit ``item`` ("" = they can): staff edit any new or triaged item; a signed-in user, only a
+    new one they added from the web."""
+    if item.status not in EDITABLE:
+        return f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is edited"
+    if staff:
+        return ""
+    if user is None or not user.is_authenticated:
+        return "sign in to edit an item"
+    if item.user_id != user.pk:
+        return "only staff edit an item someone else added"
+    if item.status != "new":
+        return "only staff edit an item once it is triaged"
+    return ""
+
+
+def edit(item: BacklogItem, data: dict, *, by: str, user=None, staff: bool = True) -> BacklogItem:
+    if not isinstance(data, dict):
+        raise BacklogRefused("body must be an object", 400)
+    by = _by(by)
+    values = _values(item.project, data, ITEM_FIELDS)
+    with transaction.atomic():
+        item = _lock(item)
+        if reason := may_edit(item, user, staff=staff):
+            raise BacklogRefused(reason, 409 if item.status not in EDITABLE else 403)
+        changed = [field for field, value in values.items() if getattr(item, field) != value]
+        if not changed:
+            return item
+        for field in changed:
+            setattr(item, field, values[field])
+        item.save()
+        _emit_item("edited", item, by, fields=changed)
+    return item
+
+
+def triage(item: BacklogItem, *, by: str) -> BacklogItem:
+    by = _by(by)
+    with transaction.atomic():
+        item = _lock(item)
+        if item.status != "new":
+            raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a new item is triaged")
+        item.status = "triaged"
+        item.save()
+        _emit_item("triaged", item, by)
+    return item
+
+
+def merge(item: BacklogItem, into: BacklogItem | int, *, by: str) -> BacklogItem:
+    """``item`` is a duplicate of ``into``: merged, pointing at it; ``into`` lists it."""
+    by = _by(by)
+    into_pk = into.pk if isinstance(into, BacklogItem) else into
+    with transaction.atomic():
+        item = _lock(item)
+        target = BacklogItem.objects.select_for_update().filter(pk=into_pk).first()
+        if target is None or target.project_id != item.project_id:
+            raise BacklogRefused(f"no item {into_pk} in this project", 400)
+        if target.pk == item.pk:
+            raise BacklogRefused("an item isn't merged into itself", 400)
+        if item.status not in EDITABLE:
+            raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is merged")
+        if target.status in ("merged", "rejected"):
+            raise BacklogRefused(f"item {target.pk} is {target.get_status_display()}: merge into an item that is not")
+        item.status, item.merged_into = "merged", target
+        item.save()
+        _emit_item("merged", item, by, into=target.pk)
+    return item
+
+
+def reject(item: BacklogItem, *, reason: str, by: str) -> BacklogItem:
+    by = _by(by)
+    reason = _text(reason, "reason", REASON_MAX, required=True)
+    with transaction.atomic():
+        item = _lock(item)
+        if item.status == "in_request":
+            raise BacklogRefused(f"item {item.pk} is in request {item.request_id}: take it out of the request first")
+        if item.status not in EDITABLE:
+            raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is rejected")
+        item.status, item.reject_reason = "rejected", reason
+        item.save()
+        _emit_item("rejected", item, by, reason=reason)
+    return item
+
+
+def reopen(item: BacklogItem, *, by: str) -> BacklogItem:
+    by = _by(by)
+    with transaction.atomic():
+        item = _lock(item)
+        if item.status not in ("merged", "rejected"):
+            raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a merged or rejected item is "
+                                 "reopened")
+        was, merged_into, reason = item.status, item.merged_into_id, item.reject_reason
+        item.status, item.merged_into, item.reject_reason = "new", None, ""
+        item.save()
+        _emit_item("reopened", item, by, was=was, **({"from": merged_into} if merged_into else {"reason": reason}))
+    return item
+
+
+# --- requests -------------------------------------------------------------------------------------
+
+
+def prefill(items: list[BacklogItem]) -> str:
+    """A request's first text: each item's title, what, why and refs, in the order chosen."""
+    parts = []
+    for item in items:
+        part = [f"## {item.title}"]
+        if item.what:
+            part += ["", item.what]
+        if item.why:
+            part += ["", f"Why: {item.why}"]
+        if item.refs:
+            part += ["", "Refs: " + ", ".join(item.refs)]
+        parts.append("\n".join(part))
+    return "\n\n".join(parts)
+
+
+def _ids(value) -> list[int]:
+    if not isinstance(value, list) or not value:
+        raise BacklogRefused("say which items (a list of their ids)", 400)
+    try:
+        ids = [int(v) for v in value]
+    except (TypeError, ValueError):
+        raise BacklogRefused("items must be item ids", 400) from None
+    if len(set(ids)) != len(ids):
+        raise BacklogRefused("an item is named twice", 400)
+    return ids
+
+
+def _locked_items(project: Project, ids: list[int]) -> list[BacklogItem]:
+    found = {item.pk: item for item in BacklogItem.objects.select_for_update().filter(project=project, pk__in=ids)}
+    missing = [pk for pk in ids if pk not in found]
+    if missing:
+        raise BacklogRefused(f"no item {missing[0]} in this project", 400)
+    return [found[pk] for pk in ids]
+
+
+def _place(req: BacklogRequest, items: list[BacklogItem]) -> None:
+    BacklogRequestItem.objects.filter(request=req).delete()
+    BacklogRequestItem.objects.bulk_create(
+        [BacklogRequestItem(request=req, item=item, position=i) for i, item in enumerate(items)])
+
+
+def _take(req: BacklogRequest, item: BacklogItem, by: str) -> None:
+    if item.status != "triaged":
+        hint = " (triage it first)" if item.status == "new" else ""
+        raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: a request takes triaged items{hint}")
+    item.status, item.request = "in_request", req
+    item.save()
+
+
+def _return(item: BacklogItem) -> None:
+    item.status, item.request = "triaged", None
+    item.save()
+
+
+def make_request(project: Project, item_ids, *, title: str, by: str) -> BacklogRequest:
+    """A draft request of triaged items, in the order given, its text prefilled from them."""
+    by = _by(by)
+    title = _text(title, "title", TITLE_MAX, required=True)
+    ids = _ids(item_ids)
+    with transaction.atomic():
+        items = _locked_items(project, ids)
+        req = BacklogRequest.objects.create(project=project, title=title, text=prefill(items), by=by)
+        for item in items:
+            _take(req, item, by)
+        _place(req, items)
+        emit("backlog_request.made", req, {"by": by, "items": ids, "title": title})
+        for item in items:
+            _emit_item("in_request", item, by, request=req.pk)
+    return req
+
+
+def _lock_request(req: BacklogRequest | int) -> BacklogRequest:
+    return BacklogRequest.objects.select_for_update().get(pk=req.pk if isinstance(req, BacklogRequest) else req)
+
+
+def _draft(req: BacklogRequest) -> None:
+    if req.status != "draft":
+        raise BacklogRefused(f"request {req.pk} is {req.status}: only a draft is changed")
+
+
+def edit_request(req: BacklogRequest, data: dict, *, by: str) -> BacklogRequest:
+    """A draft's ``title``, ``text`` (at most ``setup_runs.REQUEST_MAX`` characters, the assigner's limit) and
+    ``items`` (their ids, in the new order: one it drops is triaged again, one it adds must be triaged)."""
+    if not isinstance(data, dict):
+        raise BacklogRefused("body must be an object", 400)
+    by = _by(by)
+    title = _text(data["title"], "title", TITLE_MAX, required=True) if "title" in data else None
+    text = None
+    if "text" in data:
+        text = _text(data["text"], "text", 10 * _request_max())
+        if len(text) > _request_max():
+            raise BacklogRefused(f"the request is longer than {_request_max()} characters, the assigner's limit "
+                                 f"({len(text)})", 400)
+    ids = _ids(data["items"]) if "items" in data else None
+    with transaction.atomic():
+        req = _lock_request(req)
+        _draft(req)
+        changed, returned, taken = [], [], []
+        if title is not None and title != req.title:
+            req.title = title
+            changed.append("title")
+        if text is not None and text != req.text:
+            req.text = text
+            changed.append("text")
+        if ids is not None:
+            before = list(req.entries.values_list("item_id", flat=True))
+            if ids != before:
+                items = _locked_items(req.project, ids)
+                for item in BacklogItem.objects.select_for_update().filter(pk__in=set(before) - set(ids)):
+                    _return(item)
+                    returned.append(item)
+                for item in items:
+                    if item.pk not in before:
+                        _take(req, item, by)
+                        taken.append(item)
+                _place(req, items)
+                changed.append("items")
+        if not changed:
+            return req
+        req.save()
+        emit("backlog_request.edited", req, {"by": by, "fields": changed,
+                                             **({"items": ids} if "items" in changed else {})})
+        for item in returned:
+            _emit_item("returned", item, by, request=req.pk, why="taken out of the request")
+        for item in taken:
+            _emit_item("in_request", item, by, request=req.pk)
+    return req
+
+
+def discard_request(req: BacklogRequest, *, by: str) -> BacklogRequest:
+    by = _by(by)
+    with transaction.atomic():
+        req = _lock_request(req)
+        _draft(req)
+        items = list(BacklogItem.objects.select_for_update().filter(request=req))
+        for item in items:
+            _return(item)
+        req.status = "discarded"
+        req.save()
+        emit("backlog_request.discarded", req, {"by": by})
+        for item in items:
+            _emit_item("returned", item, by, request=req.pk, why="the request was discarded")
+    return req
+
+
+def plan(req: BacklogRequest, *, by: str, profile=None) -> BacklogRequest:
+    """Queue the assigner with the draft's text: ``planning``, its run kept. A refusal (an instance's, another
+    main-checkout run live for the project, the text's length) is the request's: it stays a draft. An instance's is its
+    ``InstanceRefused``, raised before anything is read."""
+    from . import instance_guard
+    from .profiles import ProfileRefused
+    from .setup_runs import RunRefused, queue_assigner
+
+    # First, as the assigner's own: an instance never plans (JSW-29), its 403 the app's usual one ("reason": "instance").
+    instance_guard.check(instance_guard.assigner_refusal())
+    by = _by(by)
+    with transaction.atomic():
+        req = _lock_request(req)
+        _draft(req)
+        if not req.entries.exists():
+            raise BacklogRefused(f"request {req.pk} has no items")
+        try:
+            run = queue_assigner(req.project, by=by[:40], request=req.text, profile=profile)
+        except (RunRefused, ProfileRefused) as exc:
+            raise BacklogRefused(str(exc)) from None
+        req.status, req.run, req.error = "planning", run, ""
+        req.save()
+        emit("backlog_request.planning", req, {"by": by, "run": run.pk})
+    return req
+
+
+# --- a request's run ends -------------------------------------------------------------------------
+
+
+def newest_run(run: Run | None) -> Run | None:
+    """The newest run of ``run``'s revision chain: the reply that answers the assigner's question, and the one that
+    answers its next."""
+    seen = set()
+    while run is not None and run.pk not in seen:
+        seen.add(run.pk)
+        nxt = run.revisions.order_by("-created", "-pk").first()
+        if nxt is None:
+            break
+        run = nxt
+    return run
+
+
+def run_live(run: Run) -> bool:
+    return run.finished is None and run.status in ("queued", "running", "cancelled")
+
+
+def waiting_for_reply(run: Run | None) -> bool:
+    """The assigner ended its run with a question (no Assignment report): the human's reply is a revision of it."""
+    from .setup_runs import ASSIGNMENT_MARKER
+
+    return run is not None and run.status == "done" and run.marker != ASSIGNMENT_MARKER
+
+
+def _outcome(run: Run | None) -> tuple[str, list[str], str] | None:
+    """What a planning request becomes: ``(status, keys, error)``; None while it stays planning."""
+    from .setup_runs import ASSIGNMENT_MARKER
+
+    if run is None:
+        return "failed", [], "its assigner run is gone"
+    if run_live(run):
+        return None
+    if run.status == "done":
+        if run.marker != ASSIGNMENT_MARKER:
+            return None  # it asked: the reply is a revision
+        if run.keys_kept_at is None:
+            return None  # its keys are still every one its report names: after_run keeps the ones it made first
+        if run.issue_keys:
+            return "planned", list(run.issue_keys), ""
+        return "failed", [], "the assigner created no issues"
+    if run.status == "cancelled":
+        return "failed", [], run.error or "cancelled"
+    return "failed", [], run.error or f"its assigner run {run.pk} failed"
+
+
+def _move(req_pk: int, *, by: str = "") -> BacklogRequest | None:
+    """Move one planning request on, once, under its lock; None when it stays (or isn't planning)."""
+    with transaction.atomic():
+        req = BacklogRequest.objects.select_for_update().filter(pk=req_pk).first()
+        if req is None or req.status != "planning":
+            return None
+        current = newest_run(req.run) if req.run_id else None
+        found = _outcome(current)
+        if found is None:
+            return None
+        status, keys, error = found
+        items = list(BacklogItem.objects.select_for_update().filter(request=req))
+        for item in items:
+            if status == "planned":
+                item.status, item.issue_keys = "planned", keys
+                item.save()
+            else:
+                _return(item)
+        req.status, req.issue_keys, req.error = status, keys, error[:2000]
+        req.save()
+        actor = by or "assigner"
+        emit(f"backlog_request.{status}", req, {"by": actor, "run": current.pk if current else None,
+                                                **({"keys": keys} if keys else {"error": req.error})})
+        for item in items:
+            if status == "planned":
+                _emit_item("planned", item, actor, request=req.pk, keys=keys)
+            else:
+                _emit_item("returned", item, actor, request=req.pk, why=req.error)
+    return req
+
+
+def _chain_root(run: Run) -> Run:
+    seen = set()
+    while run.revises_id and run.pk not in seen:
+        seen.add(run.pk)
+        run = Run.objects.get(pk=run.revises_id)
+    return run
+
+
+def run_ended(run: Run) -> None:
+    """An assigner run ended (``setup_runs.after_run``, a cancel, a run that broke): the request it plans moves on.
+    Then whatever else waits in the project. Never raises."""
+    try:
+        if run.kind != "assigner":
+            return
+        root = _chain_root(run)
+        for pk in BacklogRequest.objects.filter(run=root, status="planning").values_list("pk", flat=True):
+            _move(pk)
+        advance(run.project)
+    except Exception:  # noqa: BLE001 - the run's own outcome is kept; advance() catches up later
+        log.exception("backlog: after run %s ended", run.pk)
+
+
+def _catch_up(req_pk: int) -> BacklogRequest | None:
+    """One planning request moved on, if its run has ended. A run that ended with its report but whose keys
+    ``after_run`` never filtered (the app went down between the two) has them filtered here once it has been finished
+    for ``KEYS_GRACE``: before that, ``after_run`` may still be reading Jira back."""
+    from django.utils import timezone
+
+    from .setup_runs import ASSIGNMENT_MARKER, keep_made
+
+    req = BacklogRequest.objects.filter(pk=req_pk, status="planning").select_related("run").first()
+    if req is None:
+        return None
+    run = newest_run(req.run) if req.run_id else None
+    if (run is not None and run.status == "done" and run.marker == ASSIGNMENT_MARKER and run.keys_kept_at is None
+            and run.finished is not None and timezone.now() - run.finished > KEYS_GRACE):
+        log.info("backlog: run %s ended %s ago with its keys unfiltered: filtering them", run.pk, KEYS_GRACE)
+        keep_made(run)
+    return _move(req_pk)
+
+
+def advance(project: Project) -> int:
+    """Every planning request of ``project`` whose run has ended moves on (a run that ended while the app was down, or
+    was finished by the liveness sweep). Idempotent: how many moved."""
+    moved = 0
+    for pk in project.backlog_requests.filter(status="planning").values_list("pk", flat=True):
+        moved += _catch_up(pk) is not None
+    return moved
+
+
+def stop(req: BacklogRequest, *, by: str) -> BacklogRequest:
+    """End a planning request whose assigner waits for a reply nobody will give: failed, its items triaged again. A
+    request whose run is live is stopped by cancelling the run."""
+    by = _by(by)
+    req = BacklogRequest.objects.get(pk=req.pk)
+    if req.status != "planning":
+        raise BacklogRefused(f"request {req.pk} is {req.status}: only a planning request is stopped")
+    if not waiting_for_reply(newest_run(req.run)):
+        raise BacklogRefused(f"request {req.pk}'s assigner run is still going: cancel the run instead")
+    from . import asks
+
+    with transaction.atomic():
+        req = _lock_request(req)
+        # The project's lock, as a reply's queue_run takes it: a reply queued meanwhile, or one after this, is decided
+        # against what this transaction leaves (the run's question closed).
+        Project.objects.select_for_update().filter(pk=req.project_id).first()
+        waiting = newest_run(req.run)
+        if req.status != "planning" or not waiting_for_reply(waiting):
+            raise BacklogRefused(f"request {req.pk} has moved on: read it again")
+        items = list(BacklogItem.objects.select_for_update().filter(request=req))
+        for item in items:
+            _return(item)
+        req.status, req.error = "failed", f"stopped by {by} while the assigner waited for a reply"
+        req.save()
+        # Its question can't be answered now, from here or the Setup tab: a reply would plan issues no request records.
+        Run.objects.filter(pk=waiting.pk).update(
+            reply_closed=f"backlog request {req.pk} stopped waiting for this reply ({by})"[:300])
+        asks.expire_for_run(waiting.pk, "its backlog request stopped waiting")
+        emit("backlog_request.failed", req, {"by": by, "error": req.error, "stopped": True})
+        for item in items:
+            _emit_item("returned", item, by, request=req.pk, why=req.error)
+    return req
+
+
+# --- reading --------------------------------------------------------------------------------------
+
+
+def issues(project_id: int, keys: list[str]) -> list[dict]:
+    """The planned issues as the Jira read model has them now (derived on read, never stored on the item)."""
+    if not keys:
+        return []
+    found = {i.key: i for i in JiraIssue.objects.filter(project_id=project_id, key__in=keys)}
+    return [{"key": key, "summary": found[key].summary if key in found else "",
+             "status": found[key].status if key in found else "", "known": key in found} for key in keys]
+
+
+def history(subject) -> list[dict]:
+    events = Event.objects.filter(subject_type=subject.__class__.__name__, subject_id=subject.pk).order_by("id")
+    return [{"id": e.pk, "type": e.type, "payload": e.payload, "created": e.created} for e in events]
+
+
+def item_payload(item: BacklogItem, *, detail: bool = False) -> dict:
+    out = {
+        "id": item.pk, "project": item.project.slug, "title": item.title, "what": item.what, "why": item.why,
+        "urgency": item.urgency, "impact": item.impact, "source": item.source, "by": item.by,
+        "added_by_user": item.user.get_username() if item.user_id else "",
+        "run": item.run_id, "refs": item.refs, "status": item.status,
+        "merged_into": item.merged_into_id, "request": item.request_id, "issue_keys": item.issue_keys,
+        "issues": issues(item.project_id, item.issue_keys), "reject_reason": item.reject_reason,
+        "created": item.created, "updated": item.updated,
+    }
+    if detail:
+        target = item.merged_into
+        out["merged_into_item"] = {"id": target.pk, "title": target.title, "status": target.status} if target else None
+        out["merged_items"] = [{"id": i.pk, "title": i.title, "status": i.status}
+                               for i in item.merged_items.order_by("pk")]
+        out["requests"] = [{"id": e.request_id, "title": e.request.title, "status": e.request.status}
+                           for e in item.entries.select_related("request").order_by("request_id")]
+        out["history"] = history(item)
+    return out
+
+
+def _run_brief(run: Run | None) -> dict | None:
+    from .setup_runs import payload
+
+    return payload(run) if run is not None else None
+
+
+def request_payload(req: BacklogRequest, *, detail: bool = False) -> dict:
+    current = newest_run(req.run) if req.run_id else None
+    entries = req.entries.select_related("item").order_by("position")
+    out = {
+        "id": req.pk, "project": req.project.slug, "title": req.title, "text": req.text, "text_max": _request_max(),
+        "status": req.status,
+        "items": [{"id": e.item_id, "title": e.item.title, "status": e.item.status, "position": e.position}
+                  for e in entries],
+        "run": req.run_id, "current_run": current.pk if current else None,
+        "waiting_for_reply": req.status == "planning" and waiting_for_reply(current),
+        "issue_keys": req.issue_keys, "issues": issues(req.project_id, req.issue_keys), "error": req.error,
+        "by": req.by, "created": req.created, "updated": req.updated,
+    }
+    if detail:
+        out["run_detail"] = _run_brief(current)
+        out["history"] = history(req)
+    return out
+
+
+def counts(project: Project) -> dict:
+    found = dict(project.backlog_items.values_list("status").annotate(n=Count("pk")).values_list("status", "n"))
+    return {status: found.get(status, 0) for status in STATUS_ORDER}
+
+
+def _multi(value) -> list[str]:
+    if value is None or value == "":
+        return []
+    values = value if isinstance(value, list) else [value]
+    return [part.strip() for v in values for part in str(v).split(",") if part.strip()]
+
+
+def list_items(project: Project, filters: dict | None = None) -> dict:
+    """The project's items, newest first, filtered (``status``, ``urgency``, ``impact``, ``source``: one value or
+    several, comma-separated; ``q``: text in the title, what, why or by), and the counts per status."""
+    advance(project)
+    filters = filters or {}
+    qs = project.backlog_items.select_related("project", "user").order_by("-created", "-pk")
+    for field in ("status", "urgency", "impact", "source"):
+        values = _multi(filters.get(field))
+        allowed = STATUS_ORDER if field == "status" else CHOICES[field]
+        bad = [v for v in values if v not in allowed]
+        if bad:
+            raise BacklogRefused(f"{field} must be one of {', '.join(allowed)}", 400)
+        if values:
+            qs = qs.filter(**{f"{field}__in": values})
+    if q := str(filters.get("q") or "").strip():
+        qs = qs.filter(Q(title__icontains=q) | Q(what__icontains=q) | Q(why__icontains=q) | Q(by__icontains=q))
+    return {"items": [item_payload(item) for item in qs], "counts": counts(project)}
+
+
+def list_requests(project: Project) -> dict:
+    advance(project)
+    reqs = project.backlog_requests.select_related("project", "run").order_by("-created", "-pk")
+    return {"requests": [request_payload(req) for req in reqs]}
+
+
+def read_request(req: BacklogRequest) -> dict:
+    """A request in full; a planning one whose run ended unseen moves first."""
+    if req.status == "planning":
+        _catch_up(req.pk)
+        req.refresh_from_db()
+    return request_payload(req, detail=True)
