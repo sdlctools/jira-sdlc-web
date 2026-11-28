@@ -91,6 +91,8 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile`, `ProjectProfile` | `name`, `model`, `effort`, `note`, `retired`; `project`, `role`, `profile` | workspace-level worker profiles and a project's default per role (JSW-20, §6 *Profiles*) |
 | `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes` | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
+| `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
+| `ModelPrice`, `CostSetting` | `model`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output` (per MTok), `updated_by`; one row: `window_k_usd` (K) | the prices that make a run's tokens API-equivalent dollars, and K, dollars per 1% of the 5-hour window (JSW-38, §6 *Costs*) |
 | `Grant` | `project`, `scope` (`resolve-conflicts`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
 | `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`; `abandoned`, JSW-34), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error`, `screen` (the merge screen's session: heads before, each repo's base and files, when pushed; JSW-34) | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
 | `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep and every read for a run that ended unseen; a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
@@ -114,7 +116,20 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   permission cards; the run waits, its clock paused. This is how the
   assigner's plan confirmation and the reviewer's questions work headless.
 - **Follow-up**: "Ask for changes" queues a run that `revises` the last one
-  (`--resume`, the same session and checkout) with your note.
+  (`--resume`, the same session and checkout) with your note. An executor's or reviewer's run also offers
+  **Start fresh**, a new run with the findings quoted as its note, beside a table of what each would cost (§6 *Costs*).
+- **Allowed tools** (JSW-38, `core/tool_rules.py`): every run has the fixed `--allowedTools` (Bash, Read, Grep, Glob,
+  Write, Edit) and `--disallowedTools NotebookEdit`; a project adds rules in Claude Code's own syntax
+  (`WebFetch(domain:…)`, `Monitor`, `Bash(npm run test:*)`), checked when set (a known tool, well formed; never a fixed
+  tool alone, `NotebookEdit`, `AskUserQuestion` or `mcp__jsw__permit`), at the project level or an issue's (which wins
+  for its rule either way). `queue_run` records the list on the run (`Run.allowed_tools`, with each rule's source) and
+  passes it after the fixed ones. A permission card also offers **Allow for this run** (the card's proposed rule, which
+  the human can narrow: the rest of the run and its revisions) and **Allow for this project** (a project rule, staff,
+  with the ask it came from). The check runs on the server, in `core.asks.file_ask`: a permission ask a rule a human set
+  covers is recorded `allowed` with `decided_by` `rule:<run|project|issue>:<id>` and its `ask.answered` event, never a
+  card, and the run's list says which rule allowed it, set by whom and when. `permit_mcp.py` is unchanged: it hands
+  back allow as for any decided ask. A question is never matched, and refuses a run or project scope. A Bash prefix or
+  wildcard rule never covers a command with a second command in it (`;`, `&&`, `|`, a redirection, a substitution).
 - **Pools**: one main-checkout run per project (a setup step or the assigner), one run per worktree (the executor or the reviewer);
   `queue_run` refuses a second one, and Dagster holds the same line (JSW-18, `pipeline/dagster.yaml`): each run's request is
   tagged `jsw/checkout` (its worktree, or the project's `repo_path`), one per value, and `jsw/kind=setup-run` caps them at
@@ -140,6 +155,19 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   role, a retired one passed over, else none: the CLI's default model) and records the model and effort it said then on
   the run, which `command()` passes as `--model` and `--effort`; a revision keeps its run's. The panels show the run's
   profile and its cost, as API-equivalent (`total_cost_usd` of the stream's result).
+- **Costs** (JSW-38, `core/run_costs.py`, `backlog/cache-resume-vs-fresh.md`): a run's end reads its stream once into
+  `Run.usage` (the main session's requests once per message id: the model, the turns, the first and last request's
+  usage, the session's size, each model's totals, the last request's time from the stream, else the run's end, which
+  it says). Claude Code reports a resumed session's running total, so a revision shows its **own share** (its
+  `cost_usd` less the revised run's; unknown when that is) beside the total, and **cache missed** when its first
+  request read less than half the session from the cache. A finished executor or reviewer run with a session shows
+  **resume or fresh**: the cache's countdown (the last request + 60 min, the 1-hour TTL), the session's size, each
+  first request (warm: size × cache read; cold: size × 1-hour write) and turn, a fresh run's measured start (~32K
+  written, ~15K read) and ~8 turns of rediscovery, and a badge (measured: warm and ≤ 200K → Resume, else Fresh with a
+  hint; refined per §7 by a "depends on what the session knows" tick and a short/long choice). Prices per model are a
+  staff-edited table (Settings → Prices; seeded for Opus 5.5, Sonnet 5.5, Fable 5.2); a model without one shows no
+  estimate, never $0. K (dollars per 1% of the 5-hour window), when set, adds the share of the window. Everything is
+  labelled API-equivalent: nothing bills or limits.
 - **Review** (JSW-17): each issue an assigner run created (`Run.issue_keys`) has a screen,
   `/projects/<slug>/issues/<KEY>`, linked from the assigner's result and from its instance's row.
   It reads the issue live through `jira.sh` (`issue view`, `issue comment list`), the description
@@ -581,4 +609,5 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings |
 | 2026-11-28 | Out of the pause (JSW-33): the agent (the executor's resolve mode) or a hand resolution, then always the resolution review before anything resumes; grants (a project default, overridden per issue either way) answer the pause's question, sensitive paths always ask; a landing that meets a conflict pauses rather than fails, and resumes as a new landing; an approval covers only the branch tips its run ended on |
 | 2026-11-28 | Resolve it myself (JSW-34): a three-way merge screen in the app, which merges, commits and pushes in the worktree with the plugin's `sync` and `push`; the pause lifts only when the gate stops reading `conflict`, then the resolution review runs; a screen session holds the worktree until it is saved or abandoned; the editor waits for the user's approval of a dependency |
+| 2026-11-28 | Fewer asks, never fewer humans (JSW-38): a project's allowed tools are rules in Claude Code's own syntax, checked when set and passed through; "allow for this run" and "allow for this project" on a permission card; the automatic allow is decided on the server (`asks.file_ask`), never in the agent's process, recorded with the rule a human set; questions always reach the human. A follow-up shows resume or fresh with each one's API-equivalent estimate from the run's own tokens, prices a staff table |
 | 2026-11-28 | The merge screen's editor is CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `search`, `merge`; MIT), approved by the admin over Monaco (megabytes, two-way diff only, weak right-to-left) and plain text fields (no line numbers, no change marks). It is the screen's own (`views/projects/MergeCodeEditor.tsx`), not a design-system component, so it stays in the screen's lazy chunk: 4.36 → 111 kB gzip there, nothing in the main one |
