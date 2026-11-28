@@ -13,17 +13,19 @@
 | ``POST projects/<slug>/backlog/requests/<id>/discard/``, ``…/stop/`` | staff | discard a draft; stop a request whose assigner waits for a reply |
 
 A refusal is ``{"error": reason}``: 400 a bad value, 403 not yours to do (staff only, an instance), 409 not in this
-state (another run live for the project included). ``by`` is the signed-in user's name (agent tokens come later).
+state (another run live for the project included). ``by`` is the actor's name (``core.actors``): the staff user, or
+``manager-2 for admin``. "staff" above is a staff session, or a lead agent holding the lead seat (``plan``); an agent
+adds items too (its ``source`` its role unless it says one).
 """
 
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from . import backlog, profiles
+from .actors import AUTH, actor_allows, actor_name, actor_of, refusal
 from .models import BacklogItem, BacklogRequest
 
 FILTERS = [OpenApiParameter(name, str, description=what) for name, what in (
@@ -37,11 +39,27 @@ def _refused(exc: backlog.BacklogRefused) -> Response:
     return Response({"error": str(exc)}, status=exc.status)
 
 
-def _staff(request, what: str):
-    user = getattr(request, "user", None)
-    if user is None or not user.is_authenticated or not user.is_staff:
+def _staff(request, what: str, *, seat: bool = False):
+    """The lead's work (``core.actors``: ``plan``): a staff session, or the lead agent holding the lead seat. Nobody
+    else signed in: "only staff …", as before agents. ``seat``: a request's edit or plan, which a staff session too
+    does only while the user holds the seat; an item's triage stays every staff session's."""
+    actor = actor_of(request)
+    if actor.kind == "none":
         return Response({"error": f"only staff {what}"}, status=403)
-    return None
+    if actor.kind == "staff" and not seat:
+        return None
+    return actor_allows(request, "plan")
+
+
+def _may_triage(request) -> bool:
+    actor = actor_of(request)
+    return actor.kind == "staff" or (actor.agent and not refusal(actor, "plan"))
+
+
+def _user(request):
+    """The user row an item records as its adder: the staff user's, none for an agent (its ``by`` names it)."""
+    actor = actor_of(request)
+    return None if actor.agent else request.user
 
 
 def _body(request) -> dict:
@@ -60,7 +78,7 @@ class ProjectBacklogActions:
                                  pk=request_id)
 
     @extend_schema(parameters=FILTERS, **JSON)
-    @action(detail=True, methods=["get", "post"], url_path="backlog/items", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "post"], url_path="backlog/items", authentication_classes=AUTH)
     def backlog_items(self, request, slug=None):
         project = self.get_object()
         try:
@@ -68,22 +86,25 @@ class ProjectBacklogActions:
                 return Response(backlog.list_items(project, request.query_params))
             if not request.user.is_authenticated:
                 return Response({"error": "sign in to add an item"}, status=403)
-            item = backlog.add(project, request.data if isinstance(request.data, dict) else None,
-                               by=request.user.get_username(), user=request.user)
+            data = request.data if isinstance(request.data, dict) else None
+            actor = actor_of(request)
+            if actor.agent and data is not None and "source" not in data:
+                data = {**data, "source": actor.session.role}  # an agent's item is the lead's or a manager's
+            item = backlog.add(project, data, by=actor_name(request), user=_user(request))
         except backlog.BacklogRefused as exc:
             return _refused(exc)
         return Response(backlog.item_payload(item, detail=True), status=201)
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["get", "patch"], url_path=r"backlog/items/(?P<item_id>[0-9]+)",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_item(self, request, slug=None, item_id=None):
         item = self._item(item_id)
         if request.method == "PATCH":
             try:
                 item = backlog.edit(item, request.data if isinstance(request.data, dict) else None,
-                                    by=request.user.get_username() if request.user.is_authenticated else "anonymous",
-                                    user=request.user, staff=bool(request.user.is_authenticated and request.user.is_staff))
+                                    by=actor_name(request), user=_user(request),
+                                    staff=_may_triage(request))
             except backlog.BacklogRefused as exc:
                 return _refused(exc)
         return Response(backlog.item_payload(item, detail=True))
@@ -93,20 +114,20 @@ class ProjectBacklogActions:
             return refused
         item = self._item(item_id)
         try:
-            item = call(item, _body(request), request.user.get_username())
+            item = call(item, _body(request), actor_name(request))
         except backlog.BacklogRefused as exc:
             return _refused(exc)
         return Response(backlog.item_payload(item, detail=True))
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/items/(?P<item_id>[0-9]+)/triage",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_item_triage(self, request, slug=None, item_id=None):
         return self._item_action(request, item_id, "triage items", lambda item, _b, by: backlog.triage(item, by=by))
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/items/(?P<item_id>[0-9]+)/merge",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_item_merge(self, request, slug=None, item_id=None):
         def call(item, body, by):
             into = body.get("into")
@@ -117,56 +138,56 @@ class ProjectBacklogActions:
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/items/(?P<item_id>[0-9]+)/reject",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_item_reject(self, request, slug=None, item_id=None):
         return self._item_action(request, item_id, "reject items",
                                  lambda item, body, by: backlog.reject(item, reason=body.get("reason"), by=by))
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/items/(?P<item_id>[0-9]+)/reopen",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_item_reopen(self, request, slug=None, item_id=None):
         return self._item_action(request, item_id, "reopen items", lambda item, _b, by: backlog.reopen(item, by=by))
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["get", "post"], url_path="backlog/requests",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_requests(self, request, slug=None):
         project = self.get_object()
         if request.method == "GET":
             return Response(backlog.list_requests(project))
-        if (refused := _staff(request, "make a request")) is not None:
+        if (refused := _staff(request, "make a request", seat=True)) is not None:
             return refused
         body = _body(request)
         try:
             req = backlog.make_request(project, body.get("items"), title=body.get("title"),
-                                       by=request.user.get_username())
+                                       by=actor_name(request))
         except backlog.BacklogRefused as exc:
             return _refused(exc)
         return Response(backlog.request_payload(req, detail=True), status=201)
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["get", "patch"], url_path=r"backlog/requests/(?P<request_id>[0-9]+)",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_request(self, request, slug=None, request_id=None):
         req = self._request(request_id)
         if request.method == "GET":
             return Response(backlog.read_request(req))
-        if (refused := _staff(request, "edit a request")) is not None:
+        if (refused := _staff(request, "edit a request", seat=True)) is not None:
             return refused
         try:
             req = backlog.edit_request(req, request.data if isinstance(request.data, dict) else None,
-                                       by=request.user.get_username())
+                                       by=actor_name(request))
         except backlog.BacklogRefused as exc:
             return _refused(exc)
         return Response(backlog.request_payload(req, detail=True))
 
     def _request_action(self, request, request_id, what: str, call):
-        if (refused := _staff(request, what)) is not None:
+        if (refused := _staff(request, what, seat=True)) is not None:
             return refused
         req = self._request(request_id)
         try:
-            req = call(req, _body(request), request.user.get_username())
+            req = call(req, _body(request), actor_name(request))
         except backlog.BacklogRefused as exc:
             return Response({"error": str(exc), "request": backlog.read_request(req)}, status=exc.status)
         except profiles.ProfileRefused as exc:
@@ -175,7 +196,7 @@ class ProjectBacklogActions:
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/requests/(?P<request_id>[0-9]+)/plan",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_request_plan(self, request, slug=None, request_id=None):
         return self._request_action(
             request, request_id, "plan a request",
@@ -183,14 +204,14 @@ class ProjectBacklogActions:
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/requests/(?P<request_id>[0-9]+)/discard",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_request_discard(self, request, slug=None, request_id=None):
         return self._request_action(request, request_id, "discard a request",
                                     lambda req, _b, by: backlog.discard_request(req, by=by))
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/requests/(?P<request_id>[0-9]+)/stop",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def backlog_request_stop(self, request, slug=None, request_id=None):
         return self._request_action(request, request_id, "stop a request",
                                     lambda req, _b, by: backlog.stop(req, by=by))

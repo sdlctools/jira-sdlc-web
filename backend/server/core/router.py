@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .agent_views import AgentExchangeView, AgentMeView, AgentSessionRevokeView, AgentSessionsView, LeadSeatView
 from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .credential_views import CredentialProfilesView, CredentialProfileView
@@ -39,6 +40,11 @@ urlpatterns = [
     path("auth/session/", SessionView.as_view(), name="auth-session"),
     path("auth/login/", LoginView.as_view(), name="auth-login"),
     path("auth/logout/", LogoutView.as_view(), name="auth-logout"),
+    path("agent/sessions/", AgentSessionsView.as_view(), name="agent-sessions"),
+    path("agent/sessions/<int:session_id>/revoke/", AgentSessionRevokeView.as_view(), name="agent-session-revoke"),
+    path("agent/exchange/", AgentExchangeView.as_view(), name="agent-exchange"),
+    path("agent/me/", AgentMeView.as_view(), name="agent-me"),
+    path("agent/lead-seat/", LeadSeatView.as_view(), name="agent-lead-seat"),
     path("setup-runs/<int:run_id>/asks/", RunAsksView.as_view(), name="run-asks"),
     path("setup-runs/<int:run_id>/asks/<int:ask_id>/", RunAskView.as_view(), name="run-ask"),
     path("", include(router.urls)),

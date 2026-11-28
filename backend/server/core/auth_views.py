@@ -1,7 +1,7 @@
 """Human session authentication: one staff user, Django session + CSRF.
 
 Copied from controlfreak@ada8bed (core/auth_views.py), then owned here.
-Every human action needs a staff session (``staff_required_response``).
+Every write asks ``core.actors.actor_allows`` (JSW-41): a staff session, or an agent's token within its scopes.
 """
 
 from django.contrib.auth import authenticate, login, logout
@@ -29,7 +29,8 @@ def session_payload(request):
 
 
 def staff_required_response(request):
-    """Return a 403 response unless ``request`` has a staff session user."""
+    """Return a 403 response unless ``request`` has a staff session user. Kept for code written before the actor
+    model (JSW-41); new code asks ``core.actors.actor_allows``. An agent is never staff here: it is refused."""
     user = getattr(request, "user", None)
     if user is None or not getattr(user, "is_authenticated", False) or not user.is_staff:
         return Response({"error": "staff session required"}, status=403)

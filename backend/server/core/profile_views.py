@@ -9,12 +9,12 @@
 """
 
 from django.shortcuts import get_object_or_404
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import profiles
-from .auth_views import CsrfErrorMixin, object_body_response, staff_required_response
+from .actors import AUTH, actor_allows, actor_name
+from .auth_views import CsrfErrorMixin, object_body_response
 from .models import WorkerProfile
 
 
@@ -23,33 +23,33 @@ def refused(exc: profiles.ProfileRefused) -> Response:
 
 
 class ProfilesView(CsrfErrorMixin, APIView):
-    authentication_classes = [SessionAuthentication]
+    authentication_classes = AUTH
 
     def get(self, request):
         return Response({"profiles": profiles.all_profiles()})
 
     def post(self, request):
-        if (denied := staff_required_response(request) or object_body_response(request)) is not None:
+        if (denied := actor_allows(request, "settings") or object_body_response(request)) is not None:
             return denied
         try:
-            profile = profiles.create_profile(request.data, by=request.user.get_username())
+            profile = profiles.create_profile(request.data, by=actor_name(request))
         except profiles.ProfileRefused as exc:
             return refused(exc)
         return Response(profiles.payload(profile), status=201)
 
 
 class ProfileView(CsrfErrorMixin, APIView):
-    authentication_classes = [SessionAuthentication]
+    authentication_classes = AUTH
 
     def get(self, request, profile_id):
         return Response(profiles.payload(get_object_or_404(WorkerProfile, pk=profile_id)))
 
     def patch(self, request, profile_id):
-        if (denied := staff_required_response(request) or object_body_response(request)) is not None:
+        if (denied := actor_allows(request, "settings") or object_body_response(request)) is not None:
             return denied
         profile = get_object_or_404(WorkerProfile, pk=profile_id)
         try:
-            profile = profiles.update_profile(profile, request.data, by=request.user.get_username())
+            profile = profiles.update_profile(profile, request.data, by=actor_name(request))
         except profiles.ProfileRefused as exc:
             return refused(exc)
         return Response(profiles.payload(profile))

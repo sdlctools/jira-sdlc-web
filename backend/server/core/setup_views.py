@@ -21,7 +21,9 @@
 | ``projects/<slug>/runs/<id>/stream/``, ``…/cancel/``, ``…/revise/``, ``…/asks/<ask>/answer/`` | as above | the same, for any run of the project: an executor's too (slice 6a) |
 
 Reads are open like the rest of the API (the stack binds to 127.0.0.1); every write needs a staff
-session and its CSRF token. **A secret value never comes back**: not in an answer, an error, an
+session and its CSRF token, or an agent's token where ``core.actors`` lets one: a statuscheck (``sync``), a run's
+cancel and revise (``run`` for an executor's or a reviewer's, ``plan`` for an assigner's), a question's answer
+(``answer``). The rest, and a permission's decision, stay the user's. **A secret value never comes back**: not in an answer, an error, an
 event or a log line.
 """
 
@@ -29,12 +31,12 @@ import os
 
 from django.db import transaction
 from django.views.decorators.debug import sensitive_variables
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from . import credential_profiles, instance_guard, jst_config, registration
-from .auth_views import object_body_response, staff_required_response
+from .actors import AUTH, actor_allows, actor_name, signed_in
+from .auth_views import object_body_response
 from .events import emit
 from .jira_board import board_projects, board_statuses
 from .jira_sync import JiraError
@@ -53,8 +55,19 @@ def _refused(exc: Exception, status: int = 400) -> Response:
     return Response(body, status=status)
 
 
-def _guard(request):
-    return staff_required_response(request) or object_body_response(request)
+def _guard(request, scope: str = "settings", issue: str | None = None):
+    """The actor check (``core.actors``), then the body's: onboarding and its runs are the user's (``settings``)."""
+    return actor_allows(request, scope, issue) or object_body_response(request)
+
+
+# What a run's cancel or revise asks for, by its kind: an executor's or a reviewer's is ``run`` (on its issue), an
+# assigner's ``plan``, an onboarding run's the user's.
+RUN_SCOPE = {"executor": "run", "reviewer": "run", "assigner": "plan"}
+
+
+def _run_scope(run) -> tuple[str, str | None]:
+    scope = RUN_SCOPE.get(run.kind, "settings")
+    return scope, (run.issue_key if scope == "run" else None)
 
 
 def team_config_payload(project: Project) -> dict:
@@ -103,7 +116,7 @@ def setup_payload(project: Project) -> dict:
 class ProjectSetupActions:
     """Mixed into ``ProjectViewSet`` (``lookup_field = "slug"``)."""
 
-    @action(detail=False, methods=["post"], authentication_classes=[SessionAuthentication])
+    @action(detail=False, methods=["post"], authentication_classes=AUTH)
     def inspect(self, request):
         if (refused := _guard(request)) is not None:
             return refused
@@ -112,12 +125,12 @@ class ProjectSetupActions:
         except registration.RepoPathError as exc:
             return _refused(exc)
 
-    @action(detail=False, methods=["post"], authentication_classes=[SessionAuthentication])
+    @action(detail=False, methods=["post"], authentication_classes=AUTH)
     def register(self, request):
         if (refused := _guard(request)) is not None:
             return refused
         try:
-            project = registration.register_project(request.data, by=request.user.get_username())
+            project = registration.register_project(request.data, by=actor_name(request))
         except registration.RepoPathError as exc:
             return _refused(exc)
         return Response(self.get_serializer(project).data, status=201)
@@ -127,7 +140,7 @@ class ProjectSetupActions:
     def setup_state(self, request, slug=None):
         return Response(setup_payload(self.get_object()))
 
-    @action(detail=True, methods=["put"], url_path="setup/team-config", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["put"], url_path="setup/team-config", authentication_classes=AUTH)
     def team_config(self, request, slug=None):
         if (refused := _guard(request)) is not None:
             return refused
@@ -144,10 +157,10 @@ class ProjectSetupActions:
             for field, value in fields.items():
                 setattr(project, field, value)
             project.save()
-            emit("project.team_config_written", project, {"by": request.user.get_username(), "created": made})
+            emit("project.team_config_written", project, {"by": actor_name(request), "created": made})
         return Response(team_config_payload(project))
 
-    @action(detail=True, methods=["post"], url_path="setup/secrets", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["post"], url_path="setup/secrets", authentication_classes=AUTH)
     @sensitive_variables("updates")
     def secrets(self, request, slug=None):
         if (refused := _guard(request)) is not None:
@@ -161,10 +174,10 @@ class ProjectSetupActions:
             return _refused(exc)
         with transaction.atomic():
             # The key names only: the event feed is readable without a session.
-            emit("project.secrets_written", project, {"by": request.user.get_username(), "keys": written})
+            emit("project.secrets_written", project, {"by": actor_name(request), "keys": written})
         return Response(jst_config.local_env_state(project.repo_path))
 
-    @action(detail=True, methods=["post"], url_path="setup/credentials", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["post"], url_path="setup/credentials", authentication_classes=AUTH)
     def credentials(self, request, slug=None):
         if (refused := _guard(request)) is not None:
             return refused
@@ -183,33 +196,33 @@ class ProjectSetupActions:
             return _refused(exc)
         with transaction.atomic():
             emit("project.credentials_source_set", project,
-                 {"by": request.user.get_username(), "profile": name, "removed_keys": removed})
-        queue_check(project, by=request.user.get_username())
+                 {"by": actor_name(request), "profile": name, "removed_keys": removed})
+        queue_check(project, by=actor_name(request))
         return Response(setup_payload(project))
 
-    @action(detail=True, methods=["get", "post"], url_path="setup/check", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "post"], url_path="setup/check", authentication_classes=AUTH)
     def setup_check(self, request, slug=None):
         project = self.get_object()
         if request.method == "GET":
             return Response(check_payload(project.status_checks.order_by("-created").first()))
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "sync")) is not None:
             return refused
-        check, created = queue_check(project, by=request.user.get_username())
+        check, created = queue_check(project, by=actor_name(request))
         return Response(check_payload(check), status=201 if created else 200)
 
     # jst-install 3b: the board's own answers, read with the project's credentials (so staff only).
-    @action(detail=True, methods=["get"], url_path="setup/jira-projects", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get"], url_path="setup/jira-projects", authentication_classes=AUTH)
     def jira_projects(self, request, slug=None):
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "settings")) is not None:
             return refused
         try:
             return Response({"projects": board_projects(self.get_object())})
         except JiraError as exc:
             return Response({"error": str(exc)}, status=502)
 
-    @action(detail=True, methods=["get"], url_path="setup/jira-statuses", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get"], url_path="setup/jira-statuses", authentication_classes=AUTH)
     def jira_statuses(self, request, slug=None):
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := actor_allows(request, "settings")) is not None:
             return refused
         try:
             return Response(board_statuses(self.get_object(), request.query_params.get("key", "")))
@@ -218,7 +231,7 @@ class ProjectSetupActions:
         except JiraError as exc:
             return Response({"error": str(exc)}, status=502)
 
-    @action(detail=True, methods=["get", "post"], url_path="setup/actions", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "post"], url_path="setup/actions", authentication_classes=AUTH)
     def setup_actions(self, request, slug=None):
         project = self.get_object()
         if request.method == "GET":
@@ -226,12 +239,12 @@ class ProjectSetupActions:
         if (refused := _guard(request)) is not None:
             return refused
         try:
-            queued, created = queue_action(project, request.data.get("kind"), by=request.user.get_username())
+            queued, created = queue_action(project, request.data.get("kind"), by=actor_name(request))
         except ActionRefused as exc:
             return _refused(exc)
         return Response(action_payload(queued), status=201 if created else 200)
 
-    @action(detail=True, methods=["get", "post"], url_path="setup/runs", authentication_classes=[SessionAuthentication])
+    @action(detail=True, methods=["get", "post"], url_path="setup/runs", authentication_classes=AUTH)
     def setup_runs(self, request, slug=None):
         project = self.get_object()
         if request.method == "GET":
@@ -239,7 +252,7 @@ class ProjectSetupActions:
         if (refused := _guard(request)) is not None:
             return refused
         try:
-            run = queue_run(project, request.data.get("kind"), by=request.user.get_username(),
+            run = queue_run(project, request.data.get("kind"), by=actor_name(request),
                             note=str(request.data.get("note") or ""), profile=profiles.pick(request.data.get("profile")))
         except (RunRefused, profiles.ProfileRefused) as exc:
             return _refused(exc)
@@ -264,28 +277,32 @@ class ProjectSetupActions:
         return Response(read_follow(run, offset))
 
     @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/cancel",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def setup_run_cancel(self, request, slug=None, run_id=None):
-        if (refused := staff_required_response(request)) is not None:
+        if (refused := signed_in(request)) is not None:
             return refused
         run = self._run(run_id)
         if run is None:
             return Response({"error": f"no run {run_id} for this project"}, status=404)
+        if (refused := actor_allows(request, *_run_scope(run))) is not None:
+            return refused
         try:
-            return Response(run_payload(cancel_run(run, by=request.user.get_username())))
+            return Response(run_payload(cancel_run(run, by=actor_name(request))))
         except RunRefused as exc:
             return _refused(exc)
 
     @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/revise",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def setup_run_revise(self, request, slug=None, run_id=None):
-        if (refused := _guard(request)) is not None:
+        if (refused := signed_in(request) or object_body_response(request)) is not None:
             return refused
         run = self._run(run_id)
         if run is None:
             return Response({"error": f"no run {run_id} for this project"}, status=404)
+        if (refused := actor_allows(request, *_run_scope(run))) is not None:
+            return refused
         try:
-            revision = queue_revision(run, by=request.user.get_username(), note=str(request.data.get("note") or ""))
+            revision = queue_revision(run, by=actor_name(request), note=str(request.data.get("note") or ""))
         except RunRefused as exc:
             return _refused(exc)
         return Response(run_payload(revision), status=201)
@@ -296,30 +313,34 @@ class ProjectSetupActions:
         return self.setup_run_stream(request, slug=slug, run_id=run_id)
 
     @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/cancel",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def run_cancel(self, request, slug=None, run_id=None):
         return self.setup_run_cancel(request, slug=slug, run_id=run_id)
 
     @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/revise",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def run_revise(self, request, slug=None, run_id=None):
         return self.setup_run_revise(request, slug=slug, run_id=run_id)
 
     @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/asks/(?P<ask_id>[0-9]+)/answer",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def run_answer(self, request, slug=None, run_id=None, ask_id=None):
         return self.setup_run_answer(request, slug=slug, run_id=run_id, ask_id=ask_id)
 
     @action(detail=True, methods=["post"], url_path=r"setup/runs/(?P<run_id>[0-9]+)/asks/(?P<ask_id>[0-9]+)/answer",
-            authentication_classes=[SessionAuthentication])
+            authentication_classes=AUTH)
     def setup_run_answer(self, request, slug=None, run_id=None, ask_id=None):
-        if (refused := _guard(request)) is not None:
+        if (refused := signed_in(request) or object_body_response(request)) is not None:
             return refused
         run = self._run(run_id)
         ask = run.asks.filter(pk=ask_id).first() if run is not None else None
         if ask is None:
             return Response({"error": f"no ask {ask_id} in run {run_id} of this project"}, status=404)
-        by = request.user.get_username()
+        # A question card is ``answer`` on the run's issue; a permission card is never an agent's.
+        scope = "answer" if ask.kind == "question" else "permission"
+        if (refused := actor_allows(request, scope, run.issue_key)) is not None:
+            return refused
+        by = actor_name(request)
         try:
             # ``scope`` (JSW-38): ``run`` / ``project`` with a permission's allow (and its ``rule``); refused on a question.
             scope = request.data.get("scope") or ""

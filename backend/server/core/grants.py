@@ -7,7 +7,8 @@ key), ``allow`` or deny, who set it and when, and an optional expiry.
 | scope | answers | settable |
 | -- | -- | -- |
 | ``resolve-conflicts`` | start the resolver on a merge-conflict pause, without asking (``core.resolutions``) | yes |
-| ``answer-recommended``, ``merge``, ``done``, ``wipe`` | A0's later scopes (``backlog/agent-interface.md``) | not yet |
+| ``done``, ``wipe`` | an agent may mark the issue Done, or wipe its instance (JSW-41, ``core.actors``): never standing | yes |
+| ``answer-recommended``, ``merge`` | A0's later scopes (``backlog/agent-interface.md``) | not yet |
 
 **Resolution** (``resolve``): the issue's grant, else the project's, else none. Either can deny, so an issue can
 override its project both ways. A cleared or expired grant is none: it is kept for the record (``history``), never
@@ -31,7 +32,7 @@ from .models import Grant, Project
 
 # Every scope the model knows; only SETTABLE ones can be set today. A new scope is a new value here, never a migration.
 SCOPES = ("resolve-conflicts", "answer-recommended", "merge", "done", "wipe")
-SETTABLE = ("resolve-conflicts",)
+SETTABLE = ("resolve-conflicts", "done", "wipe")
 LEVELS = ("project", "issue")
 HISTORY = 20
 
