@@ -43,6 +43,7 @@ Filters, on all three (all optional, combined with *and*):
 | `subject=<Type>:<id>` | one row's (`subject=Run:12`) |
 | `types=<a,b,…>` | a comma list of types (`run.finished`) and prefixes (`run.*`: every `run.` type; `run.*` is not `setup_run.*`) |
 | `include=sync` | also the syncs' heartbeats (`project.*_synced`, about 90% of the outbox), left out otherwise |
+| `include=activity` | also the live runs' activity (`run.activity`, `setup_run.activity`, JSW-47: one per heartbeat per live run at most), left out otherwise, so a reader of `run.*` (`jsw wait`) wakes on a run's changes of state, not on its beats. Both: `include=sync,activity` |
 
 A bad filter is a 400 naming the parameter. An agent's bearer token (JSW-41) is checked as on every endpoint: one that
 opens no live session is a 401; none reads as before.
@@ -71,6 +72,14 @@ end, `event: end` with `{status, line, offset}`, and the stream closes. `GET /ap
 its end kept: `outcome`, `marker`, `report` (its final result text), `prs` (`[{url, slug, number}]`, the PRs its
 report lists), `cost_usd`, `own_cost_usd`, `usage`, `issue_keys`, `asks`.
 
+**A run's activity and its limit stop** (JSW-47), on every run's JSON (`runs/<id>/`, the panels', `active/`'s
+`latest_run`): `activity` (`{at, tool, turns, context, cost_usd}`, as `run.activity` below; `{}` before its first
+line), `last_line_at` (when its stream last grew), `quiet_min` (a running run's stream quiet for `quiet_after_min`
+minutes, `JSW_RUN_QUIET_MIN`, default 10: how long; null otherwise, and while it waits on a card: waiting on you is not
+quiet), `limit` (`{window, resets_at}` when it stopped on the usage limit, else null), `resumable`, `not_before` (a
+queued resume's: it doesn't start before then) and `limit_resume` (it resumes a run stopped on the limit). Unmeasured
+is null, never 0: `context` before any request, `cost_usd` without the model's prices.
+
 ## The types
 
 ### Runs: the plugin's skills, run headless
@@ -82,11 +91,16 @@ A run of the executor, the reviewer or the assigner is `run.*`; a Setup tab step
 | -- | -- | -- |
 | `run.queued` | Run | `kind`, `by`, `revises` (the run it resumes, or null), `key` (its issue), `profile` (its worker profile's name, or null) |
 | `run.started` | Run | `session_id` |
-| `run.finished` | Run | `status` (`done` / `failed` / `cancelled`), then either `outcome` and `pr_url` (it ended on its own), or `error` (it broke after its claim; `lost: true` and `killed` when `core.liveness` found it lost; `copied: true` when an instance's copied database held it live) |
+| `run.queued` (a resume) | Run | as above, and `resume: true` when it resumes a run stopped on the usage limit; `not_before` (ISO 8601) when it waits for the reset (JSW-47) |
+| `run.activity` | Run | left out unless `include=activity` (JSW-47). What the stream last showed, emitted on a heartbeat (every 10 s at most) when it changed: `at` (when the stream last grew, ISO 8601), `tool` (the main session's last tool call: its name and its `description`, `Bash: Run the suite`; `""` before one), `turns` (its requests so far), `context` (the last request's input + cache read + cache write; null before one), `cost_usd` (its tokens at its model's prices; null without prices). No transcript text beyond the tool's name and description |
+| `run.finished` | Run | `status` (`done` / `failed` / `cancelled`), then either `outcome` and `pr_url` (it ended on its own; `outcome` `limit_stopped` with `failed` when it stopped on the usage limit, JSW-47), or `error` (it broke after its claim; `lost: true` and `killed` when `core.liveness` found it lost; `copied: true` when an instance's copied database held it live) |
+| `run.limit_stopped` | Run | right after its `run.finished` (JSW-47): its result was the API's 429 after a `rejected` rate-limit event. `key`, `window` (`five_hour` / `seven_day`, the event's `rateLimitType`), `resets_at` (ISO 8601, from its `resetsAt`; null when it gave none). An interruption, not a crash: "Resume after the reset" carries it on |
 | `run.cancelled` | Run | `by`, `was` (its status before); `lost: true`, `killed` when it was dead already |
 | `setup_run.queued` | Run | as `run.queued` |
 | `setup_run.started` | Run | as `run.started` |
+| `setup_run.activity` | Run | as `run.activity` (left out unless `include=activity`) |
 | `setup_run.finished` | Run | as `run.finished` |
+| `setup_run.limit_stopped` | Run | as `run.limit_stopped` |
 | `setup_run.cancelled` | Run | as `run.cancelled` |
 | `ask.created` | RunAsk | `run` (its run's id), `kind` (`question` / `permission`), `tool_name` |
 | `ask.answered` | RunAsk | `run`, `kind`, `status` (`answered` / `allowed` / `denied` / `expired`), `by` (who, or why it expired); `scope` and `rule` when the answer allowed a tool rule; `rule` when a rule allowed it without a card |
