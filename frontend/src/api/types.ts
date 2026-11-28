@@ -126,7 +126,14 @@ export type Instance = {
   read_only: string;
 };
 
-export type InstanceGate = { phase: string; reason: string; read_at: string; merged: boolean };
+export type InstanceGate = {
+  phase: string;
+  reason: string;
+  read_at: string;
+  merged: boolean;
+  /** JSW-44: when the app found it merged with no landing of its own behind it (by hand on GitHub); null otherwise. */
+  outside_at?: string | null;
+};
 
 /**
  * Merge conflicts (JSW-32). `paused`: nothing reviews, lands or merges the issue: `repos.sh gate` reads `conflict`
@@ -169,6 +176,8 @@ export type Grant = {
   level: "project" | "issue";
   issue_key: string;
   allow: boolean;
+  /** What an allow allows where its scope has a choice: `merge`'s policy (`approved-green`, `approved`); else "". */
+  value: string;
   set_by: string;
   set_at: string;
   expires_at: string | null;
@@ -184,6 +193,8 @@ export type GrantsPayload = {
   levels: string[];
   /** Newest first; cleared and expired ones included. */
   history: Grant[];
+  /** The values a `merge` allow takes (JSW-44). */
+  merge_policies?: string[];
 };
 
 /**

@@ -355,13 +355,21 @@ def review_again(instance: Instance, *, by: str) -> Resolution:
 
 def resume(res: Resolution) -> list[Landing]:
     """The resolution review approved: each landing of the worktree paused on the conflict is queued again, as a new
-    landing (Dagster runs each landing once) that ``resumes`` it. A Merge that wasn't pressed yet simply comes back."""
+    landing (Dagster runs each landing once) that ``resumes`` it. A Merge that wasn't pressed yet simply comes back.
+    A merge by policy (JSW-44) is cancelled instead: what it checked was the head before the resolution."""
     queued = []
     for pk in Landing.objects.filter(project=res.project, worktree_path=res.worktree_path, status="paused") \
             .values_list("pk", flat=True):
         with transaction.atomic():
             old = Landing.objects.select_for_update().get(pk=pk)
             if old.status != "paused":
+                continue
+            if old.policy:  # its checks were of the head before the resolution: the agent asks again (JSW-44)
+                old.status, old.finished = "cancelled", timezone.now()
+                old.error = (f"{old.error}\nnot carried on after resolution {res.pk}: a merge by policy checked the "
+                             "head before it, so ask again (POST issues/<KEY>/merge)").strip()[:2000]
+                old.save(update_fields=["status", "finished", "error"])
+                emit("landing.cancelled", old, {"key": old.issue_key, "by": "resolution", "resolution": res.pk})
                 continue
             new = Landing.objects.create(
                 project=old.project, instance=old.instance, issue_key=old.issue_key, worktree_path=old.worktree_path,

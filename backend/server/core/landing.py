@@ -130,10 +130,13 @@ def _env() -> dict:
     return env
 
 
-def _run(argv: list[str], cwd: str, timeout: int) -> tuple[int | None, str, str]:
-    """``(exit code, stdout, stderr)``; None on a timeout. Beats the landing's row while it waits."""
+def _run(argv: list[str], cwd: str, timeout: int, extra_env: dict | None = None) -> tuple[int | None, str, str]:
+    """``(exit code, stdout, stderr)``; None on a timeout. Beats the landing's row while it waits. ``extra_env``: for
+    this one subprocess only (``JSW_LANDING`` for a landing's merge)."""
+    env = _env()
+    env.update(extra_env or {})
     try:
-        done = worker_proc.communicate(argv, timeout_s=timeout, cwd=cwd, env=_env(), stdin=subprocess.DEVNULL,
+        done = worker_proc.communicate(argv, timeout_s=timeout, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                        text=True, errors="replace")
     except OSError as exc:
         return 127, "", str(exc)
@@ -142,9 +145,9 @@ def _run(argv: list[str], cwd: str, timeout: int) -> tuple[int | None, str, str]
     return done.returncode, done.stdout, done.stderr
 
 
-def gh(project, *args: str, timeout: int = GH_TIMEOUT_S) -> tuple[int | None, str, str]:
+def gh(project, *args: str, timeout: int = GH_TIMEOUT_S, env: dict | None = None) -> tuple[int | None, str, str]:
     """``gh.sh <args>`` in the project's main checkout (its ``.jst/`` holds the PAT gh.sh reads)."""
-    return _run(["bash", str(settings.JSW_GH_SH), *args], project.repo_path, timeout)
+    return _run(["bash", str(settings.JSW_GH_SH), *args], project.repo_path, timeout, env)
 
 
 def _said(code, out: str, err: str) -> str:
@@ -197,13 +200,35 @@ def remember_gate(instance_id: int | None, gate: dict) -> None:
     phase = gate["phase"][:20]
     if phase == "stop" and gate.get("unknown") and before["gate_phase"] == "conflict":
         return
-    Instance.objects.filter(pk=instance_id).update(
-        gate_phase=phase, gate_reason=gate.get("reason", "")[:500], gate_read_at=timezone.now(),
-        gate_sensitive=gate.get("sensitive", []) if phase == "conflict" else [])
+    fields = {"gate_phase": phase, "gate_reason": gate.get("reason", "")[:500], "gate_read_at": timezone.now(),
+              "gate_sensitive": gate.get("sensitive", []) if phase == "conflict" else []}
+    if phase != "merged":
+        fields["merged_outside_at"] = None
+    Instance.objects.filter(pk=instance_id).update(**fields)
+    if phase == "merged" and before["gate_phase"] != "merged":
+        merged_outside(instance_id, fields["gate_reason"])
     if phase != before["gate_phase"]:
         from .resolutions import gate_moved
 
         gate_moved(instance_id, before["gate_phase"], before["gate_reason"], phase)
+
+
+def merged_outside(instance_id: int, reason: str) -> bool:
+    """The gate has just started reading ``merged`` (JSW-44): when no landing of the issue merged anything, or is
+    merging now, its PRs were merged outside the app (by hand on GitHub, or a session's own ``gh``): the instance says
+    so (``merged_outside_at``, the card) and an event records it. True when it was."""
+    with transaction.atomic():
+        instance = Instance.objects.select_for_update().select_related("project").filter(pk=instance_id).first()
+        if instance is None or not instance.issue_key or instance.merged_outside_at is not None:
+            return False
+        for status, merged in instance.project.landings.filter(issue_key=instance.issue_key) \
+                .values_list("status", "merged"):
+            if status in ("running", "done") or merged:  # a queued one hasn't merged anything yet
+                return False
+        instance.merged_outside_at = timezone.now()
+        instance.save(update_fields=["merged_outside_at"])
+        emit("instance.merged_outside", instance, {"key": instance.issue_key, "reason": reason})
+    return True
 
 
 # --- what an issue allows -----------------------------------------------------------------------
@@ -334,8 +359,9 @@ def note_held(landing_ids: list[int]) -> int:
     return liveness.note_held(Landing, landing_ids)
 
 
-def queue_landing(instance: Instance, *, by: str) -> Landing:
-    """A queued landing of ``instance``'s issue, or :class:`LandingRefused`."""
+def queue_landing(instance: Instance, *, by: str, policy: dict | None = None) -> Landing:
+    """A queued landing of ``instance``'s issue, or :class:`LandingRefused`. ``policy``: an agent's merge by policy,
+    what ``core.merge_policy`` checked (JSW-44), kept on the row, named in its event and in a comment on each PR."""
     moved = ""
     review = latest_review(instance)
     if review is not None and review.outcome == "approved" and review.heads and not instance.retired \
@@ -361,8 +387,11 @@ def queue_landing(instance: Instance, *, by: str) -> Landing:
         ahead = list(project.landings.filter(status__in=LIVE).order_by("created").values_list("issue_key", flat=True))
         landing = Landing.objects.create(project=project, instance=instance, issue_key=instance.issue_key,
                                          worktree_path=instance.worktree_path, branch=instance.branch,
-                                         requested_by=by[:40])
-        emit("landing.queued", landing, {"key": landing.issue_key, "by": by, "after": ahead})
+                                         requested_by=by[:40], policy=policy or {})
+        queued = {"key": landing.issue_key, "by": by, "after": ahead}
+        if policy:
+            queued["policy"] = policy
+        emit("landing.queued", landing, queued)
     return landing
 
 
@@ -428,15 +457,37 @@ class _Progress:
 
 
 def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> None:
-    """Merge the PR of ``row``; with ``head``, only while the PR's head is that commit (the one reviewed, JSW-33)."""
+    """Merge the PR of ``row``; with ``head``, only while the PR's head is that commit (the one reviewed, JSW-33).
+
+    ``JSW_LANDING`` is set for this one subprocess (JSW-44): the plugin's ``gh.sh`` refuses ``pr merge`` without it, so
+    only the landing queue merges. A merge by policy (``landing.policy``) merges only while the merge setting still
+    allows it (read again under the row's lock), never into the production branch, and says on the PR who asked and
+    what was checked."""
     slug, n = row["slug"], row["number"]
+    if landing.policy:
+        from .merge_policy import production_branch, setting_refusal
+
+        if why := setting_refusal(landing.pk):  # the setting, read again under the row's lock: it may have changed
+            progress.step("merge", f"{slug}#{n}: {why}", ok=False)
+            raise LandingError(f"not merged: {why}")
+        if row["base"] == production_branch(landing.project):
+            progress.step("merge", f"{slug}#{n}: its base is {row['base']}", ok=False)
+            raise LandingError(f"not merged: {slug}#{n} targets {row['base']}, and into {row['base']} it is always "
+                               "the human, never a merge by policy")
     pin = ["--match-head-commit", head] if head else []
-    code, out, err = gh(landing.project, "pr", "merge", str(n), "-R", slug, "--merge", *pin)
+    code, out, err = gh(landing.project, "pr", "merge", str(n), "-R", slug, "--merge", *pin,
+                        env={"JSW_LANDING": str(landing.pk)})
     if code != 0:
         progress.step("merge", f"{slug}#{n}: {_said(code, out, err)}", ok=False)
         raise LandingError(f"gh pr merge {slug}#{n} failed: {_said(code, out, err)}")
     progress.merged.append(row["url"] or f"{slug}#{n}")
     progress.step("merge", f"{slug}#{n} merged into {row['base']}")
+    if landing.policy.get("summary"):
+        body = f"{landing.policy['summary']} (landing {landing.pk}, jira-sdlc-web)"
+        code, out, err = gh(landing.project, "pr", "comment", str(n), "-R", slug, "--body", body)
+        # The PR has merged: a comment that couldn't be posted is said, never a failed landing.
+        progress.step("comment", f"{slug}#{n}: {'the record posted' if code == 0 else _said(code, out, err)}",
+                      ok=code == 0)
 
 
 def wait_run(run: Run, beat) -> Run:

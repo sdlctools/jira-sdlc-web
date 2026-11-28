@@ -1,7 +1,7 @@
 r"""The read API. Reads are open (the stack binds to 127.0.0.1); every write asks the actor model
 (``core.actors.actor_allows``, JSW-41): "staff" below is a staff session, or an agent's token with the scope named in
-its docstring's table (``run``, ``sync``, ``command``, ``plan``; a landing, the merge screen, grants, tool rules,
-profiles and an issue's approval stay the user's). Onboarding's are in ``setup_views``.
+its docstring's table (``run``, ``sync``, ``command``, ``plan``, ``merge`` by policy; the Merge button's landing, the
+merge screen, grants, tool rules, profiles and an issue's approval stay the user's). Onboarding's are in ``setup_views``.
 
 | endpoint | who | what |
 | -- | -- | -- |
@@ -23,6 +23,7 @@ profiles and an issue's approval stay the user's). Onboarding's are in ``setup_v
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
 | ``POST projects/<slug>/issues/<KEY>/review/approve/`` | staff | post the approval comment (information only: it gates nothing): 201, or 200 when approved already |
 | ``GET/PUT projects/<slug>/profiles/`` ``{role: profile id \| null}`` | anyone / staff | the project's default worker profile per role, and every profile (JSW-20); set the roles named |
+| ``POST issues/<KEY>/merge/`` ``{instance?}`` | an agent with ``merge`` / staff | merge by policy (JSW-44, ``core.merge_policy``): an agent's merge under the project's setting, every condition checked, then the landing queued: 201 with the landing, 409 naming the condition that failed (404 without a live worktree); a staff session's is its Merge button's |
 | ``GET issues/<KEY>/work/`` ``?instance=<id>`` | anyone | an issue's work in one read (JSW-23): the issue, its project, its instances, its runs by kind (by key, with or without an instance), its landings and conversations; only the instance shown (the newest, or ``instance``) reads git |
 | ``GET active/`` | anyone | every project's issues in flight, grouped: waiting on you, running, the rest (JSW-23) |
 | ``GET resources/`` | anyone | every project's resources.conf and the plugin's check of it, with its claimed N's ports (slice 5c) |
@@ -45,12 +46,12 @@ from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .backlog_views import ProjectBacklogActions
 from .auth_views import CsrfErrorMixin
-from .actors import AUTH, actor_allows, actor_name
+from .actors import AUTH, actor_allows, actor_name, actor_of
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
-from . import conflicts, events, grants, merge_screen, resolutions, tool_rules
-from .issue_work import active_issues, issue_work
+from . import conflicts, events, grants, merge_policy, merge_screen, resolutions, tool_rules
+from .issue_work import active_issues, issue_work, project_of
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
 from . import profiles
@@ -321,7 +322,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         try:
             grant = grants.set_grant(project, scope=str(body.get("scope") or ""), level=str(body.get("level") or ""),
                                      issue_key=str(body.get("issue_key") or ""), allow=body.get("allow", True),
-                                     by=actor_name(request), expires_at=body.get("expires_at"))
+                                     by=actor_name(request), expires_at=body.get("expires_at"), value=body.get("value"))
         except grants.GrantRefused as exc:
             return Response({"error": str(exc)}, status=400)
         return Response({"grant": grants.payload(grant),
@@ -420,6 +421,29 @@ class ResourcesView(CsrfErrorMixin, APIView):
         by = actor_name(request)
         asked = [p.slug for p in Project.objects.order_by("slug") if conf_path(p) and request_refresh(p, by=by)]
         return Response({**workspace_payload(), "asked": asked}, status=202)
+
+
+class IssueMergeView(CsrfErrorMixin, APIView):
+    """Merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/`` ``{instance?}``."""
+
+    authentication_classes = AUTH
+
+    def post(self, request, key):
+        if (refused := actor_allows(request, "merge", key)) is not None:
+            return refused
+        body = request.data if isinstance(request.data, dict) else {}
+        raw = body.get("instance")
+        if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+            return Response({"error": "instance must be an instance id"}, status=400)
+        project = project_of(key)
+        if project is None:
+            return Response({"error": f"nothing here names {key}"}, status=404)
+        try:
+            instance = merge_policy.find_instance(project, key, raw)
+            queued = merge_policy.merge(instance, by=actor_name(request), agent=actor_of(request).agent)
+        except merge_policy.MergeRefused as exc:
+            return Response({"error": str(exc)}, status=exc.status)
+        return Response(landing_payload(queued), status=201)
 
 
 class IssueWorkView(APIView):

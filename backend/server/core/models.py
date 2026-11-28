@@ -159,6 +159,10 @@ class Instance(models.Model):
     # The gate's ``sensitive=`` with a ``conflict`` (JSW-33): the conflicted files a human resolves, grant or not
     # (``<repo>:<path>``; the plugin's reading, recipes aside). Empty for any other phase.
     gate_sensitive = models.JSONField(default=list, blank=True, help_text="repos.sh gate's sensitive= when last read")
+    # The gate started reading ``merged`` with no landing of the app's behind it (JSW-44): a PR merged by hand on
+    # GitHub, or by a session's own ``gh``, outside the landing queue. Cleared once the gate reads anything else.
+    merged_outside_at = models.DateTimeField(null=True, blank=True,
+                                             help_text="the gate read merged and no landing merged it")
     # ``repos.sh conflicts``'s last answer here (JSW-32): ``[{repo, against, result, files, reason, base, key}]``.
     merge_conflicts = models.JSONField(default=list, blank=True, help_text="repos.sh conflicts' rows when last read")
     merge_error = models.CharField(max_length=500, blank=True, help_text="why repos.sh conflicts couldn't be read")
@@ -701,6 +705,9 @@ class Landing(models.Model):
     ``paused`` (JSW-33): it met the merge-conflict pause (the gate's ``conflict``) and waits for the conflict's
     resolution and its review, ``error`` saying why; no Dagster run holds it, so ``core.liveness`` never expires it.
     Once the resolution review approves, a new landing (``resumes`` this one) is queued and this one is ``resumed``.
+
+    ``policy`` (JSW-44): an agent's merge by policy (``core.merge_policy``): who asked, the setting it went under and
+    what was checked (``summary``, said in a comment on each PR it merges). Empty for a staff session's Merge.
     """
 
     STATUSES = [*Run.STATUSES, ("paused", "paused"), ("resumed", "resumed")]
@@ -726,6 +733,8 @@ class Landing(models.Model):
     error = models.TextField(blank=True)
     resumes = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True, related_name="resumed_by",
                                 help_text="the paused landing this one carries on, after a conflict's resolution")
+    policy = models.JSONField(default=dict, blank=True,
+                              help_text="merge by policy (JSW-44): the agent that asked, the setting and what was checked")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -738,14 +747,15 @@ class Landing(models.Model):
 class Grant(models.Model):
     """A standing answer to one of the app's own questions, set by a staff user (JSW-33; ``core.grants``).
 
-    ``scope`` is what it answers: ``resolve-conflicts`` (start the resolver on a merge-conflict pause without asking)
-    is the only one settable today; A0's later scopes (``answer-recommended``, ``merge``, ``done``, ``wipe``:
-    ``backlog/agent-interface.md``) are more values of the same field, so the scopes live in ``core.grants.SCOPES``,
-    never as the field's choices. ``level`` is ``project`` (the default) or ``issue`` (``issue_key``), which overrides
+    ``scope`` is what it answers: ``resolve-conflicts`` (start the resolver on a merge-conflict pause without asking),
+    ``done`` and ``wipe`` (an agent may mark the issue Done or wipe its instance, JSW-41) and ``merge`` (who merges into
+    the base, JSW-44) are settable; ``answer-recommended`` (``backlog/agent-interface.md``) not yet. They are values of
+    the same field, so the scopes live in ``core.grants.SCOPES`` (``SETTABLE``), never as the field's choices. ``level`` is ``project`` (the default) or ``issue`` (``issue_key``), which overrides
     it either way: ``allow`` false is a deny. A grant is never deleted or edited: setting one clears the one it
     replaces, and a cleared (``cleared_at``) or expired (``expires_at`` past) grant is kept for the record and never
     read as granted. A grant answers only the app's question: Claude Code's permission asks inside a run stay the
-    user's click.
+    user's click. ``value`` is what an allow allows where a scope has a choice: ``merge``'s policy (JSW-44,
+    ``approved-green`` or ``approved``; a deny, or no grant, is "You merge"); empty for every other scope.
     """
 
     LEVELS = [("project", "project"), ("issue", "issue")]
@@ -755,6 +765,8 @@ class Grant(models.Model):
     level = models.CharField(max_length=10, choices=LEVELS)
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an issue-level grant is for")
     allow = models.BooleanField(default=True, help_text="false: a deny, which overrides an allow above it")
+    value = models.CharField(max_length=20, blank=True,
+                             help_text="what an allow allows, for a scope with a choice: merge's policy (JSW-44)")
     set_by = models.CharField(max_length=40)
     set_at = models.DateTimeField()
     expires_at = models.DateTimeField(null=True, blank=True)

@@ -96,7 +96,7 @@ def test_an_issue_grant_overrides_the_project_both_ways_and_expired_or_cleared_i
 @pytest.mark.django_db
 def test_grants_refuse_what_isnt_settable_and_the_api_is_staffs(project, staff):  # noqa: F811
     with pytest.raises(grants.GrantRefused, match="can't be granted yet"):
-        grants.set_grant(project, scope="merge", level="project", by="admin")  # an A0 scope: known, not settable
+        grants.set_grant(project, scope="answer-recommended", level="project", by="admin")  # known, not settable
     with pytest.raises(grants.GrantRefused, match="scope must be one of"):
         grants.set_grant(project, scope="anything", level="project", by="admin")
     with pytest.raises(grants.GrantRefused, match="needs its issue_key"):

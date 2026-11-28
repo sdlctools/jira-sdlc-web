@@ -16,7 +16,7 @@ export const baseRow = (over: Partial<MergeConflicts["base"][number]>): MergeCon
 
 /** A grant in force (JSW-33): the project's, allowing. */
 export const grant = (over: Partial<Grant>): Grant => ({
-  id: 1, scope: "resolve-conflicts", level: "project", issue_key: "", allow: true, set_by: "ada", set_at: "2026-11-27T10:00:00Z",
+  id: 1, scope: "resolve-conflicts", level: "project", issue_key: "", allow: true, value: "", set_by: "ada", set_at: "2026-11-27T10:00:00Z",
   expires_at: null, cleared_by: "", cleared_at: null, state: "active", ...over,
 });
 
@@ -27,16 +27,28 @@ export const resolution = (over: Partial<Resolution>): Resolution => ({
   created: "2026-11-27T10:00:00Z", finished: null, screen: false, pushed: false, ...over,
 });
 
-/** `GET projects/<slug>/grants/` (JSW-33): the one settable scope, each level's grant, what resolves, the history. */
+/** A merge setting (JSW-44): the project's, letting agents merge when approved and green. */
+export const mergeGrant = (over: Partial<Grant>): Grant => grant({ id: 20, scope: "merge", value: "approved-green", ...over });
+
+/** `GET projects/<slug>/grants/` (JSW-33): the merge-conflict scope, each level's grant, what resolves, the history;
+ * and the merge setting (JSW-44), none unless `merge` says. */
 export const grantsPayload = (
-  over: { project?: Grant | null; issue?: Grant | null; effective?: Grant | null; history?: Grant[] } = {},
+  over: {
+    project?: Grant | null; issue?: Grant | null; effective?: Grant | null; history?: Grant[];
+    merge?: { project?: Grant | null; issue?: Grant | null; effective?: Grant | null };
+  } = {},
 ): GrantsPayload => {
   const project = over.project ?? null;
   const issue = over.issue ?? null;
+  const merge = { project: over.merge?.project ?? null, issue: over.merge?.issue ?? null };
   return {
-    scopes: [{ scope: "resolve-conflicts", project, issue, effective: over.effective !== undefined ? over.effective : issue ?? project }],
-    settable: ["resolve-conflicts"],
+    scopes: [
+      { scope: "resolve-conflicts", project, issue, effective: over.effective !== undefined ? over.effective : issue ?? project },
+      { scope: "merge", ...merge, effective: over.merge?.effective !== undefined ? over.merge.effective : merge.issue ?? merge.project },
+    ],
+    settable: ["resolve-conflicts", "merge"],
     levels: ["project", "issue"],
     history: over.history ?? [issue, project].filter((g): g is Grant => g !== null),
+    merge_policies: ["approved-green", "approved"],
   };
 };

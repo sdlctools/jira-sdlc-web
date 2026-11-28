@@ -35,7 +35,8 @@ home = os.environ["HOME"]
 d = os.path.join(home, "gh")
 args = sys.argv[1:]
 with open(os.path.join(d, "log"), "a") as log:
-    log.write(" ".join(args) + (" token" if os.environ.get("GH_TOKEN") else " NO-TOKEN") + "\n")
+    log.write(" ".join(args) + (" token" if os.environ.get("GH_TOKEN") else " NO-TOKEN")
+              + (f" landing={os.environ['JSW_LANDING']}" if os.environ.get("JSW_LANDING") else "") + "\n")
 state_path = os.path.join(d, "state.json")
 state = json.load(open(state_path)) if os.path.exists(state_path) else {}
 def flag(name):
@@ -56,6 +57,10 @@ if args[:2] == ["pr", "merge"]:
         sys.exit(1)
     state[f"{slug}#{n}"] = "MERGED"
     json.dump(state, open(state_path, "w"))
+    sys.exit(0)
+if args[:2] == ["pr", "comment"]:  # merge by policy's record on the PR (JSW-44)
+    if os.path.exists(os.path.join(d, "fail-comment")):
+        sys.exit("GraphQL: Resource not accessible by personal access token (addComment)")
     sys.exit(0)
 if args[:2] == ["pr", "checks"]:  # the PAT can't read check runs: the app must never ask (JSW-28)
     sys.stderr.write("GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)\n")
@@ -220,6 +225,9 @@ def test_an_approved_issue_is_merged_with_a_merge_commit_and_its_steps_are_recor
     assert landing.tips == [{"repo": ".", "slug": "o/app", "base": "development", "sha": "a" * 40}]
     log = (gh / "log").read_text()
     assert "pr merge 11 -R o/app --merge token" in log and "NO-TOKEN" not in log  # gh.sh gave it the PAT
+    # JSW_LANDING for its merge only (JSW-44): gh.sh refuses pr merge without it; no other call has it.
+    assert f"pr merge 11 -R o/app --merge token landing={landing.pk}" in log
+    assert [line for line in log.splitlines() if "landing=" in line and not line.startswith("pr merge")] == []
     # Each step is an event too (JSW-42): the tab follows the landing as it goes.
     assert [e.type for e in Event.objects.filter(subject_type="Landing")] == [
         "landing.queued", "landing.started", *["landing.step"] * 4, "landing.finished"]

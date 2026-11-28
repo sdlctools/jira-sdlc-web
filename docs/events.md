@@ -99,22 +99,23 @@ A run of the executor, the reviewer or the assigner is `run.*`; a Setup tab step
 | `instances.refreshed` | Project | `instances` (how many were read), `changed` (how many rows changed state): the refresh asked for is done, its resources check too |
 | `instance.state` | Instance | `key`, `n`, `from`, `to` (its state before and after: `running`, `stopped`, …; `from` null for a new row) |
 | `instance.gone` | Instance | `key`, `n`, `path`; `wiped_by` when a wipe retired it |
+| `instance.merged_outside` | Instance | `key`, `reason` (the gate's): the gate started reading `merged` and no landing of the app merged it, by hand on GitHub or a session's own `gh` (JSW-44) |
 | `instance_op.queued` | InstanceOp | `action` (`start` / `stop` / `teardown` / `wipe`), `key`, `n`, `by` |
 | `instance_op.started` | InstanceOp | `action` |
 | `instance_op.finished` | InstanceOp | `action`, `status`, `error`; `left` (what a wipe left behind); `lost: true` when liveness finished it, `copied: true` from a copied database |
-| `landing.queued` | Landing | `key`, `by`; `after` (the landings ahead of it) or `resumes` (the paused landing it carries on) |
+| `landing.queued` | Landing | `key`, `by`; `after` (the landings ahead of it) or `resumes` (the paused landing it carries on); `policy` for an agent's merge by policy (JSW-44): `by`, `policy` (`approved-green` / `approved`), `grant`, `from` (`project` / `issue`), `review_run`, `phase`, `prs` (`slug`, `number`, `base`, `head`), `checks_green`, `summary` (what its PR comments say) |
 | `landing.started` | Landing | `key` |
-| `landing.step` | Landing | `key`, `step` (`merge`, `review`, `gate`, `tip`, `conflicts`, `paused`), `ok` |
+| `landing.step` | Landing | `key`, `step` (`merge`, `review`, `gate`, `tip`, `conflicts`, `paused`; `comment`, a merge by policy's record on the PR), `ok` |
 | `landing.paused` | Landing | `key`, `status`, `error` (why), `merged` |
 | `landing.resumed` | Landing | `key`, `by` (the new landing's id), `resolution` |
 | `landing.finished` | Landing | `key`, `status`, `error`, `merged` (the PRs it merged); `lost: true` when liveness finished it |
-| `landing.cancelled` | Landing | `key`, `by` |
+| `landing.cancelled` | Landing | `key`, `by`; `resolution` when a merge by policy paused on a conflict isn't carried on (`by` is `resolution`) |
 | `resolution.started` | Resolution | `key`, `by`; `run`, `grant`, `sensitive` (the agent's), `screen: true` (the merge screen's), `again` (a review asked again) |
 | `resolution.pushed` | Resolution | `key`, `by`, `commits` (each repo's commit) |
 | `resolution.reviewing` | Resolution | `key`, `run` (the resolution review) |
 | `resolution.finished` | Resolution | `key`, `status` (`approved` / `failed` / `abandoned`), `error` or `by` |
-| `grant.set` | Grant | `scope`, `level`, `key`, `allow`, `by` |
-| `grant.cleared` | Grant | `scope`, `level`, `key`, `allow`, `by`; `replaced_by` when a new grant took its place |
+| `grant.set` | Grant | `scope`, `level`, `key`, `allow`, `value` (`merge`'s policy, else `""`), `by` |
+| `grant.cleared` | Grant | `scope`, `level`, `key`, `allow`, `value`, `by`; `replaced_by` when a new grant took its place |
 | `tool_rule.set` | ToolRule | `rule`, `level`, `key`, `allow`, `by`, `ask` (the ask it was allowed from, or null) |
 | `tool_rule.cleared` | ToolRule | `rule`, `level`, `key`, `allow`, `by`; `replaced_by` |
 

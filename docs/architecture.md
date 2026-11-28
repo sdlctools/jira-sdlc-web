@@ -54,7 +54,7 @@ pipelines.
    question cards need too, `merge`), a manager only on its lane's issues
    (a run without an issue is never "any issue"), `done` and `wipe`
    only with the user's grant, and never an issue's approval, a permission
-   card, a landing (until JSW-44), the merge screen, grants or settings. `by`
+   card, the Merge button's landing (an agent merges by policy, JSW-44), the merge screen, grants or settings. `by`
    on every row and event is `actor_name(request)`: `manager-2 for admin`. A
    revoked or expired token is a 401 on any endpoint.
 
@@ -101,15 +101,15 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
-| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32), the gate's `sensitive=` with a `conflict` (`gate_sensitive`, JSW-33) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
+| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32), the gate's `sensitive=` with a `conflict` (`gate_sensitive`, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42) | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile`, `ProjectProfile` | `name`, `model`, `effort`, `note`, `retired`; `project`, `role`, `profile` | workspace-level worker profiles and a project's default per role (JSW-20, §6 *Profiles*) |
-| `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes` | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
+| `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes`, `policy` (an agent's merge by policy: who, the setting, what was checked; JSW-44) | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
 | `ModelPrice`, `CostSetting` | `model`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output` (per MTok), `updated_by`; one row: `window_k_usd` (K), `resume_short_max_tokens`, `resume_long_max_tokens` (the badge's session sizes) | the prices that make a run's tokens API-equivalent dollars, and K, dollars per 1% of the 5-hour window (JSW-38, §6 *Costs*) |
 | `AgentSession`, `LeadSeat` | `label`, `role` (`lead` / `manager`), `lane` (issue keys), `scopes`, `user` (whom it acts for), `expires_at`, `code_hash` / `code_expires_at` / `exchanged_at`, `token_hash`, `revoked_at` / `revoked_by`, `last_call_at` / `last_call`; one row: `session` (null = the user's), `taken_by`, `taken_at` | a coding assistant's identity and what it may do (JSW-41, §2 principle 7); the lead seat says who may plan |
-| `Grant` | `project`, `scope` (`resolve-conflicts`, `done`, `wipe`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
+| `Grant` | `project`, `scope` (`resolve-conflicts`, `done`, `wipe`, `merge`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `value` (`merge`'s policy, JSW-44), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
 | `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`; `abandoned`, JSW-34), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error`, `screen` (the merge screen's session: heads before, each repo's base and files, when pushed; JSW-34) | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
 | `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep and every read for a run that ended unseen; a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
@@ -229,6 +229,24 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   round of a landing; never on a poll, it calls GitHub), and a `merged` read since the worktree's latest run means
   the PRs landed, through the app or by hand on GitHub: no Merge is offered (a landing is refused with that reason),
   and the issue isn't "approved, not merged yet".
+- **Merge by policy** (JSW-44, `core/merge_policy.py`): an agent with the `merge` scope asks `POST issues/<KEY>/merge/`
+  (`jsw merge`). The project's setting, on the Setup tab beside the grants, is the `merge` grant with a value: **You
+  merge** (the default: no grant, or a deny), **Agents, when approved and checks are green** (`approved-green`), or
+  **Agents, when approved** (`approved`, a project without CI); an issue's setting overrides it either way. Into the
+  production branch it is always the human: not a setting. The app checks, and refuses naming the first that fails:
+  the setting, the landing's own conditions (`landing.refusal`), the gate read now (never `conflict`), each open PR's
+  base (the base branch or the issue's parent branch, never production), each PR's head against the approval's
+  `Run.heads`, and with `approved-green` each PR's CI (at least one check, none failing or pending). Then it queues
+  the Merge button's landing, with what was checked as `Landing.policy`: the `landing.queued` event and a comment on
+  each PR it merges say who and what ("merged by manager-2 for admin under agents when approved and green: APPROVED
+  at `cd09f85`, 3 checks green"). A policy landing paused on a conflict is cancelled, not carried on, once the
+  resolution is approved: its checks were of the old head. A staff session's call queues the Merge button's landing,
+  under no setting. **Only the landing queue merges**: the landing runs `gh.sh pr merge` with `JSW_LANDING=<landing
+  id>` for that subprocess only, and the plugin's `gh.sh` refuses `pr merge` without it (exit 5, "merges go through the
+  app (jsw merge)"), so a run's own merge is refused; the threat model is mistakes, not a hostile agent. When the gate
+  starts reading `merged` for an issue no landing merged (none running or done, none that merged a PR), the instance
+  keeps `merged_outside_at` and an `instance.merged_outside` event is emitted: the merge panel's card **Merged outside
+  the app**, until the gate reads anything else.
 - **The merge-conflict pause** (JSW-32, `core/conflicts.py`; part A of three, B and C add the agent's resolution and a
   three-way merge screen): a merge conflict is a state of the issue's flow that pauses it, and the plugin decides it.
   `repos.sh conflicts` dry-runs each live issue branch's merge (`git merge-tree`, no GitHub API) with its base and
@@ -311,8 +329,9 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   reads what came since the approval (`repos.sh since`): only conflict-resolving merges and clean base merges get the
   resolution review; any other commit, a rebase or a force push gets a full one.
 - **Grants** (JSW-33, `core/grants.py`): standing answers to the app's own questions, per project, overridden per
-  issue either way (a grant allows or denies). `resolve-conflicts` is the only settable scope; A0's later ones
-  (`answer-recommended`, `merge`, `done`, `wipe`) are values of the same `scope`, not a new shape. Resolution: the
+  issue either way (a grant allows or denies). `resolve-conflicts`, `done`, `wipe` and `merge` are settable
+  (`answer-recommended` not yet), values of the same `scope`, not a new shape; `merge`'s allow carries its policy in
+  `value` (JSW-44, above). Resolution: the
   issue's grant, else the project's, else none; an expired or cleared one is none, and kept for the record. Every set
   and clear emits an event (`grant.set`, `grant.cleared`). Staff set and clear them on the project's Setup tab and on
   the issue view, which show who set each and when. A grant answers only the app's question: Claude Code's
