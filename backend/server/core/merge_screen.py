@@ -423,11 +423,31 @@ def write_file(instance: Instance, repo: str, file: str, text: str, *, by: str) 
 # --- save and abandon -------------------------------------------------------------------------------
 
 
+def _oid(path: str, rev: str) -> str:
+    code, out, _ = _git(path, "rev-parse", "-q", "--verify", rev)
+    return out.strip() if code == 0 else ""
+
+
+def kept(path: str, file: str, branch: str, base: str) -> str:
+    """What the staged result of ``file`` kept, for the merge's message (the resolution review reads it): this
+    branch's side, the base's, neither (deleted), or an edit (both sides, or new text). By object id, so a binary
+    file or a member pointer resolved in the worktree reads the same."""
+    staged = _oid(path, f":0:{file}")
+    if not staged:
+        return "deleted"
+    if staged == _oid(path, f"HEAD:{file}"):
+        return f"kept ours ({branch})"
+    if staged == _oid(path, f"MERGE_HEAD:{file}"):
+        return f"kept theirs (origin/{base})"
+    return "edited: both sides combined, or new text"
+
+
 def _commit(instance: Instance, res: Resolution, repo: str, entry: dict, by: str) -> str:
     path = _dir(instance, repo)
     files = sorted(entry.get("files", {}))
-    message = COMMIT_MESSAGE.format(key=instance.issue_key, base=entry.get("base") or "the base", n=len(files), by=by,
-                                    res=res.pk, files="".join(f"- {f}\n" for f in files))
+    base = entry.get("base") or "the base"
+    lines = "".join(f"- {f}: {kept(path, f, instance.branch, base)}\n" for f in files)
+    message = COMMIT_MESSAGE.format(key=instance.issue_key, base=base, n=len(files), by=by, res=res.pk, files=lines)
     code, out, err = _commit_with_message(path, message)
     if code != 0:
         raise MergeFailed(f"the commit in {'the root' if repo == '.' else repo} failed: {_said(code, out, err)}")

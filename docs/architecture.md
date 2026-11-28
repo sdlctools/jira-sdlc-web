@@ -220,7 +220,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   Hebrew page. Saving a file writes it and stages it (`git add`); one with a marker left is refused. A binary file, a
   member pointer, a symlink, a file deleted on one side or one over 512 KB isn't shown: the screen says so and points
   to the worktree, and git's own reading (unmerged or not) is what counts. **Save the merge and push** commits each
-  repo's merge (members first; its message names the user and the screen and carries no `Conflict-Resolved:`
+  repo's merge (members first; its message names the user and the screen, says per file what was kept (ours, theirs,
+  or an edit) for the resolution review, and carries no `Conflict-Resolved:`
   trailer, so `repos.sh resolutions` reads it as `by=hand`), runs `sync` again while a member conflicted (the next
   member may conflict: the screen shows it), then `repos.sh push` (members first, the root last), then reads the gate.
   The app never un-pauses on its own reading: once the gate stops reading `conflict`, `gate_moved` turns the session

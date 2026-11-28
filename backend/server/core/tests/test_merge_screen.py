@@ -158,6 +158,9 @@ def test_a_conflict_resolved_on_the_screen_is_committed_pushed_and_its_review_ru
     message = _out(wt, "log", "-1", "--format=%B")
     assert message.startswith("DEM-1 merge development: resolve 2 conflicted file(s) on the merge screen")
     assert "Resolved by ada on the web app's three-way merge screen" in message and "Conflict-Resolved:" not in message
+    # Per file, what was kept: the reviewer reads a deliberate choice from it (the live check's review asked for it).
+    assert "- a.txt: edited: both sides combined, or new text" in message
+    assert "- bin.dat: kept theirs (origin/development)" in message
     assert not merge_screen.mid_merge(str(wt))
 
     # The gate lifted (the plugin's reading, not the app's): the session is now its resolution review.
@@ -179,6 +182,7 @@ def test_the_base_moving_again_before_the_push_keeps_the_session_and_merges_agai
     merge_screen.open_screen(screen, by="ada")
     _git(wt, "checkout", "--ours", "a.txt", "bin.dat")
     _git(wt, "add", "a.txt", "bin.dat")
+    assert merge_screen.kept(str(wt), "a.txt", "feature/DEM-1-a", "development") == "kept ours (feature/DEM-1-a)"
     (repo / "c.txt").write_text("the base moved again\n")
     _commit_all(repo, "DEM-3: land another change")
     _git(repo, "push", "-q", "origin", "development")
