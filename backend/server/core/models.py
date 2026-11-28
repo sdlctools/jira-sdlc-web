@@ -846,6 +846,103 @@ class RunAsk(models.Model):
         return self.setup_run.project_id
 
 
+class BacklogItem(models.Model):
+    """A finding or a request, before anything reaches Jira (JSW-35, ``core.backlog``): the app's own intake data.
+
+    An item isn't an issue: its ``status`` ends at ``planned`` (``issue_keys``, the issues its request's assigner run
+    created), and whether those issues are done is read from ``JiraIssue`` on display, never stored here. ``new`` →
+    ``triaged`` → ``in_request`` (``request``, its current one) → ``planned``; or ``merged`` (``merged_into``) or
+    ``rejected`` (``reject_reason``), which ``reopen`` takes back to ``new``. ``by`` is who added it as they said it (a
+    user's name, a session's label); ``user`` the signed-in user who added it from the web, who may edit it while it
+    is ``new`` (null for one added by ``manage.py backlog``). ``refs`` are free references: issue keys, PR URLs,
+    backlog doc paths.
+    """
+
+    STATUSES = [("new", "new"), ("triaged", "triaged"), ("in_request", "in request"), ("planned", "planned"),
+                ("merged", "merged"), ("rejected", "rejected")]
+    URGENCIES = [("now", "now"), ("soon", "soon"), ("later", "later")]
+    IMPACTS = [("high", "high"), ("medium", "medium"), ("low", "low")]
+    # lead and manager: the agent seats to come (backlog/agent-team.md).
+    SOURCES = [("human", "human"), ("session", "session"), ("run", "run"), ("review", "review"), ("lead", "lead"),
+               ("manager", "manager")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="backlog_items")
+    title = models.CharField(max_length=300)
+    what = models.TextField(blank=True, help_text="Markdown")
+    why = models.TextField(blank=True, help_text="Markdown")
+    urgency = models.CharField(max_length=10, choices=URGENCIES, default="soon")
+    impact = models.CharField(max_length=10, choices=IMPACTS, default="medium")
+    source = models.CharField(max_length=10, choices=SOURCES, default="human")
+    by = models.CharField(max_length=100)
+    user = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                             help_text="the signed-in user who added it from the web")
+    run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True, related_name="backlog_items",
+                            help_text="the run it came from, if any")
+    refs = models.JSONField(default=list, blank=True, help_text="issue keys, PR URLs, backlog doc paths")
+    status = models.CharField(max_length=20, choices=STATUSES, default="new")
+    merged_into = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name="merged_items")
+    request = models.ForeignKey("BacklogRequest", on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name="current_items", help_text="its current request")
+    issue_keys = models.JSONField(default=list, blank=True, help_text="the issues its request was planned as")
+    reject_reason = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["project", "-created", "-pk"]
+        indexes = [models.Index(fields=["project", "status"])]
+
+    def __str__(self):
+        return f"{self.project.slug} backlog item {self.pk} {self.status}"
+
+
+class BacklogRequest(models.Model):
+    """Backlog items combined into one request for the assigner (JSW-35, ``core.backlog``).
+
+    ``draft`` (its title, text and items edited) → ``planning`` (``run``, the assigner run it queued; a question the
+    assigner asked is answered by a revision of that run, which the request follows) → ``planned`` (``issue_keys``,
+    the issues the run created) or ``failed`` (``error``: its items are back to ``triaged``); a draft can be
+    ``discarded`` (its items back to ``triaged`` as well). It keeps its items and their order after it ends
+    (``BacklogRequestItem``), while an item's ``request`` is its current one.
+    """
+
+    STATUSES = [("draft", "draft"), ("planning", "planning"), ("planned", "planned"), ("failed", "failed"),
+                ("discarded", "discarded")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="backlog_requests")
+    title = models.CharField(max_length=300)
+    text = models.TextField(blank=True, help_text="the request for the assigner, Markdown")
+    status = models.CharField(max_length=20, choices=STATUSES, default="draft")
+    items = models.ManyToManyField(BacklogItem, through="BacklogRequestItem", related_name="requests")
+    run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True, related_name="backlog_requests",
+                            help_text="the assigner run it queued; its revisions answer the assigner's questions")
+    issue_keys = models.JSONField(default=list, blank=True, help_text="the issues its run created")
+    error = models.TextField(blank=True)
+    by = models.CharField(max_length=100)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["project", "-created", "-pk"]
+        indexes = [models.Index(fields=["project", "status"])]
+
+    def __str__(self):
+        return f"{self.project.slug} backlog request {self.pk} {self.status}"
+
+
+class BacklogRequestItem(models.Model):
+    """An item of a request, at its place in the order chosen."""
+
+    request = models.ForeignKey(BacklogRequest, on_delete=models.CASCADE, related_name="entries")
+    item = models.ForeignKey(BacklogItem, on_delete=models.CASCADE, related_name="entries")
+    position = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["request", "position"]
+        constraints = [models.UniqueConstraint(fields=["request", "item"], name="backlog_request_item_once")]
+
+
 class Event(models.Model):
     """Append-only outbox of every state change (ControlFreak's, copied at ada8bed).
 

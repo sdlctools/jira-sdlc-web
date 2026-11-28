@@ -265,6 +265,10 @@ def cancel_run(run: Run, *, by: str) -> Run:
         run.save(update_fields=["status", "finished", "error"])
         emit(event(run, "cancelled"), run, {"by": by, "was": was, **({"lost": True, "killed": killed} if dead else {})})
     asks.expire_for_run(run.pk, "run cancelled")
+    if run.kind == "assigner" and run.finished is not None:  # a backlog request it plans moves on (JSW-35)
+        from .backlog import run_ended
+
+        run_ended(run)
     return run
 
 
@@ -411,6 +415,10 @@ def _fail(run: Run, why: str) -> dict:
         emit(event(run, "finished"), run, {"status": run.status, "error": run.error})
     if run.kind in WORKTREE_KINDS:  # a resolver or a resolution review that broke fails its resolution (JSW-33)
         from .resolutions import run_ended
+
+        run_ended(run)
+    elif run.kind == "assigner":  # a backlog request it plans fails (JSW-35)
+        from .backlog import run_ended
 
         run_ended(run)
     return {"run": run.pk, "status": run.status, "outcome": "", "marker": ""}
@@ -614,6 +622,10 @@ def after_run(run: Run) -> None:
         Instance.objects.filter(pk=run.instance_id, state="running").update(urls=urls)
     if run.kind in WORKTREE_KINDS:  # a resolver's or a resolution review's end moves its resolution (JSW-33)
         from .resolutions import run_ended
+
+        run_ended(run)
+    elif run.kind == "assigner":  # with its kept keys: the backlog request it plans moves on (JSW-35)
+        from .backlog import run_ended
 
         run_ended(run)
 

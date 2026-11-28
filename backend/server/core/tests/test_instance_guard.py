@@ -432,6 +432,17 @@ ALLOWED = {
     ("post", "LogoutView.post"): "signs out of the instance's own sessions",
     ("post", "RunAsksView.post"): "a running run's permit server files its ask (token-authenticated): a refused run never runs",
     ("any", "health"): "a function view answering ok to any method, with no database access",
+    # The backlog (JSW-35): rows in the instance's own database; its one way out, Plan it, is guarded.
+    ("post", "ProjectViewSet.backlog_items"): "adds a backlog item: a row in the instance's own database",
+    ("patch", "ProjectViewSet.backlog_item"): "edits a backlog item: a row in the instance's own database",
+    ("post", "ProjectViewSet.backlog_item_triage"): "triages a backlog item: a row in the instance's own database",
+    ("post", "ProjectViewSet.backlog_item_merge"): "merges a backlog item: rows in the instance's own database",
+    ("post", "ProjectViewSet.backlog_item_reject"): "rejects a backlog item: a row in the instance's own database",
+    ("post", "ProjectViewSet.backlog_item_reopen"): "reopens a backlog item: a row in the instance's own database",
+    ("post", "ProjectViewSet.backlog_requests"): "makes a backlog request: rows in the instance's own database",
+    ("patch", "ProjectViewSet.backlog_request"): "edits a draft backlog request: rows in the instance's own database",
+    ("post", "ProjectViewSet.backlog_request_discard"): "discards a draft request: rows in the instance's own database",
+    ("post", "ProjectViewSet.backlog_request_stop"): "stops a planning request: rows in the instance's own database",
 }
 ALLOWED_PREFIXES = {"admin/": "Django's admin: rows in the instance's own database"}
 
@@ -500,6 +511,7 @@ GUARDED = {
     ("patch", "ProjectViewSet.issue_review"): ("projects/demo/issues/DEM-2/review/", {
         "summary": "New", "base": {"summary": "Old", "description": ""}}),
     ("post", "ProjectViewSet.issue_approve"): ("projects/demo/issues/DEM-2/review/approve/", {}),
+    ("post", "ProjectViewSet.backlog_request_plan"): ("projects/demo/backlog/requests/{backlog_request}/plan/", {}),
 }
 
 
@@ -537,8 +549,12 @@ def test_every_guarded_write_route_answers_the_instances_403_on_another_worktree
                                 expires_at=timezone.now() + timedelta(hours=1))
     landing = Landing.objects.create(project=demo, instance=other, issue_key="DEM-2", worktree_path=other.worktree_path,
                                      branch=other.branch, requested_by="main")
+    from core import backlog
+
+    item = backlog.triage(backlog.add(demo, {"title": "A finding"}, by="main"), by="main")
+    backlog_request = backlog.make_request(demo, [item.pk], title="Plan it", by="main")
     ids = {"other": other.pk, "done": done.pk, "running": running.pk, "ask": ask.pk, "landing": landing.pk,
-           "other_repo": str(other_repo)}
+           "other_repo": str(other_repo), "backlog_request": backlog_request.pk}
     be_instance(own.worktree_path, n=own.n)
     counts = {model: model.objects.count() for model in (Event, Run, RunAsk, Landing, InstanceOp, StatusCheck,
                                                           SetupAction, Project)}

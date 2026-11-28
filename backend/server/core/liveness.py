@@ -272,4 +272,8 @@ def sweep(project: Project) -> dict:
         from .resolutions import advance
 
         advance(project)
+    # A planning backlog request whose assigner run ended unseen (lost now, or while the app was down) moves (JSW-35).
+    from .backlog import advance as backlog_advance
+
+    backlog_advance(project)
     return {kind: sorted(pks) for kind, pks in found.items() if pks}
