@@ -7,6 +7,7 @@ A run is never really started here: the tests queue it, then finish it as its sk
 and call ``resolutions.run_ended``, as ``setup_runs.after_run`` does.
 """
 
+import json
 import subprocess
 from datetime import timedelta
 
@@ -16,7 +17,7 @@ from rest_framework.test import APIClient
 
 from core import conflicts, grants, landing as landings, resolutions
 from core.landing import LandingRefused, queue_landing, refusal, run_landing
-from core.models import Event, Grant, Instance, Landing, Run
+from core.models import Event, Grant, Instance, Landing, Resolution, Run
 from core.serializers import InstanceSerializer
 from core.setup_runs import reviewed_heads
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
@@ -256,17 +257,37 @@ def test_a_resolver_that_didnt_resolve_fails_and_the_card_asks_again(project, gh
     assert resolutions.start(one, by="s").status == "resolving"  # asked again, it can start again
     # A resolver that says resolved while the gate still reads conflict fails too.
     res = resolutions.latest(one)
-    _finish(res.resolver_run, outcome="resolved", marker="CONFLICT RESOLVED .@abc")
+    _finish(res.resolver_run, outcome="resolved", marker="CONFLICT RESOLVED .@abc1234")
     res.refresh_from_db()
     assert res.status == "failed" and "still reads conflict" in res.error
 
 
 def test_the_resolvers_marker_is_its_last_line():
-    assert resolutions.resolver_marker("report…\n\nCONFLICT RESOLVED .@abc app@def\n") == (
-        "CONFLICT RESOLVED .@abc app@def", "resolved")
+    full = "f" * 40
+    assert resolutions.resolver_marker(f"report…\n\nCONFLICT RESOLVED .@abc1234 app@{full}\n") == (
+        f"CONFLICT RESOLVED .@abc1234 app@{full}", "resolved")
     assert resolutions.resolver_marker("`CONFLICT NOT RESOLVED: sensitive path .:stack needs a human`") == (
         "CONFLICT NOT RESOLVED: sensitive path .:stack needs a human", "not_resolved")
-    assert resolutions.resolver_marker("CONFLICT RESOLVED .@abc\nthen more text") == ("", "")
+    assert resolutions.resolver_marker("CONFLICT RESOLVED .@abc1234\nthen more text") == ("", "")
+
+
+@pytest.mark.parametrize("line", [
+    "CONFLICT RESOLVED",  # no repo@sha
+    "CONFLICT RESOLVEDX .@abc1234",
+    "CONFLICT RESOLVED: .@abc1234",
+    "CONFLICT RESOLVED .@abc",  # a sha shorter than 7
+    "CONFLICT RESOLVED .@ABC1234",  # not lowercase hex
+    "CONFLICT RESOLVED .@abc1234 and more",
+    "CONFLICT RESOLVED app",
+    "CONFLICT RESOLVED  .@abc1234",  # two spaces
+    "CONFLICT NOT RESOLVED",  # no reason
+    "CONFLICT NOT RESOLVED:",
+    "CONFLICT NOT RESOLVED because",  # no colon
+    "CONFLICT NOT RESOLVEDX: why",
+    "the CONFLICT RESOLVED .@abc1234",
+])
+def test_a_near_miss_is_no_marker(line):
+    assert resolutions.resolver_marker(f"report…\n{line}\n") == ("", "")
 
 
 # --- JSW-32's review findings ---------------------------------------------------------------------------
@@ -308,4 +329,106 @@ def test_an_approval_covers_only_the_branch_tips_its_run_ended_on(project, gh): 
     # A run from before tips were kept is judged as before.
     Run.objects.filter(pk=review.pk).update(heads={})
     assert refusal(one) == ""
+
+
+def _reviewed_tip(one, gh):  # noqa: F811
+    """An approval of the worktree's current commit, its tip kept, the PR's head on GitHub that same commit."""
+    wt = one.worktree_path
+    _git(wt, *GIT, "commit", "-q", "--allow-empty", "-m", "the reviewed tip")
+    _git(wt, "update-ref", f"refs/remotes/origin/{one.branch}", "HEAD")
+    tip = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    review = _approve(one)
+    review.heads = reviewed_heads(review)
+    review.save()
+    _view_head(gh, tip)
+    return review, tip
+
+
+def _view_head(gh, sha):  # noqa: F811
+    (gh / "view-o_app-11.json").write_text(json.dumps({"files": [], "changedFiles": 0, "mergeable": "MERGEABLE",
+                                                       "mergeStateStatus": "CLEAN", "headRefOid": sha}))
+
+
+def _a_push(one):
+    """A commit pushed to origin's branch from elsewhere: the worktree has it, but its ``origin/<branch>`` doesn't."""
+    _git(one.worktree_path, *GIT, "commit", "-q", "--allow-empty", "-m", "pushed by hand, never reviewed")
+    return subprocess.run(["git", "-C", one.worktree_path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+@pytest.mark.django_db
+def test_a_push_not_fetched_yet_is_refused_at_merge_with_the_pr_s_head_on_github(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    assert refusal(one) == ""
+    pushed = _a_push(one)
+    _view_head(gh, pushed)  # GitHub has the push; the worktree's origin/<branch> is still the reviewed tip
+    assert refusal(one) == ""  # what the stale ref shows
+    with pytest.raises(LandingRefused, match=rf"^the PR moved since the approval \(reviewer run {review.pk}\): "
+                                             rf"o/app#11 {tip[:12]}→{pushed[:12]}\. Re-run the reviewer"):
+        queue_landing(one, by="s")
+    assert merge_check_refusal(one).startswith("the PR moved since the approval")
+    assert not Landing.objects.exists()
+
+
+def merge_check_refusal(one):
+    return landings.merge_check(Instance.objects.get(pk=one.pk))["refusal"]
+
+
+@pytest.mark.django_db
+def test_a_push_after_the_landing_was_queued_is_seen_after_the_gate_s_fetch_and_nothing_merges(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    landing = queue_landing(one, by="s")
+    pushed = _a_push(one)
+    _view_head(gh, pushed)
+    (gh / "fetch-DEM-1").write_text(pushed)  # the gate's fetch brings it
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed"
+    assert landing.error.startswith(f"not merged: the branch moved since the approval (reviewer run {review.pk}): the root ")
+    assert _merges(gh) == []
+
+
+@pytest.mark.django_db
+def test_each_merge_is_pinned_to_the_reviewed_head(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    landing = queue_landing(one, by="s")
+    _view_head(gh, _a_push(one))  # pushed after the gate read the branch: only GitHub knows
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed" and "Head branch was modified" in landing.error
+    assert f"pr merge 11 -R o/app --merge --match-head-commit {tip} token" in (gh / "log").read_text()
+    assert json.loads((gh / "state.json").read_text())["o/app#11"] == "OPEN"  # GitHub refused it
+    # Unmoved, it merges, still pinned.
+    _view_head(gh, tip)
+    landing = queue_landing(one, by="s")
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "done", landing.error
+    assert json.loads((gh / "state.json").read_text())["o/app#11"] == "MERGED"
     assert Instance.objects.get(pk=one.pk).gate_sensitive == []
+
+
+@pytest.mark.django_db
+def test_a_review_ending_on_a_resolution_already_ended_resumes_nothing(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    res = Resolution.objects.create(project=project, instance=one, issue_key=one.issue_key,
+                                    worktree_path=one.worktree_path, status="reviewing", by="hand")
+    held = Landing.objects.create(project=project, instance=one, issue_key=one.issue_key,
+                                  worktree_path=one.worktree_path, branch=one.branch, status="paused")
+    review = _approve(one)
+    Resolution.objects.filter(pk=res.pk).update(status="failed")  # ended meanwhile (cancelled, or another caller)
+    resolutions._review_ended(res, review)
+    held.refresh_from_db()
+    assert held.status == "paused" and not Landing.objects.filter(resumes=held).exists()
+    assert not Event.objects.filter(type="resolution.finished").exists()
+    # The one call that makes the transition resumes it.
+    Resolution.objects.filter(pk=res.pk).update(status="reviewing")
+    resolutions._review_ended(res, review)
+    held.refresh_from_db()
+    assert held.status == "resumed" and Landing.objects.filter(resumes=held).count() == 1

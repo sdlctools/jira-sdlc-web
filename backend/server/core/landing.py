@@ -303,6 +303,31 @@ def moved_since(review: Run, instance: Instance) -> list[str]:
             for repo, old in sorted(review.heads.items()) if now.get(repo) and now[repo] != old]
 
 
+def heads_refusal(review: Run | None, prs: list[dict]) -> str:
+    """Why ``prs`` (rows with each PR's ``head`` on GitHub, its ``headRefOid``) can't merge on ``review``'s approval
+    (JSW-33): a PR whose head isn't the tip the review ended on, a push the worktree may not have fetched yet. "" when
+    each matches, and for a run from before tips were kept. A head that couldn't be read is unknown, never a match."""
+    if review is None or review.outcome != "approved" or not review.heads:
+        return ""
+    moved = []
+    for row in prs:
+        old, now = review.heads.get(row["repo"]), str(row.get("head") or "")
+        if old != now:
+            moved.append(f"{row['slug']}#{row['number']} {(old or 'not reviewed')[:12]}→{(now or 'unreadable')[:12]}")
+    if not moved:
+        return ""
+    return (f"the PR moved since the approval (reviewer run {review.pk}): {', '.join(moved)}. Re-run the reviewer "
+            "(a conflict-resolving merge gets the resolution review)")
+
+
+def _pr_heads(instance: Instance) -> list[dict]:
+    """The gate's open PRs (the gate has just fetched each repo's branch, and is kept), each with its head on GitHub."""
+    gate = read_gate(instance.worktree_path, instance.branch)
+    remember_gate(instance.pk, gate)
+    return [{**row, "head": _view(instance.project, row["slug"], row["number"])["head"]}
+            for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
+
+
 def note_held(landing_ids: list[int]) -> int:
     """The sensor found Dagster holding these landings' runs: their queued clock restarts."""
     return liveness.note_held(Landing, landing_ids)
@@ -310,6 +335,16 @@ def note_held(landing_ids: list[int]) -> int:
 
 def queue_landing(instance: Instance, *, by: str) -> Landing:
     """A queued landing of ``instance``'s issue, or :class:`LandingRefused`."""
+    moved = ""
+    review = latest_review(instance)
+    if review is not None and review.outcome == "approved" and review.heads and not instance.retired \
+            and instance.branch and os.path.isdir(instance.worktree_path):
+        # Outside the lock (gh and git): the PRs' heads on GitHub, and the gate's fetch, so ``refusal`` below compares
+        # the approval with the branch as it is, not as it was last fetched (JSW-33).
+        try:
+            moved = heads_refusal(review, _pr_heads(instance))
+        except LandingError as exc:
+            raise LandingRefused(f"the PRs' heads can't be read, so the approval can't be checked: {exc}") from None
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         project = instance.project
@@ -320,7 +355,7 @@ def queue_landing(instance: Instance, *, by: str) -> Landing:
         if (held := project.landings.filter(worktree_path=instance.worktree_path, status="paused").first()) is not None:
             raise LandingRefused(f"a landing of {instance.issue_key} is paused on its merge conflict (landing {held.pk}): "
                                  "it carries on once the resolution review approves")
-        if reason := refusal(instance):
+        if reason := refusal(instance) or moved:
             raise LandingRefused(reason)
         ahead = list(project.landings.filter(status__in=LIVE).order_by("created").values_list("issue_key", flat=True))
         landing = Landing.objects.create(project=project, instance=instance, issue_key=instance.issue_key,
@@ -388,9 +423,11 @@ class _Progress:
             steps=self.steps, merged=self.merged, heartbeat_at=timezone.now())
 
 
-def merge(landing: Landing, row: dict, progress: _Progress) -> None:
+def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> None:
+    """Merge the PR of ``row``; with ``head``, only while the PR's head is that commit (the one reviewed, JSW-33)."""
     slug, n = row["slug"], row["number"]
-    code, out, err = gh(landing.project, "pr", "merge", str(n), "-R", slug, "--merge")
+    pin = ["--match-head-commit", head] if head else []
+    code, out, err = gh(landing.project, "pr", "merge", str(n), "-R", slug, "--merge", *pin)
     if code != 0:
         progress.step("merge", f"{slug}#{n}: {_said(code, out, err)}", ok=False)
         raise LandingError(f"gh pr merge {slug}#{n} failed: {_said(code, out, err)}")
@@ -464,8 +501,18 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         if phase == "review" or (phase == "review-landing" and reviewed):
             if not opens:
                 raise LandingError(f"repos.sh gate reads {phase}, but no PR is open: {reason}")
+            # The gate has just fetched each branch: what held before it read the refs as last fetched, and a push
+            # since shows only now (JSW-33). Then each merge is pinned to the tip the approval ended on.
+            instance.refresh_from_db()
+            if why := refusal(instance):
+                raise LandingError(f"not merged: {why}")
+            approval = latest_review(instance)
+            heads = approval.heads if approval is not None and approval.heads else {}
             for row in opens:
-                merge(landing, row, progress)
+                if heads and row["repo"] not in heads:
+                    raise LandingError(f"not merged: reviewer run {approval.pk} kept no tip for {row['slug']}#"
+                                       f"{row['number']}, so its approval doesn't cover it: re-run the reviewer")
+                merge(landing, row, progress, heads.get(row["repo"], ""))
         elif phase in ("land", "review-landing"):
             if reviewed:
                 raise LandingError(f"the reviewer approved, but the landing PR isn't open ({phase}: {reason})")
@@ -661,6 +708,8 @@ def merge_check(instance: Instance) -> dict:
         view = _view(project, row["slug"], row["number"])  # its head commit is what CI ran on
         answer["prs"].append({"repo": row["repo"], "slug": row["slug"], "number": row["number"], "url": row["url"],
                               "base": row["base"], "checks": _checks(project, row["slug"], view["head"]), **view})
+    if not answer["refusal"]:  # the PRs' heads on GitHub, past the worktree's fetch (JSW-33)
+        answer["refusal"] = heads_refusal(review_run, answer["prs"])
     return answer
 
 

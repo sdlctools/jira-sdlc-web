@@ -41,7 +41,9 @@ SCOPE = "resolve-conflicts"
 MODE_LINE = "mode=resolve-conflicts"
 REVIEW_LINE = "mode=resolution-review"
 SENSITIVE_LINE = "sensitive=yes"
-MARKER_RE = re.compile(r"^`?(CONFLICT RESOLVED|CONFLICT NOT RESOLVED)\b:?\s*(.*?)`?\s*$")
+# Exactly the resolve mode's two lines: a repo@sha per repo it resolved in, or a reason. A near-miss ("CONFLICT
+# RESOLVED" alone, "CONFLICT RESOLVEDX", a reason with no colon) is no marker, never an outcome.
+MARKER_RE = re.compile(r"^(CONFLICT RESOLVED)(?: \S+@[0-9a-f]{7,40})+$|^(CONFLICT NOT RESOLVED): \S.*$")
 OUTCOME_OF = {"CONFLICT RESOLVED": "resolved", "CONFLICT NOT RESOLVED": "not_resolved"}
 # Context for the skill, not process logic: what to resolve and how is the resolve mode's own.
 RESOLVER_NOTE = """{mode}
@@ -70,9 +72,10 @@ def is_resolver(run: Run) -> bool:
 def resolver_marker(text: str) -> tuple[str, str]:
     """``(marker line, outcome)`` from the resolver's final text: its last non-empty line; empty when it has none."""
     for line in reversed([ln.strip() for ln in (text or "").splitlines() if ln.strip()]):
+        line = line.strip("`")  # a line the model fenced as code
         found = MARKER_RE.match(line)
         if found:
-            return line.strip("`"), OUTCOME_OF[found.group(1)]
+            return line, OUTCOME_OF[found.group(1) or found.group(2)]
         break
     return "", ""
 
@@ -212,11 +215,12 @@ def queue_review(res: Resolution) -> Run | None:
     return run
 
 
-def _finish(res: Resolution, status: str, error: str = "") -> Resolution:
+def _finish(res: Resolution, status: str, error: str = "") -> Resolution | None:
+    """The resolution ends as ``status``; the row, or None when it had already ended (nothing changed)."""
     with transaction.atomic():
         row = Resolution.objects.select_for_update().get(pk=res.pk)
         if row.status not in Resolution.LIVE:
-            return row
+            return None
         row.status, row.error, row.finished = status, error[:2000], timezone.now()
         row.save(update_fields=["status", "error", "finished"])
         emit("resolution.finished", row, {"key": row.issue_key, "status": status, "error": row.error})
@@ -255,7 +259,8 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
 
 def _review_ended(res: Resolution, run: Run) -> None:
     if run.outcome == "approved":
-        resume(_finish(res, "approved"))
+        if (row := _finish(res, "approved")) is not None:  # only the run that approved it resumes the landings
+            resume(row)
     else:
         said = run.marker or run.error or f"it ended {run.status} without a verdict"
         _finish(res, "failed", f"the resolution review (run {run.pk}) didn't approve: {said}")

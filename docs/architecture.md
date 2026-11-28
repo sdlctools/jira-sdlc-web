@@ -209,8 +209,12 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
 - **An approval covers what its reviewer saw** (JSW-33): besides "no executor run since", a reviewer run keeps each
   repo's `origin/<branch>` tip as it ended (`Run.heads`, read from git's files), and Merge is refused once a tip, as
   last fetched in the worktree, moved past it (a merge resolved by hand and pushed, with no run): "the branch moved
-  since the approval: re-run the reviewer". The plugin's reviewer then gives a conflict-resolving merge
-  (`repos.sh resolutions`) the resolution review rather than a full one.
+  since the approval: re-run the reviewer". A push the worktree hasn't fetched is caught twice: the merge check and
+  Merge compare each open PR's head on GitHub (`headRefOid`) with the kept tip ("the PR moved since the approval",
+  `heads_refusal`), and a landing checks `refusal` again after each gate read (its fetch), then merges each PR with
+  `--match-head-commit <the kept tip>`, so GitHub refuses a head that moved after that. The plugin's reviewer then
+  reads what came since the approval (`repos.sh since`): only conflict-resolving merges and clean base merges get the
+  resolution review; any other commit, a rebase or a force push gets a full one.
 - **Grants** (JSW-33, `core/grants.py`): standing answers to the app's own questions, per project, overridden per
   issue either way (a grant allows or denies). `resolve-conflicts` is the only settable scope; A0's later ones
   (`answer-recommended`, `merge`, `done`, `wipe`) are values of the same `scope`, not a new shape. Resolution: the
