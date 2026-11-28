@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { EditorView } from "@codemirror/view";
 
 import { ApiError } from "../../api/client";
 import i18n from "../../i18n";
@@ -22,6 +23,20 @@ import * as workspace from "../../api/workspace";
 import { mergeConflicts, resolution } from "../../test/mergeConflicts";
 
 const PATH = "/projects/cta/instances/1/merge";
+
+/** The CodeMirror editor a textbox (its content element) belongs to. */
+const editorOf = (box: HTMLElement): EditorView => {
+  const view = EditorView.findFromDOM(box.closest(".cm-editor") as HTMLElement);
+  if (view === null) throw new Error("not a CodeMirror editor");
+  return view;
+};
+const textOf = (box: HTMLElement) => editorOf(box).state.doc.toString();
+/** Put the caret at `pos` in the editor, focused. */
+const caretAt = (box: HTMLElement, pos: number) => {
+  const view = editorOf(box);
+  view.focus();
+  view.dispatch({ selection: { anchor: pos } });
+};
 const MARKED = "one\n<<<<<<< HEAD\nours line\n=======\ntheirs line\n>>>>>>> origin/development\nend\n";
 const session = resolution({ id: 7, status: "resolving", by: "hand", started_by: "s", resolver_run: null, screen: true });
 
@@ -65,19 +80,21 @@ describe("the three-way merge screen (JSW-34)", () => {
 
     const nav = await screen.findByRole("navigation", { name: "Conflicted files" });
     expect(within(nav).getByRole("button", { name: /a\.txt/ })).toHaveAttribute("aria-current", "true");
-    expect(await screen.findByRole("textbox", { name: "Base (the common ancestor)" })).toHaveValue("one\nshared\nend\n");
+    expect(textOf(await screen.findByRole("textbox", { name: "Base (the common ancestor)" }))).toBe("one\nshared\nend\n");
     const ours = screen.getByRole("textbox", { name: "Ours: feature/CTA-1-a" });
-    expect(ours).toHaveAttribute("readonly");
+    expect(ours).toHaveAttribute("aria-readonly", "true");
     expect(ours).toHaveAttribute("dir", "ltr");
-    expect(screen.getByRole("textbox", { name: "Theirs: origin/development" })).toHaveValue("one\ntheirs line\nend\n");
+    expect(textOf(screen.getByRole("textbox", { name: "Theirs: origin/development" }))).toBe("one\ntheirs line\nend\n");
     const result = screen.getByRole("textbox", { name: "Result" });
-    expect(result).toHaveValue(MARKED);
+    expect(result).not.toHaveAttribute("aria-readonly", "true");
+    expect(result).toHaveAccessibleDescription(/Alt\+1 take ours/);
+    expect(textOf(result)).toBe(MARKED);
     expect(screen.getByTestId("merge-file-hunk-count")).toHaveTextContent("Hunk 1 of 1, line 2");
     expect(screen.getByRole("button", { name: "Save this file" })).toBeDisabled(); // a hunk is left
     expect(screen.getByRole("button", { name: "Save the merge and push" })).toBeDisabled();
 
     await userEvent.click(screen.getByRole("button", { name: "Take both" }));
-    expect(result).toHaveValue("one\nours line\ntheirs line\nend\n");
+    expect(textOf(result)).toBe("one\nours line\ntheirs line\nend\n");
     expect(screen.getByTestId("merge-file-hunk-count")).toHaveTextContent("No conflict hunks left.");
     expect(within(nav).getByRole("button", { name: /a\.txt/ })).toHaveTextContent("edited");
     expect(screen.getByTestId("merge-screen-save-hint")).toHaveTextContent("Save each edited file first.");
@@ -97,17 +114,20 @@ describe("the three-way merge screen (JSW-34)", () => {
     vi.mocked(workspace.saveMergeFile).mockResolvedValue(open(true));
     const user = userEvent.setup();
     renderApp(PATH);
-    const result = (await screen.findByRole("textbox", { name: "Result" })) as HTMLTextAreaElement;
-    result.focus();
-    result.setSelectionRange(0, 0);
-    await user.keyboard("{Alt>}{ArrowDown}{/Alt}"); // the next hunk after the caret: the second
-    expect(result.selectionStart).toBe(two.indexOf("<<<<<<< HEAD\nc"));
+    const result = await screen.findByRole("textbox", { name: "Result" });
+    caretAt(result, 0);
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}"); // the next hunk after the caret: the second (not CodeMirror's line move)
+    const second = two.indexOf("<<<<<<< HEAD\nc");
+    expect(editorOf(result).state.selection.main).toMatchObject({ from: second, to: two.length });
     expect(screen.getByTestId("merge-file-hunk-count")).toHaveTextContent("Hunk 2 of 2");
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}"); // and back to the first
+    expect(editorOf(result).state.selection.main.from).toBe(0);
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
     await user.keyboard("{Alt>}2{/Alt}"); // theirs, for the hunk the caret is in
-    expect(result).toHaveValue("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> t\nmid\nd\n");
-    result.setSelectionRange(0, 0);
+    expect(textOf(result)).toBe("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> t\nmid\nd\n");
+    caretAt(result, 0);
     await user.keyboard("{Alt>}1{/Alt}"); // ours, for the first
-    expect(result).toHaveValue("a\nmid\nd\n");
+    expect(textOf(result)).toBe("a\nmid\nd\n");
     await user.keyboard("{Control>}s{/Control}");
     expect(workspace.saveMergeFile).toHaveBeenCalledWith("cta", 1, ".", "a.txt", "a\nmid\nd\n");
     expect(await screen.findByTestId("merge-file-not-text")).toBeInTheDocument(); // saved: on to the next one left
@@ -119,11 +139,68 @@ describe("the three-way merge screen (JSW-34)", () => {
     renderApp(PATH);
     const result = await screen.findByRole("textbox", { name: "Result" });
     await user.click(screen.getByRole("button", { name: "Take ours" }));
-    result.focus();
+    editorOf(result).focus();
     await user.keyboard("{Alt>}{PageDown}{/Alt}");
     expect(await screen.findByTestId("merge-file-not-text")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /a\.txt/ }));
-    expect(await screen.findByRole("textbox", { name: "Result" })).toHaveValue("one\nours line\nend\n");
+    expect(textOf(await screen.findByRole("textbox", { name: "Result" }))).toBe("one\nours line\nend\n");
+  });
+
+  it("undoes a take in the editor, and takes an edit made in it as the file's draft", async () => {
+    setUp(true, open());
+    vi.mocked(workspace.saveMergeFile).mockResolvedValue(open(true));
+    const user = userEvent.setup();
+    renderApp(PATH);
+    const result = await screen.findByRole("textbox", { name: "Result" });
+    await user.click(screen.getByRole("button", { name: "Take theirs" }));
+    expect(textOf(result)).toBe("one\ntheirs line\nend\n");
+    expect(screen.getByRole("button", { name: "Save this file" })).toBeEnabled();
+    await user.keyboard("{Control>}z{/Control}"); // CodeMirror's undo: the take was one change
+    expect(textOf(result)).toBe(MARKED);
+    expect(screen.getByTestId("merge-file-hunk-count")).toHaveTextContent("Hunk 1 of 1");
+    expect(screen.getByRole("button", { name: "Save this file" })).toBeDisabled();
+    await user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}"); // and redo
+    expect(textOf(result)).toBe("one\ntheirs line\nend\n");
+    // An edit of the user's own, as CodeMirror makes it from typing: the draft the file is saved with.
+    const view = editorOf(result);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "added\n" }, userEvent: "input.type" });
+    expect(within(screen.getByRole("navigation", { name: "Conflicted files" })).getByRole("button", { name: /a\.txt/ })).toHaveTextContent("edited");
+    await user.click(screen.getByRole("button", { name: "Save this file" }));
+    expect(workspace.saveMergeFile).toHaveBeenCalledWith("cta", 1, ".", "a.txt", "one\ntheirs line\nend\nadded\n");
+  });
+
+  it("keeps a take an undo step of its own, apart from typing right after it", async () => {
+    setUp(true, open());
+    const user = userEvent.setup();
+    renderApp(PATH);
+    const result = await screen.findByRole("textbox", { name: "Result" });
+    await user.click(screen.getByRole("button", { name: "Take ours" }));
+    const view = editorOf(result);
+    // Typed at once where the take ended: CodeMirror would join adjacent typing to the change before it.
+    view.dispatch({ changes: { from: "one\nours line".length, insert: "!" }, userEvent: "input.type" });
+    expect(textOf(result)).toBe("one\nours line!\nend\n");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(textOf(result)).toBe("one\nours line\nend\n");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(textOf(result)).toBe(MARKED);
+  });
+
+  it("marks the lines that differ from the base, in the sides and in the result, and searches with Ctrl+F", async () => {
+    setUp(true, open());
+    const user = userEvent.setup();
+    renderApp(PATH);
+    const result = await screen.findByRole("textbox", { name: "Result" });
+    const marked = (box: HTMLElement) => [...box.querySelectorAll(".cm-line")].map((line) => line.getAttribute("data-mark") ?? "");
+    expect(marked(screen.getByRole("textbox", { name: "Base (the common ancestor)" }))).toEqual(["", "", "", ""]);
+    expect(marked(screen.getByRole("textbox", { name: "Ours: feature/CTA-1-a" }))).toEqual(["", "changed", "", ""]);
+    expect(marked(result)).toEqual(["", "changed", "changed", "changed", "changed", "changed", "", ""]);
+    expect(screen.getByTestId("merge-file-marks")).toHaveTextContent("differ from the base");
+    expect(screen.getByTestId("merge-file-result").querySelector(".cm-lineNumbers")).toHaveTextContent("12345678");
+    await user.click(screen.getByRole("button", { name: "Take ours" })); // follows the edit
+    expect(marked(result)).toEqual(["", "changed", "", ""]);
+    caretAt(result, 0);
+    await user.keyboard("{Control>}f{/Control}");
+    expect(await within(screen.getByTestId("merge-file-result")).findByRole("textbox", { name: "Find" })).toBeInTheDocument();
   });
 
   it("saves and pushes the merge, then says its review runs; abandons through a confirm", async () => {
@@ -174,6 +251,15 @@ describe("the three-way merge screen (JSW-34)", () => {
     expect(screen.getByTestId("merge-screen-refusal")).toHaveTextContent("run 61");
   });
 
+  it("shows an open merge read only without staff: the result can't be edited or taken from", async () => {
+    setUp(false, open());
+    renderApp(PATH);
+    const result = await screen.findByRole("textbox", { name: "Result" });
+    expect(result).toHaveAttribute("aria-readonly", "true");
+    expect(screen.getByRole("button", { name: "Take ours" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Next hunk" })).toBeEnabled();
+  });
+
   it("reads right to left in Hebrew, the code left to right", async () => {
     await i18n.changeLanguage("he");
     setUp(true, open());
@@ -182,6 +268,12 @@ describe("the three-way merge screen (JSW-34)", () => {
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
     const result = await screen.findByRole("textbox", { name: "התוצאה" });
     expect(result).toHaveAttribute("dir", "ltr");
+    expect(result.closest(".cm-editor")).toHaveAttribute("dir", "ltr");
+    expect(screen.getByTestId("merge-file-result")).toHaveAttribute("dir", "ltr");
+    // CodeMirror's own words from the Hebrew catalog: its search panel.
+    caretAt(result, 0);
+    await userEvent.keyboard("{Control>}f{/Control}");
+    expect(await within(screen.getByTestId("merge-file-result")).findByRole("textbox", { name: "חיפוש" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "שלנו: feature/CTA-1-a" })).toHaveAttribute("dir", "ltr");
     expect(screen.getByRole("button", { name: "לקחת את שניהם" })).toBeEnabled();
     await expectNoAxeViolations(screen.getByTestId("merge-screen"));

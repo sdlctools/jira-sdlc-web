@@ -73,13 +73,18 @@ export function parseHunks(text: string): Hunk[] {
   return hunks;
 }
 
+/** What `hunk` becomes when taken: its ours, its theirs, or both (ours first). */
+export function hunkTaken(hunk: Hunk, take: Take): string {
+  const ours = hunk.ours;
+  if (take === "ours") return ours;
+  if (take === "theirs") return hunk.theirs;
+  // Both: ours, then theirs, each ending its last line (a side without a final newline at the end of the file).
+  return ours === "" || ours.endsWith("\n") ? ours + hunk.theirs : `${ours}\n${hunk.theirs}`;
+}
+
 /** `text` with `hunk` replaced by its ours, its theirs, or both (ours first). */
 export function takeHunk(text: string, hunk: Hunk, take: Take): string {
-  const ours = hunk.ours;
-  // Both: ours, then theirs, each ending its last line (a side without a final newline at the end of the file).
-  const both = ours === "" || ours.endsWith("\n") ? ours + hunk.theirs : `${ours}\n${hunk.theirs}`;
-  const chosen = take === "ours" ? ours : take === "theirs" ? hunk.theirs : both;
-  return text.slice(0, hunk.start) + chosen + text.slice(hunk.end);
+  return text.slice(0, hunk.start) + hunkTaken(hunk, take) + text.slice(hunk.end);
 }
 
 /** The hunk the caret is in, else the next one after it (wrapping to the first), or `undefined` without hunks. */

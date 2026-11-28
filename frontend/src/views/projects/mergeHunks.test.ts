@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { hunkAt, parseHunks, stepHunk, takeHunk } from "./mergeHunks";
+import { hunkAt, hunkTaken, parseHunks, stepHunk, takeHunk } from "./mergeHunks";
 
 const TWO = [
   "one",
@@ -75,5 +75,14 @@ describe("hunkAt and stepHunk", () => {
     expect(stepHunk(hunks, first.start, -1)).toBe(second);
     expect(stepHunk(hunks, TWO.length, -1)).toBe(second);
     expect(stepHunk([], 0, 1)).toBeUndefined();
+  });
+
+  it("gives what a hunk becomes, which takeHunk puts in its place", () => {
+    const [first, second] = parseHunks(TWO);
+    expect(hunkTaken(first, "ours")).toBe("ours line\n");
+    expect(hunkTaken(first, "theirs")).toBe("theirs line\n");
+    expect(hunkTaken(first, "both")).toBe("ours line\ntheirs line\n");
+    expect(hunkTaken(second, "theirs")).toBe("c\nd\n");
+    expect(takeHunk(TWO, first, "both")).toBe(TWO.slice(0, first.start) + "ours line\ntheirs line\n" + TWO.slice(first.end));
   });
 });

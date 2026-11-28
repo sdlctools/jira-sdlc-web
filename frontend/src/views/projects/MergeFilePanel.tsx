@@ -1,18 +1,20 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import { isolateHistory } from "@codemirror/commands";
+import type { EditorView } from "@codemirror/view";
 
 import { refusalText } from "../../api/client";
 import type { MergeFile, MergeScreen } from "../../api/types";
 import { getMergeFile, saveMergeFile } from "../../api/workspace";
 import { InlineAlert } from "../../design-system/components/feedback";
-import { TextInputField } from "../../design-system/components/forms";
 import { LoadingLine } from "../../design-system/components/states";
 import { useLoad } from "../shared/useLoad";
-import { hunkAt, parseHunks, stepHunk, takeHunk, type Hunk, type Take } from "./mergeHunks";
+import MergeCodeEditor from "./MergeCodeEditor";
+import { hunkAt, hunkTaken, parseHunks, stepHunk, type Hunk, type Take } from "./mergeHunks";
 
 type Props = {
   slug: string;
@@ -43,14 +45,16 @@ const ROWS = 12;
  * and stages it; the server refuses one that still has a marker. A file the screen can't show (binary, a member
  * pointer, a symlink, deleted on one side, too large) says why and points to the worktree.
  *
- * The editor is the design system's text field (`TextInputField`, monospace, left to right): the code stays left to
- * right on a Hebrew page.
+ * Each pane is a CodeMirror 6 editor (`MergeCodeEditor`: line numbers, undo, search, the lines that differ from the
+ * base marked), the three sides read only; the code stays left to right on a Hebrew page. The hunk actions work on the
+ * editor's text, each take one change its undo reverts.
  */
 export default function MergeFilePanel({ slug, instanceId, repo, path, acts, draft, onDraft, onSaved, onStepFile, version, testId }: Props) {
   const { t } = useTranslation();
   const loaded = useLoad<MergeFile>(() => getMergeFile(slug, instanceId, repo, path), `${repo}:${path}:${version}`);
   const file = loaded.data;
-  const box = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const editor = useRef<EditorView | null>(null);
+  const ids = useId();
   const [current, setCurrent] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
@@ -75,31 +79,36 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts, dra
   const text = draft ?? saved;
   const hunks = parseHunks(text);
   const setText = (next: string) => onDraft(next === saved ? undefined : next);
+  /** The editor's text: what the user sees, a keystroke ahead of React's. */
+  const doc = () => editor.current?.state.doc.toString() ?? text;
 
   /** Put the caret on a hunk and select it, so the next key acts on it. */
-  const focusHunk = (hunk: Hunk | undefined, within = text) => {
-    if (hunk === undefined) return;
-    setCurrent(parseHunks(within).findIndex((h) => h.start === hunk.start));
-    const el = box.current;
-    if (el !== null) {
-      el.focus();
-      el.setSelectionRange(hunk.start, hunk.end);
-    }
+  const focusHunk = (hunk: Hunk | undefined) => {
+    const view = editor.current;
+    if (hunk === undefined || view === null) return;
+    setCurrent(parseHunks(view.state.doc.toString()).findIndex((h) => h.start === hunk.start));
+    view.dispatch({ selection: { anchor: hunk.start, head: hunk.end }, scrollIntoView: true });
+    view.focus();
   };
-  const caret = () => box.current?.selectionStart ?? 0;
-  const take = (which: Take, hunk = hunkAt(hunks, caret())) => {
-    if (hunk === undefined) return;
-    const next = takeHunk(text, hunk, which);
-    setText(next);
-    // The caret on the hunk that comes next, once React has the new text in the box.
-    const following = parseHunks(next).find((h) => h.start >= hunk.start);
-    requestAnimationFrame(() => focusHunk(following, next));
+  const caret = () => editor.current?.state.selection.main.from ?? 0;
+  /** Take a hunk in the editor, one change (one undo step), then go to the hunk that comes next. */
+  const take = (which: Take, hunk = hunkAt(parseHunks(doc()), caret())) => {
+    const view = editor.current;
+    if (hunk === undefined || view === null || !acts) return;
+    view.dispatch({
+      changes: { from: hunk.start, to: hunk.end, insert: hunkTaken(hunk, which) },
+      userEvent: "input.take",
+      annotations: isolateHistory.of("full"), // never joined with typing next to it: one Ctrl+Z, one take
+    });
+    const following = parseHunks(view.state.doc.toString()).find((h) => h.start >= hunk.start);
+    if (following !== undefined) focusHunk(following);
+    else view.focus(); // the last one taken: the editor keeps the keys (undo, save)
   };
   const save = async () => {
     setBusy(true);
     setRefused(null);
     try {
-      const state = await saveMergeFile(slug, instanceId, repo, path, text);
+      const state = await saveMergeFile(slug, instanceId, repo, path, doc());
       onDraft(undefined);
       onSaved(state);
     } catch (cause) {
@@ -109,44 +118,50 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts, dra
     }
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+  /** The screen's keys in the result, before CodeMirror's own (its Alt+↑/↓ would move a line). */
+  const onKey = (event: globalThis.KeyboardEvent): boolean => {
     // By the key's place (event.code), not its letter: the same keys on a Hebrew layout.
     const alt = event.altKey && !event.ctrlKey && !event.metaKey;
+    const now = () => parseHunks(doc());
     const keys: Record<string, () => void> = alt
       ? {
-          ArrowDown: () => focusHunk(stepHunk(hunks, caret(), 1)),
-          ArrowUp: () => focusHunk(stepHunk(hunks, caret(), -1)),
+          ArrowDown: () => focusHunk(stepHunk(now(), caret(), 1)),
+          ArrowUp: () => focusHunk(stepHunk(now(), caret(), -1)),
           Digit1: () => take("ours"),
           Digit2: () => take("theirs"),
           Digit3: () => take("both"),
           PageDown: () => onStepFile(1),
           PageUp: () => onStepFile(-1),
         }
-      : (event.ctrlKey || event.metaKey) && !event.altKey
-        ? { KeyS: () => void (acts && !busy && save()) }
+      : (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+        ? { KeyS: () => void (acts && !busy && parseHunks(doc()).length === 0 && save()) }
         : {};
     const run = keys[event.code];
-    if (run !== undefined) {
-      event.preventDefault();
-      run();
-    }
+    if (run === undefined) return false;
+    event.preventDefault();
+    run();
+    return true;
   };
 
   const side = (name: "base" | "ours" | "theirs") => (
-    <Box sx={{ minWidth: 0 }}>
-      <TextInputField
-        label={name === "base" ? t("mergeScreen.base") : t(`mergeScreen.${name}`, { branch: file.labels[name] })}
+    <Stack sx={{ minWidth: 0, gap: 0.5 }}>
+      <Typography variant="body2" component="span" id={`${ids}-${name}`} sx={{ color: "text.secondary" }}>
+        {name === "base" ? t("mergeScreen.base") : t(`mergeScreen.${name}`, { branch: file.labels[name] })}
+      </Typography>
+      <MergeCodeEditor
         value={file[name] ?? ""}
-        onChange={() => {}}
-        helperText={file[name] === null ? t(`mergeScreen.absent.${name}`) : undefined}
-        multiline
-        rows={ROWS}
-        monospace
-        dir="ltr"
-        readOnly
+        base={name === "base" ? null : file.base}
+        labelledBy={`${ids}-${name}`}
+        describedBy={file[name] === null ? `${ids}-${name}-absent` : undefined}
+        lines={ROWS}
         testId={`${testId}-${name}`}
       />
-    </Box>
+      {file[name] === null && (
+        <Typography variant="caption" id={`${ids}-${name}-absent`} sx={{ color: "text.secondary" }}>
+          {t(`mergeScreen.absent.${name}`)}
+        </Typography>
+      )}
+    </Stack>
   );
   const at = current !== null && current < hunks.length ? current : hunks.length > 0 ? 0 : null;
 
@@ -160,6 +175,11 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts, dra
         {side("ours")}
         {side("theirs")}
       </Box>
+      {file.base !== null && (
+        <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-marks`}>
+          {t("mergeScreen.marks")}
+        </Typography>
+      )}
       <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }} data-testid={`${testId}-hunks`}>
         <Typography variant="body2" aria-live="polite" data-testid={`${testId}-hunk-count`}>
           {hunks.length === 0
@@ -177,7 +197,7 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts, dra
             key={which}
             size="small"
             variant="outlined"
-            disabled={at === null}
+            disabled={!acts || at === null}
             onClick={() => at !== null && take(which, hunks[at])}
             data-testid={`${testId}-take-${which}`}
           >
@@ -185,20 +205,25 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts, dra
           </Button>
         ))}
       </Stack>
-      <TextInputField
-        label={t("mergeScreen.result")}
-        value={text}
-        onChange={setText}
-        helperText={t("mergeScreen.keys")}
-        multiline
-        rows={ROWS + 4}
-        monospace
-        dir="ltr"
-        disabled={!acts}
-        inputRef={box}
-        onKeyDown={onKeyDown}
-        testId={`${testId}-result`}
-      />
+      <Stack sx={{ gap: 0.5 }}>
+        <Typography variant="body2" component="span" id={`${ids}-result`} sx={{ color: "text.secondary" }}>
+          {t("mergeScreen.result")}
+        </Typography>
+        <MergeCodeEditor
+          value={text}
+          onChange={acts ? setText : undefined}
+          base={file.base}
+          labelledBy={`${ids}-result`}
+          describedBy={`${ids}-keys`}
+          onKey={onKey}
+          viewRef={editor}
+          lines={ROWS + 4}
+          testId={`${testId}-result`}
+        />
+        <Typography variant="caption" id={`${ids}-keys`} sx={{ color: "text.secondary" }}>
+          {t("mergeScreen.keys")}
+        </Typography>
+      </Stack>
       <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }}>
         <Button variant="contained" disabled={!acts || busy || hunks.length > 0} onClick={() => void save()} data-testid={`${testId}-save`}>
           {t("mergeScreen.saveFile")}
