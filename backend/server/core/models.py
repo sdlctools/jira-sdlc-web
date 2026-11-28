@@ -747,10 +747,10 @@ class Landing(models.Model):
 class Grant(models.Model):
     """A standing answer to one of the app's own questions, set by a staff user (JSW-33; ``core.grants``).
 
-    ``scope`` is what it answers: ``resolve-conflicts`` (start the resolver on a merge-conflict pause without asking)
-    is the only one settable today; A0's later scopes (``answer-recommended``, ``merge``, ``done``, ``wipe``:
-    ``backlog/agent-interface.md``) are more values of the same field, so the scopes live in ``core.grants.SCOPES``,
-    never as the field's choices. ``level`` is ``project`` (the default) or ``issue`` (``issue_key``), which overrides
+    ``scope`` is what it answers: ``resolve-conflicts`` (start the resolver on a merge-conflict pause without asking),
+    ``done`` and ``wipe`` (an agent may mark the issue Done or wipe its instance, JSW-41) and ``merge`` (who merges into
+    the base, JSW-44) are settable; ``answer-recommended`` (``backlog/agent-interface.md``) not yet. They are values of
+    the same field, so the scopes live in ``core.grants.SCOPES`` (``SETTABLE``), never as the field's choices. ``level`` is ``project`` (the default) or ``issue`` (``issue_key``), which overrides
     it either way: ``allow`` false is a deny. A grant is never deleted or edited: setting one clears the one it
     replaces, and a cleared (``cleared_at``) or expired (``expires_at`` past) grant is kept for the record and never
     read as granted. A grant answers only the app's question: Claude Code's permission asks inside a run stay the

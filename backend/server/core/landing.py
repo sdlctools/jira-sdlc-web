@@ -460,12 +460,16 @@ def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> N
     """Merge the PR of ``row``; with ``head``, only while the PR's head is that commit (the one reviewed, JSW-33).
 
     ``JSW_LANDING`` is set for this one subprocess (JSW-44): the plugin's ``gh.sh`` refuses ``pr merge`` without it, so
-    only the landing queue merges. A merge by policy (``landing.policy``) never goes into the production branch, and
-    says on the PR who asked and what was checked."""
+    only the landing queue merges. A merge by policy (``landing.policy``) merges only while the merge setting still
+    allows it (read again under the row's lock), never into the production branch, and says on the PR who asked and
+    what was checked."""
     slug, n = row["slug"], row["number"]
     if landing.policy:
-        from .merge_policy import production_branch
+        from .merge_policy import production_branch, setting_refusal
 
+        if why := setting_refusal(landing.pk):  # the setting, read again under the row's lock: it may have changed
+            progress.step("merge", f"{slug}#{n}: {why}", ok=False)
+            raise LandingError(f"not merged: {why}")
         if row["base"] == production_branch(landing.project):
             progress.step("merge", f"{slug}#{n}: its base is {row['base']}", ok=False)
             raise LandingError(f"not merged: {slug}#{n} targets {row['base']}, and into {row['base']} it is always "

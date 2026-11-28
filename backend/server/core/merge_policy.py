@@ -21,7 +21,9 @@ an issue's overriding it either way) says whether it may, and under what conditi
 6. with ``approved-green``, each PR's CI (``landing._checks``, JSW-28): at least one check, none failing, none pending.
 
 Then it queues the landing the Merge button does (``landing.queue_landing``), which checks everything again under its
-lock, with what was checked as its ``policy``: the landing's event and a comment on each PR it merges name the agent
+lock, with what was checked as its ``policy``. Before each merge the landing reads the setting again under its row's
+lock (``setting_refusal``): one changed to "You merge" since, or to "approved and green" for a landing checked without
+CI, stops it unmerged. The landing's event and a comment on each PR it merges name the agent
 and the checks (``merged by manager-2 for admin under agents when approved and green: APPROVED at cd09f85, 3 checks
 green``). The landing merges with ``JSW_LANDING`` set for its ``gh.sh pr merge`` only: the plugin's gh.sh refuses a
 merge without it, so a run's own ``gh pr merge`` is refused (mistakes, not a hostile agent: the threat model).
@@ -32,6 +34,8 @@ A staff session's merge stays the Merge button's: this endpoint queues it the sa
 from __future__ import annotations
 
 import os
+
+from django.db import transaction
 
 from . import grants, instance_guard, jst_config, landing
 from .models import Instance, JiraIssue, Landing, Project
@@ -160,6 +164,25 @@ def check(instance: Instance, *, by: str) -> dict:
             "prs": [{"slug": row["slug"], "number": row["number"], "base": row["base"], "head": row["head"]}
                     for row in rows],
             "checks_green": green if policy == "approved-green" else None, "summary": summary}
+
+
+def setting_refusal(landing_id: int) -> str:
+    """Why a policy landing may no longer merge ("" when it may): the issue's (else the project's) merge setting, read
+    again now under the landing row's lock, must still allow what was checked when it was asked for. "You merge" is a
+    refusal; so is "when approved and checks are green" for a landing checked under "when approved" (no CI was read)."""
+    with transaction.atomic():
+        row = Landing.objects.select_for_update(of=("self",)).select_related("project").get(pk=landing_id)
+        if not row.policy:
+            return ""
+        asked = row.policy.get("policy", "")
+        now, _ = grants.merge_policy(row.project, row.issue_key)
+    if now == "you":
+        return (f"the setting for {row.issue_key} is now \"You merge\": the agent's merge isn't carried out, the user "
+                "merges it with the Merge button")
+    if now == "approved-green" and asked != "approved-green":
+        return (f"the setting for {row.issue_key} is now \"{grants.MERGE_LABELS[now]}\", and this landing's checks "
+                f"were \"{grants.MERGE_LABELS.get(asked, asked)}\" (no CI read): ask again")
+    return ""
 
 
 def merge(instance: Instance, *, by: str, agent: bool) -> Landing:

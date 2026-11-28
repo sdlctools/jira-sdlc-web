@@ -15,7 +15,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from core import grants, merge_policy, resolutions
-from core.landing import remember_gate, run_landing
+from core.landing import queue_landing as landings_queue_landing, remember_gate, run_landing
 from core.models import Event, Grant, Instance, Landing, Resolution
 from core.serializers import InstanceSerializer
 from core.tests.test_agents import client, token_for
@@ -27,6 +27,11 @@ URL = "/api/v1/issues/DEM-1/merge/"
 
 
 _AGENTS: dict = {}
+
+
+def landings_queue(instance):
+    """The Merge button's landing (a staff session's): no policy."""
+    return landings_queue_landing(instance, by="s")
 
 
 @pytest.fixture(autouse=True)
@@ -238,6 +243,49 @@ def test_a_policy_landing_never_merges_into_main_even_when_the_base_moved_after_
     run_landing(landing.pk)
     landing.refresh_from_db()
     assert landing.status == "failed" and "always the human" in landing.error and _merges(gh) == []
+
+
+@pytest.mark.django_db
+def test_a_queued_policy_landing_reads_the_setting_again_before_it_merges(project, gh):  # noqa: F811
+    _, _, tip = _ready(project, gh)
+    _ci(gh, tip, "success")
+    _setting(project, "approved-green")
+    landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
+    _setting(project, "you", level="issue", key="DEM-1")  # the user takes it back while it waits
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed" and _merges(gh) == []
+    assert landing.error.startswith('not merged: the setting for DEM-1 is now "You merge"')
+    assert landing.steps[-1]["ok"] is False
+
+
+@pytest.mark.django_db
+def test_a_landing_checked_without_ci_stops_once_the_setting_asks_for_green(project, gh):  # noqa: F811
+    _ready(project, gh)
+    _setting(project, "approved")
+    landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
+    _setting(project, "approved-green")
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed" and _merges(gh) == [] and "(no CI read): ask again" in landing.error
+    # Still allowed as it was asked: it merges.
+    _setting(project, "approved")
+    Landing.objects.all().delete()
+    landing = Landing.objects.get(pk=_agent(label="manager-3").post(URL, {}, format="json").json()["id"])
+    _setting(project, "approved-green")
+    _setting(project, "approved", level="issue", key="DEM-1")  # the issue's setting is what counts
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "done", landing.error
+
+
+@pytest.mark.django_db
+def test_a_staff_landing_is_never_held_to_the_setting(project, gh):  # noqa: F811
+    one, _, _ = _ready(project, gh)
+    landing = landings_queue(one)
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "done" and merge_policy.setting_refusal(landing.pk) == ""
 
 
 @pytest.mark.django_db
