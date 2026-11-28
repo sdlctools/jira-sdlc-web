@@ -21,14 +21,15 @@ import { usePageTitle } from "../main/pageTitle";
 import ConversationsTable from "../shared/ConversationsTable";
 import { issueRows } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
+import BacklogTab from "./BacklogTab";
 import InstancesTab from "./InstancesTab";
 import SetupTab from "./SetupTab";
 import { useLoad } from "../shared/useLoad";
 
-const TABS = ["info", "commits", "issues", "conversations", "worktrees", "instances", "setup"] as const;
+const TABS = ["info", "commits", "issues", "backlog", "conversations", "worktrees", "instances", "setup"] as const;
 type Tab = (typeof TABS)[number];
 
-/** `/projects/:slug/:tab?` — one project: its figures, history, issues, conversations, worktrees, instances and setup. */
+/** `/projects/:slug/:tab?` — one project: its figures, history, issues, backlog, conversations, worktrees, instances and setup. */
 export default function ProjectMain() {
   const { t } = useTranslation();
   const { slug = "", tab } = useParams();
@@ -62,6 +63,7 @@ export default function ProjectMain() {
       {current === "info" && <InfoTab project={project} />}
       {current === "commits" && <CommitsTab slug={slug} />}
       {current === "issues" && <IssuesTab project={project} />}
+      {current === "backlog" && <BacklogTab slug={slug} />}
       {current === "conversations" && <ConversationsTab project={project} />}
       {current === "worktrees" && <WorktreesTab slug={slug} />}
       {current === "instances" && <InstancesTab slug={slug} />}
