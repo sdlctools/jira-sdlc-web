@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
@@ -33,6 +33,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   requestLanding: vi.fn(),
   cancelLanding: vi.fn(),
   refreshConflicts: vi.fn(),
+  requestResolution: vi.fn(),
 }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
@@ -48,7 +49,7 @@ import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
-import { mergeConflicts, NO_MERGE } from "../../test/mergeConflicts";
+import { baseRow, grant, mergeConflicts, NO_MERGE, resolution } from "../../test/mergeConflicts";
 import { PROFILES, PROJECT_PROFILES } from "../../test/profiles";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
 import { REFRESH_NOTE } from "./landingState";
@@ -406,7 +407,7 @@ describe("the Instances tab", () => {
     const approved = executorRun({ id: 40, kind: "reviewer", outcome: "approved", marker: "APPROVED — ready to merge" });
     const landing = (over: Partial<Landing>): Landing => ({
       id: 5, issue_key: "CTA-1", status: "queued", requested_by: "s", created: "2026-11-26T09:00:00Z", started: null, finished: null,
-      steps: [], merged: [], tips: [], review_run: null, error: "", after: [], ...over,
+      steps: [], merged: [], tips: [], review_run: null, error: "", after: [], resumes: null, resumed_by: null, ...over,
     });
     const CHECK: MergeCheck = {
       refusal: "", review: approved, phase: "review", reason: "PR #11 open", error: "",
@@ -537,8 +538,8 @@ describe("the Instances tab", () => {
     it("shows a paused issue's conflict, its files and worktree, refuses Merge, and refreshes the check (JSW-32)", async () => {
       const gate = { phase: "conflict", reason: "conflicts with origin/development in app: core/landing.py", read_at: "2026-11-26T09:00:00Z", merged: false };
       const merge = mergeConflicts({
-        paused: true, reason: gate.reason, worktree: "/w/worktree-CTA-1", checked_at: "2026-11-26T09:00:00Z",
-        base: [{ repo: "app", against: "origin/development", files: ["core/landing.py"] }],
+        paused: true, conflict: true, reason: gate.reason, worktree: "/w/worktree-CTA-1", checked_at: "2026-11-26T09:00:00Z",
+        base: [baseRow({ repo: "app", files: ["core/landing.py"] })],
       });
       setUp(true, withRow({ last_review: approved, gate, merge, landing_refusal: `paused by a merge conflict: ${gate.reason}` }));
       vi.mocked(workspace.refreshConflicts).mockResolvedValue({ merge: NO_MERGE, gate: { phase: "review", reason: "PR open", read_at: "2026-11-26T09:05:00Z" } });
@@ -551,8 +552,12 @@ describe("the Instances tab", () => {
       const card = await screen.findByTestId("instance-CTA-1-merge-conflicts-paused");
       expect(card).toHaveTextContent("conflicts with origin/development in app: core/landing.py");
       expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-base-app")).toHaveTextContent("In app, against origin/development: core/landing.py");
-      expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-worktree")).toHaveTextContent("/w/worktree-CTA-1");
       expect(screen.getByRole("button", { name: "Merge…" })).toBeDisabled();
+      // The way out by hand is "Resolve it myself" (JSW-33): the worktree, then Refresh.
+      expect(within(card).queryByTestId("instance-CTA-1-merge-conflicts-worktree")).toBeNull();
+      await userEvent.click(within(card).getByRole("button", { name: "Resolve it myself" }));
+      expect(within(card).getByRole("button", { name: "Resolve it myself" })).toHaveAttribute("aria-expanded", "true");
+      expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-worktree")).toHaveTextContent("/w/worktree-CTA-1");
       await userEvent.click(within(card).getByRole("button", { name: "Refresh" }));
       expect(workspace.refreshConflicts).toHaveBeenCalledWith("cta", 1);
       await expectNoAxeViolations(card);
@@ -565,6 +570,191 @@ describe("the Instances tab", () => {
       expect(await screen.findByTestId("instance-CTA-1-conflict-merge-pair-CTA-2")).toHaveTextContent("Conflicts with CTA-2 in the root");
       expect(screen.getByTestId("instance-CTA-2-conflict-merge-pair-CTA-1")).toHaveTextContent("Conflicts with CTA-1 in the root");
       expect(screen.queryByTestId("instance-CTA-1-conflict-merge-paused")).toBeNull();
+    });
+
+    describe("the way out of a pause (JSW-33)", () => {
+      const reason = "conflicts with origin/development in app: core/landing.py";
+      const gate = { phase: "conflict", reason, read_at: "2026-11-26T09:00:00Z", merged: false };
+      const asking = (over: Parameters<typeof mergeConflicts>[0] = {}) => mergeConflicts({
+        paused: true, conflict: true, reason, worktree: "/w/worktree-CTA-1", checked_at: "2026-11-26T09:00:00Z",
+        base: [baseRow({ repo: "app", files: ["core/landing.py"] })], ...over,
+      });
+      /** The row open, its card shown: the paused alert. */
+      const openCard = async (staff: boolean, merge: ReturnType<typeof mergeConflicts>, over: Partial<Instance> = {}) => {
+        setUp(staff, withRow({ gate, merge, landing_refusal: `paused by a merge conflict: ${reason}`, ...over }));
+        vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+        renderApp("/projects/cta/instances");
+        await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+        return screen.findByTestId("instance-CTA-1-merge-conflicts-paused");
+      };
+
+      it("asks how to resolve it, and lets the agent resolve it: this time, or for the rest of the issue", async () => {
+        vi.mocked(workspace.requestResolution).mockResolvedValue({ merge: asking() });
+        const card = await openCard(true, asking());
+        const question = within(card).getByTestId("instance-CTA-1-merge-conflicts-question");
+        expect(question).toHaveTextContent("How should it be resolved?");
+        await userEvent.click(within(question).getByRole("button", { name: "Let the agent resolve it" }));
+        expect(workspace.requestResolution).toHaveBeenLastCalledWith("cta", 1, { action: "agent" });
+        await userEvent.click(within(question).getByRole("button", { name: "…and for the rest of this issue" }));
+        expect(workspace.requestResolution).toHaveBeenLastCalledWith("cta", 1, { action: "agent", for_issue: true });
+        expect(workspace.getInstances).toHaveBeenCalledTimes(3); // read again after each answer
+        expect(within(card).queryByTestId("instance-CTA-1-merge-conflicts-sensitive")).toBeNull();
+        await expectNoAxeViolations(card);
+      });
+
+      it("shows a refused answer as Refresh's is shown", async () => {
+        vi.mocked(workspace.requestResolution).mockRejectedValue(new ApiError(409, "a resolution of this conflict is resolving already", { error: "a resolution of this conflict is resolving already" }));
+        const card = await openCard(true, asking());
+        await userEvent.click(within(card).getByRole("button", { name: "Let the agent resolve it" }));
+        expect(await screen.findByTestId("instance-CTA-1-merge-conflicts-refused")).toHaveTextContent("a resolution of this conflict is resolving already");
+      });
+
+      it("offers the answers disabled without staff, the way out by hand still readable", async () => {
+        const card = await openCard(false, asking());
+        expect(within(card).getByRole("button", { name: "Let the agent resolve it" })).toBeDisabled();
+        expect(within(card).getByRole("button", { name: "…and for the rest of this issue" })).toBeDisabled();
+        await userEvent.click(within(card).getByRole("button", { name: "Resolve it myself" }));
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-worktree")).toHaveTextContent("/w/worktree-CTA-1");
+        expect(within(card).getByRole("button", { name: "Refresh" })).toBeDisabled();
+      });
+
+      it("says it asks because of sensitive files a grant never covers, and tags each row's sensitive files and recipes", async () => {
+        const merge = asking({
+          sensitive: ["app:.github/workflows/ci.yml", ".:stack"],
+          grant: grant({}),
+          base: [baseRow({ repo: "app", files: [".github/workflows/ci.yml", "jira-sdlc-plugin", "core/migrations/0027_x.py"],
+            sensitive: [".github/workflows/ci.yml"], recipes: ["gitlink:jira-sdlc-plugin", "migration-number:core/migrations/0027_x.py"] })],
+        });
+        const card = await openCard(true, merge);
+        const sensitive = within(card).getByTestId("instance-CTA-1-merge-conflicts-sensitive");
+        expect(sensitive).toHaveTextContent("It asks because these files are sensitive: a grant never covers them");
+        expect(sensitive).toHaveTextContent("app: .github/workflows/ci.yml, stack");
+        expect(sensitive.querySelector("[dir=ltr]")).not.toBeNull();
+        // The project's grant allows it, but not for these: the question stays.
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-grant")).toHaveTextContent(
+          "A grant allows it (set at the project level by ada,");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-grant")).toHaveTextContent("a grant never covers sensitive files, so it asks");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-question")).toBeInTheDocument();
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-base-app-sensitive-.github/workflows/ci.yml")).toHaveTextContent("sensitive: .github/workflows/ci.yml");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-base-app-recipe-jira-sdlc-plugin")).toHaveTextContent("gitlink: jira-sdlc-plugin");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-base-app-recipe-core/migrations/0027_x.py")).toHaveTextContent("migration number: core/migrations/0027_x.py");
+        await expectNoAxeViolations(card);
+      });
+
+      it("says a deny grant answers nothing ahead of time: the card asks", async () => {
+        const card = await openCard(true, asking({ grant: grant({ level: "issue", issue_key: "CTA-1", allow: false, set_by: "bo" }) }));
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-grant")).toHaveTextContent("A grant denies it (set at the issue level by bo,");
+        expect(within(card).getByRole("button", { name: "Let the agent resolve it" })).toBeEnabled();
+      });
+
+      it("shows the agent resolving it, started by a grant without asking, and no question meanwhile", async () => {
+        const g = grant({});
+        const merge = mergeConflicts({ ...asking(), grant: g, resolution: resolution({ grant: g, started_by: "" }) });
+        const card = await openCard(true, merge);
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-state")).toHaveTextContent("The agent is resolving it (run 60).");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-by")).toHaveTextContent(
+          "Started without asking, by the grant set at the project level by ada,");
+        expect(within(card).queryByTestId("instance-CTA-1-merge-conflicts-question")).toBeNull();
+        expect(within(card).queryByTestId("instance-CTA-1-merge-conflicts-grant")).toBeNull();
+        expect(screen.getByTestId("instance-CTA-1-conflict-merge-paused")).toHaveTextContent("Paused: merge conflict");
+      });
+
+      it("shows who asked the agent to resolve it", async () => {
+        const card = await openCard(true, mergeConflicts({ ...asking(), resolution: resolution({ started_by: "ada" }) }));
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-by")).toHaveTextContent("Asked for by ada.");
+      });
+
+      it("shows the resolution review waiting for the worktree, then queued and running, the issue still paused", async () => {
+        const held = "the merge conflict's resolution waits for its review: nothing else starts until it approves";
+        const reviewing = (review_run: ReturnType<typeof resolution>["review_run"], error = "") => mergeConflicts({
+          ...asking(), conflict: false, reason: held, base: [], resolution: resolution({ status: "reviewing", review_run, error }),
+        });
+        const card = await openCard(true, reviewing(null, "its review couldn't start yet: a executor run is running in this worktree (run 61)"));
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-reason")).toHaveTextContent(held);
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-how")).toHaveTextContent("Resolved by the agent (run 60).");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-state")).toHaveTextContent("The resolution review waits for the worktree.");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-error")).toHaveTextContent("couldn't start yet");
+        expect(within(card).queryByTestId("instance-CTA-1-merge-conflicts-question")).toBeNull();
+        expect(screen.getByTestId("instance-CTA-1-conflict-merge-paused")).toHaveTextContent("Paused: merge conflict");
+      });
+
+      it("says the resolution review is queued, or running, with its run", async () => {
+        const reviewing = (status: string, by: "agent" | "hand") => mergeConflicts({
+          ...asking(), conflict: false, reason: "held", resolution: resolution({ status: "reviewing", by, resolver_run: by === "hand" ? null : resolution({}).resolver_run,
+            review_run: { id: 70, status, outcome: "", marker: "", error: "" } }),
+        });
+        const card = await openCard(true, reviewing("queued", "hand"));
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-how")).toHaveTextContent("Resolved by hand");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-state")).toHaveTextContent("The resolution review is queued (run 70).");
+        cleanup();
+        const running = await openCard(true, reviewing("running", "agent"));
+        expect(within(running).getByTestId("instance-CTA-1-merge-conflicts-resolution-state")).toHaveTextContent("The resolution review is running (run 70).");
+      });
+
+      it("shows a resolution that wasn't approved, and reviews it again once the gate no longer reads conflict", async () => {
+        vi.mocked(workspace.requestResolution).mockResolvedValue({ merge: NO_MERGE });
+        const failed = resolution({ status: "failed", error: "CHANGES REQUESTED — the migration renumbering lost a column", finished: "2026-11-27T11:00:00Z" });
+        const card = await openCard(true, mergeConflicts({ ...asking(), conflict: false, reason: "the merge conflict's resolution wasn't approved", resolution: failed }));
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-failed")).toHaveTextContent(
+          "The resolution wasn't approved: CHANGES REQUESTED — the migration renumbering lost a column");
+        expect(within(card).queryByTestId("instance-CTA-1-merge-conflicts-question")).toBeNull();
+        await userEvent.click(within(card).getByRole("button", { name: "Review the resolution again" }));
+        expect(workspace.requestResolution).toHaveBeenCalledWith("cta", 1, { action: "review" });
+      });
+
+      it("asks again after a resolution that failed while the gate still reads conflict", async () => {
+        const failed = resolution({ status: "failed", error: "CONFLICT NOT RESOLVED: both sides changed the same schema" });
+        const card = await openCard(true, mergeConflicts({ ...asking(), resolution: failed }));
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-failed")).toHaveTextContent("both sides changed the same schema");
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-question")).toBeInTheDocument();
+        expect(within(card).queryByRole("button", { name: "Review the resolution again" })).toBeNull();
+      });
+
+      it("notes the approved resolution once the pause lifted", async () => {
+        const approvedRes = resolution({ status: "approved", review_run: { id: 70, status: "done", outcome: "approved", marker: "APPROVED", error: "" } });
+        setUp(true, withRow({ merge: mergeConflicts({ resolution: approvedRes }) }));
+        vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+        renderApp("/projects/cta/instances");
+        await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+        expect(await screen.findByTestId("instance-CTA-1-merge-conflicts-approved")).toHaveTextContent(
+          "The resolution review approved the merge conflict's resolution (run 70).");
+        expect(screen.queryByTestId("instance-CTA-1-merge-conflicts-paused")).toBeNull();
+        expect(screen.queryByTestId("instance-CTA-1-conflict-merge-paused")).toBeNull();
+      });
+
+      it("shows a landing paused on the conflict, with why, and cancels it as a queued one", async () => {
+        const paused = landing({ status: "paused", started: "2026-11-26T09:00:01Z", error: "paused by a merge conflict: conflicts with origin/development",
+          steps: [{ step: "paused", ok: false, detail: "conflicts with origin/development", at: "" }] });
+        setUp(true, withRow({ last_review: approved, last_landing: paused, gate, merge: asking() }));
+        vi.mocked(workspace.cancelLanding).mockResolvedValue(landing({ status: "cancelled" }));
+        vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+        vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
+        renderApp("/projects/cta/instances");
+        expect(await screen.findByTestId("instance-CTA-1-landing-live")).toHaveTextContent("Landing paused");
+        expect(screen.getByTestId("instance-CTA-1-merge-landing-line")).toHaveTextContent("Paused: waits for the merge conflict's resolution.");
+        expect(screen.getByTestId("instance-CTA-1-merge-landing-error")).toHaveTextContent("paused by a merge conflict: conflicts with origin/development");
+        expect(screen.getByTestId("instance-CTA-1-merge-landing-steps")).toHaveTextContent("paused: conflicts with origin/development");
+        await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+        expect(screen.queryByRole("button", { name: "Merge…" })).toBeNull();
+        expect(workspace.getMergeCheck).not.toHaveBeenCalled();
+        await userEvent.click(await screen.findByRole("button", { name: "Cancel the landing" }));
+        expect(workspace.cancelLanding).toHaveBeenCalledWith("cta", 5);
+      });
+
+      it("says a resumed landing was carried on by a new one, and the new one what it carries on", async () => {
+        setUp(false, withRow({ last_review: approved, last_landing: landing({ status: "resumed", resumed_by: 6, finished: "2026-11-26T10:00:00Z" }) }));
+        renderApp("/projects/cta/instances");
+        expect(await screen.findByTestId("instance-CTA-1-merge-landing-badge")).toHaveTextContent("Landing resumed");
+        expect(screen.getByTestId("instance-CTA-1-merge-landing-line")).toHaveTextContent("Resumed as landing 6.");
+        expect(screen.queryByTestId("instance-CTA-1-landing-live")).toBeNull();
+      });
+
+      it("says what a resuming landing carries on", async () => {
+        setUp(false, withRow({ last_review: approved, last_landing: landing({ id: 6, resumes: 5, after: [] }) }));
+        renderApp("/projects/cta/instances");
+        expect(await screen.findByTestId("instance-CTA-1-merge-landing-resumes")).toHaveTextContent("Carries on landing 5, which paused on a merge conflict.");
+        expect(screen.getByTestId("instance-CTA-1-merge-landing-line")).toHaveTextContent("Lands next.");
+      });
     });
   });
 

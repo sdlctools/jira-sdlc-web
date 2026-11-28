@@ -22,7 +22,7 @@ import { isKept, opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceSt
 import KeptInstance from "./KeptInstance";
 import MergePanel, { LandingLine } from "./MergePanel";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
-import { landingLive } from "./landingState";
+import { LANDING_BADGE, landingLive, landingPending } from "./landingState";
 import ReviewerRunPanel from "./ReviewerRunPanel";
 import { useLoad } from "../shared/useLoad";
 
@@ -255,9 +255,9 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
               testId={`${testId}-review-live`}
             />
           )}
-          {landingLive(instance.last_landing) && (
+          {landingPending(instance.last_landing) && (
             <StateBadge
-              state={instance.last_landing?.status === "queued" ? "waiting" : "running"}
+              state={LANDING_BADGE[instance.last_landing?.status ?? "queued"]}
               label={t(`instances.landing.state.${instance.last_landing?.status ?? "queued"}`)}
               size="small"
               testId={`${testId}-landing-live`}

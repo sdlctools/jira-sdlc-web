@@ -72,6 +72,15 @@ export const refreshConflicts = (slug: string, instanceId: number) =>
     { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
   );
 
+/** The merge-conflict card's question (staff, JSW-33): `agent` lets the agent resolve the pause (`forIssue`: and for the
+ * rest of this issue, which sets its grant), `review` reviews a resolution that wasn't approved again. 409 says why not. */
+export const requestResolution = (slug: string, instanceId: number, body: { action: "agent"; for_issue?: boolean } | { action: "review" }) =>
+  apiRequest<{ merge: MergeConflicts }>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/resolution/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
 /** Merge (staff): queue the issue's landing; the project's landings run one at a time, in order. */
 export const requestLanding = (slug: string, instanceId: number) =>
   apiRequest<Landing>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/landings/`, {

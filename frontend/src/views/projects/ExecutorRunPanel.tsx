@@ -1,8 +1,11 @@
 import { useTranslation } from "react-i18next";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 
 import { getInstanceRuns, requestExecutorRun } from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import type { Instance } from "../../api/types";
+import { StateBadge } from "../../design-system/components/feedback";
 import SkillRunPanel from "./SkillRunPanel";
 
 type Props = {
@@ -28,7 +31,8 @@ type Props = {
 /**
  * **The executor, run in an issue's worktree** (onboarding slice 6a): `/jira-sdlc:jira-task-executor` with an optional
  * note (the skill's arguments). The skill does the work (the instance, the commits, the PR, the issue's status); the
- * server reads it back when the run ends.
+ * server reads it back when the run ends. A run in resolve mode (a merge-conflict pause's resolver, JSW-33) ends on its
+ * marker, `CONFLICT RESOLVED …` or `CONFLICT NOT RESOLVED: <reason>`, shown as its outcome.
  */
 export default function ExecutorRunPanel({ slug, issueKey, instance, latest, staff, readOnly = false, heading, onChanged, headingLevel, testId }: Props) {
   const { t } = useTranslation();
@@ -69,6 +73,19 @@ export default function ExecutorRunPanel({ slug, issueKey, instance, latest, sta
       heading={heading}
       // The server refuses the rest with its reason (another run live in this worktree, the worktree gone).
       blocked={instance?.state === "stale" ? t("instances.run.stale") : ""}
+      result={(run) =>
+        run.outcome === "resolved" || run.outcome === "not_resolved" ? (
+          <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-resolved`}>
+            <StateBadge
+              state={run.outcome === "resolved" ? "done" : "failed"}
+              label={t(`instances.run.outcome.${run.outcome}`)}
+              size="small"
+              testId={`${testId}-resolved-badge`}
+            />
+            <Typography variant="body2" dir="auto">{run.marker}</Typography>
+          </Stack>
+        ) : null
+      }
       onChanged={onChanged}
       headingLevel={headingLevel}
       testId={testId}

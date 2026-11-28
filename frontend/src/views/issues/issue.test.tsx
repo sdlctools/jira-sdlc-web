@@ -24,6 +24,13 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   listProjects: vi.fn(),
   requestInstanceOp: vi.fn(),
   getMergeCheck: vi.fn(),
+  requestResolution: vi.fn(),
+}));
+vi.mock("../../api/grants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/grants")>()),
+  getGrants: vi.fn(),
+  setGrant: vi.fn(),
+  clearGrant: vi.fn(),
 }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
@@ -34,12 +41,13 @@ vi.mock("../../api/review", async (importOriginal) => ({
   getIssueReview: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
+import * as grantsApi from "../../api/grants";
 import * as profilesApi from "../../api/profiles";
 import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
-import { mergeConflicts, NO_MERGE } from "../../test/mergeConflicts";
+import { baseRow, grant, grantsPayload, mergeConflicts, NO_MERGE } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
 import { ISSUE_POLL_MS } from "./IssueMain";
 
@@ -62,7 +70,7 @@ const instance = (over: Partial<IssueInstance>): IssueInstance => ({
 const landing = (over: Partial<Landing>): Landing => ({
   id: 3, issue_key: "JSW-18", status: "done", requested_by: "s", created: "2026-11-26T09:00:00Z", started: "2026-11-26T09:00:01Z",
   finished: "2026-11-26T09:02:00Z", steps: [{ step: "merge", ok: true, detail: "merged sdlctools/jira-sdlc-web#22", at: "2026-11-26T09:01:00Z" }],
-  merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/22"], tips: [], review_run: 9, error: "", after: [], ...over,
+  merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/22"], tips: [], review_run: 9, error: "", after: [], resumes: null, resumed_by: null, ...over,
 });
 
 /** JSW-18: planned, executed, reviewed and merged; its worktree since wiped. */
@@ -121,6 +129,7 @@ const setUp = (staff: boolean, work: IssueWork) => {
   signIn(staff);
   vi.mocked(workspace.getIssueWork).mockResolvedValue(work);
   vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
+  vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload());
   vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => {
     const all = [...work.runs.assigner, ...work.runs.executor, ...work.runs.reviewer];
     const found = all.find((r) => r.id === id)!;
@@ -300,6 +309,77 @@ describe("the issue view", () => {
     expect(screen.queryByRole("button", { name: "Merge…" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("issue-live")).not.toBeInTheDocument();
     expect(workspace.getMergeCheck).not.toHaveBeenCalled(); // known merged: GitHub isn't asked again
+  });
+
+  describe("a merge-conflict pause and the issue's grant (JSW-33)", () => {
+    const projectAllows = grant({ id: 3, set_by: "ada" });
+    const reason = "conflicts with origin/development in jira-sdlc-web: core/landing.py";
+    const paused = (over: Parameters<typeof mergeConflicts>[0] = {}) => mergeConflicts({
+      paused: true, conflict: true, reason, worktree: "/w/worktree-JSW-20", base: [baseRow({ repo: "jira-sdlc-web", files: ["core/landing.py"] })], ...over,
+    });
+
+    it("shows the issue's own grant beside the project's in force, and overrides it with a deny", async () => {
+      const deny = grant({ id: 7, level: "issue", issue_key: "JSW-20", allow: false, set_by: "s" });
+      setUp(true, LIVE);
+      vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ project: projectAllows }));
+      vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: deny, ...grantsPayload({ project: projectAllows, issue: deny }) });
+      renderApp("/issues/JSW-20/landing");
+      const panel = await screen.findByTestId("issue-grants");
+      expect(grantsApi.getGrants).toHaveBeenCalledWith("jsw", "JSW-20");
+      expect(within(panel).getByText(/overrides the project's grant either way/)).toBeInTheDocument();
+      expect(within(panel).getByTestId("issue-grants-here-state")).toHaveTextContent("Not set");
+      expect(within(panel).getByTestId("issue-grants-here-line")).toHaveTextContent("No grant of its own: the project's answers.");
+      expect(within(panel).getByTestId("issue-grants-effective")).toHaveTextContent("In force for this issue: Allowed, by the project's grant.");
+      await userEvent.click(within(panel).getByRole("radio", { name: "Deny: always ask" }));
+      await userEvent.click(within(panel).getByRole("button", { name: "Set the grant" }));
+      expect(grantsApi.setGrant).toHaveBeenLastCalledWith("jsw", { scope: "resolve-conflicts", level: "issue", issue_key: "JSW-20", allow: false });
+      await waitFor(() => expect(within(panel).getByTestId("issue-grants-effective")).toHaveTextContent("In force for this issue: Denied, by this issue's grant."));
+      expect(within(panel).getByTestId("issue-grants-here-state")).toHaveTextContent("Denied");
+      await waitFor(() => expect(workspace.getIssueWork).toHaveBeenCalledTimes(2)); // the card's grant may have changed
+      await expectNoAxeViolations(panel);
+    });
+
+    it("lets the agent resolve the pause for the rest of the issue, and reads the issue's new grant", async () => {
+      const issueAllows = grant({ id: 9, level: "issue", issue_key: "JSW-20", set_by: "s" });
+      const work = (merge: ReturnType<typeof mergeConflicts>): IssueWork => ({ ...LIVE, instances: [instance({ merge }), LIVE.instances[1]] });
+      setUp(true, work(paused()));
+      vi.mocked(workspace.requestResolution).mockResolvedValue({ merge: paused({ grant: issueAllows }) });
+      renderApp("/issues/JSW-20/landing");
+      const card = await screen.findByTestId("issue-merge-conflicts-paused");
+      await screen.findByTestId("issue-grants");
+      expect(grantsApi.getGrants).toHaveBeenCalledTimes(1);
+      vi.mocked(workspace.getIssueWork).mockResolvedValue(work(paused({ grant: issueAllows })));
+      vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ issue: issueAllows }));
+      await userEvent.click(within(card).getByRole("button", { name: "…and for the rest of this issue" }));
+      expect(workspace.requestResolution).toHaveBeenCalledWith("jsw", 4, { action: "agent", for_issue: true });
+      await waitFor(() => expect(grantsApi.getGrants).toHaveBeenCalledTimes(2));
+      expect(await screen.findByTestId("issue-grants-effective")).toHaveTextContent("Allowed, by this issue's grant.");
+    });
+
+    it("is read only without staff", async () => {
+      setUp(false, LIVE);
+      renderApp("/issues/JSW-20/landing");
+      const panel = await screen.findByTestId("issue-grants");
+      expect(within(panel).queryByRole("button", { name: "Set the grant" })).toBeNull();
+      expect(within(panel).getByTestId("issue-grants-effective")).toHaveTextContent("No grant answers: the card asks.");
+    });
+
+    it("labels a paused and a resumed landing among the issue's landings", async () => {
+      setUp(false, { ...LIVE, landings: [
+        landing({ id: 6, status: "queued", finished: null, resumes: 5, merged: [], steps: [] }),
+        landing({ id: 5, status: "resumed", resumed_by: 6, merged: [], steps: [] }),
+        landing({ id: 4, status: "paused", finished: null, error: "paused by a merge conflict", merged: [], steps: [] }),
+      ] });
+      renderApp("/issues/JSW-20/landing");
+      expect(await screen.findByTestId("issue-merge-landing-resumes")).toHaveTextContent("Carries on landing 5");
+      expect(screen.getByTestId("issue-landing-5-status")).toHaveTextContent("Landing resumed");
+      expect(screen.getByTestId("issue-landing-4-status")).toHaveTextContent("Landing paused");
+      await userEvent.click(screen.getByTestId("issue-landing-5-summary"));
+      expect(await screen.findByTestId("issue-landing-5-line-line")).toHaveTextContent("Resumed as landing 6.");
+      await userEvent.click(screen.getByTestId("issue-landing-4-summary"));
+      expect(await screen.findByTestId("issue-landing-4-line-line")).toHaveTextContent("Paused: waits for the merge conflict's resolution.");
+      expect(screen.getByTestId("issue-landing-4-line-error")).toHaveTextContent("paused by a merge conflict");
+    });
   });
 
   it("drives a live issue's stack from its Stack tab, with the instance picked between its two", async () => {
