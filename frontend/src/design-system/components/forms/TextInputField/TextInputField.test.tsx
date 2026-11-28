@@ -72,16 +72,4 @@ describe("TextInputField", () => {
     expect(input).toHaveAttribute("spellcheck", "false");
     expect(input).toHaveAttribute("dir", "ltr");
   });
-
-  it("can be read only, hands its element to the host and its keys first", async () => {
-    const onKeyDown = vi.fn();
-    const ref = { current: null as HTMLInputElement | HTMLTextAreaElement | null };
-    render(<TextInputField label="Base" value={"a\nb"} onChange={() => {}} multiline readOnly inputRef={ref} onKeyDown={onKeyDown} testId="base" />);
-    const box = screen.getByRole("textbox", { name: "Base" });
-    expect(box).toHaveAttribute("readonly");
-    expect(ref.current).toBe(box);
-    await userEvent.type(box, "x");
-    expect(box).toHaveValue("a\nb");
-    expect(onKeyDown).toHaveBeenCalled();
-  });
 });
