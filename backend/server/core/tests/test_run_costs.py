@@ -54,11 +54,11 @@ def test_a_runs_usage_is_its_main_sessions_requests_once_each(tmp_path):
 
 def test_the_estimates_follow_the_arithmetic():
     # A 190K session on Opus 5.5: §2b's table reads $0.04 warm and $1.52 cold for its first request.
-    usage = {"model": "claude-opus-5-5", "context": 190_000, "turns": 10, "last": {"input": 0},
+    usage = {"model": "claude-opus-5-5", "context": 190_000, "turns": 10, "last": {"input": 5_000},
              "totals": {"claude-opus-5-5": {"cache_write_5m": 0, "cache_write_1h": 7_500, "output": 7_000}}}
     est = run_costs.estimates(usage, OPUS)
     assert est["resume"]["first_warm"] == pytest.approx(0.038)
-    assert est["resume"]["first_cold"] == pytest.approx(1.52)
+    assert est["resume"]["first_cold"] == pytest.approx(1.52)  # the size already holds the last request's input
     assert est["resume"]["per_turn"] == pytest.approx(0.038 + 750 * 8e-6 + 700 * 20e-6)
     assert est["fresh"]["first"] == pytest.approx(0.259)  # §4: ~$0.26 (32K written, 15K read)
     per_turn = 48_000 * 0.2e-6 + 1_100 * 8e-6 + 400 * 20e-6
@@ -118,6 +118,7 @@ def test_a_finished_run_offers_resume_or_fresh_with_the_caches_countdown(project
     assert Run.objects.get(pk=run.pk).usage["turns"] == 2
     assert (follow["measured"], follow["priced"], follow["context"], follow["model"]) == (True, True, 190_002, "claude-opus-5-5")
     assert follow["warm_until"] == "2026-11-28T11:20:00+00:00" and follow["window_k_usd"] is None
+    assert follow["resume_limits"] == {"short": 200_000, "long": 100_000}  # today's values, by default
     assert follow["estimates"]["resume"]["first_warm"] == pytest.approx(190_002 * 0.2e-6)
     ModelPrice.objects.all().delete()
     unpriced = payload(run)["followup"]
@@ -151,3 +152,22 @@ def test_staff_edit_the_prices_and_k(staff):  # noqa: F811
 
 def test_the_cache_is_warm_for_an_hour():
     assert run_costs.WARM_FOR == timedelta(minutes=60)
+
+
+@pytest.mark.django_db
+def test_staff_set_the_badges_session_sizes_beside_k(staff):  # noqa: F811
+    seen = APIClient().get("/api/v1/prices/").json()
+    assert (seen["resume_short_max_tokens"], seen["resume_long_max_tokens"]) == (200_000, 100_000)
+    assert seen["resume_defaults"] == {"short": 200_000, "long": 100_000}
+    models = seen["models"]
+    for body, why in [({"resume_short_max_tokens": 150_000.5}, "whole number"), ({"resume_short_max_tokens": 10}, "between 1,000"),
+                      ({"resume_long_max_tokens": "x"}, "whole number"), ({"resume_long_max_tokens": True}, "whole number"),
+                      ({"resume_short_max_tokens": 300_000, "resume_long_max_tokens": 400_000}, "can't be larger")]:
+        r = staff.put("/api/v1/prices/", {"models": models, **body}, format="json")
+        assert r.status_code == 400 and why in r.json()["error"], (body, r.json())
+    r = staff.put("/api/v1/prices/", {"models": models, "resume_short_max_tokens": 500_000, "resume_long_max_tokens": 250_000},
+                  format="json")
+    assert r.status_code == 200 and (r.json()["resume_short_max_tokens"], r.json()["resume_long_max_tokens"]) == (500_000, 250_000)
+    assert run_costs.resume_limits() == {"short": 500_000, "long": 250_000}
+    kept = staff.put("/api/v1/prices/", {"models": models, "window_k_usd": 0.7}, format="json").json()
+    assert (kept["resume_short_max_tokens"], kept["window_k_usd"]) == (500_000, 0.7)  # left out: kept

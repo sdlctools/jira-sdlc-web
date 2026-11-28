@@ -816,9 +816,15 @@ class ModelPrice(models.Model):
 
 class CostSetting(models.Model):
     """The workspace's cost settings (JSW-38), one row (pk 1): ``window_k_usd``, K, the API-equivalent dollars per 1%
-    of a subscription's 5-hour window (``backlog/cache-resume-vs-fresh.md`` §2b); null = dollars only."""
+    of a subscription's 5-hour window (``backlog/cache-resume-vs-fresh.md`` §2b); null = dollars only. The follow-up
+    badge's two session sizes (§7): a warm session up to ``resume_short_max_tokens`` resumes for a short fix (and by
+    default), up to ``resume_long_max_tokens`` for a long one."""
+
+    RESUME_SHORT_DEFAULT, RESUME_LONG_DEFAULT = 200_000, 100_000
 
     window_k_usd = models.FloatField(null=True, blank=True)
+    resume_short_max_tokens = models.PositiveIntegerField(default=RESUME_SHORT_DEFAULT)
+    resume_long_max_tokens = models.PositiveIntegerField(default=RESUME_LONG_DEFAULT)
     updated_by = models.CharField(max_length=40, blank=True)
     updated = models.DateTimeField(auto_now=True)
 

@@ -92,7 +92,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `WorkerProfile`, `ProjectProfile` | `name`, `model`, `effort`, `note`, `retired`; `project`, `role`, `profile` | workspace-level worker profiles and a project's default per role (JSW-20, §6 *Profiles*) |
 | `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes` | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
-| `ModelPrice`, `CostSetting` | `model`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output` (per MTok), `updated_by`; one row: `window_k_usd` (K) | the prices that make a run's tokens API-equivalent dollars, and K, dollars per 1% of the 5-hour window (JSW-38, §6 *Costs*) |
+| `ModelPrice`, `CostSetting` | `model`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output` (per MTok), `updated_by`; one row: `window_k_usd` (K), `resume_short_max_tokens`, `resume_long_max_tokens` (the badge's session sizes) | the prices that make a run's tokens API-equivalent dollars, and K, dollars per 1% of the 5-hour window (JSW-38, §6 *Costs*) |
 | `Grant` | `project`, `scope` (`resolve-conflicts`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
 | `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`; `abandoned`, JSW-34), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error`, `screen` (the merge screen's session: heads before, each repo's base and files, when pushed; JSW-34) | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
 | `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep and every read for a run that ended unseen; a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
@@ -129,7 +129,12 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   covers is recorded `allowed` with `decided_by` `rule:<run|project|issue>:<id>` and its `ask.answered` event, never a
   card, and the run's list says which rule allowed it, set by whom and when. `permit_mcp.py` is unchanged: it hands
   back allow as for any decided ask. A question is never matched, and refuses a run or project scope. A Bash prefix or
-  wildcard rule never covers a command with a second command in it (`;`, `&&`, `|`, a redirection, a substitution).
+  wildcard rule never covers a command with a second command in it (`;`, `&&`, `|`, a redirection, a substitution),
+  and is refused, proposed never, and matched never on a command that runs other commands or code (a shell, an
+  interpreter, a wrapper such as `env`, `sudo`, `xargs`, `find`, `timeout`, and `rm`): those are allowed by their exact
+  command only, since the chain check can't see inside a quoted argument (`bash -c '…; curl …'`). A WebFetch domain
+  rule matches only an http(s) URL with no backslash, whitespace or control character: Claude Code reads URLs as WHATWG
+  does and this app with Python's `urlparse`, and those disagree on `https://evil.example\@docs.djangoproject.com/`.
 - **Pools**: one main-checkout run per project (a setup step or the assigner), one run per worktree (the executor or the reviewer);
   `queue_run` refuses a second one, and Dagster holds the same line (JSW-18, `pipeline/dagster.yaml`): each run's request is
   tagged `jsw/checkout` (its worktree, or the project's `repo_path`), one per value, and `jsw/kind=setup-run` caps them at
@@ -164,7 +169,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   **resume or fresh**: the cache's countdown (the last request + 60 min, the 1-hour TTL), the session's size, each
   first request (warm: size × cache read; cold: size × 1-hour write) and turn, a fresh run's measured start (~32K
   written, ~15K read) and ~8 turns of rediscovery, and a badge (measured: warm and ≤ 200K → Resume, else Fresh with a
-  hint; refined per §7 by a "depends on what the session knows" tick and a short/long choice). Prices per model are a
+  hint; refined per §7 by a "depends on what the session knows" tick and a short/long choice). Its session sizes are
+  staff settings beside K (`CostSetting`, 200K and 100K by default): today's sessions reach 340–480K. Prices per model are a
   staff-edited table (Settings → Prices; seeded for Opus 5.5, Sonnet 5.5, Fable 5.2); a model without one shows no
   estimate, never $0. K (dollars per 1% of the 5-hour window), when set, adds the share of the window. Everything is
   labelled API-equivalent: nothing bills or limits.

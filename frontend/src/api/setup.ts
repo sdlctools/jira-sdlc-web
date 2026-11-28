@@ -209,6 +209,8 @@ export type Followup = {
   estimates: FollowupEstimates | null;
   /** K: dollars per 1% of the 5-hour window; null = dollars only. */
   window_k_usd: number | null;
+  /** The badge's session sizes (Settings → Prices): a short fix (and the measured default) and a long one resume up to. */
+  resume_limits: { short: number; long: number };
 };
 
 /** One of `AskUserQuestion`'s questions, normalized by the server (`q1`…). */

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { followupBadge, freshNote, warmLeftMs, windowShare } from "./followup";
+import { DEFAULT_LIMITS, followupBadge, freshNote, warmLeftMs, windowShare } from "./followup";
 
-const at = (warm: boolean, context: number) => ({ warm, context, depends: false, length: null });
+const at = (warm: boolean, context: number) => ({ warm, context, depends: false, length: null, limits: DEFAULT_LIMITS });
 
 describe("the resume / fresh badge", () => {
   it("is measured by default: warm and up to 200K resumes, else fresh with the hint", () => {
@@ -23,6 +23,14 @@ describe("the resume / fresh badge", () => {
     expect(followupBadge({ ...at(true, 90_000), length: "long" })).toEqual({ choice: "resume", reason: "warmFits", hint: false });
     expect(followupBadge({ ...at(true, 250_000), length: "short" }).choice).toBe("fresh");
     expect(followupBadge({ ...at(false, 90_000), length: "short" }).reason).toBe("cold");
+  });
+
+  it("follows the limits staff set: a 450K session resumes under a 500K limit", () => {
+    const limits = { short: 500_000, long: 250_000 };
+    expect(followupBadge({ ...at(true, 450_000), limits }).choice).toBe("resume");
+    expect(followupBadge({ ...at(true, 450_000), limits, length: "long" }).choice).toBe("fresh");
+    expect(followupBadge({ ...at(true, 240_000), limits, length: "long" }).choice).toBe("resume");
+    expect(followupBadge(at(true, 450_000)).choice).toBe("fresh"); // today's 200K
   });
 });
 

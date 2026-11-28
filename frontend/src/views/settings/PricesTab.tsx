@@ -27,8 +27,9 @@ const toRow = (m: ModelPrice, key: number): Row => ({
 /**
  * **Settings → Prices** (`/settings/prices`, JSW-38): each model's API prices per million tokens, which price what a
  * run's tokens cost and what a follow-up would (resume or fresh), all labelled API-equivalent; a model without a row
- * has no estimate. And K, the dollars per 1% of a subscription's 5-hour window: set, each estimate also reads as a
- * share of the window. Staff save the whole table; anyone reads it.
+ * has no estimate. K, the dollars per 1% of a subscription's 5-hour window: set, each estimate also reads as a share of
+ * the window. And the follow-up badge's two session sizes (a short fix's, the default's too, and a long fix's). Staff
+ * save the whole table; anyone reads it.
  */
 export default function PricesTab() {
   const { t } = useTranslation();
@@ -39,12 +40,16 @@ export default function PricesTab() {
 }
 
 function PricesForm({ initial }: { initial: Prices }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const staff = useIsStaff();
   const snackbar = useSnackbar();
   const [rows, setRows] = useState<Row[]>(() => initial.models.map(toRow));
   const [nextKey, setNextKey] = useState(initial.models.length);
   const [k, setK] = useState(initial.window_k_usd === null ? "" : String(initial.window_k_usd));
+  // The follow-up badge's session sizes (§7), beside K: today's sessions reach 340–480K, so 200K may say Fresh always.
+  const [short, setShort] = useState(String(initial.resume_short_max_tokens));
+  const [long, setLong] = useState(String(initial.resume_long_max_tokens));
+  const grouped = (n: number) => new Intl.NumberFormat(i18n.language).format(n);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   const set = (key: number, field: keyof Row, value: string) => setRows((all) => all.map((r) => (r.key === key ? { ...r, [field]: value } : r)));
@@ -58,9 +63,11 @@ function PricesForm({ initial }: { initial: Prices }) {
       const num = (v: string) => (v.trim() !== "" && !Number.isNaN(Number(v)) ? Number(v) : v) as number;
       const saved = await savePrices(
         rows.map((r) => ({ model: r.model.trim(), ...(Object.fromEntries(PRICE_FIELDS.map((f) => [f, num(r[f])])) as Record<PriceField, number>) })),
-        k.trim() === "" ? null : num(k),
+        { window_k_usd: k.trim() === "" ? null : num(k), resume_short_max_tokens: num(short), resume_long_max_tokens: num(long) },
       );
       setRows(saved.models.map(toRow));
+      setShort(String(saved.resume_short_max_tokens));
+      setLong(String(saved.resume_long_max_tokens));
       setNextKey(saved.models.length);
       snackbar.show({ message: t("settings.prices.saved"), severity: "success", testId: "prices-saved" });
     } catch (cause) {
@@ -118,6 +125,32 @@ function PricesForm({ initial }: { initial: Prices }) {
         )}
         <Box sx={{ maxWidth: 360 }}>
           <TextInputField label={t("settings.prices.k")} helperText={t("settings.prices.kHelp")} value={k} onChange={setK} type="number" dir="ltr" disabled={off} testId="prices-k" />
+        </Box>
+        <Box component="section" aria-labelledby="prices-resume-title" data-testid="prices-resume">
+          <Typography variant="subtitle2" component="h3" id="prices-resume-title">{t("settings.prices.resume")}</Typography>
+          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>{t("settings.prices.resumeIntro")}</Typography>
+          <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, maxWidth: 720, alignItems: "start" }}>
+            <TextInputField
+              label={t("settings.prices.resumeShort")}
+              helperText={t("settings.prices.resumeShortHelp", { n: grouped(initial.resume_defaults.short) })}
+              value={short}
+              onChange={setShort}
+              type="number"
+              dir="ltr"
+              disabled={off}
+              testId="prices-resume-short"
+            />
+            <TextInputField
+              label={t("settings.prices.resumeLong")}
+              helperText={t("settings.prices.resumeLongHelp", { n: grouped(initial.resume_defaults.long) })}
+              value={long}
+              onChange={setLong}
+              type="number"
+              dir="ltr"
+              disabled={off}
+              testId="prices-resume-long"
+            />
+          </Box>
         </Box>
         {refused !== null && (
           <InlineAlert severity="error" title={t("settings.prices.refused")} testId="prices-refused">

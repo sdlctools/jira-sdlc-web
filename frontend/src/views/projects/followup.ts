@@ -1,11 +1,12 @@
 /**
  * **Resume run N, or start fresh?** (JSW-38, `backlog/cache-resume-vs-fresh.md` §7, §8): the badge's rule, on the
- * numbers the server measured (`Followup`). Measured by default: warm and the session ≤ 200K → Resume, else Fresh.
- * Two optional inputs refine it: the fix depends on what the session knows (→ Resume, warm or cold), and the fix's
- * length; with a length, §7 exactly: cold → Fresh; warm and (≤ 200K and short, or ≤ 100K and long) → Resume; else Fresh.
+ * numbers the server measured (`Followup`). Measured by default: warm and the session ≤ the short limit → Resume, else
+ * Fresh. Two optional inputs refine it: the fix depends on what the session knows (→ Resume, warm or cold), and the
+ * fix's length; with a length, §7 exactly: cold → Fresh; warm and (≤ the short limit and short, or ≤ the long limit and
+ * long) → Resume; else Fresh. The limits are staff settings beside K (Settings → Prices); §7's 200K and 100K by default.
  */
-export const LARGE_SESSION = 200_000;
-export const MEDIUM_SESSION = 100_000;
+export type ResumeLimits = { short: number; long: number };
+export const DEFAULT_LIMITS: ResumeLimits = { short: 200_000, long: 100_000 };
 /** A short fix: up to this many turns (§7's "≤ 15 turns"); a long one up to ~40. */
 export const SHORT_TURNS = 15;
 
@@ -19,6 +20,8 @@ export type BadgeInput = {
   depends: boolean;
   /** Chosen: the fix's expected length; null = not said (the measured default). */
   length: FixLength | null;
+  /** The session sizes a short and a long fix resume up to. */
+  limits: ResumeLimits;
 };
 
 /** Why the badge says what it says: each a sentence on the panel. */
@@ -26,13 +29,13 @@ export type BadgeReason = "depends" | "warmSmall" | "cold" | "large" | "warmFits
 
 export type Badge = { choice: "resume" | "fresh"; reason: BadgeReason; /** "resume anyway if the fix depends on…" */ hint: boolean };
 
-export function followupBadge({ warm, context, depends, length }: BadgeInput): Badge {
+export function followupBadge({ warm, context, depends, length, limits }: BadgeInput): Badge {
   if (depends) return { choice: "resume", reason: "depends", hint: false };
   if (!warm) return { choice: "fresh", reason: "cold", hint: true };
   if (length === null) {
-    return context <= LARGE_SESSION ? { choice: "resume", reason: "warmSmall", hint: false } : { choice: "fresh", reason: "large", hint: true };
+    return context <= limits.short ? { choice: "resume", reason: "warmSmall", hint: false } : { choice: "fresh", reason: "large", hint: true };
   }
-  const fits = length === "short" ? context <= LARGE_SESSION : context <= MEDIUM_SESSION;
+  const fits = length === "short" ? context <= limits.short : context <= limits.long;
   return fits ? { choice: "resume", reason: "warmFits", hint: false } : { choice: "fresh", reason: "tooLarge", hint: true };
 }
 

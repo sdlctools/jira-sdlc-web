@@ -4,9 +4,9 @@ import django.db.models.deletion
 from django.db import migrations, models
 
 
-# Seeded prices per MTok (JSW-38): Opus 5.5 and Sonnet 5.5 from backlog/cache-resume-vs-fresh.md §2; Fable 5.2 from the
-# Claude API reference (models table, cached 2026-11-03: $8 input, $0.20 cache read, $40 output), its cache writes at
-# the reference's standard multipliers (1.25x input for 5 min, 2x for 1 h). Staff edit them on Settings -> Prices.
+# Seeded prices per MTok (JSW-38), each the Claude API reference's listed figures (cached 2026-11-03): input, cache
+# read, cache write 5 min, cache write 1 h, output. Opus 5.5 and Sonnet 5.5 as backlog/cache-resume-vs-fresh.md §2 has
+# them too. Prices change: staff edit them on Settings -> Prices.
 SEED = [
     ("claude-opus-5-5", 4.0, 0.20, 5.0, 8.0, 20.0),
     ("claude-sonnet-5-5", 2.0, 0.10, 2.5, 4.0, 10.0),
@@ -38,6 +38,8 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('window_k_usd', models.FloatField(blank=True, null=True)),
+                ('resume_short_max_tokens', models.PositiveIntegerField(default=200000)),
+                ('resume_long_max_tokens', models.PositiveIntegerField(default=100000)),
                 ('updated_by', models.CharField(blank=True, max_length=40)),
                 ('updated', models.DateTimeField(auto_now=True)),
             ],

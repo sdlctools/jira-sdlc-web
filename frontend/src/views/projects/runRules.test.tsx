@@ -116,7 +116,7 @@ const FOLLOWUP = (over: Partial<Followup> = {}): Followup => ({
   last_request_at: "2026-11-28T11:00:00Z", last_request_source: "stream", warm_until: "2026-11-28T12:00:00Z",
   estimates: { resume: { first_warm: 0.038, first_cold: 1.52, per_turn: 0.06 },
     fresh: { first: 0.259, rediscovery: 0.21, rediscovery_turns: 8, per_turn: 0.026, context: 48_000 } },
-  window_k_usd: null, ...over,
+  window_k_usd: null, resume_limits: { short: 200_000, long: 100_000 }, ...over,
 });
 
 describe("resume or start fresh (JSW-38)", () => {
@@ -149,6 +149,15 @@ describe("resume or start fresh (JSW-38)", () => {
     expect(screen.getByTestId("fu-cache")).toHaveTextContent("cold");
     expect(screen.getByTestId("fu-first")).toHaveTextContent("$1.52 (≈ 15% of the 5-hour window)");
     expect(screen.getByTestId("fu")).toHaveAttribute("data-choice", "fresh");
+    vi.useRealTimers();
+  });
+
+  it("follows the session sizes staff set: a 382K session resumes warm under a 500K limit", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-28T11:23:00Z"));
+    wrap(<FollowupChoice runId={128} followup={FOLLOWUP({ context: 382_000, resume_limits: { short: 500_000, long: 250_000 } })} testId="fu" />);
+    expect(screen.getByTestId("fu")).toHaveAttribute("data-choice", "resume");
+    expect(screen.getByTestId("fu-why")).toHaveTextContent("small enough (up to 500K tokens)");
     vi.useRealTimers();
   });
 

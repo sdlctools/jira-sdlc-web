@@ -24,7 +24,8 @@ const PRICES: Prices = {
     { model: "claude-opus-5-5", input: 4, cache_read: 0.2, cache_write_5m: 5, cache_write_1h: 8, output: 20 },
     { model: "claude-sonnet-5-5", input: 2, cache_read: 0.1, cache_write_5m: 2.5, cache_write_1h: 4, output: 10 },
   ],
-  window_k_usd: null, window_updated_by: "", window_updated: null,
+  window_k_usd: null, resume_short_max_tokens: 200_000, resume_long_max_tokens: 100_000,
+  resume_defaults: { short: 200_000, long: 100_000 }, window_updated_by: "", window_updated: null,
 };
 
 beforeEach(() => {
@@ -49,7 +50,7 @@ describe("Settings → Prices", () => {
     signIn(true);
     const user = userEvent.setup();
     vi.mocked(pricesApi.savePrices).mockRejectedValueOnce(new ApiError(400, "claude-fable-5-2's input must be a number", { error: "claude-fable-5-2's input must be a number" }));
-    vi.mocked(pricesApi.savePrices).mockImplementation(async (models, k) => ({ ...PRICES, models, window_k_usd: k }));
+    vi.mocked(pricesApi.savePrices).mockImplementation(async (models, settings) => ({ ...PRICES, models, ...settings }));
     renderApp("/settings/prices");
     const sonnet = await screen.findByRole("group", { name: "claude-sonnet-5-5" });
     await user.click(within(sonnet).getByRole("button", { name: "Remove claude-sonnet-5-5" }));
@@ -63,11 +64,16 @@ describe("Settings → Prices", () => {
       await user.type(within(added).getByRole("spinbutton", { name }), value);
     }
     await user.type(screen.getByRole("spinbutton", { name: /^K: dollars per 1%/ }), "0.1");
+    const resumeShort = screen.getByRole("spinbutton", { name: "Resume up to, a short fix (tokens)" });
+    expect(resumeShort).toHaveValue(200_000);
+    await user.clear(resumeShort);
+    await user.type(resumeShort, "500000");
     await user.click(screen.getByRole("button", { name: "Save the prices" }));
     expect(await screen.findByTestId("prices-saved")).toBeInTheDocument();
     expect(pricesApi.savePrices).toHaveBeenLastCalledWith([
       PRICES.models[0],
       { model: "claude-fable-5-2", input: 8, cache_read: 0.2, cache_write_5m: 10, cache_write_1h: 16, output: 40 },
-    ], 0.1);
+    ], { window_k_usd: 0.1, resume_short_max_tokens: 500_000, resume_long_max_tokens: 100_000 });
+    expect(screen.getByRole("spinbutton", { name: "Resume up to, a long fix (tokens)" })).toHaveValue(100_000);
   });
 });

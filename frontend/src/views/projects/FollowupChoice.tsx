@@ -12,7 +12,7 @@ import type { Followup } from "../../api/setup";
 import { StateBadge } from "../../design-system/components/feedback";
 import { CheckboxField, RadioGroupField } from "../../design-system/components/forms";
 import { TableFrame } from "../../design-system/components/tables";
-import { followupBadge, SHORT_TURNS, warmLeftMs, windowShare, type FixLength } from "./followup";
+import { DEFAULT_LIMITS, followupBadge, SHORT_TURNS, warmLeftMs, windowShare, type FixLength } from "./followup";
 
 /** How often the cache's countdown is read again. */
 const TICK_MS = 30_000;
@@ -48,7 +48,8 @@ export default function FollowupChoice({ runId, followup, testId }: Props) {
   }
   const left = warmLeftMs(followup.warm_until, now);
   const warm = left > 0;
-  const badge = followupBadge({ warm, context: followup.context, depends, length: length === "" ? null : length });
+  const limits = followup.resume_limits ?? DEFAULT_LIMITS;
+  const badge = followupBadge({ warm, context: followup.context, depends, length: length === "" ? null : length, limits });
   const est = followup.estimates;
   const money = (dollars: number) => {
     const text = new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD", maximumFractionDigits: dollars < 0.1 ? 3 : 2 }).format(dollars);
@@ -107,7 +108,7 @@ export default function FollowupChoice({ runId, followup, testId }: Props) {
         </TableBody>
       </TableFrame>
       <Typography variant="body2" data-testid={`${testId}-why`}>
-        {t(`followup.reason.${badge.reason}`, { id: runId })}
+        {t(`followup.reason.${badge.reason}`, { id: runId, limit: tokens(length === "long" ? limits.long : limits.short) })}
         {badge.hint && ` ${t("followup.hint", { id: runId })}`}
       </Typography>
       <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, alignItems: "start" }}>

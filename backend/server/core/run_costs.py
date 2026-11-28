@@ -43,6 +43,7 @@ FRESH_NEW_PER_TURN, FRESH_OUT_PER_TURN, REDISCOVERY_TURNS = 1_100, 400, 8
 # §3, a resumed fix's turns when the run has none of its own to measure: ~0.5–1K new tokens, ~550–850 output.
 RESUME_NEW_PER_TURN, RESUME_OUT_PER_TURN = 750, 700
 PRICE_MAX = 10_000.0
+TOKENS_MAX = 10_000_000
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
 FOLLOWUP_KINDS = ("executor", "reviewer")
 
@@ -163,17 +164,29 @@ def tokens_cost(usage: dict, prices: dict | None = None) -> float | None:
     return None if any(p is None for p in parts) else round(sum(parts), 6)
 
 
+def settings_row() -> CostSetting:
+    """The cost settings, unsaved defaults when none were saved yet."""
+    return CostSetting.objects.filter(pk=1).first() or CostSetting(pk=1)
+
+
 def window_k() -> float | None:
-    row = CostSetting.objects.filter(pk=1).first()
-    return row.window_k_usd if row is not None else None
+    return settings_row().window_k_usd
+
+
+def resume_limits(row: CostSetting | None = None) -> dict:
+    """The badge's session sizes (§7): ``short`` (a short fix, and the measured default) and ``long``."""
+    row = row or settings_row()
+    return {"short": row.resume_short_max_tokens, "long": row.resume_long_max_tokens}
 
 
 def prices_payload() -> dict:
-    row = CostSetting.objects.filter(pk=1).first()
+    row = settings_row()
     return {"models": [{"model": p.model, **{k: getattr(p, k) for k in FIELDS}, "updated_by": p.updated_by,
                         "updated": p.updated} for p in ModelPrice.objects.all()],
-            "fields": list(FIELDS), "window_k_usd": row.window_k_usd if row else None,
-            "window_updated_by": row.updated_by if row else "", "window_updated": row.updated if row else None}
+            "fields": list(FIELDS), "window_k_usd": row.window_k_usd,
+            "resume_short_max_tokens": row.resume_short_max_tokens, "resume_long_max_tokens": row.resume_long_max_tokens,
+            "resume_defaults": {"short": CostSetting.RESUME_SHORT_DEFAULT, "long": CostSetting.RESUME_LONG_DEFAULT},
+            "window_updated_by": row.updated_by, "window_updated": row.updated}
 
 
 def _number(value, what: str, *, allow_none: bool = False) -> float | None:
@@ -192,9 +205,25 @@ def _number(value, what: str, *, allow_none: bool = False) -> float | None:
     return n
 
 
+def _tokens(value, what: str, current: int) -> int:
+    """A session size in tokens; absent keeps ``current``."""
+    if value is None:
+        return current
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise PriceRefused(f"{what} must be a whole number of tokens")
+    try:
+        n = float(value)
+    except ValueError:
+        raise PriceRefused(f"{what} must be a whole number of tokens") from None
+    if n != int(n) or not 1_000 <= n <= TOKENS_MAX:
+        raise PriceRefused(f"{what} must be a whole number of tokens between 1,000 and {TOKENS_MAX:,}")
+    return int(n)
+
+
 def set_prices(data, *, by: str) -> dict:
-    """The whole table as staff saved it (``{models: [{model, input, …}], window_k_usd}``): rows not in it are
-    removed. ``PriceRefused`` names the first field at fault."""
+    """The whole table as staff saved it (``{models: [{model, input, …}], window_k_usd, resume_short_max_tokens?,
+    resume_long_max_tokens?}``): rows not in it are removed; a session size left out stays as it is. ``PriceRefused``
+    names the first field at fault."""
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         raise PriceRefused("send {models: [...], window_k_usd}")
     rows, names = [], set()
@@ -209,14 +238,21 @@ def set_prices(data, *, by: str) -> dict:
         names.add(name)
         rows.append({"model": name, **{k: _number(item.get(k), f"{name}'s {k.replace('_', ' ')}") for k in FIELDS}})
     k = _number(data.get("window_k_usd"), "K", allow_none=True)
+    current = settings_row()
+    short = _tokens(data.get("resume_short_max_tokens"), "A short fix's session size", current.resume_short_max_tokens)
+    long_ = _tokens(data.get("resume_long_max_tokens"), "A long fix's session size", current.resume_long_max_tokens)
+    if long_ > short:
+        raise PriceRefused("A long fix's session size can't be larger than a short fix's: each turn re-reads it")
     with transaction.atomic():
         ModelPrice.objects.exclude(model__in=names).delete()
         for row in rows:
             ModelPrice.objects.update_or_create(model=row["model"], defaults={**row, "updated_by": by[:40]})
         setting, _ = CostSetting.objects.get_or_create(pk=1)
         setting.window_k_usd, setting.updated_by = k, by[:40]
+        setting.resume_short_max_tokens, setting.resume_long_max_tokens = short, long_
         setting.save()
-        emit("prices.set", setting, {"by": by, "models": sorted(names), "window_k_usd": k})
+        emit("prices.set", setting, {"by": by, "models": sorted(names), "window_k_usd": k,
+                                     "resume_short_max_tokens": short, "resume_long_max_tokens": long_})
     return prices_payload()
 
 
@@ -252,15 +288,15 @@ def estimates(usage: dict, price: dict) -> dict:
     """§3's estimates, in dollars, from a session's usage and its model's prices (per MTok)."""
     per = {k: float(price[k]) / 1e6 for k in FIELDS}
     size = int(usage.get("context") or 0)
-    last = usage.get("last") or {}
     totals = (usage.get("totals") or {}).get(usage.get("model") or "", {})
     turns = int(usage.get("turns") or 0)
     new = (totals.get("cache_write_5m", 0) + totals.get("cache_write_1h", 0)) / turns if turns else RESUME_NEW_PER_TURN
     out = totals.get("output", 0) / turns if turns else RESUME_OUT_PER_TURN
     fresh_turn = FRESH_CONTEXT * per["cache_read"] + FRESH_NEW_PER_TURN * per["cache_write_1h"] + FRESH_OUT_PER_TURN * per["output"]
     return {
+        # The session's size already holds its last request's uncached input: cold, all of it is written again.
         "resume": {"first_warm": size * per["cache_read"],
-                   "first_cold": size * per["cache_write_1h"] + int(last.get("input") or 0) * per["input"],
+                   "first_cold": size * per["cache_write_1h"],
                    "per_turn": size * per["cache_read"] + new * per["cache_write_1h"] + out * per["output"]},
         "fresh": {"first": FRESH_FIRST_WRITE * per["cache_write_1h"] + FRESH_FIRST_READ * per["cache_read"],
                   "rediscovery": REDISCOVERY_TURNS * fresh_turn, "rediscovery_turns": REDISCOVERY_TURNS,
@@ -277,7 +313,7 @@ def followup(run: Run) -> dict | None:
     if not usage or "unread" in usage:
         return {"measured": False, "why": (usage or {}).get("unread") or "not read", "model": "", "priced": False,
                 "context": None, "turns": None, "last_request_at": None, "last_request_source": "", "warm_until": None,
-                "estimates": None, "window_k_usd": window_k()}
+                "estimates": None, "window_k_usd": window_k(), "resume_limits": resume_limits()}
     at = _when(usage.get("last_request_at"))
     price = price_of(usage.get("model") or "")
     return {
@@ -287,6 +323,8 @@ def followup(run: Run) -> dict | None:
         "warm_until": (at + WARM_FOR).isoformat() if at else None,
         "estimates": estimates(usage, price) if price is not None else None,
         "window_k_usd": window_k(),
+        # The badge's session sizes, staff-set beside K (Settings → Prices): today's sessions reach 340–480K.
+        "resume_limits": resume_limits(),
     }
 
 
