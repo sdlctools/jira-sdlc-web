@@ -11,7 +11,7 @@ import { useTheme } from "@mui/material/styles";
 
 import { ApiError, refusalText } from "../../api/client";
 import type { MergeScreen } from "../../api/types";
-import { getMergeScreen, mergeScreenAction } from "../../api/workspace";
+import { getMergeScreen, mergeScreenAction, refreshConflicts } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
@@ -23,7 +23,7 @@ import ScreenHeader from "../shared/ScreenHeader";
 import SignInHint from "../shared/SignInHint";
 import MergeFilePanel from "./MergeFilePanel";
 
-type Action = "open" | "again" | "save" | "abandon";
+type Action = "open" | "again" | "save" | "abandon" | "gate";
 type Picked = { repo: string; path: string };
 const fileKey = (f: Picked) => `${f.repo}:${f.path}`;
 
@@ -70,7 +70,14 @@ export default function MergeScreenMain() {
     setBusy(action);
     setRefused(null);
     try {
-      setState(await mergeScreenAction(slug, id, action));
+      if (action === "gate") {
+        // Pushed, but the gate wasn't read after it (it failed, or couldn't be read): the card's Refresh reads it, and
+        // its lift turns the session into its resolution review.
+        await refreshConflicts(slug, id);
+        setState(await getMergeScreen(slug, id));
+      } else {
+        setState(await mergeScreenAction(slug, id, action));
+      }
       if (action === "abandon") setDrafts({});
       setVersions((v) => Object.fromEntries(Object.keys(v).map((k) => [k, v[k] + 1])));
     } catch (cause) {
@@ -191,7 +198,8 @@ export default function MergeScreenMain() {
                         <Box component="span" dir="ltr" sx={{ fontFamily: "monospace", overflowWrap: "anywhere", textAlign: "start" }}>{f.path}</Box>
                         <Chip
                           size="small"
-                          variant="outlined"
+                          // Filled on the current file's contained button: an outlined chip there has no contrast.
+                          variant={current ? "filled" : "outlined"}
                           color={drafts[key] !== undefined ? "warning" : f.resolved ? "success" : f.kind === "text" ? "default" : "warning"}
                           label={drafts[key] !== undefined ? t("mergeScreen.edited") : f.resolved ? t("mergeScreen.resolved") : f.kind === "text" ? t("mergeScreen.toResolve") : t("mergeScreen.inWorktree")}
                         />
@@ -234,9 +242,14 @@ export default function MergeScreenMain() {
           </Box>
           <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }}>
             {state.pushed && !state.can_save ? (
-              <Button variant="contained" disabled={!acts || busy !== null} onClick={() => void act("again")} data-testid="merge-screen-again">
-                {t("mergeScreen.again")}
-              </Button>
+              <>
+                <Button variant="contained" disabled={!acts || busy !== null} onClick={() => void act("gate")} data-testid="merge-screen-gate">
+                  {t("mergeScreen.readGate")}
+                </Button>
+                <Button variant="outlined" disabled={!acts || busy !== null} onClick={() => void act("again")} data-testid="merge-screen-again">
+                  {t("mergeScreen.again")}
+                </Button>
+              </>
             ) : (
               <Button variant="contained" disabled={!acts || busy !== null || !state.can_save || dirty} onClick={() => void act("save")} data-testid="merge-screen-save">
                 {busy === "save" ? t("mergeScreen.saving") : t("mergeScreen.save")}

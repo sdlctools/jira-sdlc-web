@@ -478,9 +478,10 @@ def save(instance: Instance, *, by: str) -> dict:
             _save_screen(res, screen, str(exc))
             raise
         screen["pushed"] = timezone.now().isoformat()
-        _save_screen(res, screen, "")
-        emit("resolution.pushed", res, {"key": res.issue_key, "by": by,
-                                        "commits": {r: e.get("committed") for r, e in repos.items() if e.get("committed")}})
+        with transaction.atomic():  # emit is called last in its transaction (AGENTS.md)
+            _save_screen(res, screen, "")
+            emit("resolution.pushed", res, {"key": res.issue_key, "by": by,
+                                            "commits": {r: e.get("committed") for r, e in repos.items() if e.get("committed")}})
     # The gate decides the pause, never this module: its lift moves the session to its review (gate_moved).
     found = check_instance(instance, [o for o in live_instances(instance.project) if o.pk != instance.pk], gate=True)
     instance.refresh_from_db()

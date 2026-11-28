@@ -307,6 +307,7 @@ const he: typeof en = {
     saveHint: "כל הקבצים נפתרו: המיזוג נשמר ב-commit בעץ העבודה ונדחף.",
     saveFilesFirst: "שמרו קודם כל קובץ שנערך.",
     unresolved: "קבצים שנותרו לפתרון: {{count}}.",
+    readGate: "לקרוא את השער שוב",
     again: "למזג את הבסיס שוב",
     abandon: "לנטוש את המיזוג",
     abandonTitle: "לנטוש את המיזוג הזה?",

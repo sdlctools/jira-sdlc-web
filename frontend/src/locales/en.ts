@@ -314,6 +314,7 @@ const en = {
     saveHint: "Every file is resolved: the merge is committed in the worktree and pushed.",
     saveFilesFirst: "Save each edited file first.",
     unresolved: "Files left to resolve: {{count}}.",
+    readGate: "Read the gate again",
     again: "Merge the base again",
     abandon: "Abandon the merge",
     abandonTitle: "Abandon this merge?",

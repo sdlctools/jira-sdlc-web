@@ -98,7 +98,7 @@ def screen(project, gh, tmp_path, settings):  # noqa: F811
 # --- the whole way: open, read, write, save, push, review ------------------------------------------
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)  # as a request runs it: no test transaction around emit (the live check's 500)
 def test_a_conflict_resolved_on_the_screen_is_committed_pushed_and_its_review_runs(screen):
     wt = Path(screen.worktree_path)
     before = _out(wt, "rev-parse", "HEAD")
