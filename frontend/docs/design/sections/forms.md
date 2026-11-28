@@ -166,10 +166,11 @@ Gallery: `/dev/design/forms`.
   `disabled?`, `id?`, `multiline?` (two to six lines, spell-checked —),
   `rows?` (with `multiline`: from this many lines to twice that), `monospace?`
   (the theme's monospace face, not spell-checked: a file or code),
-  `type?: "text" | "number" | "date"` (the value still a string, `""` for
-  none —), `testId` (the input).
+  `type?: "text" | "number" | "date" | "datetime-local"` (the value still a
+  string, `""` for none —), `testId` (the input).
 - **Variations** — a reader's words; machine words with a caption and a
-  placeholder; invalid; disabled; several lines; a number; a date.
+  placeholder; invalid; disabled; several lines; a number; a date; a date and a
+  time.
 
 ## Later additions
 

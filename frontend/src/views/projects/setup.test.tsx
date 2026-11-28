@@ -34,15 +34,23 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   reviseRun: vi.fn(),
   getSurveyDocument: vi.fn(),
 }));
+vi.mock("../../api/grants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/grants")>()),
+  getGrants: vi.fn(),
+  setGrant: vi.fn(),
+  clearGrant: vi.fn(),
+}));
 vi.mock("mermaid", () => ({
   default: { initialize: vi.fn(), parse: vi.fn(async () => ({})), render: vi.fn(async () => ({ svg: '<svg data-drawn="yes"></svg>' })) },
 }));
 import * as authApi from "../../api/auth";
+import * as grantsApi from "../../api/grants";
 import * as profilesApi from "../../api/profiles";
 import * as setupApi from "../../api/setup";
 import type { RunAsk, RunStream, Secrets, Setup, SetupAction, SetupRun, StatusCheck } from "../../api/setup";
 import type { Project } from "../../api/types";
 import * as workspace from "../../api/workspace";
+import { grant, grantsPayload } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
 import { CHECK_POLL_MS } from "./SetupChecklist";
 import { ACTION_POLL_MS } from "./useSetupAction";
@@ -108,6 +116,7 @@ function arrange(session = STAFF, setup: Setup = SETUP) {
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(setupApi.getSetup).mockResolvedValue(setup);
   vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
+  vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload());
 }
 
 afterEach(() => {
@@ -187,6 +196,83 @@ describe("the Setup tab", () => {
     renderApp("/projects/demo/setup");
     expect(await screen.findByTestId("setup-plugin-problem")).toHaveTextContent("JST-331");
     expect(screen.getByTestId("setup-run-check")).toBeDisabled();
+  });
+});
+
+describe("the project's grant for merge conflicts (JSW-33)", () => {
+  const allow = grant({ id: 3, set_by: "ada", set_at: "2026-11-27T10:00:00Z" });
+
+  it("says none is set, and lets staff allow it with an expiry", async () => {
+    arrange();
+    vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: allow, ...grantsPayload({ project: allow }) });
+    renderApp("/projects/demo/setup");
+    const panel = await screen.findByTestId("setup-grants");
+    expect(grantsApi.getGrants).toHaveBeenCalledWith("demo", "");
+    expect(within(panel).getByTestId("setup-grants-here-state")).toHaveTextContent("Not set");
+    expect(within(panel).getByTestId("setup-grants-here-line")).toHaveTextContent("No grant: the card asks on every pause.");
+    expect(within(panel).getByRole("button", { name: "Clear" })).toBeDisabled();
+    const expires = within(panel).getByLabelText("Expires (optional)");
+    await userEvent.type(expires, "2027-01-31T18:00");
+    await userEvent.click(within(panel).getByRole("button", { name: "Set the grant" }));
+    expect(grantsApi.setGrant).toHaveBeenLastCalledWith("demo", {
+      scope: "resolve-conflicts", level: "project", allow: true, expires_at: new Date("2027-01-31T18:00").toISOString(),
+    });
+    expect(await within(panel).findByTestId("setup-grants-here-state")).toHaveTextContent("Allowed");
+    expect(within(panel).getByTestId("setup-grants-here-line")).toHaveTextContent("Set by ada,");
+    expect(within(panel).getByTestId("setup-grants-here-line")).toHaveTextContent("No expiry.");
+    expect(await screen.findByText("Grant set.")).toBeInTheDocument();
+    await expectNoAxeViolations(panel);
+  });
+
+  it("sets a deny, clears the grant in force, and keeps the cleared one in the history", async () => {
+    const cleared = { ...allow, cleared_by: "bo", cleared_at: "2026-11-28T09:00:00Z", state: "cleared" as const };
+    const deny = grant({ id: 4, allow: false, set_by: "ada", expires_at: "2027-02-01T00:00:00Z" });
+    arrange();
+    vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ project: allow }));
+    vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: deny, ...grantsPayload({ project: deny, history: [deny, cleared] }) });
+    vi.mocked(grantsApi.clearGrant).mockResolvedValue({ grant: { ...deny, state: "cleared", cleared_by: "ada", cleared_at: "2026-11-28T10:00:00Z" },
+      ...grantsPayload({ history: [{ ...deny, state: "cleared", cleared_by: "ada", cleared_at: "2026-11-28T10:00:00Z" }, cleared] }) });
+    renderApp("/projects/demo/setup");
+    const panel = await screen.findByTestId("setup-grants");
+    expect(within(panel).getByTestId("setup-grants-here-state")).toHaveTextContent("Allowed");
+    await userEvent.click(within(panel).getByRole("radio", { name: "Deny: always ask" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Set the grant" }));
+    expect(grantsApi.setGrant).toHaveBeenLastCalledWith("demo", { scope: "resolve-conflicts", level: "project", allow: false });
+    expect(await within(panel).findByText("Denied")).toBeInTheDocument();
+    expect(within(panel).getByTestId("setup-grants-here-line")).toHaveTextContent("Expires");
+
+    await userEvent.click(within(panel).getByRole("button", { name: "Clear" }));
+    expect(grantsApi.clearGrant).toHaveBeenLastCalledWith("demo", 4);
+    await waitFor(() => expect(within(panel).getByTestId("setup-grants-here-state")).toHaveTextContent("Not set"));
+    // The history is folded; open, it keeps both, cleared, by whom.
+    expect(within(panel).queryByTestId("setup-grants-history-list")).toBeNull();
+    expect(within(panel).getByTestId("setup-grants-history")).toHaveTextContent("2 grants");
+    await userEvent.click(within(panel).getByTestId("setup-grants-history-summary"));
+    const history = await within(panel).findByTestId("setup-grants-history-list");
+    expect(within(history).getByTestId("setup-grants-history-4")).toHaveTextContent("Denied · project · set by ada,");
+    expect(within(history).getByTestId("setup-grants-history-4")).toHaveTextContent("cleared by ada,");
+    expect(within(history).getByTestId("setup-grants-history-3")).toHaveTextContent("Allowed · project · set by ada,");
+    expect(within(history).getByTestId("setup-grants-history-3")).toHaveTextContent("cleared by bo,");
+  });
+
+  it("shows the server's refusal", async () => {
+    arrange();
+    vi.mocked(grantsApi.setGrant).mockRejectedValue(new ApiError(400, "expires_at is in the past", { error: "expires_at is in the past" }));
+    renderApp("/projects/demo/setup");
+    const panel = await screen.findByTestId("setup-grants");
+    await userEvent.click(within(panel).getByRole("button", { name: "Set the grant" }));
+    expect(await within(panel).findByTestId("setup-grants-refused")).toHaveTextContent("expires_at is in the past");
+  });
+
+  it("is read only without staff: what is in force, the sign-in, no Allow / Deny", async () => {
+    arrange(ANON);
+    vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ project: allow }));
+    renderApp("/projects/demo/setup");
+    const panel = await screen.findByTestId("setup-grants");
+    expect(within(panel).getByTestId("setup-grants-here-state")).toHaveTextContent("Allowed");
+    expect(within(panel).queryByRole("button", { name: "Set the grant" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Clear" })).toBeNull();
+    expect(within(panel).getByTestId("setup-grants-sign-in-hint-sign-in")).toHaveTextContent("Sign in to set or clear a grant.");
   });
 });
 

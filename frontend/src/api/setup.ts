@@ -142,7 +142,7 @@ export type SetupRun = {
   session_id: string;
   exit_code: number | null;
   /** What the skill's last line reported: its document or stack written, written but its trial not run, skipped, or not. */
-  outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested";
+  outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved";
   marker: string;
   pr_url: string;
   cost_usd: number | null;

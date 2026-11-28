@@ -1,0 +1,169 @@
+"""Grants: standing answers to the app's own questions, per project, overridden per issue (JSW-33).
+
+The merge-conflict pause asks a question: resolve it yourself, or let the agent resolve it. A grant answers it ahead
+of time. It is a row (``models.Grant``): a ``scope`` (what it answers), a ``level`` (``project``, or ``issue`` with its
+key), ``allow`` or deny, who set it and when, and an optional expiry.
+
+| scope | answers | settable |
+| -- | -- | -- |
+| ``resolve-conflicts`` | start the resolver on a merge-conflict pause, without asking (``core.resolutions``) | yes |
+| ``answer-recommended``, ``merge``, ``done``, ``wipe`` | A0's later scopes (``backlog/agent-interface.md``) | not yet |
+
+**Resolution** (``resolve``): the issue's grant, else the project's, else none. Either can deny, so an issue can
+override its project both ways. A cleared or expired grant is none: it is kept for the record (``history``), never
+read as granted. Setting a grant clears the one it replaces at the same scope and level; every set and clear emits an
+event (``grant.set``, ``grant.cleared``).
+
+A grant answers only the app's question. Claude Code's permission asks inside a run it starts stay the user's click,
+and a sensitive path (the plugin's reading, ``repos.sh conflicts``) always asks, grant or not.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from .events import emit
+from .models import Grant, Project
+
+# Every scope the model knows; only SETTABLE ones can be set today. A new scope is a new value here, never a migration.
+SCOPES = ("resolve-conflicts", "answer-recommended", "merge", "done", "wipe")
+SETTABLE = ("resolve-conflicts",)
+LEVELS = ("project", "issue")
+HISTORY = 20
+
+
+class GrantRefused(ValueError):
+    pass
+
+
+def active(rows, now: datetime | None = None):
+    """The rows still in force: not cleared, not expired."""
+    from django.db.models import Q
+
+    now = now or timezone.now()
+    return rows.filter(cleared_at__isnull=True).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+
+
+def current(project: Project, scope: str, level: str, issue_key: str = "") -> Grant | None:
+    """The grant in force at one level ("" key for the project's)."""
+    rows = project.grants.filter(scope=scope, level=level, issue_key=issue_key if level == "issue" else "")
+    return active(rows).order_by("-set_at", "-pk").first()
+
+
+def resolve(project: Project, scope: str, issue_key: str = "") -> Grant | None:
+    """What answers ``scope`` for ``issue_key``: the issue's grant, else the project's, else None. The caller reads
+    ``allow``: a deny is an answer too."""
+    if issue_key:
+        found = current(project, scope, "issue", issue_key)
+        if found is not None:
+            return found
+    return current(project, scope, "project")
+
+
+def allows(project: Project, scope: str, issue_key: str = "") -> Grant | None:
+    """The grant that allows ``scope`` here, or None (no grant, or a deny)."""
+    found = resolve(project, scope, issue_key)
+    return found if found is not None and found.allow else None
+
+
+def _expiry(value) -> datetime | None:
+    if value in (None, ""):
+        return None
+    when = value if isinstance(value, datetime) else parse_datetime(str(value))
+    if when is None:
+        raise GrantRefused("expires_at must be an ISO 8601 date and time")
+    if timezone.is_naive(when):
+        when = timezone.make_aware(when)
+    if when <= timezone.now():
+        raise GrantRefused("expires_at is in the past")
+    return when
+
+
+def set_grant(project: Project, *, scope: str, level: str, issue_key: str = "", allow: bool = True, by: str,
+              expires_at=None) -> Grant:
+    """A new grant in force, replacing (clearing) the one at its scope and level."""
+    if scope not in SCOPES:
+        raise GrantRefused(f"scope must be one of {', '.join(SCOPES)}")
+    if scope not in SETTABLE:
+        raise GrantRefused(f"{scope} can't be granted yet: only {', '.join(SETTABLE)} can")
+    if level not in LEVELS:
+        raise GrantRefused("level must be project or issue")
+    issue_key = (issue_key or "").strip()
+    if level == "issue" and not issue_key:
+        raise GrantRefused("an issue grant needs its issue_key")
+    if level == "project":
+        issue_key = ""
+    if not isinstance(allow, bool):
+        raise GrantRefused("allow must be true or false")
+    expires = _expiry(expires_at)
+    now = timezone.now()
+    with transaction.atomic():
+        Project.objects.select_for_update().filter(pk=project.pk).first()  # one setter at a time per project
+        replaced = list(active(project.grants.filter(scope=scope, level=level, issue_key=issue_key)).select_for_update())
+        for old in replaced:
+            old.cleared_by, old.cleared_at = by[:40], now
+            old.save(update_fields=["cleared_by", "cleared_at"])
+        grant = Grant.objects.create(project=project, scope=scope, level=level, issue_key=issue_key, allow=allow,
+                                     set_by=by[:40], set_at=now, expires_at=expires)
+        for old in replaced:
+            emit("grant.cleared", old, {**_summary(old), "by": by, "replaced_by": grant.pk})
+        emit("grant.set", grant, {**_summary(grant), "by": by})
+    return grant
+
+
+def clear_grant(grant: Grant, *, by: str) -> Grant:
+    """Clear a grant in force; it is kept for the record."""
+    with transaction.atomic():
+        grant = Grant.objects.select_for_update().get(pk=grant.pk)
+        if grant.cleared_at is not None:
+            raise GrantRefused(f"grant {grant.pk} was cleared already, by {grant.cleared_by}")
+        grant.cleared_by, grant.cleared_at = by[:40], timezone.now()
+        grant.save(update_fields=["cleared_by", "cleared_at"])
+        emit("grant.cleared", grant, {**_summary(grant), "by": by})
+    return grant
+
+
+def _summary(grant: Grant) -> dict:
+    return {"scope": grant.scope, "level": grant.level, "key": grant.issue_key, "allow": grant.allow}
+
+
+def state(grant: Grant, now: datetime | None = None) -> str:
+    """``active``, ``cleared`` or ``expired``."""
+    now = now or timezone.now()
+    if grant.cleared_at is not None:
+        return "cleared"
+    if grant.expires_at is not None and grant.expires_at <= now:
+        return "expired"
+    return "active"
+
+
+def payload(grant: Grant | None) -> dict | None:
+    if grant is None:
+        return None
+    return {"id": grant.pk, "scope": grant.scope, "level": grant.level, "issue_key": grant.issue_key,
+            "allow": grant.allow, "set_by": grant.set_by, "set_at": grant.set_at, "expires_at": grant.expires_at,
+            "cleared_by": grant.cleared_by, "cleared_at": grant.cleared_at, "state": state(grant)}
+
+
+def grants_payload(project: Project, issue_key: str = "") -> dict:
+    """What the settings and the issue view show: per settable scope, the project's grant, the issue's (with
+    ``issue_key``) and what resolves; then the history (newest first, cleared and expired ones included)."""
+    scopes = []
+    for scope in SETTABLE:
+        scopes.append({
+            "scope": scope,
+            "project": payload(current(project, scope, "project")),
+            "issue": payload(current(project, scope, "issue", issue_key)) if issue_key else None,
+            "effective": payload(resolve(project, scope, issue_key)),
+        })
+    history = project.grants.all()
+    if issue_key:
+        from django.db.models import Q
+
+        history = history.filter(Q(level="project") | Q(issue_key=issue_key))
+    return {"scopes": scopes, "settable": list(SETTABLE), "levels": list(LEVELS),
+            "history": [payload(g) for g in history.order_by("-set_at", "-pk")[:HISTORY]]}

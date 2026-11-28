@@ -129,20 +129,84 @@ export type Instance = {
 export type InstanceGate = { phase: string; reason: string; read_at: string; merged: boolean };
 
 /**
- * Merge conflicts (JSW-32). `paused`: `repos.sh gate` last read `conflict`, so nothing reviews, lands or merges the
- * issue; `reason` is the gate's. `base`: the repos whose branch conflicts with its base, and the files. `pairs`: another
- * live issue's branch this one conflicts with (by its key): a warning, never a pause. `error`/`errors`: what couldn't be
- * read (unknown, not none).
+ * Merge conflicts (JSW-32). `paused`: nothing reviews, lands or merges the issue: `repos.sh gate` reads `conflict`
+ * (`conflict`, the question is open), or a resolution of it is under way or wasn't approved (JSW-33); `reason` is the
+ * gate's, or then that blocking reason (server English). `base`: the repos whose branch conflicts with its base, and the
+ * files. `pairs`: another live issue's branch this one conflicts with (by its key): a warning, never a pause.
+ * `error`/`errors`: what couldn't be read (unknown, not none).
  */
 export type MergeConflicts = {
   paused: boolean;
+  /** The gate reads `conflict` now: the card asks how to resolve it (JSW-33). */
+  conflict: boolean;
   reason: string;
-  base: { repo: string; against: string; files: string[] }[];
+  /** `"<repo>:<path>"` (repo `.` = the root): files a human must resolve, grant or not; only while `conflict`. */
+  sensitive: string[];
+  /** The latest resolution of a pause (JSW-33); null when none. */
+  resolution: Resolution | null;
+  /** What answers `resolve-conflicts` for this issue now (the issue's grant, else the project's; may deny); null = none. */
+  grant: Grant | null;
+  /** `sensitive`: paths a human resolves; `recipes`: `"<recipe>:<path>"` a mechanical recipe resolves (`gitlink`,
+   * `migration-number`). */
+  base: { repo: string; against: string; files: string[]; sensitive: string[]; recipes: string[] }[];
   pairs: { repo: string; key: string; branch: string; files: string[] }[];
   errors: { repo: string; against: string; reason: string }[];
   error: string;
   checked_at: string | null;
   worktree: string;
+};
+
+/** A run as a resolution names it (JSW-33). */
+export type RunBrief = { id: number; status: string; outcome: string; marker: string; error: string };
+
+/**
+ * **A grant** (JSW-33): a standing answer to the app's own question, per project and overridden per issue, allow or
+ * deny, with an optional expiry. A cleared or expired one is kept for the record, never read as granted.
+ */
+export type Grant = {
+  id: number;
+  scope: string;
+  level: "project" | "issue";
+  issue_key: string;
+  allow: boolean;
+  set_by: string;
+  set_at: string;
+  expires_at: string | null;
+  cleared_by: string;
+  cleared_at: string | null;
+  state: "active" | "cleared" | "expired";
+};
+
+/** `GET projects/<slug>/grants/?issue=<KEY>`: per settable scope, each level's grant in force and what resolves. */
+export type GrantsPayload = {
+  scopes: { scope: string; project: Grant | null; issue: Grant | null; effective: Grant | null }[];
+  settable: string[];
+  levels: string[];
+  /** Newest first; cleared and expired ones included. */
+  history: Grant[];
+};
+
+/**
+ * **A way out of a merge-conflict pause** (JSW-33): the agent's (the executor in resolve mode) or a hand-made merge,
+ * then its resolution review (a reviewer run). `resolving` and `reviewing` keep the issue paused; `failed` does too once
+ * the gate no longer reads conflict (review it again); `approved` lets the flow carry on.
+ */
+export type Resolution = {
+  id: number;
+  status: "resolving" | "reviewing" | "approved" | "failed";
+  by: "agent" | "hand";
+  /** Who asked ("" when a grant started it). */
+  started_by: string;
+  /** The grant that started it without asking. */
+  grant: Grant | null;
+  conflict: string;
+  sensitive: string[];
+  resolver_run: RunBrief | null;
+  /** Null while it waits for the worktree. */
+  review_run: RunBrief | null;
+  error: string;
+  created: string;
+  finished: string | null;
 };
 
 /**
@@ -209,13 +273,15 @@ export type ActiveIssues = { rows: ActiveIssue[]; live: boolean };
 /** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
 export type BehindTip = { repo: string; base: string; key: string; sha: string };
 
-export type LandingStep = { step: "gate" | "merge" | "review" | "tip" | "conflicts"; ok: boolean; detail: string; at: string };
+export type LandingStep = { step: "gate" | "merge" | "review" | "tip" | "conflicts" | "paused" | "resume"; ok: boolean; detail: string; at: string };
 
 /** Merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21). */
 export type Landing = {
   id: number;
   issue_key: string;
-  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  /** `paused` (JSW-33): it met the merge-conflict pause and waits for its resolution (`error` says why; cancellable as
+   * queued); `resumed`: a new landing carried it on (`resumed_by`). */
+  status: "queued" | "running" | "done" | "failed" | "cancelled" | "paused" | "resumed";
   requested_by: string;
   created: string;
   started: string | null;
@@ -228,6 +294,10 @@ export type Landing = {
   error: string;
   /** Queued only: the issues whose landings run first. */
   after: string[];
+  /** The paused landing this one carries on (JSW-33). */
+  resumes: number | null;
+  /** Resumed only: the landing that carries it on. */
+  resumed_by: number | null;
 };
 
 export type CheckBucket = "pass" | "fail" | "pending" | "skipping" | "cancel";

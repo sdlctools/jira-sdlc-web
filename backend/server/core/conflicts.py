@@ -32,27 +32,37 @@ from .landing import (GATE_TIMEOUT_S, LIVE, LandingError, LandingRefused, _run, 
                       remember_gate)
 from .models import Instance
 
-HEADER = "repo\tagainst\tresult\tfiles"
+HEADER = "repo\tagainst\tresult\tfiles\tsensitive\trecipe"
+OLD_HEADER = "repo\tagainst\tresult\tfiles"  # the plugin before JSW-33: no sensitive or recipe columns
 RESULTS = ("clean", "behind", "conflict", "gitlink", "error")
 ERROR_MAX = 500
 
 
+def _words(cell: str) -> list[str]:
+    return [] if cell in ("", "-") else [w for w in cell.split(" ") if w]
+
+
 def parse_conflicts(out: str) -> list[dict] | None:
-    """``repos.sh conflicts``'s table: ``[{repo, against, result, files, reason, base}]``; None without its header.
-    ``base``: the row is against the repo's base (``origin/<base>``), not another issue's branch. An ``error`` row's
-    last column is its reason, not files."""
+    """``repos.sh conflicts``'s table: ``[{repo, against, result, files, sensitive, recipes, reason, base}]``; None
+    without its header. ``base``: the row is against the repo's base (``origin/<base>``), not another issue's branch.
+    An ``error`` row's ``files`` column is its reason. ``sensitive`` (JSW-33): the conflicted files a human resolves,
+    grant or not; ``recipes``: ``<recipe>:<path>``, the files a mechanical recipe resolves (the plugin's reading)."""
     lines = out.splitlines()
-    if HEADER not in lines:
+    header = HEADER if HEADER in lines else OLD_HEADER if OLD_HEADER in lines else None
+    if header is None:
         return None
+    width = header.count("\t") + 1
     rows = []
-    for line in lines[lines.index(HEADER) + 1:]:
-        parts = line.split("\t", 3)
-        if len(parts) != 4 or parts[2] not in RESULTS:
+    for line in lines[lines.index(header) + 1:]:
+        parts = line.split("\t", width - 1)
+        if len(parts) != width or parts[2] not in RESULTS:
             continue
-        repo, against, result, last = parts
+        repo, against, result, files = parts[:4]
+        sensitive, recipes = (parts[4], parts[5]) if width == 6 else ("-", "-")
         error = result == "error"
         rows.append({"repo": repo, "against": against, "result": result,
-                     "files": [] if error or last == "-" else last.split(" "), "reason": last if error else "",
+                     "files": [] if error else _words(files), "reason": files if error else "",
+                     "sensitive": [] if error else _words(sensitive), "recipes": [] if error else _words(recipes),
                      "base": against.startswith("origin/"), "key": ""})
     return rows
 
@@ -148,12 +158,26 @@ def refresh(instance: Instance) -> Instance:
 
 
 def summary(instance: Instance) -> dict:
-    """What the card and the badges show: the pause (the gate's), the base rows that conflict, the pairwise warnings."""
+    """What the card and the badges show: the pause (the gate's, or a resolution not approved yet: JSW-33), the base
+    rows that conflict, the pairwise warnings, and the way out: the latest resolution, the grant that answers the
+    question, the files that always ask."""
+    from . import grants, resolutions
+    from .landing import paused
+
     rows = instance.merge_conflicts or []
+    conflict = instance.gate_phase == "conflict"
+    latest = resolutions.latest(instance) if not instance.retired else None
+    grant = grants.resolve(instance.project, resolutions.SCOPE, instance.issue_key) if instance.issue_key else None
+    held = "" if conflict or latest is None else paused(instance)
     return {
-        "paused": instance.gate_phase == "conflict",
-        "reason": instance.gate_reason if instance.gate_phase == "conflict" else "",
-        "base": [{"repo": r["repo"], "against": r["against"], "files": r["files"]}
+        "paused": conflict or bool(held),
+        "conflict": conflict,  # the gate reads conflict now: the question is open
+        "reason": instance.gate_reason if conflict else held,
+        "sensitive": list(instance.gate_sensitive or []) if conflict else [],
+        "resolution": resolutions.payload(latest),
+        "grant": grants.payload(grant),
+        "base": [{"repo": r["repo"], "against": r["against"], "files": r["files"],
+                  "sensitive": r.get("sensitive", []), "recipes": r.get("recipes", [])}
                  for r in rows if r.get("base") and r.get("result") == "conflict"],
         "pairs": [{"repo": r["repo"], "key": r.get("key", ""), "branch": r["against"], "files": r["files"]}
                   for r in rows if not r.get("base") and r.get("result") == "conflict"],

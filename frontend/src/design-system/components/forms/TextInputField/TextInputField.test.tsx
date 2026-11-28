@@ -61,6 +61,9 @@ describe("TextInputField", () => {
     rerender(<TextInputField label="Date" value="2026-09-14" onChange={onChange} type="date" testId="date" />);
     expect(screen.getByTestId("date")).toHaveAttribute("type", "date");
     expect(screen.getByTestId("date")).toHaveValue("2026-09-14");
+    rerender(<TextInputField label="When" value="2026-09-14T10:30" onChange={onChange} type="datetime-local" testId="when" />);
+    expect(screen.getByTestId("when")).toHaveAttribute("type", "datetime-local");
+    expect(screen.getByTestId("when")).toHaveValue("2026-09-14T10:30");
   });
   it("a file to edit: more lines, monospace, never spell-checked", () => {
     render(<TextInputField label="File" value={"version: 1\n"} onChange={() => {}} multiline rows={12} monospace dir="ltr" testId="file" />);

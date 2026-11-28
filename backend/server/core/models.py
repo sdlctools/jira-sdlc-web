@@ -156,6 +156,9 @@ class Instance(models.Model):
     gate_phase = models.CharField(max_length=20, blank=True, help_text="repos.sh gate's phase= when last read")
     gate_reason = models.CharField(max_length=500, blank=True)
     gate_read_at = models.DateTimeField(null=True, blank=True)
+    # The gate's ``sensitive=`` with a ``conflict`` (JSW-33): the conflicted files a human resolves, grant or not
+    # (``<repo>:<path>``; the plugin's reading, recipes aside). Empty for any other phase.
+    gate_sensitive = models.JSONField(default=list, blank=True, help_text="repos.sh gate's sensitive= when last read")
     # ``repos.sh conflicts``'s last answer here (JSW-32): ``[{repo, against, result, files, reason, base, key}]``.
     merge_conflicts = models.JSONField(default=list, blank=True, help_text="repos.sh conflicts' rows when last read")
     merge_error = models.CharField(max_length=500, blank=True, help_text="why repos.sh conflicts couldn't be read")
@@ -610,7 +613,8 @@ class Run(models.Model):
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
-                ("not_written", "not written"), ("approved", "approved"), ("changes_requested", "changes requested")]
+                ("not_written", "not written"), ("approved", "approved"), ("changes_requested", "changes requested"),
+                ("resolved", "conflict resolved"), ("not_resolved", "conflict not resolved")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")
@@ -648,6 +652,9 @@ class Run(models.Model):
         help_text="the worker profile it runs with (JSW-20); null = the CLI's default model")
     model = models.CharField(max_length=100, blank=True, help_text="--model, as its profile said at queue time")
     effort = models.CharField(max_length=10, blank=True, help_text="--effort, as its profile said at queue time")
+    heads = models.JSONField(
+        default=dict, blank=True,
+        help_text="a reviewer run: each repo's origin/<branch> tip when it ended, what its verdict covers (JSW-33)")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -666,10 +673,14 @@ class Landing(models.Model):
     PR. ``steps`` is what it did (``{step, ok, detail}``), ``merged`` the PRs it merged, ``review_run`` the reviewer
     run it waited for. ``tips`` are the bases' tips once it landed (``{repo, slug, base, sha}``): another worktree
     whose branch doesn't contain one is behind its base. ``failed`` stops at the first step that failed, ``error``
-    its reason; ``cancelled`` only while queued.
+    its reason; ``cancelled`` only while queued or paused.
+
+    ``paused`` (JSW-33): it met the merge-conflict pause (the gate's ``conflict``) and waits for the conflict's
+    resolution and its review, ``error`` saying why; no Dagster run holds it, so ``core.liveness`` never expires it.
+    Once the resolution review approves, a new landing (``resumes`` this one) is queued and this one is ``resumed``.
     """
 
-    STATUSES = Run.STATUSES
+    STATUSES = [*Run.STATUSES, ("paused", "paused"), ("resumed", "resumed")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="landings")
     instance = models.ForeignKey(Instance, on_delete=models.SET_NULL, null=True, blank=True, related_name="landings")
@@ -690,6 +701,8 @@ class Landing(models.Model):
                                    help_text="the reviewer run it waited for (with member repos)")
     tips = models.JSONField(default=list, blank=True, help_text="each merged repo's base tip once landed")
     error = models.TextField(blank=True)
+    resumes = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True, related_name="resumed_by",
+                                help_text="the paused landing this one carries on, after a conflict's resolution")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -697,6 +710,88 @@ class Landing(models.Model):
 
     def __str__(self):
         return f"{self.project.slug} landing {self.pk} {self.issue_key} {self.status}"
+
+
+class Grant(models.Model):
+    """A standing answer to one of the app's own questions, set by a staff user (JSW-33; ``core.grants``).
+
+    ``scope`` is what it answers: ``resolve-conflicts`` (start the resolver on a merge-conflict pause without asking)
+    is the only one settable today; A0's later scopes (``answer-recommended``, ``merge``, ``done``, ``wipe``:
+    ``backlog/agent-interface.md``) are more values of the same field, so the scopes live in ``core.grants.SCOPES``,
+    never as the field's choices. ``level`` is ``project`` (the default) or ``issue`` (``issue_key``), which overrides
+    it either way: ``allow`` false is a deny. A grant is never deleted or edited: setting one clears the one it
+    replaces, and a cleared (``cleared_at``) or expired (``expires_at`` past) grant is kept for the record and never
+    read as granted. A grant answers only the app's question: Claude Code's permission asks inside a run stay the
+    user's click.
+    """
+
+    LEVELS = [("project", "project"), ("issue", "issue")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="grants")
+    scope = models.CharField(max_length=40)
+    level = models.CharField(max_length=10, choices=LEVELS)
+    issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an issue-level grant is for")
+    allow = models.BooleanField(default=True, help_text="false: a deny, which overrides an allow above it")
+    set_by = models.CharField(max_length=40)
+    set_at = models.DateTimeField()
+    expires_at = models.DateTimeField(null=True, blank=True)
+    cleared_by = models.CharField(max_length=40, blank=True)
+    cleared_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["project", "-set_at", "-pk"]
+        indexes = [models.Index(fields=["project", "scope", "level", "issue_key"])]
+
+    def __str__(self):
+        where = self.issue_key if self.level == "issue" else "project"
+        return f"{self.project.slug} {self.scope} {where} {'allow' if self.allow else 'deny'}"
+
+
+class Resolution(models.Model):
+    """One way out of a merge-conflict pause, and its review (JSW-33; ``core.resolutions``).
+
+    ``by`` ``agent``: the executor in resolve mode (``resolver_run``), started by a staff user's "Let the agent resolve
+    it" or by a grant (``grant``); ``hand``: the gate stopped reading ``conflict`` with no resolver running (a merge
+    pushed by hand). Then the resolution review (``review_run``, a fresh reviewer run). ``status``:
+
+    - ``resolving``: the resolver runs; ``reviewing``: its review is queued or runs (``review_run`` null: not queued
+      yet, the worktree was busy);
+    - ``approved``: the review approved, the flow resumes (a paused landing is queued again);
+    - ``failed``: the resolver didn't resolve, or the review didn't approve: ``error`` says why, and the issue stays
+      paused until a new resolution, or its review again, approves.
+
+    ``conflict`` is the gate's reason when it started, ``sensitive`` the files the plugin marked for a human.
+    """
+
+    STATUSES = [("resolving", "resolving"), ("reviewing", "reviewing"), ("approved", "approved"), ("failed", "failed")]
+    BY = [("agent", "agent"), ("hand", "hand")]
+    LIVE = ("resolving", "reviewing")
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="resolutions")
+    instance = models.ForeignKey(Instance, on_delete=models.SET_NULL, null=True, blank=True, related_name="resolutions")
+    issue_key = models.CharField(max_length=40)
+    worktree_path = models.CharField(max_length=500)
+    status = models.CharField(max_length=20, choices=STATUSES)
+    by = models.CharField(max_length=10, choices=BY)
+    started_by = models.CharField(max_length=40, blank=True, help_text="who asked for the agent; blank for a grant")
+    grant = models.ForeignKey(Grant, on_delete=models.SET_NULL, null=True, blank=True, related_name="resolutions",
+                              help_text="the grant that started the resolver without asking")
+    conflict = models.CharField(max_length=500, blank=True, help_text="the gate's reason when it started")
+    sensitive = models.JSONField(default=list, blank=True)
+    resolver_run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name="resolved_conflicts")
+    review_run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="reviewed_resolutions")
+    error = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["project", "-created", "-pk"]
+        indexes = [models.Index(fields=["status"])]
+
+    def __str__(self):
+        return f"{self.project.slug} resolution {self.pk} {self.issue_key} {self.by} {self.status}"
 
 
 class RunAsk(models.Model):

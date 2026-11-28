@@ -32,7 +32,8 @@ from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fix
 from core.tests.test_landing import _approve, _land, _merges, _pr, _prs, _row, gh, project  # noqa: F401 - fixtures
 
 DEM1, DEM2 = "feature/DEM-1-a", "feature/DEM-2-b"
-H = "repo\tagainst\tresult\tfiles"
+H = "repo\tagainst\tresult\tfiles"  # the plugin before JSW-33, still read
+H6 = "repo\tagainst\tresult\tfiles\tsensitive\trecipe"
 
 
 def _rows(gh, key, *rows):  # noqa: F811
@@ -52,15 +53,24 @@ def test_the_table_is_parsed_with_errors_as_reasons_and_nothing_without_its_head
     rows = conflicts.parse_conflicts(
         f"{H}\n.\torigin/development\tbehind\t-\napp\torigin/development\tconflict\tcore/a.py core/b.py\n"
         f"app\t{DEM2}\tclean\t-\n.\t{DEM2}\terror\torigin has no {DEM2}\nnoise\n")
+    none = {"sensitive": [], "recipes": []}
     assert rows == [
-        {"repo": ".", "against": "origin/development", "result": "behind", "files": [], "reason": "", "base": True, "key": ""},
+        {"repo": ".", "against": "origin/development", "result": "behind", "files": [], "reason": "", "base": True,
+         "key": "", **none},
         {"repo": "app", "against": "origin/development", "result": "conflict", "files": ["core/a.py", "core/b.py"],
-         "reason": "", "base": True, "key": ""},
-        {"repo": "app", "against": DEM2, "result": "clean", "files": [], "reason": "", "base": False, "key": ""},
+         "reason": "", "base": True, "key": "", **none},
+        {"repo": "app", "against": DEM2, "result": "clean", "files": [], "reason": "", "base": False, "key": "", **none},
         {"repo": ".", "against": DEM2, "result": "error", "files": [], "reason": f"origin has no {DEM2}", "base": False,
-         "key": ""},
+         "key": "", **none},
     ]
     assert conflicts.parse_conflicts("phase=review\n") is None
+    # JSW-33's two columns: the files a human resolves, and the ones a recipe does (the plugin's reading).
+    rows = conflicts.parse_conflicts(
+        f"{H6}\napp\torigin/development\tconflict\tstack core/migrations/0002_x.py app2\tstack\t"
+        "migration-number:core/migrations/0002_x.py gitlink:app2\n.\torigin/development\terror\tfetch failed\t-\t-\n")
+    assert rows[0]["files"] == ["stack", "core/migrations/0002_x.py", "app2"] and rows[0]["sensitive"] == ["stack"]
+    assert rows[0]["recipes"] == ["migration-number:core/migrations/0002_x.py", "gitlink:app2"]
+    assert rows[1]["result"] == "error" and rows[1]["reason"] == "fetch failed" and rows[1]["sensitive"] == []
 
 
 @pytest.mark.django_db
@@ -97,7 +107,9 @@ def test_landing_one_pauses_the_other_and_its_merge_is_refused_with_the_reason(p
     assert two.gate_phase == "conflict"
     merge = InstanceSerializer(two).data["merge"]
     assert merge["paused"] and merge["reason"] == "conflicts with origin/development in the root: core/landing.py"
-    assert merge["base"] == [{"repo": ".", "against": "origin/development", "files": ["core/landing.py"]}]
+    assert merge["base"] == [{"repo": ".", "against": "origin/development", "files": ["core/landing.py"],
+                              "sensitive": [], "recipes": []}]
+    assert merge["conflict"] and merge["resolution"] is None and merge["grant"] is None  # no grant: the card asks
     # 1. Merge is refused, the reason named; the merge check (the row's explanation) says the same.
     with pytest.raises(LandingRefused, match="paused by a merge conflict: conflicts with origin/development in the root"):
         queue_landing(two, by="s")
@@ -124,16 +136,21 @@ def test_a_queued_landing_whose_gate_turns_conflict_stops_and_merges_nothing(pro
     _pause(gh, "DEM-1")  # 2. the base moved while it was queued (a hand merge on GitHub)
     landings.run_landing(queued.pk)
     queued.refresh_from_db()
-    assert queued.status == "failed" and "paused: repos.sh gate reads conflict" in queued.error
+    # JSW-33: it waits for the resolution, paused rather than failed, and nothing expires it meanwhile.
+    assert queued.status == "paused" and "paused: repos.sh gate reads conflict" in queued.error
+    assert queued.finished is None and queued.steps[-1]["step"] == "paused"
     assert _merges(gh) == []
     one.refresh_from_db()
     assert one.gate_phase == "conflict"
-    # Queued again now, it is refused before it starts: land() re-checks refusal too.
-    with pytest.raises(LandingRefused, match="paused by a merge conflict"):
+    # A second Merge is refused: one landing of the issue waits already.
+    with pytest.raises(LandingRefused, match="is paused on its merge conflict"):
         queue_landing(one, by="s")
+    from core import liveness
+
+    assert liveness.expire(project.landings.all()) == {}
     Landing.objects.create(project=project, instance=one, issue_key="DEM-1", worktree_path=one.worktree_path,
                            branch=one.branch, status="running")
-    with pytest.raises(LandingError, match="not merged: paused by a merge conflict"):
+    with pytest.raises(landings.LandingPaused, match="paused by a merge conflict"):
         landings.land(Landing.objects.filter(status="running").first(), landings._Progress(queued), lambda: True)
 
 
@@ -182,9 +199,22 @@ def test_refresh_lifts_the_pause_once_the_gate_no_longer_reads_conflict(project,
     _rows(gh, "DEM-1", ".\torigin/development\tclean\t-")
     r = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/conflicts/refresh/", {}, format="json")
     assert r.status_code == 200
-    assert r.json()["gate"]["phase"] == "review" and not r.json()["merge"]["paused"] and r.json()["merge"]["base"] == []
+    # JSW-33: the gate no longer reads conflict, but the hand resolution is code no review saw: its review runs first,
+    # and the issue stays paused (no Merge) until it approves.
+    merge = r.json()["merge"]
+    assert r.json()["gate"]["phase"] == "review" and not merge["conflict"] and merge["base"] == []
+    assert merge["paused"] and merge["resolution"]["by"] == "hand" and merge["resolution"]["status"] == "reviewing"
     one.refresh_from_db()
-    assert refusal(one) == ""  # approved, nothing since: Merge is offered again
+    assert landings.paused(one).startswith("the merge conflict's resolution waits for its review")
+    review = one.own_runs().filter(kind="reviewer").order_by("-pk").first()
+    assert review.status == "queued" and review.note.startswith("mode=resolution-review\n")
+    from core import resolutions
+
+    review.status, review.outcome, review.finished = "done", "approved", review.created
+    review.save()
+    resolutions.run_ended(review)
+    assert resolutions.latest(one).status == "approved"
+    assert refusal(one) == ""  # the resolution review approved, nothing since: Merge is offered again
     # Refresh is staff's, and refused for a worktree a landing is reading.
     Landing.objects.create(project=project, instance=one, issue_key="DEM-1", worktree_path=one.worktree_path,
                            branch=one.branch, status="running")

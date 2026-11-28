@@ -6,6 +6,7 @@ import { getSetup, type Setup, type StatusCheck, type TeamConfig } from "../../a
 import { InlineAlert } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
+import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import { useLoad } from "../shared/useLoad";
 import RoleProfilesForm from "./RoleProfilesForm";
 import SecretsForm from "./SecretsForm";
@@ -20,7 +21,8 @@ import WorkflowTrialPanel from "./WorkflowTrialPanel";
  * directly, as `jst-install` does) and the secrets (write-only). Reading needs no session;
  * every write needs a staff one. Then the steps the app does once asked (the base branch sits in
  * the team config; the workflow trial below it), and the stack: the survey and stack skills run headless
- * (docs/onboarding.md §6.1). Last, the worker profile each role's runs get by default (JSW-20).
+ * (docs/onboarding.md §6.1). Last, the worker profile each role's runs get by default (JSW-20), and the project's grant
+ * for the merge-conflict question (JSW-33).
  */
 export default function SetupTab({ slug }: { slug: string }) {
   const { t } = useTranslation();
@@ -79,6 +81,8 @@ function SetupBody({ slug, setup, staff, profilesStaff }: { slug: string; setup:
       {setup.checkout_present && <SetupRunsPanel slug={slug} initial={setup.runs} staff={staff} check={check} />}
       {/* What every run of the project runs with, unless one is picked for it (JSW-20). */}
       <RoleProfilesForm slug={slug} staff={profilesStaff} />
+      {/* The project's standing answer to the merge-conflict question (JSW-33): the app's own rows, as the profiles. */}
+      <ResolveGrantPanel slug={slug} staff={profilesStaff} testId="setup-grants" />
     </Box>
   );
 }

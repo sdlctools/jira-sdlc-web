@@ -59,6 +59,7 @@ from . import asks, instance_guard, instances, liveness, profiles, statuscheck, 
 from .events import emit
 from .safe_git import safe_git
 from .models import JiraIssue, Project, Run
+from .resolutions import is_resolver, resolver_marker
 
 COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor",
             "assigner": "/jira-sdlc:jira-task-assigner", "reviewer": "/jira-sdlc:jira-task-reviewer"}
@@ -144,11 +145,12 @@ def note_held(run_ids: list[int]) -> int:
 
 
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
-              instance=None, profile=None) -> Run:
+              instance=None, profile=None, resolution=None) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else the project's default for its role,
-    ``core.profiles.resolve``); a revision keeps its run's."""
+    ``core.profiles.resolve``); a revision keeps its run's. ``resolution``: a reviewer run that is that merge-conflict
+    resolution's review (JSW-33), the one review the pause lets start."""
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     in_worktree = kind in WORKTREE_KINDS
@@ -188,7 +190,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             from .landing import paused
 
             instance.refresh_from_db(fields=["gate_phase", "gate_reason"])
-            if reason := paused(instance):
+            if reason := paused(instance, review_of=resolution):
                 raise RunRefused(reason)
         if revises is not None:
             latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
@@ -211,7 +213,7 @@ def queue_assigner(project: Project, *, by: str, request: str, profile=None) -> 
     return queue_run(project, "assigner", by=by, note=request, profile=profile)
 
 
-def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None) -> Run:
+def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None, resolution=None) -> Run:
     """Run the executor (slice 6a), or the reviewer (``kind``, slice 6c), in ``instance``'s worktree:
     the issue's key comes from its branch."""
     if kind not in WORKTREE_KINDS:
@@ -221,7 +223,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
         raise RunRefused(instance.retired_refusal)
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
-    return queue_run(instance.project, kind, by=by, note=note, instance=instance, profile=profile)
+    return queue_run(instance.project, kind, by=by, note=note, instance=instance, profile=profile,
+                     resolution=resolution)
 
 
 def queue_revision(run: Run, *, by: str, note: str) -> Run:
@@ -375,10 +378,11 @@ def run_setup(run_id: int) -> dict:
         return _fail(run, reason)
     if run.kind == "reviewer" and run.instance_id is not None:  # queued before the pause, starting after it (JSW-32)
         from .landing import paused
-        from .models import Instance
+        from .models import Instance, Resolution
 
         instance = Instance.objects.filter(pk=run.instance_id).first()
-        if instance is not None and (reason := paused(instance)):
+        review_of = Resolution.objects.filter(review_run=run).first()  # a resolution's own review (JSW-33)
+        if instance is not None and (reason := paused(instance, review_of=review_of)):
             return _fail(run, reason)
     try:
         return _run_claimed(run, token)
@@ -400,6 +404,10 @@ def _fail(run: Run, why: str) -> dict:
         run.finished = timezone.now()
         run.save(update_fields=["status", "error", "finished"])
         emit(event(run, "finished"), run, {"status": run.status, "error": run.error})
+    if run.kind in WORKTREE_KINDS:  # a resolver or a resolution review that broke fails its resolution (JSW-33)
+        from .resolutions import run_ended
+
+        run_ended(run)
     return {"run": run.pk, "status": run.status, "outcome": "", "marker": ""}
 
 
@@ -431,7 +439,13 @@ def _run_claimed(run: Run, token: str) -> dict:
     final = final_result(stream)
     text = (final or {}).get("result") or ""
     keys: list[str] = []
-    if run.kind == "executor":
+    heads: dict = {}
+    if run.kind == "executor" and is_resolver(run):
+        # Resolve mode (JSW-33): its last line is its marker, CONFLICT RESOLVED … / CONFLICT NOT RESOLVED: <reason>.
+        marker, outcome = resolver_marker(text)
+        urls = URL_RE.findall(text)
+        pr_url = urls[-1].rstrip(").,`") if urls else ""
+    elif run.kind == "executor":
         # No marker: its report links the PR (the last link to a pull request in it).
         urls = URL_RE.findall(text)
         marker, outcome, pr_url = "", "", urls[-1].rstrip(").,`") if urls else ""
@@ -439,6 +453,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         # Its verdict line opens every report it writes; the last one in the run is its verdict (a final
         # message may come after it, when the human answered its offer to move the issue to Done).
         marker, outcome, pr_url = review_verdict(run, text)
+        heads = reviewed_heads(run)  # what its verdict covers: each repo's branch tip as it ended (JSW-33)
     elif run.kind == "assigner":
         # Its report's first line is the marker; of the issues it names, after_run keeps the ones it made.
         marker, outcome, pr_url = assignment_of(text), "", ""
@@ -451,7 +466,7 @@ def _run_claimed(run: Run, token: str) -> dict:
             # core.liveness found it lost and finished it meanwhile (or a cancel took it for dead): kept.
             return {"run": run.pk, "status": run.status, "skipped": "ended elsewhere"}
         run.exit_code, run.finished = exit_code, timezone.now()
-        run.marker, run.outcome, run.pr_url, run.issue_keys = marker, outcome, pr_url, keys
+        run.marker, run.outcome, run.pr_url, run.issue_keys, run.heads = marker, outcome, pr_url, keys, heads
         run.cost_usd = (final or {}).get("total_cost_usd")
         if run.status == "cancelled" or (result is not None and result.stopped):
             run.status = "cancelled"
@@ -466,6 +481,17 @@ def _run_claimed(run: Run, token: str) -> dict:
     if run.kind in (*WORKTREE_KINDS, "assigner"):
         after_run(run)
     return {"run": run.pk, "status": run.status, "outcome": run.outcome, "marker": run.marker}
+
+
+def reviewed_heads(run: Run) -> dict:
+    """Each repo's ``origin/<branch>`` tip in the run's worktree as it ended (``landing.branch_heads``): the run fetched
+    (and, landing, pushed) them, so they are what it reviewed. ``{}`` when the branch can't be read."""
+    from .landing import branch_heads, head_state
+
+    state = head_state(run.checkout_path) if run.checkout_path else None
+    if not state or state[0] != "ref" or not state[1].startswith("refs/heads/"):
+        return {}
+    return branch_heads(run.checkout_path, state[1][len("refs/heads/"):])
 
 
 def review_verdict(run: Run, final_text: str) -> tuple[str, str, str]:
@@ -581,6 +607,10 @@ def after_run(run: Run) -> None:
         from .models import Instance
 
         Instance.objects.filter(pk=run.instance_id, state="running").update(urls=urls)
+    if run.kind in WORKTREE_KINDS:  # a resolver's or a resolution review's end moves its resolution (JSW-33)
+        from .resolutions import run_ended
+
+        run_ended(run)
 
 
 def hook_urls(run: Run) -> dict:

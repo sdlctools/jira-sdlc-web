@@ -22,7 +22,7 @@ round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts o
 | ``review`` | merges every OPEN PR of the set (the issue's PR, or each member's), ``gh.sh pr merge N -R <slug> --merge``: a merge commit, as the reviewer's landing expects |
 | ``land``, ``review-landing`` | (member repos) runs the reviewer again in the worktree and waits for it: it lands the member PRs and reviews the landing PR. APPROVED → the landing PR is merged the same way; anything else stops the landing with the verdict |
 | ``merged`` | done: the set has landed |
-| ``conflict`` | stops, merging nothing in that round: the issue is paused (JSW-32), the base moved under it |
+| ``conflict`` | pauses, merging nothing more: the issue is paused (JSW-32), the base moved under it. The row is ``paused``, not ``failed`` (JSW-33): once the conflict's resolution review approves, a new landing carries it on (``core.resolutions.resume``) |
 | ``none``, ``stop`` | stops, with gate's reason |
 
 It stops at the first failure, with its reason (``error``); ``steps`` records each one. A claim that raises
@@ -35,7 +35,12 @@ check, each round of a landing), never on a poll (it calls GitHub). It is how th
 **The merge-conflict pause** (JSW-32, ``paused``): while the gate's last answer is ``conflict``, Merge is refused (here,
 in ``refusal``, so ``queue_landing``, ``land`` and the merge check all say it), a landing round that reads it stops, and
 so does every reviewer run (``setup_runs.queue_run``, and ``run_setup`` for one queued before the pause). Executor runs aren't: they are the way out. After a landing, the
-project's other live worktrees are checked again (``core.conflicts.check_project``): its base moved.
+project's other live worktrees are checked again (``core.conflicts.check_project``): its base moved. The pause outlives
+the gate's ``conflict`` until the resolution review approves (JSW-33, ``core.resolutions``): only that review runs.
+
+**An approval covers what its reviewer saw** (JSW-33): no executor run after it, and no commit pushed without one (a
+merge resolved by hand): the review's run keeps each repo's ``origin/<branch>`` tip (``Run.heads``, ``branch_heads``)
+and ``refusal`` compares them with the tips as last fetched.
 
 **Before merging** (``merge_check``, read on request when the row asks): what the manager's gate (S4) will
 check, shown, never enforced here: the reviewer's verdict, each open PR's CI (its head commit's
@@ -108,6 +113,10 @@ class LandingError(Exception):
     """The landing can't go on; the message is its reason."""
 
 
+class LandingPaused(LandingError):
+    """The landing met the merge-conflict pause (JSW-33): it waits for the resolution, as ``paused``, not ``failed``."""
+
+
 def sensitive(path: str) -> bool:
     return path in SENSITIVE_FILES or path.startswith(SENSITIVE_DIRS)
 
@@ -158,8 +167,10 @@ def parse_gate(out: str) -> dict:
                                      "state": state, "base": base, "url": url if url != "-" else ""})
             break
         key, sep, value = line.partition("=")
-        if sep and key in ("phase", "reason", "root", "members"):
+        if sep and key in ("phase", "reason", "root", "members", "unknown"):
             gate[key] = value
+        elif sep and key == "sensitive":  # with phase=conflict (JSW-33): the files a human resolves, grant or not
+            gate[key] = [part for part in value.split(" ") if part]
     return gate
 
 
@@ -172,10 +183,27 @@ def read_gate(worktree: str, branch: str) -> dict:
 
 
 def remember_gate(instance_id: int | None, gate: dict) -> None:
-    """Keep the gate's answer on the instance (JSW-25): its phase, reason and when it was read."""
-    if instance_id is not None:
-        Instance.objects.filter(pk=instance_id).update(
-            gate_phase=gate["phase"][:20], gate_reason=gate.get("reason", "")[:500], gate_read_at=timezone.now())
+    """Keep the gate's answer on the instance (JSW-25): its phase, reason and when it was read, and with ``conflict``
+    the files it marks sensitive (JSW-33).
+
+    A ``stop`` the gate gives because it couldn't read the state (``unknown=``: a failed fetch, a ``gh`` error) never
+    replaces a remembered ``conflict``: the issue is still paused as far as anyone knows, and its card stays. A pause
+    that starts or lifts is ``core.resolutions``' to act on (``gate_moved``)."""
+    if instance_id is None:
+        return
+    before = Instance.objects.filter(pk=instance_id).values("gate_phase", "gate_reason").first()
+    if before is None:
+        return
+    phase = gate["phase"][:20]
+    if phase == "stop" and gate.get("unknown") and before["gate_phase"] == "conflict":
+        return
+    Instance.objects.filter(pk=instance_id).update(
+        gate_phase=phase, gate_reason=gate.get("reason", "")[:500], gate_read_at=timezone.now(),
+        gate_sensitive=gate.get("sensitive", []) if phase == "conflict" else [])
+    if phase != before["gate_phase"]:
+        from .resolutions import gate_moved
+
+        gate_moved(instance_id, before["gate_phase"], before["gate_reason"], phase)
 
 
 # --- what an issue allows -----------------------------------------------------------------------
@@ -196,13 +224,20 @@ def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
     return latest is None or instance.gate_read_at > latest.created
 
 
-def paused(instance: Instance) -> str:
-    """Why the issue is paused by a merge conflict ("" when it isn't): the gate's last answer is ``conflict`` (JSW-32).
-    The plugin decides it; this only reads what the gate said."""
-    if instance.gate_phase != "conflict":
-        return ""
-    return (f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}. Merge the base into "
-            "the branch in its worktree, resolve, push, then Refresh")
+def paused(instance: Instance, *, review_of=None) -> str:
+    """Why the issue is paused by a merge conflict ("" when it isn't): the gate's last answer is ``conflict`` (JSW-32),
+    or, once it no longer is, its resolution is under way or wasn't approved (JSW-33, ``resolutions.blocking``):
+    nothing reviews, lands or merges before the resolution review approves. ``review_of``: that resolution's own
+    review may start. The plugin decides the conflict; this only reads what the gate said."""
+    from .resolutions import blocking
+
+    if instance.gate_phase == "conflict":
+        why = blocking(instance)
+        if why.startswith("the agent is resolving"):
+            return f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}; {why}"
+        return (f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}. Let the agent "
+                "resolve it, or merge the base into the branch in its worktree, resolve, push, then Refresh")
+    return blocking(instance, review_of=review_of)
 
 
 def latest_review(instance: Instance) -> Run | None:
@@ -249,7 +284,48 @@ def refusal(instance: Instance) -> str:
     if latest is not None and latest.pk != review.pk:
         return (f"an executor run since the approval (run {latest.pk}, after reviewer run {review.pk}): "
                 "re-run the reviewer")
+    # Nor does it cover commits pushed without a run (JSW-33): a merge resolved by hand, a push from elsewhere. Its
+    # run kept each repo's branch tip as it ended; a tip that moved since (as last fetched here) is code it never saw.
+    if moved := moved_since(review, instance):
+        return (f"the branch moved since the approval (reviewer run {review.pk}): {', '.join(moved)}. Re-run the "
+                "reviewer (a conflict-resolving merge gets the resolution review)")
     return ""
+
+
+def moved_since(review: Run, instance: Instance) -> list[str]:
+    """The repos whose ``origin/<branch>`` tip, as last fetched in the worktree, isn't the one ``review`` ended on:
+    ``["<repo> <old>→<new>"]``. Empty for a run from before tips were kept, and for a tip that can't be read now (a
+    branch deleted on its origin once its PR merged)."""
+    if not review.heads or not instance.branch:
+        return []
+    now = branch_heads(instance.worktree_path, instance.branch)
+    return [f"{'the root' if repo == '.' else repo} {old[:7]}→{now[repo][:7]}"
+            for repo, old in sorted(review.heads.items()) if now.get(repo) and now[repo] != old]
+
+
+def heads_refusal(review: Run | None, prs: list[dict]) -> str:
+    """Why ``prs`` (rows with each PR's ``head`` on GitHub, its ``headRefOid``) can't merge on ``review``'s approval
+    (JSW-33): a PR whose head isn't the tip the review ended on, a push the worktree may not have fetched yet. "" when
+    each matches, and for a run from before tips were kept. A head that couldn't be read is unknown, never a match."""
+    if review is None or review.outcome != "approved" or not review.heads:
+        return ""
+    moved = []
+    for row in prs:
+        old, now = review.heads.get(row["repo"]), str(row.get("head") or "")
+        if old != now:
+            moved.append(f"{row['slug']}#{row['number']} {(old or 'not reviewed')[:12]}→{(now or 'unreadable')[:12]}")
+    if not moved:
+        return ""
+    return (f"the PR moved since the approval (reviewer run {review.pk}): {', '.join(moved)}. Re-run the reviewer "
+            "(a conflict-resolving merge gets the resolution review)")
+
+
+def _pr_heads(instance: Instance) -> list[dict]:
+    """The gate's open PRs (the gate has just fetched each repo's branch, and is kept), each with its head on GitHub."""
+    gate = read_gate(instance.worktree_path, instance.branch)
+    remember_gate(instance.pk, gate)
+    return [{**row, "head": _view(instance.project, row["slug"], row["number"])["head"]}
+            for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
 
 
 def note_held(landing_ids: list[int]) -> int:
@@ -259,6 +335,16 @@ def note_held(landing_ids: list[int]) -> int:
 
 def queue_landing(instance: Instance, *, by: str) -> Landing:
     """A queued landing of ``instance``'s issue, or :class:`LandingRefused`."""
+    moved = ""
+    review = latest_review(instance)
+    if review is not None and review.outcome == "approved" and review.heads and not instance.retired \
+            and instance.branch and os.path.isdir(instance.worktree_path):
+        # Outside the lock (gh and git): the PRs' heads on GitHub, and the gate's fetch, so ``refusal`` below compares
+        # the approval with the branch as it is, not as it was last fetched (JSW-33).
+        try:
+            moved = heads_refusal(review, _pr_heads(instance))
+        except LandingError as exc:
+            raise LandingRefused(f"the PRs' heads can't be read, so the approval can't be checked: {exc}") from None
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         project = instance.project
@@ -266,7 +352,10 @@ def queue_landing(instance: Instance, *, by: str) -> Landing:
         liveness.expire(project.landings.all())  # a lost landing never blocks the next one
         if (live := live_landing(project, instance.worktree_path)) is not None:
             raise LandingRefused(f"a landing of {instance.issue_key} is already {live.status} (landing {live.pk})")
-        if reason := refusal(instance):
+        if (held := project.landings.filter(worktree_path=instance.worktree_path, status="paused").first()) is not None:
+            raise LandingRefused(f"a landing of {instance.issue_key} is paused on its merge conflict (landing {held.pk}): "
+                                 "it carries on once the resolution review approves")
+        if reason := refusal(instance) or moved:
             raise LandingRefused(reason)
         ahead = list(project.landings.filter(status__in=LIVE).order_by("created").values_list("issue_key", flat=True))
         landing = Landing.objects.create(project=project, instance=instance, issue_key=instance.issue_key,
@@ -281,8 +370,8 @@ def cancel_landing(landing: Landing, *, by: str) -> Landing:
     instance_guard.check(instance_guard.path_refusal(landing.worktree_path))  # JSW-29
     with transaction.atomic():
         landing = Landing.objects.select_for_update().get(pk=landing.pk)
-        if landing.status != "queued":
-            raise LandingRefused(f"landing {landing.pk} is {landing.status}: only a queued one can be cancelled")
+        if landing.status not in ("queued", "paused"):
+            raise LandingRefused(f"landing {landing.pk} is {landing.status}: only a queued or paused one can be cancelled")
         landing.status, landing.finished, landing.error = "cancelled", timezone.now(), f"cancelled by {by}"
         landing.save(update_fields=["status", "finished", "error"])
         emit("landing.cancelled", landing, {"key": landing.issue_key, "by": by})
@@ -334,9 +423,11 @@ class _Progress:
             steps=self.steps, merged=self.merged, heartbeat_at=timezone.now())
 
 
-def merge(landing: Landing, row: dict, progress: _Progress) -> None:
+def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> None:
+    """Merge the PR of ``row``; with ``head``, only while the PR's head is that commit (the one reviewed, JSW-33)."""
     slug, n = row["slug"], row["number"]
-    code, out, err = gh(landing.project, "pr", "merge", str(n), "-R", slug, "--merge")
+    pin = ["--match-head-commit", head] if head else []
+    code, out, err = gh(landing.project, "pr", "merge", str(n), "-R", slug, "--merge", *pin)
     if code != 0:
         progress.step("merge", f"{slug}#{n}: {_said(code, out, err)}", ok=False)
         raise LandingError(f"gh pr merge {slug}#{n} failed: {_said(code, out, err)}")
@@ -391,6 +482,8 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
     instance = Instance.objects.filter(pk=landing.instance_id).select_related("project").first()
     if instance is None:
         raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
+    if reason := paused(instance):  # it waits for the resolution rather than failing (JSW-33)
+        raise LandingPaused(reason)
     if reason := refusal(instance):
         raise LandingError(f"not merged: {reason}")
     reviewed = False
@@ -403,12 +496,23 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         if phase == "merged":
             return gate
         if phase == "conflict":  # the base moved under the landing (a hand merge on GitHub, say): nothing more merges
-            raise LandingError(f"paused: repos.sh gate reads conflict ({reason}), so nothing is merged")
+            raise LandingPaused(f"paused: repos.sh gate reads conflict ({reason}); it carries on once the conflict's "
+                                "resolution is reviewed")
         if phase == "review" or (phase == "review-landing" and reviewed):
             if not opens:
                 raise LandingError(f"repos.sh gate reads {phase}, but no PR is open: {reason}")
+            # The gate has just fetched each branch: what held before it read the refs as last fetched, and a push
+            # since shows only now (JSW-33). Then each merge is pinned to the tip the approval ended on.
+            instance.refresh_from_db()
+            if why := refusal(instance):
+                raise LandingError(f"not merged: {why}")
+            approval = latest_review(instance)
+            heads = approval.heads if approval is not None and approval.heads else {}
             for row in opens:
-                merge(landing, row, progress)
+                if heads and row["repo"] not in heads:
+                    raise LandingError(f"not merged: reviewer run {approval.pk} kept no tip for {row['slug']}#"
+                                       f"{row['number']}, so its approval doesn't cover it: re-run the reviewer")
+                merge(landing, row, progress, heads.get(row["repo"], ""))
         elif phase in ("land", "review-landing"):
             if reviewed:
                 raise LandingError(f"the reviewer approved, but the landing PR isn't open ({phase}: {reason})")
@@ -461,12 +565,15 @@ def run_landing(landing_id: int) -> dict:
     if landing is None:
         return {"landing": landing_id, "skipped": "not queued"}
     beat = liveness.beat(Landing, landing.pk)
-    progress, tips, error = _Progress(landing), [], ""
+    progress, tips, error, held = _Progress(landing), [], "", False
     with worker_proc.beating(beat):
         try:
             gate = land(landing, progress, beat)
             tips = base_tips(landing, gate, progress)
             recheck(landing, progress)
+        except LandingPaused as exc:
+            error, held = str(exc), True
+            progress.step("paused", error, ok=False)
         except LandingError as exc:
             error = str(exc)
         except Exception as exc:  # noqa: BLE001 - the row must finish
@@ -475,11 +582,12 @@ def run_landing(landing_id: int) -> dict:
         row = Landing.objects.select_for_update().get(pk=landing.pk)
         if row.status != "running":  # core.liveness found it lost meanwhile: kept as it finished it
             return {"landing": row.pk, "status": row.status, "skipped": "ended elsewhere"}
-        row.status, row.finished, row.error = ("failed" if error else "done"), timezone.now(), error[:2000]
+        row.status = "paused" if held else "failed" if error else "done"
+        row.finished, row.error = (None if held else timezone.now()), error[:2000]
         row.steps, row.merged, row.tips = progress.steps, progress.merged, tips
         row.save()
         summary = {"key": row.issue_key, "status": row.status, "error": row.error, "merged": row.merged}
-        emit("landing.finished", row, summary)
+        emit("landing.paused" if held else "landing.finished", row, summary)
     return {"landing": row.pk, **summary}
 
 
@@ -600,6 +708,8 @@ def merge_check(instance: Instance) -> dict:
         view = _view(project, row["slug"], row["number"])  # its head commit is what CI ran on
         answer["prs"].append({"repo": row["repo"], "slug": row["slug"], "number": row["number"], "url": row["url"],
                               "base": row["base"], "checks": _checks(project, row["slug"], view["head"]), **view})
+    if not answer["refusal"]:  # the PRs' heads on GitHub, past the worktree's fetch (JSW-33)
+        answer["refusal"] = heads_refusal(review_run, answer["prs"])
     return answer
 
 
@@ -674,6 +784,42 @@ def head_state(checkout: str) -> tuple | None:
     return ("ref", ref, "")  # a branch with no commit yet
 
 
+def remote_tip(checkout: str, branch: str) -> str | None:
+    """``refs/remotes/origin/<branch>`` in ``checkout``'s repo, read from git's files (no git run, as ``head_state``);
+    None when it has no such ref."""
+    dirs = _git_dirs(checkout)
+    if dirs is None:
+        return None
+    gitdir, common = dirs
+    ref = f"refs/remotes/origin/{branch}"
+    for root in (common, gitdir):
+        sha = _read(os.path.join(root, ref))
+        if sha is not None:
+            return sha if SHA_RE.match(sha) else None
+    for line in (_read(os.path.join(common, "packed-refs")) or "").splitlines():
+        sha, _, name = line.partition(" ")
+        if name == ref and SHA_RE.match(sha):
+            return sha
+    return None
+
+
+def submodule_paths(worktree: str) -> list[str]:
+    """The member paths ``.gitmodules`` names in ``worktree`` (none for a single repo)."""
+    text = _read(os.path.join(worktree, ".gitmodules")) or ""
+    return [m.group(1).strip() for m in re.finditer(r"^\s*path\s*=\s*(.+)$", text, re.M)]
+
+
+def branch_heads(worktree: str, branch: str) -> dict[str, str]:
+    """Each repo's ``origin/<branch>`` tip as last fetched in ``worktree``: the root as ``.``, then each member that
+    has the branch (a pinned member has none). What a reviewer run's verdict covers (``Run.heads``, JSW-33)."""
+    heads = {}
+    for repo in (".", *submodule_paths(worktree)):
+        sha = remote_tip(worktree if repo == "." else os.path.join(worktree, repo), branch)
+        if sha:
+            heads[repo] = sha
+    return heads
+
+
 # The last answer of ``behind`` per instance, and what it was read at (JSW-27): the Instances tab and the issue view
 # poll every 3 s, and ``behind`` ran git per repo of every listed instance on each poll. Kept per API process.
 _BEHIND: dict[int, tuple[tuple, list[dict]]] = {}
@@ -746,6 +892,9 @@ def landing_payload(landing: Landing | None) -> dict | None:
         "requested_by": landing.requested_by, "created": landing.created, "started": landing.started,
         "finished": landing.finished, "steps": landing.steps, "merged": landing.merged, "tips": landing.tips,
         "review_run": landing.review_run_id, "error": landing.error,
+        # A paused landing's resume (JSW-33): the one it carries on, and the one that carries it on.
+        "resumes": landing.resumes_id,
+        "resumed_by": landing.resumed_by.values_list("pk", flat=True).first() if landing.status == "resumed" else None,
         # The landings of the project it waits for (queued only): they run first, one at a time.
         "after": after,
     }

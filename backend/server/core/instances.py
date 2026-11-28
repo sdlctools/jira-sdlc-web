@@ -255,7 +255,7 @@ def read_project_instances(project: Project) -> list[Seen]:
 
 
 FIELDS = ("branch", "issue_key", "n", "state", "owner", "home", "status_exit", "status_text", "conflicts")
-GATE_FIELDS = ("gate_phase", "gate_reason", "gate_read_at")
+GATE_FIELDS = ("gate_phase", "gate_reason", "gate_read_at", "gate_sensitive")
 
 
 def sync_project_instances(project: Project) -> dict:
@@ -290,7 +290,7 @@ def sync_project_instances(project: Project) -> dict:
                 row = Instance(project=project, kind="issue", worktree_path=s.worktree_path)
             elif row.branch != s.branch:
                 # Another branch in the same worktree: the gate's last answer was about the old one (JSW-25).
-                row.gate_phase, row.gate_reason, row.gate_read_at, moved = "", "", None, True
+                row.gate_phase, row.gate_reason, row.gate_read_at, row.gate_sensitive, moved = "", "", None, [], True
             for name in FIELDS:
                 setattr(row, name, getattr(s, name))
             if row.state != "running":
@@ -317,6 +317,9 @@ def sync_project_instances(project: Project) -> dict:
     from .resources import sync_project_resources  # its check compares against every project's conf
 
     merge = check_project(project)
+    from .resolutions import advance
+
+    merge["resolutions"] = advance(project)  # a resolution's review that couldn't start yet, a lost run's (JSW-33)
 
     resources = sync_project_resources(project)
     return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events),

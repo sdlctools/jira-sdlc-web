@@ -29,11 +29,12 @@ export type TextInputFieldProps = {
   /** Set in the theme's monospace face, never spell-checked (a file, code). */
   monospace?: boolean;
   /**
-   * What the input takes: `number` (a spin box) or `date` (the
-   * browser's date picker, `YYYY-MM-DD`). The value is still a string, `""`
-   * for none. Absent, words.
+   * What the input takes: `number` (a spin box), `date` (the
+   * browser's date picker, `YYYY-MM-DD`) or `datetime-local` (a date and a
+   * time of day, `YYYY-MM-DDTHH:mm`, the reader's own zone). The value is
+   * still a string, `""` for none. Absent, words.
    */
-  type?: "text" | "number" | "date";
+  type?: "text" | "number" | "date" | "datetime-local";
   /** On the input. */
   testId: string;
 };

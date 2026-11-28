@@ -31,6 +31,7 @@ import { LANDING_BADGE } from "../projects/landingState";
 import IssueReviewPanel from "../projects/IssueReviewPanel";
 import MergePanel, { LandingLine } from "../projects/MergePanel";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
+import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import ReviewerRunPanel from "../projects/ReviewerRunPanel";
 import { isLive } from "../projects/useSetupRun";
 import ConversationsTable from "../shared/ConversationsTable";
@@ -219,6 +220,16 @@ export default function IssueMain() {
             when={when}
             onChanged={reload}
             testId="issue-merge"
+          />
+          {/* The issue's own answer to the merge-conflict question (JSW-33). Read again when the grant in force changes:
+              "…and for the rest of this issue" sets it from the card. */}
+          <ResolveGrantPanel
+            key={`${key}:${workable?.merge?.grant?.id ?? 0}`}
+            slug={slug}
+            issueKey={key}
+            staff={staff}
+            onChanged={reload}
+            testId="issue-grants"
           />
           {work.landings.length > 1 && (
             <Box>

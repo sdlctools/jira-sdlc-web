@@ -6,7 +6,10 @@ commit's runs, a run's jobs) from files, refuses ``pr checks`` as GitHub refuses
 (JSW-28), and fails a merge when ``$HOME/gh/fail-merge-<slug>-<n>`` exists. ``repos.sh gate`` is a fake
 too (``FAKE_GATE``): it reads the issue's PRs from ``$HOME/gh/prs-<KEY>.json`` and their state from
 the same file, and decides the phase as the real one does. A ``$HOME/gh/paused-<KEY>`` file pauses it (JSW-32): a
-phase that would review or merge reads ``conflict``, with the file's text as its reason. Its ``conflicts`` verb prints
+phase that would review or merge reads ``conflict``, with the file's text as its reason, and ``$HOME/gh/sensitive-<KEY>``
+its ``sensitive=`` line (JSW-33); ``$HOME/gh/unknown-<KEY>`` makes it a ``stop`` that couldn't read the state
+(``unknown=conflicts``); ``$HOME/gh/fetch-<KEY>`` holds a sha its fetch moves ``origin/<branch>`` to (a push not fetched
+yet), and a merge with ``--match-head-commit`` fails unless that is the PR's ``headRefOid``. Its ``conflicts`` verb prints
 ``$HOME/gh/conflicts-<KEY>.tsv`` (rows after the header), else the root's clean row, and logs each call.
 """
 
@@ -45,6 +48,11 @@ if args[:2] == ["pr", "merge"]:
         sys.exit("a merge strategy is required")
     if os.path.exists(os.path.join(d, "fail-merge-" + name(slug, n))):
         sys.stderr.write("GraphQL: Pull request is not mergeable: the base branch policy prohibits the merge\n")
+        sys.exit(1)
+    view = os.path.join(d, "view-" + name(slug, n) + ".json")
+    head = json.load(open(view)).get("headRefOid") if os.path.exists(view) else "a" * 40
+    if "--match-head-commit" in args and flag("--match-head-commit") != head:
+        sys.stderr.write("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n")
         sys.exit(1)
     state[f"{slug}#{n}"] = "MERGED"
     json.dump(state, open(state_path, "w"))
@@ -93,6 +101,10 @@ if sys.argv[1] == "conflicts":
     rows = os.path.join(d, f"conflicts-{key}.tsv")
     print(open(rows).read().rstrip("\n") if os.path.exists(rows) else ".\torigin/development\tclean\t-")
     sys.exit(0)
+fetched = os.path.join(d, f"fetch-{key}")  # a push on origin the worktree hasn't fetched: the gate's fetch brings it
+if os.path.exists(fetched):
+    import subprocess
+    subprocess.run(["git", "update-ref", f"refs/remotes/origin/{branch}", open(fetched).read().strip()], check=True)
 prs = json.load(open(os.path.join(d, f"prs-{key}.json")))
 state_path = os.path.join(d, "state.json")
 state = json.load(open(state_path)) if os.path.exists(state_path) else {}
@@ -112,9 +124,14 @@ else:
                      "OPEN": ("review-landing", "root PR open; every member PR is merged"),
                      "MERGED": ("merged", "root PR merged")}[root]
 paused = os.path.join(d, f"paused-{key}")
+extra = ""
 if phase in ("review", "land", "review-landing") and os.path.exists(paused):
     phase, reason = "conflict", open(paused).read().strip()
-print(f"phase={phase}\nreason={reason}\nroot={root.lower()}\nmembers={'merged' if members else 'n/a'}")
+    sens = os.path.join(d, f"sensitive-{key}")
+    extra = "sensitive=" + (open(sens).read().strip() if os.path.exists(sens) else "") + "\n"
+if os.path.exists(os.path.join(d, f"unknown-{key}")):  # a fetch failed: the state can't be read (JSW-33)
+    phase, reason, extra = "stop", "conflicts unknown for app: fetch failed — unknown is not none", "unknown=conflicts\n"
+print(f"phase={phase}\nreason={reason}\nroot={root.lower()}\nmembers={'merged' if members else 'n/a'}\n{extra}", end="")
 print("repo\tslug\tpr\tstate\tbase\turl")
 for r in rows:
     print("\t".join(r))
@@ -324,7 +341,7 @@ def test_merge_needs_an_approved_review_and_a_free_worktree(project, gh, staff):
     assert staff.post(f"/api/v1/projects/demo/landings/{queued.pk}/cancel/", {}, format="json").status_code == 200
     assert Landing.objects.get().status == "cancelled"
     assert run_landing(queued.pk)["skipped"] == "not queued"
-    with pytest.raises(LandingRefused, match="only a queued one"):
+    with pytest.raises(LandingRefused, match="only a queued or paused one"):
         cancel_landing(Landing.objects.get(), by="s")
 
 

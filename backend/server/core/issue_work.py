@@ -26,6 +26,7 @@ from django.db.models import Count, Q, Sum
 from . import instance_guard
 from .conflicts import summary as conflict_summary
 from .landing import landing_payload
+from .landing import paused as landing_paused
 from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
 from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
 from .setup_runs import LIVE, WORKTREE_KINDS, payload
@@ -74,8 +75,10 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
                 .filter(Q(created__gt=latest.created) | Q(review_run=latest)).exists()
                 and not Instance.objects.filter(pk__in=instance_ids, gate_phase="merged",
                                                 gate_read_at__gt=latest.created).exists())
-    # Paused by a merge conflict (JSW-32): the gate's ``conflict`` waits on a human, before any approval does.
-    paused = Instance.objects.filter(pk__in=instance_ids, gate_phase="conflict").exists()
+    # Paused by a merge conflict (JSW-32): the gate's ``conflict`` waits on a human, before any approval does; so does
+    # a resolution whose review didn't approve (JSW-33, ``landing.paused``).
+    paused = any(landing_paused(i) for i in Instance.objects.filter(pk__in=instance_ids)
+                 .exclude(state__in=Instance.RETIRED).select_related("project"))
     waiting = "ask" if asking else "conflict" if paused and not running else "approved" if approved and not running else ""
     return {"live": "waiting" if waiting else "running" if running else "", "waiting_on": waiting, "running": running}
 

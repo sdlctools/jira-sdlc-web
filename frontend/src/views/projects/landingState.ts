@@ -15,7 +15,15 @@ export const LANDING_BADGE: Record<Landing["status"], StateBadgeState> = {
   done: "done",
   failed: "failed",
   cancelled: "cancelled",
+  // JSW-33: it waits for the merge conflict's resolution; a new landing carried it on.
+  paused: "waiting",
+  resumed: "idle",
 };
 
+/** Queued or merging: the screen asks again until it ends. */
 export const landingLive = (landing: Landing | null) => landing !== null && (landing.status === "queued" || landing.status === "running");
+
+/** Not ended yet: live, or paused on a merge conflict until its resolution approves (JSW-33). No Merge meanwhile; a
+ * queued or paused one can be cancelled. */
+export const landingPending = (landing: Landing | null) => landingLive(landing) || landing?.status === "paused";
 

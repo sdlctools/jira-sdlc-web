@@ -18,7 +18,7 @@ import InstanceCopyHint from "../shared/InstanceCopyHint";
 import { MergeConflictCard } from "../shared/MergeConflicts";
 import SignInHint from "../shared/SignInHint";
 import { useLoad } from "../shared/useLoad";
-import { LANDING_BADGE, landingLive, REFRESH_NOTE } from "./landingState";
+import { LANDING_BADGE, landingPending, REFRESH_NOTE } from "./landingState";
 
 type Props = {
   slug: string;
@@ -45,14 +45,17 @@ type Props = {
  * per project, in the order they were asked for. Before that the row shows what the manager's gate will check: the
  * verdict, each PR's checks, sensitive paths, and its size (information only). A worktree whose branch doesn't contain
  * what landed since says it is behind, with a refresh by an executor run. A merge conflict with its base pauses the issue
- * (JSW-32: the plugin's gate reads `conflict`): the card above it says so, and Merge is refused with its reason.
+ * (JSW-32: the plugin's gate reads `conflict`): the card above it says so and asks how to resolve it (JSW-33), and Merge
+ * is refused with its reason. A landing that met the pause waits, paused, and carries on as a new landing once the
+ * resolution review approves.
  */
 export default function MergePanel({ slug, issueKey, instance, landing, review, lastRun, noInstance = "", staff, open, when, onChanged, testId }: Props) {
   const { t } = useTranslation();
   const [confirming, setConfirming] = useState(false);
   const [asking, setAsking] = useState<"merge" | "cancel" | "refresh" | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
-  const live = landingLive(landing);
+  // A paused landing (JSW-33) is pending as a live one is: no check, no Merge, but a cancel.
+  const live = landingPending(landing);
   const approved = review?.outcome === "approved";
   // Behind its base is noise once the issue is merged: its landing done, or repos.sh gate read merged (JSW-27).
   const behind = landing?.status === "done" || instance?.gate?.merged === true ? [] : instance?.behind ?? [];
@@ -66,7 +69,7 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
   const mergedByGate = instance?.gate?.merged === true && !live && landing?.status !== "done";
   const showCheck = instance !== null && open && approved && !live && landing?.status !== "done" && !mergedByGate;
   // What the row offers; without staff it shows disabled, the hint under it saying why (JSW-25).
-  const offersCancel = landing !== null && landing.status === "queued";
+  const offersCancel = landing !== null && (landing.status === "queued" || landing.status === "paused");
   const offersMerge = !offersCancel && approved && landing?.status !== "done" && !mergedByGate;
   const offersRefresh = instance !== null && behind.length > 0;
 
@@ -203,15 +206,29 @@ export function LandingLine({ landing, when, testId }: { landing: Landing; when:
         : t("instances.landing.status.queuedNext")
       : landing.status === "running"
         ? t("instances.landing.status.running", { step: last?.detail ?? "" })
-        : t(`instances.landing.status.${landing.status}`, { when: when(landing.finished ?? landing.created), by: landing.requested_by });
+        : landing.status === "paused"
+          ? t("instances.landing.status.paused")
+          : landing.status === "resumed" && landing.resumed_by !== null
+            ? t("instances.landing.status.resumed", { id: landing.resumed_by })
+            : t(`instances.landing.status.${landing.status === "resumed" ? "resumedUnknown" : landing.status}`, { when: when(landing.finished ?? landing.created), by: landing.requested_by });
   return (
     <Stack sx={{ gap: 0.5 }} data-testid={testId}>
       <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
         <StateBadge state={LANDING_BADGE[landing.status]} label={t(`instances.landing.state.${landing.status}`)} size="small" testId={`${testId}-badge`} />
         <Typography variant="body2" component="span" dir="auto" data-testid={`${testId}-line`}>{line}</Typography>
       </Stack>
+      {landing.resumes !== null && (
+        <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-resumes`}>
+          {t("instances.landing.resumes", { id: landing.resumes })}
+        </Typography>
+      )}
       {landing.status === "failed" && (
         <InlineAlert severity="error" title={t("instances.landing.failed")} testId={`${testId}-error`}>
+          <span dir="auto">{landing.error}</span>
+        </InlineAlert>
+      )}
+      {landing.status === "paused" && landing.error !== "" && (
+        <InlineAlert severity="warning" title={t("instances.landing.pausedTitle")} testId={`${testId}-error`}>
           <span dir="auto">{landing.error}</span>
         </InlineAlert>
       )}
