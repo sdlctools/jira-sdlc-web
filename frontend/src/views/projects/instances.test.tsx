@@ -32,6 +32,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   getMergeCheck: vi.fn(),
   requestLanding: vi.fn(),
   cancelLanding: vi.fn(),
+  refreshConflicts: vi.fn(),
 }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
@@ -47,6 +48,7 @@ import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
+import { mergeConflicts, NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES, PROJECT_PROFILES } from "../../test/profiles";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
 import { REFRESH_NOTE } from "./landingState";
@@ -65,7 +67,7 @@ const instance = (over: Partial<Instance>): Instance => ({
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
   last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null,
   last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], gate: null, created: "2026-11-26T07:00:00Z",
-  retired_at: null, retired_by: "", ops: null, read_only: "", ...over,
+  retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE, ...over,
 });
 
 const executorRun = (over: Partial<SetupRun>): SetupRun => ({
@@ -530,6 +532,39 @@ describe("the Instances tab", () => {
       await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
       expect(await screen.findByTestId("instance-CTA-1-merge-landing")).toBeInTheDocument();
       expect(screen.queryByTestId("instance-CTA-1-merge-behind")).toBeNull();
+    });
+
+    it("shows a paused issue's conflict, its files and worktree, refuses Merge, and refreshes the check (JSW-32)", async () => {
+      const gate = { phase: "conflict", reason: "conflicts with origin/development in app: core/landing.py", read_at: "2026-11-26T09:00:00Z", merged: false };
+      const merge = mergeConflicts({
+        paused: true, reason: gate.reason, worktree: "/w/worktree-CTA-1", checked_at: "2026-11-26T09:00:00Z",
+        base: [{ repo: "app", against: "origin/development", files: ["core/landing.py"] }],
+      });
+      setUp(true, withRow({ last_review: approved, gate, merge, landing_refusal: `paused by a merge conflict: ${gate.reason}` }));
+      vi.mocked(workspace.refreshConflicts).mockResolvedValue({ merge: NO_MERGE, gate: { phase: "review", reason: "PR open", read_at: "2026-11-26T09:05:00Z" } });
+      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
+      vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
+      vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "conflict", reason: gate.reason, refusal: `paused by a merge conflict: ${gate.reason}` });
+      renderApp("/projects/cta/instances");
+      expect(await screen.findByTestId("instance-CTA-1-conflict-merge-paused")).toHaveTextContent("Paused: merge conflict");
+      await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+      const card = await screen.findByTestId("instance-CTA-1-merge-conflicts-paused");
+      expect(card).toHaveTextContent("conflicts with origin/development in app: core/landing.py");
+      expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-base-app")).toHaveTextContent("In app, against origin/development: core/landing.py");
+      expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-worktree")).toHaveTextContent("/w/worktree-CTA-1");
+      expect(screen.getByRole("button", { name: "Merge…" })).toBeDisabled();
+      await userEvent.click(within(card).getByRole("button", { name: "Refresh" }));
+      expect(workspace.refreshConflicts).toHaveBeenCalledWith("cta", 1);
+      await expectNoAxeViolations(card);
+    });
+
+    it("warns on both issues whose branches conflict, without pausing either (JSW-32)", async () => {
+      const pairOf = (key: string) => mergeConflicts({ pairs: [{ repo: ".", key, branch: `feature/${key}-x`, files: ["stack"] }] });
+      setUp(true, { ...INSTANCES, instances: [instance({ merge: pairOf("CTA-2") }), instance({ id: 2, issue_key: "CTA-2", worktree_path: "/w/worktree-CTA-2", merge: pairOf("CTA-1") })] });
+      renderApp("/projects/cta/instances");
+      expect(await screen.findByTestId("instance-CTA-1-conflict-merge-pair-CTA-2")).toHaveTextContent("Conflicts with CTA-2 in the root");
+      expect(screen.getByTestId("instance-CTA-2-conflict-merge-pair-CTA-1")).toHaveTextContent("Conflicts with CTA-1 in the root");
+      expect(screen.queryByTestId("instance-CTA-1-conflict-merge-paused")).toBeNull();
     });
   });
 

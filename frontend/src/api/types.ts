@@ -113,6 +113,8 @@ export type Instance = {
    * null when never read. `merged`: it read merged since the worktree's latest run, so its PRs landed (by the app or
    * by hand on GitHub) and Merge isn't offered. */
   gate: InstanceGate | null;
+  /** Merge conflicts (JSW-32), as `repos.sh conflicts` and the gate last read them. */
+  merge: MergeConflicts;
   created: string;
   /** Wiped or gone (JSW-26): when, and who asked for the wipe ("" when gone). */
   retired_at: string | null;
@@ -127,6 +129,23 @@ export type Instance = {
 export type InstanceGate = { phase: string; reason: string; read_at: string; merged: boolean };
 
 /**
+ * Merge conflicts (JSW-32). `paused`: `repos.sh gate` last read `conflict`, so nothing reviews, lands or merges the
+ * issue; `reason` is the gate's. `base`: the repos whose branch conflicts with its base, and the files. `pairs`: another
+ * live issue's branch this one conflicts with (by its key): a warning, never a pause. `error`/`errors`: what couldn't be
+ * read (unknown, not none).
+ */
+export type MergeConflicts = {
+  paused: boolean;
+  reason: string;
+  base: { repo: string; against: string; files: string[] }[];
+  pairs: { repo: string; key: string; branch: string; files: string[] }[];
+  errors: { repo: string; against: string; reason: string }[];
+  error: string;
+  checked_at: string | null;
+  worktree: string;
+};
+
+/**
  * An instance as the issue view's read gives it (JSW-23): the instance it shows carries `behind` and
  * `landing_refusal`, which read git; the issue's other instances carry `null` there.
  */
@@ -136,7 +155,7 @@ export type IssueInstance = Omit<Instance, "behind" | "landing_refusal"> & { beh
 export type IssueLive = "waiting" | "running" | "";
 
 /** Why an issue waits on the human: a run's question or permission, or a reviewer-approved issue not merged yet. */
-export type IssueWaitingOn = "ask" | "approved" | "";
+export type IssueWaitingOn = "ask" | "conflict" | "approved" | "";
 
 /** An issue's work in one read (`GET issues/<KEY>/work/`, JSW-23): its runs by key, with or without an instance. */
 export type IssueWork = {
@@ -174,6 +193,8 @@ export type ActiveIssue = {
   project: { slug: string; name: string; jira_key: string };
   status: string;
   stack: { n: number | null; state: InstanceState } | null;
+  /** Its newest instance's merge conflicts (JSW-32); null without an instance. */
+  merge: MergeConflicts | null;
   latest_run: { kind: RunKind; status: SetupRun["status"]; created: string } | null;
   group: "waiting" | "running" | "rest" | "quiet";
   live: IssueLive;
@@ -188,7 +209,7 @@ export type ActiveIssues = { rows: ActiveIssue[]; live: boolean };
 /** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
 export type BehindTip = { repo: string; base: string; key: string; sha: string };
 
-export type LandingStep = { step: "gate" | "merge" | "review" | "tip"; ok: boolean; detail: string; at: string };
+export type LandingStep = { step: "gate" | "merge" | "review" | "tip" | "conflicts"; ok: boolean; detail: string; at: string };
 
 /** Merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21). */
 export type Landing = {

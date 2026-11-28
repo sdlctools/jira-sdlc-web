@@ -39,6 +39,7 @@ import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
+import { mergeConflicts, NO_MERGE } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
 import { ISSUE_POLL_MS } from "./IssueMain";
 
@@ -55,7 +56,7 @@ const instance = (over: Partial<IssueInstance>): IssueInstance => ({
   conflicts: [], urls: { "web app": "http://i58.localhost:23173" }, checked_at: "2026-11-26T08:00:00Z", last_op: null,
   refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "stop it first: a wipe tears the instance down" },
   last_run: null, last_review: null, issue: { status: "In Review", done: false }, last_landing: null,
-  landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", retired_at: null, retired_by: "", ops: null, read_only: "", ...over,
+  landing_refusal: "", behind: [], gate: null, created: "2026-11-26T07:00:00Z", retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE, ...over,
 });
 
 const landing = (over: Partial<Landing>): Landing => ({
@@ -393,7 +394,7 @@ describe("the issue view", () => {
 const active = (over: Partial<ActiveIssue>): ActiveIssue => ({
   key: "JSW-20", summary: "Worker profiles", project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW" }, status: "In Review",
   stack: { n: 58, state: "running" }, latest_run: { kind: "executor", status: "done", created: "2026-11-26T08:00:00Z" },
-  group: "rest", live: "", waiting_on: "", running: false, read_only: "", ...over,
+  group: "rest", live: "", waiting_on: "", running: false, read_only: "", merge: null, ...over,
 });
 
 describe("the Active page", () => {
@@ -424,6 +425,28 @@ describe("the Active page", () => {
     signIn(false);
     await userEvent.click(within(waiting).getByTestId("active-waiting-link-JSW-21"));
     expect(router.state.location.pathname).toBe("/issues/JSW-21");
+  });
+
+  it("lists a paused issue as waiting on you, and the conflicting pair on both rows (JSW-32)", async () => {
+    signIn(false);
+    const reason = "conflicts with origin/development in jira-sdlc-web: core/landing.py";
+    const pairOf = (key: string) => mergeConflicts({ pairs: [{ repo: "stack", key, branch: `feature/${key}-x`, files: ["stack"] }] });
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue({
+      live: true,
+      rows: [
+        active({ key: "JSW-32", group: "waiting", live: "waiting", waiting_on: "conflict", merge: mergeConflicts({ paused: true, reason }) }),
+        active({ key: "JSW-29", merge: pairOf("JSW-30") }),
+        active({ key: "JSW-30", merge: pairOf("JSW-29") }),
+      ],
+    });
+    renderApp("/active");
+    const waiting = await screen.findByTestId("active-waiting");
+    expect(within(waiting).getByTestId("active-waiting-live-JSW-32")).toHaveTextContent("Paused: merge conflict");
+    expect(within(waiting).getByTestId("active-waiting-merge-JSW-32-paused")).toHaveTextContent("Paused: merge conflict");
+    const rest = screen.getByTestId("active-rest");
+    expect(within(rest).getByTestId("active-rest-merge-JSW-29-pair-JSW-30")).toHaveTextContent("Conflicts with JSW-30 in stack");
+    expect(within(rest).getByTestId("active-rest-merge-JSW-30-pair-JSW-29")).toHaveTextContent("Conflicts with JSW-29 in stack");
+    await expectNoAxeViolations(waiting);
   });
 
   it("reads right to left in Hebrew, the keys left to right", async () => {

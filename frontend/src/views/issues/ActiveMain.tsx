@@ -14,12 +14,13 @@ import { EmptyState, LoadingLine } from "../../design-system/components/states";
 import { DataTable, type DataTableColumn } from "../../design-system/patterns/tables";
 import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
 import { STATE_BADGE } from "../projects/instanceState";
+import { MergeConflictBadges } from "../shared/MergeConflicts";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
 
 const GROUPS = ["waiting", "running", "rest", "quiet"] as const;
 type GroupId = (typeof GROUPS)[number];
-type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "run";
+type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "merge" | "run";
 
 /** How often the page asks again while something is going (as the Instances tab). */
 export const ACTIVE_POLL_MS = INSTANCES_POLL_MS;
@@ -122,6 +123,18 @@ function Group({ group, rows, heading = true }: { group: GroupId; rows: ActiveIs
             size="small"
             testId={`${testId}-live-${r.key}`}
           />
+        ),
+    },
+    {
+      id: "merge",
+      header: t("active.columns.merge"),
+      render: (r) =>
+        r.merge !== null && (r.merge.paused || r.merge.pairs.length > 0) ? (
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5 }} title={r.merge.reason || undefined}>
+            <MergeConflictBadges merge={r.merge} testId={`${testId}-merge-${r.key}`} />
+          </Box>
+        ) : (
+          "—"
         ),
     },
     {

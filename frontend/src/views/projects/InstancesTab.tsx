@@ -21,6 +21,7 @@ import InstanceStack from "./InstanceStack";
 import { isKept, opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
 import KeptInstance from "./KeptInstance";
 import MergePanel, { LandingLine } from "./MergePanel";
+import { MergeConflictBadges } from "../shared/MergeConflicts";
 import { landingLive } from "./landingState";
 import ReviewerRunPanel from "./ReviewerRunPanel";
 import { useLoad } from "../shared/useLoad";
@@ -268,6 +269,7 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
           {instance.conflicts.map((c) => (
             <StateBadge key={c.kind} state="waiting" label={t(`instances.conflict.${c.kind}`)} size="small" testId={`${testId}-conflict-${c.kind}`} />
           ))}
+          <MergeConflictBadges merge={instance.merge ?? null} testId={`${testId}-conflict-merge`} />
         </Stack>
       }
       preview={

@@ -30,6 +30,7 @@ import KeptInstance from "../projects/KeptInstance";
 import { LANDING_BADGE } from "../projects/landingState";
 import IssueReviewPanel from "../projects/IssueReviewPanel";
 import MergePanel, { LandingLine } from "../projects/MergePanel";
+import { MergeConflictBadges } from "../shared/MergeConflicts";
 import ReviewerRunPanel from "../projects/ReviewerRunPanel";
 import { isLive } from "../projects/useSetupRun";
 import ConversationsTable from "../shared/ConversationsTable";
@@ -115,6 +116,10 @@ export default function IssueMain() {
                 label={work.live === "waiting" ? t(`issue.waitingOn.${work.waiting_on || "ask"}`) : t("issue.live.running")}
                 testId="issue-live"
               />
+            )}
+            {/* The pause shows as the live badge ("Paused: merge conflict"); the other issues it conflicts with beside it. */}
+            {workable !== null && workable.merge !== undefined && (
+              <MergeConflictBadges merge={{ ...workable.merge, paused: false }} testId="issue-merge-conflicts" />
             )}
             {jira !== undefined && (
               <Button variant="outlined" href={jira} target="_blank" rel="noreferrer" endIcon={<OpenInNewRoundedIcon />} data-testid="issue-jira">
