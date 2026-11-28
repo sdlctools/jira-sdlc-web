@@ -192,19 +192,43 @@ def test_the_stream_sends_every_event_in_id_order_and_resumes_after_a_reconnect(
     r = api.get("/api/v1/events/stream/?after=0")
     assert r.status_code == 200 and r["Content-Type"] == "text/event-stream"
     got = _messages(r, until=lambda m: any("comment" in x and x["comment"] == "heartbeat" for x in m))
-    assert got[0]["retry"] == str(stream_views.RETRY_MS)
+    # It opens with its cursor (N1): a drop before the first event resumes from there, not from now.
+    assert (got[0]["retry"], got[0]["event"], got[0]["id"]) == (str(stream_views.RETRY_MS), "ready", "0")
+    assert got[0]["data"] == {"after": 0, "version": events.EVENTS_VERSION}
     sent = _data(got)
     assert [e["id"] for e in sent] == [first[0], first[2]]  # the heartbeat sync is left out
-    assert [m["id"] for m in got if "id" in m] == [str(first[0]), str(first[2])]
+    assert [m["id"] for m in got if "id" in m and "event" not in m] == [str(first[0]), str(first[2])]
     assert sent[0]["type"] == "run.queued" and sent[0]["project_slug"] == "app" and sent[0]["issue_key"] == "APP-7"
     # Gone, then back with Last-Event-ID: what was emitted meanwhile, and nothing twice.
     later = [_emit("run.finished", run, {"status": "done"}).pk, _emit("landing.queued", project, {"key": "APP-7"}).pk]
     r = api.get("/api/v1/events/stream/?after=0", HTTP_LAST_EVENT_ID=str(first[2]))
     assert [e["id"] for e in _data(_messages(r, until=lambda m: len(_data(m)) >= 2))] == later
-    # With a filter, and from now when no cursor is given.
+    # With a filter, and from now when no cursor is given: its ready id is now, and resuming from it loses nothing.
     r = api.get("/api/v1/events/stream/?types=run.*&include=sync")
-    assert _data(_messages(r, until=lambda m: any(x.get("comment") == "heartbeat" for x in m))) == []
+    got = _messages(r, until=lambda m: any(x.get("comment") == "heartbeat" for x in m))
+    assert _data(got) == [] and got[0]["id"] == str(later[-1])
+    after_drop = _emit("run.cancelled", run, {"by": "s", "was": "running"}).pk
+    r = api.get("/api/v1/events/stream/?types=run.*", HTTP_LAST_EVENT_ID=got[0]["id"])
+    assert [e["id"] for e in _data(_messages(r, until=lambda m: bool(_data(m))))] == [after_drop]
 
+
+@pytest.mark.django_db
+def test_a_bad_agent_token_is_refused_by_the_streams_as_by_every_endpoint(project):
+    """JSW-41: a bearer token that opens no live agent session is a 401, a read included; no token reads as before."""
+    run = Run.objects.create(project=project, kind="executor")
+    api = APIClient()
+    for path in ("/api/v1/events/stream/", f"/api/v1/runs/{run.pk}/", f"/api/v1/runs/{run.pk}/stream/"):
+        r = api.get(path, HTTP_AUTHORIZATION="Bearer not-a-token")
+        assert r.status_code == 401 and "error" in r.json() and r["WWW-Authenticate"].startswith("Bearer"), path
+    assert api.get(f"/api/v1/runs/{run.pk}/").status_code == 200
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_quiet_stream_gives_djangos_connection_back(project, quick):
+    """N2: between its reads a stream holds no Django connection, only its LISTEN one (on Postgres)."""
+    r = APIClient().get("/api/v1/events/stream/")
+    _messages(r, until=lambda m: any(x.get("comment") == "heartbeat" for x in m))
+    assert connection.connection is None
 
 @pytest.mark.django_db(transaction=True)
 def test_the_stream_sends_an_event_committed_while_it_waits(project, quick, monkeypatch):
@@ -246,7 +270,7 @@ def test_a_finished_runs_stream_is_its_lines_then_its_end(stream_run, quick):
     got = _messages(api.get(f"/api/v1/runs/{stream_run.pk}/stream/"), until=lambda m: any(x.get("event") == "end" for x in m))
     lines = _data(got)
     assert [(m["line"], m["entries"][0]["kind"]) for m in lines] == [(2, "text"), (3, "tool")]  # no entries: no message
-    assert [m["id"] for m in got if "id" in m] == ["2", "3"]
+    assert [m["id"] for m in got if "id" in m] == ["0", "2", "3"]  # it opens with its cursor (N1)
     end = [m for m in got if m.get("event") == "end"][0]["data"]
     assert end == {"status": "done", "line": 3, "offset": lines[-1]["offset"]}  # the half-written line waits
     # Resumed after line 2: only what came after.
@@ -275,6 +299,39 @@ def test_a_live_runs_stream_follows_its_file_until_it_ends(stream_run, quick):
     got = _messages(APIClient().get(f"/api/v1/runs/{stream_run.pk}/stream/?after=3"),
                     until=lambda m: any(x.get("event") == "end" for x in m))
     assert [m["line"] for m in _data(got)] == [5]
+
+
+@pytest.mark.django_db
+def test_the_events_stream_carries_the_lines_of_the_runs_it_names(stream_run, quick):
+    """F1: the web UI's one connection per tab: the outbox's events and its run panels' lines on one stream."""
+    other = Run.objects.create(project=stream_run.project, kind="executor", status="done")
+    got = _messages(APIClient().get(f"/api/v1/events/stream/?runs={stream_run.pk}:2,{other.pk},999999"),
+                    until=lambda m: sum(x.get("event") == "run_end" for x in m) == 3)
+    lines = [m["data"] for m in got if m.get("event") == "line"]
+    assert [(x["run"], x["line"]) for x in lines] == [(stream_run.pk, 3)]  # after line 2
+    assert all("id" not in m for m in got if m.get("event") in ("line", "run_end"))  # the cursor stays the outbox's
+    ends = {m["data"]["run"]: m["data"]["status"] for m in got if m.get("event") == "run_end"}
+    assert ends == {stream_run.pk: "done", other.pk: "done", 999999: "gone"}
+    for bad in ("x", "1:a", ",".join(str(i) for i in range(stream_views.MAX_RUNS + 1))):
+        assert APIClient().get(f"/api/v1/events/stream/?runs={bad}").status_code == 400
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_events_stream_follows_a_live_runs_lines_until_it_ends(stream_run, quick):
+    Run.objects.filter(pk=stream_run.pk).update(status="running")
+    path = setup_runs.run_dir(stream_run) / "stream.jsonl"
+
+    def work():
+        time.sleep(0.3)
+        with open(path, "a") as f:
+            f.write("}\n" + _line(TEXT))
+        time.sleep(0.3)
+        Run.objects.filter(pk=stream_run.pk).update(status="done")
+
+    threading.Thread(target=work).start()
+    got = _messages(APIClient().get(f"/api/v1/events/stream/?runs={stream_run.pk}:3"),
+                    until=lambda m: any(x.get("event") == "run_end" for x in m))
+    assert [m["data"]["line"] for m in got if m.get("event") == "line"] == [5]
 
 
 @pytest.mark.django_db

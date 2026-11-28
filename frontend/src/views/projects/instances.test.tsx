@@ -51,7 +51,7 @@ import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { baseRow, grant, mergeConflicts, NO_MERGE, resolution } from "../../test/mergeConflicts";
 import { PROFILES, PROJECT_PROFILES } from "../../test/profiles";
-import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
+import { appEvent, installEventSource, openEventStream, openStreams, setTabHidden } from "../../test/eventSource";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
 import { REFRESH_NOTE } from "./landingState";
 import { RUN_DEFAULTS } from "../../test/runs";
@@ -216,6 +216,30 @@ describe("the Instances tab", () => {
       await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS);
     });
     expect(vi.mocked(workspace.getInstances).mock.calls.length).toBeGreaterThan(reads + 2);
+  });
+
+  it("neither streams nor polls while the tab is hidden, and reads what changed once it is visible (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    const running = instance({ last_op: op({ status: "running", finished: null }) });
+    setUp(true, { ...INSTANCES, instances: [running] });
+    renderApp("/projects/cta/instances");
+    await screen.findByTestId("instance-CTA-1-summary");
+    const stream = openEventStream();
+    stream.send(appEvent({ id: 700, type: "project.registered", project_slug: "other" }));
+    setTabHidden(true);
+    expect(stream.closed).toBe(true);
+    const reads = vi.mocked(workspace.getInstances).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS * 20);  // an op is going: down, it would poll; hidden, not
+    });
+    expect(workspace.getInstances).toHaveBeenCalledTimes(reads);
+    expect(openStreams()).toHaveLength(0);
+    setTabHidden(false);
+    const again = openStreams()[0];
+    expect(again.url).toContain("after=700");
+    again.open();
+    await waitFor(() => expect(workspace.getInstances).toHaveBeenCalledTimes(reads + 1));  // what changed meanwhile
   });
 
   it("starts an instance, follows the op, and links its URLs", async () => {

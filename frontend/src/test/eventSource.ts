@@ -5,7 +5,8 @@ import type { AppEvent } from "../api/events";
 /**
  * **A fake `EventSource`** (jsdom has none): `installEventSource()` puts it on `globalThis` for one test (`setup.ts`
  * takes it away after each), and every one the app opens is in `sources`. Without it the app's event stream is never
- * up, and every screen keeps its fallback poll: the tests from before the stream (JSW-42) read that way.
+ * up, and every screen keeps its fallback poll: the tests from before the stream (JSW-42) read that way. A run panel's
+ * lines come on the same stream (`runs=` in its URL, `send(line, { event: "line" })`).
  */
 export class FakeEventSource {
   static readonly CONNECTING = 0;
@@ -69,9 +70,23 @@ export class FakeEventSource {
 
 export const sources: FakeEventSource[] = [];
 
-/** Every stream the app opened, of the outbox (`events/stream`) or of a run (`runs/<id>/stream`). */
+/** Every stream of the outbox the app opened (`events/stream`), oldest first; the open ones. */
 export const eventStreams = () => sources.filter((s) => s.url.includes("/events/stream/"));
-export const runStreams = (runId?: number) => sources.filter((s) => s.url.includes(runId === undefined ? "/runs/" : `/runs/${runId}/stream/`));
+export const openStreams = () => eventStreams().filter((s) => !s.closed);
+
+/** Hide or show the tab (the Page Visibility API): `visibilityState` and its `visibilitychange`. `setup.ts` shows it
+ * again after each test. */
+export function setTabHidden(hidden: boolean) {
+  act(() => {
+    Object.defineProperty(document, "visibilityState", { value: hidden ? "hidden" : "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+/** Back to jsdom's own `visibilityState` (visible), without an event. */
+export function resetTabVisibility() {
+  delete (document as { visibilityState?: unknown }).visibilityState;
+}
 
 export function installEventSource() {
   sources.length = 0;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { refusalText } from "../../api/client";
-import { runStreamUrl, type AppEvent, type RunStreamLine } from "../../api/events";
+import { eventHub, type AppEvent } from "../../api/events";
 import {
   answerAsk,
   cancelRun,
@@ -16,7 +16,7 @@ import {
   type SetupRun,
   type SetupRunKind,
 } from "../../api/setup";
-import { useEventRefresh } from "../shared/useEventRefresh";
+import { useEventRefresh, useStreamState } from "../shared/useEventRefresh";
 
 /** How often a live run's state and transcript are asked again, only while its streams are down. */
 export const RUN_POLL_MS = 2500;
@@ -46,8 +46,9 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
  * server's stream file (so nothing is read twice and a reload loses nothing), what it asked (slice 4b),
  * `start(note, profile)`, `cancel()`, `answer(ask, …)` and `revise(note)` (ask for changes: a run that resumes this one's
  * session, slice 4c). First the transcript so far (the JSON follow, by byte offset); while the run is live, the rest
- * from the run's own stream (`runs/<id>/stream`, line by line: the panel scrolls as the agent works), and the run and
- * its asks read again on its events (JSW-42). While a stream is down, all of it is asked again every `RUN_POLL_MS`;
+ * from the tab's one event stream, which carries the run's lines (`followRun`: the panel scrolls as the agent works),
+ * and the run and its asks read again on its events (JSW-42). While the stream is down, all of it is asked again every
+ * `RUN_POLL_MS`; while the tab is hidden, nothing (the stream resumes from the run's last line once it is visible);
  * once the run ends, the tail is read one last time.
  */
 export function useRun(slug: string, initial: SetupRun | null, source: RunSource) {
@@ -60,8 +61,9 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
   // Where the last read of which run ended (a byte offset, and the line it is: null when a read didn't say), so a new
   // run's first read starts at byte 0, and the run's stream can take over from the JSON follow.
   const cursor = useRef<{ runId: number | null; offset: number; line: number | null }>({ runId: null, offset: 0, line: 0 });
-  // The run's own stream is open: the transcript comes from it, and only the run's state is read on its events.
-  const [streaming, setStreaming] = useState<number | null>(null);
+  // The tab's stream follows this run's lines: while it is up, the transcript comes from it, and only the run's state is
+  // read on its events.
+  const [following, setFollowing] = useState<number | null>(null);
   const runId = run?.id ?? null;
   const live = isLive(run);
   const entries = log.runId === runId ? log.entries : [];
@@ -93,7 +95,7 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
         () => undefined,
       );
     };
-    // The run and its asks only: the transcript comes from the run's stream.
+    // The run and its asks only: the transcript comes from the tab's stream.
     const readState = () =>
       getRun(runId).then(
         (detail) => {
@@ -104,39 +106,40 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
         () => undefined,
       );
     reads.current = { all: () => void readAll(), state: () => void readState() };
-    let source: EventSource | null = null;
+    let unfollow: (() => void) | null = null;
+    // On the tab's one stream (no connection of its own, F1): from the line the JSON follow ended at.
     const follow = () => {
-      if (stopped || !live || at.line === null || typeof globalThis.EventSource !== "function") return;
-      source = new globalThis.EventSource(runStreamUrl(runId, at.line), { withCredentials: true });
-      source.onopen = () => setStreaming(runId);
-      source.onerror = () => setStreaming(null);  // the browser reconnects (Last-Event-ID); meanwhile, the poll
-      source.onmessage = (message: MessageEvent<string>) => {
-        const line = JSON.parse(message.data) as RunStreamLine<RunEntry>;
-        if (at.line !== null && line.line <= at.line) return;
-        at.line = line.line;
-        at.offset = line.offset;
-        append(line.entries);
-      };
-      source.addEventListener("end", () => {
-        source?.close();
-        source = null;
-        setStreaming(null);
-        void readAll();  // the run as it ended, and anything after the stream's last line
+      if (stopped || !live || at.line === null) return;
+      unfollow = eventHub().followRun<RunEntry>(runId, at.line, {
+        line: (line) => {
+          if (at.line !== null && line.line <= at.line) return;
+          at.line = line.line;
+          at.offset = line.offset;
+          append(line.entries);
+        },
+        end: () => {
+          unfollow?.();
+          unfollow = null;
+          setFollowing(null);
+          void readAll();  // the run as it ended, and anything after the stream's last line
+        },
       });
+      setFollowing(runId);
     };
     void readAll().then(follow);
     return () => {
       stopped = true;
-      source?.close();
-      setStreaming(null);
+      unfollow?.();
+      setFollowing(null);
     };
   }, [slug, runId, live]);
 
-  const ownStream = streaming !== null && streaming === runId;
-  useEventRefresh(aboutRun(runId), () => (ownStream ? reads.current.state() : reads.current.all()), {
+  const streamUp = useStreamState() === "up";
+  const ownLines = streamUp && following !== null && following === runId;
+  useEventRefresh(aboutRun(runId), () => (ownLines ? reads.current.state() : reads.current.all()), {
     active: live,
     fallbackMs: RUN_POLL_MS,
-    pollWhileUp: !ownStream,
+    pollWhileUp: following !== runId,
   });
 
   const start = async (note: string, profile: number | null = null) => {

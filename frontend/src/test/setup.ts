@@ -6,7 +6,7 @@ import { cleanup, configure } from "@testing-library/react";
 // `useTranslation` finds the catalogs whether or not its test imports it.
 import i18n from "../i18n";
 import { resetEventHub } from "../api/events";
-import { uninstallEventSource } from "./eventSource";
+import { resetTabVisibility, uninstallEventSource } from "./eventSource";
 
 /*
   How long a `findBy…` / `waitFor` waits: 5 s, not testing-library's 1 s —
@@ -64,6 +64,7 @@ afterEach(async () => {
   cleanup();
   // The tab's event stream (JSW-42): a new hub, no fake EventSource left behind (`eventSource.ts`).
   uninstallEventSource();
+  resetTabVisibility();
   resetEventHub();
   vi.restoreAllMocks();
   installMatchMedia();

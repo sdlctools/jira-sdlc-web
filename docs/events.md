@@ -43,16 +43,28 @@ Filters, on all three (all optional, combined with *and*):
 | `types=<a,b,…>` | a comma list of types (`run.finished`) and prefixes (`run.*`: every `run.` type; `run.*` is not `setup_run.*`) |
 | `include=sync` | also the syncs' heartbeats (`project.*_synced`, about 90% of the outbox), left out otherwise |
 
-A bad filter is a 400 naming the parameter.
+A bad filter is a 400 naming the parameter. An agent's bearer token (JSW-41) is checked as on every endpoint: one that
+opens no live session is a 401; none reads as before.
 
-**The stream** (`events/stream/`): `Content-Type: text/event-stream`. Each event is one message, `id: <event id>` and
-`data: <the event, as above, in JSON>`, with no `event:` field (an EventSource's `message`). It starts after `after`,
-or after the `Last-Event-ID` header (an EventSource's reconnect sends it, so a reconnect resumes with nothing lost),
-or, with neither, from now (the newest event's id). A comment line (`: heartbeat`) comes every 15 s while nothing
-matches; `retry: 3000` asks EventSource to reconnect after 3 s. One server thread per open stream: fine on localhost.
+**The stream** (`events/stream/`): `Content-Type: text/event-stream`. It opens with `event: ready`, `id: <its cursor>`
+and `data: {after, version}`, so a drop before the first event resumes from there, not from now. Each event is one
+message, `id: <event id>` and `data: <the event, as above, in JSON>`, with no `event:` field (an EventSource's
+`message`). It starts after `after`, or after the `Last-Event-ID` header (an EventSource's reconnect sends it, so a
+reconnect resumes with nothing lost), or, with neither, from now (the newest event's id). A comment line
+(`: heartbeat`) comes every 15 s while nothing matches; `retry: 3000` asks EventSource to reconnect after 3 s. One
+server thread per open stream, which holds a database connection only while it reads (its `LISTEN` one aside): fine on
+localhost. The web UI opens one per tab, and none while the tab is hidden (a browser has about six connections per
+host over HTTP/1.1); once visible again it resumes from its last id.
 
-**A run's own stream** is not the outbox: a run's transcript lines would be too many for it. `GET /api/v1/runs/<id>/stream/?after=<line>`
-tails the run's `stream.jsonl`: each line that gives transcript entries is `id: <line number>` (from 1) and
+**Run lines on the same stream**: `runs=<run id>:<after line>,…` (at most 20) adds those runs' transcript lines:
+`event: line` with `{run, line, offset, entries}`, then once the run has ended and its file is read, `event: run_end`
+with `{run, status, line, offset}` (`status` `gone` for a run that doesn't exist). These carry no `id:`: the cursor
+stays the outbox's, and a reader resumes a run from the last line it read. This is how the web UI's run panels follow
+a run without a connection of their own.
+
+**A run's own stream**, for a reader of one run (`jsw`): a run's transcript lines would be too many for the outbox.
+`GET /api/v1/runs/<id>/stream/?after=<line>` opens with `id: <after>` and tails the run's `stream.jsonl`: each line
+that gives transcript entries is `id: <line number>` (from 1) and
 `data: {line, offset, entries}` (`offset` the byte after the line); once the run has ended and its file is read to the
 end, `event: end` with `{status, line, offset}`, and the stream closes. `GET /api/v1/runs/<id>/` is the run with what
 its end kept: `outcome`, `marker`, `report` (its final result text), `prs` (`[{url, slug, number}]`, the PRs its

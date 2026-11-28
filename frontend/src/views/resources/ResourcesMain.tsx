@@ -15,7 +15,7 @@ import { DataTable, type DataTableColumn } from "../../design-system/patterns/ta
 import { useIsStaff } from "../auth/AuthProvider";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
-import { useEventRefresh, useStreamUp } from "../shared/useEventRefresh";
+import { useEventRefresh, useStreamState } from "../shared/useEventRefresh";
 
 /** After staff ask for a read, the page waits for each project's `instances.refreshed` (the reads run in Dagster), at
  * most this many periods; while the event stream is down it asks again each period instead. */
@@ -54,18 +54,18 @@ export default function ResourcesMain() {
   const [waiting, setWaiting] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  const up = useStreamUp();
+  const stream = useStreamState();
   // Checking until every project asked says its read is done, or the periods run out.
   const checking = polls > 0 && waiting.length > 0;
 
   useEffect(() => {
     if (!checking) return;
     const timer = setTimeout(() => {
-      if (!up) getResources().then(setLatest, () => undefined);  // the fallback poll: only while the stream is down
+      if (stream === "down") getResources().then(setLatest, () => undefined);  // the fallback poll: only while the stream is down
       setPolls((left) => left - 1);
     }, RESOURCES_POLL_MS);
     return () => clearTimeout(timer);
-  }, [checking, polls, up]);
+  }, [checking, polls, stream]);
 
   // A project's read done, or its check's verdict changed: read the page again (JSW-42).
   useEventRefresh(
