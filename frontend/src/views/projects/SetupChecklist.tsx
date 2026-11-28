@@ -18,8 +18,9 @@ import {
 } from "../../api/setup";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { ExpandableRow, type ExpandableRowTone } from "../../design-system/components/lists";
+import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 
-/** How often a queued or running check is asked again. */
+/** How often a queued or running check is asked again, only while the event stream is down. */
 export const CHECK_POLL_MS = 3000;
 
 const ROW_STATE: Record<CheckRowStatus, StateBadgeState> = { OK: "done", FAIL: "failed", WARN: "waiting", INFO: "idle" };
@@ -33,7 +34,8 @@ type Props = { slug: string; initial: StatusCheck | null; staff: boolean; canRun
 /**
  * **The checklist is statuscheck**: its rows, grouped into `jst-install`'s four sections (and the
  * rows about running an issue, apart), each FAIL row with the script's own remedy under it. The app
- * judges nothing itself. A check runs in Dagster; while it is queued or running this asks again.
+ * judges nothing itself. A check runs in Dagster; its events make this read it again (a poll while it is queued or
+ * running and the event stream is down).
  */
 export default function SetupChecklist({ slug, initial, staff, canRun, onChange }: Props) {
   const { t, i18n } = useTranslation();
@@ -48,13 +50,9 @@ export default function SetupChecklist({ slug, initial, staff, canRun, onChange 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [check]);
 
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => {
-      getCheck(slug).then(setCheck, () => undefined);
-    }, CHECK_POLL_MS);
-    return () => clearInterval(timer);
-  }, [live, slug]);
+  // The check's events say when to read it again (JSW-42); a poll only while the stream is down.
+  useEventRefresh(ofFamilies(["statuscheck."], slug), () => void getCheck(slug).then(setCheck, () => undefined),
+    { active: live, fallbackMs: CHECK_POLL_MS });
 
   const run = async () => {
     setBusy(true);

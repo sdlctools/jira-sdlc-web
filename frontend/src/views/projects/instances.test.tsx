@@ -51,6 +51,7 @@ import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { baseRow, grant, mergeConflicts, NO_MERGE, resolution } from "../../test/mergeConflicts";
 import { PROFILES, PROJECT_PROFILES } from "../../test/profiles";
+import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
 import { REFRESH_NOTE } from "./landingState";
 import { RUN_DEFAULTS } from "../../test/runs";
@@ -181,6 +182,40 @@ describe("the Instances tab", () => {
     });
     await waitFor(() => expect(screen.queryByTestId("instances-refreshing")).not.toBeInTheDocument());
     expect(button).toBeEnabled();
+  });
+
+  it("doesn't poll while the event stream is up: the project's events make it read again (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    const running = instance({ last_op: op({ status: "running", finished: null }) });
+    setUp(true, { ...INSTANCES, instances: [running] });
+    renderApp("/projects/cta/instances");
+    await screen.findByTestId("instance-CTA-1-summary");
+    const stream = openEventStream();
+    const reads = vi.mocked(workspace.getInstances).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS * 10);  // an op is going, yet nothing is asked
+    });
+    expect(workspace.getInstances).toHaveBeenCalledTimes(reads);
+    // Another project's event, and a family the tab doesn't show, are not read for.
+    stream.send(appEvent({ type: "instance_op.finished", project_slug: "other" }));
+    stream.send(appEvent({ type: "backlog_item.added", project_slug: "cta" }));
+    await act(async () => undefined);
+    expect(workspace.getInstances).toHaveBeenCalledTimes(reads);
+    // The op's end: read once, and the row shows it.
+    vi.mocked(workspace.getInstances).mockResolvedValue({ ...INSTANCES, instances: [instance({ last_op: op({}) })] });
+    stream.send(appEvent({ type: "instance_op.finished", project_slug: "cta", subject_type: "InstanceOp" }));
+    stream.send(appEvent({ type: "instance.state", project_slug: "cta", subject_type: "Instance" }));
+    await waitFor(() => expect(workspace.getInstances).toHaveBeenCalledTimes(reads + 1));
+    // The stream goes down: the fallback poll, only then.
+    stream.fail();
+    vi.mocked(workspace.getInstances).mockResolvedValue({ ...INSTANCES, instances: [running] });
+    stream.send(appEvent({ type: "instance_op.queued", project_slug: "cta" }));
+    await waitFor(() => expect(workspace.getInstances).toHaveBeenCalledTimes(reads + 2));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS);
+    });
+    expect(vi.mocked(workspace.getInstances).mock.calls.length).toBeGreaterThan(reads + 2);
   });
 
   it("starts an instance, follows the op, and links its URLs", async () => {

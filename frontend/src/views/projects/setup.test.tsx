@@ -30,6 +30,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   getRuns: vi.fn(),
   requestRun: vi.fn(),
   getRunStream: vi.fn(),
+  getRun: vi.fn(),
   cancelRun: vi.fn(),
   answerAsk: vi.fn(),
   reviseRun: vi.fn(),
@@ -62,6 +63,8 @@ import { PROJECT_PROFILES } from "../../test/profiles";
 import { CHECK_POLL_MS } from "./SetupChecklist";
 import { ACTION_POLL_MS } from "./useSetupAction";
 import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
+import { appEvent, installEventSource, openEventStream, runStreams } from "../../test/eventSource";
+import { RUN_POLL_MS } from "./useSetupRun";
 
 const STAFF: authApi.Session = { authenticated: true, username: "ada", is_staff: true, instance: null, own: null };
 const ANON = { authenticated: false, username: "", is_staff: false, instance: null, own: null };
@@ -166,6 +169,35 @@ describe("the Setup tab", () => {
     expect(screen.queryByTestId("setup-run-check")).not.toBeInTheDocument();
     expect(screen.queryByTestId("setup-secrets-save")).not.toBeInTheDocument();
     expect(screen.getByTestId("setup-secret-JIRA_EXECUTOR_TOKEN-input")).toBeDisabled();
+  });
+
+  it("follows a check on its events, without polling while the event stream is up (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    // Counted below: the earlier tests' calls don't count.
+    vi.mocked(setupApi.getCheck).mockClear();
+    vi.mocked(setupApi.getActions).mockClear();
+    vi.mocked(setupApi.getRun).mockClear();
+    vi.mocked(setupApi.getRunStream).mockClear();
+    arrange(STAFF, { ...SETUP, check: null });
+    const queued = { ...CHECK, status: "queued" as const, finished: null, sections: [] };
+    vi.mocked(setupApi.requestCheck).mockResolvedValue(queued);
+    vi.mocked(setupApi.getCheck).mockResolvedValue(queued);
+    renderApp("/projects/demo/setup");
+    await userEvent.click(await screen.findByTestId("setup-run-check"));
+    expect(await screen.findByTestId("setup-check-status")).toHaveTextContent("Queued");
+    const stream = openEventStream();
+    await waitFor(() => expect(setupApi.getCheck).toHaveBeenCalledTimes(1));  // the stream came up: read once
+    await act(async () => {
+      vi.advanceTimersByTime(CHECK_POLL_MS * 10);
+    });
+    expect(screen.getByTestId("setup-check-status")).toHaveTextContent("Queued");
+    expect(setupApi.getCheck).toHaveBeenCalledTimes(1);  // then nothing polled
+    vi.mocked(setupApi.getCheck).mockResolvedValue(CHECK);
+    stream.send(appEvent({ type: "statuscheck.started", project_slug: "other" }));  // another project's
+    stream.send(appEvent({ type: "statuscheck.finished", project_slug: "demo", subject_type: "StatusCheck" }));
+    await waitFor(() => expect(screen.getByTestId("setup-check-status")).toHaveTextContent("Checked"));
+    expect(setupApi.getCheck).toHaveBeenCalledTimes(2);
   });
 
   it("queues a check and follows it until it is done", async () => {
@@ -505,6 +537,40 @@ describe("the base branch (jst-install 2b)", () => {
     expect(screen.getByTestId("setup-branch-step-push")).toHaveTextContent("Pushed");
   });
 
+  it("follows the run on its events while the event stream is up (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    // Counted below: the earlier tests' calls don't count.
+    vi.mocked(setupApi.getCheck).mockClear();
+    vi.mocked(setupApi.getActions).mockClear();
+    vi.mocked(setupApi.getRun).mockClear();
+    vi.mocked(setupApi.getRunStream).mockClear();
+    arrange(STAFF, { ...SETUP, team_config: { ...SETUP.team_config!, remote_branches: ["main"] } });
+    vi.mocked(setupApi.requestAction).mockResolvedValue(action({ params: { base: "development", production: "main", remote: "origin" } }));
+    const params = { base: "development", production: "main", remote: "origin" };
+    vi.mocked(setupApi.getActions).mockResolvedValue({ workflow_trial: null, base_branch: action({ status: "running", params }) });
+    renderApp("/projects/demo/setup");
+    await userEvent.click(await screen.findByRole("button", { name: "Push development to origin…" }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: "Set up the branch development?" })).getByRole("button", { name: "Go ahead" }));
+    const stream = openEventStream();
+    await waitFor(() => expect(setupApi.getActions).toHaveBeenCalledTimes(1));  // the stream came up: read once
+    await act(async () => {
+      vi.advanceTimersByTime(ACTION_POLL_MS * 10);
+    });
+    expect(setupApi.getActions).toHaveBeenCalledTimes(1);  // then nothing polled
+    vi.mocked(setupApi.getActions).mockResolvedValue({
+      workflow_trial: null,
+      base_branch: action({ status: "done", finished: "2026-11-24T10:00:09Z", params,
+        results: { steps: [{ id: "push", outcome: "done", detail: "development pushed to origin" }] } }),
+    });
+    stream.send(appEvent({ type: "setup_action.finished", project_slug: "demo", subject_type: "SetupAction", subject_id: 3 }));
+    await waitFor(() => expect(screen.getByTestId("setup-branch")).toHaveTextContent("development is ready, here and on origin"));
+    // A later event of the family reads it again; the panel still says the branch is ready.
+    stream.send(appEvent({ type: "setup_action.queued", project_slug: "demo" }));
+    await waitFor(() => expect(setupApi.getActions).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId("setup-branch")).toHaveTextContent("development is ready, here and on origin");
+  });
+
   it("says nothing while the branch is there", async () => {
     arrange();
     renderApp("/projects/demo/setup");
@@ -610,6 +676,50 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(screen.getByTestId("setup-run-survey-meta")).toHaveTextContent("$0.42");
     await expectNoAxeViolations(screen.getByTestId("setup-runs"));
   }, 20000);
+
+  it("follows a live run through its own stream and its events, without polling (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    // Counted below: the earlier tests' calls don't count.
+    vi.mocked(setupApi.getCheck).mockClear();
+    vi.mocked(setupApi.getActions).mockClear();
+    vi.mocked(setupApi.getRun).mockClear();
+    vi.mocked(setupApi.getRunStream).mockClear();
+    const live = run({ kind: "stack" });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ ...stream(live, [{ kind: "text", text: "Reading the repo." }], 120), lines: 2 });
+    renderApp("/projects/demo/setup");
+    const transcript = await screen.findByTestId("setup-run-stack-transcript");
+    expect(await within(transcript).findByText("Reading the repo.")).toBeInTheDocument();
+    // The transcript so far, then the run's own stream from the line it ended at.
+    await waitFor(() => expect(runStreams(41)).toHaveLength(1));
+    const lines = runStreams(41)[0];
+    expect(lines.url).toBe("/api/v1/runs/41/stream/?after=2");
+    lines.open();
+    // The tab's stream comes up: the run is read once more (what changed while it was down).
+    vi.mocked(setupApi.getRun).mockResolvedValue({ ...live, report: "", prs: [], usage: {}, asks: [] });
+    openEventStream();
+    await waitFor(() => expect(setupApi.getRun).toHaveBeenCalledWith(41));
+    const reads = vi.mocked(setupApi.getRunStream).mock.calls.length;
+    lines.send({ line: 3, offset: 180, entries: [{ kind: "text", text: "Writing the stack." }] }, { id: 3 });
+    lines.send({ line: 3, offset: 180, entries: [{ kind: "text", text: "Writing the stack." }] }, { id: 3 });  // a resend
+    expect(await within(transcript).findByText("Writing the stack.")).toBeInTheDocument();
+    expect(within(transcript).getAllByText("Writing the stack.")).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RUN_POLL_MS * 10);
+    });
+    expect(setupApi.getRunStream).toHaveBeenCalledTimes(reads);  // both streams up: nothing polled
+    // An ask of this run: only the run and its asks are read again (the transcript is the stream's).
+    vi.mocked(setupApi.getRun).mockResolvedValue({ ...run({ kind: "stack", waiting: 1 }), report: "", prs: [], usage: {}, asks: [ask()] });
+    openEventStream().send(appEvent({ type: "ask.created", subject_type: "RunAsk", subject_id: 5, payload: { run: 41 } }));
+    expect(await screen.findByText("Which port layout?")).toBeInTheDocument();
+    // Its end: the stream says so and closes; the run is read as it ended.
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ ...stream(run({ kind: "stack", status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written" }), [], 180), lines: 0 });
+    lines.send({ status: "done", line: 3, offset: 180 }, { event: "end" });
+    expect(lines.closed).toBe(true);
+    await waitFor(() => expect(screen.getByTestId("setup-run-stack-status")).toHaveTextContent("Finished"));
+    expect(setupApi.getRunStream).toHaveBeenLastCalledWith("demo", 41, 180);
+  });
 
   it("stops a running run after asking", async () => {
     const live = run({ kind: "stack" });

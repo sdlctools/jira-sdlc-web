@@ -15,8 +15,10 @@ import { DataTable, type DataTableColumn } from "../../design-system/patterns/ta
 import { useIsStaff } from "../auth/AuthProvider";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
+import { useEventRefresh, useStreamUp } from "../shared/useEventRefresh";
 
-/** After staff ask for a read, the page asks again this often, this many times (the reads run in Dagster). */
+/** After staff ask for a read, the page waits for each project's `instances.refreshed` (the reads run in Dagster), at
+ * most this many periods; while the event stream is down it asks again each period instead. */
 export const RESOURCES_POLL_MS = 3000;
 export const RESOURCES_POLLS = 20;
 
@@ -48,24 +50,43 @@ export default function ResourcesMain() {
   const [latest, setLatest] = useState<WorkspaceResources | null>(null);
   const data = latest ?? loaded.data ?? null;
   const [polls, setPolls] = useState(0);
+  // The projects whose read was asked for and hasn't said it is done (`instances.refreshed`).
+  const [waiting, setWaiting] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const up = useStreamUp();
+  // Checking until every project asked says its read is done, or the periods run out.
+  const checking = polls > 0 && waiting.length > 0;
 
   useEffect(() => {
-    if (polls === 0) return;
+    if (!checking) return;
     const timer = setTimeout(() => {
-      getResources().then(setLatest, () => undefined);
+      if (!up) getResources().then(setLatest, () => undefined);  // the fallback poll: only while the stream is down
       setPolls((left) => left - 1);
     }, RESOURCES_POLL_MS);
     return () => clearTimeout(timer);
-  }, [polls]);
+  }, [checking, polls, up]);
+
+  // A project's read done, or its check's verdict changed: read the page again (JSW-42).
+  useEventRefresh(
+    (event) => event.type === "instances.refreshed" || event.type === "project.resources_checked",
+    (events) => {
+      void getResources().then(setLatest, () => undefined);
+      const done = new Set(events.filter((e) => e.type === "instances.refreshed").map((e) => e.project_slug));
+      if (done.size === 0) return;
+      setWaiting((before) => before.filter((slug) => !done.has(slug)));
+    },
+    { active: false, fallbackMs: RESOURCES_POLL_MS },
+  );
 
   const refresh = async () => {
     setBusy(true);
     setRefused(null);
     try {
-      setLatest(await refreshResources());
-      setPolls(RESOURCES_POLLS);
+      const asked = await refreshResources();
+      setLatest(asked);
+      setWaiting(asked.asked);
+      setPolls(asked.asked.length > 0 ? RESOURCES_POLLS : 0);
     } catch (cause) {
       setRefused(refusalText(cause));
     } finally {
@@ -119,8 +140,8 @@ export default function ResourcesMain() {
         subtitle={t("resources.intro")}
         actions={
           staff ? (
-            <Button variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={() => void refresh()} disabled={busy || polls > 0} data-testid="resources-refresh">
-              {polls > 0 ? t("resources.refreshing") : t("resources.refresh")}
+            <Button variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={() => void refresh()} disabled={busy || checking} data-testid="resources-refresh">
+              {checking ? t("resources.refreshing") : t("resources.refresh")}
             </Button>
           ) : undefined
         }
