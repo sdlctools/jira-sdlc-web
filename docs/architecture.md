@@ -86,11 +86,13 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
-| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
+| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32), the gate's `sensitive=` with a `conflict` (`gate_sensitive`, JSW-33) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile`, `ProjectProfile` | `name`, `model`, `effort`, `note`, `retired`; `project`, `role`, `profile` | workspace-level worker profiles and a project's default per role (JSW-20, §6 *Profiles*) |
-| `Landing` | `project`, `instance`, `issue_key`, `branch`, `status`, `steps`, `merged`, `review_run`, `tips`, `error` | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
+| `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes` | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
+| `Grant` | `project`, `scope` (`resolve-conflicts`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
+| `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error` | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
 | `Event` | as in ControlFreak | the UI's live feed |
@@ -182,7 +184,40 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   way out. Two open branches that conflict with each other are a warning on both ("conflicts with JSW-29 in
   `stack`"), never a pause: neither base has moved yet. Member pointers two landings both moved are no pause either:
   the plugin's landing merges the base in itself. A hand merge on GitHub can't be stopped from here; use one landing
-  path per issue (the app's Merge, or GitHub alone).
+  path per issue (the app's Merge, or GitHub alone). A gate that couldn't read the state (`phase=stop` with
+  `unknown=`, a failed fetch) never replaces a remembered `conflict` (JSW-33): the card stays.
+- **The way out of the pause** (JSW-33, `core/resolutions.py`): the pause asks a question, **Resolve it myself**
+  (the worktree, then Refresh; JSW-34's three-way screen replaces it) or **Let the agent resolve it** (the executor
+  in resolve mode: its note's first line `mode=resolve-conflicts`, the plugin's
+  `skills/_shared/resolve-conflicts.md`; its last line `CONFLICT RESOLVED <repo>@<sha>…` or
+  `CONFLICT NOT RESOLVED: <reason>` is the run's outcome, `resolved` / `not_resolved`). **"…and for the rest of this
+  issue"** also sets the issue's grant. A grant that allows it (below) starts the resolver the moment the gate starts
+  reading `conflict`, with no question, and the card says which grant did; a file the plugin marks sensitive (the
+  gate's `sensitive=`: `.jst/`, `stack`, `stack.d/`, CI workflows, migrations, the recipes aside) always asks, and a
+  human who chooses the agent for it says so to the resolver (`sensitive=yes`). Each attempt is a `Resolution`. When
+  the resolver ends resolved and the gate no longer reads `conflict`, or when the gate stops reading it with no
+  resolver running (a merge pushed by hand), the **resolution review** runs: a fresh reviewer run (its note's first
+  line `mode=resolution-review`, with the conflict quoted; the plugin's `skills/_shared/resolution-review.md`), the
+  one review the pause lets start. The pause stays truly blocking until it approves: `landing.paused` reads the latest
+  resolution too, so Merge, a landing round and every other reviewer run are refused while one is `resolving` or
+  `reviewing`, and after one `failed` (a resolver that didn't resolve, a review that wasn't APPROVED), with that
+  reason, until a new resolution or "Review the resolution again" approves. Then the step that was waiting resumes:
+  a landing that met the conflict was left `paused` (not `failed`; liveness never expires it, no Dagster run holds
+  it), and a new landing that `resumes` it is queued (Dagster runs each landing once), while a Merge not pressed yet
+  simply comes back. A review that couldn't start (the worktree busy) and a resolution whose run was lost are moved on
+  by `resolutions.advance` (after every worktree run, in the instance sync and the liveness sweep).
+- **An approval covers what its reviewer saw** (JSW-33): besides "no executor run since", a reviewer run keeps each
+  repo's `origin/<branch>` tip as it ended (`Run.heads`, read from git's files), and Merge is refused once a tip, as
+  last fetched in the worktree, moved past it (a merge resolved by hand and pushed, with no run): "the branch moved
+  since the approval: re-run the reviewer". The plugin's reviewer then gives a conflict-resolving merge
+  (`repos.sh resolutions`) the resolution review rather than a full one.
+- **Grants** (JSW-33, `core/grants.py`): standing answers to the app's own questions, per project, overridden per
+  issue either way (a grant allows or denies). `resolve-conflicts` is the only settable scope; A0's later ones
+  (`answer-recommended`, `merge`, `done`, `wipe`) are values of the same `scope`, not a new shape. Resolution: the
+  issue's grant, else the project's, else none; an expired or cleared one is none, and kept for the record. Every set
+  and clear emits an event (`grant.set`, `grant.cleared`). Staff set and clear them on the project's Setup tab and on
+  the issue view, which show who set each and when. A grant answers only the app's question: Claude Code's
+  permission asks inside the run it starts stay the user's click.
 - **The issue view and Active** (JSW-23, `core/issue_work.py`): an issue's work is reached by its key, not through its
   project's instance. `/issues/<KEY>/<tab>` (Overview, Description, Assigner, Executor, Reviewer, Stack, Landing,
   Conversations) reads one endpoint, `GET issues/<KEY>/work/`, which finds the issue's runs by `Run.issue_key` (the
@@ -505,3 +540,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |
 | 2026-11-27 | An instance's number is the worktree's claim, never recomputed from the key (JSW-31, superseding 2026-11-24's): `instance.sh assign` picks it (the key's hash when free), every row, op and hook reads it with `lookup`; the `shares_n` conflict is gone |
 | 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings |
+| 2026-11-28 | Out of the pause (JSW-33): the agent (the executor's resolve mode) or a hand resolution, then always the resolution review before anything resumes; grants (a project default, overridden per issue either way) answer the pause's question, sensitive paths always ask; a landing that meets a conflict pauses rather than fails, and resumes as a new landing; an approval covers only the branch tips its run ended on |

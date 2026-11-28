@@ -19,6 +19,9 @@ killed first, but only when ``/proc/<pid>/cmdline`` still names the run's own MC
 on its own word could be anyone's by now); its asks expire and its MCP config (it holds the run's
 token) is removed.
 
+A ``paused`` ``Landing`` (JSW-33: it met a merge conflict and waits for its resolution) isn't live: no Dagster run
+holds it, so nothing here expires it; a new landing carries it on (``core.resolutions.resume``).
+
 **Who calls it.** The queue functions (``queue_run``, ``queue_op``, ``queue_check``,
 ``queue_action``, ``queue_landing``) expire their own scope before deciding what is busy, and the ``liveness`` job
 (``pipeline/sync.py``, every minute) sweeps every project, so dead work is cleaned up without
@@ -265,4 +268,8 @@ def sweep(project: Project) -> dict:
     }
     if found["ops"]:
         request_refresh(project, by="liveness")
+    if found["runs"]:  # a lost resolver or resolution review fails its resolution (JSW-33)
+        from .resolutions import advance
+
+        advance(project)
     return {kind: sorted(pks) for kind, pks in found.items() if pks}

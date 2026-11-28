@@ -6,7 +6,9 @@ commit's runs, a run's jobs) from files, refuses ``pr checks`` as GitHub refuses
 (JSW-28), and fails a merge when ``$HOME/gh/fail-merge-<slug>-<n>`` exists. ``repos.sh gate`` is a fake
 too (``FAKE_GATE``): it reads the issue's PRs from ``$HOME/gh/prs-<KEY>.json`` and their state from
 the same file, and decides the phase as the real one does. A ``$HOME/gh/paused-<KEY>`` file pauses it (JSW-32): a
-phase that would review or merge reads ``conflict``, with the file's text as its reason. Its ``conflicts`` verb prints
+phase that would review or merge reads ``conflict``, with the file's text as its reason, and ``$HOME/gh/sensitive-<KEY>``
+its ``sensitive=`` line (JSW-33); ``$HOME/gh/unknown-<KEY>`` makes it a ``stop`` that couldn't read the state
+(``unknown=conflicts``). Its ``conflicts`` verb prints
 ``$HOME/gh/conflicts-<KEY>.tsv`` (rows after the header), else the root's clean row, and logs each call.
 """
 
@@ -112,9 +114,14 @@ else:
                      "OPEN": ("review-landing", "root PR open; every member PR is merged"),
                      "MERGED": ("merged", "root PR merged")}[root]
 paused = os.path.join(d, f"paused-{key}")
+extra = ""
 if phase in ("review", "land", "review-landing") and os.path.exists(paused):
     phase, reason = "conflict", open(paused).read().strip()
-print(f"phase={phase}\nreason={reason}\nroot={root.lower()}\nmembers={'merged' if members else 'n/a'}")
+    sens = os.path.join(d, f"sensitive-{key}")
+    extra = "sensitive=" + (open(sens).read().strip() if os.path.exists(sens) else "") + "\n"
+if os.path.exists(os.path.join(d, f"unknown-{key}")):  # a fetch failed: the state can't be read (JSW-33)
+    phase, reason, extra = "stop", "conflicts unknown for app: fetch failed — unknown is not none", "unknown=conflicts\n"
+print(f"phase={phase}\nreason={reason}\nroot={root.lower()}\nmembers={'merged' if members else 'n/a'}\n{extra}", end="")
 print("repo\tslug\tpr\tstate\tbase\turl")
 for r in rows:
     print("\t".join(r))
@@ -324,7 +331,7 @@ def test_merge_needs_an_approved_review_and_a_free_worktree(project, gh, staff):
     assert staff.post(f"/api/v1/projects/demo/landings/{queued.pk}/cancel/", {}, format="json").status_code == 200
     assert Landing.objects.get().status == "cancelled"
     assert run_landing(queued.pk)["skipped"] == "not queued"
-    with pytest.raises(LandingRefused, match="only a queued one"):
+    with pytest.raises(LandingRefused, match="only a queued or paused one"):
         cancel_landing(Landing.objects.get(), by="s")
 
 

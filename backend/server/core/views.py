@@ -10,7 +10,10 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?, profile?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
 | ``GET projects/<slug>/instances/<id>/merge-check/`` | anyone | before a Merge (JSW-21): the reviewer's verdict, ``repos.sh gate``'s phase, each open PR's checks, sensitive paths and size, read live from GitHub |
 | ``GET/POST projects/<slug>/instances/<id>/landings/`` | anyone / staff | the issue's landings; queue one (Merge): 201, or 409 with the reason it can't now |
-| ``POST projects/<slug>/landings/<id>/cancel/`` | staff | cancel a queued landing: 200, or 409 once it has started |
+| ``POST projects/<slug>/landings/<id>/cancel/`` | staff | cancel a queued or paused landing: 200, or 409 once it has started |
+| ``POST projects/<slug>/instances/<id>/resolution/`` ``{action: "agent" \| "review", for_issue?}`` | staff | the merge-conflict card (JSW-33): let the agent resolve the pause (``for_issue``: and set the issue's grant), or review a resolution that wasn't approved again: 201 with the card, 409 with the reason |
+| ``GET/POST projects/<slug>/grants/`` ``?issue=<KEY>`` / ``{scope, level, issue_key?, allow, expires_at?}`` | anyone / staff | the project's grants (and the issue's), what resolves, the history; set one (JSW-33): 201, 400 with the reason |
+| ``POST projects/<slug>/grants/<id>/clear/`` | staff | clear a grant (kept for the record): 200, or 409 when it was cleared already |
 | ``GET/POST projects/<slug>/assigner/`` ``{request, profile?}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
@@ -34,14 +37,14 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Commit, Conversation, Event, Instance, InstanceOp, JiraIssue, Landing, Project
+from .models import Commit, Conversation, Event, Grant, Instance, InstanceOp, JiraIssue, Landing, Project
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
-from . import conflicts
+from . import conflicts, grants, resolutions
 from .issue_work import active_issues, issue_work
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
@@ -224,6 +227,61 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
         return Response({"merge": conflicts.summary(instance),
                          "gate": {"phase": instance.gate_phase, "reason": instance.gate_reason,
                                   "read_at": instance.gate_read_at}})
+
+    @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/resolution",
+            authentication_classes=[SessionAuthentication])
+    def instance_resolution(self, request, slug=None, instance_id=None):
+        """The merge-conflict card's question (staff, JSW-33): ``agent`` lets the agent resolve the pause (the executor
+        in resolve mode; ``for_issue`` also sets the issue's grant), ``review`` reviews a resolution that wasn't
+        approved again. "Resolve it myself" is the worktree and Refresh: no call of its own."""
+        project = self.get_object()
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        body = request.data if isinstance(request.data, dict) else {}
+        by = request.user.get_username()
+        try:
+            if body.get("action") == "agent":
+                resolutions.start(instance, by=by, for_issue=body.get("for_issue") is True)
+            elif body.get("action") == "review":
+                resolutions.review_again(instance, by=by)
+            else:
+                return Response({"error": "body must be {\"action\": \"agent\" | \"review\", \"for_issue\"?: bool}"},
+                                status=400)
+        except (resolutions.ResolutionRefused, grants.GrantRefused) as exc:
+            return Response({"error": str(exc)}, status=409)
+        instance.refresh_from_db()
+        return Response({"merge": conflicts.summary(instance)}, status=201)
+
+    @action(detail=True, methods=["get", "post"], authentication_classes=[SessionAuthentication])
+    def grants(self, request, slug=None):
+        project = self.get_object()
+        if request.method == "GET":
+            return Response(grants.grants_payload(project, str(request.query_params.get("issue") or "")))
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            grant = grants.set_grant(project, scope=str(body.get("scope") or ""), level=str(body.get("level") or ""),
+                                     issue_key=str(body.get("issue_key") or ""), allow=body.get("allow", True),
+                                     by=request.user.get_username(), expires_at=body.get("expires_at"))
+        except grants.GrantRefused as exc:
+            return Response({"error": str(exc)}, status=400)
+        return Response({"grant": grants.payload(grant),
+                         **grants.grants_payload(project, grant.issue_key)}, status=201)
+
+    @action(detail=True, methods=["post"], url_path=r"grants/(?P<grant_id>[0-9]+)/clear",
+            authentication_classes=[SessionAuthentication])
+    def grant_clear(self, request, slug=None, grant_id=None):
+        project = self.get_object()
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        grant = get_object_or_404(Grant, project=project, pk=grant_id)
+        try:
+            grant = grants.clear_grant(grant, by=request.user.get_username())
+        except grants.GrantRefused as exc:
+            return Response({"error": str(exc)}, status=409)
+        return Response({"grant": grants.payload(grant), **grants.grants_payload(project, grant.issue_key)})
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/landings",
             authentication_classes=[SessionAuthentication])

@@ -1,0 +1,311 @@
+"""JSW-33: a paused merge conflict is resolved by the agent or by hand, reviewed, and the flow resumes; grants answer
+the pause's question ahead of time.
+
+The fake gate and ``conflicts`` are ``test_landing``'s (``FAKE_GATE``): ``$HOME/gh/paused-<KEY>`` pauses the gate,
+``sensitive-<KEY>`` gives its ``sensitive=`` line, ``unknown-<KEY>`` makes it a ``stop`` that couldn't read the state.
+A run is never really started here: the tests queue it, then finish it as its skill would (status, outcome, marker)
+and call ``resolutions.run_ended``, as ``setup_runs.after_run`` does.
+"""
+
+import subprocess
+from datetime import timedelta
+
+import pytest
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from core import conflicts, grants, landing as landings, resolutions
+from core.landing import LandingRefused, queue_landing, refusal, run_landing
+from core.models import Event, Grant, Instance, Landing, Run
+from core.serializers import InstanceSerializer
+from core.setup_runs import reviewed_heads
+from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
+from core.tests.test_landing import _approve, _merges, _pr, _prs, _row, gh, project  # noqa: F401 - fixtures
+
+REASON = "conflicts with origin/development in the root: core/landing.py"
+
+
+def _pause(gh, key="DEM-1", reason=REASON, sensitive=""):  # noqa: F811
+    (gh / f"paused-{key}").write_text(reason)
+    if sensitive:
+        (gh / f"sensitive-{key}").write_text(sensitive)
+    (gh / f"conflicts-{key}.tsv").write_text(
+        f".\torigin/development\tconflict\tcore/landing.py\t{sensitive.replace('.:', '') or '-'}\t-\n")
+
+
+def _resolve(gh, key="DEM-1"):  # noqa: F811
+    (gh / f"paused-{key}").unlink()
+    (gh / f"conflicts-{key}.tsv").write_text(".\torigin/development\tclean\t-\t-\t-\n")
+
+
+def _finish(run, *, outcome, marker, status="done"):
+    run.status, run.outcome, run.marker, run.finished = status, outcome, marker, timezone.now()
+    run.save()
+    resolutions.run_ended(run)
+    run.refresh_from_db()
+    return run
+
+
+def _read(instance):
+    """The worktree's conflicts and gate read again, as the sync or Refresh does."""
+    conflicts.check_instance(instance, [], gate=True)
+    instance.refresh_from_db()
+    return instance
+
+
+def _card(instance):
+    instance.refresh_from_db()
+    return InstanceSerializer(instance).data["merge"]
+
+
+# --- grants ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_an_issue_grant_overrides_the_project_both_ways_and_expired_or_cleared_is_none(project):  # noqa: F811
+    s = "resolve-conflicts"
+    assert grants.resolve(project, s, "DEM-1") is None
+    p = grants.set_grant(project, scope=s, level="project", allow=True, by="admin")
+    assert grants.allows(project, s, "DEM-1") == p and grants.allows(project, s, "DEM-2") == p
+    deny = grants.set_grant(project, scope=s, level="issue", issue_key="DEM-1", allow=False, by="admin")
+    assert grants.resolve(project, s, "DEM-1") == deny and grants.allows(project, s, "DEM-1") is None
+    assert grants.allows(project, s, "DEM-2") == p  # another issue keeps the project's
+    # The other way: the project denies, an issue allows.
+    p2 = grants.set_grant(project, scope=s, level="project", allow=False, by="admin")
+    allow = grants.set_grant(project, scope=s, level="issue", issue_key="DEM-1", allow=True, by="admin")
+    assert grants.allows(project, s, "DEM-1") == allow and grants.allows(project, s, "DEM-2") is None
+    # Setting replaces: the old one is cleared, kept for the record, never read.
+    p.refresh_from_db(), deny.refresh_from_db()
+    assert p.cleared_by == "admin" and deny.cleared_at is not None and grants.state(deny) == "cleared"
+    assert grants.current(project, s, "project") == p2
+    # Expired is none: it falls back to the project's (a deny here), and shows as expired in the history.
+    Grant.objects.filter(pk=allow.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+    assert grants.resolve(project, s, "DEM-1") == p2 and grants.allows(project, s, "DEM-1") is None
+    allow.refresh_from_db()
+    history = grants.grants_payload(project, "DEM-1")["history"]
+    assert {g["id"]: g["state"] for g in history}[allow.pk] == "expired"
+    grants.clear_grant(p2, by="admin")
+    assert grants.resolve(project, s, "DEM-1") is None
+    with pytest.raises(grants.GrantRefused, match="cleared already"):
+        grants.clear_grant(p2, by="admin")
+    types = list(Event.objects.filter(subject_type="Grant").values_list("type", flat=True))
+    assert types.count("grant.set") == 4 and types.count("grant.cleared") == 3
+
+
+@pytest.mark.django_db
+def test_grants_refuse_what_isnt_settable_and_the_api_is_staffs(project, staff):  # noqa: F811
+    with pytest.raises(grants.GrantRefused, match="can't be granted yet"):
+        grants.set_grant(project, scope="merge", level="project", by="admin")  # an A0 scope: known, not settable
+    with pytest.raises(grants.GrantRefused, match="scope must be one of"):
+        grants.set_grant(project, scope="anything", level="project", by="admin")
+    with pytest.raises(grants.GrantRefused, match="needs its issue_key"):
+        grants.set_grant(project, scope="resolve-conflicts", level="issue", by="admin")
+    with pytest.raises(grants.GrantRefused, match="in the past"):
+        grants.set_grant(project, scope="resolve-conflicts", level="project", by="admin",
+                         expires_at=(timezone.now() - timedelta(hours=1)).isoformat())
+    anon = APIClient()
+    assert anon.post("/api/v1/projects/demo/grants/", {"scope": "resolve-conflicts", "level": "project"},
+                     format="json").status_code in (401, 403)
+    later = (timezone.now() + timedelta(days=1)).isoformat()
+    r = staff.post("/api/v1/projects/demo/grants/", {"scope": "resolve-conflicts", "level": "issue",
+                                                      "issue_key": "DEM-1", "allow": True, "expires_at": later},
+                   format="json")
+    assert r.status_code == 201 and r.json()["grant"]["level"] == "issue" and r.json()["grant"]["expires_at"]
+    assert r.json()["scopes"][0]["effective"]["id"] == r.json()["grant"]["id"]
+    got = staff.get("/api/v1/projects/demo/grants/?issue=DEM-1").json()
+    assert got["scopes"][0]["issue"]["set_by"] == "s" and got["scopes"][0]["project"] is None
+    r = staff.post(f"/api/v1/projects/demo/grants/{r.json()['grant']['id']}/clear/", {}, format="json")
+    assert r.status_code == 200 and r.json()["grant"]["state"] == "cleared" and r.json()["scopes"][0]["effective"] is None
+    assert staff.post("/api/v1/projects/demo/grants/", {"scope": "nope", "level": "project"},
+                      format="json").status_code == 400
+
+
+# --- the pause's question, the agent, its review, the resume ---------------------------------------------
+
+
+@pytest.mark.django_db
+def test_without_a_grant_it_asks_then_the_agent_resolves_it_its_review_runs_and_the_landing_resumes(
+        project, gh, staff):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    queued = queue_landing(one, by="admin")
+    _pause(gh)
+    run_landing(queued.pk)  # the base moved while it was queued: the landing pauses, merging nothing
+    queued.refresh_from_db()
+    assert queued.status == "paused" and _merges(gh) == []
+    card = _card(one)
+    assert card["conflict"] and card["paused"] and card["resolution"] is None  # no grant: the card asks
+    assert not one.own_runs().filter(kind="executor").exists()
+    # "Let the agent resolve it": the executor in resolve mode, nothing else may start meanwhile.
+    r = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/resolution/", {"action": "agent"}, format="json")
+    assert r.status_code == 201 and r.json()["merge"]["resolution"]["status"] == "resolving"
+    res = resolutions.latest(one)
+    resolver = res.resolver_run
+    assert resolver.kind == "executor" and resolver.note.split("\n")[0] == "mode=resolve-conflicts"
+    assert REASON in resolver.note and "sensitive=yes" not in resolver.note and res.started_by == "s"
+    assert r.json()["merge"]["resolution"]["resolver_run"]["id"] == resolver.pk
+    with pytest.raises(resolutions.ResolutionRefused, match="resolving already"):
+        resolutions.start(one, by="s")
+    # The resolver pushes its merge and ends with its marker: the gate no longer reads conflict, its review queues.
+    _resolve(gh)
+    _finish(resolver, outcome="resolved", marker="CONFLICT RESOLVED .@abc1234")
+    res.refresh_from_db()
+    assert res.status == "reviewing" and res.review_run is not None
+    review = res.review_run
+    assert review.kind == "reviewer" and review.note.split("\n")[0] == "mode=resolution-review"
+    assert f"resolver run {resolver.pk}" in review.note and REASON in review.note
+    one.refresh_from_db()
+    assert one.gate_phase == "review" and _card(one)["paused"]  # truly blocking until the review approves
+    assert "waits for its review" in landings.paused(one)  # no other review, landing or Merge starts meanwhile
+    assert landings.paused(one, review_of=res) == ""  # only its own review may
+    # The resolution review approves: the paused landing is carried on by a new one, and Merge comes back.
+    _finish(review, outcome="approved", marker="APPROVED — the resolution keeps both sides")
+    res.refresh_from_db()
+    assert res.status == "approved"
+    queued.refresh_from_db()
+    resumed = Landing.objects.get(resumes=queued)
+    assert queued.status == "resumed" and resumed.status == "queued" and resumed.requested_by == "admin"
+    run_landing(resumed.pk)
+    resumed.refresh_from_db()
+    assert resumed.status == "done", resumed.error
+    assert _merges(gh) == ["11 o/app"]
+    types = [e for e in Event.objects.filter(subject_type="Resolution").values_list("type", flat=True)]
+    assert types == ["resolution.started", "resolution.reviewing", "resolution.finished"]
+
+
+@pytest.mark.django_db
+def test_with_the_project_grant_it_resolves_with_no_question_and_says_which_grant(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    grant = grants.set_grant(project, scope="resolve-conflicts", level="project", allow=True, by="admin")
+    _pause(gh)
+    _read(one)  # the sync (or a landing, the merge check) reads the gate: the pause starts
+    res = resolutions.latest(one)
+    assert res is not None and res.status == "resolving" and res.grant == grant and res.started_by == ""
+    assert res.resolver_run.requested_by == f"grant {grant.pk}" and "without asking" in res.resolver_run.note
+    card = _card(one)
+    assert card["grant"]["id"] == grant.pk and card["resolution"]["grant"]["set_by"] == "admin"
+    # An issue grant that denies wins over the project's: the next pause asks.
+    _resolve(gh)
+    _finish(res.resolver_run, outcome="not_resolved", marker="CONFLICT NOT RESOLVED: stopped to ask")
+    grants.set_grant(project, scope="resolve-conflicts", level="issue", issue_key="DEM-1", allow=False, by="admin")
+    _pause(gh)
+    _read(one)
+    assert resolutions.latest(one).pk == res.pk  # no new resolver: it asks
+
+
+@pytest.mark.django_db
+def test_a_sensitive_path_asks_even_with_the_grant_and_a_human_may_still_choose_the_agent(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    grant = grants.set_grant(project, scope="resolve-conflicts", level="project", allow=True, by="admin")
+    _pause(gh, reason="conflicts with origin/development in the root: stack", sensitive=".:stack")
+    _read(one)
+    assert one.gate_sensitive == [".:stack"]
+    assert resolutions.latest(one) is None  # granted, but a sensitive path always asks
+    card = _card(one)
+    assert card["conflict"] and card["sensitive"] == [".:stack"] and card["grant"]["id"] == grant.pk
+    with pytest.raises(resolutions.ResolutionRefused, match="sensitive paths always ask"):
+        resolutions.start(one, grant=grant)
+    res = resolutions.start(one, by="s", for_issue=True)  # the human's choice: it says so to the resolver
+    assert "sensitive=yes" in res.resolver_run.note.split("\n")[1] and res.sensitive == [".:stack"]
+    issue_grant = grants.current(project, "resolve-conflicts", "issue", "DEM-1")
+    assert issue_grant is not None and issue_grant.allow and issue_grant.set_by == "s"  # "…and for the rest of it"
+
+
+@pytest.mark.django_db
+def test_a_hand_resolution_needs_the_resolution_review_before_merge_comes_back(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)  # approved before the base moved
+    _pause(gh)
+    _read(one)
+    with pytest.raises(LandingRefused, match="paused by a merge conflict"):
+        queue_landing(one, by="s")
+    _resolve(gh)  # merged, resolved and pushed by hand
+    _read(one)
+    res = resolutions.latest(one)
+    assert res.by == "hand" and res.status == "reviewing" and res.review_run.note.startswith("mode=resolution-review")
+    assert "by hand" in res.review_run.note
+    # The earlier approval doesn't count: Merge stays refused until the resolution review approves.
+    assert "waits for its review" in landings.paused(one)
+    _finish(res.review_run, outcome="changes_requested", marker="CHANGES REQUESTED — drops DEM-2's marker")
+    res.refresh_from_db()
+    assert res.status == "failed" and "drops DEM-2's marker" in res.error
+    assert "wasn't approved" in landings.paused(one) and _card(one)["paused"]  # stays paused, with that reason
+    # After a fix, the resolution is reviewed again.
+    again = resolutions.review_again(one, by="s")
+    assert again.status == "reviewing" and again.review_run is not None and again.pk != res.pk
+    _finish(again.review_run, outcome="approved", marker="APPROVED — fixed")
+    assert landings.paused(one) == "" and refusal(one) == ""
+
+
+@pytest.mark.django_db
+def test_a_resolver_that_didnt_resolve_fails_and_the_card_asks_again(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _pause(gh)
+    _read(one)
+    res = resolutions.start(one, by="s")
+    _finish(res.resolver_run, outcome="not_resolved", marker="CONFLICT NOT RESOLVED: a file the gate didn't name")
+    res.refresh_from_db()
+    assert res.status == "failed" and "a file the gate didn't name" in res.error
+    card = _card(one)
+    assert card["conflict"] and card["resolution"]["status"] == "failed"
+    assert resolutions.start(one, by="s").status == "resolving"  # asked again, it can start again
+    # A resolver that says resolved while the gate still reads conflict fails too.
+    res = resolutions.latest(one)
+    _finish(res.resolver_run, outcome="resolved", marker="CONFLICT RESOLVED .@abc")
+    res.refresh_from_db()
+    assert res.status == "failed" and "still reads conflict" in res.error
+
+
+def test_the_resolvers_marker_is_its_last_line():
+    assert resolutions.resolver_marker("report…\n\nCONFLICT RESOLVED .@abc app@def\n") == (
+        "CONFLICT RESOLVED .@abc app@def", "resolved")
+    assert resolutions.resolver_marker("`CONFLICT NOT RESOLVED: sensitive path .:stack needs a human`") == (
+        "CONFLICT NOT RESOLVED: sensitive path .:stack needs a human", "not_resolved")
+    assert resolutions.resolver_marker("CONFLICT RESOLVED .@abc\nthen more text") == ("", "")
+
+
+# --- JSW-32's review findings ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_stop_that_couldnt_read_the_state_keeps_a_remembered_conflict(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _pause(gh)
+    _read(one)
+    assert one.gate_phase == "conflict"
+    (gh / "unknown-DEM-1").write_text("")  # a failed fetch: the gate says stop, unknown=conflicts
+    _read(one)
+    assert one.gate_phase == "conflict" and one.gate_reason == REASON and _card(one)["paused"]
+    # A stop that is the gate's decision (not unknown) still replaces it.
+    landings.remember_gate(one.pk, {"phase": "stop", "reason": "a closed PR"})
+    one.refresh_from_db()
+    assert one.gate_phase == "stop"
+
+
+@pytest.mark.django_db
+def test_an_approval_covers_only_the_branch_tips_its_run_ended_on(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    wt = one.worktree_path
+    _git(wt, *GIT, "commit", "-q", "--allow-empty", "-m", "the reviewed tip")
+    _git(wt, "update-ref", f"refs/remotes/origin/{one.branch}", "HEAD")
+    review = _approve(one)
+    review.heads = reviewed_heads(review)
+    review.save()
+    tip = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    assert review.heads == {".": tip}
+    assert refusal(one) == ""
+    # A merge resolved by hand and pushed, no run in the app: the fetched tip moves past what the review saw.
+    _git(wt, *GIT, "commit", "-q", "--allow-empty", "-m", "a hand merge")
+    _git(wt, "update-ref", f"refs/remotes/origin/{one.branch}", "HEAD")
+    assert refusal(one).startswith(f"the branch moved since the approval (reviewer run {review.pk}): the root ")
+    # A run from before tips were kept is judged as before.
+    Run.objects.filter(pk=review.pk).update(heads={})
+    assert refusal(one) == ""
+    assert Instance.objects.get(pk=one.pk).gate_sensitive == []
