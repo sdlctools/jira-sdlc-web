@@ -229,7 +229,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   into its resolution review, and the flow resumes as above. A gate that still reads `conflict` (the base moved
   again) keeps the session, with **Merge the base again**. **Abandon** runs `git merge --abort` in each repo mid-merge
   and resets the session's unpushed commits (`git reset --keep` to the heads it started from), so the worktree is
-  never left mid-merge; the resolution is `abandoned` and the card asks again. One screen action at a time per
+  never left mid-merge; a repo whose HEAD is on `origin/<branch>` already after a fetch (a save's push that stopped
+  after the members) keeps it, and the result names it; the resolution is `abandoned` and the card asks again. One screen action at a time per
   worktree (a lock file in its git directory); the actions are staff's, and an instance's app does them only on its
   own worktree (`instance_guard`). Each pane is a CodeMirror 6 editor (approved 2026-11-28; the three sides read
   only, the result editable): line numbers, undo, search, CodeMirror's keymaps, and the lines that differ from the
