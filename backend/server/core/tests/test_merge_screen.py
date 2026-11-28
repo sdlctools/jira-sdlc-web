@@ -1,0 +1,373 @@
+"""JSW-34: a paused merge conflict resolved by hand on the app's three-way merge screen.
+
+Real git throughout: a bare origin, the project's main checkout and DEM-1's worktree, whose branch and base both changed
+``a.txt``'s middle line and ``bin.dat`` (binary). ``sync`` and ``push`` are the plugin's own ``repos.sh`` (a member's
+case fakes them: a nested repo, with the plugin's ``conflict=`` / ``synced=`` lines). The gate and ``conflicts`` are
+``test_landing``'s fake, behind a wrapper that stops reading ``conflict`` once the pushed branch contains its base, as
+the plugin's gate does. A review is queued, never started: the tests read the run it queued.
+"""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+from django.conf import settings as django_settings
+from rest_framework.test import APIClient
+
+from core import landing as landings, merge_screen, resolutions
+from core.models import Event, Instance, Landing, Resolution, Run
+from core.setup_runs import RunRefused, queue_executor
+from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
+from core.tests.test_landing import _executable, _pr, _prs, _row, gh, project  # noqa: F401 - fixtures
+
+REAL = Path(django_settings.JSW_PLUGIN_ROOT) / "skills/_shared/scripts/posix/repos.sh"
+BASE_TEXT = "line one\nshared\nline three\n"
+WRAPPER = r"""#!/usr/bin/env bash
+verb=$1; branch=""; prev=""
+for a in "$@"; do [ "$prev" = --branch ] && branch=$a; prev=$a; done
+fakes="$HOME/gh"  # a test's own sync or push, where it fakes a member (the app passes no FAKE_* variable)
+case "$verb" in
+  sync) [ -f "$fakes/sync.sh" ] && exec bash "$fakes/sync.sh" "$@"; exec bash "{real}" "$@" ;;
+  push) [ -f "$fakes/push.sh" ] && exec bash "$fakes/push.sh" "$@"; exec bash "{real}" "$@" ;;
+esac
+key=$(printf '%s' "$branch" | grep -oE '[A-Z]+-[0-9]+')
+if [ ! -f "$fakes/sync.sh" ] && git fetch -q origin 2>/dev/null \
+   && git merge-base --is-ancestor refs/remotes/origin/development "refs/remotes/origin/$branch" 2>/dev/null; then
+  rm -f "$HOME/gh/paused-$key"; printf '.\torigin/development\tclean\t-\n' > "$HOME/gh/conflicts-$key.tsv"
+fi
+exec "{fake}" "$@"
+"""
+
+
+def _out(cwd, *args) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit_all(cwd, message):
+    _git(cwd, "add", "-A", ".")
+    _git(cwd, *GIT, "commit", "-q", "-m", message)
+
+
+def _pause(gh, files="a.txt bin.dat", repo="."):  # noqa: F811
+    (gh / "paused-DEM-1").write_text(f"conflicts with origin/development in the root: {files}")
+    (gh / "conflicts-DEM-1.tsv").write_text(f"{repo}\torigin/development\tconflict\t{files}\n")
+
+
+def _read(instance):
+    from core import conflicts
+
+    conflicts.check_instance(instance, [], gate=True)
+    instance.refresh_from_db()
+    return instance
+
+
+@pytest.fixture
+def screen(project, gh, tmp_path, settings):  # noqa: F811
+    """DEM-1 paused: its branch and its base both changed ``a.txt``'s middle line and ``bin.dat``."""
+    settings.JSW_REPOS_SH = _executable(tmp_path / "wrapper.sh",
+                                        WRAPPER.replace("{real}", str(REAL)).replace("{fake}", str(settings.JSW_REPOS_SH)))
+    repo = Path(project.repo_path)
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "development", str(origin))
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "config", "user.name", "T")
+    _git(repo, "config", "user.email", "t@x")
+    (repo / ".jst" / "jira-sdlc-tools.env").write_text("DEFAULT_BASE_BRANCH=development\n")
+    (repo / "a.txt").write_text(BASE_TEXT)
+    (repo / "bin.dat").write_bytes(b"\0\1base")
+    _git(repo, "add", ".jst/jira-sdlc-tools.env", "a.txt", "bin.dat")
+    _git(repo, *GIT, "commit", "-q", "-m", "the files")
+    _git(repo, "push", "-q", "origin", "development")
+    wt = Path(_row(project, "DEM-1").worktree_path)
+    _git(wt, *GIT, "merge", "-q", "--ff-only", "development")
+    (wt / "a.txt").write_text(BASE_TEXT.replace("shared", "ours: the branch's line"))
+    (wt / "bin.dat").write_bytes(b"\0\1ours")
+    _commit_all(wt, "DEM-1 the branch's side")
+    _git(wt, "push", "-q", "-u", "origin", "feature/DEM-1-a")
+    (repo / "a.txt").write_text(BASE_TEXT.replace("shared", "theirs: the base's line"))
+    (repo / "bin.dat").write_bytes(b"\0\1theirs")
+    _commit_all(repo, "DEM-2: land the base's side")
+    _git(repo, "push", "-q", "origin", "development")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _pause(gh)
+    instance = _read(_row(project, "DEM-1"))
+    assert instance.gate_phase == "conflict"
+    return instance
+
+
+# --- the whole way: open, read, write, save, push, review ------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_conflict_resolved_on_the_screen_is_committed_pushed_and_its_review_runs(screen):
+    wt = Path(screen.worktree_path)
+    before = _out(wt, "rev-parse", "HEAD")
+    state = merge_screen.open_screen(screen, by="ada")
+    assert state["session"]["status"] == "resolving" and state["session"]["by"] == "hand"
+    assert state["session"]["screen"] is True and state["session"]["started_by"] == "ada"
+    assert merge_screen.mid_merge(str(wt))  # the root's merge of origin/development, stopped at the conflict
+    [root] = state["repos"]
+    assert root["repo"] == "." and root["base"] == "development" and root["merging"]
+    assert {f["path"]: (f["kind"], f["resolved"]) for f in root["files"]} == {
+        "a.txt": ("text", False), "bin.dat": ("binary", False)}
+    assert state["unresolved"] == 2 and not state["can_save"]
+    res = Resolution.objects.get(pk=state["session"]["id"])
+    assert res.screen["heads"] == {".": before}
+
+    # The stages, as git has them: base, ours, theirs; the result is the worktree's file, with git's markers.
+    f = merge_screen.read_file(screen, ".", "a.txt")
+    assert f["kind"] == "text" and not f["resolved"]
+    assert f["base"] == BASE_TEXT
+    assert "ours: the branch's line" in f["ours"] and "theirs: the base's line" in f["theirs"]
+    assert f["result"].count("<<<<<<<") == 1 and f["labels"] == {"ours": "feature/DEM-1-a", "theirs": "origin/development"}
+    b = merge_screen.read_file(screen, ".", "bin.dat")
+    assert b["kind"] == "binary" and "worktree" in b["reason"] and b["ours"] is None and b["result"] is None
+    with pytest.raises(merge_screen.MergeRefused, match="isn't one of this merge's conflicted files"):
+        merge_screen.read_file(screen, ".", "../../etc/passwd")
+
+    # Nothing else starts in the worktree meanwhile: a run, the agent, a landing.
+    with pytest.raises(RunRefused, match="ada is resolving the merge conflict on the merge screen"):
+        queue_executor(screen, by="bob")
+    with pytest.raises(resolutions.ResolutionRefused, match="on the merge screen"):
+        resolutions.start(screen, by="bob")
+    assert "on the merge screen" in landings.refusal(screen)
+
+    # A result with a marker left is refused; a binary file can't be written here.
+    with pytest.raises(merge_screen.MergeRefused, match="conflict marker on line 2"):
+        merge_screen.write_file(screen, ".", "a.txt", "line one\n<<<<<<< HEAD\nx\n", by="ada")
+    with pytest.raises(merge_screen.MergeRefused, match="binary"):
+        merge_screen.write_file(screen, ".", "bin.dat", "x", by="ada")
+    resolved = BASE_TEXT.replace("shared", "ours: the branch's line, theirs: the base's line")
+    state = merge_screen.write_file(screen, ".", "a.txt", resolved, by="ada")
+    assert (wt / "a.txt").read_text() == resolved
+    assert "a.txt" not in _out(wt, "diff", "--name-only", "--diff-filter=U")  # staged
+    assert {f["path"]: f["resolved"] for f in state["repos"][0]["files"]} == {"a.txt": True, "bin.dat": False}
+    again = merge_screen.read_file(screen, ".", "a.txt")  # a staged file still shows its sides, from the commits
+    assert again["resolved"] and "ours: the branch's line" in again["ours"] and again["result"] == resolved
+
+    with pytest.raises(merge_screen.MergeRefused, match="still unresolved: the root: bin.dat"):
+        merge_screen.save(screen, by="ada")
+    _git(wt, "checkout", "--theirs", "bin.dat")  # the binary one, resolved in the worktree as the screen says
+    _git(wt, "add", "bin.dat")
+    assert merge_screen.state(screen)["can_save"]
+
+    state = merge_screen.save(screen, by="ada")
+    head = _out(wt, "rev-parse", "HEAD")
+    assert _out(wt, "rev-parse", "refs/remotes/origin/feature/DEM-1-a") == head  # pushed
+    assert len(_out(wt, "rev-list", "--parents", "-n", "1", head).split()) == 3  # a merge commit
+    message = _out(wt, "log", "-1", "--format=%B")
+    assert message.startswith("DEM-1 merge development: resolve 2 conflicted file(s) on the merge screen")
+    assert "Resolved by ada on the web app's three-way merge screen" in message and "Conflict-Resolved:" not in message
+    assert not merge_screen.mid_merge(str(wt))
+
+    # The gate lifted (the plugin's reading, not the app's): the session is now its resolution review.
+    screen.refresh_from_db()
+    assert screen.gate_phase == "review"
+    res.refresh_from_db()
+    assert res.status == "reviewing" and res.review_run is not None and res.screen["pushed"]
+    review = res.review_run
+    assert review.kind == "reviewer" and review.note.startswith(resolutions.REVIEW_LINE)
+    assert "by hand, by ada on the app's three-way merge screen" in review.note
+    assert state["session"] is None and state["merge"]["resolution"]["status"] == "reviewing"
+    types = list(Event.objects.filter(subject_type="Resolution", subject_id=str(res.pk)).values_list("type", flat=True))
+    assert types[:3] == ["resolution.started", "resolution.pushed", "resolution.reviewing"]
+
+
+@pytest.mark.django_db
+def test_the_base_moving_again_before_the_push_keeps_the_session_and_merges_again(screen, project):  # noqa: F811
+    wt, repo = Path(screen.worktree_path), Path(project.repo_path)
+    merge_screen.open_screen(screen, by="ada")
+    _git(wt, "checkout", "--ours", "a.txt", "bin.dat")
+    _git(wt, "add", "a.txt", "bin.dat")
+    (repo / "c.txt").write_text("the base moved again\n")
+    _commit_all(repo, "DEM-3: land another change")
+    _git(repo, "push", "-q", "origin", "development")
+    state = merge_screen.save(screen, by="ada")
+    assert state["session"]["status"] == "resolving" and state["pushed"] and not state["can_save"]
+    assert "the gate still reads conflict" in state["error"]
+    state = merge_screen.open_screen(screen, by="ada", again=True)  # the new base: this one merges clean
+    assert merge_screen.mid_merge(str(wt)) and state["unresolved"] == 0 and state["can_save"]
+    state = merge_screen.save(screen, by="ada")
+    assert state["session"] is None and state["merge"]["resolution"]["status"] == "reviewing"
+
+
+# --- abandon -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_abandon_aborts_the_merge_and_the_card_asks_again(screen):
+    wt = Path(screen.worktree_path)
+    before = _out(wt, "rev-parse", "HEAD")
+    merge_screen.open_screen(screen, by="ada")
+    merge_screen.write_file(screen, ".", "a.txt", BASE_TEXT, by="ada")
+    state = merge_screen.abandon(screen, by="ada")
+    assert not merge_screen.mid_merge(str(wt)) and _out(wt, "rev-parse", "HEAD") == before
+    assert _out(wt, "status", "--porcelain", "--untracked-files=no") == ""
+    assert state["session"] is None
+    assert state["merge"]["conflict"] and state["merge"]["resolution"]["status"] == "abandoned"
+    assert Resolution.objects.get().error == "abandoned on the merge screen by ada"
+    queue_executor(screen, by="bob")  # the worktree is free again
+    with pytest.raises(merge_screen.MergeRefused, match="no merge is open"):
+        merge_screen.abandon(screen, by="ada")
+
+
+# --- refusals ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_screen_refuses_what_holds_the_worktree_and_an_issue_not_paused(screen, project, gh):  # noqa: F811
+    run = queue_executor(screen, by="bob")
+    with pytest.raises(merge_screen.MergeRefused, match=f"run {run.pk}"):
+        merge_screen.open_screen(screen, by="ada")
+    run.status = "done"
+    run.save()
+    landing = Landing.objects.create(project=project, instance=screen, issue_key="DEM-1",
+                                     worktree_path=screen.worktree_path, branch=screen.branch, requested_by="x")
+    with pytest.raises(merge_screen.MergeRefused, match="a landing of this issue holds the worktree"):
+        merge_screen.open_screen(screen, by="ada")
+    landing.status = "failed"
+    landing.save()
+    agent = resolutions.start(screen, by="bob")
+    with pytest.raises(merge_screen.MergeRefused, match=f"run {agent.resolver_run_id}"):  # its run holds the worktree
+        merge_screen.open_screen(screen, by="ada")
+    Run.objects.filter(pk=agent.resolver_run_id).update(status="done")
+    with pytest.raises(merge_screen.MergeRefused, match="the agent is resolving"):  # its resolution, till it ends
+        merge_screen.open_screen(screen, by="ada")
+    Resolution.objects.filter(pk=agent.pk).update(status="failed")
+    (Path(screen.worktree_path) / "a.txt").write_text("a change nobody committed\n")
+    with pytest.raises(merge_screen.MergeRefused, match="uncommitted changes in the root"):
+        merge_screen.open_screen(screen, by="ada")
+    _git(screen.worktree_path, "checkout", "--", "a.txt")
+    Instance.objects.filter(pk=screen.pk).update(gate_phase="review")
+    screen.refresh_from_db()
+    with pytest.raises(merge_screen.MergeRefused, match="isn't paused by a merge conflict"):
+        merge_screen.open_screen(screen, by="ada")
+    assert not merge_screen.mid_merge(screen.worktree_path)
+
+
+# --- a member's conflict, in the member's own git directory -----------------------------------------------
+
+FAKE_SYNC = r"""#!/usr/bin/env bash
+# repos.sh sync's contract: each member merges origin/<base>; the first conflict stays, with conflict= and files=.
+echo "sync" >> "$HOME/gh/sync-log"
+git -C app fetch -q origin development
+if ! git -C app merge -q --no-edit origin/development >/dev/null 2>&1; then
+  printf 'conflict=app\nfiles=%s\nsynced=\n' "$(git -C app diff --name-only --diff-filter=U | paste -sd' ' -)"; exit 1
+fi
+printf 'synced=app\n'
+"""
+FAKE_PUSH = r"""#!/usr/bin/env bash
+echo "push" >> "$HOME/gh/sync-log"
+git -C app push -q origin HEAD:feature/DEM-1-a || { echo "error=app: push failed"; exit 1; }
+printf 'pushed=app\n'
+"""
+
+
+@pytest.mark.django_db
+def test_a_members_conflict_is_merged_by_sync_resolved_in_the_member_and_synced_again(screen, gh, tmp_path):  # noqa: F811
+    _executable(gh / "sync.sh", FAKE_SYNC)
+    _executable(gh / "push.sh", FAKE_PUSH)
+    wt = Path(screen.worktree_path)
+    member_origin, seed = tmp_path / "app.git", tmp_path / "app-seed"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "development", str(member_origin))
+    _git(tmp_path, "clone", "-q", str(member_origin), str(seed))
+    (seed / "m.py").write_text("x = 1\n")
+    _commit_all(seed, "first")
+    _git(seed, "push", "-q", "origin", "development")
+    _git(tmp_path, "clone", "-q", "-b", "development", str(member_origin), str(wt / "app"))
+    app = wt / "app"
+    _git(app, "config", "user.name", "T")
+    _git(app, "config", "user.email", "t@x")
+    _git(app, "switch", "-q", "-c", "feature/DEM-1-a")
+    (app / "m.py").write_text("x = 2  # ours\n")
+    _commit_all(app, "DEM-1 ours")
+    (seed / "m.py").write_text("x = 3  # theirs\n")
+    _commit_all(seed, "theirs")
+    _git(seed, "push", "-q", "origin", "development")
+    (gh / "conflicts-DEM-1.tsv").write_text("app\torigin/development\tconflict\tm.py\n")
+    (gh / "paused-DEM-1").write_text("conflicts with origin/development in app: m.py")
+    _read(screen)
+
+    state = merge_screen.open_screen(screen, by="ada")
+    assert [r["repo"] for r in state["repos"]] == ["app"] and merge_screen.mid_merge(str(app))
+    assert not merge_screen.mid_merge(str(wt))  # the root's merge isn't started: only app conflicts
+    f = merge_screen.read_file(screen, "app", "m.py")
+    assert (f["base"], f["ours"], f["theirs"]) == ("x = 1\n", "x = 2  # ours\n", "x = 3  # theirs\n")
+    merge_screen.write_file(screen, "app", "m.py", "x = 5  # both\n", by="ada")
+    (gh / "paused-DEM-1").unlink()  # the plugin's gate, once the member's merge is pushed
+    (gh / "conflicts-DEM-1.tsv").write_text("app\torigin/development\tclean\t-\n")
+    state = merge_screen.save(screen, by="ada")
+    assert (gh / "sync-log").read_text().split() == ["sync", "sync", "push"]  # merged, synced again, pushed
+    assert _out(app, "log", "-1", "--format=%s") == "DEM-1 merge development: resolve 1 conflicted file(s) on the merge screen"
+    assert _out(member_origin, "rev-parse", "feature/DEM-1-a") == _out(app, "rev-parse", "HEAD")
+    assert state["session"] is None and state["merge"]["resolution"]["status"] == "reviewing"
+
+
+@pytest.mark.django_db
+def test_abandon_resets_a_members_merge_committed_but_not_pushed(screen, gh, tmp_path):  # noqa: F811
+    """Two members conflict: the first one saved is committed, the second is mid-merge; abandon undoes both."""
+    sync = r"""#!/usr/bin/env bash
+for m in app lib; do
+  git -C "$m" fetch -q origin development
+  if [ -z "$(git -C "$m" rev-list -1 HEAD..origin/development)" ]; then continue; fi
+  if ! git -C "$m" merge -q --no-edit origin/development >/dev/null 2>&1; then
+    printf 'conflict=%s\nfiles=%s\n' "$m" "$(git -C "$m" diff --name-only --diff-filter=U | paste -sd' ' -)"; exit 1
+  fi
+done
+printf 'synced=\n'
+"""
+    _executable(gh / "sync.sh", sync)
+    wt = Path(screen.worktree_path)
+    heads = {}
+    for m in ("app", "lib"):
+        origin, seed = tmp_path / f"{m}.git", tmp_path / f"{m}-seed"
+        _git(tmp_path, "init", "-q", "--bare", "-b", "development", str(origin))
+        _git(tmp_path, "clone", "-q", str(origin), str(seed))
+        (seed / "f").write_text("1\n")
+        _commit_all(seed, "first")
+        _git(seed, "push", "-q", "origin", "development")
+        _git(tmp_path, "clone", "-q", "-b", "development", str(origin), str(wt / m))
+        _git(wt / m, "config", "user.name", "T")
+        _git(wt / m, "config", "user.email", "t@x")
+        _git(wt / m, "switch", "-q", "-c", "feature/DEM-1-a")
+        (wt / m / "f").write_text("ours\n")
+        _commit_all(wt / m, "ours")
+        heads[m] = _out(wt / m, "rev-parse", "HEAD")
+        (seed / "f").write_text("theirs\n")
+        _commit_all(seed, "theirs")
+        _git(seed, "push", "-q", "origin", "development")
+    (gh / "conflicts-DEM-1.tsv").write_text("app\torigin/development\tconflict\tf\nlib\torigin/development\tconflict\tf\n")
+    _read(screen)
+    state = merge_screen.open_screen(screen, by="ada")
+    assert [r["repo"] for r in state["repos"]] == ["app", "lib"]  # lib listed, its merge not started yet
+    merge_screen.write_file(screen, "app", "f", "both\n", by="ada")
+    state = merge_screen.save(screen, by="ada")  # app committed, the sync again stops at lib
+    assert state["session"]["status"] == "resolving" and not state["pushed"]
+    assert merge_screen.mid_merge(str(wt / "lib")) and _out(wt / "app", "rev-parse", "HEAD") != heads["app"]
+    merge_screen.abandon(screen, by="ada")
+    assert {m: _out(wt / m, "rev-parse", "HEAD") for m in heads} == heads
+    assert not any(merge_screen.mid_merge(str(wt / m)) for m in heads)
+
+
+# --- the API -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_api_reads_for_anyone_and_acts_for_staff(screen, staff):  # noqa: F811
+    base = f"/api/v1/projects/demo/instances/{screen.pk}/merge-screen/"
+    anon = APIClient()
+    assert anon.get(base).status_code == 200 and anon.get(base).json()["session"] is None
+    assert anon.post(base, {"action": "open"}, format="json").status_code in (401, 403)
+    assert staff.post(base, {"action": "nope"}, format="json").status_code == 400
+    r = staff.post(base, {"action": "open"}, format="json")
+    assert r.status_code == 200 and r.json()["session"]["started_by"] == "s"
+    f = staff.get(base + "file/", {"repo": ".", "path": "a.txt"}).json()
+    assert f["base"] == BASE_TEXT and "<<<<<<<" in f["result"]
+    assert anon.post(base + "file/", {"repo": ".", "path": "a.txt", "text": "x\n"}, format="json").status_code in (401, 403)
+    r = staff.post(base + "file/", {"repo": ".", "path": "a.txt", "text": "<<<<<<< x\n"}, format="json")
+    assert r.status_code == 409 and "conflict marker" in r.json()["error"]
+    assert staff.post(base + "file/", {"repo": ".", "path": "a.txt", "text": BASE_TEXT}, format="json").status_code == 200
+    r = staff.post(base, {"action": "save"}, format="json")
+    assert r.status_code == 409 and "bin.dat" in r.json()["error"] and r.json()["state"]["unresolved"] == 1
+    r = staff.post(base, {"action": "abandon"}, format="json")
+    assert r.status_code == 200 and r.json()["merge"]["resolution"]["status"] == "abandoned"

@@ -758,12 +758,17 @@ class Resolution(models.Model):
       yet, the worktree was busy);
     - ``approved``: the review approved, the flow resumes (a paused landing is queued again);
     - ``failed``: the resolver didn't resolve, or the review didn't approve: ``error`` says why, and the issue stays
-      paused until a new resolution, or its review again, approves.
+      paused until a new resolution, or its review again, approves;
+    - ``abandoned``: a merge-screen session the user left (JSW-34): the worktree is as it found it, the card asks again.
 
     ``conflict`` is the gate's reason when it started, ``sensitive`` the files the plugin marked for a human.
+    ``screen`` (JSW-34, ``core.merge_screen``): a ``hand`` resolution made on the app's three-way merge screen, which
+    stays ``resolving`` while the user works: each repo's HEAD before (``heads``), its base and conflicted files
+    (``repos``), and when it was pushed. Empty for a merge pushed outside the app.
     """
 
-    STATUSES = [("resolving", "resolving"), ("reviewing", "reviewing"), ("approved", "approved"), ("failed", "failed")]
+    STATUSES = [("resolving", "resolving"), ("reviewing", "reviewing"), ("approved", "approved"), ("failed", "failed"),
+                ("abandoned", "abandoned")]
     BY = [("agent", "agent"), ("hand", "hand")]
     LIVE = ("resolving", "reviewing")
 
@@ -783,6 +788,7 @@ class Resolution(models.Model):
     review_run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True,
                                    related_name="reviewed_resolutions")
     error = models.TextField(blank=True)
+    screen = models.JSONField(default=dict, blank=True, help_text="the merge screen's session (JSW-34)")
     created = models.DateTimeField(auto_now_add=True)
     finished = models.DateTimeField(null=True, blank=True)
 

@@ -11,6 +11,7 @@ waiting resumes. Each attempt is a ``Resolution`` row:
 | "Let the agent resolve it" (``start``, staff) | the executor in resolve mode in the worktree; "…and for the rest of this issue" also sets the issue grant | ``resolving`` |
 | the resolver run ends (``run_ended``) | its marker (``CONFLICT RESOLVED …`` / ``CONFLICT NOT RESOLVED: …``) and the gate read again: resolved and no longer ``conflict`` → its review is queued; anything else fails it | ``reviewing`` / ``failed`` |
 | the gate stops reading ``conflict`` with no resolver running (``gate_moved``: a merge pushed by hand) | the resolution review is queued | ``reviewing`` |
+| "Resolve it myself" opens the three-way merge screen (JSW-34, ``core.merge_screen``) | a ``hand`` resolution with its ``screen``, ``resolving`` while the user works; its save pushes the merge, and the gate's lift (``gate_moved``) queues its review. Abandoned, the card asks again | ``resolving`` → ``reviewing`` / ``abandoned`` |
 | the resolution review ends | APPROVED → the flow resumes: a landing paused on the conflict is queued again (``resume``), and Merge comes back; anything else fails it | ``approved`` / ``failed`` |
 
 **Still paused** (``blocking``, read by ``landing.paused``): while a resolution is ``resolving`` or ``reviewing``, and
@@ -86,6 +87,9 @@ def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
     res = latest(instance)
     if res is None:
         return ""
+    if res.status == "resolving" and res.by == "hand":
+        return (f"{res.started_by or 'someone'} is resolving the merge conflict on the merge screen (resolution "
+                f"{res.pk}): nothing else starts until it is saved or abandoned")
     if res.status == "resolving":
         return f"the agent is resolving the merge conflict (run {res.resolver_run_id}): nothing else starts until then"
     if res.status == "reviewing":
@@ -115,6 +119,8 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
         if instance.gate_phase != "conflict":
             raise ResolutionRefused("the issue isn't paused by a merge conflict (Refresh reads the gate again)")
         current = latest(instance)
+        if current is not None and current.status == "resolving" and current.by == "hand":
+            raise ResolutionRefused(blocking(instance))
         if current is not None and current.status in Resolution.LIVE:
             raise ResolutionRefused(f"a resolution of this conflict is {current.status} already (resolution {current.pk})")
         sensitive = list(instance.gate_sensitive or [])
@@ -158,18 +164,32 @@ def _paused_now(instance_id: int) -> None:
 
 
 def _lifted(instance_id: int, conflict: str) -> None:
-    """The gate stopped reading ``conflict``: with no resolver running it was resolved by hand, so its review runs."""
+    """The gate stopped reading ``conflict``: with no resolver running it was resolved by hand, so its review runs. A
+    merge-screen session whose merge is pushed (nothing mid-merge in it any more) is that hand resolution (JSW-34)."""
+    from .merge_screen import mid_merge, repo_dirs
+
+    instance = Instance.objects.filter(pk=instance_id).first()
+    on_screen = latest(instance) if instance is not None else None
+    # Read git before taking the lock: a session still mid-merge is the screen's to save, and its save reads the gate.
+    if on_screen is not None and on_screen.status == "resolving" and on_screen.by == "hand" \
+            and any(mid_merge(path) for path in repo_dirs(instance, on_screen)):
+        return
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").filter(pk=instance_id).first()
         if instance is None or instance.retired:
             return
         current = latest(instance)
-        if current is not None and current.status in Resolution.LIVE:
+        if current is not None and current.status == "resolving" and current.by == "hand":
+            current.status, current.error = "reviewing", ""
+            current.save(update_fields=["status", "error"])
+            res = current
+        elif current is not None and current.status in Resolution.LIVE:
             return  # the resolver's own end (``run_ended``) decides, or its review is under way already
-        res = Resolution.objects.create(
-            project=instance.project, instance=instance, issue_key=instance.issue_key,
-            worktree_path=instance.worktree_path, status="reviewing", by="hand", conflict=conflict[:500])
-        emit("resolution.started", res, {"key": res.issue_key, "by": "hand"})
+        else:
+            res = Resolution.objects.create(
+                project=instance.project, instance=instance, issue_key=instance.issue_key,
+                worktree_path=instance.worktree_path, status="reviewing", by="hand", conflict=conflict[:500])
+            emit("resolution.started", res, {"key": res.issue_key, "by": "hand"})
     queue_review(res)
 
 
@@ -200,6 +220,7 @@ def queue_review(res: Resolution) -> Run | None:
         _finish(res, "failed", "the worktree's instance is gone")
         return None
     how = (f"by the agent (resolver run {res.resolver_run_id})" if res.by == "agent" else
+           f"by hand, by {res.started_by or 'a user'} on the app's three-way merge screen" if res.screen else
            "by hand (a merge pushed outside the app)")
     note = REVIEW_NOTE.format(mode=REVIEW_LINE, key=res.issue_key, conflict=res.conflict or "not recorded", how=how)
     try:
@@ -291,6 +312,8 @@ def advance(project) -> dict:
         if res.status == "resolving" and res.resolver_run is not None and res.resolver_run.finished is not None:
             _resolver_ended(res, res.resolver_run)
             done["finished"] += 1
+        elif res.status == "resolving" and res.by == "hand":
+            continue  # the merge screen's session: its save or its abandon ends it, never a lost run
         elif res.status == "resolving" and res.resolver_run is None:
             _finish(res, "failed", "its resolver run is gone")
             done["finished"] += 1
@@ -318,7 +341,7 @@ def review_again(instance: Instance, *, by: str) -> Resolution:
         res = Resolution.objects.create(
             project=instance.project, instance=instance, issue_key=instance.issue_key,
             worktree_path=instance.worktree_path, status="reviewing", by=last.by, started_by=by[:40],
-            conflict=last.conflict, sensitive=last.sensitive, resolver_run=last.resolver_run)
+            conflict=last.conflict, sensitive=last.sensitive, resolver_run=last.resolver_run, screen=last.screen)
         emit("resolution.started", res, {"key": res.issue_key, "by": by, "again": last.pk})
     if queue_review(res) is None:
         res.refresh_from_db()
@@ -370,4 +393,6 @@ def payload(res: Resolution | None) -> dict | None:
         "grant": grants.payload(res.grant), "conflict": res.conflict, "sensitive": res.sensitive,
         "resolver_run": _run_brief(res.resolver_run), "review_run": _run_brief(res.review_run),
         "error": res.error, "created": res.created, "finished": res.finished,
+        # The merge screen's session (JSW-34): made there, and pushed yet.
+        "screen": bool(res.screen), "pushed": bool((res.screen or {}).get("pushed")),
     }
