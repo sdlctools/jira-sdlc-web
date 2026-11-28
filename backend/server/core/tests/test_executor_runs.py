@@ -42,6 +42,10 @@ def test_the_executor_runs_in_the_issues_worktree_and_reads_back_what_it_did(
     run.refresh_from_db()
     assert run.pr_url == "https://github.com/o/r/pull/9"  # the last PR its report links
     assert (run.marker, run.outcome) == ("", "")
+    # Its end keeps the report and the PRs it lists (JSW-42), for GET runs/<id>/.
+    assert run.report.endswith("Builds on https://github.com/o/r/pull/3.\nPR: https://github.com/o/r/pull/9 (In Review)")
+    assert [pr["number"] for pr in run.prs] == [3, 9] and run.prs[1]["slug"] == "o/r"
+    assert APIClient().get(f"/api/v1/runs/{run.pk}/").json()["prs"] == run.prs
     called = json.loads(fake_claude.read_text())
     assert called["cwd"] == instance.worktree_path
     assert called["stdin"] == "/jira-sdlc:jira-task-executor keep the old API\n"

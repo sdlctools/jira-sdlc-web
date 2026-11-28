@@ -30,3 +30,26 @@ def postgres_locking(monkeypatch):
     if connection.vendor == "sqlite":
         check_locking(monkeypatch)
     yield
+
+
+@pytest.fixture(autouse=True)
+def documented_events():
+    """Every event a test makes the app emit is a type ``docs/events.md`` lists (JSW-42): the outbox is a contract, and
+    a type the doc doesn't name is a change to it nobody wrote down. The check covers the types made at run time (an
+    f-string's, liveness's), which ``test_events_doc``'s scan of the code can't read."""
+    from django.db.models.signals import post_save
+
+    from core.models import Event
+    from core.tests.test_events_doc import documented
+
+    seen: list[str] = []
+
+    def record(sender, instance, created, **kwargs):
+        if created:
+            seen.append(instance.type)
+
+    post_save.connect(record, sender=Event, dispatch_uid="documented_events")
+    yield
+    post_save.disconnect(sender=Event, dispatch_uid="documented_events")
+    missing = sorted(set(seen) - documented())
+    assert not missing, f"emitted, but docs/events.md doesn't list them: {missing}"

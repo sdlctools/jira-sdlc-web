@@ -265,7 +265,9 @@ def sync_project_instances(project: Project) -> dict:
     now = timezone.now()
     events = []
     with transaction.atomic():
-        Project.objects.select_for_update().filter(pk=project.pk).first()
+        locked = Project.objects.select_for_update().filter(pk=project.pk).first()
+        # A refresh staff asked for (request_refresh) that this read answers: said once it is all read (JSW-42).
+        answered = locked is not None and refreshing(locked)
         # The live rows only: a wiped or gone one is kept as it was, never read again (JSW-26). Locked, so a wipe
         # finishing now (it locks its row) waits for this transaction, or has retired the row before it is read here.
         rows = {row.worktree_path: row for row in Instance.objects.select_for_update().filter(project=project, kind="issue")
@@ -322,6 +324,9 @@ def sync_project_instances(project: Project) -> dict:
     merge["resolutions"] = advance(project)  # a resolution's review that couldn't start yet, a lost run's (JSW-33)
 
     resources = sync_project_resources(project)
+    if answered:
+        with transaction.atomic():
+            emit("instances.refreshed", project, {"instances": len(seen), "changed": len(events)})
     return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events),
             "gates": gates, "merge": merge, "resource_fails": resources["fails"]}
 
