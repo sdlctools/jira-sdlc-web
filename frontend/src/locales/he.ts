@@ -414,6 +414,7 @@ const he: typeof en = {
     denied: "אסור",
     setBy: "נקבע על ידי {{by}}, {{when}}",
     fromCard: "(מכרטיס של ריצה)",
+    refusedRow: "כבר לא בתוקף: הבדיקה דוחה אותו עכשיו.",
     clear: "ניקוי",
     clearOne: "ניקוי {{rule}}",
     effective: "בתוקף לנושא הזה:",
@@ -1038,6 +1039,7 @@ const he: typeof en = {
       expiredPermission: "לא נענה ({{why}}): סורב",
       rule: "הכלל לאישור",
       ruleHelp: "תחביר הכללים של Claude Code, כפי ש־--allowedTools מקבל אותו. אפשר לצמצם אותו לפני האישור לריצה או לפרויקט.",
+      runsCode: "הכלל הזה הוא לפקודת בנייה או בדיקה או לסקריפט: כשהוא מאושר, הוא מריץ כל קוד שהריצה כתבה (Makefile, הסקריפטים של package.json, קובץ בדיקות).",
       allowRun: "אישור לריצה הזאת",
       allowProject: "אישור לפרויקט",
       allowedByRule: {

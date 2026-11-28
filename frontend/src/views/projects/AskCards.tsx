@@ -201,6 +201,11 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
               testId={`${testId}-rule`}
             />
           )}
+          {ruled && ask.proposed_rule_runs_code && (
+            <Typography variant="body2" sx={{ color: "warning.main" }} data-testid={`${testId}-runs-code`}>
+              {t("setup.asks.runsCode")}
+            </Typography>
+          )}
           <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
             <Button variant="contained" disabled={busy} onClick={() => void send({ allow: true, note })} data-testid={`${testId}-allow`}>
               {t("setup.asks.allow")}

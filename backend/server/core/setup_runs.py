@@ -301,7 +301,8 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         *(["--model", run.model] if run.model else []),
         *(["--effort", run.effort] if run.effort else []),
         # The fixed tools, then the rules it was queued with (JSW-38); a run from before has none recorded.
-        "--allowedTools", *([e["rule"] for e in run.allowed_tools] or ALLOWED_TOOLS),  # variadic: last
+        # A rule the check refuses today (a row from before it tightened) is left out: Claude Code matches its own list.
+        "--allowedTools", *([e["rule"] for e in tool_rules.passable(run.allowed_tools)] or ALLOWED_TOOLS),  # last
     ]
 
 

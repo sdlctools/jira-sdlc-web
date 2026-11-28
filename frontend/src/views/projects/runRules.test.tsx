@@ -50,6 +50,20 @@ describe("a permission card's allows (JSW-38)", () => {
     await expectNoAxeViolations(card);
   });
 
+  it("says when the proposed rule would run code the run wrote", () => {
+    wrap(
+      <RunAsks
+        asks={[ask({ tool_name: "Bash", input: { command: "make test" }, proposed_rule: "Bash(make test:*)", proposed_rule_runs_code: true }),
+          ask({ id: 8, tool_name: "Bash", input: { command: "ls /tmp" }, proposed_rule: "Bash(ls:*)" })]}
+        staff
+        onAnswer={vi.fn()}
+        testId="asks"
+      />,
+    );
+    expect(screen.getByTestId("asks-7-runs-code")).toHaveTextContent("runs whatever code the run has written");
+    expect(screen.queryByTestId("asks-8-runs-code")).not.toBeInTheDocument();
+  });
+
   it("sends the project scope, and shows the server's refusal", async () => {
     const user = userEvent.setup();
     const onAnswer = vi.fn().mockRejectedValue(new ApiError(400, "the rule is for Bash, and this call is Monitor", { error: "the rule is for Bash, and this call is Monitor" }));
@@ -171,7 +185,7 @@ describe("resume or start fresh (JSW-38)", () => {
 
 const rule = (over: Partial<ToolRule> = {}): ToolRule => ({
   id: 3, rule: "WebFetch(domain:docs.djangoproject.com)", level: "project", issue_key: "", allow: true, set_by: "ada",
-  set_at: "2026-11-28T10:00:00Z", cleared_by: "", cleared_at: null, state: "active", source_ask: null, ...over,
+  set_at: "2026-11-28T10:00:00Z", cleared_by: "", cleared_at: null, state: "active", source_ask: null, refused: "", ...over,
 });
 const RULES = (over: Partial<ToolRules> = {}): ToolRules => ({
   fixed: ["Bash", "Read", "Grep", "Glob", "Write", "Edit"], tools: ["Monitor", "WebFetch"], project: [rule()], issue: [],
@@ -212,6 +226,12 @@ describe("the allowed tools panel (JSW-38)", () => {
     await user.click(screen.getByRole("button", { name: "Set the rule" }));
     expect(rulesApi.setToolRule).toHaveBeenLastCalledWith("demo", { rule: "WebFetch(domain:docs.djangoproject.com)", level: "issue", issue_key: "JSW-38", allow: false });
     expect(await screen.findByTestId("rules-rule-5-state")).toHaveTextContent("Denied");
+  });
+
+  it("marks a row from before the check tightened as in force no more", async () => {
+    vi.mocked(rulesApi.getToolRules).mockResolvedValue(RULES({ project: [rule({ id: 6, rule: "Bash(\\bash:*)", refused: "\\bash isn't a plain command name" })], effective: [] }));
+    wrap(<ToolRulesPanel slug="demo" staff testId="rules" />);
+    expect(await screen.findByTestId("rules-rule-6-refused")).toHaveTextContent("In force no more: the check refuses it now. \\bash isn't a plain command name");
   });
 
   it("is read only without staff", async () => {

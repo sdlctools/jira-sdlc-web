@@ -422,6 +422,7 @@ const en = {
     denied: "Denied",
     setBy: "set by {{by}}, {{when}}",
     fromCard: "(from a run's card)",
+    refusedRow: "In force no more: the check refuses it now.",
     clear: "Clear",
     clearOne: "Clear {{rule}}",
     effective: "In force for this issue:",
@@ -1051,6 +1052,7 @@ const en = {
       expiredPermission: "Not answered ({{why}}): denied",
       rule: "The rule to allow",
       ruleHelp: "Claude Code's own rule syntax, as --allowedTools takes it. Narrow it before allowing it for the run or the project.",
+      runsCode: "This rule is for a build or test command or a script: allowed, it runs whatever code the run has written (a Makefile, package.json's scripts, a test file).",
       allowRun: "Allow for this run",
       allowProject: "Allow for this project",
       allowedByRule: {

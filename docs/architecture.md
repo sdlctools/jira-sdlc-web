@@ -131,8 +131,15 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   back allow as for any decided ask. A question is never matched, and refuses a run or project scope. A Bash prefix or
   wildcard rule never covers a command with a second command in it (`;`, `&&`, `|`, a redirection, a substitution),
   and is refused, proposed never, and matched never on a command that runs other commands or code (a shell, an
-  interpreter, a wrapper such as `env`, `sudo`, `xargs`, `find`, `timeout`, and `rm`): those are allowed by their exact
-  command only, since the chain check can't see inside a quoted argument (`bash -c '…; curl …'`). A WebFetch domain
+  interpreter, a wrapper such as `env`, `sudo`, `xargs`, `find`, `timeout`, `docker`, `ssh`, `pwsh`, `rm`, and `git`
+  given `-c`, `--config-env` or `--exec-path`): those are allowed by their exact command only, since the chain check
+  can't see inside a quoted argument (`bash -c '…; curl …'`). So is any first word that isn't a plain command name
+  (letters, digits and `_./+-`): the shell reads `\bash`, `"bash"`, `b''ash`, `$SHELL` or `${BASH}` only after its quotes,
+  escapes and variables. A row saved before a check tightened stays for the record, marked, and is in force nowhere:
+  not in the app's check, and not in the `--allowedTools` a run starts with (Claude Code matches its own list). **A rule
+  for a build or test command** (`make`, `npm run`, `pytest`, `cargo test`, a script such as `./stack`, an interpreter
+  given a file) lets that command run whatever code the run has written (a Makefile, `package.json`'s scripts, a test
+  file): allowing one trusts the run's own code, and the card says so when it proposes one. A WebFetch domain
   rule matches only an http(s) URL with no backslash, whitespace or control character: Claude Code reads URLs as WHATWG
   does and this app with Python's `urlparse`, and those disagree on `https://evil.example\@docs.djangoproject.com/`.
 - **Pools**: one main-checkout run per project (a setup step or the assigner), one run per worktree (the executor or the reviewer);

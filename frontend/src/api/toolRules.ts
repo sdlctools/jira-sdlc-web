@@ -18,6 +18,8 @@ export type ToolRule = {
   state: "active" | "cleared";
   /** The permission card whose "Allow for this project" set it. */
   source_ask: number | null;
+  /** Why the check refuses this rule today (a row from before it tightened): kept, in force no more; "" otherwise. */
+  refused: string;
 };
 
 export type ToolRules = {

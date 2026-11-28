@@ -100,6 +100,11 @@ function RulesBody({ slug, issueKey, staff, initial, testId }: Omit<Props, "issu
                         {t("toolRules.setBy", { by: row.set_by, when: when(row.set_at) })}
                         {row.source_ask !== null && ` ${t("toolRules.fromCard")}`}
                       </Typography>
+                      {row.refused !== "" && (
+                        <Typography component="span" variant="caption" sx={{ color: "error.main" }} data-testid={`${testId}-rule-${row.id}-refused`}>
+                          {t("toolRules.refusedRow")} <span dir="auto">{row.refused}</span>
+                        </Typography>
+                      )}
                       {staff && (
                         <Button
                           size="small"

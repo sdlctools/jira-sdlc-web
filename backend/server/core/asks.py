@@ -344,7 +344,9 @@ def payload(ask: RunAsk) -> dict:
         # JSW-38: what a human's allow also allowed (scope run / project, and the rule), the rule a pending permission
         # card proposes for that, and the rule that allowed an ask with no card.
         "scope": ask.scope, "rule": ask.rule,
-        "proposed_rule": tool_rules.propose(ask.tool_name, ask.input) if ask.kind == "permission" else "",
+        "proposed_rule": (proposed := tool_rules.propose(ask.tool_name, ask.input) if ask.kind == "permission" else ""),
+        # The proposal is for a build or test command, or a script: it would run whatever code the run has written.
+        "proposed_rule_runs_code": tool_rules.runs_written_code(proposed) if proposed else False,
         "allowed_by": allowed_by(ask),
     }
 

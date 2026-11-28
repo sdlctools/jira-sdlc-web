@@ -77,6 +77,20 @@ RUNNERS = frozenset({
     "env", "sudo", "doas", "su", "xargs", "find", "eval", "exec", "source", ".", "command", "builtin", "nohup",
     "timeout", "nice", "ionice", "time", "watch", "stdbuf", "setsid", "strace", "ltrace", "chroot", "unshare", "flock",
     "parallel", "script", "rm",
+    "pwsh", "powershell", "docker", "podman", "ssh",  # a shell; they run what they're given
+})
+# A plain command name, as the shell runs it: anything else (``\\bash``, ``"bash"``, ``b''ash``, ``$SHELL``,
+# ``${BASH}``) is read only after its quotes, escapes and variables, so it could be any command (run 140).
+PLAIN_WORD_RE = re.compile(r"^[A-Za-z0-9_./+-]+$")
+# git's options before its subcommand that run a command of their own (``-c core.pager=…``, ``--exec-path``), and the
+# ones that take the next word as their value.
+GIT_VALUE_OPTIONS = ("-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix")
+# Build and test commands: a rule for one lets it run whatever code the run has written (a Makefile, package.json's
+# scripts, a test file, a build script), as does a script of the repository's own (``./x.sh``).
+BUILDERS = frozenset({
+    "make", "gmake", "cmake", "ninja", "meson", "bazel", "npm", "pnpm", "yarn", "pytest", "py.test", "tox", "nox",
+    "cargo", "go", "gradle", "gradlew", "mvn", "mvnw", "ant", "rake", "bundle", "just", "task", "jest", "vitest",
+    "mocha", "phpunit", "ctest", "dotnet", "swift", "mix", "stack",
 })
 RUNNER_RE = re.compile(r"^(python|pypy|pip|pipx|uv|uvx|npx|pnpx)[\d.]*$")  # python3, python3.14, pypy3 …
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # FOO=1 bash -c …: the command is the word after it
@@ -151,13 +165,75 @@ def _runner(command: str) -> str:
     command = command.strip()
     words = (command[:-2] if command.endswith(":*") else command).split()  # a prefix rule's own ":*" isn't the word's
     first = words[0] if words else ""
+    if not first:
+        return ""
     if ASSIGNMENT_RE.match(first):
         return f"{first} sets the environment of the command after it"
     if "*" in first:
         return "a wildcard first word could be any command"
+    if not PLAIN_WORD_RE.match(first):
+        return f"{first} isn't a plain command name: the shell reads it only after its quotes, escapes and variables"
     base = first.rsplit("/", 1)[-1]
     if base in RUNNERS or RUNNER_RE.match(base):
         return f"{base} runs other commands or code" if base != "rm" else "rm removes anything it is given, -r included"
+    if base == "git" and _git_runs(words[1:]):
+        return "git -c (or --config-env, --exec-path) can run any command"
+    return ""
+
+
+def _git_runs(args: list[str]) -> bool:
+    """git's options before its subcommand set one that runs a command (``-c core.pager=…``, ``--config-env``,
+    ``--exec-path``)."""
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word == "-c" or (word.startswith("-c") and not word.startswith("--")) or word.startswith(("--config-env",
+                                                                                                    "--exec-path")):
+            return True
+        if word in GIT_VALUE_OPTIONS:
+            i += 2
+            continue
+        if not word.startswith("-"):
+            return False  # the subcommand: what comes after is its own (git log -c is a diff option)
+        i += 1
+    return False
+
+
+def runs_written_code(rule: str) -> bool:
+    """A Bash rule for a build or test command (``make``, ``npm run``, ``pytest`` …), a script of the repository's
+    own (``./x.sh``), or an interpreter given a file: it lets that command run whatever code the run has written."""
+    try:
+        name, spec = parse(rule)
+    except RuleRefused:
+        return False
+    if name != "Bash" or not spec:
+        return False
+    words = (spec[:-2] if spec.endswith(":*") else spec).split()
+    first = words[0] if words else ""
+    base = first.rsplit("/", 1)[-1]
+    if base in BUILDERS or "/" in first:
+        return True
+    interpreter = base in RUNNERS - {"rm", "find", "xargs", "env", "sudo", "doas", "su", "nohup", "timeout"} or bool(
+        RUNNER_RE.match(base))
+    return interpreter and len(words) > 1 and not words[1].startswith("-")
+
+
+def allowed(rule: str) -> bool:
+    """Would ``check`` take this rule today? A row from before a check tightened (run 140: ``Bash(\\bash:*)``) is no
+    longer in force, nor passed to a run's ``--allowedTools``: Claude Code matches its own list."""
+    try:
+        check(rule)
+    except RuleRefused:
+        return False
+    return True
+
+
+def refusal(rule: str) -> str:
+    """Why ``check`` refuses this rule today; "" when it takes it."""
+    try:
+        check(rule)
+    except RuleRefused as exc:
+        return str(exc)
     return ""
 
 
@@ -260,7 +336,9 @@ def matches(rule: str, tool_name: str, tool_input: dict) -> bool:
         if not isinstance(command, str):
             return False
         command = command.strip()
-        if _wide(spec) and _runner(spec):  # never one on a runner, whatever a row from before holds
+        # Never a wide rule on a runner, whatever a row from before holds, nor one covering a command that turns out to
+        # be a runner (Bash(git:*) and git -c core.pager=… log; a first word in quotes or with a variable).
+        if _wide(spec) and (_runner(spec) or _runner(command)):
             return False
         if spec.endswith(":*"):
             prefix = spec[:-2].strip()
@@ -289,7 +367,7 @@ def in_force(project: Project, issue_key: str = "") -> list[ToolRule]:
         held = chosen.get(row.rule)
         if held is None or row.level == "issue" or held.level == "project":
             chosen[row.rule] = row
-    return [row for row in chosen.values() if row.allow]
+    return [row for row in chosen.values() if row.allow and allowed(row.rule)]
 
 
 def set_rule(project: Project, *, rule: str, level: str, issue_key: str = "", allow: bool = True, by: str,
@@ -352,7 +430,7 @@ def run_rules(run: Run | None) -> list[dict]:
     if not ids:
         return []
     asks = RunAsk.objects.filter(setup_run_id__in=ids, kind="permission", scope="run", status="allowed").exclude(rule="")
-    return [{"rule": a.rule, "source": "run", "id": a.pk} for a in asks.order_by("pk")]
+    return [{"rule": a.rule, "source": "run", "id": a.pk} for a in asks.order_by("pk") if allowed(a.rule)]
 
 
 def allowed_for(project: Project, issue_key: str = "", revises: Run | None = None) -> list[dict]:
@@ -367,12 +445,17 @@ def allowed_for(project: Project, issue_key: str = "", revises: Run | None = Non
 
 def rule_for(run: Run, tool_name: str, tool_input: dict) -> dict | None:
     """The rule a human set that covers this permission ask of ``run``, ``{rule, source, id}``, or None (a card)."""
-    candidates = [*run_rules(run), *[e for e in (run.allowed_tools or []) if e.get("source") != "fixed"],
+    candidates = [*run_rules(run), *passable([e for e in (run.allowed_tools or []) if e.get("source") != "fixed"]),
                   *[{"rule": r.rule, "source": r.level, "id": r.pk} for r in in_force(run.project, run.issue_key)]]
     for entry in candidates:
         if entry.get("id") is not None and matches(str(entry.get("rule") or ""), tool_name, tool_input):
             return entry
     return None
+
+
+def passable(entries: list[dict]) -> list[dict]:
+    """A recorded ``--allowedTools`` list without the rules ``check`` refuses today (a fixed tool always passes)."""
+    return [e for e in entries if e.get("source") == "fixed" or allowed(str(e.get("rule") or ""))]
 
 
 def decided_by(entry: dict) -> str:
@@ -387,7 +470,9 @@ def payload(row: ToolRule | None) -> dict | None:
         return None
     return {"id": row.pk, "rule": row.rule, "level": row.level, "issue_key": row.issue_key, "allow": row.allow,
             "set_by": row.set_by, "set_at": row.set_at, "cleared_by": row.cleared_by, "cleared_at": row.cleared_at,
-            "state": "cleared" if row.cleared_at is not None else "active", "source_ask": row.source_ask_id}
+            "state": "cleared" if row.cleared_at is not None else "active", "source_ask": row.source_ask_id,
+            # A row from before a check tightened: kept for the record, in force no more (run 140).
+            "refused": refusal(row.rule) if row.allow else ""}
 
 
 def rules_payload(project: Project, issue_key: str = "") -> dict:
