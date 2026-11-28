@@ -34,6 +34,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   cancelRun: vi.fn(),
   answerAsk: vi.fn(),
   reviseRun: vi.fn(),
+  resumeRun: vi.fn(),
   getSurveyDocument: vi.fn(),
 }));
 vi.mock("../../api/credentialProfiles", async (importOriginal) => ({
@@ -1074,3 +1075,85 @@ describe("the project's worker profiles per role (JSW-20)", () => {
     expect(within(section).getByText(/This profile is retired/)).toBeInTheDocument();
   });
 });
+
+describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
+  const LIMIT = { window: "five_hour", resets_at: "2026-11-28T20:10:00Z" };
+
+  it("shows a limit stop as its own outcome, never a crash, and resumes it after the reset", async () => {
+    const stopped = run({
+      kind: "stack", status: "failed", finished: "2026-11-28T19:53:00Z", exit_code: 1, outcome: "limit_stopped", revisable: true,
+      error: "stopped on the usage limit (five_hour), resets 2026-11-28T20:10:00+00:00", limit: LIMIT, resumable: true,
+    });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: stopped, history: [stopped] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(stopped, []));
+    const resumed = run({ id: 42, kind: "stack", status: "queued", started: null, revises: 41, limit_resume: true, not_before: null,
+      note: "You stopped on the usage limit at 2026-11-28 19:53 UTC; continue where you stopped." });
+    vi.mocked(setupApi.resumeRun).mockResolvedValue(resumed);
+    renderApp("/projects/demo/setup");
+    const notice = await screen.findByTestId("setup-run-stack-limit");
+    expect(notice).toHaveTextContent("Stopped: usage limit, resets");
+    expect(notice).toHaveTextContent("5-hour limit stopped this run; it didn't crash");
+    expect(screen.getByTestId("setup-run-stack-status")).toHaveTextContent("Stopped: usage limit");
+    expect(screen.queryByTestId("setup-run-stack-error")).not.toBeInTheDocument();  // not "The run failed"
+    expect(screen.queryByTestId("setup-run-stack-outcome")).not.toBeInTheDocument();
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(resumed, []));
+    await userEvent.click(within(notice).getByRole("button", { name: "Resume now" }));  // its reset has passed
+    expect(setupApi.resumeRun).toHaveBeenCalledWith("demo", 41);
+    expect(await screen.findByTestId("setup-run-stack-scheduled")).toHaveTextContent("Resumes the run that stopped on the usage limit.");
+  });
+
+  it("says when a resume waiting for the reset starts, and offers to cancel it", async () => {
+    const waiting = run({ kind: "stack", status: "queued", started: null, revises: 40, limit_resume: true,
+      not_before: new Date(Date.now() + 3 * 3600_000).toISOString() });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: waiting, history: [waiting] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(waiting, []));
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-run-stack-scheduled")).toHaveTextContent("Resumes after the reset: starts at");
+    expect(screen.getByTestId("setup-run-stack-cancel")).toBeEnabled();
+  });
+
+  it("shows what a running run is doing, quiet once its stream is, and waiting on you rather than quiet", async () => {
+    const quiet = run({
+      kind: "stack", quiet_after_min: 10, last_line_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+      activity: { at: null, tool: "Bash: Run the full suite", turns: 34, context: 120_000, cost_usd: null },
+    });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: quiet, history: [quiet] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(quiet, []));
+    renderApp("/projects/demo/setup");
+    const line = await screen.findByTestId("setup-run-stack-activity");
+    expect(line).toHaveTextContent("Bash: Run the full suite · 34 turns · context 120K · cost so far unknown");
+    expect(within(line).getByTestId("setup-run-stack-activity-quiet")).toHaveTextContent("Quiet for 12 min");
+    // A pending card: waiting on you, not quiet.
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream({ ...quiet, waiting: 1 }, [], 100, [ask()]));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, RUN_POLL_MS + 200));
+    });
+    expect(await screen.findByTestId("setup-run-stack-activity-waiting")).toHaveTextContent("Waiting on you");
+    expect(screen.queryByTestId("setup-run-stack-activity-quiet")).not.toBeInTheDocument();
+  });
+
+  it("asks the tab's stream for the run's activity and patches it in, reading nothing again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    vi.mocked(setupApi.getRun).mockClear();
+    vi.mocked(setupApi.getRunStream).mockClear();
+    const live = run({ kind: "stack", activity: {}, last_line_at: null });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ ...stream(live, [], 120), lines: 2 });
+    vi.mocked(setupApi.getRun).mockResolvedValue({ ...live, report: "", prs: [], usage: {}, asks: [] });
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-run-stack-activity")).toHaveTextContent("No line yet");
+    await waitFor(() => expect(openStreams().at(-1)?.url).toContain("include=activity"));
+    const tab = openStreams().at(-1)!;
+    tab.open();
+    await waitFor(() => expect(setupApi.getRun).toHaveBeenCalled());
+    const reads = vi.mocked(setupApi.getRun).mock.calls.length + vi.mocked(setupApi.getRunStream).mock.calls.length;
+    tab.send(appEvent({ type: "setup_run.activity", subject_type: "Run", subject_id: 41,
+      payload: { at: "2026-11-28T12:00:00Z", tool: "Read", turns: 3, context: 4200, cost_usd: 0.05 } }));
+    tab.send(appEvent({ type: "setup_run.activity", subject_type: "Run", subject_id: 40, payload: { tool: "another run's", turns: 9 } }));
+    await waitFor(() => expect(screen.getByTestId("setup-run-stack-activity")).toHaveTextContent("Read · 3 turns · context 4.2K · $0.05 so far"));
+    expect(screen.getByTestId("setup-run-stack-activity")).not.toHaveTextContent("another run's");
+    expect(vi.mocked(setupApi.getRun).mock.calls.length + vi.mocked(setupApi.getRunStream).mock.calls.length).toBe(reads);
+  });
+});
+

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { EVENTS_STREAM_URL, EventHub, IDLE_CLOSE_MS, REOPEN_MS, type VisibilitySource } from "./events";
+import { EVENTS_STREAM_URL, EventHub, IDLE_CLOSE_MS, REOPEN_MS, isActivity, type VisibilitySource } from "./events";
 import { appEvent, FakeEventSource, sources } from "../test/eventSource";
 
 describe("the tab's event hub (JSW-42)", () => {
@@ -168,5 +168,27 @@ describe("the tab's event hub (JSW-42)", () => {
     sources.at(-1)!.fail({ closed: true });
     vi.advanceTimersByTime(REOPEN_MS);
     expect(sources.at(-1)!.url).toBe(`${EVENTS_STREAM_URL}?after=12&runs=42:0`);
+  });
+
+  it("asks for the runs' activity only while a screen wants it, reopening the stream once from the same cursor (JSW-47)", async () => {
+    hub.subscribe(vi.fn());
+    sources[0].open();
+    sources[0].send(appEvent({ type: "run.started", id: 12 }));
+    const release = hub.wantActivity();
+    const again = hub.wantActivity();  // a second screen: no second reopen
+    await Promise.resolve();
+    expect(sources).toHaveLength(2);
+    expect(sources[1].url).toBe(`${EVENTS_STREAM_URL}?after=12&include=activity`);
+    release();
+    release();  // twice: counted once
+    sources[1].fail({ closed: true });
+    vi.advanceTimersByTime(REOPEN_MS);
+    expect(sources.at(-1)!.url).toBe(`${EVENTS_STREAM_URL}?after=12&include=activity`);  // the other still wants it
+    again();
+    sources.at(-1)!.fail({ closed: true });
+    vi.advanceTimersByTime(REOPEN_MS);
+    expect(sources.at(-1)!.url).toBe(`${EVENTS_STREAM_URL}?after=12`);
+    expect(isActivity({ type: "run.activity" }) && isActivity({ type: "setup_run.activity" })).toBe(true);
+    expect(isActivity({ type: "run.finished" })).toBe(false);
   });
 });

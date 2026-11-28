@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
-import { eventHub, type AppEvent, type StreamState } from "../../api/events";
+import { eventHub, isActivity, type AppEvent, type StreamState } from "../../api/events";
 
 /** The tab's event stream (`api/events.ts`): `up` (no screen polls), `down` (they poll while something is going) or
  * `hidden` (the tab is hidden: closed, and nothing polls). */
@@ -69,6 +69,7 @@ export function useEventRefresh(
   }, [polling, fallbackMs]);
 }
 
-/** `match` helpers: an event of one of `families` (`"run."`, `"landing."`), of the project `slug` when given. */
+/** `match` helpers: an event of one of `families` (`"run."`, `"landing."`), of the project `slug` when given. A live
+ * run's activity (`run.activity`, JSW-47) isn't one: it is a heartbeat, which a screen that asked for it patches in. */
 export const ofFamilies = (families: readonly string[], slug?: string) => (event: AppEvent) =>
-  (slug === undefined || event.project_slug === slug) && families.some((family) => event.type.startsWith(family));
+  !isActivity(event) && (slug === undefined || event.project_slug === slug) && families.some((family) => event.type.startsWith(family));

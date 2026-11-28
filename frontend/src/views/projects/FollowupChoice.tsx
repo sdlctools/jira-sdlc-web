@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Stack from "@mui/material/Stack";
@@ -10,21 +10,13 @@ import Typography from "@mui/material/Typography";
 
 import type { Followup } from "../../api/setup";
 import { StateBadge } from "../../design-system/components/feedback";
+import { useNow } from "../shared/useNow";
 import { CheckboxField, RadioGroupField } from "../../design-system/components/forms";
 import { TableFrame } from "../../design-system/components/tables";
 import { DEFAULT_LIMITS, followupBadge, SHORT_TURNS, warmLeftMs, windowShare, type FixLength } from "./followup";
 
 /** How often the cache's countdown is read again. */
 const TICK_MS = 30_000;
-
-function useNow(every: number) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), every);
-    return () => clearInterval(timer);
-  }, [every]);
-  return now;
-}
 
 type Props = { runId: number; followup: Followup; testId: string };
 
