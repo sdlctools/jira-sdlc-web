@@ -126,7 +126,7 @@ def test_the_filters(project):
     assert read("issue=APP-7") == [ids["queued"]]
     assert read("project=other") == [ids["other"]]
     assert read(f"after={ids['finished']}") == [ids["setup"], ids["other"]]
-    body = api.get(f"/api/v1/events/?issue=APP-8").json()["results"][0]
+    body = api.get("/api/v1/events/?issue=APP-8").json()["results"][0]
     assert (body["project_slug"], body["issue_key"], body["subject_type"]) == ("app", "APP-8", "Run")
     for bad in ("subject=Run", "types=run*", "types=,", "include=everything", "after=-1", "wait=61"):
         assert api.get(f"/api/v1/events/?{bad}").status_code == 400, bad
