@@ -42,7 +42,7 @@ const ROWS = 12;
 /**
  * **One conflicted file on the merge screen** (JSW-34): git's three stages, read only (base, ours, theirs), and the
  * result to edit, which starts as the worktree's file with git's markers. Each hunk can be taken from ours, theirs or
- * both, by its buttons or the keyboard (in the result: Alt+↓/↑ the next or previous hunk, Alt+1/2/3 take ours, theirs,
+ * both, by its buttons or the keyboard (in the result: Alt+↓/↑ the next or previous hunk, Ctrl+Alt+1/2/3 take ours, theirs,
  * both; Alt+PageDown/PageUp the next or previous file; Ctrl+S saves the file). Saving writes the result to the worktree
  * and stages it; the server refuses one that still has a marker. A file the screen can't show (binary, a member
  * pointer, a symlink, deleted on one side, too large) says why and points to the worktree. A file whose repo's merge is
@@ -127,20 +127,22 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts: sta
   const onKey = (event: globalThis.KeyboardEvent): boolean => {
     // By the key's place (event.code), not its letter: the same keys on a Hebrew layout.
     const alt = event.altKey && !event.ctrlKey && !event.metaKey;
+    // The takes are Ctrl+Alt+1/2/3, not Alt+1/2/3: on Linux, Chrome and Firefox switch tabs with Alt+1…9. Never AltGr,
+    // which types a character on many layouts.
+    const ctrlAlt = event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey && !event.getModifierState("AltGraph");
     const now = () => parseHunks(doc());
     const keys: Record<string, () => void> = alt
       ? {
           ArrowDown: () => focusHunk(stepHunk(now(), caret(), 1)),
           ArrowUp: () => focusHunk(stepHunk(now(), caret(), -1)),
-          Digit1: () => take("ours"),
-          Digit2: () => take("theirs"),
-          Digit3: () => take("both"),
           PageDown: () => onStepFile(1),
           PageUp: () => onStepFile(-1),
         }
-      : (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
-        ? { KeyS: () => void (acts && !busy && parseHunks(doc()).length === 0 && save()) }
-        : {};
+      : ctrlAlt
+        ? { Digit1: () => take("ours"), Digit2: () => take("theirs"), Digit3: () => take("both") }
+        : (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+          ? { KeyS: () => void (acts && !busy && parseHunks(doc()).length === 0 && save()) }
+          : {};
     const run = keys[event.code];
     if (run === undefined) return false;
     event.preventDefault();

@@ -87,7 +87,7 @@ describe("the three-way merge screen (JSW-34)", () => {
     expect(textOf(screen.getByRole("textbox", { name: "Theirs: origin/development" }))).toBe("one\ntheirs line\nend\n");
     const result = screen.getByRole("textbox", { name: "Result" });
     expect(result).not.toHaveAttribute("aria-readonly", "true");
-    expect(result).toHaveAccessibleDescription(/Alt\+1 take ours/);
+    expect(result).toHaveAccessibleDescription(/Ctrl\+Alt\+1 take ours/);
     expect(textOf(result)).toBe(MARKED);
     expect(screen.getByTestId("merge-file-hunk-count")).toHaveTextContent("Hunk 1 of 1, line 2");
     expect(screen.getByRole("button", { name: "Save this file" })).toBeDisabled(); // a hunk is left
@@ -123,10 +123,12 @@ describe("the three-way merge screen (JSW-34)", () => {
     await user.keyboard("{Alt>}{ArrowUp}{/Alt}"); // and back to the first
     expect(editorOf(result).state.selection.main.from).toBe(0);
     await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
-    await user.keyboard("{Alt>}2{/Alt}"); // theirs, for the hunk the caret is in
+    await user.keyboard("{Alt>}2{/Alt}"); // Alt+digit is the browser's (a tab on Linux): the screen leaves it alone
+    expect(textOf(result)).toBe(two);
+    await user.keyboard("{Control>}{Alt>}2{/Alt}{/Control}"); // theirs, for the hunk the caret is in
     expect(textOf(result)).toBe("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> t\nmid\nd\n");
     caretAt(result, 0);
-    await user.keyboard("{Alt>}1{/Alt}"); // ours, for the first
+    await user.keyboard("{Control>}{Alt>}1{/Alt}{/Control}"); // ours, for the first
     expect(textOf(result)).toBe("a\nmid\nd\n");
     await user.keyboard("{Control>}s{/Control}");
     expect(workspace.saveMergeFile).toHaveBeenCalledWith("cta", 1, ".", "a.txt", "a\nmid\nd\n");

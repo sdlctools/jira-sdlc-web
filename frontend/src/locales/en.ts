@@ -296,7 +296,7 @@ const en = {
       theirs: "Not on this side.",
     },
     result: "Result",
-    keys: "Keys in the result: Alt+↓ / Alt+↑ next or previous hunk, Alt+1 take ours, Alt+2 take theirs, Alt+3 take both, Alt+PageDown / Alt+PageUp next or previous file, Ctrl+S save the file; Ctrl+Z / Ctrl+Shift+Z undo or redo, Ctrl+F find, Escape leaves the search.",
+    keys: "Keys in the result: Alt+↓ / Alt+↑ next or previous hunk, Ctrl+Alt+1 take ours, Ctrl+Alt+2 take theirs, Ctrl+Alt+3 take both, Alt+PageDown / Alt+PageUp next or previous file, Ctrl+S save the file; Ctrl+Z / Ctrl+Shift+Z undo or redo, Ctrl+F find, Escape leaves the search.",
     marks: "A bar beside the line numbers marks the lines that differ from the base: green added, amber changed, a red line where lines were removed.",
     editor: {
       find: "Find",

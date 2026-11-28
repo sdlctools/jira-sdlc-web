@@ -216,7 +216,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   Per conflicted file the screen shows git's stages (`:1:` base, `:2:` ours, `:3:` theirs, from `git ls-files -u` and
   `git cat-file`; once staged, from the merge's own commits) and the worktree's file as the result, with git's markers.
   The hunks are read from those markers in the browser: take ours, theirs or both, by button or key (Alt+↓/↑ hunks,
-  Alt+1/2/3 the takes, Alt+PageDown/PageUp files, Ctrl+S save the file), and the code stays left to right on a
+  Ctrl+Alt+1/2/3 the takes (not Alt+1/2/3: Chrome and Firefox switch tabs with it on Linux), Alt+PageDown/PageUp
+  files, Ctrl+S save the file), and the code stays left to right on a
   Hebrew page. Saving a file writes it and stages it (`git add`); one with a marker left is refused. A binary file, a
   member pointer, a symlink, a file deleted on one side or one over 512 KB isn't shown: the screen says so and points
   to the worktree, and git's own reading (unmerged or not) is what counts. **Save the merge and push** commits each
