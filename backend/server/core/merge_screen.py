@@ -559,6 +559,8 @@ def state(instance: Instance) -> dict:
     return {
         "issue_key": instance.issue_key, "branch": instance.branch, "worktree": instance.worktree_path,
         "session": resolutions.payload(res),
+        # An instance's app acts only on its own worktree (JSW-29): the screen shows, its actions off, saying why.
+        "read_only": instance_guard.instance_refusal(instance),
         "refusal": refusal(instance),
         "repos": repos,
         "unresolved": open_files,

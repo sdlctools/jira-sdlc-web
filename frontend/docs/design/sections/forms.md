@@ -167,10 +167,13 @@ Gallery: `/dev/design/forms`.
   `rows?` (with `multiline`: from this many lines to twice that), `monospace?`
   (the theme's monospace face, not spell-checked: a file or code),
   `type?: "text" | "number" | "date" | "datetime-local"` (the value still a
-  string, `""` for none —), `testId` (the input).
+  string, `""` for none —), `readOnly?` (read and copied, never changed: a
+  file shown beside the one edited), `inputRef?` (the input element, for a host
+  that moves its caret: an editor's hunks), `onKeyDown?` (a host's own
+  shortcuts, before the input acts), `testId` (the input).
 - **Variations** — a reader's words; machine words with a caption and a
-  placeholder; invalid; disabled; several lines; a number; a date; a date and a
-  time.
+  placeholder; invalid; disabled; read only; several lines; a number; a date; a
+  date and a time.
 
 ## Later additions
 

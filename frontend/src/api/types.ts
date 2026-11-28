@@ -193,7 +193,8 @@ export type GrantsPayload = {
  */
 export type Resolution = {
   id: number;
-  status: "resolving" | "reviewing" | "approved" | "failed";
+  /** `abandoned`: a merge-screen session the user left (JSW-34); the card asks again. */
+  status: "resolving" | "reviewing" | "approved" | "failed" | "abandoned";
   by: "agent" | "hand";
   /** Who asked ("" when a grant started it). */
   started_by: string;
@@ -207,6 +208,51 @@ export type Resolution = {
   error: string;
   created: string;
   finished: string | null;
+  /** Made on the app's three-way merge screen (JSW-34), and pushed yet. */
+  screen: boolean;
+  pushed: boolean;
+};
+
+/** What the merge screen can do with a conflicted file: `text`, or why it can't show it (JSW-34). */
+export type MergeFileKind = "text" | "binary" | "gitlink" | "symlink" | "deleted" | "too-large";
+
+/** A conflicted file of the screen's merge: `resolved` once git no longer reads it unmerged (staged). */
+export type MergeFileRow = { path: string; kind: MergeFileKind; reason: string; resolved: boolean };
+
+/**
+ * **The three-way merge screen** (`GET …/instances/<id>/merge-screen/`, JSW-34): the open session (a `hand` resolution,
+ * `resolving`), each repo of its merge with its conflicted files (members first, the root `.` last; `waiting`: a member
+ * whose merge starts once the one before it is saved), and why it can't act now.
+ */
+export type MergeScreen = {
+  issue_key: string;
+  branch: string;
+  worktree: string;
+  session: Resolution | null;
+  /** An instance's app acts only on its own worktree (JSW-29): "" when it may act here. */
+  read_only: string;
+  /** Why the screen can't act now ("" when it can): a run, a landing or a wipe holds the worktree, not paused, … */
+  refusal: string;
+  repos: { repo: string; base: string; merging: boolean; waiting: boolean; committed: string; files: MergeFileRow[] }[];
+  unresolved: number;
+  can_save: boolean;
+  pushed: boolean;
+  error: string;
+  merge: MergeConflicts;
+};
+
+/** One conflicted file: git's stages (`null` where a side has none) and the result as the worktree has it. */
+export type MergeFile = {
+  repo: string;
+  path: string;
+  kind: MergeFileKind;
+  reason: string;
+  resolved: boolean;
+  base: string | null;
+  ours: string | null;
+  theirs: string | null;
+  result: string | null;
+  labels: { ours: string; theirs: string };
 };
 
 /**

@@ -16,6 +16,8 @@ import type {
   Landing,
   MergeCheck,
   MergeConflicts,
+  MergeFile,
+  MergeScreen,
   Overview,
   Page,
   Project,
@@ -79,6 +81,34 @@ export const requestResolution = (slug: string, instanceId: number, body: { acti
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+  });
+
+/** The three-way merge screen (JSW-34): its state; anyone reads it. */
+export const getMergeScreen = (slug: string, instanceId: number) =>
+  apiRequest<MergeScreen>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-screen/`);
+
+/** The screen's actions (staff): `open` starts the merge in the worktree (or carries on the open one), `again` merges
+ * the base once more after a push the gate still read as conflict, `save` commits and pushes, `abandon` aborts it.
+ * 409 says why not (`state` with it). */
+export const mergeScreenAction = (slug: string, instanceId: number, action: "open" | "again" | "save" | "abandon") =>
+  apiRequest<MergeScreen>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-screen/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+
+/** One conflicted file of the screen's merge: its stages and the result. */
+export const getMergeFile = (slug: string, instanceId: number, repo: string, path: string) =>
+  apiRequest<MergeFile>(
+    `/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-screen/file/?${new URLSearchParams({ repo, path })}`,
+  );
+
+/** The user's result for one file (staff): written to the worktree and staged. 409 while a conflict marker is left. */
+export const saveMergeFile = (slug: string, instanceId: number, repo: string, path: string, text: string) =>
+  apiRequest<MergeScreen>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-screen/file/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo, path, text }),
   });
 
 /** Merge (staff): queue the issue's landing; the project's landings run one at a time, in order. */

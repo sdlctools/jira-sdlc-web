@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode, Ref } from "react";
 import TextField from "@mui/material/TextField";
 import { useTheme } from "@mui/material/styles";
 
@@ -35,6 +35,12 @@ export type TextInputFieldProps = {
    * still a string, `""` for none. Absent, words.
    */
   type?: "text" | "number" | "date" | "datetime-local";
+  /** Read, not edited: the value can be selected and copied, never changed (a file shown beside the one edited). */
+  readOnly?: boolean;
+  /** The input element itself, for a host that moves its caret or reads its selection (an editor's hunks). */
+  inputRef?: Ref<HTMLInputElement | HTMLTextAreaElement>;
+  /** A key pressed in it, before the input acts on it: a host's own shortcuts (`preventDefault` to keep it). */
+  onKeyDown?: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => void;
   /** On the input. */
   testId: string;
 };
@@ -45,7 +51,7 @@ export type TextInputFieldProps = {
  * invalid state. The theme editor's ids, names, font stacks and sizes; the
  * MDX editor's metadata, several lines of it, a number or a date.
  */
-function TextInputField({ label, value, onChange, helperText, error = false, placeholder, dir, disabled = false, id, multiline = false, rows, monospace = false, type = "text", testId }: TextInputFieldProps) {
+function TextInputField({ label, value, onChange, helperText, error = false, placeholder, dir, disabled = false, id, multiline = false, rows, monospace = false, type = "text", readOnly = false, inputRef, onKeyDown, testId }: TextInputFieldProps) {
   const theme = useTheme();
   const lines = multiline ? (rows !== undefined && rows > 0 ? { minRows: rows, maxRows: rows * 2 } : { minRows: 2, maxRows: 6 }) : null;
   return (
@@ -59,13 +65,14 @@ function TextInputField({ label, value, onChange, helperText, error = false, pla
       disabled={disabled}
       id={id}
       type={type}
+      inputRef={inputRef}
       size="small"
       fullWidth
       {...(lines !== null ? { multiline: true, ...lines } : {})}
       {...(monospace ? { sx: { "& textarea, & input": { fontFamily: theme.typography.fontFamilyMonospace, fontSize: "0.8125rem" } } } : {})}
       slotProps={{
         inputLabel: { shrink: true },
-        htmlInput: { "data-testid": testId, dir, spellCheck: multiline && !monospace, autoComplete: "off" },
+        htmlInput: { "data-testid": testId, dir, readOnly, onKeyDown, spellCheck: multiline && !monospace, autoComplete: "off" },
       }}
     />
   );

@@ -27,6 +27,7 @@ const gallery: GalleryModule = {
       render: () => live("Ocean Blue", { label: "Id", dir: "ltr", error: true, helperText: "Lower-case words joined by dashes." }),
     },
     { name: "Disabled", render: () => live("default", { label: "Id", dir: "ltr", disabled: true }) },
+    { name: "Read only — a file shown beside the one edited", render: () => live("version: 1\nchecks: [test]\n", { label: "Base", multiline: true, rows: 4, monospace: true, dir: "ltr", readOnly: true }) },
     {
       name: "Several lines — a summary",
       render: () => live("Where an article's file goes, and what it may embed.", { label: "Summary", dir: "auto", multiline: true }),
