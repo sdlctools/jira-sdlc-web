@@ -136,7 +136,9 @@ export default function TeamConfigForm({ slug, initial, branchAction, staff, onS
     setError(null);
     setErrors({});
     try {
-      const next = await writeTeamConfig(slug, values);
+      // JST_CREDENTIALS is the credentials step's to set (SecretsForm): left out, the file keeps it.
+      const { JST_CREDENTIALS: _profile, ...body } = values;
+      const next = await writeTeamConfig(slug, body);
       setSaved(next);
       setValues(next.values);
       onSaved?.(next);
@@ -217,6 +219,17 @@ export default function TeamConfigForm({ slug, initial, branchAction, staff, onS
               testId="setup-team-PROJECT_KEY"
             />
           )}
+          <TextInputField
+            label="JIRA_ACCOUNT_URL"
+            value={values.JIRA_ACCOUNT_URL ?? ""}
+            onChange={(site) => setValues((v) => ({ ...v, JIRA_ACCOUNT_URL: site }))}
+            error={errors.JIRA_ACCOUNT_URL !== undefined}
+            helperText={errors.JIRA_ACCOUNT_URL ?? t("setup.team.help.JIRA_ACCOUNT_URL")}
+            disabled={!staff}
+            dir="ltr"
+            monospace
+            testId="setup-team-JIRA_ACCOUNT_URL"
+          />
           <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
             <SuggestAutocomplete {...field("DEFAULT_BASE_BRANCH")} options={branchOptions("DEFAULT_BASE_BRANCH")} dir="ltr" optionDir="ltr" testId="setup-team-DEFAULT_BASE_BRANCH" />
             <SuggestAutocomplete {...field("PRODUCTION_BRANCH")} options={branchOptions("PRODUCTION_BRANCH")} dir="ltr" optionDir="ltr" testId="setup-team-PRODUCTION_BRANCH" />

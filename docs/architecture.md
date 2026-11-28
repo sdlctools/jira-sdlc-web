@@ -36,9 +36,11 @@ pipelines.
    that could disagree with them. Agent work is always a plugin skill run; the
    web app supplies forms, gates, approvals and the live view.
 5. **Secrets are write-only.** Onboarding writes
-   `.jst/jira-sdlc-tools.local.env` from a form (file `0600`); the app never
-   reads it back, never shows a value, never logs one. What it needs to know
-   (is a role's token set, does it authenticate) comes from statuscheck's rows.
+   `.jst/jira-sdlc-tools.local.env` from a form (file `0600`), or a machine-level
+   credential profile (`~/.config/jira-sdlc/profiles/<name>.env`, `0600`, JSW-37);
+   the app never reads either back, never shows a value, never logs one. What it
+   needs to know (is a role's token set, does it authenticate, which source the
+   scripts read) comes from statuscheck's rows.
 6. **Local only, one staff user.** Every port binds to 127.0.0.1 or an
    instance gateway; human actions need a Django session (CSRF included), as
    in ControlFreak.
@@ -388,6 +390,16 @@ registration to copy).
   existing file is wider than `0600` (every imported project's is `0664`).
 - **The project's config fields mirror the team file**: on registration, after a write,
   and on every git sync. A typed Jira key is kept only while there is no file.
+- **Credential profiles (JSW-37).** A machine holds one profile per organization, outside
+  every repo: the three role pairs, `GITHUB_PAT_TOKEN` and `PROFILE_GITHUB_OWNERS`. A project
+  names one (`JST_CREDENTIALS` in its team file) instead of carrying its own tokens; the
+  plugin's one reader (`_jst_config.sh`) decides the source per group, never per key, and
+  checks the owners. The app writes profiles (`core/credential_profiles.py`, Settings →
+  Credential profiles, staff), shows each project's source from statuscheck's `credentials`
+  row, offers the profiles for a project's GitHub owner on its Setup tab (naming one also
+  takes the group out of its local file), and reruns the checks of every project using a
+  profile after a change. The Jira site (`JIRA_ACCOUNT_URL`) is the team file's: the project's,
+  not an account's.
 - **Checks run in Dagster**: the `setup_queue` sensor (every 5 s) launches a
   `statuscheck` run per queued `StatusCheck`, and a `sync_project` run (git, Jira,
   conversations) for a registered project never synced. A check that Dagster never took, or
@@ -565,6 +577,7 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-24 | Muse conversations: ControlFreak's two-shape model; input stored uncached for both assistants |
 | 2026-11-24 | statuscheck becomes safe to run from the app: JST-331 (per-request `GH_TOKEN` through `gh.sh`), merged as plugin PR #300 |
 | 2026-11-24 | Secrets: the server may parse `.local.env` in memory to write a key, and reports only which keys are set |
+| 2026-11-28 | Credential profiles (JSW-37): one per organization, named by a project; the plugin's reader decides the source, the app writes the files and reads the source off statuscheck |
 | 2026-11-24 | Slice 1's checklist is stored as `StatusCheck` rows (statuscheck's own output); `SetupStep` waits for the survey |
 | 2026-11-24 | Statuscheck runs as a Dagster run launched by a sensor on queued rows, not inside the request |
 | 2026-11-24 | jst-install 2b and 3d are `SetupAction` runs the human confirms first; 3b's lookups answer in the request (two read-only GETs) |

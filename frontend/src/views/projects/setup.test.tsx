@@ -22,6 +22,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   requestCheck: vi.fn(),
   writeTeamConfig: vi.fn(),
   writeSecrets: vi.fn(),
+  setCredentials: vi.fn(),
   getJiraProjects: vi.fn(),
   getJiraStatuses: vi.fn(),
   getActions: vi.fn(),
@@ -34,6 +35,11 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   reviseRun: vi.fn(),
   getSurveyDocument: vi.fn(),
 }));
+vi.mock("../../api/credentialProfiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/credentialProfiles")>()),
+  getCredentialProfiles: vi.fn(),
+  updateCredentialProfile: vi.fn(),
+}));
 vi.mock("../../api/grants", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/grants")>()),
   getGrants: vi.fn(),
@@ -44,6 +50,7 @@ vi.mock("mermaid", () => ({
   default: { initialize: vi.fn(), parse: vi.fn(async () => ({})), render: vi.fn(async () => ({ svg: '<svg data-drawn="yes"></svg>' })) },
 }));
 import * as authApi from "../../api/auth";
+import * as credentialApi from "../../api/credentialProfiles";
 import * as grantsApi from "../../api/grants";
 import * as profilesApi from "../../api/profiles";
 import * as setupApi from "../../api/setup";
@@ -89,6 +96,7 @@ const CHECK: StatusCheck = {
 const SECRETS: Secrets = {
   path: ".jst/jira-sdlc-tools.local.env", exists: true, mode: "0600", private: true, ignored: true, tracked: false,
   keys: setupApi.LOCAL_KEYS.map((key) => ({ key, state: key === "GITHUB_PAT_TOKEN" ? "placeholder" : "unset", secret: key.endsWith("TOKEN") })),
+  credential_group: "partial",
 };
 
 const SETUP: Setup = {
@@ -96,6 +104,7 @@ const SETUP: Setup = {
   jst_present: true,
   plugin_problem: null,
   read_only: "",
+  credential_offers: [],
   check: CHECK,
   actions: { base_branch: null, workflow_trial: null },
   runs: { survey: null, stack: null, history: [] },
@@ -304,6 +313,64 @@ describe("the secrets form", () => {
     await userEvent.click(screen.getByTestId("setup-secrets-save"));
     expect(await screen.findByText("must be an absolute path")).toBeInTheDocument();
     expect(screen.getByTestId("setup-secrets-error")).toHaveTextContent("some values were refused");
+  });
+});
+
+describe("the credentials' source (JSW-37)", () => {
+  const PROFILE: credentialApi.CredentialProfile = {
+    name: "acme", path: "~/.config/jira-sdlc/profiles/acme.env", mode: "0600", private: true, owners: ["acme"],
+    keys: credentialApi.CREDENTIAL_KEYS.map((key) => ({ key, state: "set", secret: key.endsWith("TOKEN") })),
+    complete: true, default: false, projects: [{ slug: "demo", name: "Demo", seen: "check" }],
+  };
+  const onProfile = (): Setup => ({
+    ...SETUP,
+    secrets: { ...SECRETS, credential_group: "none", keys: SECRETS.keys.map((k) => ({ ...k, state: "unset" })) },
+    check: {
+      ...CHECK,
+      credentials: {
+        source: "profile", profile: "acme", path: PROFILE.path, via: "JST_CREDENTIALS in .jst/jira-sdlc-tools.env", owners: ["acme"],
+        detail: "profile acme (…)",
+      },
+    },
+    team_config: { ...SETUP.team_config!, values: { ...SETUP.team_config!.values, JST_CREDENTIALS: "acme" } },
+  });
+
+  it("offers the owner's profile and uses it", async () => {
+    arrange(STAFF, { ...SETUP, credential_offers: [{ name: "acme", owners: ["acme"], default: false, private: true }] });
+    vi.mocked(setupApi.setCredentials).mockResolvedValue(onProfile());
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-credentials-source")).toHaveTextContent("Not checked yet");
+    await userEvent.click(screen.getByRole("button", { name: "Use profile acme (acme)" }));
+    expect(setupApi.setCredentials).toHaveBeenCalledWith("demo", "acme");
+  });
+
+  it("on a profile, writes the credential keys into the profile and the others into the local file", async () => {
+    arrange(STAFF, onProfile());
+    vi.mocked(credentialApi.getCredentialProfiles).mockResolvedValue({ folder: "~/.config/jira-sdlc/profiles", default: null, profiles: [PROFILE], read_only: "" });
+    vi.mocked(credentialApi.updateCredentialProfile).mockResolvedValue({ ...PROFILE, checks_queued: ["demo"] });
+    vi.mocked(setupApi.writeSecrets).mockResolvedValue(onProfile().secrets!);
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-credentials-source")).toHaveTextContent("Profile acme (JST_CREDENTIALS in .jst/jira-sdlc-tools.env), for GitHub owners acme.");
+    await waitFor(() => expect(screen.getByTestId("setup-secret-GITHUB_PAT_TOKEN-state")).toHaveTextContent("Set"));
+    await userEvent.type(screen.getByTestId("setup-secret-GITHUB_PAT_TOKEN-input"), "pat-1");
+    await userEvent.type(screen.getByTestId("setup-secret-WORKTREES_DIR-input"), "/srv/wt");
+    await userEvent.click(screen.getByTestId("setup-secrets-save"));
+    expect(credentialApi.updateCredentialProfile).toHaveBeenCalledWith("acme", { GITHUB_PAT_TOKEN: "pat-1" });
+    expect(setupApi.writeSecrets).toHaveBeenCalledWith("demo", { WORKTREES_DIR: "/srv/wt" });
+    await waitFor(() => expect(screen.getByTestId("setup-secret-WORKTREES_DIR-input")).toHaveValue(""));
+    expect(document.body.innerHTML).not.toContain("pat-1");
+    expect(screen.getByRole("button", { name: "Use this project's own credentials" })).toBeInTheDocument();
+  });
+
+  it("shows why the scripts refuse the credentials, with the remedy", async () => {
+    arrange(STAFF, {
+      ...SETUP,
+      check: { ...CHECK, credentials: { source: "error", profile: "acme", detail: "profile 'acme' is for GitHub owner(s) acme, but this project's remotes are owned by globex", remedy: "name a profile whose owners cover globex" } },
+    });
+    renderApp("/projects/demo/setup");
+    const source = await screen.findByTestId("setup-credentials-source");
+    expect(source).toHaveTextContent("owned by globex");
+    expect(source).toHaveTextContent("name a profile whose owners cover globex");
   });
 });
 
