@@ -12,12 +12,12 @@ A value never comes back: not in an answer, an error, an event or a log line.
 """
 
 from django.views.decorators.debug import sensitive_variables
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import credential_profiles
-from .auth_views import CsrfErrorMixin, object_body_response, staff_required_response
+from .actors import AUTH, actor_allows, actor_name
+from .auth_views import CsrfErrorMixin, object_body_response
 
 
 def refused(exc: credential_profiles.ProfileRefused, status: int = 400) -> Response:
@@ -25,28 +25,28 @@ def refused(exc: credential_profiles.ProfileRefused, status: int = 400) -> Respo
 
 
 class CredentialProfilesView(CsrfErrorMixin, APIView):
-    authentication_classes = [SessionAuthentication]
+    authentication_classes = AUTH
 
     def get(self, request):
-        if (denied := staff_required_response(request)) is not None:
+        if (denied := actor_allows(request, "settings")) is not None:
             return denied
         return Response(credential_profiles.listing())
 
     @sensitive_variables("request")
     def post(self, request):
-        if (denied := staff_required_response(request) or object_body_response(request)) is not None:
+        if (denied := actor_allows(request, "settings") or object_body_response(request)) is not None:
             return denied
         try:
-            return Response(credential_profiles.create_profile(request.data, by=request.user.get_username()), status=201)
+            return Response(credential_profiles.create_profile(request.data, by=actor_name(request)), status=201)
         except credential_profiles.ProfileRefused as exc:
             return refused(exc)
 
 
 class CredentialProfileView(CsrfErrorMixin, APIView):
-    authentication_classes = [SessionAuthentication]
+    authentication_classes = AUTH
 
     def get(self, request, name):
-        if (denied := staff_required_response(request)) is not None:
+        if (denied := actor_allows(request, "settings")) is not None:
             return denied
         try:
             if not credential_profiles.profile_path(name).is_file():
@@ -57,9 +57,9 @@ class CredentialProfileView(CsrfErrorMixin, APIView):
 
     @sensitive_variables("request")
     def patch(self, request, name):
-        if (denied := staff_required_response(request) or object_body_response(request)) is not None:
+        if (denied := actor_allows(request, "settings") or object_body_response(request)) is not None:
             return denied
         try:
-            return Response(credential_profiles.update_profile(name, request.data, by=request.user.get_username()))
+            return Response(credential_profiles.update_profile(name, request.data, by=actor_name(request)))
         except credential_profiles.ProfileRefused as exc:
             return refused(exc, 404 if str(exc).startswith("no profile") else 400)

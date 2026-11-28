@@ -447,6 +447,11 @@ ALLOWED = {
     ("patch", "ProjectViewSet.backlog_request"): "edits a draft backlog request: rows in the instance's own database",
     ("post", "ProjectViewSet.backlog_request_discard"): "discards a draft request: rows in the instance's own database",
     ("post", "ProjectViewSet.backlog_request_stop"): "stops a planning request: rows in the instance's own database",
+    # Agent sessions (JSW-41): rows in the instance's own database; what an agent then does is guarded where it acts.
+    ("post", "AgentSessionsView.post"): "creates an agent session: a row in the instance's own database",
+    ("post", "AgentSessionRevokeView.post"): "revokes an agent session: a row in the instance's own database",
+    ("post", "AgentExchangeView.post"): "trades a start code for a token: a row in the instance's own database",
+    ("post", "LeadSeatView.post"): "takes the lead seat: a row in the instance's own database",
 }
 ALLOWED_PREFIXES = {"admin/": "Django's admin: rows in the instance's own database"}
 

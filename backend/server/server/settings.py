@@ -105,7 +105,10 @@ STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    # An agent's bearer token on every endpoint (JSW-41): a bad one is a 401 even on a read. Sessions where a view
+    # names them (core.actors.AUTH).
+    "DEFAULT_AUTHENTICATION_CLASSES": ["core.actors.AgentTokenAuthentication"],
+    "EXCEPTION_HANDLER": "core.actors.exception_handler",
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
     "DEFAULT_FILTER_BACKENDS": ["django_filters.rest_framework.DjangoFilterBackend"],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
