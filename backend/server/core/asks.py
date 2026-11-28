@@ -25,9 +25,9 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard
+from . import instance_guard, tool_rules
 from .events import emit
-from .models import RunAsk, Run
+from .models import RunAsk, Run, ToolRule
 
 QUESTION_TOOL = "AskUserQuestion"
 MAX_INPUT_BYTES = 64 * 1024
@@ -185,14 +185,22 @@ def file_ask(run: Run, data) -> RunAsk:
     kind = "question" if tool_name == QUESTION_TOOL else "permission"
     questions = normalize_questions(tool_input) if kind == "question" else []
     with transaction.atomic():
-        run = Run.objects.select_for_update().get(pk=run.pk)
+        run = Run.objects.select_for_update(of=("self",)).select_related("project", "revises").get(pk=run.pk)
         if run.status != "running":
             raise RunNotRunning(RUN_ENDED_MESSAGE)
+        # A rule a human set covers it (JSW-38): no card, recorded as allowed by that rule. Never a question.
+        rule = tool_rules.rule_for(run, tool_name, tool_input) if kind == "permission" else None
+        now = timezone.now()
         ask = RunAsk.objects.create(
             setup_run=run, kind=kind, tool_name=tool_name[:200], input=tool_input, questions=questions,
             tool_use_id=str(data.get("tool_use_id") or "")[:100],
-            expires_at=timezone.now() + timedelta(seconds=settings.JSW_ASK_TIMEOUT_S))
+            expires_at=now + timedelta(seconds=settings.JSW_ASK_TIMEOUT_S),
+            **({"status": "allowed", "decided_by": tool_rules.decided_by(rule), "decided_at": now, "rule": rule["rule"],
+                "tool_rule_id": rule["id"] if rule["source"] in tool_rules.LEVELS else None} if rule else {}))
         emit("ask.created", ask, {"run": run.pk, "kind": kind, "tool_name": ask.tool_name})
+        if rule:
+            emit("ask.answered", ask, {"run": run.pk, "kind": kind, "status": "allowed", "by": ask.decided_by,
+                                       "rule": ask.rule})
     return ask
 
 
@@ -207,7 +215,7 @@ def ask_for_permit(ask: RunAsk) -> dict:
 # --- the human's side ----------------------------------------------------------------------------
 
 
-def _decide(ask_id: int, kind: str, fields: dict, by: str) -> RunAsk:
+def _decide(ask_id: int, kind: str, fields: dict, by: str, *, scope: str = "", rule: str = "") -> RunAsk:
     with transaction.atomic():
         ask = RunAsk.objects.select_for_update().select_related("setup_run").get(pk=ask_id)
         instance_guard.check(instance_guard.run_refusal(ask.setup_run))  # JSW-29
@@ -221,23 +229,55 @@ def _decide(ask_id: int, kind: str, fields: dict, by: str) -> RunAsk:
         for name, value in fields.items():
             setattr(ask, name, value)
         ask.decided_by, ask.decided_at = f"human:{by}"[:100], timezone.now()
+        ask.scope, ask.rule = scope, rule
+        if scope == "project":  # "Allow for this project from now on": the rule joins the project's (JSW-38)
+            try:
+                ask.tool_rule = tool_rules.set_rule(ask.setup_run.project, rule=rule, level="project", by=by,
+                                                    source_ask=ask)
+            except tool_rules.RuleRefused as exc:
+                raise AskRefused(str(exc)) from None
         ask.save()
-        emit("ask.answered", ask, {"run": ask.setup_run_id, "kind": ask.kind, "status": ask.status, "by": by})
+        emit("ask.answered", ask, {"run": ask.setup_run_id, "kind": ask.kind, "status": ask.status, "by": by,
+                                   **({"scope": scope, "rule": rule} if scope else {})})
     return ask
 
 
-def answer_question(ask: RunAsk, *, by: str, answers=None, reply="") -> RunAsk:
+SCOPES = ("run", "project")
+
+
+def answer_question(ask: RunAsk, *, by: str, answers=None, reply="", scope="") -> RunAsk:
+    if scope:  # questions always reach the human: nothing allows them ahead (JSW-38)
+        raise AskRefused("a question is answered each time: it takes no run or project scope")
     answers, reply = validate_answers(ask.questions, answers, reply)
     return _decide(ask.pk, "question", {"status": "answered", "answers": answers, "reply": reply}, by)
 
 
-def decide_permission(ask: RunAsk, *, by: str, allow, note="") -> RunAsk:
+def decide_permission(ask: RunAsk, *, by: str, allow, note="", scope="", rule="") -> RunAsk:
+    """Allow or deny; an allow with ``scope`` ``run`` also allows ``rule`` (the card's proposal, maybe narrowed) for
+    the rest of the run and its revisions, ``project`` for the project's runs from now on (JSW-38)."""
     if not isinstance(allow, bool):
         raise AskRefused("allow must be true or false")
+    scope = scope if isinstance(scope, str) else None
+    if scope is None or (scope and scope not in SCOPES):
+        raise AskRefused("scope must be run or project")
+    if scope and ask.kind != "permission":
+        raise AskRefused("a question is answered each time: it takes no run or project scope")
+    if scope and not allow:
+        raise AskRefused("only an allow has a scope")
+    if scope:
+        try:
+            rule = tool_rules.check(rule if isinstance(rule, str) and rule.strip() else tool_rules.propose(
+                ask.tool_name, ask.input) or ask.tool_name)
+        except tool_rules.RuleRefused as exc:
+            raise AskRefused(f"can't allow it for the {scope}: {exc}") from None
+        if tool_rules.parse(rule)[0] != ask.tool_name:
+            raise AskRefused(f"the rule is for {tool_rules.parse(rule)[0]}, and this call is {ask.tool_name}")
+    else:
+        rule = ""
     note = _clean((note or "").strip(), TEXT_MAX) if isinstance(note, str) else ""
     message = "" if allow else DENIED_MESSAGE + (f" Their note: {note}" if note else "") + DENY_SUFFIX
     return _decide(ask.pk, "permission", {"status": "allowed" if allow else "denied", "note": note,
-                                          "message": message}, by)
+                                          "message": message}, by, scope=scope, rule=rule)
 
 
 # --- expiry and the clock ------------------------------------------------------------------------
@@ -277,6 +317,23 @@ def run_waiting(run_id: int) -> bool:
 # --- reading -------------------------------------------------------------------------------------
 
 
+def allowed_by(ask: RunAsk) -> dict | None:
+    """The rule that allowed an ask without a card (``decided_by`` ``rule:<source>:<id>``), and who set it when:
+    ``{rule, source, set_by, set_at}``; None for any other ask."""
+    parts = ask.decided_by.split(":") if ask.decided_by.startswith("rule:") else []
+    if len(parts) != 3 or not parts[2].isdigit():
+        return None
+    source, ident = parts[1], int(parts[2])
+    set_by, set_at = "", None
+    if source == "run":
+        origin = RunAsk.objects.filter(pk=ident).first()
+        if origin is not None:
+            set_by, set_at = origin.decided_by.removeprefix("human:"), origin.decided_at
+    elif (row := ask.tool_rule or ToolRule.objects.filter(pk=ident).first()) is not None:
+        set_by, set_at = row.set_by, row.set_at
+    return {"rule": ask.rule, "source": source, "set_by": set_by, "set_at": set_at}
+
+
 def payload(ask: RunAsk) -> dict:
     return {
         "id": ask.pk, "kind": ask.kind, "status": ask.status, "tool_use_id": ask.tool_use_id, "tool_name": ask.tool_name,
@@ -284,6 +341,11 @@ def payload(ask: RunAsk) -> dict:
         "questions": ask.questions, "answers": ask.answers, "reply": ask.reply, "note": ask.note,
         "decided_by": ask.decided_by, "decided_at": ask.decided_at, "expires_at": ask.expires_at,
         "created": ask.created,
+        # JSW-38: what a human's allow also allowed (scope run / project, and the rule), the rule a pending permission
+        # card proposes for that, and the rule that allowed an ask with no card.
+        "scope": ask.scope, "rule": ask.rule,
+        "proposed_rule": tool_rules.propose(ask.tool_name, ask.input) if ask.kind == "permission" else "",
+        "allowed_by": allowed_by(ask),
     }
 
 
