@@ -25,7 +25,7 @@ from django.conf import settings as django_settings
 from core import conflicts, landing as landings
 from core.instances import sync_project_instances
 from core.landing import LandingError, LandingRefused, merge_check, queue_landing, refusal
-from core.models import Instance, Landing, Run
+from core.models import Instance, Landing
 from core.serializers import InstanceSerializer
 from core.setup_runs import RunRefused, queue_executor, queue_revision, run_setup
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
