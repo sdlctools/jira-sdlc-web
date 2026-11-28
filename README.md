@@ -1,4 +1,4 @@
-# jira-sdlc-web
+# jira-sdlc-web (scratch XJ-1, JSW-32 live check)
 
 The local web control plane for projects managed with the
 [jira-sdlc plugin](https://github.com/kantorv/jira-sdlc-tools): their history (commits, Jira
