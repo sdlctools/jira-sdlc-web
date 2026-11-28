@@ -147,9 +147,16 @@ def test_a_conflict_resolved_on_the_screen_is_committed_pushed_and_its_review_ru
 
     with pytest.raises(merge_screen.MergeRefused, match="still unresolved: the root: bin.dat"):
         merge_screen.save(screen, by="ada")
-    _git(wt, "checkout", "--theirs", "bin.dat")  # the binary one, resolved in the worktree as the screen says
-    _git(wt, "add", "bin.dat")
-    assert merge_screen.state(screen)["can_save"]
+    # The binary one, resolved in the worktree by the command its panel shows; the screen's next read sees it.
+    assert b["worktree"] == str(wt) and [c["choice"] for c in b["commands"]] == ["ours", "theirs"]
+    theirs = b["commands"][1]["command"]
+    assert theirs == f"cd {wt} && git checkout --theirs -- bin.dat && git add -- bin.dat"
+    subprocess.run(["bash", "-c", theirs], check=True, capture_output=True)
+    state = merge_screen.state(screen)
+    assert {f["path"]: f["resolved"] for f in state["repos"][0]["files"]} == {"a.txt": True, "bin.dat": True}
+    assert state["can_save"]
+    b = merge_screen.read_file(screen, ".", "bin.dat")
+    assert b["resolved"] and b["kind"] == "binary" and b["commands"] == []
 
     state = merge_screen.save(screen, by="ada")
     head = _out(wt, "rev-parse", "HEAD")
@@ -655,6 +662,87 @@ def test_the_kinds_the_screen_cannot_show(tmp_path):
     assert kinds == {"md.txt": "deleted", "big.txt": "too-large", "new.txt": "text", "link": "symlink", "sub": "gitlink"}
     assert sorted(merge_screen._stages(path, "new.txt")) == [2, 3]  # added on both sides: no base
     assert all(merge_screen.NOT_TEXT[k] for k in set(kinds.values()) - {"text"})  # each says why, on the screen
+
+
+def _kinds_merge(tmp_path):
+    """A merge stopped on each kind the screen sends to the worktree, under paths a shell must have quoted: a binary
+    file, one too large, modified here and deleted there (and the reverse), a symlink, a member pointer."""
+    repo = tmp_path / "r w"
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    big = ("x" * 100 + "\n") * 8000
+    files = {"logo's.bin": (b"\0base", b"\0ours", b"\0theirs"), "big file.txt": (b"base\n", b"ours\n", big.encode()),
+             "gone there.txt": (b"base\n", b"ours\n", None), "gone here.txt": (b"base\n", None, b"theirs\n")}
+    links = ("a", "b", "c")
+    pointers = ("1" * 40, "2" * 40, "3" * 40)
+    for n, name in enumerate(("base", "ours", "theirs")):
+        if name == "ours":
+            _git(repo, "switch", "-q", "-c", "ours")
+        elif name == "theirs":
+            _git(repo, "switch", "-q", "main")
+        for path, sides in files.items():
+            if sides[n] is None:
+                (repo / path).unlink()
+            else:
+                (repo / path).write_bytes(sides[n])
+        (repo / "my link").unlink(missing_ok=True)
+        (repo / "my link").symlink_to(links[n])
+        _git(repo, "add", "-A", ".")
+        _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{pointers[n]},mem ber")
+        _git(repo, *GIT, "commit", "-q", "-m", name)
+    _git(repo, "switch", "-q", "ours")
+    return repo, pointers
+
+
+@pytest.mark.parametrize("file, kind, choices", [
+    ("logo's.bin", "binary", ["ours", "theirs"]),
+    ("big file.txt", "too-large", ["ours", "theirs"]),
+    ("gone there.txt", "deleted", ["keep", "delete"]),
+    ("gone here.txt", "deleted", ["keep", "delete"]),
+    ("my link", "symlink", ["ours", "theirs"]),
+    ("mem ber", "gitlink", ["ours", "theirs"]),
+])
+def test_each_kind_gets_the_commands_that_resolve_it_in_the_worktree(tmp_path, file, kind, choices):
+    """The admin's try-out: a file the screen can't edit shows, in its panel, the command per choice. Each command,
+    pasted as is (``cd <repo> && …``, the paths quoted), resolves the file as it says."""
+    repo, pointers = _kinds_merge(tmp_path)
+    path = str(repo)
+    for choice in choices:
+        subprocess.run(["git", "-C", path, *GIT, "merge", "main"], capture_output=True)  # conflicts: exits 1
+        assert file in merge_screen.unmerged(path) and merge_screen.kind_of(path, file) == kind
+        cmds = {c["choice"]: c for c in merge_screen.commands(path, file, kind)}
+        assert list(cmds) == choices
+        cmd = cmds[choice]["command"]
+        assert cmd.startswith(f"cd '{path}' && git ")
+        done = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        assert file not in merge_screen.unmerged(path)  # resolved: the screen's next read shows it so
+        assert merge_screen.commands(path, file, kind) == []
+        staged = _out(repo, "ls-files", "-s", "--", file)
+        if choice == "delete":
+            assert staged == "" and not (repo / file).exists()
+        elif kind == "gitlink":
+            assert cmds[choice]["pointer"] == pointers[1 if choice == "ours" else 2]
+            assert staged.split()[1] == cmds[choice]["pointer"]
+        elif kind == "symlink":
+            assert (repo / file).readlink() == Path("b" if choice == "ours" else "c")
+        elif choice == "keep":
+            assert (repo / file).read_text() == ("ours\n" if file == "gone there.txt" else "theirs\n")
+        else:
+            want = {"logo's.bin": {"ours": b"\0ours", "theirs": b"\0theirs"},
+                    "big file.txt": {"ours": b"ours\n", "theirs": (("x" * 100 + "\n") * 8000).encode()}}[file][choice]
+            assert (repo / file).read_bytes() == want
+        _git(repo, "merge", "--abort")
+
+
+def test_a_kept_file_missing_from_the_worktree_is_checked_out_first(tmp_path):
+    """Keep, for a file deleted on one side that isn't in the worktree (removed by hand): its side is checked out."""
+    repo, _ = _kinds_merge(tmp_path)
+    subprocess.run(["git", "-C", str(repo), *GIT, "merge", "main"], capture_output=True)
+    (repo / "gone here.txt").unlink()
+    [keep, _rm] = merge_screen.commands(str(repo), "gone here.txt", "deleted")
+    assert keep["command"] == f"cd '{repo}' && git checkout --theirs -- 'gone here.txt' && git add -- 'gone here.txt'"
+    subprocess.run(["bash", "-c", keep["command"]], check=True, capture_output=True)
+    assert (repo / "gone here.txt").read_text() == "theirs\n" and "gone here.txt" not in merge_screen.unmerged(str(repo))
 
 
 # --- the API -----------------------------------------------------------------------------------------

@@ -23,7 +23,7 @@ import ScreenHeader from "../shared/ScreenHeader";
 import SignInHint from "../shared/SignInHint";
 import MergeFilePanel from "./MergeFilePanel";
 
-type Action = "open" | "again" | "save" | "abandon" | "gate";
+type Action = "open" | "again" | "save" | "abandon" | "gate" | "refresh";
 type Picked = { repo: string; path: string };
 const fileKey = (f: Picked) => `${f.repo}:${f.path}`;
 
@@ -75,11 +75,15 @@ export default function MergeScreenMain() {
         // its lift turns the session into its resolution review.
         await refreshConflicts(slug, id);
         setState(await getMergeScreen(slug, id));
+      } else if (action === "refresh") {
+        // Read again what the worktree has now: a file resolved there by hand (its panel's command) reads resolved.
+        setState(await getMergeScreen(slug, id));
       } else {
         setState(await mergeScreenAction(slug, id, action));
       }
       if (action === "abandon") setDrafts({});
-      setVersions((v) => Object.fromEntries(Object.keys(v).map((k) => [k, v[k] + 1])));
+      // Every file is read again, the one shown too (a file never saved has no version yet).
+      setVersions((v) => Object.fromEntries([...new Set([...Object.keys(v), ...files.map(fileKey)])].map((k) => [k, (v[k] ?? 0) + 1])));
     } catch (cause) {
       const body = cause instanceof ApiError ? (cause.body as { state?: MergeScreen } | null) : null;
       if (body?.state !== undefined) setState(body.state);
@@ -240,6 +244,8 @@ export default function MergeScreenMain() {
                   }}
                   onStepFile={stepFile}
                   version={versions[fileKey(shown)] ?? 0}
+                  onRefresh={() => void act("refresh")}
+                  refreshing={busy === "refresh"}
                   testId="merge-file"
                 />
               ) : (
@@ -262,6 +268,9 @@ export default function MergeScreenMain() {
                 {busy === "save" ? t("mergeScreen.saving") : t("mergeScreen.save")}
               </Button>
             )}
+            <Button variant="outlined" disabled={busy !== null} onClick={() => void act("refresh")} data-testid="merge-screen-refresh">
+              {busy === "refresh" ? t("mergeScreen.refreshing") : t("mergeScreen.refresh")}
+            </Button>
             <Button variant="outlined" color="error" disabled={!acts || busy !== null} onClick={() => setAbandoning(true)} data-testid="merge-screen-abandon">
               {t("mergeScreen.abandon")}
             </Button>

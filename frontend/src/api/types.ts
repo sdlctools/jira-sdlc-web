@@ -253,6 +253,22 @@ export type MergeFile = {
   theirs: string | null;
   result: string | null;
   labels: { ours: string; theirs: string };
+  /** The file's repo folder in the worktree: where `commands` run. */
+  worktree: string;
+  /** A file the screen can't edit, still unresolved: what to run in the worktree, one per choice (else empty). */
+  commands: MergeCommand[];
+};
+
+/**
+ * One way to resolve a file in the worktree (JSW-34): `cd <repo> && git …`, its paths shell-quoted. `ours` / `theirs`
+ * take that side (a member pointer's names its `pointer`); `keep` keeps the file deleted on the other side (`side` the
+ * one that changed it); `delete` removes it.
+ */
+export type MergeCommand = {
+  choice: "ours" | "theirs" | "keep" | "delete";
+  command: string;
+  pointer?: string;
+  side?: "ours" | "theirs";
 };
 
 /**

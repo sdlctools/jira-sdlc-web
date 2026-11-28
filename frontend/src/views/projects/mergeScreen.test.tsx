@@ -57,8 +57,16 @@ const open = (aResolved = false) => state({ session, repos: files(aResolved), un
 const textFile: MergeFile = {
   repo: ".", path: "a.txt", kind: "text", reason: "", resolved: false, base: "one\nshared\nend\n", ours: "one\nours line\nend\n",
   theirs: "one\ntheirs line\nend\n", result: MARKED, labels: { ours: "feature/CTA-1-a", theirs: "origin/development" },
+  worktree: "/w/worktree-CTA-1", commands: [],
 };
-const binFile: MergeFile = { ...textFile, path: "bin.dat", kind: "binary", reason: "a binary file: resolve it in the worktree", base: null, ours: null, theirs: null, result: null };
+const IN_WT = "cd /w/worktree-CTA-1 && ";
+const binFile: MergeFile = {
+  ...textFile, path: "bin.dat", kind: "binary", reason: "a binary file: resolve it in the worktree", base: null, ours: null, theirs: null, result: null,
+  commands: [
+    { choice: "ours", command: `${IN_WT}git checkout --ours -- bin.dat && git add -- bin.dat` },
+    { choice: "theirs", command: `${IN_WT}git checkout --theirs -- bin.dat && git add -- bin.dat` },
+  ],
+};
 
 function setUp(staff = true, first: MergeScreen = state()) {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
@@ -316,5 +324,102 @@ describe("the three-way merge screen (JSW-34)", () => {
     expect(screen.getByRole("textbox", { name: "שלנו: feature/CTA-1-a" })).toHaveAttribute("dir", "ltr");
     expect(screen.getByRole("button", { name: "לקחת את שניהם" })).toBeEnabled();
     await expectNoAxeViolations(screen.getByTestId("merge-screen"));
+  });
+
+  describe("a file the screen can't edit: the commands that resolve it in the worktree", () => {
+    const one = (file: Pick<MergeFile, "path" | "kind" | "reason">) =>
+      state({ session, unresolved: 1, repos: [{ repo: ".", base: "development", merging: true, waiting: false, committed: "", files: [{ ...file, resolved: false }] }] });
+    const show = (file: MergeFile) => {
+      setUp(true, one(file));
+      vi.mocked(workspace.getMergeFile).mockResolvedValue(file);
+      renderApp(PATH);
+    };
+
+    it("a binary file: the repo's folder, keep ours or theirs to copy, then Refresh reads it resolved", async () => {
+      show(binFile);
+      const user = userEvent.setup();
+      const panel = await screen.findByTestId("merge-file");
+      expect(within(panel).getByTestId("merge-file-not-text")).toHaveTextContent("a binary file: resolve it in the worktree");
+      const folder = within(panel).getByRole("textbox", { name: "The repo's folder in the worktree" });
+      expect(folder).toHaveValue("/w/worktree-CTA-1");
+      expect(folder).toHaveAttribute("dir", "ltr");
+      const ours = within(panel).getByRole("textbox", { name: "Keep ours (feature/CTA-1-a)" });
+      expect(ours).toHaveValue("cd /w/worktree-CTA-1 && git checkout --ours -- bin.dat && git add -- bin.dat");
+      expect(ours).toHaveAttribute("dir", "ltr");
+      expect(within(panel).getByRole("textbox", { name: "Keep theirs (origin/development)" })).toHaveValue(
+        "cd /w/worktree-CTA-1 && git checkout --theirs -- bin.dat && git add -- bin.dat");
+      await expectNoAxeViolations(screen.getByTestId("merge-screen"));
+
+      await user.click(within(panel).getByRole("button", { name: "Copy: Keep theirs (origin/development)" }));
+      expect(await navigator.clipboard.readText()).toBe("cd /w/worktree-CTA-1 && git checkout --theirs -- bin.dat && git add -- bin.dat");
+      expect(within(panel).getByTestId("merge-file-command-theirs-copy-state")).toHaveTextContent("Copied.");
+
+      // Run in a terminal; the panel's Refresh reads the screen and the file again, no reload.
+      const resolved = state({ ...one(binFile), unresolved: 0, can_save: true,
+        repos: [{ ...one(binFile).repos[0], files: [{ path: "bin.dat", kind: "binary", reason: binFile.reason, resolved: true }] }] });
+      vi.mocked(workspace.getMergeScreen).mockResolvedValue(resolved);
+      vi.mocked(workspace.getMergeFile).mockResolvedValue({ ...binFile, resolved: true, commands: [] });
+      vi.mocked(workspace.getMergeScreen).mockClear();
+      vi.mocked(workspace.getMergeFile).mockClear();
+      await user.click(within(panel).getByRole("button", { name: "Refresh" }));
+      expect(await screen.findByText("Resolved in the worktree.")).toBeInTheDocument();
+      expect(screen.queryByTestId("merge-file-commands")).not.toBeInTheDocument();
+      const nav = screen.getByRole("navigation", { name: "Conflicted files" });
+      expect(within(nav).getByRole("button", { name: /bin\.dat/ })).toHaveTextContent("resolved");
+      expect(screen.getByRole("button", { name: "Save the merge and push" })).toBeEnabled();
+      expect(workspace.getMergeScreen).toHaveBeenCalledTimes(1);
+      expect(workspace.getMergeFile).toHaveBeenCalledTimes(1);
+    });
+
+    it("the screen's own Refresh reads the shown file again too", async () => {
+      show(binFile);
+      await screen.findByTestId("merge-file-commands");
+      vi.mocked(workspace.getMergeFile).mockResolvedValue({ ...binFile, resolved: true, commands: [] });
+      await userEvent.click(screen.getByTestId("merge-screen-refresh"));
+      expect(await screen.findByText("Resolved in the worktree.")).toBeInTheDocument();
+    });
+
+    it("a file deleted on one side: keep it, as the side that changed it, or delete it", async () => {
+      show({ ...binFile, path: "gone.txt", kind: "deleted", reason: "deleted on one side and changed on the other", commands: [
+        { choice: "keep", side: "ours", command: `${IN_WT}git add -- gone.txt` },
+        { choice: "delete", command: `${IN_WT}git rm -q -- gone.txt` },
+      ] });
+      const panel = await screen.findByTestId("merge-file");
+      expect(await within(panel).findByRole("textbox", { name: "Keep the file, as feature/CTA-1-a changed it" })).toHaveValue(`${IN_WT}git add -- gone.txt`);
+      expect(within(panel).getByRole("textbox", { name: "Delete it" })).toHaveValue(`${IN_WT}git rm -q -- gone.txt`);
+    });
+
+    it("a member pointer: take ours or theirs, each naming its pointer; a symlink and a too-large file: ours or theirs", async () => {
+      const sha = (c: string) => c.repeat(40);
+      show({ ...binFile, path: "lib", kind: "gitlink", reason: "a member pointer", commands: [
+        { choice: "ours", pointer: sha("a"), command: `${IN_WT}git update-index --cacheinfo 160000 ${sha("a")} lib` },
+        { choice: "theirs", pointer: sha("b"), command: `${IN_WT}git update-index --cacheinfo 160000 ${sha("b")} lib` },
+      ] });
+      const panel = await screen.findByTestId("merge-file");
+      expect(await within(panel).findByRole("textbox", { name: "Take ours: the pointer aaaaaaaaaaaa (feature/CTA-1-a)" }))
+        .toHaveValue(`${IN_WT}git update-index --cacheinfo 160000 ${sha("a")} lib`);
+      expect(within(panel).getByRole("textbox", { name: "Take theirs: the pointer bbbbbbbbbbbb (origin/development)" })).toBeInTheDocument();
+    });
+
+    it.each([["symlink", "A symbolic link"], ["too-large", "Too large to show"]] as const)("a %s: keep ours or theirs", async (kind, title) => {
+      show({ ...binFile, path: "x", kind, reason: "resolve it in the worktree" });
+      const panel = await screen.findByTestId("merge-file");
+      expect(await within(panel).findByText(title)).toBeInTheDocument();
+      expect(within(panel).getByRole("textbox", { name: "Keep ours (feature/CTA-1-a)" })).toBeInTheDocument();
+      expect(within(panel).getByRole("textbox", { name: "Keep theirs (origin/development)" })).toBeInTheDocument();
+    });
+
+    it("in Hebrew: the choices in Hebrew, the commands and the folder left to right", async () => {
+      await i18n.changeLanguage("he");
+      show(binFile);
+      const panel = await screen.findByTestId("merge-file");
+      expect(await within(panel).findByText("הריצו אחת מהפקודות האלה בטרמינל, ואז רעננו: הקובץ יופיע כפתור.")).toBeInTheDocument();
+      expect(within(panel).getByRole("textbox", { name: "תיקיית המאגר בעץ העבודה" })).toHaveAttribute("dir", "ltr");
+      const ours = within(panel).getByRole("textbox", { name: "להשאיר את שלנו (feature/CTA-1-a)" });
+      expect(ours).toHaveAttribute("dir", "ltr");
+      expect(within(panel).getByRole("button", { name: "העתקה: להשאיר את שלהם (origin/development)" })).toBeInTheDocument();
+      expect(within(panel).getByRole("button", { name: "רענון" })).toBeInTheDocument();
+      await expectNoAxeViolations(screen.getByTestId("merge-screen"));
+    });
   });
 });

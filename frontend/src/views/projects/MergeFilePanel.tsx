@@ -8,9 +8,10 @@ import { isolateHistory } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 
 import { refusalText } from "../../api/client";
-import type { MergeFile, MergeScreen } from "../../api/types";
+import type { MergeCommand, MergeFile, MergeScreen } from "../../api/types";
 import { getMergeFile, saveMergeFile } from "../../api/workspace";
 import { InlineAlert } from "../../design-system/components/feedback";
+import { CopyField } from "../../design-system/components/forms";
 import { LoadingLine } from "../../design-system/components/states";
 import { useLoad } from "../shared/useLoad";
 import MergeCodeEditor from "./MergeCodeEditor";
@@ -32,8 +33,11 @@ type Props = {
   onSaved: (state: MergeScreen) => void;
   /** Move to the next (`1`) or the previous (`-1`) file. */
   onStepFile: (step: 1 | -1) => void;
-  /** Bumped when the file changed on the server (a save): it is read again. */
+  /** Bumped when the file changed on the server (a save, a refresh): it is read again. */
   version: number;
+  /** Read the screen and its files again: a file resolved in the worktree by hand then reads resolved. */
+  onRefresh: () => void;
+  refreshing: boolean;
   testId: string;
 };
 
@@ -45,14 +49,15 @@ const ROWS = 12;
  * both, by its buttons or the keyboard (in the result: Alt+↓/↑ the next or previous hunk, Ctrl+Alt+1/2/3 take ours, theirs,
  * both; Alt+PageDown/PageUp the next or previous file; Ctrl+S saves the file). Saving writes the result to the worktree
  * and stages it; the server refuses one that still has a marker. A file the screen can't show (binary, a member
- * pointer, a symlink, deleted on one side, too large) says why and points to the worktree. A file whose repo's merge is
+ * pointer, a symlink, deleted on one side, too large) says why, gives the repo's folder in the worktree and, per
+ * sensible choice, the command that resolves it there (`cd <repo> && git …`, to copy); Refresh then reads it resolved. A file whose repo's merge is
  * committed already (a member saved while the next one conflicts, or a push that failed) is shown read only.
  *
  * Each pane is a CodeMirror 6 editor (`MergeCodeEditor`: line numbers, undo, search, the lines that differ from the
  * base marked), the three sides read only; the code stays left to right on a Hebrew page. The hunk actions work on the
  * editor's text, each take one change its undo reverts.
  */
-export default function MergeFilePanel({ slug, instanceId, repo, path, acts: staff, merging, draft, onDraft, onSaved, onStepFile, version, testId }: Props) {
+export default function MergeFilePanel({ slug, instanceId, repo, path, acts: staff, merging, draft, onDraft, onSaved, onStepFile, version, onRefresh, refreshing, testId }: Props) {
   const { t } = useTranslation();
   const loaded = useLoad<MergeFile>(() => getMergeFile(slug, instanceId, repo, path), `${repo}:${path}:${version}`);
   const file = loaded.data;
@@ -73,10 +78,44 @@ export default function MergeFilePanel({ slug, instanceId, repo, path, acts: sta
     );
   }
   if (file.kind !== "text") {
+    /** A choice's words: the side it keeps, by its branch; a member pointer's take names the pointer. */
+    const label = (c: MergeCommand) => {
+      const side = c.choice === "keep" ? c.side : c.choice === "delete" ? undefined : c.choice;
+      const branch = side === undefined ? "" : file.labels[side];
+      return c.pointer !== undefined && side !== undefined
+        ? t(`mergeScreen.pointer.${side}`, { sha: c.pointer.slice(0, 12), branch })
+        : t(`mergeScreen.choice.${c.choice}`, { branch });
+    };
+    const copyWords = { copyLabel: t("mergeScreen.copy"), copiedLabel: t("mergeScreen.copied"), failedLabel: t("mergeScreen.copyFailed") };
     return (
-      <InlineAlert severity="warning" title={t(`mergeScreen.kind.${file.kind}`)} testId={`${testId}-not-text`}>
-        <span dir="auto">{file.reason}</span>
-      </InlineAlert>
+      <Stack sx={{ gap: 1.5 }} data-testid={testId}>
+        <Typography variant="subtitle1" component="h3" data-testid={`${testId}-title`}>
+          <span dir="ltr">{repo === "." ? path : `${repo}/${path}`}</span>
+        </Typography>
+        {file.resolved ? (
+          <InlineAlert severity="success" title={t(`mergeScreen.kind.${file.kind}`)} testId={`${testId}-not-text`}>
+            {t("mergeScreen.resolvedInWorktree")}
+          </InlineAlert>
+        ) : (
+          <InlineAlert severity="warning" title={t(`mergeScreen.kind.${file.kind}`)} testId={`${testId}-not-text`}>
+            <span dir="auto">{file.reason}</span>
+          </InlineAlert>
+        )}
+        <CopyField label={t("mergeScreen.repoFolder")} value={file.worktree} maxRows={2} {...copyWords} testId={`${testId}-folder`} />
+        {!file.resolved && file.commands.length > 0 && (
+          <Stack sx={{ gap: 1 }} data-testid={`${testId}-commands`}>
+            <Typography variant="body2">{t("mergeScreen.inTerminal")}</Typography>
+            {file.commands.map((c) => (
+              <CopyField key={c.choice} label={label(c)} value={c.command} maxRows={4} {...copyWords} testId={`${testId}-command-${c.choice}`} />
+            ))}
+          </Stack>
+        )}
+        <Box>
+          <Button variant="outlined" disabled={refreshing} onClick={onRefresh} data-testid={`${testId}-refresh`}>
+            {refreshing ? t("mergeScreen.refreshing") : t("mergeScreen.refresh")}
+          </Button>
+        </Box>
+      </Stack>
     );
   }
 

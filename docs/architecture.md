@@ -219,8 +219,12 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   Ctrl+Alt+1/2/3 the takes (not Alt+1/2/3: Chrome and Firefox switch tabs with it on Linux), Alt+PageDown/PageUp
   files, Ctrl+S save the file), and the code stays left to right on a
   Hebrew page. Saving a file writes it and stages it (`git add`); one with a marker left is refused. A binary file, a
-  member pointer, a symlink, a file deleted on one side or one over 512 KB isn't shown: the screen says so and points
-  to the worktree, and git's own reading (unmerged or not) is what counts. **Save the merge and push** commits each
+  member pointer, a symlink, a file deleted on one side or one over 512 KB isn't shown: the screen says so, gives the
+  repo's folder in the worktree and, to copy, the command per sensible choice (`cd <repo> && git …`, its paths
+  shell-quoted: a binary, too-large or symlink file keeps ours or theirs, `git checkout --ours|--theirs` then `git add`;
+  a file deleted on one side is kept, `git add`, or deleted, `git rm`; a member pointer takes ours's or theirs's,
+  `git update-index --cacheinfo 160000 <sha> <path>`, its member's checkout untouched). git's own reading (unmerged or
+  not) is what counts: the screen's Refresh reads it again. **Save the merge and push** commits each
   repo's merge (members first; its message names the user and the screen, says per file what was kept (ours, theirs,
   or an edit) for the resolution review, and carries no `Conflict-Resolved:`
   trailer, so `repos.sh resolutions` reads it as `by=hand`), runs `sync` again while a member conflicted (the next

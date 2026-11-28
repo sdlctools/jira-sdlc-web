@@ -14,7 +14,7 @@ abandoned. Meanwhile no run, landing, wipe or agent resolution starts in the wor
 | step | what runs in the worktree | the session |
 | -- | -- | -- |
 | **open** (``open_screen``) | the merge, the executor's way: ``repos.sh sync`` for members (it commits the clean ones and stops at the first conflict), ``git merge --no-ff --no-commit origin/<base>`` in the root; only in the repos the conflict rows name. Refused with uncommitted changes, or commits on the branch not pushed yet (the save would push them) | ``screen.heads``: each conflicting repo's and every member's HEAD before, to abandon to (Merge again: the pushed heads); ``screen.repos``: each repo's base and conflicted files |
-| **a file** (``read_file``, ``write_file``) | ``git ls-files -u`` and ``git cat-file`` read the stages (``:1:`` base, ``:2:`` ours, ``:3:`` theirs); the result is written to the file and staged (``git add``). A binary file, a member pointer, a symlink, a file deleted on one side or one too large is refused: the screen says so and points to the worktree; so is a write into a repo whose merge is committed (its files read only) | |
+| **a file** (``read_file``, ``write_file``) | ``git ls-files -u`` and ``git cat-file`` read the stages (``:1:`` base, ``:2:`` ours, ``:3:`` theirs); the result is written to the file and staged (``git add``). A binary file, a member pointer, a symlink, a file deleted on one side or one too large is refused: the screen says so and gives the command per choice that resolves it in the worktree (``commands``); so is a write into a repo whose merge is committed (its files read only) | |
 | **save** (``save``) | each repo mid-merge is committed once nothing in it is unmerged, then ``repos.sh sync`` again while a member conflicted (the next member may conflict: the screen shows it), then ``repos.sh push`` (members first, the root last), then the gate | ``screen.pushed``; the gate's lift (``resolutions.gate_moved``, or ``lift_pushed`` when it lifted mid-merge) moves it to ``reviewing`` |
 | **abandon** (``abandon``) | ``git merge --abort`` in each repo mid-merge, and the commits the session made and didn't push are reset (``git reset --keep`` to ``screen.heads``), except in a repo whose HEAD a fetch finds on ``origin/<branch>`` (a push that stopped after the members): kept, and named in the error | ``abandoned`` |
 
@@ -28,6 +28,7 @@ from __future__ import annotations
 import fcntl
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -153,6 +154,41 @@ def kind_of(path: str, file: str) -> str:
         if kind != "text":
             return kind
     return "text"
+
+
+def _cmd(path: str, *steps: list[str]) -> str:
+    """``cd <repo> && <step> && …``: each word shell-quoted, so it pastes into a terminal as is."""
+    return " && ".join(shlex.join(step) for step in (["cd", path], *steps))
+
+
+def commands(path: str, file: str, kind: str) -> list[dict]:
+    """What the user runs in the worktree for a file the screen can't edit: one ``{"choice", "command"}`` per sensible
+    choice (``ours`` / ``theirs`` / ``keep`` / ``delete``; a member pointer's take also names its ``pointer``), each
+    command ``cd <repo> && …`` with its path quoted. Empty once git reads the file resolved."""
+    stages = _stages(path, file)
+    if kind == "text" or not stages:
+        return []
+    sides = [(name, stages[n]) for name, n in (("ours", 2), ("theirs", 3)) if n in stages]
+
+    def take(side: str) -> tuple[list[str], list[str]]:
+        return ["git", "checkout", f"--{side}", "--", file], ["git", "add", "--", file]
+
+    out = []
+    if kind == "deleted" and len(sides) == 1:  # the side that changed it: keep the file, or take the other's deletion
+        name, _ = sides[0]
+        keep = (["git", "add", "--", file],) if os.path.lexists(os.path.join(path, file)) else take(name)
+        out.append({"choice": "keep", "side": name, "command": _cmd(path, *keep)})
+    else:
+        for name, (mode, sha) in sides:
+            if kind == "gitlink" and mode == "160000":  # the pointer itself: no checkout of the member moves
+                out.append({"choice": name, "pointer": sha,
+                            "command": _cmd(path, ["git", "update-index", "--cacheinfo", "160000", sha, file])})
+            else:
+                out.append({"choice": name, "command": _cmd(path, *take(name))})
+    if kind == "deleted" or len(sides) < 2:
+        rm = ["git", "rm", "-q", "--cached", "--", file] if kind == "gitlink" else ["git", "rm", "-q", "--", file]
+        out.append({"choice": "delete", "command": _cmd(path, rm)})
+    return out
 
 
 # --- the session ------------------------------------------------------------------------------------
@@ -406,8 +442,10 @@ def read_file(instance: Instance, repo: str, file: str) -> dict:
     kind = entry["files"][file] if resolved else kind_of(path, file)
     out = {"repo": repo, "path": file, "kind": kind, "reason": NOT_TEXT.get(kind, ""), "resolved": resolved,
            "base": None, "ours": None, "theirs": None, "result": None,
-           "labels": {"ours": instance.branch, "theirs": f"origin/{entry.get('base') or ''}"}}
+           "labels": {"ours": instance.branch, "theirs": f"origin/{entry.get('base') or ''}"},
+           "worktree": path, "commands": []}
     if kind != "text":
+        out["commands"] = commands(path, file, kind)
         return out
     if resolved:  # staged already: the stages are gone, so read the merge's own commits (its parents, once committed)
         ours, theirs = ("HEAD", "MERGE_HEAD") if mid_merge(path) or not entry.get("committed") else \
