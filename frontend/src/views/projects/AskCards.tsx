@@ -165,10 +165,16 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
   const { t } = useTranslation();
   const mono = useTheme().typography.fontFamilyMonospace;
   const [note, setNote] = useState("");
+  // The rule "allow for this run / project" sets (JSW-38): the card's proposal, which the human can narrow.
+  const [rule, setRule] = useState(ask.proposed_rule);
   const { busy, error, send } = useSend(onAnswer, ask);
+  const ruled = ask.proposed_rule !== "";
+  // Bash (the user's decision, 2026-11-28): Allow once, Allow for this run by the exact command, or Deny; its rule
+  // can't be edited and there is no project rule (a prefix leaks: git, npm, sed, tar, rsync … run other commands).
+  const bash = ask.tool_name === "Bash";
   return (
     <CardFrame title={t("setup.asks.permissionTitle", { tool: ask.tool_name })} testId={testId}>
-      <Typography variant="body2" sx={{ mb: 1 }}>{t("setup.asks.permissionIntro")}</Typography>
+      <Typography variant="body2" sx={{ mb: 1 }}>{t(bash ? "setup.asks.bashIntro" : "setup.asks.permissionIntro")}</Typography>
       <Box
         component="pre"
         dir="ltr"
@@ -186,10 +192,37 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
       {staff ? (
         <Stack sx={{ gap: 1.5 }}>
           <TextInputField label={t("setup.asks.note")} value={note} onChange={setNote} disabled={busy} dir="auto" testId={`${testId}-note`} />
-          <Stack direction="row" sx={{ gap: 1 }}>
+          {ruled && !bash && (
+            <TextInputField
+              label={t("setup.asks.rule")}
+              helperText={t("setup.asks.ruleHelp")}
+              value={rule}
+              onChange={setRule}
+              disabled={busy}
+              dir="ltr"
+              monospace
+              testId={`${testId}-rule`}
+            />
+          )}
+          {ruled && ask.proposed_rule_runs_code && (
+            <Typography variant="body2" sx={{ color: "warning.main" }} data-testid={`${testId}-runs-code`}>
+              {t("setup.asks.runsCode")}
+            </Typography>
+          )}
+          <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
             <Button variant="contained" disabled={busy} onClick={() => void send({ allow: true, note })} data-testid={`${testId}-allow`}>
               {t("setup.asks.allow")}
             </Button>
+            {ruled && (
+              <Button variant="outlined" disabled={busy || rule.trim() === ""} onClick={() => void send(bash ? { allow: true, note, scope: "run" } : { allow: true, note, scope: "run", rule })} data-testid={`${testId}-allow-run`}>
+                {t("setup.asks.allowRun")}
+              </Button>
+            )}
+            {ruled && !bash && (
+              <Button variant="outlined" disabled={busy || rule.trim() === ""} onClick={() => void send({ allow: true, note, scope: "project", rule })} data-testid={`${testId}-allow-project`}>
+                {t("setup.asks.allowProject")}
+              </Button>
+            )}
             <Button variant="outlined" color="error" disabled={busy} onClick={() => void send({ allow: false, note })} data-testid={`${testId}-deny`}>
               {t("setup.asks.deny")}
             </Button>
@@ -204,13 +237,19 @@ function PermissionCard({ ask, staff, onAnswer, testId }: { ask: RunAsk; staff: 
 
 /** A decided ask in a word or a list: drawn in the step's list, or under its tool call in the transcript. */
 export function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const who = ask.decided_by.startsWith("human:") ? ask.decided_by.slice("human:".length) : "";
+  const when = (v: string | null) => (v === null ? "" : new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)));
   let what: string;
   if (ask.status === "expired") {
     what = t(ask.kind === "question" ? "setup.asks.expiredQuestion" : "setup.asks.expiredPermission", { why: ask.decided_by });
+  } else if (ask.kind === "permission" && ask.allowed_by !== null) {
+    // No card: a rule a human set allowed it (JSW-38). Say which, and who set it when, so the human sees what ran.
+    const by = ask.allowed_by;
+    what = t(`setup.asks.allowedByRule.${by.source}`, { tool: ask.tool_name, rule: by.rule, who: by.set_by, when: when(by.set_at) });
   } else if (ask.kind === "permission") {
     what = t(ask.status === "allowed" ? "setup.asks.allowedBy" : "setup.asks.deniedBy", { tool: ask.tool_name, who })
+      + (ask.scope !== "" ? ` · ${t(`setup.asks.scoped.${ask.scope}`, { rule: ask.rule })}` : "")
       + (ask.note !== "" ? ` · ${ask.note}` : "");
   } else {
     // One line per question, named by its short header (the card showed the full text).

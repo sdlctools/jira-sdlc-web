@@ -426,6 +426,10 @@ ALLOWED = {
     ("put", "ProjectViewSet.profiles"): "a project's default profiles: rows in the instance's own database",
     ("post", "ProjectViewSet.grants"): "a grant: a row in the instance's own database; what it starts is guarded itself",
     ("post", "ProjectViewSet.grant_clear"): "clears a grant: a row in the instance's own database",
+    # JSW-38: a project's allowed tools and the prices: rows in the instance's own database, read by the runs it queues.
+    ("post", "ProjectViewSet.tool_rules"): "a tool rule: a row in the instance's own database",
+    ("post", "ProjectViewSet.tool_rule_clear"): "clears a tool rule: a row in the instance's own database",
+    ("put", "PricesView.put"): "the prices and K: rows in the instance's own database",
     ("post", "ProfilesView.post"): "a new profile: a row in the instance's own database",
     ("patch", "ProfileView.patch"): "a profile's edit: a row in the instance's own database",
     ("post", "LoginView.post"): "signs in to the instance's own sessions",

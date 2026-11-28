@@ -182,6 +182,49 @@ export type SetupRun = {
   /** The model and effort its profile said when it was queued ("" = the CLI's default): what it ran with. */
   model: string;
   effort: string;
+  /** The `--allowedTools` it was queued with (JSW-38): the fixed ones, then its project's and issue's rules, and a
+   * revision's chain's "for this run" rules (`id`: the rule's row, or the ask that set a run rule). */
+  allowed_tools: AllowedTool[];
+  /** What this run itself cost, as reported: a revision's total less the run it resumed; null = unknown. */
+  own_cost_usd: number | null;
+  /** The session's running total, as Claude Code reports it (`cost_usd`). */
+  session_cost_usd: number | null;
+  /** Its cost from its own tokens at the Prices table's rates; null without prices or a stream. */
+  tokens_cost_usd: number | null;
+  /** A revision whose first request read less than half its session from the cache; null = not a revision, or unmeasured. */
+  cache_missed: boolean | null;
+  /** Resume or start fresh: what each would cost (a finished executor or reviewer run with a session); null otherwise. */
+  followup: Followup | null;
+};
+
+export type AllowedTool = { rule: string; source: "fixed" | "project" | "issue" | "run"; id: number | null };
+
+/** Dollars, API-equivalent, from the run's own tokens (`core/run_costs.py`). */
+export type FollowupEstimates = {
+  resume: { first_warm: number; first_cold: number; per_turn: number };
+  fresh: { first: number; rediscovery: number; rediscovery_turns: number; per_turn: number; context: number };
+};
+
+export type Followup = {
+  /** Its stream was read; `why` says why not. */
+  measured: boolean;
+  why: string;
+  model: string;
+  /** The Prices table has its model: without it, no estimate (never $0). */
+  priced: boolean;
+  /** The session's size, in tokens: the last request's input + cache read + cache write. */
+  context: number | null;
+  turns: number | null;
+  last_request_at: string | null;
+  /** Where the last request's time came from: `stream` (its timestamp) or `finished` (the run's end). */
+  last_request_source: "stream" | "finished" | "";
+  /** The cache is warm until then (the last request + 60 min). */
+  warm_until: string | null;
+  estimates: FollowupEstimates | null;
+  /** K: dollars per 1% of the 5-hour window; null = dollars only. */
+  window_k_usd: number | null;
+  /** The badge's session sizes (Settings → Prices): a short fix (and the measured default) and a long one resume up to. */
+  resume_limits: { short: number; long: number };
 };
 
 /** One of `AskUserQuestion`'s questions, normalized by the server (`q1`…). */
@@ -207,9 +250,20 @@ export type RunAsk = {
   decided_at: string | null;
   expires_at: string | null;
   created: string;
+  /** What a human's allow also allowed (JSW-38): the rest of the run (`run`), or the project's runs (`project`). */
+  scope: "" | "run" | "project";
+  /** The rule that allow set, or the one that allowed it with no card. */
+  rule: string;
+  /** The rule a pending permission card offers to allow for the run or the project; "" when none fits the call. */
+  proposed_rule: string;
+  /** That rule is for a build or test command or a script: it would run whatever code the run has written. */
+  proposed_rule_runs_code: boolean;
+  /** The rule that allowed it with no card, and who set it when; null for a card. */
+  allowed_by: { rule: string; source: "run" | "project" | "issue"; set_by: string; set_at: string | null } | null;
 };
 
-export type AskDecision = { answers: AskAnswer[] } | { allow: boolean; note: string };
+export type AskScope = "run" | "project";
+export type AskDecision = { answers: AskAnswer[] } | { allow: boolean; note: string; scope?: AskScope; rule?: string };
 
 export type SetupRuns = Record<SetupRunKind, SetupRun | null> & { history: SetupRun[] };
 

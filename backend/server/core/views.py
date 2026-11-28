@@ -14,6 +14,8 @@ session (``auth_views.staff_required_response``): onboarding's are in ``setup_vi
 | ``POST projects/<slug>/instances/<id>/resolution/`` ``{action: "agent" \| "review", for_issue?}`` | staff | the merge-conflict card (JSW-33): let the agent resolve the pause (``for_issue``: and set the issue's grant), or review a resolution that wasn't approved again: 201 with the card, 409 with the reason |
 | ``GET/POST projects/<slug>/grants/`` ``?issue=<KEY>`` / ``{scope, level, issue_key?, allow, expires_at?}`` | anyone / staff | the project's grants (and the issue's), what resolves, the history; set one (JSW-33): 201, 400 with the reason |
 | ``POST projects/<slug>/grants/<id>/clear/`` | staff | clear a grant (kept for the record): 200, or 409 when it was cleared already |
+| ``GET/POST projects/<slug>/tool-rules/`` ``?issue=<KEY>`` / ``{rule, level, issue_key?, allow}`` | anyone / staff | the tools its runs may use beyond the fixed ones (JSW-38): the project's rules, the issue's, what is in force, the history; set one: 201, 400 with the reason |
+| ``POST projects/<slug>/tool-rules/<id>/clear/`` | staff | clear a rule (kept for the record): 200, or 409 when it was cleared already |
 | ``GET/POST projects/<slug>/assigner/`` ``{request, profile?}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
@@ -37,7 +39,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Commit, Conversation, Event, Grant, Instance, InstanceOp, JiraIssue, Landing, Project
+from .models import Commit, Conversation, Event, Grant, Instance, InstanceOp, JiraIssue, Landing, Project, ToolRule
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .backlog_views import ProjectBacklogActions
@@ -45,7 +47,7 @@ from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
-from . import conflicts, grants, merge_screen, resolutions
+from . import conflicts, grants, merge_screen, resolutions, tool_rules
 from .issue_work import active_issues, issue_work
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
@@ -328,6 +330,36 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         except grants.GrantRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response({"grant": grants.payload(grant), **grants.grants_payload(project, grant.issue_key)})
+
+    @action(detail=True, methods=["get", "post"], url_path="tool-rules", authentication_classes=[SessionAuthentication])
+    def tool_rules(self, request, slug=None):
+        project = self.get_object()
+        if request.method == "GET":
+            return Response(tool_rules.rules_payload(project, str(request.query_params.get("issue") or "")))
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            row = tool_rules.set_rule(project, rule=body.get("rule"), level=str(body.get("level") or ""),
+                                      issue_key=str(body.get("issue_key") or ""), allow=body.get("allow", True),
+                                      by=request.user.get_username())
+        except tool_rules.RuleRefused as exc:
+            return Response({"error": str(exc)}, status=400)
+        return Response({"tool_rule": tool_rules.payload(row), **tool_rules.rules_payload(project, row.issue_key)},
+                        status=201)
+
+    @action(detail=True, methods=["post"], url_path=r"tool-rules/(?P<rule_id>[0-9]+)/clear",
+            authentication_classes=[SessionAuthentication])
+    def tool_rule_clear(self, request, slug=None, rule_id=None):
+        project = self.get_object()
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        row = get_object_or_404(ToolRule, project=project, pk=rule_id)
+        try:
+            row = tool_rules.clear_rule(row, by=request.user.get_username())
+        except tool_rules.RuleRefused as exc:
+            return Response({"error": str(exc)}, status=409)
+        return Response({"tool_rule": tool_rules.payload(row), **tool_rules.rules_payload(project, row.issue_key)})
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/landings",
             authentication_classes=[SessionAuthentication])

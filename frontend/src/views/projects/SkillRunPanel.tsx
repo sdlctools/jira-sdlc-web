@@ -7,6 +7,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import EditNoteRoundedIcon from "@mui/icons-material/EditNoteRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import type { ProfileRole } from "../../api/profiles";
@@ -18,7 +19,9 @@ import InstanceCopyHint from "../shared/InstanceCopyHint";
 import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
-import RunProfileField, { RunCostText, RunProfileText } from "./RunProfileField";
+import FollowupChoice from "./FollowupChoice";
+import { freshNote } from "./followup";
+import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
 import { useRun, type RunSource } from "./useSetupRun";
 
 const RUN_STATE: Record<SetupRun["status"], StateBadgeState> = {
@@ -125,6 +128,15 @@ export default function SkillRunPanel({
     revise: !readOnly && !live && run !== null && run.revisable,
     start: !readOnly && !live && startable,
   };
+  // Resume or start fresh (JSW-38): an executor's or reviewer's finished run offers both, with what each costs.
+  const followup = offers.revise && run !== null && run.followup !== undefined ? run.followup : null;
+  const fresh = followup !== null && offers.start && run !== null && (run.kind === "executor" || run.kind === "reviewer");
+  const startFresh = (findings: string) => {
+    if (run === null) return;
+    setNote(findings.trim() === "" ? "" : freshNote(run.id, findings));
+    setRevising(false);
+    setAsking(true);
+  };
   const copied = (copy?.reason ?? "") !== "";
   const off = !staff || busy || copied;
 
@@ -156,6 +168,20 @@ export default function SkillRunPanel({
             {texts.revise}
           </Button>
         )}
+        {fresh && run !== null && (
+          <Box component="span" title={why || undefined}>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<RestartAltRoundedIcon />}
+              onClick={() => startFresh(run.kind === "reviewer" ? run.marker : "")}
+              disabled={off || why !== ""}
+              data-testid={`${testId}-fresh`}
+            >
+              {t("followup.startFresh")}
+            </Button>
+          </Box>
+        )}
         {offers.start && (
           <Box component="span" title={why || undefined}>
             <Button size="small" variant="outlined" startIcon={<PlayArrowRoundedIcon />} onClick={() => setAsking(true)} disabled={off || why !== ""} data-testid={`${testId}-run`}>
@@ -186,11 +212,19 @@ export default function SkillRunPanel({
               : run.status === "queued" || run.status === "running" ? t(`setup.runs.live.${run.status}`) : t("setup.runs.ending")}
             {run.requested_by !== "" && ` · ${t("setup.runs.by", { who: run.requested_by })}`}
             {" · "}<RunProfileText run={run} testId={`${testId}-profile`} />
-            {run.cost_usd !== null && <> · <RunCostText cost={run.cost_usd} /></>}
+            <RunCostLine run={run} testId={`${testId}-cost`} />
           </Typography>
           {run.revises !== null && (
-            <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
+            <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
+              {run.cache_missed === true && (
+                <Box component="span" title={t("followup.cacheMissedHelp")}>
+                  <StateBadge state="failed" label={t("followup.cacheMissed")} size="small" testId={`${testId}-cache-missed`} />
+                </Box>
+              )}
+            </Stack>
           )}
+          <RunAllowedTools run={run} testId={`${testId}-allowed`} />
           {run.note !== "" && run.revises === null && renderNote !== undefined && (
             <Box data-testid={`${testId}-note`}>{renderNote(run.note, `${testId}-note-text`)}</Box>
           )}
@@ -200,6 +234,7 @@ export default function SkillRunPanel({
             </Typography>
           )}
           {result?.(run)}
+          {followup !== null && <FollowupChoice runId={run.id} followup={followup} testId={`${testId}-followup`} />}
           {run.pr_url !== "" && (
             <Typography variant="body2" data-testid={`${testId}-pr`}>
               {t("setup.runs.pr")}{" "}
@@ -271,6 +306,23 @@ export default function SkillRunPanel({
       >
         <Typography variant="body2" sx={{ mb: 2 }}>{texts.reviseIntro}</Typography>
         <TextInputField label={texts.changesLabel} value={changes} onChange={setChanges} multiline rows={4} dir="auto" testId={`${testId}-changes-input`} />
+        {fresh && (
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t("followup.freshInstead")}</Typography>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<RestartAltRoundedIcon />}
+              onClick={() => {
+                startFresh(changes);
+                setChanges("");
+              }}
+              data-testid={`${testId}-fresh-instead`}
+            >
+              {t("followup.startFreshWith")}
+            </Button>
+          </Box>
+        )}
       </FormDialog>
       <ConfirmDialog
         open={stopping}

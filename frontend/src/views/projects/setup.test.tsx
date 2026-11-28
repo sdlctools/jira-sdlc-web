@@ -61,6 +61,7 @@ import { grant, grantsPayload } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
 import { CHECK_POLL_MS } from "./SetupChecklist";
 import { ACTION_POLL_MS } from "./useSetupAction";
+import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
 
 const STAFF: authApi.Session = { authenticated: true, username: "ada", is_staff: true, instance: null, own: null };
 const ANON = { authenticated: false, username: "", is_staff: false, instance: null, own: null };
@@ -550,7 +551,7 @@ describe("the workflow trial (jst-install 3d)", () => {
 const run = (over: Partial<SetupRun> = {}): SetupRun => ({
   id: 41, kind: "survey", status: "running", requested_by: "ada", note: "", created: "2026-11-25T09:00:00Z",
   started: "2026-11-25T09:00:02Z", finished: null, session_id: "1b2c", exit_code: null, outcome: "", marker: "", pr_url: "",
-  cost_usd: null, error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "", instance: null, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...over,
+  cost_usd: null, error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "", instance: null, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...RUN_DEFAULTS, ...over,
 });
 
 const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100, asks: RunAsk[] = []): RunStream => ({
@@ -559,7 +560,7 @@ const stream = (r: SetupRun, entries: RunStream["entries"], offset = 100, asks: 
 
 const ask = (over: Partial<RunAsk> = {}): RunAsk => ({
   id: 5, kind: "question", status: "pending", tool_use_id: "toolu_q", tool_name: "AskUserQuestion", input: {}, answers: [], reply: "", note: "",
-  decided_by: "", decided_at: null, expires_at: "2026-11-25T10:00:00Z", created: "2026-11-25T09:00:00Z",
+  decided_by: "", decided_at: null, expires_at: "2026-11-25T10:00:00Z", created: "2026-11-25T09:00:00Z", ...ASK_DEFAULTS,
   questions: [
     { id: "q1", header: "Ports", question: "Which port layout?", multi: false, options: [
       { label: "One block (Recommended)", description: "24000 + 3N" }, { label: "Keep the old bases", description: "" }] },

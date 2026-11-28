@@ -16,7 +16,7 @@
 | ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, the next offset, the run and its asks |
 | ``GET projects/<slug>/setup/document/`` | anyone | the survey's ``.jst/STACK.md`` as its PR has it, and where it was read (slice 4c) |
 | ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note}`` | staff | ask for changes: a run that resumes this one's session (slice 4c) |
-| ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}``; decide a permission ``{allow, note?}`` (slice 4b) |
+| ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}``; decide a permission ``{allow, note?, scope?, rule?}`` (slice 4b; ``scope`` ``run`` / ``project``, JSW-38) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 | ``projects/<slug>/runs/<id>/stream/``, ``…/cancel/``, ``…/revise/``, ``…/asks/<ask>/answer/`` | as above | the same, for any run of the project: an executor's too (slice 6a) |
 
@@ -321,12 +321,15 @@ class ProjectSetupActions:
             return Response({"error": f"no ask {ask_id} in run {run_id} of this project"}, status=404)
         by = request.user.get_username()
         try:
+            # ``scope`` (JSW-38): ``run`` / ``project`` with a permission's allow (and its ``rule``); refused on a question.
+            scope = request.data.get("scope") or ""
             if ask.kind == "question":
                 ask = asks.answer_question(ask, by=by, answers=request.data.get("answers"),
-                                           reply=request.data.get("reply") or "")
+                                           reply=request.data.get("reply") or "", scope=scope)
             else:
                 ask = asks.decide_permission(ask, by=by, allow=request.data.get("allow"),
-                                             note=request.data.get("note") or "")
+                                             note=request.data.get("note") or "", scope=scope,
+                                             rule=request.data.get("rule") or "")
         except asks.AskRefused as exc:
             return _refused(exc)
         return Response(asks.payload(ask))

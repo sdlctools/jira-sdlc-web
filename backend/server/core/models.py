@@ -662,6 +662,18 @@ class Run(models.Model):
     reply_closed = models.CharField(
         max_length=300, blank=True,
         help_text="why the question this run ended with can no longer be answered (a backlog request's Stop, JSW-35)")
+    allowed_tools = models.JSONField(
+        default=list, blank=True,
+        help_text="the --allowedTools it was queued with (JSW-38): [{rule, source, id}], source fixed, project, issue "
+                  "or run (a rule its chain's human allowed for the run); empty = a run from before, the fixed list")
+    rule_uses = models.JSONField(
+        default=dict, blank=True,
+        help_text="the tool calls each project or issue rule covered in its stream, read at its end (JSW-38): "
+                  "{rule id: {count, last}}")
+    usage = models.JSONField(
+        default=dict, blank=True,
+        help_text="its requests' tokens, read once from its stream at its end (JSW-38, core.run_costs): the model, the "
+                  "turns, the first and last request's usage, the session's size, the last request's time and source")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -754,6 +766,74 @@ class Grant(models.Model):
         return f"{self.project.slug} {self.scope} {where} {'allow' if self.allow else 'deny'}"
 
 
+class ToolRule(models.Model):
+    """A tool a project's runs may use without asking, beyond the fixed ones (JSW-38; ``core.tool_rules``).
+
+    ``rule`` is Claude Code's own rule syntax, passed through to ``--allowedTools`` (``Monitor``,
+    ``WebFetch(domain:docs.djangoproject.com)``, ``Skill(claude-api)``), checked when it is set, never at queue time.
+    Never a Bash rule (a Bash command is allowed once or for a run, on its card), but our own commands' prefixes.
+    Kept like a grant: a ``level`` (``project``, or ``issue`` with its key, which wins for that rule either way),
+    ``allow`` or deny, never edited or deleted: setting one clears the one it replaces (same rule, level and key), a
+    cleared one is kept for the record. ``source_ask``: the permission card whose "Allow for this project" set it.
+    """
+
+    LEVELS = Grant.LEVELS
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="tool_rules")
+    level = models.CharField(max_length=10, choices=LEVELS)
+    issue_key = models.CharField(max_length=40, blank=True)
+    rule = models.CharField(max_length=300)
+    allow = models.BooleanField(default=True, help_text="false: a deny, which takes a project rule away from an issue")
+    set_by = models.CharField(max_length=40)
+    set_at = models.DateTimeField()
+    cleared_by = models.CharField(max_length=40, blank=True)
+    cleared_at = models.DateTimeField(null=True, blank=True)
+    source_ask = models.ForeignKey("RunAsk", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+
+    class Meta:
+        ordering = ["project", "-set_at", "-pk"]
+        indexes = [models.Index(fields=["project", "level", "issue_key"])]
+
+    def __str__(self):
+        where = self.issue_key if self.level == "issue" else "project"
+        return f"{self.project.slug} {self.rule} {where} {'allow' if self.allow else 'deny'}"
+
+
+class ModelPrice(models.Model):
+    """A model's API prices per million tokens (JSW-38; ``core.run_costs``), staff-edited on Settings → Prices: what
+    a run's tokens would cost, API-equivalent. A model without a row has no estimate (never $0)."""
+
+    model = models.CharField(max_length=100, unique=True, help_text="as the stream names it (claude-opus-5-5)")
+    input = models.FloatField()
+    cache_read = models.FloatField()
+    cache_write_5m = models.FloatField()
+    cache_write_1h = models.FloatField()
+    output = models.FloatField()
+    updated_by = models.CharField(max_length=40, blank=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["model"]
+
+    def __str__(self):
+        return self.model
+
+
+class CostSetting(models.Model):
+    """The workspace's cost settings (JSW-38), one row (pk 1): ``window_k_usd``, K, the API-equivalent dollars per 1%
+    of a subscription's 5-hour window (``backlog/cache-resume-vs-fresh.md`` §2b); null = dollars only. The follow-up
+    badge's two session sizes (§7): a warm session up to ``resume_short_max_tokens`` resumes for a short fix (and by
+    default), up to ``resume_long_max_tokens`` for a long one."""
+
+    RESUME_SHORT_DEFAULT, RESUME_LONG_DEFAULT = 200_000, 100_000
+
+    window_k_usd = models.FloatField(null=True, blank=True)
+    resume_short_max_tokens = models.PositiveIntegerField(default=RESUME_SHORT_DEFAULT)
+    resume_long_max_tokens = models.PositiveIntegerField(default=RESUME_LONG_DEFAULT)
+    updated_by = models.CharField(max_length=40, blank=True)
+    updated = models.DateTimeField(auto_now=True)
+
+
 class Resolution(models.Model):
     """One way out of a merge-conflict pause, and its review (JSW-33; ``core.resolutions``).
 
@@ -839,6 +919,13 @@ class RunAsk(models.Model):
     decided_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)
     created = models.DateTimeField(auto_now_add=True)
+    # JSW-38: a human's allow can also allow the same rule for the rest of the run (and its revisions) or for the
+    # project; an ask a rule allowed has no card (``decided_by`` rule:<source>:<id>) and names that rule here.
+    scope = models.CharField(max_length=10, blank=True, help_text="'run' or 'project': what the human's allow set")
+    rule = models.TextField(blank=True, help_text="the rule it set (scope; a Bash call's exact command), or the one that "
+                                                  "allowed it")
+    tool_rule = models.ForeignKey(ToolRule, on_delete=models.SET_NULL, null=True, blank=True, related_name="asks",
+                                  help_text="the project or issue rule it set or was allowed by")
 
     class Meta:
         ordering = ["id"]

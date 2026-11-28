@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .credential_views import CredentialProfilesView, CredentialProfileView
+from .price_views import PricesView
 from .profile_views import ProfilesView, ProfileView
 from .views import (
     ActiveView,
@@ -34,6 +35,7 @@ urlpatterns = [
     path("profiles/<int:profile_id>/", ProfileView.as_view(), name="profile"),
     path("credential-profiles/", CredentialProfilesView.as_view(), name="credential-profiles"),
     path("credential-profiles/<str:name>/", CredentialProfileView.as_view(), name="credential-profile"),
+    path("prices/", PricesView.as_view(), name="prices"),
     path("auth/session/", SessionView.as_view(), name="auth-session"),
     path("auth/login/", LoginView.as_view(), name="auth-login"),
     path("auth/logout/", LogoutView.as_view(), name="auth-logout"),

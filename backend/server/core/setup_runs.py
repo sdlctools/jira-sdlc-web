@@ -13,7 +13,7 @@ the project's main checkout, in its own process group (``worker_proc.run_in_grou
       --mcp-config runs/setup-<id>/mcp.json --strict-mcp-config
       --permission-prompt-tool mcp__jsw__permit
       [--model <model>] [--effort <effort>]                  # the run's worker profile (JSW-20)
-      --allowedTools Bash Read Grep Glob Write Edit          # the skills' own allowed-tools
+      --allowedTools Bash Read Grep Glob Write Edit [rules…]  # the fixed ones, then its project's rules (JSW-38)
     stdin: /jira-sdlc:jst-survey [the human's note]
 
 **Profiles** (JSW-20, ``core.profiles``): a run is queued with a worker profile, the one picked for it or the project's
@@ -55,7 +55,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import asks, instance_guard, instances, liveness, profiles, statuscheck, transcript, worker_proc
+from . import asks, instance_guard, instances, liveness, profiles, run_costs, statuscheck, tool_rules, transcript, worker_proc
 from .events import emit
 from .safe_git import safe_git
 from .models import JiraIssue, Project, Run
@@ -71,7 +71,7 @@ MAIN_CHECKOUT_KINDS = (*SETUP_KINDS, "assigner")
 WORKTREE_KINDS = ("executor", "reviewer")
 TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120),
             "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60)}
-ALLOWED_TOOLS = ["Bash", "Read", "Grep", "Glob", "Write", "Edit"]
+ALLOWED_TOOLS = list(tool_rules.FIXED)  # every run's; a project adds rules after them (JSW-38)
 HEARTBEAT_S = liveness.HEARTBEAT_S
 LIVE = liveness.LIVE
 MARKER_RE = re.compile(
@@ -203,10 +203,13 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
                 raise RunRefused(f"only the latest {revises.get_kind_display()} run can be revised")
             if latest.reply_closed:  # under the project's lock: a Stop that just closed it wins (JSW-35)
                 raise RunRefused(latest.reply_closed)
+        key = instance.issue_key if in_worktree else ""
         run = Run.objects.create(
             project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
-            issue_key=instance.issue_key if in_worktree else "", checkout_path=instance.worktree_path if in_worktree else "",
-            instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort)
+            issue_key=key, checkout_path=instance.worktree_path if in_worktree else "",
+            instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort,
+            # Recorded like the profile's model (JSW-38): the rules in force now, and a revision's chain's run rules.
+            allowed_tools=tool_rules.allowed_for(project, key, revises))
         emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
                                          "key": run.issue_key, "profile": chosen.name if chosen else None})
     return run
@@ -297,7 +300,9 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         # Its worker profile's, as recorded when it was queued (JSW-20); none = the CLI's default.
         *(["--model", run.model] if run.model else []),
         *(["--effort", run.effort] if run.effort else []),
-        "--allowedTools", *ALLOWED_TOOLS,  # variadic: last
+        # The fixed tools, then the rules it was queued with (JSW-38); a run from before has none recorded.
+        # A rule the check refuses today (a row from before it tightened) is left out: Claude Code matches its own list.
+        "--allowedTools", *([e["rule"] for e in tool_rules.passable(run.allowed_tools)] or ALLOWED_TOOLS),  # last
     ]
 
 
@@ -477,6 +482,8 @@ def _run_claimed(run: Run, token: str) -> dict:
         keys = issue_keys_in(text, run.project.jira_key) if marker else []
     else:
         marker, outcome, pr_url = marker_of(text)
+    usage = run_costs.read_usage(stream, timezone.now())
+    uses = tool_rules.rule_uses(run, stream)  # each project or issue rule's matched calls, for the panel (JSW-38)
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in ("running", "cancelled") or run.finished is not None:
@@ -485,6 +492,8 @@ def _run_claimed(run: Run, token: str) -> dict:
         run.exit_code, run.finished = exit_code, timezone.now()
         run.marker, run.outcome, run.pr_url, run.issue_keys, run.heads = marker, outcome, pr_url, keys, heads
         run.cost_usd = (final or {}).get("total_cost_usd")
+        run.usage = usage  # its requests' tokens, for its costs and a follow-up's estimate (JSW-38)
+        run.rule_uses = uses
         if run.status == "cancelled" or (result is not None and result.stopped):
             run.status = "cancelled"
         elif exit_code == 0 and final is not None and not final.get("is_error"):
@@ -691,6 +700,11 @@ def payload(run: Run | None) -> dict | None:
         "landing_review": run.landings.values_list("pk", flat=True).first() if run.kind == "reviewer" else None,
         # Its worker profile (JSW-20), and the model and effort it recorded at queue time ("" = the CLI's default).
         "profile": profiles.payload(run.profile), "model": run.model, "effort": run.effort,
+        # JSW-38: the --allowedTools it was queued with ({rule, source, id}; a run from before: the fixed ones), and
+        # its costs: a revision's own share beside the session's running total, the cost from its own tokens, a resume
+        # that missed the cache, and what a follow-up would cost (resume or fresh).
+        "allowed_tools": run.allowed_tools or [{"rule": t, "source": "fixed", "id": None} for t in ALLOWED_TOOLS],
+        **run_costs.costs_payload(run),
     }
 
 

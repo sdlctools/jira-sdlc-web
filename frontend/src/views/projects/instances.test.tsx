@@ -53,6 +53,7 @@ import { baseRow, grant, mergeConflicts, NO_MERGE, resolution } from "../../test
 import { PROFILES, PROJECT_PROFILES } from "../../test/profiles";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
 import { REFRESH_NOTE } from "./landingState";
+import { RUN_DEFAULTS } from "../../test/runs";
 
 const PROJECT = {
   id: 1, slug: "cta", name: "Chess trainer", repo_path: "/p/cta", jira_key: "CTA", jira_url: "", statuses: [], kind: "single",
@@ -75,7 +76,7 @@ const executorRun = (over: Partial<SetupRun>): SetupRun => ({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "CTA-1",
-  checkout_path: "/w/worktree-CTA-1", instance: 1, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...over,
+  checkout_path: "/w/worktree-CTA-1", instance: 1, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...RUN_DEFAULTS, ...over,
 });
 
 const op = (over: Partial<InstanceOp>): InstanceOp => ({
