@@ -34,7 +34,9 @@ queued or running is the wipe's to retire: the sync leaves it alone. A wipe that
 worktrees (before its transaction) leaves its row as the wipe made it, and no second row for its path (JSW-27).
 
 After the rows, the sync reads ``repos.sh gate`` for the approved instances not known merged (``read_approved_gates``,
-JSW-27), so an issue merged by hand on GitHub shows merged without anyone opening its merge row.
+JSW-27), so an issue merged by hand on GitHub shows merged without anyone opening its merge row. Then it checks every
+live issue worktree for merge conflicts (``core.conflicts.check_project``, JSW-32), each against its base and the
+others, reading the gate again where one conflicts with its base or is already paused.
 """
 
 from __future__ import annotations
@@ -311,11 +313,14 @@ def sync_project_instances(project: Project) -> dict:
         for type_, subject, payload in events:
             emit(type_, subject, payload)
     gates = read_approved_gates(project)
+    from .conflicts import check_project
     from .resources import sync_project_resources  # its check compares against every project's conf
+
+    merge = check_project(project)
 
     resources = sync_project_resources(project)
     return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events),
-            "gates": gates, "resource_fails": resources["fails"]}
+            "gates": gates, "merge": merge, "resource_fails": resources["fails"]}
 
 
 def read_approved_gates(project: Project) -> dict:

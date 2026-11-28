@@ -41,6 +41,7 @@ from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
+from . import conflicts
 from .issue_work import active_issues, issue_work
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
@@ -206,6 +207,23 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
     def instance_merge_check(self, request, slug=None, instance_id=None):
         instance = get_object_or_404(Instance, project=self.get_object(), pk=instance_id)
         return Response(merge_check(instance))
+
+    @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/conflicts/refresh",
+            authentication_classes=[SessionAuthentication])
+    def instance_conflicts_refresh(self, request, slug=None, instance_id=None):
+        """The merge-conflict card's Refresh (staff, JSW-32): ``repos.sh conflicts`` and the gate, read again now for
+        this worktree; a gate that no longer reads ``conflict`` lifts the pause. Not the Behind Refresh (an executor run)."""
+        project = self.get_object()
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        try:
+            instance = conflicts.refresh(instance)
+        except LandingRefused as exc:
+            return Response({"error": str(exc)}, status=409)
+        return Response({"merge": conflicts.summary(instance),
+                         "gate": {"phase": instance.gate_phase, "reason": instance.gate_reason,
+                                  "read_at": instance.gate_read_at}})
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/landings",
             authentication_classes=[SessionAuthentication])

@@ -5,7 +5,9 @@ The plugin's real ``gh.sh`` runs a fake ``gh`` (``FAKE_GH``, on ``PATH``): it ke
 commit's runs, a run's jobs) from files, refuses ``pr checks`` as GitHub refuses the project's PAT
 (JSW-28), and fails a merge when ``$HOME/gh/fail-merge-<slug>-<n>`` exists. ``repos.sh gate`` is a fake
 too (``FAKE_GATE``): it reads the issue's PRs from ``$HOME/gh/prs-<KEY>.json`` and their state from
-the same file, and decides the phase as the real one does.
+the same file, and decides the phase as the real one does. A ``$HOME/gh/paused-<KEY>`` file pauses it (JSW-32): a
+phase that would review or merge reads ``conflict``, with the file's text as its reason. Its ``conflicts`` verb prints
+``$HOME/gh/conflicts-<KEY>.tsv`` (rows after the header), else the root's clean row, and logs each call.
 """
 
 import json
@@ -84,6 +86,13 @@ import json, os, re, sys
 d = os.path.join(os.environ["HOME"], "gh")
 branch = sys.argv[sys.argv.index("--branch") + 1]
 key = re.search(r"[A-Z]+-\d+", branch).group(0)
+if sys.argv[1] == "conflicts":
+    with open(os.path.join(d, "conflicts-log"), "a") as log:
+        log.write(" ".join(sys.argv[1:]) + "\n")
+    print("repo\tagainst\tresult\tfiles")
+    rows = os.path.join(d, f"conflicts-{key}.tsv")
+    print(open(rows).read().rstrip("\n") if os.path.exists(rows) else ".\torigin/development\tclean\t-")
+    sys.exit(0)
 prs = json.load(open(os.path.join(d, f"prs-{key}.json")))
 state_path = os.path.join(d, "state.json")
 state = json.load(open(state_path)) if os.path.exists(state_path) else {}
@@ -102,6 +111,9 @@ else:
     phase, reason = {"none": ("land", "every member PR is merged; no root PR yet"),
                      "OPEN": ("review-landing", "root PR open; every member PR is merged"),
                      "MERGED": ("merged", "root PR merged")}[root]
+paused = os.path.join(d, f"paused-{key}")
+if phase in ("review", "land", "review-landing") and os.path.exists(paused):
+    phase, reason = "conflict", open(paused).read().strip()
 print(f"phase={phase}\nreason={reason}\nroot={root.lower()}\nmembers={'merged' if members else 'n/a'}")
 print("repo\tslug\tpr\tstate\tbase\turl")
 for r in rows:
@@ -185,7 +197,7 @@ def test_an_approved_issue_is_merged_with_a_merge_commit_and_its_steps_are_recor
     landing = _land(one)
     assert landing.status == "done", landing.error
     assert landing.merged == ["https://github.com/o/app/pull/11"]
-    assert [s["step"] for s in landing.steps] == ["gate", "merge", "gate"]
+    assert [s["step"] for s in landing.steps] == ["gate", "merge", "gate", "conflicts"]
     assert landing.tips == [{"repo": ".", "slug": "o/app", "base": "development", "sha": "a" * 40}]
     log = (gh / "log").read_text()
     assert "pr merge 11 -R o/app --merge token" in log and "NO-TOKEN" not in log  # gh.sh gave it the PAT
@@ -250,7 +262,8 @@ def test_with_member_repos_the_reviewer_lands_them_and_its_landing_pr_merges_las
     landing = _land(one)
     assert landing.status == "done", landing.error
     assert _merges(gh) == ["5 o/web", "9 o/ws"]  # the member first, then the landing PR
-    assert [s["step"] for s in landing.steps] == ["gate", "merge", "gate", "review", "review", "gate", "merge", "gate"]
+    assert [s["step"] for s in landing.steps] == ["gate", "merge", "gate", "review", "review", "gate", "merge", "gate",
+                                                  "conflicts"]
     (kind, note, path), = waited
     assert kind == "reviewer" and path == one.worktree_path and "the app merges it" in note
     assert landing.review_run.requested_by == f"landing {landing.pk}"

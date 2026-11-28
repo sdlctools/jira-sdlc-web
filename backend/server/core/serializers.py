@@ -60,6 +60,7 @@ class InstanceSerializer(serializers.ModelSerializer):
     landing_refusal = serializers.SerializerMethodField()
     behind = serializers.SerializerMethodField()
     gate = serializers.SerializerMethodField()
+    merge = serializers.SerializerMethodField()
     ops = serializers.SerializerMethodField()
     read_only = serializers.SerializerMethodField()
 
@@ -67,7 +68,7 @@ class InstanceSerializer(serializers.ModelSerializer):
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review",
-                  "issue", "last_landing", "landing_refusal", "behind", "gate", "created", "retired_at", "retired_by",
+                  "issue", "last_landing", "landing_refusal", "behind", "gate", "merge", "created", "retired_at", "retired_by",
                   "ops", "read_only"]
 
     def _light(self, obj) -> bool:
@@ -96,6 +97,13 @@ class InstanceSerializer(serializers.ModelSerializer):
             return None
         return {"phase": obj.gate_phase, "reason": obj.gate_reason, "read_at": obj.gate_read_at,
                 "merged": merged_by_gate(obj)}
+
+    def get_merge(self, obj):
+        """Merge conflicts (JSW-32): the pause (the gate's ``conflict``), the base rows that conflict, the pairwise
+        warnings (another live issue's branch, by its key), as ``repos.sh conflicts`` last read them. No git runs here."""
+        from .conflicts import summary
+
+        return summary(obj)
 
     def get_behind(self, obj):
         """The landed base tips its branch doesn't contain (JSW-21), read locally: ``[{repo, base, key, sha}]``."""
