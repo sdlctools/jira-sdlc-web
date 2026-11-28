@@ -6,6 +6,7 @@ import { getSetup, type Setup, type StatusCheck, type TeamConfig } from "../../a
 import { InlineAlert } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
+import MergePolicyPanel from "../shared/MergePolicyPanel";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
 import { useLoad } from "../shared/useLoad";
@@ -94,6 +95,8 @@ function SetupBody({ slug, setup, staff, profilesStaff, onReload }: { slug: stri
       <RoleProfilesForm slug={slug} staff={profilesStaff} />
       {/* The project's standing answer to the merge-conflict question (JSW-33): the app's own rows, as the profiles. */}
       <ResolveGrantPanel slug={slug} staff={profilesStaff} testId="setup-grants" />
+      {/* Who merges into the base (JSW-44): the merge grant, beside the merge-conflict one. */}
+      <MergePolicyPanel slug={slug} staff={profilesStaff} testId="setup-merge-policy" />
       {/* The tools its runs may use without asking, beyond the fixed ones (JSW-38): the app's own rows, as the grants. */}
       <ToolRulesPanel slug={slug} staff={profilesStaff} testId="setup-tool-rules" />
     </Box>

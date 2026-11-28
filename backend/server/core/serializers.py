@@ -90,13 +90,16 @@ class InstanceSerializer(serializers.ModelSerializer):
 
     def get_gate(self, obj):
         """``repos.sh gate``'s last answer here (JSW-25), null when never read; ``merged``: it read merged after the
-        worktree's latest run, so its PRs landed (by the app or by hand) and Merge isn't offered."""
+        worktree's latest run, so its PRs landed (by the app or by hand) and Merge isn't offered; ``outside_at``: when
+        the app found it merged with no landing of its own behind it (JSW-44), else null."""
         from .landing import merged_by_gate
 
         if obj.gate_read_at is None:
             return None
-        return {"phase": obj.gate_phase, "reason": obj.gate_reason, "read_at": obj.gate_read_at,
-                "merged": merged_by_gate(obj)}
+        merged = merged_by_gate(obj)
+        # JSW-44: no landing of the app's merged it (by hand on GitHub, a session's own gh): the card says so.
+        return {"phase": obj.gate_phase, "reason": obj.gate_reason, "read_at": obj.gate_read_at, "merged": merged,
+                "outside_at": obj.merged_outside_at if merged else None}
 
     def get_merge(self, obj):
         """Merge conflicts (JSW-32): the pause (the gate's ``conflict``), the base rows that conflict, the pairwise

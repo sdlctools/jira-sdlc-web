@@ -57,7 +57,7 @@ import * as setupApi from "../../api/setup";
 import type { RunAsk, RunStream, Secrets, Setup, SetupAction, SetupRun, StatusCheck } from "../../api/setup";
 import type { Project } from "../../api/types";
 import * as workspace from "../../api/workspace";
-import { grant, grantsPayload } from "../../test/mergeConflicts";
+import { grant, grantsPayload, mergeGrant } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
 import { CHECK_POLL_MS } from "./SetupChecklist";
 import { ACTION_POLL_MS } from "./useSetupAction";
@@ -283,6 +283,56 @@ describe("the project's grant for merge conflicts (JSW-33)", () => {
     expect(within(panel).queryByRole("button", { name: "Set the grant" })).toBeNull();
     expect(within(panel).queryByRole("button", { name: "Clear" })).toBeNull();
     expect(within(panel).getByTestId("setup-grants-sign-in-hint-sign-in")).toHaveTextContent("Sign in to set or clear a grant.");
+  });
+});
+
+describe("the project's merge setting (JSW-44)", () => {
+  it("says you merge by default, and lets staff let agents merge when approved and green", async () => {
+    const set = mergeGrant({ id: 21, set_by: "ada" });
+    arrange();
+    vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: set, ...grantsPayload({ merge: { project: set } }) });
+    renderApp("/projects/demo/setup");
+    const panel = await screen.findByTestId("setup-merge-policy");
+    expect(within(panel).getByTestId("setup-merge-policy-here-state")).toHaveTextContent("You merge");
+    expect(within(panel).getByTestId("setup-merge-policy-here-line")).toHaveTextContent("Not set: you merge.");
+    expect(within(panel).getByTestId("setup-merge-policy-main")).toHaveTextContent("Into the production branch it is always you");
+    expect(within(panel).getByRole("radio", { name: "You merge (the default): an agent's merge is refused" })).toBeChecked();
+    expect(within(panel).getByRole("button", { name: "Clear (back to you merge)" })).toBeDisabled();
+    await userEvent.click(within(panel).getByRole("radio", { name: "Agents, when approved and checks are green" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Save" }));
+    expect(grantsApi.setGrant).toHaveBeenLastCalledWith("demo", { scope: "merge", level: "project", allow: true, value: "approved-green" });
+    expect(await within(panel).findByTestId("setup-merge-policy-here-state")).toHaveTextContent("Agents, when approved and green");
+    expect(within(panel).getByTestId("setup-merge-policy-here-line")).toHaveTextContent("Set by ada,");
+    expect(await screen.findByText("Merge setting saved.")).toBeInTheDocument();
+    await expectNoAxeViolations(panel);
+  });
+
+  it("sets you merge as a deny, and clears a setting", async () => {
+    const approved = mergeGrant({ id: 22, value: "approved" });
+    arrange();
+    vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ merge: { project: approved } }));
+    vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: approved, ...grantsPayload({ merge: { project: approved } }) });
+    vi.mocked(grantsApi.clearGrant).mockResolvedValue({ grant: { ...approved, state: "cleared" }, ...grantsPayload() });
+    renderApp("/projects/demo/setup");
+    const panel = await screen.findByTestId("setup-merge-policy");
+    expect(within(panel).getByTestId("setup-merge-policy-here-state")).toHaveTextContent("Agents, when approved");
+    expect(within(panel).getByRole("radio", { name: "Agents, when approved (projects without CI)" })).toBeChecked();
+    await userEvent.click(within(panel).getByRole("radio", { name: "You merge (the default): an agent's merge is refused" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Save" }));
+    expect(grantsApi.setGrant).toHaveBeenLastCalledWith("demo", { scope: "merge", level: "project", allow: false });
+    await userEvent.click(within(panel).getByRole("button", { name: "Clear (back to you merge)" }));
+    expect(grantsApi.clearGrant).toHaveBeenLastCalledWith("demo", 22);
+    await waitFor(() => expect(within(panel).getByTestId("setup-merge-policy-here-state")).toHaveTextContent("You merge"));
+  });
+
+  it("is read only without staff", async () => {
+    arrange(ANON);
+    vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ merge: { project: mergeGrant({}) } }));
+    renderApp("/projects/demo/setup");
+    const panel = await screen.findByTestId("setup-merge-policy");
+    expect(within(panel).getByTestId("setup-merge-policy-here-state")).toHaveTextContent("Agents, when approved and green");
+    expect(within(panel).queryByRole("button", { name: "Save" })).toBeNull();
+    expect(within(panel).getByTestId("setup-merge-policy-sign-in-hint-sign-in")).toBeInTheDocument();
   });
 });
 

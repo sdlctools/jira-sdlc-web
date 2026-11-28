@@ -8,7 +8,13 @@ key), ``allow`` or deny, who set it and when, and an optional expiry.
 | -- | -- | -- |
 | ``resolve-conflicts`` | start the resolver on a merge-conflict pause, without asking (``core.resolutions``) | yes |
 | ``done``, ``wipe`` | an agent may mark the issue Done, or wipe its instance (JSW-41, ``core.actors``): never standing | yes |
-| ``answer-recommended``, ``merge`` | A0's later scopes (``backlog/agent-interface.md``) | not yet |
+| ``merge`` | merge by policy into the base (JSW-44, ``core.merge_policy``): an allow's ``value`` is when an agent may | yes |
+| ``answer-recommended`` | A0's later scope (``backlog/agent-interface.md``) | not yet |
+
+**Merge by policy** (``merge``, JSW-44) is the one scope with a choice, the project's setting on the Setup tab beside the
+grants: **You merge** (no grant, or a deny: the default), **Agents, when approved and checks are green**
+(``value`` ``approved-green``), **Agents, when approved** (``approved``: a project without CI). An issue overrides it
+either way, as every grant does (``merge_policy``). Into the production branch it is always the human: not a setting.
 
 **Resolution** (``resolve``): the issue's grant, else the project's, else none. Either can deny, so an issue can
 override its project both ways. A cleared or expired grant is none: it is kept for the record (``history``), never
@@ -32,7 +38,11 @@ from .models import Grant, Project
 
 # Every scope the model knows; only SETTABLE ones can be set today. A new scope is a new value here, never a migration.
 SCOPES = ("resolve-conflicts", "answer-recommended", "merge", "done", "wipe")
-SETTABLE = ("resolve-conflicts", "done", "wipe")
+SETTABLE = ("resolve-conflicts", "done", "wipe", "merge")
+# What a ``merge`` allow allows (``Grant.value``); a deny, or no grant, is "you merge".
+MERGE_POLICIES = ("approved-green", "approved")
+MERGE_LABELS = {"you": "You merge", "approved-green": "agents when approved and green",
+                "approved": "agents when approved"}
 LEVELS = ("project", "issue")
 HISTORY = 20
 
@@ -71,6 +81,31 @@ def allows(project: Project, scope: str, issue_key: str = "") -> Grant | None:
     return found if found is not None and found.allow else None
 
 
+def merge_policy(project: Project, issue_key: str = "") -> tuple[str, Grant | None]:
+    """Who merges ``issue_key`` into the base (JSW-44): ``you`` (no grant, or a deny), ``approved-green`` or
+    ``approved``, and the grant that says so (None: the default)."""
+    found = resolve(project, "merge", issue_key)
+    if found is None or not found.allow:
+        return "you", found
+    # An allow without a policy it knows (a row from before the choice, a hand edit) is the stricter one.
+    return (found.value if found.value in MERGE_POLICIES else "approved-green"), found
+
+
+def _value(scope: str, allow: bool, value) -> str:
+    value = "" if value is None else str(value).strip()
+    if scope != "merge":
+        if value:
+            raise GrantRefused(f"{scope} takes no value")
+        return ""
+    if not allow:
+        if value:
+            raise GrantRefused("a merge deny takes no value: it is \"you merge\"")
+        return ""
+    if value not in MERGE_POLICIES:
+        raise GrantRefused(f"a merge allow needs its value: one of {', '.join(MERGE_POLICIES)}")
+    return value
+
+
 def _expiry(value) -> datetime | None:
     if value in (None, ""):
         return None
@@ -85,7 +120,7 @@ def _expiry(value) -> datetime | None:
 
 
 def set_grant(project: Project, *, scope: str, level: str, issue_key: str = "", allow: bool = True, by: str,
-              expires_at=None) -> Grant:
+              expires_at=None, value=None) -> Grant:
     """A new grant in force, replacing (clearing) the one at its scope and level."""
     if scope not in SCOPES:
         raise GrantRefused(f"scope must be one of {', '.join(SCOPES)}")
@@ -100,6 +135,7 @@ def set_grant(project: Project, *, scope: str, level: str, issue_key: str = "", 
         issue_key = ""
     if not isinstance(allow, bool):
         raise GrantRefused("allow must be true or false")
+    value = _value(scope, allow, value)
     expires = _expiry(expires_at)
     now = timezone.now()
     with transaction.atomic():
@@ -109,7 +145,7 @@ def set_grant(project: Project, *, scope: str, level: str, issue_key: str = "", 
             old.cleared_by, old.cleared_at = by[:40], now
             old.save(update_fields=["cleared_by", "cleared_at"])
         grant = Grant.objects.create(project=project, scope=scope, level=level, issue_key=issue_key, allow=allow,
-                                     set_by=by[:40], set_at=now, expires_at=expires)
+                                     value=value, set_by=by[:40], set_at=now, expires_at=expires)
         for old in replaced:
             emit("grant.cleared", old, {**_summary(old), "by": by, "replaced_by": grant.pk})
         emit("grant.set", grant, {**_summary(grant), "by": by})
@@ -129,7 +165,8 @@ def clear_grant(grant: Grant, *, by: str) -> Grant:
 
 
 def _summary(grant: Grant) -> dict:
-    return {"scope": grant.scope, "level": grant.level, "key": grant.issue_key, "allow": grant.allow}
+    return {"scope": grant.scope, "level": grant.level, "key": grant.issue_key, "allow": grant.allow,
+            "value": grant.value}
 
 
 def state(grant: Grant, now: datetime | None = None) -> str:
@@ -146,7 +183,7 @@ def payload(grant: Grant | None) -> dict | None:
     if grant is None:
         return None
     return {"id": grant.pk, "scope": grant.scope, "level": grant.level, "issue_key": grant.issue_key,
-            "allow": grant.allow, "set_by": grant.set_by, "set_at": grant.set_at, "expires_at": grant.expires_at,
+            "allow": grant.allow, "value": grant.value, "set_by": grant.set_by, "set_at": grant.set_at, "expires_at": grant.expires_at,
             "cleared_by": grant.cleared_by, "cleared_at": grant.cleared_at, "state": state(grant)}
 
 
@@ -167,4 +204,5 @@ def grants_payload(project: Project, issue_key: str = "") -> dict:
 
         history = history.filter(Q(level="project") | Q(issue_key=issue_key))
     return {"scopes": scopes, "settable": list(SETTABLE), "levels": list(LEVELS),
+            "merge_policies": list(MERGE_POLICIES),
             "history": [payload(g) for g in history.order_by("-set_at", "-pk")[:HISTORY]]}

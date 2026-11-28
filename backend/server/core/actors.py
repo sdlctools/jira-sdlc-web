@@ -18,11 +18,12 @@ what its scopes allow**, and an issue-scoped action only on its lane's issues (n
 | ``sync`` | read again now: the instances, the resources, a statuscheck, an instance's conflicts | the conflicts' |
 | ``command`` | an instance's start, stop and teardown (not wipe) | yes |
 | ``plan`` | the backlog's triage and requests, an issue's review edits, the assigner and its question cards, taking the lead seat: **the lead seat's holder only** | the review's |
-| ``merge`` | defined here, used by merge by policy (JSW-44); the Merge button's landing stays the user's | yes |
+| ``merge`` | merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/``, under the project's setting; the Merge button's landing stays the user's | yes |
 
 **Granted, never standing** (``GRANTED``): ``done`` and ``wipe`` (wipe also needs ``command``), only with the user's
 grant for the issue (``core.grants``: the issue's, else the project's). **Never an agent's, whatever its scopes**
-(``USER_ONLY``): approving an issue, answering a permission card, a landing (until JSW-44), the merge screen, grants,
+(``USER_ONLY``): approving an issue, answering a permission card, the Merge button's landing (an agent's merge is by
+policy), the merge screen, grants,
 tool rules, worker and credential profiles, prices, onboarding (its runs' question cards included), and agent sessions
 themselves.
 
@@ -49,7 +50,7 @@ GRANTED = {"done": "", "wipe": "command"}
 USER_ONLY = {
     "approve": "approve an issue",
     "permission": "answer a permission card",
-    "land": "queue or cancel a landing (merge by policy comes with JSW-44)",
+    "land": "queue or cancel a landing with the Merge button (an agent merges by policy: POST issues/<KEY>/merge/)",
     "merge-screen": "resolve a conflict by hand",
     "grant": "set or clear a grant",
     "settings": "change settings",

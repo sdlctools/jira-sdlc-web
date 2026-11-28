@@ -134,6 +134,12 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
             {instance.gate.reason !== "" && <Typography variant="body2" component="span" dir="ltr" sx={{ color: "text.secondary" }}>{instance.gate.reason}</Typography>}
           </Stack>
         )}
+        {/* JSW-44: merged with no landing of the app's behind it, so nothing here checked that merge. */}
+        {mergedByGate && instance.gate?.outside_at != null && (
+          <InlineAlert severity="warning" title={t("instances.landing.mergedOutside")} testId={`${testId}-merged-outside`}>
+            {t("instances.landing.mergedOutsideLine", { when: when(instance.gate.outside_at) })}
+          </InlineAlert>
+        )}
         {showCheck && (
           <CheckView key={checkKey} slug={slug} instanceId={instance.id} cacheKey={checkKey} onMerged={onChanged} testId={`${testId}-check`} />
         )}

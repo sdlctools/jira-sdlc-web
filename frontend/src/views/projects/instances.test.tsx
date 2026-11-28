@@ -527,6 +527,28 @@ describe("the Instances tab", () => {
       expect(screen.queryByRole("button", { name: "Refresh it with an executor run" })).toBeNull();
     });
 
+    it("raises the card when its PRs were merged outside the app (JSW-44)", async () => {
+      const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", merged: true,
+        outside_at: "2026-11-26T09:00:00Z" };
+      setUp(true, withRow({ last_review: approved, gate }));
+      renderApp("/projects/cta/instances");
+      await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+      const card = await screen.findByTestId("instance-CTA-1-merge-merged-outside");
+      expect(card).toHaveTextContent("Merged outside the app");
+      expect(card).toHaveTextContent("merged on GitHub, not through the landing queue");
+      expect(screen.queryByRole("button", { name: "Merge…" })).toBeNull();
+      await expectNoAxeViolations(screen.getByTestId("instance-CTA-1-merge"));
+    });
+
+    it("raises no such card for a merge of the app's own", async () => {
+      const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", merged: true, outside_at: null };
+      setUp(true, withRow({ last_review: approved, gate }));
+      renderApp("/projects/cta/instances");
+      await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+      expect(await screen.findByTestId("instance-CTA-1-merge-merged-by-gate")).toBeInTheDocument();
+      expect(screen.queryByTestId("instance-CTA-1-merge-merged-outside")).toBeNull();
+    });
+
     it("says nothing of being behind once its own landing is done", async () => {
       const tip = { repo: ".", base: "development", key: "CTA-9", sha: "abcdef0123456789abcdef0123456789abcdef01" };
       setUp(true, withRow({ behind: [tip], last_review: approved, last_landing: landing({ status: "done", finished: "2026-11-26T09:05:00Z" }) }));

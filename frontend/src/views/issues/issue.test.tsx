@@ -47,7 +47,7 @@ import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
-import { baseRow, grant, grantsPayload, mergeConflicts, NO_MERGE } from "../../test/mergeConflicts";
+import { baseRow, grant, grantsPayload, mergeConflicts, mergeGrant, NO_MERGE } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
 import { ISSUE_POLL_MS } from "./IssueMain";
 import { RUN_DEFAULTS } from "../../test/runs";
@@ -348,13 +348,31 @@ describe("the issue view", () => {
       renderApp("/issues/JSW-20/landing");
       const card = await screen.findByTestId("issue-merge-conflicts-paused");
       await screen.findByTestId("issue-grants");
-      expect(grantsApi.getGrants).toHaveBeenCalledTimes(1);
+      await screen.findByTestId("issue-merge-policy");
+      expect(grantsApi.getGrants).toHaveBeenCalledTimes(2);  // this panel's, and the merge setting's (JSW-44)
       vi.mocked(workspace.getIssueWork).mockResolvedValue(work(paused({ grant: issueAllows })));
       vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ issue: issueAllows }));
       await userEvent.click(within(card).getByRole("button", { name: "…and for the rest of this issue" }));
       expect(workspace.requestResolution).toHaveBeenCalledWith("jsw", 4, { action: "agent", for_issue: true });
-      await waitFor(() => expect(grantsApi.getGrants).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(grantsApi.getGrants).toHaveBeenCalledTimes(3));  // only the grant's panel reads again
       expect(await screen.findByTestId("issue-grants-effective")).toHaveTextContent("Allowed, by this issue's grant.");
+    });
+
+    it("shows the issue's own merge setting over the project's (JSW-44)", async () => {
+      setUp(true, LIVE);
+      const own = mergeGrant({ id: 30, level: "issue", issue_key: "JSW-20", allow: false, value: "", set_by: "s" });
+      vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ merge: { project: mergeGrant({}), issue: own } }));
+      vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: own, ...grantsPayload({ merge: { project: mergeGrant({}), issue: own } }) });
+      renderApp("/issues/JSW-20/landing");
+      const panel = await screen.findByTestId("issue-merge-policy");
+      expect(grantsApi.getGrants).toHaveBeenCalledWith("jsw", "JSW-20");
+      expect(within(panel).getByTestId("issue-merge-policy-here-state")).toHaveTextContent("You merge");
+      expect(within(panel).getByTestId("issue-merge-policy-effective")).toHaveTextContent("In force for this issue: You merge, by this issue's setting.");
+      await userEvent.click(within(panel).getByRole("radio", { name: "Agents, when approved (projects without CI)" }));
+      await userEvent.click(within(panel).getByRole("button", { name: "Save" }));
+      expect(grantsApi.setGrant).toHaveBeenLastCalledWith("jsw", { scope: "merge", level: "issue", issue_key: "JSW-20", allow: true, value: "approved" });
+      expect(within(panel).getByRole("button", { name: "Clear (use the project's)" })).toBeEnabled();
+      await expectNoAxeViolations(panel);
     });
 
     it("is read only without staff", async () => {

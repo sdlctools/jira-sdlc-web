@@ -31,6 +31,7 @@ import { LANDING_BADGE } from "../projects/landingState";
 import IssueReviewPanel from "../projects/IssueReviewPanel";
 import MergePanel, { LandingLine } from "../projects/MergePanel";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
+import MergePolicyPanel from "../shared/MergePolicyPanel";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
 import ReviewerRunPanel from "../projects/ReviewerRunPanel";
@@ -232,6 +233,8 @@ export default function IssueMain() {
             onChanged={reload}
             testId="issue-grants"
           />
+          {/* Who merges this issue into the base (JSW-44): its own setting, over the project's. */}
+          <MergePolicyPanel key={`merge-policy:${key}`} slug={slug} issueKey={key} staff={staff} testId="issue-merge-policy" />
           {/* The tools this issue's runs may use without asking, beyond the project's (JSW-38). */}
           <ToolRulesPanel key={`rules:${key}`} slug={slug} issueKey={key} staff={staff} testId="issue-tool-rules" />
           {work.landings.length > 1 && (
