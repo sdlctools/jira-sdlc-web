@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link as RouterLink, Navigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
@@ -39,12 +39,14 @@ import ConversationsTable from "../shared/ConversationsTable";
 import { browseUrl } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
+import { useEventRefresh } from "../shared/useEventRefresh";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
 
 const TABS = ["overview", "description", "assigner", "executor", "reviewer", "stack", "landing", "conversations"] as const;
 type Tab = (typeof TABS)[number];
 
-/** How often the view asks again while something of the issue is going (as the Instances tab). */
+/** How often the view asks again while something of the issue is going (as the Instances tab), only while the event
+ * stream is down. */
 export const ISSUE_POLL_MS = INSTANCES_POLL_MS;
 
 /** The instance the Stack and Landing tabs show: the read gave it the fields that read git. */
@@ -57,7 +59,8 @@ const asInstance = (i: IssueInstance): Instance => ({ ...i, behind: i.behind ?? 
  * created it, its executor and reviewer runs, its instance's stack, its landing, and its synced conversations. Every
  * write goes through the project's own endpoints; without an instance the actions that need one are off, and say why.
  * A wiped or gone instance (JSW-26) is listed after the live one, its Stack tab its record, read only.
- * While something is going the view asks again every few seconds.
+ * The issue's events make it read again; while something is going and the event stream is down, it asks every few
+ * seconds.
  */
 export default function IssueMain() {
   const { t, i18n } = useTranslation();
@@ -75,13 +78,14 @@ export default function IssueMain() {
   const reload = () => void read(picked);
   const polling = work !== undefined && (work.running || work.waiting_on === "ask");
 
-  useEffect(() => {
-    if (!polling) return;
-    const timer = setInterval(() => void read(picked), ISSUE_POLL_MS);
-    return () => clearInterval(timer);
-    // `read` is a fresh closure each render; the poll restarts when liveness, the issue or the instance picked changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [polling, key, picked]);
+  // The issue's events (and its project's instance reads) say when to read again (JSW-42); a poll only while the stream
+  // is down and something of the issue is going.
+  const slugOfWork = work?.project.slug;
+  useEventRefresh(
+    (event) => event.issue_key === key || (event.type === "instances.refreshed" && event.project_slug === slugOfWork),
+    () => void read(picked),
+    { active: polling, fallbackMs: ISSUE_POLL_MS },
+  );
 
   if (tab !== undefined && !(TABS as readonly string[]).includes(tab)) return <Navigate to={`/issues/${key}`} replace />;
   if (work === undefined && loaded.loading) return <LoadingLine testId="issue-loading">{t("issue.loading")}</LoadingLine>;

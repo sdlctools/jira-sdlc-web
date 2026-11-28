@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
@@ -7,6 +7,7 @@ import type { BacklogItem, BacklogItemDetail, BacklogRequestDetail } from "../..
 import type { Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
+import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/backlog", async (importOriginal) => ({
@@ -52,6 +53,10 @@ const COUNTS = { new: 1, triaged: 2, in_request: 0, planned: 1, merged: 0, rejec
 const detail = (base: BacklogItem): BacklogItemDetail => ({ ...base, merged_into_item: null, merged_items: [], requests: [], history: [
   { id: 1, type: "backlog_item.added", payload: { by: base.by, status: "new" }, created: base.created },
 ] });
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 const REQUEST: BacklogRequestDetail = {
   id: 9, project: "cta", title: "Queue fixes", text: "## Lost runs block the queue", text_max: 8000, status: "draft",
   items: [{ id: 1, title: "Lost runs block the queue", status: "in_request", position: 0 }, { id: 3, title: "Finding 3", status: "in_request", position: 1 }],
@@ -180,6 +185,29 @@ describe("a project's backlog", () => {
     const panel = await screen.findByTestId("backlog-request");
     expect(await within(panel).findAllByText("Longer than the assigner takes (8000 characters): shorten it.")).not.toHaveLength(0);
     expect(within(panel).getByTestId("backlog-request-plan")).toBeDisabled();
+  });
+
+  it("reads a planning request again on its own events and its run's, without polling while the stream is up (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    // Counted below: the earlier tests' calls don't count.
+    vi.mocked(backlogApi.getBacklogRequest).mockClear();
+    setUp("staff");
+    vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue({ ...REQUEST, status: "planning", run: null, current_run: null });
+    renderApp("/projects/cta/backlog?request=9");
+    await screen.findByTestId("backlog-request");
+    const stream = openEventStream();
+    await waitFor(() => expect(backlogApi.getBacklogRequest).toHaveBeenCalledTimes(2));  // the stream came up: read once
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(backlogApi.getBacklogRequest).toHaveBeenCalledTimes(2);
+    stream.send(appEvent({ type: "backlog_request.edited", project_slug: "cta", subject_type: "BacklogRequest", subject_id: 8 }));
+    await act(async () => undefined);
+    expect(backlogApi.getBacklogRequest).toHaveBeenCalledTimes(2);  // another request's
+    vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue({ ...REQUEST, status: "failed", error: "the assigner created no issues" });
+    stream.send(appEvent({ type: "backlog_request.failed", project_slug: "cta", subject_type: "BacklogRequest", subject_id: 9 }));
+    await waitFor(() => expect(backlogApi.getBacklogRequest).toHaveBeenCalledTimes(3));
   });
 
   it("follows a planning request's run, and says when the assigner waits for a reply", async () => {

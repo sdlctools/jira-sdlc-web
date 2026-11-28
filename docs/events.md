@@ -1,0 +1,192 @@
+# The event outbox: the contract
+
+**EVENTS_VERSION: 1**
+
+Every status change in the app is recorded as an event, in the same transaction as the change (`core.events.emit`,
+called last in it). The outbox is the app's live feed: the web UI follows it to update every screen, and coding
+assistants' sessions (`jsw`, JSW-43) follow it instead of polling the database. This file is the contract: the types,
+their subject and their payload. `core/tests/test_events_doc.py` fails when the code emits a type this file doesn't
+list, and when the version above isn't `core.events.EVENTS_VERSION`.
+
+**Versioning.** Adding a type, or a key to a payload, is not a new version: a reader ignores what it doesn't know.
+Renaming or removing a type, or a payload key, or changing a key's meaning, is version 2. Every events response says
+its version in the `X-Events-Version` header.
+
+## An event
+
+| field | what |
+| -- | -- |
+| `id` | its id: commit-ordered (an advisory lock makes emitting transactions commit in id order), so a reader at "after N" never skips one that became visible late |
+| `type` | `<family>.<what>`, below |
+| `project`, `project_slug` | the project it belongs to (its id, its slug); null for none (a worker profile, the prices) |
+| `issue_key` | the issue it is about: its subject's (a run, an instance, a landing, a resolution, a grant, a tool rule), its instance's (an op), its run's (an ask), else the payload's `key`; `""` for none |
+| `subject_type`, `subject_id` | the row that changed: its model and id (`Run`, `12`) |
+| `payload` | what changed, by type below; `by` is who did it (a staff user's name, or the app's own part: `registration`, `assigner`, `hand`) |
+| `created` | when (ISO 8601, UTC) |
+
+## Reading it
+
+| endpoint | what |
+| -- | -- |
+| `GET /api/v1/events/` | the events in id order, paginated (`limit`, `offset`, as the rest of the API) |
+| `GET /api/v1/events/?wait=N` | 0–60 s: holds the answer until one matches, or N seconds pass (then an empty page). It wakes on `LISTEN jsw_events`, so it answers within a moment of the event's commit, from any process |
+| `GET /api/v1/events/stream/` | the same events as server-sent events (below) |
+
+Filters, on all three (all optional, combined with *and*):
+
+| parameter | matches |
+| -- | -- |
+| `after=<id>` | events after this id: a reader's cursor is the last id it read |
+| `project=<slug>` | the project's |
+| `issue=<KEY>` | the issue's (`issue_key`) |
+| `subject=<Type>:<id>` | one row's (`subject=Run:12`) |
+| `types=<a,b,…>` | a comma list of types (`run.finished`) and prefixes (`run.*`: every `run.` type; `run.*` is not `setup_run.*`) |
+| `include=sync` | also the syncs' heartbeats (`project.*_synced`, about 90% of the outbox), left out otherwise |
+
+A bad filter is a 400 naming the parameter. An agent's bearer token (JSW-41) is checked as on every endpoint: one that
+opens no live session is a 401; none reads as before.
+
+**The stream** (`events/stream/`): `Content-Type: text/event-stream`. It opens with `event: ready`, `id: <its cursor>`
+and `data: {after, version}`, so a drop before the first event resumes from there, not from now. Each event is one
+message, `id: <event id>` and `data: <the event, as above, in JSON>`, with no `event:` field (an EventSource's
+`message`). It starts after `after`, or after the `Last-Event-ID` header (an EventSource's reconnect sends it, so a
+reconnect resumes with nothing lost), or, with neither, from now (the newest event's id). A comment line
+(`: heartbeat`) comes every 15 s while nothing matches; `retry: 3000` asks EventSource to reconnect after 3 s. One
+server thread per open stream, which holds a database connection only while it reads (its `LISTEN` one aside): fine on
+localhost. The web UI opens one per tab, and none while the tab is hidden (a browser has about six connections per
+host over HTTP/1.1); once visible again it resumes from its last id.
+
+**Run lines on the same stream**: `runs=<run id>:<after line>,…` (at most 20) adds those runs' transcript lines:
+`event: line` with `{run, line, offset, entries}`, then once the run has ended and its file is read, `event: run_end`
+with `{run, status, line, offset}` (`status` `gone` for a run that doesn't exist). These carry no `id:`: the cursor
+stays the outbox's, and a reader resumes a run from the last line it read. This is how the web UI's run panels follow
+a run without a connection of their own.
+
+**A run's own stream**, for a reader of one run (`jsw`): a run's transcript lines would be too many for the outbox.
+`GET /api/v1/runs/<id>/stream/?after=<line>` opens with `id: <after>` and tails the run's `stream.jsonl`: each line
+that gives transcript entries is `id: <line number>` (from 1) and
+`data: {line, offset, entries}` (`offset` the byte after the line); once the run has ended and its file is read to the
+end, `event: end` with `{status, line, offset}`, and the stream closes. `GET /api/v1/runs/<id>/` is the run with what
+its end kept: `outcome`, `marker`, `report` (its final result text), `prs` (`[{url, slug, number}]`, the PRs its
+report lists), `cost_usd`, `own_cost_usd`, `usage`, `issue_keys`, `asks`.
+
+## The types
+
+### Runs: the plugin's skills, run headless
+
+A run of the executor, the reviewer or the assigner is `run.*`; a Setup tab step's (`jst-survey`, `jst-stack`) is
+`setup_run.*`, with the same payloads. The subject is the `Run`.
+
+| type | subject | payload |
+| -- | -- | -- |
+| `run.queued` | Run | `kind`, `by`, `revises` (the run it resumes, or null), `key` (its issue), `profile` (its worker profile's name, or null) |
+| `run.started` | Run | `session_id` |
+| `run.finished` | Run | `status` (`done` / `failed` / `cancelled`), then either `outcome` and `pr_url` (it ended on its own), or `error` (it broke after its claim; `lost: true` and `killed` when `core.liveness` found it lost; `copied: true` when an instance's copied database held it live) |
+| `run.cancelled` | Run | `by`, `was` (its status before); `lost: true`, `killed` when it was dead already |
+| `setup_run.queued` | Run | as `run.queued` |
+| `setup_run.started` | Run | as `run.started` |
+| `setup_run.finished` | Run | as `run.finished` |
+| `setup_run.cancelled` | Run | as `run.cancelled` |
+| `ask.created` | RunAsk | `run` (its run's id), `kind` (`question` / `permission`), `tool_name` |
+| `ask.answered` | RunAsk | `run`, `kind`, `status` (`answered` / `allowed` / `denied` / `expired`), `by` (who, or why it expired); `scope` and `rule` when the answer allowed a tool rule; `rule` when a rule allowed it without a card |
+
+### Instances, their ops, landings and merge conflicts
+
+| type | subject | payload |
+| -- | -- | -- |
+| `instances.refresh_requested` | Project | `by` |
+| `instances.refreshed` | Project | `instances` (how many were read), `changed` (how many rows changed state): the refresh asked for is done, its resources check too |
+| `instance.state` | Instance | `key`, `n`, `from`, `to` (its state before and after: `running`, `stopped`, …; `from` null for a new row) |
+| `instance.gone` | Instance | `key`, `n`, `path`; `wiped_by` when a wipe retired it |
+| `instance_op.queued` | InstanceOp | `action` (`start` / `stop` / `teardown` / `wipe`), `key`, `n`, `by` |
+| `instance_op.started` | InstanceOp | `action` |
+| `instance_op.finished` | InstanceOp | `action`, `status`, `error`; `left` (what a wipe left behind); `lost: true` when liveness finished it, `copied: true` from a copied database |
+| `landing.queued` | Landing | `key`, `by`; `after` (the landings ahead of it) or `resumes` (the paused landing it carries on) |
+| `landing.started` | Landing | `key` |
+| `landing.step` | Landing | `key`, `step` (`merge`, `review`, `gate`, `tip`, `conflicts`, `paused`), `ok` |
+| `landing.paused` | Landing | `key`, `status`, `error` (why), `merged` |
+| `landing.resumed` | Landing | `key`, `by` (the new landing's id), `resolution` |
+| `landing.finished` | Landing | `key`, `status`, `error`, `merged` (the PRs it merged); `lost: true` when liveness finished it |
+| `landing.cancelled` | Landing | `key`, `by` |
+| `resolution.started` | Resolution | `key`, `by`; `run`, `grant`, `sensitive` (the agent's), `screen: true` (the merge screen's), `again` (a review asked again) |
+| `resolution.pushed` | Resolution | `key`, `by`, `commits` (each repo's commit) |
+| `resolution.reviewing` | Resolution | `key`, `run` (the resolution review) |
+| `resolution.finished` | Resolution | `key`, `status` (`approved` / `failed` / `abandoned`), `error` or `by` |
+| `grant.set` | Grant | `scope`, `level`, `key`, `allow`, `by` |
+| `grant.cleared` | Grant | `scope`, `level`, `key`, `allow`, `by`; `replaced_by` when a new grant took its place |
+| `tool_rule.set` | ToolRule | `rule`, `level`, `key`, `allow`, `by`, `ask` (the ask it was allowed from, or null) |
+| `tool_rule.cleared` | ToolRule | `rule`, `level`, `key`, `allow`, `by`; `replaced_by` |
+
+### Issues
+
+| type | subject | payload |
+| -- | -- | -- |
+| `issue.edited` | Project | `key`, `fields` (what the review screen wrote to Jira), `by` |
+| `issue.approved` | Project | `key`, `by`, `at` |
+
+### Onboarding and the Setup tab
+
+| type | subject | payload |
+| -- | -- | -- |
+| `project.registered` | Project | `by`, `repo_path`, `jira_key` |
+| `project.imported` | Project | the viewer import's counts |
+| `project.team_config_written` | Project | `by`, `created` |
+| `project.secrets_written` | Project | `by`, `keys` (their names, never a value) |
+| `project.credentials_source_set` | Project | `by`, `profile`, `removed_keys` |
+| `project.credential_profile_created` | Project | `profile`, `keys`, `by` (for each project that names the profile) |
+| `project.credential_profile_changed` | Project | `profile`, `keys`, `by` |
+| `project.profiles_set` | Project | `by`, `changed` (each role's worker profile) |
+| `project.resources_checked` | Project | `fails`, `before` (the check's FAIL rows now and before: only when they changed) |
+| `statuscheck.queued` | StatusCheck | `by` |
+| `statuscheck.started` | StatusCheck | — |
+| `statuscheck.finished` | StatusCheck | `status`, `fail_rows`; `error`, `lost: true` when liveness finished it |
+| `setup_action.queued` | SetupAction | `kind` (`base_branch` / `workflow_trial`), `by`, `params` |
+| `setup_action.started` | SetupAction | `kind` |
+| `setup_action.finished` | SetupAction | `kind`, `status`; `error`, `lost: true` when liveness finished it |
+
+### The syncs' heartbeats (left out unless `include=sync`)
+
+| type | subject | payload |
+| -- | -- | -- |
+| `project.git_synced` | Project | `commits`, `branches`, `worktrees` |
+| `project.jira_synced` | Project | `mode` (`full` / `incremental`), `since`, `issues`, `removed` |
+| `project.conversations_synced` | Project | `files`, `changed`, `unchanged` |
+| `project.muse_synced` | Project | the project's Muse files: `files`, `unchanged`, … |
+
+### The backlog (JSW-35)
+
+| type | subject | payload |
+| -- | -- | -- |
+| `backlog_item.added` | BacklogItem | `by`, `status`, `title`, `source` |
+| `backlog_item.edited` | BacklogItem | `by`, `status`, `fields` |
+| `backlog_item.triaged` | BacklogItem | `by`, `status` |
+| `backlog_item.merged` | BacklogItem | `by`, `status`, `into` |
+| `backlog_item.rejected` | BacklogItem | `by`, `status`, `reason` |
+| `backlog_item.reopened` | BacklogItem | `by`, `status`, `was`; `from` (the item it was merged into) or `reason` |
+| `backlog_item.in_request` | BacklogItem | `by`, `status`, `request` |
+| `backlog_item.returned` | BacklogItem | `by`, `status`, `request`, `why` |
+| `backlog_item.planned` | BacklogItem | `by`, `status`, `request`, `keys` |
+| `backlog_request.made` | BacklogRequest | `by`, `items`, `title` |
+| `backlog_request.edited` | BacklogRequest | `by`, `fields`; `items` when they changed |
+| `backlog_request.discarded` | BacklogRequest | `by` |
+| `backlog_request.planning` | BacklogRequest | `by`, `run` (its assigner run) |
+| `backlog_request.planned` | BacklogRequest | `by`, `run`, `keys` (the issues it created) |
+| `backlog_request.failed` | BacklogRequest | `by`, `run` and `error`, or `error` and `stopped: true` (staff stopped it) |
+
+### Agents' identity (JSW-41)
+
+| type | subject | payload |
+| -- | -- | -- |
+| `agent.session_created` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its user), `by` |
+| `agent.session_started` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its start code was exchanged for its token) |
+| `agent.session_revoked` | AgentSession | `label`, `role`, `lane`, `scopes`, `for`, `by` |
+| `agent.lead_seat_taken` | LeadSeat | `holder` (a session's label, or `user`), `session` (its id, or null), `by` |
+
+### Worker profiles and costs
+
+| type | subject | payload |
+| -- | -- | -- |
+| `profile.created` | WorkerProfile | `by`, the profile's fields |
+| `profile.updated` | WorkerProfile | `by`, `changed`, the profile's fields |
+| `profile.retired` | WorkerProfile | `by`, `changed`, the profile's fields |
+| `prices.set` | CostSetting | `by`, `models`, `window_k_usd`, `resume_short_max_tokens`, `resume_long_max_tokens` |

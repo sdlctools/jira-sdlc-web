@@ -5,6 +5,8 @@ import { cleanup, configure } from "@testing-library/react";
 // i18next is initialised by importing it, as `main.tsx` does: a component's
 // `useTranslation` finds the catalogs whether or not its test imports it.
 import i18n from "../i18n";
+import { resetEventHub } from "../api/events";
+import { resetTabVisibility, uninstallEventSource } from "./eventSource";
 
 /*
   How long a `findBy…` / `waitFor` waits: 5 s, not testing-library's 1 s —
@@ -60,6 +62,10 @@ if (typeof Range.prototype.getBoundingClientRect !== "function") Range.prototype
 */
 afterEach(async () => {
   cleanup();
+  // The tab's event stream (JSW-42): a new hub, no fake EventSource left behind (`eventSource.ts`).
+  uninstallEventSource();
+  resetTabVisibility();
+  resetEventHub();
   vi.restoreAllMocks();
   installMatchMedia();
   localStorage.clear();

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
@@ -18,15 +18,16 @@ import { useIsStaff } from "../auth/AuthProvider";
 import AssignerPanel from "./AssignerPanel";
 import ExecutorRunPanel from "./ExecutorRunPanel";
 import InstanceStack from "./InstanceStack";
-import { isKept, opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
+import { INSTANCE_FAMILIES, isKept, opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
 import KeptInstance from "./KeptInstance";
 import MergePanel, { LandingLine } from "./MergePanel";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import { LANDING_BADGE, landingLive, landingPending } from "./landingState";
 import ReviewerRunPanel from "./ReviewerRunPanel";
 import { useLoad } from "../shared/useLoad";
+import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 
-/** How often the tab asks again while a read or an op is still going. */
+/** How often the tab asks again while a read or an op is still going, only while the event stream is down. */
 export const INSTANCES_POLL_MS = 3000;
 
 /**
@@ -35,7 +36,8 @@ export const INSTANCES_POLL_MS = 3000;
  * assigns one: JSW-31), and what `./stack status` said when it was last read. Staff can
  * ask for a read now, and start, stop, tear down or wipe an instance (Dagster runs the stack; a teardown or a wipe, which
  * also removes the worktree, its branch and the instance home, is confirmed first).
- * While a read or an op is going, the tab asks again. An issue an assigner run created links to its review screen, and
+ * It reads again when one of the project's events names its rows (the event stream); while a read or an op is going
+ * and the stream is down, it asks again. An issue an assigner run created links to its review screen, and
  * says (when its row is open) whether it is approved: information only, nothing here waits for it (JSW-17). Once its
  * reviewer approves, staff merge it through the project's landing queue, and the rows its landing left behind say so
  * (JSW-21, `MergePanel`). A wiped or gone instance is kept (JSW-26): those rows (the list's `kept`, their own fields
@@ -58,13 +60,8 @@ export default function InstancesTab({ slug }: { slug: string }) {
 
   const reload = () => getInstances(slug).then((next) => setLatest({ slug, data: next }), () => undefined);
 
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => void reload(), INSTANCES_POLL_MS);
-    return () => clearInterval(timer);
-    // `reload` is a fresh closure each render; the poll restarts only when liveness or the project changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, slug]);
+  // The project's events say when to read again (JSW-42); while the stream is down and something is going, a poll.
+  useEventRefresh(ofFamilies(INSTANCE_FAMILIES, slug), () => void reload(), { active: live, fallbackMs: INSTANCES_POLL_MS });
 
   const refresh = async () => {
     setBusy(true);

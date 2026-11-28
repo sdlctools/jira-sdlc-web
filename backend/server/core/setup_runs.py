@@ -84,6 +84,8 @@ OUTCOME_OF = {
     "STACK DOC NOT WRITTEN": "not_written", "STACK NOT WRITTEN": "not_written",
 }
 URL_RE = re.compile(r"https://github\.com/\S+/pull/\d+")
+# A pull request's own address in a report (JSW-42): its repo and number, nothing after them (``/files``, punctuation).
+PR_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)(?![0-9])")
 NOTE_MAX = 2000
 REQUEST_MAX = 8000  # an assigner's request: the work to plan, in the human's words
 ASSIGNMENT_MARKER = "Assignment report"  # the assigner's report starts with it (its step 7)
@@ -369,6 +371,17 @@ def marker_of(text: str) -> tuple[str, str, str]:
     return "", "", ""
 
 
+def prs_in(text: str) -> list[dict]:
+    """The pull requests a report lists, in order, once each (JSW-42): ``[{url, slug, number}]``. Only a pull request's
+    own address counts, not every link in the text (an issue's, a compare page's, a commit's)."""
+    found: dict[tuple[str, int], dict] = {}
+    for m in PR_RE.finditer(text or ""):
+        slug, number = m.group(1), int(m.group(2))
+        found.setdefault((slug.lower(), number),
+                         {"url": f"https://github.com/{slug}/pull/{number}", "slug": slug, "number": number})
+    return list(found.values())
+
+
 def final_result(stream: Path) -> dict | None:
     """The stream's ``result`` event (the last one), or None."""
     found = None
@@ -494,6 +507,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         run.cost_usd = (final or {}).get("total_cost_usd")
         run.usage = usage  # its requests' tokens, for its costs and a follow-up's estimate (JSW-38)
         run.rule_uses = uses
+        run.report, run.prs = text, prs_in(text)  # what it reported, and the PRs the report lists (JSW-42)
         if run.status == "cancelled" or (result is not None and result.stopped):
             run.status = "cancelled"
         elif exit_code == 0 and final is not None and not final.get("is_error"):
@@ -708,6 +722,12 @@ def payload(run: Run | None) -> dict | None:
     }
 
 
+def detail(run: Run) -> dict:
+    """``GET runs/<id>/`` (JSW-42): the run as ``payload`` gives it (its outcome, marker, cost and own cost, issue keys),
+    with what its end kept (its report, the PRs it lists, its usage) and its asks."""
+    return {**payload(run), "report": run.report, "prs": run.prs, "usage": run.usage, "asks": asks.run_asks(run.pk)}
+
+
 def assigner_runs(project: Project) -> dict:
     """A project's assigner runs: the latest, and its history."""
     runs = project.runs.filter(kind="assigner").order_by("-created")
@@ -734,7 +754,8 @@ def entries_of(event: dict) -> list[dict]:
 
 
 def read_stream(run: Run, offset: int) -> dict:
-    """The transcript's entries from byte ``offset`` to the last complete line; the new offset."""
+    """The transcript's entries from byte ``offset`` to the last complete line; the new offset, and how many lines
+    that read (``lines``: the run's stream, ``runs/<id>/stream``, counts by line, JSW-42)."""
     path = run_dir(run) / "stream.jsonl"
     entries: list[dict] = []
     try:
@@ -742,8 +763,9 @@ def read_stream(run: Run, offset: int) -> dict:
             f.seek(max(offset, 0))
             data = f.read()
     except OSError:
-        return {"entries": [], "offset": offset, "status": run.status}
+        return {"entries": [], "offset": offset, "lines": 0, "status": run.status}
     end = data.rfind(b"\n") + 1  # a half-written last line waits for the next read
+    lines = data[:end].count(b"\n")
     for raw in data[:end].splitlines():
         try:
             event = json.loads(raw)
@@ -751,7 +773,7 @@ def read_stream(run: Run, offset: int) -> dict:
             continue
         if isinstance(event, dict):
             entries.extend(entries_of(event))
-    return {"entries": entries, "offset": offset + end, "status": run.status}
+    return {"entries": entries, "offset": offset + end, "lines": lines, "status": run.status}
 
 
 def read_follow(run: Run, offset: int) -> dict:

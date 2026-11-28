@@ -14,6 +14,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
 }));
 import * as authApi from "../../api/auth";
 import * as workspace from "../../api/workspace";
+import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { RESOURCES_POLL_MS } from "./ResourcesMain";
 
 const project = (over: Partial<ProjectResources>): ProjectResources => ({
@@ -81,6 +82,29 @@ describe("the Resources screen", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(RESOURCES_POLL_MS);
     });
+    await waitFor(() => expect(screen.queryByTestId("resources-clash-scratch")).not.toBeInTheDocument());
+  });
+
+  it("waits for each project's read to say it is done, without polling while the event stream is up (JSW-42)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    setUp(true);
+    vi.mocked(workspace.refreshResources).mockResolvedValue({ ...DATA, asked: ["cta", "scratch"] });
+    renderApp("/resources");
+    const stream = openEventStream();
+    await userEvent.click(await screen.findByRole("button", { name: "Check them now" }));
+    expect(await screen.findByRole("button", { name: "Checking…" })).toBeDisabled();
+    const reads = vi.mocked(workspace.getResources).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RESOURCES_POLL_MS * 5);
+    });
+    expect(workspace.getResources).toHaveBeenCalledTimes(reads);
+    stream.send(appEvent({ type: "instances.refreshed", project_slug: "cta" }));
+    await waitFor(() => expect(workspace.getResources).toHaveBeenCalledTimes(reads + 1));
+    expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();  // scratch hasn't said yet
+    vi.mocked(workspace.getResources).mockResolvedValue({ ...DATA, projects: [project({})] });
+    stream.send(appEvent({ type: "instances.refreshed", project_slug: "scratch" }));
+    expect(await screen.findByRole("button", { name: "Check them now" })).toBeEnabled();
     await waitFor(() => expect(screen.queryByTestId("resources-clash-scratch")).not.toBeInTheDocument());
   });
 });

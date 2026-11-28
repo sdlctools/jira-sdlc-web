@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -24,13 +24,15 @@ import { InspectorPanel } from "../../design-system/patterns/panels";
 import { useInstance } from "../auth/AuthProvider";
 import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import SignInHint from "../shared/SignInHint";
+import { useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
 import AssignerPanel from "./AssignerPanel";
 import BacklogHistory from "./BacklogHistory";
 import { PlannedIssues } from "./BacklogItemPanel";
 import { REQUEST_STATE } from "./backlogFormat";
 
-/** How often a planning request is read again: its run's revisions, and its move once the run ends. */
+/** How often a planning request is read again (its run's revisions, its move once the run ends), only while the event
+ * stream is down. */
 export const REQUEST_POLL_MS = 5000;
 
 type Props = {
@@ -76,11 +78,14 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
     && (value.title !== req.title || value.text !== req.text || !sameItems(value.items, req.items));
   useUnsavedWorkGuard(dirty);
   const planning = req?.status === "planning";
-  useEffect(() => {
-    if (!planning) return;
-    const timer = setInterval(() => setVersion((v) => v + 1), REQUEST_POLL_MS);
-    return () => clearInterval(timer);
-  }, [planning]);
+  // Its own events and its project's runs' say when to read it again (JSW-42); a poll only while the stream is down.
+  useEventRefresh(
+    (event) => event.project_slug === slug
+      && ((event.subject_type === "BacklogRequest" && event.subject_id === id)
+        || (planning && (event.type.startsWith("run.") || event.type.startsWith("ask.")))),
+    () => setVersion((v) => v + 1),
+    { active: planning, fallbackMs: REQUEST_POLL_MS },
+  );
 
   if (req === undefined || value === null) {
     return loaded.error !== undefined

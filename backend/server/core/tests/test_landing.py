@@ -220,8 +220,10 @@ def test_an_approved_issue_is_merged_with_a_merge_commit_and_its_steps_are_recor
     assert landing.tips == [{"repo": ".", "slug": "o/app", "base": "development", "sha": "a" * 40}]
     log = (gh / "log").read_text()
     assert "pr merge 11 -R o/app --merge token" in log and "NO-TOKEN" not in log  # gh.sh gave it the PAT
+    # Each step is an event too (JSW-42): the tab follows the landing as it goes.
     assert [e.type for e in Event.objects.filter(subject_type="Landing")] == [
-        "landing.queued", "landing.started", "landing.finished"]
+        "landing.queued", "landing.started", *["landing.step"] * 4, "landing.finished"]
+    assert [e.payload["step"] for e in Event.objects.filter(type="landing.step")] == ["gate", "merge", "gate", "conflicts"]
 
 
 @pytest.mark.django_db

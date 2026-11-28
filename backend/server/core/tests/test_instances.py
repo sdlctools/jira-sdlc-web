@@ -272,8 +272,15 @@ def test_anyone_reads_the_instances_only_staff_asks_for_a_refresh(project, staff
     assert staff.post("/api/v1/projects/demo/instances/", {}, format="json").status_code == 200  # already waiting
     assert Event.objects.filter(type="instances.refresh_requested").count() == 1
 
+    assert not Event.objects.filter(type="instances.refreshed").exists()  # the first sync answered no request
     sync_project_instances(project)  # what the sensor's run does
     assert APIClient().get("/api/v1/projects/demo/instances/").json()["refreshing"] is False
+    # Said once it is all read (JSW-42): the tab and the Resources page update on it, without polling.
+    refreshed = Event.objects.get(type="instances.refreshed")
+    assert refreshed.payload == {"instances": 3, "changed": 0}
+    assert refreshed.pk == Event.objects.order_by("-id").first().pk  # after the resources check, last
+    sync_project_instances(project)
+    assert Event.objects.filter(type="instances.refreshed").count() == 1  # a sync nobody asked for says nothing
 
 
 @pytest.mark.django_db

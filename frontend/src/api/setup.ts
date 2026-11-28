@@ -271,7 +271,14 @@ export type SetupRuns = Record<SetupRunKind, SetupRun | null> & { history: Setup
 /** A setup run's transcript entry: the one format every transcript has (`core/transcript.py`). */
 export type RunEntry = TranscriptEntry;
 
-export type RunStream = { entries: RunEntry[]; offset: number; status: SetupRun["status"]; run: SetupRun; asks: RunAsk[] };
+/** The JSON follow: the entries after byte `offset`, the new offset, and how many lines that read (JSW-42). */
+export type RunStream = { entries: RunEntry[]; offset: number; lines?: number; status: SetupRun["status"]; run: SetupRun; asks: RunAsk[] };
+
+/** A pull request a run's report lists (JSW-42). */
+export type RunPr = { url: string; slug: string; number: number };
+
+/** `GET runs/<id>/` (JSW-42): the run, what its end kept, and its asks. */
+export type RunDetail = SetupRun & { report: string; prs: RunPr[]; usage: Record<string, unknown>; asks: RunAsk[] };
 
 /** jst-install 3b: the board's own answers (`core/jira_board.py`). */
 export type JiraProject = { key: string; name: string; type: string };
@@ -348,6 +355,9 @@ export const requestRun = (slug: string, kind: SetupRunKind, note: string, profi
 // A run's own endpoints serve every kind (`projects/<slug>/runs/<id>/…`, slice 6a).
 export const getRunStream = (slug: string, id: number, offset: number) =>
   apiRequest<RunStream>(at(slug, `runs/${id}/stream/?offset=${offset}`));
+
+/** A run and what its end kept (any project's: the id says which). */
+export const getRun = (id: number) => apiRequest<RunDetail>(`/runs/${id}/`);
 
 /** The survey's `.jst/STACK.md` as its PR has it, and where it was read; `text` null when none has it (slice 4c). */
 export type SurveyDocument = { text: string | null; source: string };

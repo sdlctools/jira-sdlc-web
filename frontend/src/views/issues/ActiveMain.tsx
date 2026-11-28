@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
@@ -13,6 +13,8 @@ import { ExpandableRow } from "../../design-system/components/lists";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
 import { DataTable, type DataTableColumn } from "../../design-system/patterns/tables";
 import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
+import { INSTANCE_FAMILIES } from "../projects/instanceState";
+import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { STATE_BADGE } from "../projects/instanceState";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import ScreenHeader from "../shared/ScreenHeader";
@@ -22,7 +24,7 @@ const GROUPS = ["waiting", "running", "rest", "quiet"] as const;
 type GroupId = (typeof GROUPS)[number];
 type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "merge" | "run";
 
-/** How often the page asks again while something is going (as the Instances tab). */
+/** How often the page asks again while something is going (as the Instances tab), only while the event stream is down. */
 export const ACTIVE_POLL_MS = INSTANCES_POLL_MS;
 
 /**
@@ -39,11 +41,9 @@ export default function ActiveMain() {
   const data = latest ?? loaded.data ?? null;
   const live = data?.live ?? false;
 
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => void getActiveIssues().then(setLatest, () => undefined), ACTIVE_POLL_MS);
-    return () => clearInterval(timer);
-  }, [live]);
+  // Any project's work in flight moving says when to read again (JSW-42); a poll only while the stream is down.
+  useEventRefresh(ofFamilies(INSTANCE_FAMILIES), () => void getActiveIssues().then(setLatest, () => undefined),
+    { active: live, fallbackMs: ACTIVE_POLL_MS });
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>

@@ -420,8 +420,11 @@ class _Progress:
 
     def step(self, step: str, detail: str, ok: bool = True) -> None:
         self.steps.append({"step": step, "ok": ok, "detail": detail[:500], "at": timezone.now().isoformat()})
-        Landing.objects.filter(pk=self.landing.pk, status="running").update(
-            steps=self.steps, merged=self.merged, heartbeat_at=timezone.now())
+        with transaction.atomic():
+            saved = Landing.objects.filter(pk=self.landing.pk, status="running").update(
+                steps=self.steps, merged=self.merged, heartbeat_at=timezone.now())
+            if saved:  # the tab follows it live (JSW-42)
+                emit("landing.step", self.landing, {"key": self.landing.issue_key, "step": step, "ok": ok})
 
 
 def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> None:
