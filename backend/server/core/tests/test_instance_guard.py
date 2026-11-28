@@ -436,6 +436,7 @@ ALLOWED = {
     ("post", "LogoutView.post"): "signs out of the instance's own sessions",
     ("post", "RunAsksView.post"): "a running run's permit server files its ask (token-authenticated): a refused run never runs",
     ("any", "health"): "a function view answering ok to any method, with no database access",
+    ("any", "version"): "the API and events versions (jsw's handshake, JSW-43), to any method, with no database access",
     # The backlog (JSW-35): rows in the instance's own database; its one way out, Plan it, is guarded.
     ("post", "ProjectViewSet.backlog_items"): "adds a backlog item: a row in the instance's own database",
     ("patch", "ProjectViewSet.backlog_item"): "edits a backlog item: a row in the instance's own database",

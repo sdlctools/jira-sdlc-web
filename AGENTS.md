@@ -52,8 +52,8 @@ project JSW (the workspace's `.jst/`); the plugin repo on its own uses JST.
 ## The backlog from a session (JSW-35)
 
 Findings and requests go into the app's backlog (`core/backlog.py`, the project's **Backlog** tab), not into
-markdown. A coding-assistant session uses `manage.py backlog` until A0a's `jsw`; run it from `backend/server/` in the
-main checkout (`$PWD/../../venv/bin/python manage.py backlog …`), which writes the main app's database:
+markdown. A coding-assistant session uses `jsw backlog` (the plugin's `jsw.sh`, JSW-43: the API, as its agent
+session) or `manage.py backlog`; run the latter from `backend/server/` in the main checkout (`$PWD/../../venv/bin/python manage.py backlog …`), which writes the main app's database:
 
 ```bash
 manage.py backlog add --project <slug> --title T --by "<session label>" [--what W | --what-file F] [--why W | --why-file F] \
