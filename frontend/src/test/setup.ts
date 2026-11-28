@@ -45,6 +45,13 @@ if (!globalThis.ResizeObserver) {
   } as unknown as typeof globalThis.ResizeObserver;
 }
 
+// jsdom lays nothing out, and its Range has no rects; CodeMirror (the merge screen's editor) measures text with them.
+const noRect = (): DOMRect => ({ x: 0, y: 0, top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0, toJSON: () => ({}) });
+if (typeof Range.prototype.getClientRects !== "function") {
+  Range.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: [][Symbol.iterator] }) as unknown as DOMRectList;
+}
+if (typeof Range.prototype.getBoundingClientRect !== "function") Range.prototype.getBoundingClientRect = noRect;
+
 /*
   Every test starts where a first visit does: nothing rendered, nothing stored
   (the language, the theme, MUI's colour mode), English, at `/`. The language

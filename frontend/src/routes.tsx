@@ -68,6 +68,15 @@ export const appRoutes: RouteObject[] = [
       { path: "/projects/:slug/conversations/:id", element: <ConversationMain />, handle: { title: "pages.conversation" } },
       // An issue an assigner run created, reviewed: read, edited, approved (JSW-17).
       { path: "/projects/:slug/issues/:key", element: <IssueReviewMain />, handle: { title: "pages.issueReview" } },
+      // A paused merge conflict resolved by hand, on the three-way merge screen (JSW-34). Its own chunk, loaded on
+      // demand: only this screen carries its editor.
+      {
+        path: "/projects/:slug/instances/:instanceId/merge",
+        lazy: async () => ({ Component: (await import("./views/projects/MergeScreenMain")).default }),
+        hydrateFallbackElement: <></>,
+        // Four panes side by side: it opens with the sidebar narrowed to its rail.
+        handle: { title: "pages.mergeScreen", sidebar: "collapsed" },
+      },
       { path: "/about", element: <AboutMain />, handle: { title: "pages.about" } },
       // Sign in (`?next=` the page to return to): every write needs a staff session.
       { path: "/login", element: <LoginMain />, handle: { title: "pages.login" } },

@@ -233,10 +233,11 @@ def paused(instance: Instance, *, review_of=None) -> str:
 
     if instance.gate_phase == "conflict":
         why = blocking(instance)
-        if why.startswith("the agent is resolving"):
+        if why:  # the agent, or the merge screen (JSW-34), is resolving it
             return f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}; {why}"
         return (f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}. Let the agent "
-                "resolve it, or merge the base into the branch in its worktree, resolve, push, then Refresh")
+                "resolve it, or resolve it yourself on the merge screen (or in its worktree: merge the base, resolve, push, "
+                "then Refresh)")
     return blocking(instance, review_of=review_of)
 
 

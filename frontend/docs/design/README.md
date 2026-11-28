@@ -71,6 +71,19 @@ Checked over the source by each tier's `conventions.test.ts` (`src/test/tierConv
   mirrored tree.
 - **Its entry in the docs**: a heading in its section's doc. *(tested)*
 
+## Dependencies outside the design system
+
+A library a single screen needs, too heavy for every page, stays with that screen rather than in a section: a
+section's `index.ts` is imported by most screens, and anything it re-exports risks the main chunk. Such a screen
+themes the library from the palette itself, as a component would.
+
+| Library | Screen | Why | How it fits |
+| --- | --- | --- | --- |
+| **CodeMirror 6** (`@codemirror/state`, `view`, `commands`, `search`, `merge`; MIT; approved 2026-11-28, JSW-34) | the three-way merge screen (`views/projects/MergeCodeEditor.tsx`, `codeMirrorSetup.ts`) | a merge needs a real code editor: line numbers, undo and redo, search, keymaps, and the lines that differ from git's base marked (`@codemirror/merge`'s diff, `Chunk`). Plain text fields have none of it; Monaco weighs megabytes, its diff is two-way only, and its right-to-left support is weak | Its colours are the palette's CSS variables (`paletteTheme`: `var(--mui-palette-…)`), so light, dark and every theme follow without a theme of its own; its focus ring is `theme.mixins.focusRing`. Its styles are CodeMirror's own style sheets, not emotion's, so the RTL plugin never flips them, and the editor carries `dir="ltr"`: code stays left to right on a Hebrew page. Its words (the search panel) come from the catalogs (`mergeScreen.editor`). It loads only on the screen's lazy route: that chunk went from 4.36 to 111 kB gzip (CodeMirror's view package is most of it); the main chunk has none of it |
+
+The tests run it on jsdom with one stub (`src/test/setup.ts`: `Range` rects, which jsdom lacks); read its text through
+`EditorView.findFromDOM`, not `toHaveValue` (`views/projects/mergeScreen.test.tsx`).
+
 ## The gallery — `src/design-system/gallery/`
 
 - **Discovery**: every `*.gallery.tsx` under `components/` and `patterns/` is found by `import.meta.glob`

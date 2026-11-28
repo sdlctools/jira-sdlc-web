@@ -92,7 +92,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `WorkerProfile`, `ProjectProfile` | `name`, `model`, `effort`, `note`, `retired`; `project`, `role`, `profile` | workspace-level worker profiles and a project's default per role (JSW-20, §6 *Profiles*) |
 | `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes` | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `Grant` | `project`, `scope` (`resolve-conflicts`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
-| `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error` | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
+| `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`; `abandoned`, JSW-34), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error`, `screen` (the merge screen's session: heads before, each repo's base and files, when pushed; JSW-34) | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
 | `Event` | as in ControlFreak | the UI's live feed |
@@ -187,7 +187,7 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   path per issue (the app's Merge, or GitHub alone). A gate that couldn't read the state (`phase=stop` with
   `unknown=`, a failed fetch) never replaces a remembered `conflict` (JSW-33): the card stays.
 - **The way out of the pause** (JSW-33, `core/resolutions.py`): the pause asks a question, **Resolve it myself**
-  (the worktree, then Refresh; JSW-34's three-way screen replaces it) or **Let the agent resolve it** (the executor
+  (the three-way merge screen, below; or, outside the app, in the worktree, then Refresh) or **Let the agent resolve it** (the executor
   in resolve mode: its note's first line `mode=resolve-conflicts`, the plugin's
   `skills/_shared/resolve-conflicts.md`; its last line `CONFLICT RESOLVED <repo>@<sha>…` or
   `CONFLICT NOT RESOLVED: <reason>` is the run's outcome, `resolved` / `not_resolved`). **"…and for the rest of this
@@ -206,6 +206,40 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   it), and a new landing that `resumes` it is queued (Dagster runs each landing once), while a Merge not pressed yet
   simply comes back. A review that couldn't start (the worktree busy) and a resolution whose run was lost are moved on
   by `resolutions.advance` (after every worktree run, in the instance sync and the liveness sweep).
+- **The three-way merge screen** (JSW-34, `core/merge_screen.py`, `/projects/<slug>/instances/<id>/merge`):
+  "Resolve it myself" on the card. **Start the merge** merges the base in the issue's worktree the executor's way,
+  only in the repos whose conflict rows name a base conflict: `repos.sh sync` for members (it commits the clean ones
+  and stops at the first conflict, in that member's own git directory), `git merge --no-ff --no-commit
+  origin/<base>` in the root. It is a `Resolution` (`by=hand`, its `screen` set) that stays `resolving` while the user
+  works, and holds the worktree: no worktree run (`setup_runs.queue_run`), agent resolution, landing, Merge
+  (`landing.paused` says who is resolving it) or wipe starts meanwhile, and `advance` never takes it for a lost run.
+  Per conflicted file the screen shows git's stages (`:1:` base, `:2:` ours, `:3:` theirs, from `git ls-files -u` and
+  `git cat-file`; once staged, from the merge's own commits) and the worktree's file as the result, with git's markers.
+  The hunks are read from those markers in the browser: take ours, theirs or both, by button or key (Alt+↓/↑ hunks,
+  Ctrl+Alt+1/2/3 the takes (not Alt+1/2/3: Chrome and Firefox switch tabs with it on Linux), Alt+PageDown/PageUp
+  files, Ctrl+S save the file), and the code stays left to right on a
+  Hebrew page. Saving a file writes it and stages it (`git add`); one with a marker left is refused. A binary file, a
+  member pointer, a symlink, a file deleted on one side or one over 512 KB isn't shown: the screen says so, gives the
+  repo's folder in the worktree and, to copy, the command per sensible choice (`cd <repo> && git …`, its paths
+  shell-quoted: a binary, too-large or symlink file keeps ours or theirs, `git checkout --ours|--theirs` then `git add`;
+  a file deleted on one side is kept, `git add`, or deleted, `git rm`; a member pointer takes ours's or theirs's,
+  `git update-index --cacheinfo 160000 <sha> <path>`, its member's checkout untouched). git's own reading (unmerged or
+  not) is what counts: the screen's Refresh reads it again. **Save the merge and push** commits each
+  repo's merge (members first; its message names the user and the screen, says per file what was kept (ours, theirs,
+  or an edit) for the resolution review, and carries no `Conflict-Resolved:`
+  trailer, so `repos.sh resolutions` reads it as `by=hand`), runs `sync` again while a member conflicted (the next
+  member may conflict: the screen shows it), then `repos.sh push` (members first, the root last), then reads the gate.
+  The app never un-pauses on its own reading: once the gate stops reading `conflict`, `gate_moved` turns the session
+  into its resolution review, and the flow resumes as above. A gate that still reads `conflict` (the base moved
+  again) keeps the session, with **Merge the base again**. **Abandon** runs `git merge --abort` in each repo mid-merge
+  and resets the session's unpushed commits (`git reset --keep` to the heads it started from), so the worktree is
+  never left mid-merge; a repo whose HEAD is on `origin/<branch>` already after a fetch (a save's push that stopped
+  after the members) keeps it, and the result names it; the resolution is `abandoned` and the card asks again. One screen action at a time per
+  worktree (a lock file in its git directory); the actions are staff's, and an instance's app does them only on its
+  own worktree (`instance_guard`). Each pane is a CodeMirror 6 editor (approved 2026-11-28; the three sides read
+  only, the result editable): line numbers, undo, search, CodeMirror's keymaps, and the lines that differ from the
+  base marked; the takes are changes in the editor, so its undo reverts one. CodeMirror ships in the screen's lazy
+  chunk only (`frontend/docs/design/README.md`, *Dependencies outside the design system*).
 - **An approval covers what its reviewer saw** (JSW-33): besides "no executor run since", a reviewer run keeps each
   repo's `origin/<branch>` tip as it ended (`Run.heads`, read from git's files), and Merge is refused once a tip, as
   last fetched in the worktree, moved past it (a merge resolved by hand and pushed, with no run): "the branch moved
@@ -545,3 +579,5 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-27 | An instance's number is the worktree's claim, never recomputed from the key (JSW-31, superseding 2026-11-24's): `instance.sh assign` picks it (the key's hash when free), every row, op and hook reads it with `lookup`; the `shares_n` conflict is gone |
 | 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings |
 | 2026-11-28 | Out of the pause (JSW-33): the agent (the executor's resolve mode) or a hand resolution, then always the resolution review before anything resumes; grants (a project default, overridden per issue either way) answer the pause's question, sensitive paths always ask; a landing that meets a conflict pauses rather than fails, and resumes as a new landing; an approval covers only the branch tips its run ended on |
+| 2026-11-28 | Resolve it myself (JSW-34): a three-way merge screen in the app, which merges, commits and pushes in the worktree with the plugin's `sync` and `push`; the pause lifts only when the gate stops reading `conflict`, then the resolution review runs; a screen session holds the worktree until it is saved or abandoned; the editor waits for the user's approval of a dependency |
+| 2026-11-28 | The merge screen's editor is CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `search`, `merge`; MIT), approved by the admin over Monaco (megabytes, two-way diff only, weak right-to-left) and plain text fields (no line numbers, no change marks). It is the screen's own (`views/projects/MergeCodeEditor.tsx`), not a design-system component, so it stays in the screen's lazy chunk: 4.36 → 111 kB gzip there, nothing in the main one |

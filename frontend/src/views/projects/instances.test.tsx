@@ -553,10 +553,11 @@ describe("the Instances tab", () => {
       expect(card).toHaveTextContent("conflicts with origin/development in app: core/landing.py");
       expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-base-app")).toHaveTextContent("In app, against origin/development: core/landing.py");
       expect(screen.getByRole("button", { name: "Merge…" })).toBeDisabled();
-      // The way out by hand is "Resolve it myself" (JSW-33): the worktree, then Refresh.
+      // "Resolve it myself" opens the three-way merge screen (JSW-34); the worktree, then Refresh, is still a way out.
+      expect(within(card).getByRole("link", { name: "Resolve it myself" })).toHaveAttribute("href", "/projects/cta/instances/1/merge");
       expect(within(card).queryByTestId("instance-CTA-1-merge-conflicts-worktree")).toBeNull();
-      await userEvent.click(within(card).getByRole("button", { name: "Resolve it myself" }));
-      expect(within(card).getByRole("button", { name: "Resolve it myself" })).toHaveAttribute("aria-expanded", "true");
+      await userEvent.click(within(card).getByRole("button", { name: "Or in its worktree" }));
+      expect(within(card).getByRole("button", { name: "Or in its worktree" })).toHaveAttribute("aria-expanded", "true");
       expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-worktree")).toHaveTextContent("/w/worktree-CTA-1");
       await userEvent.click(within(card).getByRole("button", { name: "Refresh" }));
       expect(workspace.refreshConflicts).toHaveBeenCalledWith("cta", 1);
@@ -613,7 +614,8 @@ describe("the Instances tab", () => {
         const card = await openCard(false, asking());
         expect(within(card).getByRole("button", { name: "Let the agent resolve it" })).toBeDisabled();
         expect(within(card).getByRole("button", { name: "…and for the rest of this issue" })).toBeDisabled();
-        await userEvent.click(within(card).getByRole("button", { name: "Resolve it myself" }));
+        expect(within(card).getByRole("link", { name: "Resolve it myself" })).toHaveAttribute("href", "/projects/cta/instances/1/merge");
+        await userEvent.click(within(card).getByRole("button", { name: "Or in its worktree" }));
         expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-worktree")).toHaveTextContent("/w/worktree-CTA-1");
         expect(within(card).getByRole("button", { name: "Refresh" })).toBeDisabled();
       });
@@ -689,6 +691,18 @@ describe("the Instances tab", () => {
         cleanup();
         const running = await openCard(true, reviewing("running", "agent"));
         expect(within(running).getByTestId("instance-CTA-1-merge-conflicts-resolution-state")).toHaveTextContent("The resolution review is running (run 70).");
+      });
+
+      it("says who is resolving it on the merge screen, links there, and asks nothing meanwhile (JSW-34)", async () => {
+        const onScreen = resolution({ status: "resolving", by: "hand", started_by: "ada", resolver_run: null, screen: true });
+        const card = await openCard(true, asking({ resolution: onScreen }));
+        expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-resolution-state")).toHaveTextContent("ada is resolving it on the merge screen.");
+        expect(within(card).getByRole("link", { name: "Open the merge screen" })).toHaveAttribute("href", "/projects/cta/instances/1/merge");
+        expect(within(card).queryByTestId("instance-CTA-1-merge-conflicts-question")).toBeNull();
+        cleanup();
+        const pushed = resolution({ status: "reviewing", by: "hand", started_by: "ada", resolver_run: null, screen: true, pushed: true });
+        const reviewed = await openCard(true, mergeConflicts({ ...asking(), conflict: false, reason: "held", resolution: pushed }));
+        expect(within(reviewed).getByTestId("instance-CTA-1-merge-conflicts-resolution-how")).toHaveTextContent("Resolved by ada on the merge screen.");
       });
 
       it("shows a resolution that wasn't approved, and reviews it again once the gate no longer reads conflict", async () => {

@@ -150,7 +150,9 @@ def wipe_refusal(instance: Instance) -> str:
                                         checkout_path=instance.worktree_path).first()
     if busy is not None:
         return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
-    return ""
+    from .merge_screen import open_session_refusal
+
+    return open_session_refusal(instance)  # a merge open on the merge screen (JSW-34)
 
 
 def live_op(instance: Instance) -> InstanceOp | None:

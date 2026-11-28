@@ -44,7 +44,7 @@ from .auth_views import CsrfErrorMixin, staff_required_response
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
-from . import conflicts, grants, resolutions
+from . import conflicts, grants, merge_screen, resolutions
 from .issue_work import active_issues, issue_work
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
@@ -252,6 +252,51 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, viewsets.ReadOnlyModel
             return Response({"error": str(exc)}, status=409)
         instance.refresh_from_db()
         return Response({"merge": conflicts.summary(instance)}, status=201)
+
+    @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/merge-screen",
+            authentication_classes=[SessionAuthentication])
+    def instance_merge_screen(self, request, slug=None, instance_id=None):
+        """The three-way merge screen (JSW-34): GET its state (the open session, each repo's conflicted files); POST
+        (staff) ``{"action": "open" | "again" | "save" | "abandon"}``: open starts the merge in the worktree (or
+        carries on the open one), save commits and pushes it, then reads the gate, abandon aborts it. 409 says why
+        not."""
+        project = self.get_object()
+        instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        if request.method == "GET":
+            return Response(merge_screen.state(instance))
+        if (refused := staff_required_response(request)) is not None:
+            return refused
+        body = request.data if isinstance(request.data, dict) else {}
+        by, act = request.user.get_username(), body.get("action")
+        calls = {"open": lambda: merge_screen.open_screen(instance, by=by),
+                 "again": lambda: merge_screen.open_screen(instance, by=by, again=True),
+                 "save": lambda: merge_screen.save(instance, by=by),
+                 "abandon": lambda: merge_screen.abandon(instance, by=by)}
+        if act not in calls:
+            return Response({"error": 'body must be {"action": "open" | "again" | "save" | "abandon"}'}, status=400)
+        try:
+            return Response(calls[act]())
+        except (merge_screen.MergeRefused, merge_screen.MergeFailed) as exc:
+            return Response({"error": str(exc), "state": merge_screen.state(instance)}, status=409)
+
+    @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/merge-screen/file",
+            authentication_classes=[SessionAuthentication])
+    def instance_merge_screen_file(self, request, slug=None, instance_id=None):
+        """One conflicted file of the screen's merge (JSW-34): GET ``?repo=&path=`` its stages (base, ours, theirs) and
+        the result as the worktree has it; POST (staff) ``{"repo", "path", "text"}`` writes the result and stages it."""
+        project = self.get_object()
+        instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        try:
+            if request.method == "GET":
+                return Response(merge_screen.read_file(instance, str(request.query_params.get("repo") or "."),
+                                                       str(request.query_params.get("path") or "")))
+            if (refused := staff_required_response(request)) is not None:
+                return refused
+            body = request.data if isinstance(request.data, dict) else {}
+            return Response(merge_screen.write_file(instance, str(body.get("repo") or "."), str(body.get("path") or ""),
+                                                    body.get("text"), by=request.user.get_username()))
+        except (merge_screen.MergeRefused, merge_screen.MergeFailed) as exc:
+            return Response({"error": str(exc)}, status=409)
 
     @action(detail=True, methods=["get", "post"], authentication_classes=[SessionAuthentication])
     def grants(self, request, slug=None):

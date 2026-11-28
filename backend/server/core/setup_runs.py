@@ -186,6 +186,11 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for {where} (run {busy.pk})")
         if in_worktree and instance.ops.filter(action="wipe", status__in=LIVE).exists():
             raise RunRefused("a wipe of this worktree is under way")
+        if in_worktree:  # the merge screen's session holds the worktree mid-merge (JSW-34)
+            from .merge_screen import open_session_refusal
+
+            if reason := open_session_refusal(instance):
+                raise RunRefused(reason)
         if kind == "reviewer":  # every way a review starts meets here: the issue, a revision, a landing (JSW-32)
             from .landing import paused
 

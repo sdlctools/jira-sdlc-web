@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import Box from "@mui/material/Box";
@@ -77,8 +78,10 @@ const grantLine = (t: TFunction, grant: Grant, when: (v: string) => string) =>
 /**
  * **The merge-conflict card** (JSW-32, JSW-33). A paused issue says so, with the gate's reason and the repos and files
  * that conflict with their base (a file the plugin marks sensitive, or one a mechanical recipe resolves, tagged as such),
- * then **asks**: "Resolve it myself" shows the way out by hand (merge the base in the worktree, resolve, push, Refresh,
- * which reads `repos.sh conflicts` and the gate again); "Let the agent resolve it" runs the executor in resolve mode,
+ * then **asks**: "Resolve it myself" opens the three-way merge screen (JSW-34), where the app merges, the user resolves
+ * each file and the app commits and pushes; "Or in its worktree" shows the way out by hand outside the app (merge the
+ * base in the worktree, resolve, push, Refresh, which reads `repos.sh conflicts` and the gate again). While someone is
+ * resolving it on the screen, the card says so and links there. "Let the agent resolve it" runs the executor in resolve mode,
  * "…and for the rest of this issue" also sets the issue's grant. A grant answers the question ahead of time (the
  * resolver has then started already, and the card says which grant started it); a sensitive path always asks.
  * After the resolution, by the agent or by hand, its review runs: the issue stays paused meanwhile, and after one that
@@ -98,6 +101,7 @@ export function MergeConflictCard({ slug, instanceId, merge, acts, when, onChang
   const approvedNote = res !== null && res.status === "approved" && !merge.paused;
   if (!merge.paused && merge.pairs.length === 0 && !unread && !approvedNote) return null;
   const root = t("mergeConflicts.root");
+  const screenPath = `/projects/${slug}/instances/${instanceId}/merge`;
 
   const act = async (call: () => Promise<unknown>) => {
     setBusy(true);
@@ -160,7 +164,7 @@ export function MergeConflictCard({ slug, instanceId, merge, acts, when, onChang
                 )}
               </Stack>
             ))}
-            {res !== null && underWay && <ResolutionState res={res} when={when} testId={`${testId}-resolution`} />}
+            {res !== null && underWay && <ResolutionState res={res} when={when} screenPath={screenPath} testId={`${testId}-resolution`} />}
             {res !== null && res.status === "failed" && (
               <span data-testid={`${testId}-failed`}>
                 {t("mergeConflicts.failed")} <span dir="auto">{res.error || t("mergeConflicts.noReason")}</span>
@@ -211,8 +215,8 @@ export function MergeConflictCard({ slug, instanceId, merge, acts, when, onChang
                   <Button
                     size="small"
                     variant="outlined"
-                    aria-expanded={byHand}
-                    onClick={() => setByHand((v) => !v)}
+                    component={RouterLink}
+                    to={screenPath}
                     data-testid={`${testId}-by-hand`}
                   >
                     {t("mergeConflicts.byHand")}
@@ -235,6 +239,9 @@ export function MergeConflictCard({ slug, instanceId, merge, acts, when, onChang
                     data-testid={`${testId}-agent-issue`}
                   >
                     {t("mergeConflicts.agentForIssue")}
+                  </Button>
+                  <Button size="small" aria-expanded={byHand} onClick={() => setByHand((v) => !v)} data-testid={`${testId}-worktree-way`}>
+                    {t("mergeConflicts.byHandWorktree")}
                   </Button>
                 </Stack>
               </Stack>
@@ -297,8 +304,18 @@ export function MergeConflictCard({ slug, instanceId, merge, acts, when, onChang
 }
 
 /** A resolution under way: the agent resolving (and who started it: a grant, or a user), or its review. */
-function ResolutionState({ res, when, testId }: { res: Resolution; when: (v: string) => string; testId: string }) {
+function ResolutionState({ res, when, screenPath, testId }: { res: Resolution; when: (v: string) => string; screenPath: string; testId: string }) {
   const { t } = useTranslation();
+  if (res.status === "resolving" && res.by === "hand") {  // on the merge screen (JSW-34)
+    return (
+      <Stack component="span" direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }} data-testid={testId}>
+        <span data-testid={`${testId}-state`}>{t("mergeConflicts.resolvingOnScreen", { by: res.started_by || "—" })}</span>
+        <Button size="small" variant="outlined" component={RouterLink} to={screenPath} data-testid={`${testId}-open-screen`}>
+          {t("mergeConflicts.openScreen")}
+        </Button>
+      </Stack>
+    );
+  }
   if (res.status === "resolving") {
     return (
       <Stack component="span" sx={{ gap: 0.5 }} data-testid={testId}>
@@ -317,7 +334,9 @@ function ResolutionState({ res, when, testId }: { res: Resolution; when: (v: str
   return (
     <Stack component="span" sx={{ gap: 0.5 }} data-testid={testId}>
       <span data-testid={`${testId}-how`}>
-        {res.by === "hand"
+        {res.by === "hand" && res.screen
+          ? t("mergeConflicts.resolvedOnScreen", { by: res.started_by || "—" })
+          : res.by === "hand"
           ? t("mergeConflicts.resolvedByHand")
           : res.resolver_run !== null
             ? t("mergeConflicts.resolvedByAgent", { run: res.resolver_run.id })

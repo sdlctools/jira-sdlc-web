@@ -24,7 +24,7 @@ export const grant = (over: Partial<Grant>): Grant => ({
 export const resolution = (over: Partial<Resolution>): Resolution => ({
   id: 1, status: "resolving", by: "agent", started_by: "s", grant: null, conflict: "conflicts with origin/development",
   sensitive: [], resolver_run: { id: 60, status: "running", outcome: "", marker: "", error: "" }, review_run: null, error: "",
-  created: "2026-11-27T10:00:00Z", finished: null, ...over,
+  created: "2026-11-27T10:00:00Z", finished: null, screen: false, pushed: false, ...over,
 });
 
 /** `GET projects/<slug>/grants/` (JSW-33): the one settable scope, each level's grant, what resolves, the history. */

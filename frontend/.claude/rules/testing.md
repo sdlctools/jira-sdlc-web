@@ -34,6 +34,9 @@ error) and excluded from `tsconfig.app.json`.
 - `matchMedia` stubbed: **every query answers no** — a wide window, a light system, no reduced motion. Installed anew
   after each test, so a stub (`stubNarrowViewport`, `stubReducedMotion`) lasts for its own test only.
 - `ResizeObserver` stubbed (MUI's autosizing parts construct one).
+- `Range.getClientRects` / `getBoundingClientRect` stubbed (empty rects): CodeMirror, the merge screen's editor,
+  measures text with them. An editor's text is read with `EditorView.findFromDOM(box.closest(".cm-editor"))`, its
+  textbox is the content element (`role="textbox"`, `aria-readonly` when read only), not an `<input>`.
 - After each test: unmount, `vi.restoreAllMocks()`, `localStorage.clear()` (the language, the theme, MUI's colour
   mode), the address back to `/`, the language back to English. So a test that changes any of them needs no cleanup.
 
