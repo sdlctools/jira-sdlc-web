@@ -6,13 +6,15 @@ the plugin and the project's own stack, never decided here:
 | fact | from |
 | -- | -- |
 | the issue key | the worktree's branch (``feature/<KEY>-…``), else its directory name |
-| ``n`` | ``instance.sh number <KEY>``, in the worktree (as the executor runs it) |
+| ``n`` | ``instance.sh lookup --checkout <worktree>``: the N the worktree claimed (the executor's or a start's ``assign``), none before that; never the key's hash, which two keys can share (JSW-31) |
 | ``owner``, ``home`` | ``instance.sh owner <N>`` |
 | stale claims | ``instance.sh list``, in the main checkout: an owner that no longer exists |
 | ``state`` | the exit code of ``./stack status --instance N`` in the worktree (stack contract v1: 0 only when every service answers), then whether the instance home holds more than logs |
 
 ``instance.sh`` reads the worktree's ``stack.d/resources.conf``, else the main checkout's, so a
-worktree whose branch predates the stack still gets its N (and the state ``no_stack``).
+worktree whose branch predates the stack still gets its claim read (and the state ``no_stack``). A worktree with no
+claim has no N (``absent``: "no instance yet"); one holding two (``claims=``) is an ``error`` until a human releases
+one.
 
 **What runs, and with what.** ``./stack status`` is the project's own code: it gets an environment
 built from an allow-list (``stack_env``), never the Dagster process's (its database credentials,
@@ -154,9 +156,10 @@ def has_stack(checkout: str) -> bool:
 
 
 def home_in_use(home: str) -> bool:
-    """Whether an instance home holds more than its logs (``instance.sh``'s own test)."""
+    """Whether an instance home holds more than its logs and its claim (``owner``): ``instance.sh``'s own test, which
+    reads a home only when it has no owner."""
     try:
-        return any(entry.name != "logs" for entry in os.scandir(home))
+        return any(entry.name not in ("logs", "owner") for entry in os.scandir(home))
     except OSError:
         return False
 
@@ -167,9 +170,12 @@ def read_instance(project: Project, path: str, branch: str, key: str) -> Seen:
     if not conf:
         seen.state = "no_stack"
         return seen
-    code, values, err = instance_sh(path, "number", key, "--conf", conf)
+    code, values, err = instance_sh(path, "lookup", "--checkout", path, "--conf", conf)
+    if code == 0 and values.get("instance") == "none":
+        seen.state = "absent" if has_stack(path) else "no_stack"  # no instance yet: a start assigns one
+        return seen
     if code != 0 or not values.get("instance", "").isdigit():
-        seen.status_text = _clean(err or f"instance.sh number {key} exited {code}")
+        seen.status_text = _clean(err or f"instance.sh lookup exited {code}")
         return seen
     seen.n = int(values["instance"])
     code, values, err = instance_sh(path, "owner", str(seen.n), "--conf", conf)
@@ -217,14 +223,8 @@ def stale_claims(project: Project, known: set[str]) -> list[Seen]:
 
 
 def add_conflicts(seen: list[Seen]) -> None:
-    by_n: dict[int, list[Seen]] = {}
+    """A claim whose owner isn't the row's worktree (``held``). Two rows can't share an N: each is its own claim."""
     for s in seen:
-        if s.n is not None:
-            by_n.setdefault(s.n, []).append(s)
-    for s in seen:
-        others = [o.issue_key or o.worktree_path for o in by_n.get(s.n, []) if o is not s] if s.n is not None else []
-        if others:
-            s.conflicts.append({"kind": "shares_n", "with": others})
         if s.owner and s.state != "stale" and os.path.realpath(s.owner) != os.path.realpath(s.worktree_path):
             s.conflicts.append({"kind": "held", "with": s.owner})
 

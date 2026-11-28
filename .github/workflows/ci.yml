@@ -33,7 +33,7 @@ env:
   # The jira-sdlc plugin whose scripts the backend tests run (JSW_PLUGIN_ROOT): sdlctools/jira-sdlc-tools at
   # the commit the jira-sdlc workspace records for its jira-sdlc-plugin member. Bump it deliberately, with
   # the workspace's pointer, when the app starts relying on a newer script.
-  JSW_PLUGIN_REF: f7c83667d15bfab1c3f0277d14a49f8fb9647bd8
+  JSW_PLUGIN_REF: a026fe863ae3e38d7eae69dfcb4976434cacb53b  # JSW-31: instance.sh assign and lookup
 
 jobs:
   backend:

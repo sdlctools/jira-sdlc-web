@@ -51,8 +51,8 @@ export type InstanceState = "running" | "stopped" | "absent" | "stale" | "no_sta
 /** A kept instance's state: read-only, never read again (JSW-26). */
 export type KeptState = "wiped" | "gone";
 
-/** `shares_n`: other worktrees of the project map to the same N; `held`: N's owner is another checkout. */
-export type InstanceConflict = { kind: "shares_n"; with: string[] } | { kind: "held"; with: string };
+/** `held`: N's owner is another checkout. Two worktrees never share an N: each row's is its own claim (JSW-31). */
+export type InstanceConflict = { kind: "held"; with: string };
 
 export type InstanceAction = "start" | "stop" | "teardown" | "wipe";
 

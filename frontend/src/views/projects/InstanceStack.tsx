@@ -77,7 +77,7 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
   return (
     <>
       <Stack sx={{ gap: 1.5 }}>
-        <Typography variant="body2" data-testid={`${testId}-explain`}>{t(`instances.explain.${instance.state}`, { n: instance.n })}</Typography>
+        <Typography variant="body2" data-testid={`${testId}-explain`}>{instance.n === null && instance.state === "absent" ? t("instances.explain.noInstance") : t(`instances.explain.${instance.state}`, { n: instance.n })}</Typography>
         {afterExplain}
         {/* Without staff they show disabled, the hint under them saying why (JSW-25). */}
         <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }} data-testid={`${testId}-actions`}>
@@ -243,6 +243,5 @@ export function MachineText({ children, testId }: { children: string; testId: st
 }
 
 function conflictText(t: ReturnType<typeof useTranslation>["t"], instance: StackInstance, c: InstanceConflict) {
-  if (c.kind === "shares_n") return t("instances.conflictDetail.shares_n", { n: instance.n, others: c.with.join(", ") });
   return t("instances.conflictDetail.held", { n: instance.n, owner: c.with });
 }

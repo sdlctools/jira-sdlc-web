@@ -2,6 +2,7 @@
 
 import subprocess
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from django.contrib.auth.models import User
@@ -32,9 +33,19 @@ def _git(repo, *args):
 
 
 def _number(repo, key):
+    """The key's preferred N (``instance.sh number``): never what a row shows, unless it was assigned."""
     out = subprocess.run(["bash", str(instances.settings.JSW_INSTANCE_SH), "number", key], cwd=repo,
                          capture_output=True, text=True, check=True).stdout
     return int(out.strip().split("=")[1])
+
+
+def assign(repo, key, worktree=None):
+    """``instance.sh assign`` for the issue's worktree, as the executor's step 1a runs it: its N."""
+    worktree = worktree or repo.parent / "wts" / f"worktree-{key}"
+    out = subprocess.run(["bash", str(instances.settings.JSW_INSTANCE_SH), "assign", key, "--checkout", str(worktree),
+                          "--conf", str(repo / "stack.d" / "resources.conf")], cwd=repo,
+                         capture_output=True, text=True, check=True).stdout
+    return int(dict(line.split("=", 1) for line in out.splitlines())["instance"])
 
 
 @pytest.fixture
@@ -47,8 +58,11 @@ def home(tmp_path, monkeypatch):
     return h
 
 
-def make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=1\nINSTANCE_MAX=100\n", stack=STACK):
-    """A repo whose development has a stack; DEM-1 and DEM-2 have it, DEM-3 predates it."""
+def make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=1\nINSTANCE_MAX=100\n", stack=STACK,
+              claim=("DEM-1", "DEM-2")):
+    """A repo whose development has a stack; DEM-1 and DEM-2 have it, DEM-3 predates it. ``claim``'s worktrees got
+    their N from ``instance.sh assign`` (the executor's step 1a); the others have none yet. Needs the ``home``
+    fixture first: the claims are under ``$HOME``."""
     r = tmp_path / "repo"
     r.mkdir()
     _git(r, "init", "-q", "-b", "development")
@@ -64,6 +78,8 @@ def make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=1\nINSTANCE_MAX=100
     for name, branch, new in (("worktree-DEM-1", "feature/DEM-1-a", True), ("worktree-DEM-2", "feature/DEM-2-b", True),
                               ("worktree-DEM-3", "feature/DEM-3-old", False), ("scratch", "scratch", True)):
         _git(r, "worktree", "add", "-q", str(wts / name), *(["-b", branch] if new else [branch]))
+    for key in claim:
+        assign(r, key)
     return r
 
 
@@ -99,10 +115,16 @@ def test_the_environment_a_stack_gets_is_the_allow_list_only():
     assert stack_env({})["PATH"]
 
 
+def release(repo, n):
+    subprocess.run(["bash", str(instances.settings.JSW_INSTANCE_SH), "release", str(n)], cwd=repo, check=True,
+                   capture_output=True)
+
+
 @pytest.mark.django_db
 def test_each_issue_worktree_gets_its_n_and_state(project, home):
     repo = project.repo_path
-    n1, n2 = _number(repo, "DEM-1"), _number(repo, "DEM-2")
+    n1, n2 = assign(Path(repo), "DEM-1"), assign(Path(repo), "DEM-2")  # the fixture's claims, read back
+    assert (n1, n2) == (_number(repo, "DEM-1"), _number(repo, "DEM-2"))  # nothing collided: the hash Ns
     (home / f"status-{n1}").write_text("0")
     # DEM-2: not answering, but its home holds more than logs (stopped, not torn down).
     (home / ".local/state/demo" / f"i{n2}" / "logs").mkdir(parents=True)
@@ -115,10 +137,10 @@ def test_each_issue_worktree_gets_its_n_and_state(project, home):
     one, two, three = _row(project, "DEM-1"), _row(project, "DEM-2"), _row(project, "DEM-3")
     assert (one.n, one.state, one.status_exit) == (n1, "running", 0)
     assert one.status_text == f"instance {n1} report"
-    assert one.home.endswith(f"/.local/state/demo/i{n1}") and one.owner == ""
+    assert one.home.endswith(f"/.local/state/demo/i{n1}") and one.owner == one.worktree_path
     assert (two.n, two.state) == (n2, "stopped")
-    # DEM-3's branch predates the stack: N from the main checkout's conf, no status run.
-    assert (three.n, three.state, three.status_exit) == (_number(repo, "DEM-3"), "no_stack", None)
+    # DEM-3's branch predates the stack and it claimed nothing: no instance yet, no status run.
+    assert (three.n, three.state, three.status_exit, three.home) == (None, "no_stack", None, "")
     assert not Instance.objects.filter(project=project, branch="scratch").exists()  # no issue key
     assert Event.objects.filter(type="instance.state").count() == 3
     project.refresh_from_db()
@@ -129,7 +151,18 @@ def test_each_issue_worktree_gets_its_n_and_state(project, home):
     assert Event.objects.filter(type="instance.state").count() == 3
     (home / f"status-{n1}").write_text("1")
     assert sync_project_instances(project)["changed"] == 1
-    assert _row(project, "DEM-1").state == "absent"
+    assert _row(project, "DEM-1").state == "absent"  # a claim alone (the owner file) is no instance left
+
+
+@pytest.mark.django_db
+def test_a_worktree_with_no_claim_has_no_instance_yet_and_runs_no_status(project, home):
+    n2 = assign(Path(project.repo_path), "DEM-2")
+    release(project.repo_path, n2)
+    (home / f"status-{n2}").write_text("0")  # something answers as N=n2: not this worktree's any more
+    sync_project_instances(project)
+    two = _row(project, "DEM-2")
+    assert (two.n, two.state, two.status_exit, two.home, two.conflicts) == (None, "absent", None, "", [])
+    assert not (home / f"env-{n2}").exists()
 
 
 @pytest.mark.django_db
@@ -153,39 +186,47 @@ def test_a_status_that_hangs_is_killed_and_shown_as_an_error(project, home, monk
 
 
 @pytest.mark.django_db
-def test_a_held_n_and_a_stale_claim_are_reported(project, home, tmp_path):
+def test_another_checkouts_claim_of_the_keys_n_is_not_this_rows_and_a_stale_claim_is_reported(project, home, tmp_path):
     repo = project.repo_path
-    n1 = _number(repo, "DEM-1")
+    n1 = assign(Path(repo), "DEM-1")
+    release(repo, n1)
     other = tmp_path / "another-checkout"
     other.mkdir()
-    (home / ".local/state/demo" / f"i{n1}").mkdir(parents=True)
     (home / ".local/state/demo" / f"i{n1}" / "owner").write_text(f"{other}\n")
+    (home / f"status-{n1}").write_text("0")  # the other checkout's instance runs
     # A claim whose worktree was removed: N=99 owned by a path that no longer exists.
     (home / ".local/state/demo/i99").mkdir(parents=True)
     (home / ".local/state/demo/i99/owner").write_text(f"{tmp_path}/wts/worktree-DEM-77\n")
 
     sync_project_instances(project)
 
-    assert _row(project, "DEM-1").conflicts == [{"kind": "held", "with": str(other)}]
+    # The bug JSW-31 fixes: DEM-1's hash N is another checkout's, so it is not DEM-1's instance (running, with a Stop).
+    one = _row(project, "DEM-1")
+    assert (one.n, one.state, one.conflicts) == (None, "absent", [])
     stale = _row(project, "DEM-77")
     assert (stale.n, stale.state, stale.conflicts) == (99, "stale", [])
 
 
 @pytest.mark.django_db
-def test_two_keys_on_one_n_are_flagged_on_both(tmp_path, home):
-    repo = make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=5\nINSTANCE_MAX=5\n")
+def test_two_keys_with_one_hash_n_each_show_their_own_claim(tmp_path, home):
+    # DEM-2 and DEM-3 both hash to 6 in 5-7 (JSW-27 and JSW-29 shared 120 in 1-250).
+    repo = make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=5\nINSTANCE_MAX=7\n", claim=("DEM-2", "DEM-3"))
+    assert _number(repo, "DEM-2") == _number(repo, "DEM-3") == 6
     p = Project.objects.create(slug="tiny", name="Tiny", repo_path=str(repo), jira_key="DEM")
     sync_project_git(p)
+    (home / "status-6").write_text("0")  # DEM-2's instance runs
     sync_project_instances(p)
-    one = _row(p, "DEM-1")
-    assert one.n == 5
-    assert {"kind": "shares_n", "with": ["DEM-2", "DEM-3"]} in one.conflicts
+    two, three, one = _row(p, "DEM-2"), _row(p, "DEM-3"), _row(p, "DEM-1")
+    assert (two.n, two.state, two.conflicts) == (6, "running", [])
+    assert (three.n, three.state, three.conflicts) == (7, "no_stack", [])
+    assert (one.n, one.state) == (None, "absent")
 
 
 @pytest.mark.django_db
 def test_a_worktree_removed_outside_the_app_keeps_its_row_as_gone(project, tmp_path):
     sync_project_instances(project)
     row = Instance.objects.get(project=project, issue_key="DEM-2")
+    release(project.repo_path, row.n)  # torn down first: a claim left behind would make it a stale instance
     _git(project.repo_path, "worktree", "remove", "--force", str(tmp_path / "wts" / "worktree-DEM-2"))
     sync_project_git(project)
     sync_project_instances(project)

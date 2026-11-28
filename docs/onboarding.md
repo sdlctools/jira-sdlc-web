@@ -40,7 +40,7 @@ To get there, onboarding has to learn two things about a project, then produce t
 | # | Decision |
 | -- | -- |
 | D1 | **One skill, two front ends.** The survey and the stack are plugin skills that work from a terminal in the project. The web app runs the same skills headless. The skills come first. |
-| D2 | **The instance number comes from the issue key** (§5). It works without the web app. The web app checks it and records it, along with the ports across projects. |
+| D2 | ~~**The instance number comes from the issue key**~~ **Superseded by JSW-31: the instance number is the worktree's claim** (§5). `instance.sh assign` picks it once (the key's hash when free, else the next free N) and claims it under a lock; everything after reads the claim (`instance.sh lookup`). Why: two keys can share a hash (two of 7 live issues about 8 % of the time with 250 numbers), and then the second issue had no instance while every tool that recomputed the hash (a teardown, the web app's row, its Stop and Wipe) acted on the first issue's (JSW-27 and JSW-29 both got 120, 2026-11-27). It still works without the web app, which records each row's claim, along with the ports across projects. |
 | D3 | **The executor starts the issue's instance** in step 1 (bootstrap + start), fail-soft as the hook is today. Teardown stays a human decision. |
 | D4 | **Files**: `.jst/STACK.md`; `./stack` + `stack.d/` at the repo root, as the contract requires. |
 | D5 | **The outputs land as a branch + PR to `development`**, reviewed like any change. They never go straight into the main checkout. **No Jira issue** for a setup step: the branches are `chore/jst-survey` and `chore/jst-stack`, and you merge the PR yourself. This is a choice, not a limit: by the survey, the tokens are set (secrets come before the checklist). |
@@ -210,15 +210,16 @@ and `shellcheck`.
 
 | Script | Does |
 | -- | -- |
-| `instance.sh number <KEY>` | N = `cksum(KEY) mod (MAX − MIN + 1) + MIN`, from `stack.d/resources.conf` (§5) |
+| `instance.sh number <KEY>` | the key's preferred N, `cksum(KEY) mod (MAX − MIN + 1) + MIN`, from `stack.d/resources.conf` (§5). Never "this worktree's N" (JSW-31) |
+| `instance.sh assign <KEY>` / `lookup` (JSW-31) | `assign` picks and claims the worktree's N in one locked step: the preferred N when free, else the next free one (wrapping); idempotent; exit 2 `full=` when none is free. `lookup` reads the N the worktree holds (`instance=none` before one). Both refuse a worktree holding two (`claims=`) |
 | `instance.sh claim <N>` / `owner <N>` | records which worktree owns N (`<instance home>/owner`). Refuses (exit 2) when another live worktree holds it, and names that worktree |
 | `stack-trial.sh [--instance N]` | CF's lifecycle, run in a throwaway detached worktree at the commit, with these steps: `bootstrap` → `start` (the URLs line) → each URL answers → `start` again (idempotent) → `teardown` while running must exit 3 → `stop` (ports free) → `start` → `stop` → `teardown` → `teardown` again → leak check (no processes, listeners, containers, networks or volumes named `<prefix>-iN`). Prints a markdown report |
 | `stack-resources.sh propose / check` | CF's `host_resources` + `stack_resources` checks, in shell, against the other projects' `resources.conf` (read from the web app's registry when available, else from paths passed in) |
 
 ### 4.4 Changes to the existing skills and scripts
 
-- **Executor step 1a** (D3). Before the hook, it runs `instance.sh number <KEY>` and `claim`,
-  then passes a seventh variable, `JST_INSTANCE=<N>`. The generated `.jst/bootstrap.sh` is
+- **Executor step 1a** (D3). Before the hook, it runs `instance.sh assign <KEY>` (until
+  JSW-31: `number` and `claim`), then passes a seventh variable, `JST_INSTANCE=<N>`. The generated `.jst/bootstrap.sh` is
   `./stack start --instance "$JST_INSTANCE"`; `start` includes `bootstrap`. The executor
   reports the URLs line in its final report. It stays fail-soft. A project with a
   hand-written hook keeps working: the new variable is extra, nothing changes for it.
@@ -237,14 +238,21 @@ and `shellcheck`.
 - **jst-install 4e** stops sending people to write the hook by hand. It offers
   `/jira-sdlc:jst-survey`, then `/jira-sdlc:jst-stack`.
 
-## 5. Instances and their numbers (D2)
+## 5. Instances and their numbers (D2, superseded by JSW-31)
 
-- **N comes from the key.** Instance 0 is the main checkout. The range is
+- **N is the worktree's claim.** Instance 0 is the main checkout. The range is
   `INSTANCE_MIN..MAX` from `resources.conf` (the plugin's earlier docs use 1..250).
-- **Collisions are refused, not resolved.** `claim` writes the worktree path into the instance
-  home. A second worktree that maps to the same N gets exit 2 naming the first. The fix is to
-  tear down the stale one, or to widen the range. The web app shows every claimed N per project
-  and flags collisions before they happen.
+  `instance.sh assign <KEY>` (the executor's step 1a, and the app's Start on a row with no N)
+  prefers the key's hash, so an issue nothing collides with keeps the number it always had, and
+  takes the next free N when that one is held, stale, busy or unowned. It claims under a lock
+  (a `mkdir` directory in `~/.local/state/<prefix>/`, as `flock` isn't on macOS), and writes
+  the owner file by renaming a temporary one, so a crash leaves no half-claim.
+- **Nothing recomputes N.** The row, Stop, Tear down, Wipe, statuscheck's `instance` row and
+  `.jst/teardown.sh` read the claim (`instance.sh lookup`, or its owner files), and an op first
+  checks that N's owner is still the row's worktree. Until JSW-31 they hashed the key: two keys
+  that shared a number then acted on one instance, while `claim` refused the second issue its
+  own. A worktree with no claim shows "no instance yet"; the range full is `assign`'s refusal.
+  Claims made before JSW-31 keep their N: `lookup` finds them.
 - **Stale instances are reported, not removed** (D10). An instance is stale when its owner
   worktree is gone, or when containers, networks or volumes named `<prefix>-iN` have no
   instance home. statuscheck's `instance` row (in the main checkout: `stale_instances`) lists
@@ -283,9 +291,9 @@ teardown, 5c (JSW-8) the cross-project resources view.
 
 | Piece | Copied from CF | Here |
 | -- | -- | -- |
-| rows (5a, built) | — | `Instance` (architecture.md §5), written by `core/instances.py`: an issue worktree is one whose branch is `feature/<KEY>-…` or `hotfix/<KEY>-…` (another tool's worktree, CF's `cf/<KEY>`, is not); N from `instance.sh number`, the owner from `instance.sh owner`, stale claims from `instance.sh list`, the state from the exit code of `./stack status --instance N` (`running`; `stopped` or `absent` by whether the instance home holds more than logs; `no_stack` when the worktree's branch predates the stack; `error`), its output kept. Conflicts: two worktrees on one N (`shares_n`), N owned by another checkout (`held`). Every 15 min after the git sync (`sync_instances`), and on a staff refresh (`sync_instances_project`: git, then instances). The stack gets an allow-listed environment (`stack_env`), no `CF_INSTANCE_HOME`/`CF_MAIN_CHECKOUT` (the contract's defaults, the same home `instance.sh` and the executor use) |
+| rows (5a, built) | — | `Instance` (architecture.md §5), written by `core/instances.py`: an issue worktree is one whose branch is `feature/<KEY>-…` or `hotfix/<KEY>-…` (another tool's worktree, CF's `cf/<KEY>`, is not); N from `instance.sh lookup --checkout <worktree>`, the worktree's claim (none: "no instance yet"; two: an `error` until a human releases one; never `instance.sh number`, the key's hash, which two keys can share: JSW-31), the owner from `instance.sh owner`, stale claims from `instance.sh list`, the state from the exit code of `./stack status --instance N` (`running`; `stopped` or `absent` by whether the instance home holds more than logs; `no_stack` when the worktree's branch predates the stack; `error`), its output kept. Conflicts: N owned by another checkout (`held`); two worktrees can't share an N, each being its own claim (`shares_n` went with JSW-31). Every 15 min after the git sync (`sync_instances`), and on a staff refresh (`sync_instances_project`: git, then instances). The stack gets an allow-listed environment (`stack_env`), no `CF_INSTANCE_HOME`/`CF_MAIN_CHECKOUT` (the contract's defaults, the same home `instance.sh` and the executor use) |
 | tab (5a, 5b, built) | — | the project's Instances tab: per worktree N, issue, state, conflicts, the facts, the status report; "Read them now" for staff; Start / Stop / Tear down / Wipe for staff (each off with the server's reason, teardown and wipe confirmed; the wipe's confirm lists what goes and warns when the issue isn't Done), the last op with its log, the URLs as links |
-| ops (5b, built) | `pipeline/instance_ops.py` | `InstanceOp` (`core/instance_ops.py`, the `instance_op` job, one per queued op; one live op per instance; a queued one Dagster never took is given up after 10 min, a running one whose heartbeat stopped after 45 s, by `core/liveness.py`'s rule, at the next op's queueing or the sweep every minute, JSW-19): start = `instance.sh claim N --checkout <worktree>` (a refusal shows its reason; `busy=` surfaces here), then `./stack start --instance N`; stop; teardown (only when stopped, confirmed). Allow-listed env, a `0600` log per op under the home's `logs/` scrubbed against the instance's own env file only (the app never reads `.jst/…local.env`), the URLs from the last line, the failed step from `::step-failed::`. A start refuses while `stack` or `stack.d/` differ from the worktree's commit (CF's SEC-016). A stale instance (its worktree gone) is torn down from the main checkout. After the op the instance is read again; a teardown that leaves the claim releases it (`instance.sh release`). **Wipe** (JSW-14), once an issue is done: the plugin's `repos.sh remove-check` first (`safe=yes`, else nothing is touched), then the teardown and the release, `git worktree remove --force`, the local issue branch (`git branch -D`; never the remote one) and the instance home; refused while running or while an executor or reviewer run holds the worktree, and no such run starts during one. Its log is under `<JSW_DATA_ROOT>/instance-ops/`; the row is kept as `wiped`, read-only (JSW-26; the op keeps `left`; events `instance_op.finished` with `left`, `instance.gone` with `wiped_by`) |
+| ops (5b, built) | `pipeline/instance_ops.py` | `InstanceOp` (`core/instance_ops.py`, the `instance_op` job, one per queued op; one live op per instance; a queued one Dagster never took is given up after 10 min, a running one whose heartbeat stopped after 45 s, by `core/liveness.py`'s rule, at the next op's queueing or the sweep every minute, JSW-19): start = `instance.sh assign <KEY> --checkout <worktree>` (the worktree's claim, else a free N claimed for it; a refusal shows its reason: `full=`, `claims=`), then `./stack start --instance N`; stop; teardown (only when stopped, confirmed); a stop, teardown or wipe first reads `instance.sh owner <N>` and refuses unless it is the row's worktree (JSW-31). Allow-listed env, a `0600` log per op under the home's `logs/` scrubbed against the instance's own env file only (the app never reads `.jst/…local.env`), the URLs from the last line, the failed step from `::step-failed::`. A start refuses while `stack` or `stack.d/` differ from the worktree's commit (CF's SEC-016). A stale instance (its worktree gone) is torn down from the main checkout. After the op the instance is read again; a teardown that leaves the claim releases it (`instance.sh release`). **Wipe** (JSW-14), once an issue is done: the plugin's `repos.sh remove-check` first (`safe=yes`, else nothing is touched), then the teardown and the release, `git worktree remove --force`, the local issue branch (`git branch -D`; never the remote one) and the instance home; refused while running or while an executor or reviewer run holds the worktree, and no such run starts during one. Its log is under `<JSW_DATA_ROOT>/instance-ops/`; the row is kept as `wiped`, read-only (JSW-26; the op keeps `left`; events `instance_op.finished` with `left`, `instance.gone` with `wiped_by`) |
 | resources (5c, built) | — | `core/resources.py`: each project's `stack.d/resources.conf` (read by the contract's grammar, only to show it) and the plugin's `stack-resources.sh check` of it, with `JST_STACK_CONFS` = every other registered project's conf plus `JSW_STACK_CONFS_EXTRA` (stacks the registry doesn't hold: ControlFreak's); the rows kept on `Project.resources`, checked with the instance sync. Workspace → **Resources**: per project its prefix, range, block, subnet, the main checkout's ports, the claimed N's with their ports, the check; a FAIL row is a clash, flagged there and on the project's Instances tab. architecture.md §7's table became this page |
 
 Setup runs' conversations (from `worktree-jst-survey` and `worktree-jst-stack`) read as

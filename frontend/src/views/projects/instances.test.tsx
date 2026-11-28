@@ -99,7 +99,7 @@ const INSTANCES: Instances = {
   instances: [
     instance({}),
     instance({ id: 2, issue_key: "CTA-271", worktree_path: "/w/worktree-CTA-271", branch: "feature/CTA-271-library", n: 12, state: "no_stack", status_exit: null, status_text: "", owner: "" }),
-    instance({ id: 3, issue_key: "CTA-9", worktree_path: "/w/worktree-CTA-9", branch: "feature/CTA-9-x", n: 47, state: "absent", status_exit: 1, owner: "", conflicts: [{ kind: "shares_n", with: ["CTA-1"] }] }),
+    instance({ id: 3, issue_key: "CTA-9", worktree_path: "/w/worktree-CTA-9", branch: "feature/CTA-9-x", n: null, state: "absent", status_exit: null, owner: "", home: "" }),
   ],
 };
 
@@ -136,7 +136,8 @@ describe("the Instances tab", () => {
     expect(one).toHaveTextContent("47");
     expect(within(one).getByTestId("instance-CTA-1-state")).toHaveTextContent("Running");
     expect(screen.getByTestId("instance-CTA-271-state")).toHaveTextContent("No stack");
-    expect(screen.getByTestId("instance-CTA-9-conflict-shares_n")).toHaveTextContent("Shares N");
+    // A worktree with no claim has no N (JSW-31): never the key's hash, which another issue can share.
+    expect(screen.getByTestId("instance-CTA-9")).toHaveTextContent("No instance yet");
 
     await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
     expect(await screen.findByTestId("instance-CTA-1-report")).toHaveTextContent("running on http://127.0.0.1:20460/");
@@ -147,7 +148,7 @@ describe("the Instances tab", () => {
     expect(await screen.findByTestId("instance-CTA-271-explain")).toHaveTextContent("its branch predates the project's stack");
 
     await userEvent.click(screen.getByTestId("instance-CTA-9-summary"));
-    expect(await screen.findByTestId("instance-CTA-9-conflict-shares_n-detail")).toHaveTextContent("N=47 is also the number of CTA-1");
+    expect(await screen.findByTestId("instance-CTA-9-explain")).toHaveTextContent("This worktree has no instance yet. Start gives it a free N");
     await expectNoAxeViolations(tab);
   });
 

@@ -447,7 +447,7 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck. *Slice 1 done*
    (§8: registration, team config, secrets, the checklist).
 3. **Onboarding slices 2–3, in the plugin**: the `jst-survey` and `jst-stack` skills,
-   the trial, instance numbers from the issue key ([onboarding.md](onboarding.md)).
+   the trial, instance numbers (from the issue key until JSW-31; now the worktree's claim, [onboarding.md](onboarding.md) §5).
 4. **Runs** (onboarding slice 4): `run_turn`, live transcript, chat turns, cancel,
    `permit_mcp`; setup runs are the first user.
 5. **Instances** (onboarding slice 5): `instance_op`, the resource check, the
@@ -486,3 +486,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run |
 | 2026-11-27 | An instance's app acts only on its own worktree (JSW-29, §7): marked by `JSW_INSTANCE` in its env file, never by `JSW_MAIN_CHECKOUT` or the bind address; unknown own checkout fails closed |
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |
+| 2026-11-27 | An instance's number is the worktree's claim, never recomputed from the key (JSW-31, superseding 2026-11-24's): `instance.sh assign` picks it (the key's hash when free), every row, op and hook reads it with `lookup`; the `shares_n` conflict is gone |

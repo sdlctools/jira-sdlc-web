@@ -30,7 +30,8 @@ export const INSTANCES_POLL_MS = 3000;
 
 /**
  * **A project's instances** (onboarding slices 5a, 5b): each issue worktree's instance of the project's `./stack`, its
- * N from the issue key (the plugin's `instance.sh`), and what `./stack status` said when it was last read. Staff can
+ * N the worktree's claim (the plugin's `instance.sh lookup`; none yet, "no instance yet", until a start or the executor
+ * assigns one: JSW-31), and what `./stack status` said when it was last read. Staff can
  * ask for a read now, and start, stop, tear down or wipe an instance (Dagster runs the stack; a teardown or a wipe, which
  * also removes the worktree, its branch and the instance home, is confirmed first).
  * While a read or an op is going, the tab asks again. An issue an assigner run created links to its review screen, and
@@ -269,7 +270,12 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
           ))}
         </Stack>
       }
-      preview={<span dir="ltr">{instance.branch || instance.worktree_path}</span>}
+      preview={
+        <>
+          {instance.n === null && instance.state === "absent" && <>{t("instances.noInstance")} · </>}
+          <span dir="ltr">{instance.branch || instance.worktree_path}</span>
+        </>
+      }
       tone={instance.conflicts.length > 0 ? "warning" : STATE_TONE[instance.state]}
       expanded={open}
       onChange={setOpen}
