@@ -184,6 +184,17 @@ A run of the executor, the reviewer or the assigner is `run.*`; a Setup tab step
 | `agent.session_revoked` | AgentSession | `label`, `role`, `lane`, `scopes`, `for`, `by` |
 | `agent.lead_seat_taken` | LeadSeat | `holder` (a session's label, or `user`), `session` (its id, or null), `by` |
 
+### Stations (JSW-45, on the hub)
+
+None carries a start code or a token: the token is in the station's file only (`core/stations.py`).
+
+| type | subject | payload |
+| -- | -- | -- |
+| `station.added` | Station | `name`, `kind`, `url` (its entry point), `expires_at` (its token's), `by` |
+| `station.repaired` | Station | `name`, `expires_at` (the new token's), `by` |
+| `station.removed` | Station | `name`, `url`, `by` (the row is gone after it: its `subject_id` names no row) |
+| `station.checked` | Station | `name`, `health` (`ok` / `down` / `refused`), `api`, `events` (its handshake, null when unread), `refusal` (why it wasn't read, `""` when it was), `live_runs` (null when unread), `by` (`schedule`, or who asked) |
+
 ### Worker profiles and costs
 
 | type | subject | payload |

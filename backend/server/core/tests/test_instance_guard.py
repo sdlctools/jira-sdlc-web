@@ -453,6 +453,12 @@ ALLOWED = {
     ("post", "AgentSessionRevokeView.post"): "revokes an agent session: a row in the instance's own database",
     ("post", "AgentExchangeView.post"): "trades a start code for a token: a row in the instance's own database",
     ("post", "LeadSeatView.post"): "takes the lead seat: a row in the instance's own database",
+    # The hub's stations (JSW-45): on an instance its own registry, the token files in its home's stations/
+    # (core.stations.stations_dir), never the main app's; the calls to a station are reads with its own token.
+    ("post", "StationsView.post"): "adds a station: a row in the instance's own database, a token file in its home",
+    ("post", "StationRepairView.post"): "re-pairs a station: a row and a token file of the instance's own",
+    ("post", "StationCheckView.post"): "checks a station: reads it, records it on the instance's own row",
+    ("delete", "StationView.delete"): "removes a station: a row and a token file of the instance's own",
 }
 ALLOWED_PREFIXES = {"admin/": "Django's admin: rows in the instance's own database"}
 

@@ -2,13 +2,17 @@
 
 A coding assistant drives jira-sdlc through the API as an **agent session** (``models.AgentSession``):
 
-1. A staff user creates one on Settings → Agents (``create``): a role (``lead`` or ``manager``), a lane (a manager's
-   issue keys; none = any issue), its scopes (``core.actors.SCOPES``), a label and an expiry (12 h by default). The
-   answer carries its **start code** once: single use, ten minutes.
+1. A staff user creates one on Settings → Agents (``create``): a role (``lead``, ``manager`` or ``station``), a lane (a
+   manager's issue keys; none = any issue), its scopes (``core.actors.SCOPES``), a label and an expiry (12 h by
+   default, 7 days at most). The answer carries its **start code** once: single use, ten minutes.
 2. The agent trades the code for a **bearer token** (``exchange``, ``POST agent/exchange``), sent from then on as
    ``Authorization: Bearer <token>`` (``core.actors.AgentTokenAuthentication``). Only the sha256 of the code and the
    token is kept, as ``Run.ask_token_hash``.
 3. The token works until its expiry or a revoke (``revoke``); after either it gets 401.
+
+**A station session** (JSW-45) is what a hub reads this station with (``core.stations``, on the hub): ``read`` and
+``sync`` only (``STATION_SCOPES``; ``command`` comes with N3), no lane, never the lead seat. The hub exchanges its code
+at this station's ``agent/exchange/`` and keeps the token in a file of its own.
 
 **The lead seat** (``models.LeadSeat``): one holder, the user or a lead session. Taking it is explicit
 (``take_seat``); only its holder may plan. A lead session without the seat acts as a manager with no lane. A revoked
@@ -36,7 +40,10 @@ DEFAULT_HOURS = 12
 MAX_HOURS = 7 * 24
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[0-9]+$")
-ROLES = ("lead", "manager")
+ROLES = ("lead", "manager", "station")
+# What a station session may hold (JSW-45): it reads, and asks for a read again now. Never run, answer, plan, merge or
+# command (N3 will add the latter), never a lane, never the lead seat.
+STATION_SCOPES = ("read", "sync")
 SEAT_PK = 1
 
 
@@ -87,6 +94,8 @@ def _scopes(value, role: str) -> list[str]:
     unknown = [s for s in value if s not in SCOPES]
     if unknown:
         raise AgentRefused(f"unknown scope {', '.join(unknown)}: the scopes are {', '.join(SCOPES)}")
+    if role == "station" and (extra := [s for s in SCOPES if s in value and s not in STATION_SCOPES]):
+        raise AgentRefused(f"a station reads: {', '.join(STATION_SCOPES)} only, never {', '.join(extra)}")
     if "plan" in value and role != "lead":
         raise AgentRefused("plan is the lead seat's: a manager can't hold it")
     return [s for s in SCOPES if s in value]
@@ -105,6 +114,8 @@ def _lane(value, role: str) -> list[str]:
         raise AgentRefused(f"not an issue key: {', '.join(bad)}")
     if keys and role == "lead":
         raise AgentRefused("a lead has no lane: it acts on any issue")
+    if keys and role == "station":
+        raise AgentRefused("a station has no lane: it reads, it doesn't act on issues")
     return keys
 
 
@@ -125,8 +136,8 @@ def create(data, *, user) -> tuple[AgentSession, str]:
         raise AgentRefused("body must be an object")
     role = data.get("role")
     if role not in ROLES:
-        raise AgentRefused("role must be lead or manager")
-    scopes = _scopes(data.get("scopes", ["read"]), role)
+        raise AgentRefused("role must be lead, manager or station")
+    scopes = _scopes(data.get("scopes", list(STATION_SCOPES) if role == "station" else ["read"]), role)
     lane = _lane(data.get("lane"), role)
     hours = _hours(data.get("expires_hours"))
     label = str(data.get("label") or "").strip().lower()

@@ -192,4 +192,6 @@ def active_issues() -> dict:
     rows.sort(key=lambda r: r["key"])
     rows.sort(key=lambda r: r["latest_run"]["created"].timestamp() if r["latest_run"] else 0, reverse=True)
     rows.sort(key=lambda r: GROUPS.index(r["group"]))
-    return {"rows": rows, "live": any(r["live"] for r in rows)}
+    # Every run queued or running, of any kind: what a hub shows as a station's live runs (JSW-45).
+    return {"rows": rows, "live": any(r["live"] for r in rows),
+            "live_runs": Run.objects.filter(status__in=LIVE).count()}

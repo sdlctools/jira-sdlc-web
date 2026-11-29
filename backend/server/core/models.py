@@ -1085,12 +1085,13 @@ class AgentSession(models.Model):
     A staff user creates one on Settings → Agents, which shows a **start code** once: single use, ten minutes
     (``code_hash``, ``code_expires_at``). ``POST agent/exchange`` trades it for a **bearer token**; only the sha256 of
     either is kept (as ``Run.ask_token_hash``), and the code's is blanked once used. The token works until
-    ``expires_at`` (12 h by default) or a revoke. ``role`` is ``lead`` or ``manager``; ``lane`` the issue keys a
+    ``expires_at`` (12 h by default) or a revoke. ``role`` is ``lead``, ``manager`` or ``station`` (JSW-45: a hub's
+read of this station, ``read`` and ``sync`` only); ``lane`` the issue keys a
     manager may act on (empty: any issue); ``scopes`` what it may do (``core.actors.SCOPES``). Every row and event it
     writes names it for its user: ``manager-2 for admin`` (``core.actors.Actor.name``).
     """
 
-    ROLES = [("lead", "lead"), ("manager", "manager")]
+    ROLES = [("lead", "lead"), ("manager", "manager"), ("station", "station")]
 
     label = models.CharField(max_length=20, help_text="its name in every row it writes: manager-2")
     role = models.CharField(max_length=10, choices=ROLES)
@@ -1125,3 +1126,41 @@ class LeadSeat(models.Model):
     session = models.ForeignKey(AgentSession, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     taken_by = models.CharField(max_length=40, blank=True)
     taken_at = models.DateTimeField(null=True, blank=True)
+
+
+class Station(models.Model):
+    """A station this hub reads (JSW-45, ``core.stations``): its entry point and what its last check found.
+
+    The unit is a station: one entry point URL and a token, whatever is behind it (a PC on the LAN now; a cluster or a
+    service later). Its rows are its own (the one-writer rule): this row is only the hub's registry entry, and the
+    copies of its runs come with N1. **Its token is never here**: it is in a file of its own, ``0600`` in a ``0700``
+    ``<config>/jira-sdlc/stations/`` (``core.stations.token_path``); this row keeps only when it expires (the session
+    the station's ``agent/me/`` answers with). The hub itself is not a row: ``stations/`` lists it first, read in
+    process.
+    """
+
+    KINDS = [("pc", "pc"), ("cluster", "cluster"), ("service", "service")]
+    HEALTH = [("", "not checked"), ("ok", "ok"), ("down", "down"), ("refused", "refused")]
+
+    name = models.CharField(max_length=20, unique=True, help_text="its label: pc2 (the agents' label rules)")
+    kind = models.CharField(max_length=10, choices=KINDS, default="pc")
+    url = models.CharField(max_length=200, help_text="its entry point: the API's origin, http://10.0.0.3:8590")
+    added_by = models.CharField(max_length=40, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    paired_at = models.DateTimeField(help_text="when its current token was traded for a start code")
+    session_label = models.CharField(max_length=40, blank=True, help_text="the station's session: station-1 for admin")
+    token_expires_at = models.DateTimeField(null=True, blank=True, help_text="the station session's end")
+    checked_at = models.DateTimeField(null=True, blank=True, help_text="its last check")
+    last_seen_at = models.DateTimeField(null=True, blank=True, help_text="the last call it answered")
+    health = models.CharField(max_length=10, choices=HEALTH, blank=True)
+    api_version = models.IntegerField(null=True, blank=True)
+    events_version = models.IntegerField(null=True, blank=True)
+    refusal = models.CharField(max_length=300, blank=True,
+                               help_text="why its last check didn't read it (a version mismatch, a 401, no answer)")
+    live_runs = models.IntegerField(null=True, blank=True, help_text="its runs queued or running; null = unread")
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.kind}) {self.url}"
