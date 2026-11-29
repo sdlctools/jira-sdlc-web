@@ -332,7 +332,13 @@ export type ActiveIssue = {
   stack: { n: number | null; state: InstanceState } | null;
   /** Its newest instance's merge conflicts (JSW-32); null without an instance. */
   merge: MergeConflicts | null;
-  latest_run: { kind: RunKind; status: SetupRun["status"]; created: string } | null;
+  /** Its latest run; JSW-47 adds what its stream last showed, quiet minutes, a limit stop and a resume's wait. */
+  latest_run:
+    | ({ kind: RunKind; status: SetupRun["status"]; created: string; id?: number; outcome?: SetupRun["outcome"] } & Pick<
+        SetupRun,
+        "activity" | "last_line_at" | "quiet_min" | "limit" | "not_before"
+      >)
+    | null;
   group: "waiting" | "running" | "rest" | "quiet";
   live: IssueLive;
   waiting_on: IssueWaitingOn;

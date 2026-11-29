@@ -320,6 +320,25 @@ def test_a_reviewer_that_doesnt_approve_the_landing_stops_it(project, gh, monkey
 
 
 @pytest.mark.django_db
+def test_a_landing_reviewer_stopped_on_the_usage_limit_says_so_and_how_to_go_on(project, gh, monkeypatch):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"), state="none")
+    (gh / "state.json").write_text(json.dumps({"o/web#5": "MERGED"}))
+    _approve(one)
+
+    def stops(run, beat):  # JSW-47: an interruption, not a verdict
+        Run.objects.filter(pk=run.pk).update(status="failed", outcome="limit_stopped", limit_window="five_hour",
+                                             finished=timezone.now())
+        run.refresh_from_db()
+        return run
+
+    monkeypatch.setattr(landings, "wait_run", stops)
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == []
+    assert "stopped on the usage limit" in landing.error and "resume it after the reset, then merge again" in landing.error
+
+
+@pytest.mark.django_db
 def test_gates_stop_is_the_landings_reason(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11), state="none")

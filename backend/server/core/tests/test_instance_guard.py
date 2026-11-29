@@ -506,6 +506,7 @@ GUARDED = {
     ("post", "ProjectViewSet.assigner"): ("projects/demo/assigner/", {"request": "plan it"}),
     ("post", "ProjectViewSet.run_cancel"): ("projects/demo/runs/{running}/cancel/", {}),
     ("post", "ProjectViewSet.run_revise"): ("projects/demo/runs/{done}/revise/", {"note": "again"}),
+    ("post", "ProjectViewSet.run_resume"): ("projects/demo/runs/{done}/resume/", {}),
     ("post", "ProjectViewSet.run_answer"): ("projects/demo/runs/{running}/asks/{ask}/answer/", {"allow": True}),
     ("post", "ProjectViewSet.setup_run_cancel"): ("projects/demo/setup/runs/{running}/cancel/", {}),
     ("post", "ProjectViewSet.setup_run_revise"): ("projects/demo/setup/runs/{done}/revise/", {"note": "again"}),

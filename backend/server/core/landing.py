@@ -523,6 +523,11 @@ def review(landing: Landing, progress: _Progress, beat) -> Run:
     Landing.objects.filter(pk=landing.pk).update(review_run=run)
     progress.step("review", f"reviewer run {run.pk} queued")
     run = wait_run(run, beat)
+    if run.outcome == "limit_stopped":  # JSW-47: not a verdict, but the landing can't wait hours for the reset
+        resets = run.limit_resets_at.isoformat() if run.limit_resets_at else "at an unknown time"
+        progress.step("review", f"run {run.pk}: stopped on the usage limit, resets {resets}", ok=False)
+        raise LandingError(f"the reviewer run {run.pk} stopped on the usage limit (resets {resets}): resume it after the "
+                           "reset, then merge again")
     if run.outcome != "approved":
         said = run.marker or run.error or f"it ended {run.status} without a verdict"
         progress.step("review", f"run {run.pk}: {said}", ok=False)

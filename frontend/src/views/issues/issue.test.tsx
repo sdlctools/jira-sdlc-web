@@ -15,6 +15,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   requestExecutorRun: vi.fn(),
   getRunStream: vi.fn(),
   reviseRun: vi.fn(),
+  resumeRun: vi.fn(),
 }));
 vi.mock("../../api/workspace", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/workspace")>()),
@@ -49,7 +50,7 @@ import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { baseRow, grant, grantsPayload, mergeConflicts, mergeGrant, NO_MERGE } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
-import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
+import { appEvent, installEventSource, openEventStream, openStreams } from "../../test/eventSource";
 import { ISSUE_POLL_MS } from "./IssueMain";
 import { RUN_DEFAULTS } from "../../test/runs";
 
@@ -171,6 +172,24 @@ describe("the issue view", () => {
     vi.mocked(workspace.getIssueWork).mockRejectedValue(new ApiError(404, "nothing here names JSW-99", { error: "nothing here names JSW-99" }));
     renderApp("/issues/JSW-99");
     expect(await screen.findByTestId("issue-error")).toHaveTextContent("Nothing here names JSW-99");
+  });
+
+  it("shows an executor run stopped on the usage limit as such, and resumes it after the reset (JSW-47)", async () => {
+    const stopped = run({ id: 11, issue_key: "JSW-20", instance: 4, status: "failed", exit_code: 1, outcome: "limit_stopped", revisable: true,
+      resumable: true, error: "stopped on the usage limit (seven_day), resets …",
+      limit: { window: "seven_day", resets_at: new Date(Date.now() + 5 * 3600_000).toISOString() } });
+    setUp(true, { ...LIVE, runs: { ...LIVE.runs, executor: [stopped] } });
+    const waiting = run({ id: 12, issue_key: "JSW-20", instance: 4, status: "queued", finished: null, started: null, revises: 11,
+      limit_resume: true, not_before: stopped.limit!.resets_at });
+    vi.mocked(setupApi.resumeRun).mockResolvedValue(waiting);
+    renderApp("/issues/JSW-20/executor");
+    const tab = await screen.findByTestId("issue-executor");
+    const notice = await within(tab).findByTestId("issue-executor-run-limit");
+    expect(notice).toHaveTextContent("7-day limit stopped this run; it didn't crash");
+    expect(within(tab).getByTestId("issue-executor-row-11-status")).toHaveTextContent("Stopped: usage limit");
+    expect(within(tab).queryByTestId("issue-executor-run-error")).not.toBeInTheDocument();
+    await userEvent.click(within(notice).getByRole("button", { name: "Resume after the reset" }));  // before the reset
+    expect(setupApi.resumeRun).toHaveBeenCalledWith("jsw", 11);
   });
 
   it("shows a wiped issue's executor runs and transcripts read only, and says why runs aren't offered", async () => {
@@ -522,6 +541,45 @@ const active = (over: Partial<ActiveIssue>): ActiveIssue => ({
 });
 
 describe("the Active page", () => {
+  it("says what a running run is doing, live, a limit stop and its reset, and a resume's wait (JSW-47)", async () => {
+    signIn(false);
+    installEventSource();
+    const soon = new Date(Date.now() + 2 * 3600_000).toISOString();
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue({
+      live: true,
+      rows: [
+        active({ key: "JSW-30", group: "running", live: "running", running: true, latest_run: { id: 7, kind: "executor", status: "running",
+          created: new Date(Date.now() - 3600_000).toISOString(), last_line_at: new Date(Date.now() - 15 * 60_000).toISOString(), quiet_min: 15,
+          activity: { at: null, tool: "Bash: Run the full web backend suite", turns: 4, context: 900, cost_usd: 0.1 } } }),
+        active({ key: "JSW-31", latest_run: { id: 8, kind: "reviewer", status: "failed", outcome: "limit_stopped", created: "2026-11-28T19:00:00Z",
+          limit: { window: "five_hour", resets_at: "2026-11-28T20:10:00Z" } } }),
+        // Queued two hours ago, started a minute ago: the backend says it isn't quiet, whatever its time in the queue.
+        active({ key: "JSW-33", group: "running", live: "running", running: true, latest_run: { id: 10, kind: "executor", status: "running",
+          created: new Date(Date.now() - 2 * 3600_000).toISOString(), last_line_at: null, quiet_min: null,
+          activity: { at: null, tool: "Read", turns: 1, context: null, cost_usd: null } } }),
+        active({ key: "JSW-32", group: "running", live: "running", running: true,
+          latest_run: { id: 9, kind: "reviewer", status: "queued", created: "2026-11-28T19:00:00Z", not_before: soon } }),
+      ],
+    });
+    renderApp("/active");
+    const running = await screen.findByTestId("active-running-run-JSW-30");
+    expect(running).toHaveTextContent("Executor · Running · ");
+    expect(running).toHaveTextContent("Bash: Run the full web backend suite · quiet for 15 min");
+    expect(screen.getByTestId("active-rest-run-JSW-31")).toHaveTextContent(/^Reviewer · stopped: usage limit, resets /);
+    expect(screen.getByTestId("active-rest-run-JSW-31")).not.toHaveTextContent("Failed");
+    expect(screen.getByTestId("active-running-run-JSW-32")).toHaveTextContent("resumes at");
+    expect(screen.getByTestId("active-running-run-JSW-33")).toHaveTextContent("Executor · Running · ");
+    expect(screen.getByTestId("active-running-run-JSW-33")).not.toHaveTextContent("quiet for");
+    // Live: its activity patched in from the tab's stream, which asked for it.
+    // The page asks for it once its data says something is live: the hub reopens its stream with include=activity.
+    await waitFor(() => expect(openStreams().at(-1)?.url).toContain("include=activity"));
+    const stream = openEventStream();
+    stream.send(appEvent({ type: "run.activity", subject_type: "Run", subject_id: 7,
+      payload: { at: new Date().toISOString(), tool: "Monitor: waiting on CI", turns: 5, context: 1000, cost_usd: 0.2 } }));
+    await waitFor(() => expect(screen.getByTestId("active-running-run-JSW-30")).toHaveTextContent("Monitor: waiting on CI"));
+    expect(screen.getByTestId("active-running-run-JSW-30")).not.toHaveTextContent("quiet for");
+  });
+
   it("groups the issues in flight, what waits on you first, each row opening its issue view", async () => {
     signIn(false);
     const data: ActiveIssues = {

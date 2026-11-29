@@ -14,7 +14,7 @@ import type { SetupRun } from "../../api/setup";
 import type { Instance, IssueInstance, IssueWork, Landing } from "../../api/types";
 import { getIssueWork } from "../../api/workspace";
 import { IssueStatusChip, ProjectKeyChip } from "../../blocks/status";
-import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
+import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { SelectField } from "../../design-system/components/forms";
 import { ExpandableRow, KeyValueList } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
@@ -30,6 +30,7 @@ import KeptInstance from "../projects/KeptInstance";
 import { LANDING_BADGE } from "../projects/landingState";
 import IssueReviewPanel from "../projects/IssueReviewPanel";
 import MergePanel, { LandingLine } from "../projects/MergePanel";
+import { runBadge } from "../projects/runActivityState";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import MergePolicyPanel from "../shared/MergePolicyPanel";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
@@ -407,10 +408,6 @@ function RunsTab({ runs, noInstance, render, testId }: RunsTabProps) {
   );
 }
 
-const RUN_BADGE: Record<SetupRun["status"], StateBadgeState> = {
-  queued: "waiting", running: "running", done: "done", failed: "failed", cancelled: "cancelled",
-};
-
 /**
  * **Every run of a role, as the same row** (JSW-25), newest first: its order among them ("2 of 3", counted in the order
  * they started; the newest also "latest"), what it was where it says (a revision of an earlier run, a landing's own
@@ -449,19 +446,14 @@ type RunRowProps = {
 function RunRow({ run, order, total, own, render, panelTestId, testId }: RunRowProps) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(own || isLive(run));
-  const waiting = run.status === "running" && run.waiting > 0;
+  const badge = runBadge(run, t);
   const at = run.finished ?? run.created;
   return (
     <ExpandableRow
       title={t("issue.runRow", { id: run.id })}
       meta={
         <>
-          <StateBadge
-            state={waiting ? "waiting" : RUN_BADGE[run.status]}
-            label={waiting ? t("setup.runs.waitingForYou") : t(`setup.runs.status.${run.status}`)}
-            size="small"
-            testId={`${testId}-status`}
-          />
+          <StateBadge state={badge.state} label={badge.label} size="small" testId={`${testId}-status`} />
           <Chip size="small" variant="outlined" label={t(order === total ? "issue.runOrderLatest" : "issue.runOrder", { n: order, total })} data-testid={`${testId}-order`} />
           {run.landing_review !== null && <Chip size="small" color="info" variant="outlined" label={t("issue.runLandingReview")} data-testid={`${testId}-landing-review`} />}
           {run.revises !== null && <Chip size="small" variant="outlined" label={t("issue.runRevises", { id: run.revises })} data-testid={`${testId}-revises`} />}

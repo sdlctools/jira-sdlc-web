@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
+import { eventHub } from "../../api/events";
+import type { RunActivity } from "../../api/setup";
 import type { ActiveIssue, ActiveIssues } from "../../api/types";
 import { getActiveIssues } from "../../api/workspace";
 import { IssueStatusChip, ProjectKeyChip } from "../../blocks/status";
@@ -16,6 +18,9 @@ import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
 import { INSTANCE_FAMILIES } from "../projects/instanceState";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { STATE_BADGE } from "../projects/instanceState";
+import { QUIET_TICK_MS, scheduledFor } from "../projects/runActivityState";
+import { activityOf } from "../projects/useSetupRun";
+import { useNow } from "../shared/useNow";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
@@ -32,7 +37,9 @@ export const ACTIVE_POLL_MS = INSTANCES_POLL_MS;
  * their project's Done, and any with a run, an op or a landing going. Grouped: what waits on you first (a run's
  * question, a reviewer-approved issue not merged yet), then what runs, then the rest. The quiet ones (no stack and no
  * run: old worktrees whose issues never reached Done) fold into one row at the end, closed (JSW-25), so the work in
- * flight is what shows. Each row opens the issue's view.
+ * flight is what shows. Each row opens the issue's view. A running run's row says what it is doing, live (JSW-47: its
+ * last tool call, "quiet for N min"), a run stopped on the usage limit says so and when it resets, and a resume waiting
+ * for the reset when it starts.
  */
 export default function ActiveMain() {
   const { t } = useTranslation();
@@ -40,6 +47,21 @@ export default function ActiveMain() {
   const [latest, setLatest] = useState<ActiveIssues | null>(null);
   const data = latest ?? loaded.data ?? null;
   const live = data?.live ?? false;
+  // The live runs' activity (JSW-47), patched in as it arrives: a heartbeat, not a reason to read the page again.
+  const [activity, setActivity] = useState<Record<number, RunActivity>>({});
+  useEffect(() => {
+    if (!live) return;
+    const hub = eventHub();
+    const release = hub.wantActivity();
+    const unsubscribe = hub.subscribe((event) => {
+      const shown = activityOf(event);
+      if (shown !== null && event.subject_type === "Run") setActivity((before) => ({ ...before, [event.subject_id]: shown }));
+    });
+    return () => {
+      unsubscribe();
+      release();
+    };
+  }, [live]);
 
   // Any project's work in flight moving says when to read again (JSW-42); a poll only while the stream is down.
   useEventRefresh(ofFamilies(INSTANCE_FAMILIES), () => void getActiveIssues().then(setLatest, () => undefined),
@@ -55,7 +77,7 @@ export default function ActiveMain() {
         GROUPS.map((group) => {
           const rows = data.rows.filter((r) => r.group === group);
           if (rows.length === 0) return null;
-          return group === "quiet" ? <QuietGroup key={group} rows={rows} /> : <Group key={group} group={group} rows={rows} />;
+          return group === "quiet" ? <QuietGroup key={group} rows={rows} /> : <Group key={group} group={group} rows={rows} activity={activity} />;
         })}
     </Box>
   );
@@ -79,8 +101,28 @@ function QuietGroup({ rows }: { rows: ActiveIssue[] }) {
   );
 }
 
-function Group({ group, rows, heading = true }: { group: GroupId; rows: ActiveIssue[]; heading?: boolean }) {
+function Group({ group, rows, heading = true, activity = {} }: { group: GroupId; rows: ActiveIssue[]; heading?: boolean; activity?: Record<number, RunActivity> }) {
   const { t, i18n } = useTranslation();
+  const now = useNow(QUIET_TICK_MS);
+  // The row's run's state: a limit stop says so and when it resets, never "failed" (JSW-47).
+  const runStatus = (run: NonNullable<ActiveIssue["latest_run"]>) =>
+    run.outcome === "limit_stopped"
+      ? run.limit?.resets_at ? t("active.runLimit", { when: when(run.limit.resets_at) }) : t("active.runLimitUnknown")
+      : t(`setup.runs.status.${run.status}`);
+  // What the row's run says beside its state (JSW-47): a resume's wait, or what it is doing.
+  const runExtra = (r: ActiveIssue): string[] => {
+    const run = r.latest_run;
+    if (run === null) return [];
+    const at = scheduledFor(run, now);
+    if (at !== null) return [t("active.runScheduled", { when: when(at) })];
+    if (run.status !== "running") return [];
+    const live = run.id !== undefined ? activity[run.id] : undefined;
+    const shown = live ?? (run.activity && "turns" in run.activity ? run.activity : null);
+    // The backend's own reading (JSW_RUN_QUIET_MIN, from the run's last line or its start, never its time in the queue,
+    // and none while it waits on a card), as of the page's last read; a line since then means it isn't quiet.
+    const quiet = live === undefined ? (run.quiet_min ?? null) : null;
+    return [...(shown !== null && shown.tool !== "" ? [shown.tool] : []), ...(quiet !== null ? [t("active.runQuiet", { min: quiet })] : [])];
+  };
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const testId = heading ? `active-${group}` : `active-${group}-rows`;
   const columns: DataTableColumn<ActiveIssue, Column>[] = [
@@ -144,7 +186,10 @@ function Group({ group, rows, heading = true }: { group: GroupId; rows: ActiveIs
         r.latest_run === null ? (
           <Box component="span" sx={{ color: "text.secondary" }}>{t("active.noRun")}</Box>
         ) : (
-          t("active.run", { role: t(`issue.roles.${r.latest_run.kind}`), status: t(`setup.runs.status.${r.latest_run.status}`), when: when(r.latest_run.created) })
+          <Box component="span" dir="auto" data-testid={`${testId}-run-${r.key}`}>
+            {[t("active.run", { role: t(`issue.roles.${r.latest_run.kind}`), status: runStatus(r.latest_run), when: when(r.latest_run.created) }),
+              ...runExtra(r)].join(" · ")}
+          </Box>
         ),
     },
   ];

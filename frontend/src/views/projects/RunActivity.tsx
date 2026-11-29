@@ -1,0 +1,115 @@
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+
+import type { SetupRun } from "../../api/setup";
+import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
+import { useNow } from "../shared/useNow";
+import { limitLabel, QUIET_TICK_MS, quietMinutes, scheduledFor } from "./runActivityState";
+
+function useFormats() {
+  const { t, i18n } = useTranslation();
+  return {
+    t,
+    time: (v: string) => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }).format(new Date(v)),
+    when: (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)),
+    tokens: (n: number) => new Intl.NumberFormat(i18n.language, { notation: "compact", maximumFractionDigits: 1 }).format(n),
+    usd: (n: number) => new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(n),
+  };
+}
+
+/**
+ * **What a live run is doing** (JSW-47): its stream's last line's time, its last tool call (name and description),
+ * turns, context and cost so far, as `run.activity` keeps them live; and, beside them, "Waiting on you" (a card is
+ * pending) or "Quiet for N min" (no line for the threshold: a hung run shows without reading files). Unmeasured shows
+ * as unknown, never 0. Nothing while the run isn't running.
+ */
+export function RunActivityLine({ run, testId }: { run: SetupRun; testId: string }) {
+  const { t, time, tokens, usd } = useFormats();
+  const now = useNow(QUIET_TICK_MS);
+  if (run.status !== "running") return null;
+  const activity = run.activity && "turns" in run.activity ? run.activity : null;
+  const at = run.last_line_at ?? activity?.at ?? null;
+  const quiet = quietMinutes(run, now);
+  const parts = [
+    at === null ? t("setup.runs.activity.noLine") : t("setup.runs.activity.lastLine", { when: time(at) }),
+    ...(activity === null ? [] : [
+      ...(activity.tool !== "" ? [activity.tool] : []),
+      t("setup.runs.activity.turns", { count: activity.turns }),
+      activity.context === null ? t("setup.runs.activity.contextUnknown") : t("setup.runs.activity.context", { tokens: tokens(activity.context) }),
+      activity.cost_usd === null ? t("setup.runs.activity.costUnknown") : t("setup.runs.activity.cost", { cost: usd(activity.cost_usd) }),
+    ]),
+  ];
+  return (
+    <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }} data-testid={testId}>
+      {run.waiting > 0 ? (
+        <StateBadge state="waiting" label={t("setup.runs.activity.waiting")} size="small" testId={`${testId}-waiting`} />
+      ) : quiet !== null ? (
+        <Box component="span" title={t("setup.runs.activity.quietHelp", { min: quiet })}>
+          <StateBadge state="waiting" label={t("setup.runs.activity.quiet", { min: quiet })} size="small" testId={`${testId}-quiet`} />
+        </Box>
+      ) : null}
+      <Typography variant="caption" dir="auto" sx={{ color: "text.secondary" }} data-testid={`${testId}-text`}>
+        {parts.join(" · ")}
+      </Typography>
+    </Stack>
+  );
+}
+
+type LimitProps = {
+  run: SetupRun;
+  /** Resume is offered (the run is its step's latest, the panel acts on it). */
+  canResume: boolean;
+  disabled: boolean;
+  onResume: () => void;
+  testId: string;
+};
+
+/**
+ * **A run stopped on the usage limit** (JSW-47): never shown as a crash. It says which window stopped it and when it
+ * resets, and offers "Resume after the reset" (a revision of the same session with a standard note, queued not before
+ * the reset; "Resume now" once it has passed).
+ */
+export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: LimitProps) {
+  const { t, when } = useFormats();
+  const now = useNow(QUIET_TICK_MS);
+  if (run.outcome !== "limit_stopped") return null;
+  const resets = run.limit?.resets_at ?? null;
+  const passed = resets === null || new Date(resets).getTime() <= now;
+  const windowKey = run.limit?.window === "five_hour" || run.limit?.window === "seven_day" ? run.limit.window : "unknown";
+  const windowName = t(`setup.runs.limit.window.${windowKey}`);
+  return (
+    <InlineAlert
+      severity="warning"
+      title={limitLabel(run, when, t)}
+      testId={testId}
+      action={canResume ? (
+        <Box component="span" title={t("setup.runs.limit.resumeHelp")}>
+          <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={onResume} disabled={disabled} sx={{ whiteSpace: "nowrap" }} data-testid={`${testId}-resume`}>
+            {passed ? t("setup.runs.limit.resumeNow") : t("setup.runs.limit.resume")}
+          </Button>
+        </Box>
+      ) : undefined}
+    >
+      {passed && resets !== null
+        ? t("setup.runs.limit.bodyReset", { window: windowName, when: when(resets) })
+        : t("setup.runs.limit.body", { window: windowName })}
+    </InlineAlert>
+  );
+}
+
+/** A queued resume waiting for the reset (JSW-47): when it starts. Cancel (the panel's) keeps it from starting. */
+export function RunScheduled({ run, testId }: { run: SetupRun; testId: string }) {
+  const { t, when } = useFormats();
+  const now = useNow(QUIET_TICK_MS);
+  const at = scheduledFor(run, now);
+  if (at === null && !run.limit_resume) return null;
+  return (
+    <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={testId}>
+      {at !== null ? t("setup.runs.limit.scheduled", { when: when(at) }) : t("setup.runs.limit.resumes")}
+    </Typography>
+  );
+}

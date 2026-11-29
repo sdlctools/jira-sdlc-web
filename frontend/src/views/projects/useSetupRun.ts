@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { refusalText } from "../../api/client";
-import { eventHub, type AppEvent } from "../../api/events";
+import { eventHub, isActivity, type AppEvent } from "../../api/events";
 import {
   answerAsk,
   cancelRun,
@@ -9,8 +9,10 @@ import {
   getRunStream,
   getRuns,
   requestRun,
+  resumeRun,
   reviseRun,
   type AskDecision,
+  type RunActivity,
   type RunAsk,
   type RunEntry,
   type SetupRun,
@@ -21,9 +23,24 @@ import { useEventRefresh, useStreamState } from "../shared/useEventRefresh";
 /** How often a live run's state and transcript are asked again, only while its streams are down. */
 export const RUN_POLL_MS = 2500;
 
-/** An event about run `runId`: its own (`run.*`, `setup_run.*`), or one of its asks'. */
+/** An event about run `runId`: its own (`run.*`, `setup_run.*`), or one of its asks'; never its activity (JSW-47),
+ * which `useRun` patches in rather than reading the run again. */
 export const aboutRun = (runId: number | null) => (event: AppEvent) =>
-  runId !== null && ((event.subject_type === "Run" && event.subject_id === runId) || (event.type.startsWith("ask.") && event.payload.run === runId));
+  runId !== null && !isActivity(event) &&
+  ((event.subject_type === "Run" && event.subject_id === runId) || (event.type.startsWith("ask.") && event.payload.run === runId));
+
+/** A `run.activity` event's payload as the run's `activity`, or null when it isn't one. */
+export const activityOf = (event: AppEvent): RunActivity | null => {
+  if (!isActivity(event)) return null;
+  const p = event.payload;
+  return {
+    at: typeof p.at === "string" ? p.at : null,
+    tool: typeof p.tool === "string" ? p.tool : "",
+    turns: typeof p.turns === "number" ? p.turns : 0,
+    context: typeof p.context === "number" ? p.context : null,
+    cost_usd: typeof p.cost_usd === "number" ? p.cost_usd : null,
+  };
+};
 
 export const isLive = (run: SetupRun | null) => run !== null && (run.status === "queued" || run.status === "running");
 
@@ -142,6 +159,24 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
     pollWhileUp: following !== runId,
   });
 
+  // A running run's activity, live (JSW-47): asked for on the tab's stream, patched into the run as it arrives.
+  const running = run?.status === "running";
+  useEffect(() => {
+    if (runId === null || !running) return;
+    const hub = eventHub();
+    const release = hub.wantActivity();
+    const unsubscribe = hub.subscribe((event) => {
+      if (event.subject_type !== "Run" || event.subject_id !== runId) return;
+      const activity = activityOf(event);
+      if (activity === null) return;
+      setRun((before) => (before === null || before.id !== runId ? before : { ...before, activity, last_line_at: activity.at, quiet_min: null }));
+    });
+    return () => {
+      unsubscribe();
+      release();
+    };
+  }, [runId, running]);
+
   const start = async (note: string, profile: number | null = null) => {
     setBusy(true);
     setError(null);
@@ -160,6 +195,20 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
     setError(null);
     try {
       setRun(await reviseRun(slug, run.id, note));
+    } catch (cause) {
+      setError(refusalText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Resume after the reset (JSW-47): a run stopped on the usage limit, resumed at once or once its window resets. */
+  const resume = async () => {
+    if (run === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setRun(await resumeRun(slug, run.id));
     } catch (cause) {
       setError(refusalText(cause));
     } finally {
@@ -191,5 +240,5 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
   /** Ask for the latest run again (another tab, or the other step, may have started one). */
   const refresh = () => source.latest().then(setRun, () => undefined);
 
-  return { slug, run, entries, asks, live, error, busy, start, cancel, answer, revise, refresh };
+  return { slug, run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, refresh };
 }
