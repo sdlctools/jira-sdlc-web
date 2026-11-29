@@ -26,6 +26,8 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST issues/<KEY>/merge/`` ``{instance?}`` | an agent with ``merge`` / staff | merge by policy (JSW-44, ``core.merge_policy``): an agent's merge under the project's setting, every condition checked, then the landing queued: 201 with the landing, 409 naming the condition that failed (404 without a live worktree); a staff session's is its Merge button's |
 | ``GET issues/<KEY>/work/`` ``?instance=<id>`` | anyone | an issue's work in one read (JSW-23): the issue, its project, its instances, its runs by kind (by key, with or without an instance), its landings and conversations; only the instance shown (the newest, or ``instance``) reads git |
 | ``GET active/`` | anyone | every project's issues in flight, grouped: waiting on you, running, the rest (JSW-23) |
+| ``GET projects/<slug>/timeline/`` ``?issue=&kinds=&station=&order=&limit=&offset=`` | anyone | the project's timeline (JSW-48, ``core.timeline``): every recorded step of its issues, newest first, filtered and paged (``count``, ``next``, ``results``), with what the filters can pick |
+| ``GET issues/<KEY>/timeline/`` (the same parameters) | anyone | one issue's timeline: the same entries, of that issue |
 | ``GET resources/`` | anyone | every project's resources.conf and the plugin's check of it, with its claimed N's ports (slice 5c) |
 | ``POST resources/`` | staff | read every project with a resources.conf again (its instances, then its check) |
 """
@@ -38,6 +40,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
+from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -50,7 +53,7 @@ from .actors import AUTH, actor_allows, actor_name, actor_of
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
-from . import conflicts, events, grants, merge_policy, merge_screen, resolutions, tool_rules
+from . import conflicts, events, grants, merge_policy, merge_screen, resolutions, timeline, tool_rules
 from .issue_work import active_issues, issue_work, project_of
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
@@ -71,6 +74,20 @@ from .serializers import (
     WorktreeSerializer,
     kept_instances,
 )
+
+
+def timeline_response(request, project, issue: str | None = None) -> Response:
+    """A timeline read (``core.timeline.read``), paged as every list (``limit``, ``offset``: ``count``, ``next``,
+    ``previous``, ``results``), with the filters' choices beside them."""
+    try:
+        found = timeline.read(project, request.query_params, issue=issue)
+    except timeline.BadTimelineFilter as exc:
+        raise ValidationError({exc.field: str(exc)}) from None
+    pager = LimitOffsetPagination()
+    page = pager.paginate_queryset(found.pop("results"), request)
+    response = pager.get_paginated_response(page)
+    response.data.update({"project": project.slug, "issue": issue, **found})
+    return response
 
 
 class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions, viewsets.ReadOnlyModelViewSet):
@@ -116,6 +133,11 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
             "instances": InstanceSerializer(project.instances.exclude(state__in=Instance.RETIRED), many=True).data,
             "kept": KeptInstanceSerializer(kept_instances(project), many=True).data,
         }, status=status)
+
+    @action(detail=True, methods=["get"])
+    def timeline(self, request, slug=None):
+        """The project's timeline (JSW-48): its issues' every recorded step, newest first."""
+        return timeline_response(request, self.get_object())
 
     @action(detail=True, methods=["get"], url_path=r"instances/(?P<instance_id>[0-9]+)")
     def instance_detail(self, request, slug=None, instance_id=None):
@@ -457,6 +479,16 @@ class IssueWorkView(APIView):
         if found is None:
             return Response({"error": f"nothing here names {key}"}, status=404)
         return Response(found)
+
+
+class IssueTimelineView(APIView):
+    """An issue's timeline (JSW-48, ``core.timeline``): the project's entries of that issue."""
+
+    def get(self, request, key):
+        project = project_of(key)
+        if project is None:
+            return Response({"error": f"nothing here names {key}"}, status=404)
+        return timeline_response(request, project, key)
 
 
 class ActiveView(APIView):

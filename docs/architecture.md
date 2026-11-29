@@ -390,6 +390,24 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`GET instances/<id>/`); the issue view's Stack tab shows the live instance first, else the kept record. A wipe's log is in the app's
   data dir and outlives it; a start's, stop's or teardown's was in the home, and says it went with it. Migration
   `0025` brought back the rows deleted before, from the `instance.gone` and `instance_op.*` events.
+- **Timelines** (JSW-48, `core/timeline.py`): an issue's (`/issues/<KEY>/timeline`, `GET issues/<KEY>/timeline/`) and
+  a project's (`/projects/<slug>/timeline`, `GET projects/<slug>/timeline/`) every recorded step from the request to
+  Done. One reader merges the rows and the outbox into entries, each from one stored row or event (`source`): the
+  backlog item and request whose `issue_keys` hold the issue, its runs (the assigner's by `issue_keys`, the rest by
+  `issue_key`; each with its role: plan, build, resolve, review, the landing PR's review, the resolution's review),
+  the review screen's `issue.approved` / `issue.edited`, each landing with its `steps`, each resolution and a pause
+  the gate reads now, a merge outside the app, the Jira read model's status changes (Done among them, as late as the
+  sync), and a wiped or gone worktree. Interruptions are a run's own: a usage-limit stop (never a failure) and the
+  resume that revises it, lost (as `core.liveness.was_lost` says: queued and never started or no longer held, or running and
+  gone; a landing too), cancelled, copied live into an instance. Each entry says when, who (the recorded
+  name; an agent, the app's own part, or a user; nobody where nothing records it), where (`station_of`: the hub,
+  until JSW-46 keeps other stations' runs, the one place that changes), a run's own cost (null = unknown) and links to its run's
+  tab, PRs, landing or backlog. A step the app never recorded is absent, never guessed. The server filters (`issue`,
+  `kinds`: plan, runs, reviews, landings, pauses, stops, status, worktree; `station`), orders (`order`, newest first by
+  default) and pages (`count`, `next`, `results`), building the whole list per read (fine at hundreds of runs a
+  project). The UI reads again on the issue's or project's events and patches a live run's `run.activity` beats in
+  (asking for them while one runs): its last activity, context, cost so far, "quiet for N min" and "waiting on you".
+  Jira's steps arrive with the next read (its sync's heartbeats aren't on the stream). No new event type.
 
 ## 7. Instances
 
@@ -707,3 +725,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-28 | A usage-limit stop is `failed` with `outcome` `limit_stopped`, not a status of its own (JSW-47): every reader that knows a run ended (`jsw wait`, `REVISABLE`, liveness, the backlog's and the resolutions' run-ended paths) keeps working, and the ones that judge it read the outcome. A run's live activity is read from its stream file on the heartbeat (the throttle), never from a pipe, and its event is hidden from the outbox's readers unless asked for, so the plugin's `jsw` contract doesn't change |
 | 2026-11-28 | The merge screen's editor is CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `search`, `merge`; MIT), approved by the admin over Monaco (megabytes, two-way diff only, weak right-to-left) and plain text fields (no line numbers, no change marks). It is the screen's own (`views/projects/MergeCodeEditor.tsx`), not a design-system component, so it stays in the screen's lazy chunk: 4.36 → 111 kB gzip there, nothing in the main one |
 | 2026-11-29 | Stations N0 (JSW-45, [stations.md](stations.md)): each station owns its rows, the hub reads it (copies by cursor come with N1), no shared database. The unit is a station: an entry point URL and a token. A PC station is reached on its LAN address by an opt-in second listener of the same API (not `0.0.0.0`, not an SSH tunnel); off loopback every request needs a token or a staff session, decided by one middleware for every URL from `REMOTE_ADDR` alone. A station token is an agent session of the role `station` (`read`, `sync`), with the agents' limits (12 h by default, 7 days at most); the hub says when it is close to expiry or expired and re-pairs it with a new code, the row kept. The token is a `0600` file in a `0700` `<config>/jira-sdlc/stations/` (an instance: its home's), never in the database, an answer, an event or a log |
+| 2026-11-29 | A timeline is read, never recorded again (JSW-48): one server-side reader merges the rows and the outbox into entries, filtered and paged like the events API, rather than a table of its own or a merge in the browser; every entry is a stored row or event, and a step nothing records is absent. Where a step ran is one function (`timeline.station_of`, the hub) until the hub keeps other stations' runs (JSW-46, [stations.md](stations.md) N1) |
