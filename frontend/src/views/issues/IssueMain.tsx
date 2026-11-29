@@ -45,8 +45,9 @@ import { useEventRefresh } from "../shared/useEventRefresh";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
 import StationRuns from "../shared/StationRuns";
 import { stationWaiting } from "../shared/stationWaiting";
+import { IssueTimelineTab } from "./Timeline";
 
-const TABS = ["overview", "description", "assigner", "executor", "reviewer", "stack", "landing", "conversations"] as const;
+const TABS = ["overview", "description", "assigner", "executor", "reviewer", "stack", "landing", "timeline", "conversations"] as const;
 type Tab = (typeof TABS)[number];
 
 /** How often the view asks again while something of the issue is going (as the Instances tab), only while the event
@@ -60,7 +61,8 @@ const asInstance = (i: IssueInstance): Instance => ({ ...i, behind: i.behind ?? 
  * `/issues/:key/:tab?` — **an issue's own view** (JSW-23): the issue, not its project, at the center of its work. Its
  * runs are found by its key, with or without an instance, so a wiped worktree's runs, transcripts and PRs stay
  * readable. Tabs: its Jira fields and history, its description (the review screen's, JSW-17), the assigner run that
- * created it, its executor and reviewer runs, its instance's stack, its landing, and its synced conversations. Every
+ * created it, its executor and reviewer runs, its instance's stack, its landing, its timeline (every recorded step,
+ * JSW-48) and its synced conversations. Every
  * write goes through the project's own endpoints; without an instance the actions that need one are off, and say why.
  * A wiped or gone instance (JSW-26) is listed after the live one, its Stack tab its record, read only.
  * The issue's events make it read again; while something is going and the event stream is down, it asks every few
@@ -267,6 +269,7 @@ export default function IssueMain() {
           )}
         </Stack>
       )}
+      {current === "timeline" && <IssueTimelineTab key={key} issueKey={key} slug={slug} />}
       {current === "conversations" && (
         <ConversationsTable slug={slug} rows={work.conversations} ariaLabel={t("issue.tabs.conversations")} testId="issue-conversations" />
       )}

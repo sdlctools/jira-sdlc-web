@@ -23,13 +23,15 @@ import { issueRows } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
 import BacklogTab from "./BacklogTab";
 import InstancesTab from "./InstancesTab";
+import ProjectTimelineTab from "./ProjectTimelineTab";
 import SetupTab from "./SetupTab";
 import { useLoad } from "../shared/useLoad";
 
-const TABS = ["info", "commits", "issues", "backlog", "conversations", "worktrees", "instances", "setup"] as const;
+const TABS = ["info", "commits", "issues", "backlog", "conversations", "worktrees", "instances", "timeline", "setup"] as const;
 type Tab = (typeof TABS)[number];
 
-/** `/projects/:slug/:tab?` — one project: its figures, history, issues, backlog, conversations, worktrees, instances and setup. */
+/** `/projects/:slug/:tab?` — one project: its figures, history, issues, backlog, conversations, worktrees, instances, timeline
+ * (JSW-48) and setup. */
 export default function ProjectMain() {
   const { t } = useTranslation();
   const { slug = "", tab } = useParams();
@@ -67,6 +69,7 @@ export default function ProjectMain() {
       {current === "conversations" && <ConversationsTab project={project} />}
       {current === "worktrees" && <WorktreesTab slug={slug} />}
       {current === "instances" && <InstancesTab slug={slug} />}
+      {current === "timeline" && <ProjectTimelineTab key={slug} slug={slug} />}
       {current === "setup" && <SetupTab slug={slug} />}
     </Box>
   );
