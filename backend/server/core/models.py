@@ -603,7 +603,10 @@ class Run(models.Model):
     - ``qa``: ``/jira-sdlc:jira-task-qa`` in an issue's worktree (JSW-51, ``core.qa``), with Claude in Chrome
       (``--chrome``): it follows the executor's QA plan in a browser, keeps its evidence under its run's ``qa/`` folder
       and ends on its marker (``outcome`` ``qa_passed``, ``qa_failed``, ``qa_incomplete``, ``qa_not_needed``); it
-      never edits code.
+      never edits code;
+    - ``handover``: ``/jira-sdlc:handover`` in an ended lead conversation, forked (JSW-56, ``core.lead_start``):
+      ``claude --resume <its conversation> --fork-session``, where that conversation ran, so the old one stays as it
+      was; its final message is stored as that lead's brief (``lead``, ``LeadHandover`` ``late``).
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in
@@ -620,7 +623,8 @@ class Run(models.Model):
     """
 
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
-             ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa")]
+             ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa"),
+             ("handover", "handover")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
@@ -712,6 +716,9 @@ class Run(models.Model):
         default=dict, blank=True,
         help_text="an executor run: what its end said about QA (JSW-51, core.qa): {state, plan, reason, station, run}; "
                   "{} = not read (a run from before, or one that didn't end done)")
+    lead = models.ForeignKey(
+        "AgentSession", on_delete=models.SET_NULL, null=True, blank=True, related_name="handover_runs",
+        help_text="a handover run (JSW-56): the lead conversation whose brief it makes, forking its conversation")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -1249,12 +1256,68 @@ class AgentSession(models.Model):
     away_until = models.DateTimeField(null=True, blank=True, help_text="away mode's end; null = until switched off")
     away_set_by = models.CharField(max_length=40, blank=True)
     away_set_at = models.DateTimeField(null=True, blank=True)
+    # JSW-56: what a lead conversation started with, on the line its code was shown with (core.lead_start).
+    instructions = models.ForeignKey(
+        "LeadInstructions", on_delete=models.PROTECT, null=True, blank=True, related_name="leads",
+        help_text="a lead conversation: the standing instructions' version its start line carried; null = none")
+    recap_of = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="recapped_by",
+        help_text="a lead conversation: the predecessor whose recap its start line carried (the live lead when the "
+                  "code was made, else the latest ended one); null = none")
+    start_recap = models.TextField(blank=True, help_text="a lead conversation: the recap its start line carried")
+    start_recap_cut = models.CharField(
+        max_length=500, blank=True, help_text="what was cut from that recap to fit the line; blank = nothing")
 
     class Meta:
         ordering = ["-created", "-pk"]
 
     def __str__(self):
         return f"{self.label} ({self.role}) for {self.user}"
+
+
+class LeadInstructions(models.Model):
+    """The user's standing instructions for the lead conversation (JSW-56, ``core.lead_start``): a text the user edits
+    in Settings → Lead, versioned. Each save is a new row (``version`` 1, 2, …); the latest is the current text. A lead's
+    start line carries it in ``--append-system-prompt``, and the lead records the version it started with
+    (``AgentSession.instructions``). Never deleted: a past lead points at its version."""
+
+    version = models.PositiveIntegerField(unique=True)
+    text = models.TextField()
+    by = models.CharField(max_length=60, help_text="who saved it: a staff user, or where the first value came from")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-version"]
+
+    def __str__(self):
+        return f"lead instructions v{self.version}"
+
+
+class LeadHandover(models.Model):
+    """A lead conversation's handover brief (JSW-56, ``core.lead_start``): what only the whole conversation holds
+    (intent, the user's unrecorded words, what was tried and dropped, the next step), written into the app by
+    ``/jira-sdlc:handover``. Versioned: a second write is a new row, the latest is the brief, each keeps when.
+
+    ``how``: ``lead`` (the live lead wrote it with its own token) or ``late`` (a ``handover`` run forked the ended lead's
+    conversation headless, and the app stored its final message: ``run``, ``by`` who asked)."""
+
+    HOWS = [("lead", "written by the lead"), ("late", "made later, from its conversation")]
+
+    session = models.ForeignKey(AgentSession, on_delete=models.CASCADE, related_name="handovers")
+    version = models.PositiveIntegerField()
+    text = models.TextField()
+    how = models.CharField(max_length=10, choices=HOWS)
+    by = models.CharField(max_length=60)
+    run = models.ForeignKey("Run", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                            help_text="a late one: the handover run whose final message it is")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["session", "-version"]
+        constraints = [models.UniqueConstraint(fields=["session", "version"], name="uniq_lead_handover_version")]
+
+    def __str__(self):
+        return f"{self.session.label} handover v{self.version}"
 
 
 class LeadSeat(models.Model):

@@ -22,8 +22,9 @@ conversation or from none: a headless run, another terminal session on the machi
 at this station's ``agent/exchange/`` and keeps the token in a file of its own.
 
 **The lead conversation** (``role`` ``lead``): one conversation the user plans with. It is made in the Lead view
-(``create_lead``), which shows its code and the line to start it with (``lead_command``: the app's plugin checkout and the standing instructions, ``claude --plugin-dir … "/jira-sdlc:lead <code>"``); its code
-is exchanged only with a conversation id. **One is live at a time**: binding a new one ends the previous one in the
+(``create_lead``), which shows its code and the line to start it with (``core.lead_start``, JSW-56: the app's plugin
+checkout, the user's standing instructions and its predecessor's recap, ``claude --plugin-dir … --append-system-prompt
+'…' '/jira-sdlc:lead <code>`` + newline + ``<the recap>'``); its code is exchanged only with a conversation id. **One is live at a time**: binding a new one ends the previous one in the
 same transaction (``ended_how`` ``handover``; its token then gets a 401 that names the handover), under the lead
 seat's lock (``models.LeadSeat``, one row: the live lead). A code never exchanged ends nothing. It holds every scope
 (``LEAD_SCOPES``), has no lane and **no expiry**: it lives until a handover or a revoke. It **shares the seat** with
@@ -43,13 +44,10 @@ Every create, exchange, revoke, handover, switch and use emits an event (``agent
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import secrets
-import shlex
 from datetime import datetime, timedelta
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -75,19 +73,6 @@ SEAT_PK = 1
 # The header jsw sends on every call: the Claude Code conversation's id.
 CONVERSATION_HEADER = "HTTP_X_JSW_CONVERSATION"
 CONVERSATION_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
-
-
-def lead_command(code: str = "{code}") -> str:
-    """The line that starts a lead conversation, run from anywhere: the app's own plugin checkout
-    (``JSW_PLUGIN_ROOT``; the installed marketplace copy can predate the ``lead`` skill, backlog item 70) and, when the
-    file exists, the user's standing instructions (``JSW_LEAD_INSTRUCTIONS``, interim until item 71) added to the
-    conversation's system prompt. Paths are shell-quoted; ``code`` as given (the ``{code}`` placeholder by default)."""
-    parts = ["claude", "--plugin-dir", shlex.quote(str(settings.JSW_PLUGIN_ROOT))]
-    instructions = settings.JSW_LEAD_INSTRUCTIONS
-    if instructions and os.path.isfile(instructions):
-        parts += ["--append-system-prompt", f'"$(cat {shlex.quote(str(instructions))})"']
-    parts.append(f'"/jira-sdlc:lead {code}"')
-    return " ".join(parts)
 
 
 # Away mode's boxes, by the action ``core.actors.refusal`` is asked: (the box's name, what it lets the lead do).
@@ -239,16 +224,23 @@ def create(data, *, user) -> tuple[AgentSession, str]:
 
 def create_lead(data, *, user) -> tuple[AgentSession, str]:
     """A new lead conversation and its start code (returned once, never kept). It ends nobody: the live lead goes on
-    until this one's code is exchanged (``exchange``), and for good if it never is."""
+    until this one's code is exchanged (``exchange``), and for good if it never is. What it starts with is kept on its
+    row now (``core.lead_start.prepare``): the instructions' version and its predecessor's recap, which its line
+    carries (``core.lead_start.line_for``)."""
+    from . import lead_start
+
     if not isinstance(data, dict):
         raise AgentRefused("body must be an object")
+    start = lead_start.starting_with()  # its git reads before the transaction: never between emit and the commit
     now = timezone.now()
     code = secrets.token_urlsafe(24)
     with transaction.atomic():
         session = AgentSession.objects.create(
             label=_label(data.get("label"), "lead"), role="lead", lane=[], scopes=list(LEAD_SCOPES), user=user,
-            expires_at=None, code_hash=_hash(code), code_expires_at=now + CODE_TTL)
-        emit("agent.session_created", session, {**_summary(session), "by": user.get_username()})
+            expires_at=None, code_hash=_hash(code), code_expires_at=now + CODE_TTL, **start)
+        emit("agent.session_created", session, {**_summary(session), "by": user.get_username(),
+                                                "instructions": session.instructions.version if session.instructions else None,
+                                                "recap_of": session.recap_of.label if session.recap_of else None})
     return session, code
 
 
@@ -288,8 +280,8 @@ def exchange(code, conversation: str = "") -> tuple[AgentSession, str]:
             # Not used up: the same code still works from inside the conversation, within its ten minutes.
             raise AgentRefused(
                 "a lead conversation's code is exchanged from inside its Claude Code conversation, which this call "
-                "doesn't name (no X-Jsw-Conversation: an older jsw, or a shell outside Claude Code): start it with "
-                + lead_command("<code>"), 403)
+                "doesn't name (no X-Jsw-Conversation: an older jsw, or a shell outside Claude Code): start it with the "
+                "line the Lead view showed, claude … '/jira-sdlc:lead <code>'", 403)
         ended = _hand_over(seat, session, now) if session.role == "lead" else []
         session.code_hash, session.token_hash, session.exchanged_at = "", _hash(token), now
         session.conversation_id = conversation
@@ -521,7 +513,9 @@ def _summary(session: AgentSession) -> dict:
 
 def payload(session: AgentSession, now=None, lead: AgentSession | None | bool = False) -> dict:
     """One session as the pages and ``agent/me`` show it; ``lead`` the live lead, when the caller read it already.
-    ``away`` is a lead's away grant (null for the others); ``holds_seat``: it is the live lead conversation."""
+    ``away`` is a lead's away grant (null for the others); ``holds_seat``: it is the live lead conversation. A lead's
+    ``lead`` (JSW-56): the instructions it started with and the current ones (``moved``: read them again), whether it
+    wrote its handover, and whose recap it started with (``recap_of``, ``previous``: re-read with ``jsw recap``)."""
     lead = live_lead(now) if lead is False else lead
     return {"id": session.pk, "label": session.label, "role": session.role, "lane": session.lane,
             "scopes": session.scopes, "for": session.user.get_username(),
@@ -531,7 +525,19 @@ def payload(session: AgentSession, now=None, lead: AgentSession | None | bool = 
             "ended_how": session.ended_how, "conversation_id": session.conversation_id,
             "last_call_at": session.last_call_at, "last_call": session.last_call,
             "holds_seat": lead is not None and lead.pk == session.pk,
-            "away": away(session, now) if session.role == "lead" else None}
+            "away": away(session, now) if session.role == "lead" else None,
+            "lead": _lead_start(session) if session.role == "lead" else None}
+
+
+def _lead_start(session: AgentSession) -> dict:
+    from . import lead_start
+
+    brief = lead_start.latest_handover(session)
+    before = session.recap_of
+    return {"instructions": lead_start.instructions_state(session),
+            "handover": None if brief is None else {"version": brief.version, "how": brief.how, "at": brief.created},
+            "recap_of": {"id": before.pk, "label": before.label} if before is not None else None,
+            "recap_cut": session.start_recap_cut}
 
 
 def sessions_payload() -> dict:
@@ -567,12 +573,40 @@ def _conversations(ids) -> dict[str, dict]:
 
 
 def _lead_row(session: AgentSession, now, lead, conversations: dict) -> dict:
+    """A lead's row (JSW-56 adds): the instructions' version it started with, its brief (``handover``: the latest, with
+    how many versions) or null, its latest handover run, and the recap it started with (``start_recap``)."""
+    from . import lead_start
+
     after = next(iter(session.successors.all()), None)
     before = session.previous
+    briefs = sorted(session.handovers.all(), key=lambda h: -h.version)
+    runs = sorted(session.handover_runs.all(), key=lambda r: (-r.created.timestamp(), -r.pk))
+    run = runs[0] if runs else None
+    late = next((b for b in briefs if b.run_id), None)
     return {**payload(session, now, lead),
             "previous": {"id": before.pk, "label": before.label} if before is not None else None,
             "next": {"id": after.pk, "label": after.label} if after is not None else None,
-            "conversation": conversations.get(session.conversation_id)}
+            "conversation": conversations.get(session.conversation_id),
+            "instructions_version": session.instructions.version if session.instructions_id else None,
+            "handover": {**lead_start.handover_payload(briefs[0]), "versions": len(briefs)} if briefs else None,
+            "handover_run": lead_start.handover_run_payload(run),
+            # A late handover is a conversation of its own (the fork's): the Lead view links it beside its lead.
+            "handover_conversation": conversations.get(late.run.session_id) if late and late.run else None,
+            # Its text is the lead's own read (``GET agent/lead/<id>/``): up to 64 KB each, not the list's.
+            "start_recap": {"of": {"id": session.recap_of.pk, "label": session.recap_of.label}
+                            if session.recap_of_id else None, "chars": len(session.start_recap),
+                            "cut": session.start_recap_cut} if session.start_recap or session.recap_of_id else None}
+
+
+def lead_detail(session: AgentSession) -> dict:
+    """One lead as the view opens it: its row, every version of its brief, and the recap its line carried."""
+    from . import lead_start
+
+    now = timezone.now()
+    conversations = _conversations([session.conversation_id])
+    return {**_lead_row(session, now, live_lead(now), conversations),
+            "handovers": [lead_start.handover_payload(h) for h in session.handovers.order_by("-version")],
+            "start_recap_text": session.start_recap}
 
 
 def lead_payload() -> dict:
@@ -582,16 +616,30 @@ def lead_payload() -> dict:
     expire_away()
     now = timezone.now()
     lead = live_lead(now)
-    rows = list(AgentSession.objects.filter(role="lead").select_related("user", "previous")
-                .prefetch_related("successors").order_by("-created", "-pk")[:PAST_LEADS + 10])
-    conversations = _conversations([s.conversation_id for s in rows])
+    rows = list(AgentSession.objects.filter(role="lead").select_related("user", "previous", "instructions", "recap_of")
+                .prefetch_related("successors", "handovers", "handovers__run", "handover_runs",
+                                  "handover_runs__project", "handover_runs__revises")
+                .order_by("-created", "-pk")[:PAST_LEADS + 10])
+    forks = [h.run.session_id for s in rows for h in s.handovers.all() if h.run_id and h.run]
+    conversations = _conversations([s.conversation_id for s in rows] + forks)
     shown = [_lead_row(s, now, lead, conversations) for s in rows]
     boxes = [{"box": box, "name": title, "what": what, "risky": box in AWAY_RISKY, "available": True}
              for box, (title, what) in AWAY_BOXES.items()]
     boxes += [{"box": box, "name": title, "what": what, "risky": False, "available": False}
               for box, (title, what) in AWAY_LATER.items()]
+    from . import lead_start
+
+    before = lead_start.predecessor(now)
     return {"lead": next((row for row in shown if row["holds_seat"]), None),
             "waiting": [row for row in shown if row["state"] == "waiting"],
             # A lead that never started (its code ran out) is no conversation: left out.
             "past": [row for row in shown if row["exchanged_at"] is not None and not row["holds_seat"]][:PAST_LEADS],
-            "boxes": boxes, "code_minutes": int(CODE_TTL.total_seconds() // 60), "command": lead_command()}
+            "boxes": boxes, "code_minutes": int(CODE_TTL.total_seconds() // 60),
+            # JSW-56: the standing instructions (their current version), and whose recap a new lead would start with:
+            # the view asks for its handover first when it has none (make it from its conversation, or skip).
+            "instructions": lead_start.instructions_payload(lead_start.current_instructions()),
+            "predecessor": None if before is None else {
+                "id": before.pk, "label": before.label, "live": lead is not None and lead.pk == before.pk,
+                "handover": lead_start.latest_handover(before) is not None,
+                "handover_run": lead_start.handover_run_payload(
+                    before.handover_runs.order_by("-created", "-pk").first())}}

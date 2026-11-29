@@ -2,7 +2,8 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .agent_views import (AgentExchangeView, AgentMeView, AgentSessionRevokeView, AgentSessionsView, LeadAwayView,
-                          LeadView)
+                          LeadDetailView, LeadHandoverRunView, LeadHandoverView, LeadInstructionsView, LeadView,
+                          RecapView)
 from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
@@ -57,6 +58,12 @@ urlpatterns = [
     path("agent/me/", AgentMeView.as_view(), name="agent-me"),
     path("agent/lead/", LeadView.as_view(), name="agent-lead"),  # JSW-55
     path("agent/lead/away/", LeadAwayView.as_view(), name="agent-lead-away"),
+    # JSW-56: the standing instructions, the handover brief, a lead's detail and its late handover, the recap.
+    path("agent/lead/instructions/", LeadInstructionsView.as_view(), name="agent-lead-instructions"),
+    path("agent/lead/handover/", LeadHandoverView.as_view(), name="agent-lead-handover"),
+    path("agent/lead/<int:session_id>/", LeadDetailView.as_view(), name="agent-lead-detail"),
+    path("agent/lead/<int:session_id>/handover-run/", LeadHandoverRunView.as_view(), name="agent-lead-handover-run"),
+    path("recap/", RecapView.as_view(), name="recap"),
     # The hub's stations (JSW-45).
     path("stations/", StationsView.as_view(), name="stations"),
     path("stations/<int:station_id>/", StationView.as_view(), name="station"),
