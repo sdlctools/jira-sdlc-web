@@ -64,6 +64,8 @@ export const appRoutes: RouteObject[] = [
       // A project's own page; its tab is a segment (`/projects/:slug/:tab`), the first when absent.
       { path: "/projects/:slug", element: <ProjectMain />, handle: { title: "pages.project" } },
       { path: "/projects/:slug/:tab", element: <ProjectMain />, handle: { title: "pages.project" } },
+      // The Setup tab's own sections (JSW-49): `/projects/:slug/setup` and an unknown section land on the first.
+      { path: "/projects/:slug/setup/:section", element: <ProjectMain />, handle: { title: "pages.project" } },
       // A synced conversation, read (onboarding slice 4c).
       { path: "/projects/:slug/conversations/:id", element: <ConversationMain />, handle: { title: "pages.conversation" } },
       // An issue an assigner run created, reviewed: read, edited, approved (JSW-17).
