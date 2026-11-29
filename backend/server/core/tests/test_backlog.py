@@ -185,7 +185,7 @@ def test_three_triaged_items_make_a_request_whose_text_is_prefilled_and_editable
         f"item {a.pk} is in request {req['id']}: take it out of the request first")
     url = f"{REQUESTS}{req['id']}/"
     too_long = staff.patch(url, {"text": "x" * (setup_runs.REQUEST_MAX + 1)}, format="json")
-    assert too_long.status_code == 400 and "longer than 8000 characters" in too_long.json()["error"]
+    assert too_long.status_code == 400 and f"longer than {setup_runs.REQUEST_MAX} characters" in too_long.json()["error"]
     edited = staff.patch(url, {"text": "Plan these.", "title": "Two findings", "items": [b.pk, c.pk]}, format="json").json()
     assert (edited["text"], edited["title"], [i["id"] for i in edited["items"]]) == ("Plan these.", "Two findings",
                                                                                      [b.pk, c.pk])
@@ -452,8 +452,8 @@ def test_plan_while_another_main_checkout_run_is_live_says_so_and_stays_a_draft(
 def test_a_text_over_the_assigners_limit_is_refused_when_planned_too(project):  # noqa: F811
     items = triaged(project, 1)
     req = backlog.make_request(project, [i.pk for i in items], title="R", by="s")
-    BacklogRequest.objects.filter(pk=req.pk).update(text="x" * 8001)  # a prefill can be that long
-    with pytest.raises(BacklogRefused, match="longer than 8000"):
+    BacklogRequest.objects.filter(pk=req.pk).update(text="x" * (setup_runs.REQUEST_MAX + 1))  # a prefill can be that long
+    with pytest.raises(BacklogRefused, match=f"longer than {setup_runs.REQUEST_MAX}"):
         backlog.plan(req, by="s")
     assert BacklogRequest.objects.get(pk=req.pk).status == "draft"
 

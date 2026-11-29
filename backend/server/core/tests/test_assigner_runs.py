@@ -51,8 +51,8 @@ def test_a_question_in_prose_ends_the_run_and_the_reply_resumes_it(project, fake
 def test_the_assigner_shares_the_main_checkout_with_the_setup_steps(project, instance):  # noqa: F811
     with pytest.raises(RunRefused, match="say what to plan"):
         queue_assigner(project, by="s", request="  ")
-    with pytest.raises(RunRefused, match="longer than 8000"):
-        queue_assigner(project, by="s", request="x" * 8001)
+    with pytest.raises(RunRefused, match=f"longer than {setup_runs.REQUEST_MAX}"):
+        queue_assigner(project, by="s", request="x" * (setup_runs.REQUEST_MAX + 1))
     queue_run(project, "survey", by="s")
     with pytest.raises(RunRefused, match="for this project"):
         queue_assigner(project, by="s", request="Plan it.")
