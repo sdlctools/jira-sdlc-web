@@ -9,6 +9,7 @@ key), ``allow`` or deny, who set it and when, and an optional expiry.
 | ``resolve-conflicts`` | start the resolver on a merge-conflict pause, without asking (``core.resolutions``) | yes |
 | ``done``, ``wipe`` | an agent may mark the issue Done, or wipe its instance (JSW-41, ``core.actors``): never standing | yes |
 | ``merge`` | merge by policy into the base (JSW-44, ``core.merge_policy``): an allow's ``value`` is when an agent may | yes |
+| ``qa`` | the project's QA (JSW-51, ``core.qa``): an allow's ``value`` is ``reported`` or ``required``; a deny, or none, is off | yes |
 | ``answer-recommended`` | A0's later scope (``backlog/agent-interface.md``) | not yet |
 
 **Merge by policy** (``merge``, JSW-44) is the one scope with a choice, the project's setting on the Setup tab beside the
@@ -37,10 +38,12 @@ from .events import emit
 from .models import Grant, Project
 
 # Every scope the model knows; only SETTABLE ones can be set today. A new scope is a new value here, never a migration.
-SCOPES = ("resolve-conflicts", "answer-recommended", "merge", "done", "wipe")
-SETTABLE = ("resolve-conflicts", "done", "wipe", "merge")
+SCOPES = ("resolve-conflicts", "answer-recommended", "merge", "done", "wipe", "qa")
+SETTABLE = ("resolve-conflicts", "done", "wipe", "merge", "qa")
 # What a ``merge`` allow allows (``Grant.value``); a deny, or no grant, is "you merge".
 MERGE_POLICIES = ("approved-green", "approved")
+# The scopes with a choice, and what an allow of each takes (``Grant.value``): QA's is JSW-51's (``core.qa.MODES``).
+VALUES = {"merge": MERGE_POLICIES, "qa": ("reported", "required")}
 MERGE_LABELS = {"you": "You merge", "approved-green": "agents when approved and green",
                 "approved": "agents when approved"}
 LEVELS = ("project", "issue")
@@ -93,16 +96,17 @@ def merge_policy(project: Project, issue_key: str = "") -> tuple[str, Grant | No
 
 def _value(scope: str, allow: bool, value) -> str:
     value = "" if value is None else str(value).strip()
-    if scope != "merge":
+    if scope not in VALUES:
         if value:
             raise GrantRefused(f"{scope} takes no value")
         return ""
     if not allow:
         if value:
-            raise GrantRefused("a merge deny takes no value: it is \"you merge\"")
+            raise GrantRefused("a merge deny takes no value: it is \"you merge\"" if scope == "merge"
+                               else f"a {scope} deny takes no value: it is off")
         return ""
-    if value not in MERGE_POLICIES:
-        raise GrantRefused(f"a merge allow needs its value: one of {', '.join(MERGE_POLICIES)}")
+    if value not in VALUES[scope]:
+        raise GrantRefused(f"a {scope} allow needs its value: one of {', '.join(VALUES[scope])}")
     return value
 
 
@@ -204,5 +208,5 @@ def grants_payload(project: Project, issue_key: str = "") -> dict:
 
         history = history.filter(Q(level="project") | Q(issue_key=issue_key))
     return {"scopes": scopes, "settable": list(SETTABLE), "levels": list(LEVELS),
-            "merge_policies": list(MERGE_POLICIES),
+            "merge_policies": list(MERGE_POLICIES), "qa_modes": list(VALUES["qa"]),
             "history": [payload(g) for g in history.order_by("-set_at", "-pk")[:HISTORY]]}

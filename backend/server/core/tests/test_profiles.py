@@ -178,7 +178,7 @@ def test_the_profiles_api(project, staff, instance):  # noqa: F811
     put = staff.put(url, {"executor": seeded("opus-high").pk, "reviewer": seeded("sonnet-high").pk}, format="json")
     assert put.status_code == 200 and put.json()["defaults"]["executor"]["name"] == "opus-high"
     assert staff.put(url, {"executor": pid}, format="json").status_code == 400  # retired
-    assert set(anon.get(url).json()["defaults"]) == {"assigner", "executor", "reviewer", "landing", "manager"}
+    assert set(anon.get(url).json()["defaults"]) == {"assigner", "executor", "reviewer", "landing", "manager", "qa"}
 
     # A profile picked for one run, through each queue: by id; a retired one or a bad id is refused.
     runs = f"/api/v1/projects/app/instances/{instance.pk}/runs/"

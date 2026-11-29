@@ -1,7 +1,7 @@
 """An issue's work in one read, and every project's issues in flight (JSW-23).
 
 The issue view (``GET issues/<KEY>/work/``) makes the issue, not the project, the center of its work: its runs are
-found by the key (``Run.issue_key`` for the executor's and the reviewer's, ``Run.issue_keys`` for the assigner run that
+found by the key (``Run.issue_key`` for the executor's, the reviewer's and QA's (JSW-51), ``Run.issue_keys`` for the assigner run that
 created it), with or without an instance, so a wiped worktree's runs, transcripts and PRs stay readable. Its landings
 are found by ``Landing.issue_key``, its conversations by ``Conversation.issue_key``. Writes stay on the project-scoped
 endpoints, unchanged.
@@ -27,9 +27,10 @@ from . import instance_guard
 from .conflicts import summary as conflict_summary
 from .landing import landing_payload
 from .landing import paused as landing_paused
+from .qa import issue_state as qa_state
 from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
 from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
-from .setup_runs import LIVE, WORKTREE_KINDS, payload
+from .setup_runs import CHANGE_KINDS, LIVE, WORKTREE_KINDS, payload
 
 KEY_RE = re.compile(r"^(?P<project>[A-Z][A-Z0-9_]*)-[0-9]+$")
 HISTORY = 20  # runs of each kind, and landings, the read lists (newest first)
@@ -79,7 +80,8 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
     # done since (an executor run after the approval needs the reviewer again first: that isn't a merge waiting). A
     # landing's own review (of its landing PR) is queued after the landing, so that landing counts too (JSW-25). Nor
     # is it waiting when repos.sh gate, read since the approval, says merged: merged by hand, outside the app.
-    latest = (project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key).order_by("-created", "-pk")
+    # A QA run after the approval (JSW-51) pushes nothing: it leaves the approval waiting as it was.
+    latest = (project.runs.filter(kind__in=CHANGE_KINDS, issue_key=key).order_by("-created", "-pk")
               .only("pk", "kind", "outcome", "created").first())
     approved = (not done and latest is not None and latest.kind == "reviewer" and latest.outcome == "approved"
                 and not project.landings.filter(issue_key=key, status="done")
@@ -151,6 +153,8 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         "cost": {"usd": cost["usd"] if cost["measured"] else None, "measured": cost["measured"], "runs": cost["runs"]},
         # Why this app doesn't act on the issue ("" = it does): on an instance, every issue but its own worktree's (JSW-29).
         "read_only": instance_guard.issue_refusal(project, key),
+        # JSW-51: its QA (the setting, the latest QA run, what the executor said, the reviewer's hold under "required").
+        "qa": qa_state(project, key, shown),
         **live_state(project, key, [i.pk for i in instances], done),
     }
 

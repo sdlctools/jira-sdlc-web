@@ -27,6 +27,8 @@ run_coordinator:
         value:
           applyLimitPerUniqueValue: true
         limit: 1
+      # QA runs (JSW-51): one at a time on the station, which has one browser (Claude in Chrome).
+      - {key: "jsw/browser", limit: 1}
       # Instance ops: one per instance, the instances side by side.
       - key: "jsw/instance"
         value:

@@ -18,7 +18,9 @@ an issue's overriding it either way) says whether it may, and under what conditi
 4. each open PR's base: the project's base branch, or the issue's parent branch (a sub-task); never the production
    branch, which is always the human's;
 5. each open PR's head on GitHub is the one the approval's run ended on (``Run.heads``, ``landing.heads_refusal``);
-6. with ``approved-green``, each PR's CI (``landing._checks``, JSW-28): at least one check, none failing, none pending.
+6. with ``approved-green``, each PR's CI (``landing._checks``, JSW-28): at least one check, none failing, none pending;
+7. with the issue's QA setting at "QA required" (JSW-51, ``core.qa``): the latest QA result for the heads the approval
+   covers is ``QA PASSED`` or ``QA NOT NEEDED`` (or the executor said ``QA: none`` for them) (``qa.merge_refusal``).
 
 Then it queues the landing the Merge button does (``landing.queue_landing``), which checks everything again under its
 lock, with what was checked as its ``policy``. Before each merge the landing reads the setting again under its row's
@@ -28,7 +30,8 @@ and the checks (``merged by manager-2 for admin under agents when approved and g
 green``). The landing merges with ``JSW_LANDING`` set for its ``gh.sh pr merge`` only: the plugin's gh.sh refuses a
 merge without it, so a run's own ``gh pr merge`` is refused (mistakes, not a hostile agent: the threat model).
 
-A staff session's merge stays the Merge button's: this endpoint queues it the same way, under no setting.
+A staff session's merge stays the Merge button's: this endpoint queues it the same way, under no setting (QA required
+doesn't hold it either).
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ import os
 
 from django.db import transaction
 
-from . import grants, instance_guard, jst_config, landing
+from . import grants, instance_guard, jst_config, landing, qa
 from .models import Instance, JiraIssue, Landing, Project
 from .statuscheck import base_branch
 
@@ -153,17 +156,22 @@ def check(instance: Instance, *, by: str) -> dict:
         reason, green = _ci(project, rows)
         if reason:
             raise MergeRefused(f"not merged: {reason}")
+    qa_setting, _ = qa.mode(project, key)
+    if reason := qa.merge_refusal(instance, review):
+        raise MergeRefused(f"not merged: {reason}")
     heads = sorted({row["head"][:7] for row in rows if row["head"]}) or sorted(
         sha[:7] for sha in (review.heads or {}).values())
     checked = f"APPROVED at {', '.join(f'`{sha}`' for sha in heads) or 'its reviewed head'}"
     if policy == "approved-green":
         checked += f", {green} check{'' if green == 1 else 's'} green"
+    if qa_setting == "required":
+        checked += ", QA cleared"
     summary = f"merged by {by} under {grants.MERGE_LABELS[policy]}: {checked}"
     return {"by": by, "policy": policy, "grant": grant.pk if grant else None,
             "from": grant.level if grant else "", "review_run": review.pk, "phase": phase,
             "prs": [{"slug": row["slug"], "number": row["number"], "base": row["base"], "head": row["head"]}
                     for row in rows],
-            "checks_green": green if policy == "approved-green" else None, "summary": summary}
+            "checks_green": green if policy == "approved-green" else None, "qa": qa_setting, "summary": summary}
 
 
 def setting_refusal(landing_id: int) -> str:

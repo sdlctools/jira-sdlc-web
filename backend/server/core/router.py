@@ -6,6 +6,7 @@ from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .credential_views import CredentialProfilesView, CredentialProfileView
 from .price_views import PricesView
+from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView
 from .station_views import StationCheckView, StationRepairView, StationsView, StationView
 from .stream_views import EventsStream, RunDetail, RunStream
@@ -43,6 +44,7 @@ urlpatterns = [
     path("credential-profiles/", CredentialProfilesView.as_view(), name="credential-profiles"),
     path("credential-profiles/<str:name>/", CredentialProfileView.as_view(), name="credential-profile"),
     path("prices/", PricesView.as_view(), name="prices"),
+    path("qa-setting/", QaSettingView.as_view(), name="qa-setting"),  # JSW-51
     path("auth/session/", SessionView.as_view(), name="auth-session"),
     path("auth/login/", LoginView.as_view(), name="auth-login"),
     path("auth/logout/", LogoutView.as_view(), name="auth-logout"),
@@ -62,5 +64,7 @@ urlpatterns = [
     path("events/stream/", EventsStream.as_view(), name="events-stream"),
     path("runs/<int:run_id>/", RunDetail.as_view(), name="run-detail"),
     path("runs/<int:run_id>/stream/", RunStream.as_view(), name="run-stream"),
+    path("runs/<int:run_id>/qa/", RunEvidence.as_view(), name="run-evidence"),  # JSW-51
+    path("runs/<int:run_id>/qa/files/<path:name>", RunEvidenceFile.as_view(), name="run-evidence-file"),
     path("", include(router.urls)),
 ]

@@ -380,3 +380,28 @@ def test_the_policies_are_labelled():
                                    "approved": "agents when approved"}
     assert set(grants.MERGE_POLICIES) < set(grants.MERGE_LABELS) and "merge" in grants.SETTABLE
     assert Grant._meta.get_field("value").max_length >= max(map(len, grants.MERGE_POLICIES))
+
+
+@pytest.mark.django_db
+def test_under_qa_required_an_agents_merge_waits_for_qa_on_the_approved_heads(project, gh):  # noqa: F811
+    """JSW-51: "QA required" adds a condition by name, checked against the heads the approval covers; the human's
+    Merge isn't held by it."""
+    from core.models import Run
+
+    one, review, tip = _ready(project, gh)
+    _setting(project, "approved")
+    grants.set_grant(project, scope="qa", level="project", allow=True, value="required", by="s")
+    agent = _agent()
+    assert _refused(agent.post(URL, {}, format="json")) == f"not merged: QA required for DEM-1: no QA result for the root {tip[:7]}"
+    failed = Run.objects.create(project=project, kind="qa", status="done", issue_key="DEM-1", outcome="qa_failed",
+                                marker="QA FAILED 1/2: the list is empty", checkout_path=one.worktree_path,
+                                instance=one, heads=dict(review.heads))
+    assert _refused(agent.post(URL, {}, format="json")) == (
+        f"not merged: QA required for DEM-1: the QA result for the root {tip[:7]} is QA FAILED 1/2: the list is empty "
+        f"(run {failed.pk})")
+    Run.objects.create(project=project, kind="qa", status="done", issue_key="DEM-1", outcome="qa_passed",
+                       marker="QA PASSED 2/2", checkout_path=one.worktree_path, instance=one, heads=dict(review.heads))
+    r = agent.post(URL, {}, format="json")  # a QA run after the approval isn't a run "since" it: it pushes nothing
+    assert r.status_code == 201, r.json()
+    landing = Landing.objects.get()
+    assert landing.policy["qa"] == "required" and landing.policy["summary"].endswith(", QA cleared")

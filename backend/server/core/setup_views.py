@@ -61,9 +61,9 @@ def _guard(request, scope: str = "settings", issue: str | None = None):
     return actor_allows(request, scope, issue) or object_body_response(request)
 
 
-# What a run's cancel or revise asks for, by its kind: an executor's or a reviewer's is ``run`` (on its issue), an
+# What a run's cancel or revise asks for, by its kind: an executor's, a reviewer's or a QA run's is ``run`` (on its issue), an
 # assigner's ``plan``, an onboarding run's the user's.
-RUN_SCOPE = {"executor": "run", "reviewer": "run", "assigner": "plan"}
+RUN_SCOPE = {"executor": "run", "reviewer": "run", "qa": "run", "assigner": "plan"}  # qa: JSW-51
 
 
 def _run_scope(run) -> tuple[str, str | None]:
