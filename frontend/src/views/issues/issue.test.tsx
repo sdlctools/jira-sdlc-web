@@ -50,7 +50,7 @@ import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { baseRow, grant, grantsPayload, mergeConflicts, mergeGrant, NO_MERGE } from "../../test/mergeConflicts";
 import { PROJECT_PROFILES } from "../../test/profiles";
-import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
+import { appEvent, installEventSource, openEventStream, openStreams } from "../../test/eventSource";
 import { ISSUE_POLL_MS } from "./IssueMain";
 import { RUN_DEFAULTS } from "../../test/runs";
 
@@ -549,10 +549,14 @@ describe("the Active page", () => {
       live: true,
       rows: [
         active({ key: "JSW-30", group: "running", live: "running", running: true, latest_run: { id: 7, kind: "executor", status: "running",
-          created: new Date(Date.now() - 3600_000).toISOString(), last_line_at: new Date(Date.now() - 15 * 60_000).toISOString(),
+          created: new Date(Date.now() - 3600_000).toISOString(), last_line_at: new Date(Date.now() - 15 * 60_000).toISOString(), quiet_min: 15,
           activity: { at: null, tool: "Bash: Run the full web backend suite", turns: 4, context: 900, cost_usd: 0.1 } } }),
         active({ key: "JSW-31", latest_run: { id: 8, kind: "reviewer", status: "failed", outcome: "limit_stopped", created: "2026-11-28T19:00:00Z",
           limit: { window: "five_hour", resets_at: "2026-11-28T20:10:00Z" } } }),
+        // Queued two hours ago, started a minute ago: the backend says it isn't quiet, whatever its time in the queue.
+        active({ key: "JSW-33", group: "running", live: "running", running: true, latest_run: { id: 10, kind: "executor", status: "running",
+          created: new Date(Date.now() - 2 * 3600_000).toISOString(), last_line_at: null, quiet_min: null,
+          activity: { at: null, tool: "Read", turns: 1, context: null, cost_usd: null } } }),
         active({ key: "JSW-32", group: "running", live: "running", running: true,
           latest_run: { id: 9, kind: "reviewer", status: "queued", created: "2026-11-28T19:00:00Z", not_before: soon } }),
       ],
@@ -564,9 +568,12 @@ describe("the Active page", () => {
     expect(screen.getByTestId("active-rest-run-JSW-31")).toHaveTextContent(/^Reviewer · stopped: usage limit, resets /);
     expect(screen.getByTestId("active-rest-run-JSW-31")).not.toHaveTextContent("Failed");
     expect(screen.getByTestId("active-running-run-JSW-32")).toHaveTextContent("resumes at");
+    expect(screen.getByTestId("active-running-run-JSW-33")).toHaveTextContent("Executor · Running · ");
+    expect(screen.getByTestId("active-running-run-JSW-33")).not.toHaveTextContent("quiet for");
     // Live: its activity patched in from the tab's stream, which asked for it.
+    // The page asks for it once its data says something is live: the hub reopens its stream with include=activity.
+    await waitFor(() => expect(openStreams().at(-1)?.url).toContain("include=activity"));
     const stream = openEventStream();
-    await waitFor(() => expect(stream.url).toContain("include=activity"));
     stream.send(appEvent({ type: "run.activity", subject_type: "Run", subject_id: 7,
       payload: { at: new Date().toISOString(), tool: "Monitor: waiting on CI", turns: 5, context: 1000, cost_usd: 0.2 } }));
     await waitFor(() => expect(screen.getByTestId("active-running-run-JSW-30")).toHaveTextContent("Monitor: waiting on CI"));

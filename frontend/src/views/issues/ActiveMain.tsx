@@ -18,7 +18,7 @@ import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
 import { INSTANCE_FAMILIES } from "../projects/instanceState";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { STATE_BADGE } from "../projects/instanceState";
-import { QUIET_TICK_MS, quietMinutes, scheduledFor } from "../projects/runActivityState";
+import { QUIET_TICK_MS, scheduledFor } from "../projects/runActivityState";
 import { activityOf } from "../projects/useSetupRun";
 import { useNow } from "../shared/useNow";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
@@ -116,9 +116,11 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
     const at = scheduledFor(run, now);
     if (at !== null) return [t("active.runScheduled", { when: when(at) })];
     if (run.status !== "running") return [];
-    const shown = (run.id !== undefined ? activity[run.id] : undefined) ?? (run.activity && "turns" in run.activity ? run.activity : null);
-    const quiet = quietMinutes({ status: run.status, waiting: r.waiting_on === "ask" ? 1 : 0, last_line_at: shown?.at ?? run.last_line_at ?? null,
-      started: run.created }, now);
+    const live = run.id !== undefined ? activity[run.id] : undefined;
+    const shown = live ?? (run.activity && "turns" in run.activity ? run.activity : null);
+    // The backend's own reading (JSW_RUN_QUIET_MIN, from the run's last line or its start, never its time in the queue,
+    // and none while it waits on a card), as of the page's last read; a line since then means it isn't quiet.
+    const quiet = live === undefined ? (run.quiet_min ?? null) : null;
     return [...(shown !== null && shown.tool !== "" ? [shown.tool] : []), ...(quiet !== null ? [t("active.runQuiet", { min: quiet })] : [])];
   };
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));

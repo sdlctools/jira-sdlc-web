@@ -13,7 +13,7 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import backlog, events, liveness, resolutions, run_activity, setup_runs
+from core import backlog, events, liveness, run_activity, setup_runs
 from core.models import Event, ModelPrice, Run, RunAsk
 from core.run_activity import Tail, limit_stop, quiet_min, tool_line
 from core.setup_runs import RESUME_NOTE, RunRefused, cancel_run, payload, queue_resume, queue_run, run_setup

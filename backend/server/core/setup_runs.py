@@ -562,10 +562,10 @@ def _run_claimed(run: Run, token: str) -> dict:
     else:
         marker, outcome, pr_url = marker_of(text)
     usage = run_costs.read_usage(stream, timezone.now())
-    uses = tool_rules.rule_uses(run, stream)
+    uses = tool_rules.rule_uses(run, stream)  # each project or issue rule's matched calls, for the panel (JSW-38)
     limit = run_activity.limit_stop(stream, final) if exit_code is not None else None  # JSW-47
     tail.read()  # what arrived since the last beat: the row's last activity is the run's last
-    last = tail.activity()  # each project or issue rule's matched calls, for the panel (JSW-38)
+    last = tail.activity()
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in ("running", "cancelled") or run.finished is not None:
@@ -589,8 +589,8 @@ def _run_claimed(run: Run, token: str) -> dict:
             run.error = f"stopped on the usage limit ({limit['window'] or 'unknown window'}), resets {resets}"
         else:
             run.status = "failed"
-            tail = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
-            run.error = why or (f"exit {exit_code}" + (f": {tail}" if tail else "")) or "no result"
+            said = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
+            run.error = why or (f"exit {exit_code}" + (f": {said}" if said else "")) or "no result"
         run.save()
         emit(event(run, "finished"), run, {"status": run.status, "outcome": run.outcome, "pr_url": run.pr_url})
         if run.outcome == "limit_stopped":
