@@ -2,7 +2,7 @@
 
 A **station** is one entry point URL and a token, whatever is behind it. A PC running this app is a `pc` station; the
 hub (the machine whose Settings → Stations you use) is a station too, and lists itself first. Each station owns its own
-rows: the hub reads it, and from N1 on (JSW-46) keeps read-only copies of its runs, cards and events, pulled by cursor.
+rows: the hub reads it, and keeps read-only copies of its runs, cards and events, pulled by cursor (N1, JSW-46: [below](#n1-jsw-46-the-hubs-copies-of-each-stations-work)).
 Acting on a station's run is a command to that station (N3, later). There is no shared database.
 
 ## The front door: nothing anonymous off loopback
@@ -88,3 +88,59 @@ and the token file; the session on the station stays until it is revoked there).
 | `POST stations/<id>/repair/` `{code}` | staff |
 | `POST stations/<id>/check/` | staff, or an agent with `sync` |
 | `DELETE stations/<id>/` | staff |
+
+## N1 (JSW-46): the hub's copies of each station's work
+
+Each station owns its rows; the hub keeps **read-only copies** of its events and runs, pulled by cursor, and shows
+them where its own runs are. Acting on a station's run is a command to that station (N3, later): nothing on the hub
+writes a copy but the pull itself (`core/station_sync.py`; any other write raises `CopyRefused`, and the admin lists
+the copies read only).
+
+**The pull.** A sensor (`station_pulls`, `pipeline/stations.py`) launches one `station_sync` run per station whose
+pull isn't stopped, one at a time per station (`jsw/station`), five stations side by side. Each run, for
+`JSW_STATION_PULL_S` (300 s), with the station's token:
+
+1. the handshake, `GET status/version/`: a mismatch with this hub's stops the pull;
+2. `GET events/?after=<cursor>&limit=100&wait=<JSW_STATION_WAIT_S>` (30 s): the station's outbox after the cursor,
+   its heartbeats and its runs' activity left out (the outbox's default). A page with `next` is read on with no wait.
+   The station's own copy announcements (`station.events_copied`, `station.run_copied`, `station.pull_state`) are
+   skipped, the cursor moved past them, so two apps that read each other (or one paired with itself) never echo;
+3. the runs the page names (`run.*` / `setup_run.*` by their `Run` subject, `ask.*` by `payload.run`, as `jsw wait`
+   reads them), each once: `GET runs/<id>/`. No answer for one, and the page isn't stored: it is read again;
+4. **one transaction**: each event's copy (`StationEvent`, unique (station, origin id), never edited), each run's copy
+   replaced from its fresh read (`StationRun`; its global id is (station, run id)), and the cursor moved to the page's
+   last id. A restart resumes from the cursor, with nothing lost or doubled.
+
+**Offline, stale, stopped.**
+
+| what happens | the row says | then |
+| -- | -- | -- |
+| no answer, or a 5xx | `pull_error` (the reason), still pulling | tried again after 10 s |
+| no answer for `JSW_STATION_STALE_S` (120 s) | **stale** (`stale_since`): the row and every copied run from it | the first answer clears it and catches up from the cursor |
+| a 401 or 403, an expired token, no token file, a version mismatch | **stopped** (`pull_stopped`, the reason) | no retry: a re-pair, or a check that reads the station cleanly, starts it again |
+
+**Where the copies show.** Active lists a station's issue as a row of its own, with its station's badge (`pc2`, or
+`pc2 · stale`): while a copied run is queued or running, and for a day after the latest ended, unless this hub's
+Jira read model has the issue Done. A copied run waiting on a card says **Answer on pc2**: answering from the hub is N3.
+The issue view lists every station's copied runs under the hub's own in each role's tab: outcome, cost and its own
+share, the profile, PRs, cards, report. Every screen updates from the hub's own event stream (`station.run_copied`,
+`station.events_copied`, `station.pull_state`, [events.md](events.md)); the browser never polls a station.
+
+**The web address.** A station's frontend stays on loopback (only its API is LAN-bound), so the hub can't guess where
+its UI is. Set it on the row (Settings → Stations → Web address: an SSH tunnel's URL, or the station's own bind, as
+`http://10.0.0.3:8790`); a copied run then links to its issue there. Without one, the row says where to act and
+links nowhere.
+
+**Removing a station** deletes its copies with it. Added again, it is pulled from the start of its outbox; the
+unique (station, origin id) keeps that from doubling anything.
+
+| setting (hub) | default | what |
+| -- | -- | -- |
+| `JSW_STATION_STALE_S` | `120` | no pull answer for this long: stale |
+| `JSW_STATION_PULL_S` | `300` | how long each `station_sync` run pulls before it ends (the sensor launches the next) |
+| `JSW_STATION_WAIT_S` | `30` | each outbox read's wait (0–60) |
+
+| endpoint (hub) | who |
+| -- | -- |
+| `PATCH stations/<id>/` `{web_url}` | staff: its web address, `""` for none |
+| `GET active/`, `GET issues/<KEY>/work/` | a read: the copies as rows (`station`) and `station_runs` |
