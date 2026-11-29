@@ -10,8 +10,10 @@ Jira stays the system of record, so nothing here is a lifecycle of its own:
   assigner, who made the issue), with only the fields that differ from what Jira holds. The description is
   Markdown here and ADF there (``core.adf_markdown``). An edit names what the editor started from: a field
   Jira changed since is refused (409), never overwritten.
-- **An approval** is a comment on the issue whose first line is ``Issue approved by <user> at <UTC time>``
-  (``issue comment add --body-file``), read back from its comments. It is information only: nothing in
+- **An approval** is a comment on the issue whose first line is ``Issue approved by <name> at <UTC time>``
+  (``issue comment add --body-file``), read back from its comments. ``<name>`` is the approver's as the app
+  records it: a staff user's, or ``lead-3 for admin`` for the lead under its away box (JSW-55), spaces
+  included. It is information only: nothing in
   the app or the plugin waits for it, and the executor and the reviewer run either way.
 
 Only an issue an assigner run of this project created (``Run.issue_keys``) can be reviewed here.
@@ -33,7 +35,9 @@ from .models import Project
 
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[0-9]+$")
 APPROVAL_MARKER = "Issue approved"
-APPROVAL_RE = re.compile(r"^Issue approved by (?P<by>\S+) at (?P<at>\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?Z)")
+# ``by`` is the approver's name as ``core.actors`` gives it: a staff user's (``admin``), or an agent's, which has
+# spaces (``lead-3 for admin``, the lead under its away box, JSW-55). So it is everything up to `` at <UTC time>``.
+APPROVAL_RE = re.compile(r"^Issue approved by (?P<by>.+?) at (?P<at>\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?Z)")
 APPROVAL_NOTE = "Approval is information only: the executor and the reviewer run whether or not an issue is approved."
 SUMMARY_MAX = 255  # Jira's limit
 FIELDS = "summary,description,status,issuetype,updated"

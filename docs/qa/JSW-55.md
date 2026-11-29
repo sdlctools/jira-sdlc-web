@@ -73,7 +73,7 @@ Keep the shell of Setup open (its `bind`, `$PY` and `$T`): steps 6 and 11 run a 
 
 ## Coverage
 
-The criteria are the issue's, by its sections. `test_agents.py`, `test_ideas.py` and `test_stations.py` are
+The criteria are the issue's, by its sections. `test_agents.py`, `test_ideas.py`, `test_issue_review.py` and `test_stations.py` are
 `jira-sdlc-web/backend/server/core/tests/`; `LeadTab.test.tsx` and `AgentsTab.test.tsx` are
 `jira-sdlc-web/frontend/src/views/settings/`; `jsw.test.sh` is
 `jira-sdlc-plugin/plugins/jira-sdlc/skills/_shared/scripts/posix/jsw.test.sh`.
@@ -92,7 +92,7 @@ The criteria are the issue's, by its sections. `test_agents.py`, `test_ideas.py`
 | The `claude --resume` finding is written in the PR, in §14 and in the lead skill (what the user does after a resume). | none: a text check, the reviewer's (`jira-api-reference.md` §14, `skills/lead/SKILL.md`, the PR body) |
 | With a live lead conversation: its ideas' writes, triage, requests (make, edit, discard, plan) and the assigner's question cards are allowed with no seat taken; the same actions by the staff session are allowed too. | none: covered by `test_agents.py` `test_the_lead_and_the_user_plan_together_with_no_seat_to_take`, `test_a_question_card_on_a_run_without_an_issue_is_planning_or_the_users`, `test_ideas.py` `test_plan_is_the_lead_conversations_and_every_staff_sessions_with_no_seat_to_take` |
 | A second lead (another agent's token, a lead on another station) is refused plan, with the reason. | none: covered by `test_agents.py` `test_the_lead_and_the_user_plan_together_with_no_seat_to_take` |
-| Every row and event these writes make names its author: the staff user, or the lead conversation's name. | none: covered by the same tests (`by` is `lead-1 for s` or `s`) |
+| Every row and event these writes make names its author: the staff user, or the lead conversation's name. | none: covered by the same tests (`by` is `lead-1 for s` or `s`), and for the lead's approval, whose name the marker comment is read back with, `test_issue_review.py` `test_a_leads_approval_under_its_away_box_is_read_back_under_the_leads_name` |
 | `core/actors.py`'s docstring and `refusal` say the new rule; the tests in `core/tests/test_agents.py` and the backlog's and ideas' tests cover both actors. | none: the tests themselves, and the reviewer's reading of the docstring |
 | The Lead view has the switch, the boxes and "until <time>". Only a staff session changes them (settings); an agent is refused, the lead included. | 3, 9, 10; typing an end and sending it: none: covered by `LeadTab.test.tsx` "switches away mode on with its boxes and an end"; the refusal: `test_agents.py` `test_only_staff_set_away_mode_and_each_switch_is_an_event` |
 | With away mode off, or past its "until", or with a box unticked, the lead is refused that action with a reason that names the box. With the box ticked it is allowed, and each use emits an event that names the grant. | 12 (an ended away mode, as shown); the refusals and the events: none: covered by `test_agents.py` `test_each_away_box_gates_its_action_and_names_itself`, `test_the_lead_uses_a_box_through_the_api_and_each_use_is_an_event`, `test_away_mode_ends_by_itself_at_its_until` |

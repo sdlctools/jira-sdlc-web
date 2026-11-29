@@ -251,7 +251,7 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   hold stays a fenced `adf` block of its JSON, named on the screen), and staff edit the summary and
   description (`issue edit --summary / --adf-file`, only the fields that changed, refused with 409 if
   Jira changed them since the edit began) and approve it. **An approval is a Jira comment**
-  (`Issue approved by <user> at <UTC>`), read back from the comments; it gates nothing, and the
+  (`Issue approved by <name> at <UTC>`, the name a staff user's or `lead-3 for admin` for the lead under its away box), read back from the comments; it gates nothing, and the
   executor and the reviewer run either way. Writes go as `JSW_REVIEW_ROLE` (the assigner), reads as
   `JSW_JIRA_ROLE`; each emits an event (`issue.edited`, `issue.approved`).
 - **Landing** (JSW-21, `core/landing.py`): the app merges. Once an issue's latest reviewer run is approved, and no
