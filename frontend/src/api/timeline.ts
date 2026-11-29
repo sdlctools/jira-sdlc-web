@@ -14,12 +14,13 @@ export type TimelineGroup = (typeof TIMELINE_GROUPS)[number];
 /** `unknown`: the row recorded a blank name (who did it isn't known; never taken for the app). */
 export type TimelineWho = { name: string; kind: "user" | "agent" | "app" | "unknown" };
 
-export type RunRole = "plan" | "build" | "resolve" | "review" | "landing_review" | "resolution_review";
+/** `qa` (JSW-51): a QA run, in the `reviews` group; its outcome one of the four QA outcomes. */
+export type RunRole = "plan" | "build" | "resolve" | "qa" | "review" | "landing_review" | "resolution_review";
 
 /** A run, as its row records it, and (live) what its stream last showed (JSW-47). */
 export type TimelineRun = {
   run: number;
-  kind: "executor" | "reviewer" | "assigner";
+  kind: "executor" | "reviewer" | "assigner" | "qa";
   role: RunRole;
   status: SetupRun["status"];
   outcome: SetupRun["outcome"];

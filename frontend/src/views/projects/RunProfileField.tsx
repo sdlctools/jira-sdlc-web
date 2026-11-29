@@ -34,7 +34,7 @@ export default function RunProfileField({ slug, role, value, onChange, testId }:
       onChange={(next) => onChange(next === "" ? null : Number(next))}
       emptyOption={fallback !== null && !fallback.retired
         ? t("setup.runs.profile.projectDefault", { profile: profileLabel(fallback) })
-        : t("setup.runs.profile.cliDefault")}
+        : role === "qa" ? t("setup.runs.profile.qaDefault") : t("setup.runs.profile.cliDefault")}
       options={usable.map((p) => ({ value: String(p.id), label: profileLabel(p) }))}
       helperText={loaded.error !== undefined ? t("setup.runs.profile.loadError") : t("setup.runs.profile.help")}
       optionDir="ltr"

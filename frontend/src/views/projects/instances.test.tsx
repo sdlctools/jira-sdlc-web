@@ -39,12 +39,18 @@ vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
   getProjectProfiles: vi.fn(),
 }));
+vi.mock("../../api/qa", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/qa")>()),
+  getQaEvidence: vi.fn(),
+  getQaText: vi.fn(),
+}));
 vi.mock("../../api/review", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/review")>()),
   getIssueReview: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
 import * as profilesApi from "../../api/profiles";
+import * as qaApi from "../../api/qa";
 import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
@@ -461,6 +467,25 @@ describe("the Instances tab", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Review it" }));
     expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "", "reviewer", null);
     await expectNoAxeViolations(screen.getByTestId("instance-CTA-1-review"));
+  });
+
+  it("shows the worktree's latest QA run between the executor's and the reviewer's, and a running one in the header (JSW-51)", async () => {
+    const passed = executorRun({ id: 40, kind: "qa", outcome: "qa_passed", marker: "QA PASSED 3/3" });
+    const checking = executorRun({ id: 41, kind: "qa", status: "running", finished: null });
+    setUp(true, { ...INSTANCES, instances: [instance({ last_qa: passed }), instance({ id: 2, issue_key: "CTA-2", last_qa: checking })] });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: passed, asks: [] });
+    vi.mocked(qaApi.getQaEvidence).mockResolvedValue({ run: 40, folder: "/h/runs/40/qa", files: [], report: null, outcome: "qa_passed", marker: "QA PASSED 3/3" });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("instance-CTA-2-qa-live")).toHaveTextContent("QA running");
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    const panel = await screen.findByTestId("instance-CTA-1-qa");
+    expect(within(panel).getByTestId("instance-CTA-1-qa-outcome")).toHaveTextContent("QA passed");
+    expect(within(panel).getByTestId("instance-CTA-1-qa-outcome")).toHaveTextContent("QA PASSED 3/3");
+    expect(await within(panel).findByTestId("instance-CTA-1-qa-evidence-empty")).toHaveTextContent("This run kept no evidence.");
+    const order = [screen.getByTestId("instance-CTA-1-run"), panel, screen.getByTestId("instance-CTA-1-review")];
+    expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await expectNoAxeViolations(panel);
   });
 
   describe("merging through the landing queue (JSW-21)", () => {

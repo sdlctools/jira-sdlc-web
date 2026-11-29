@@ -1,7 +1,7 @@
 /**
  * Grants (JSW-33, `backend/server/core/grants.py`): standing answers to the app's own questions, per project and
  * overridden per issue: `resolve-conflicts` (start the resolver on a merge-conflict pause without asking), and `merge`
- * (JSW-44: who merges into the base, its allow's `value` the policy). Reading needs no session; setting and clearing
+ * (JSW-44: who merges into the base, its allow's `value` the policy) and `qa` (JSW-51: QA off, reported or required). Reading needs no session; setting and clearing
  * need a staff one.
  */
 import { apiRequest } from "./client";
@@ -17,6 +17,16 @@ export type MergePolicy = "you" | "approved-green" | "approved";
 /** The policy a `merge` grant says (null: the default, "you merge"). */
 export const mergePolicyOf = (grant: Grant | null): MergePolicy =>
   grant === null || !grant.allow ? "you" : grant.value === "approved" ? "approved" : "approved-green";
+
+/** QA (JSW-51): an allow's `value` is the mode, `reported` (QA on: reported, not required) or `required`; a deny, or no
+ * grant, is QA off (the default). */
+export const QA_SCOPE = "qa";
+
+export type QaMode = "off" | "reported" | "required";
+
+/** The mode a `qa` grant says (null: the default, off). */
+export const qaModeOf = (grant: Grant | null): QaMode =>
+  grant === null || !grant.allow ? "off" : grant.value === "required" ? "required" : "reported";
 
 export type GrantLevel = Grant["level"];
 

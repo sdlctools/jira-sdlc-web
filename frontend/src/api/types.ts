@@ -3,7 +3,8 @@
  * read them. Unmeasured is not zero: a metric the profiler couldn't read is `null`.
  */
 
-import type { RunKind, SetupRun } from "./setup";
+import type { QaOutcome, RunKind, SetupRun } from "./setup";
+import type { WorkerProfile } from "./profiles";
 
 export type ProjectCounts = {
   commits: number;
@@ -101,6 +102,8 @@ export type Instance = {
   last_run: SetupRun | null;
   /** Its worktree's latest reviewer run (slice 6c). */
   last_review: SetupRun | null;
+  /** Its worktree's latest QA run (JSW-51); absent from a server before it. */
+  last_qa?: SetupRun | null;
   /** The issue's Jira status as last synced ("" = not seen) and whether it is the project's Done (JSW-14). */
   issue: { status: string; done: boolean } | null;
   /** Its issue's latest landing (JSW-21). */
@@ -195,6 +198,8 @@ export type GrantsPayload = {
   history: Grant[];
   /** The values a `merge` allow takes (JSW-44). */
   merge_policies?: string[];
+  /** The values a `qa` allow takes (JSW-51). */
+  qa_modes?: string[];
 };
 
 /**
@@ -307,8 +312,10 @@ export type IssueWork = {
   instances: IssueInstance[];
   /** The instance the Stack and Landing tabs show (the newest, or the one asked for); null without one. */
   shown: number | null;
-  /** Each kind newest first: the assigner runs whose report named the issue, its executor and reviewer runs. */
-  runs: { assigner: SetupRun[]; executor: SetupRun[]; reviewer: SetupRun[] };
+  /** Each kind newest first: the assigner runs whose report named the issue, its executor, QA (JSW-51) and reviewer runs. */
+  runs: { assigner: SetupRun[]; executor: SetupRun[]; reviewer: SetupRun[]; qa?: SetupRun[] };
+  /** Its QA (JSW-51); absent from a server before it. */
+  qa?: IssueQa;
   /** Newest first. */
   landings: Landing[];
   conversations: Conversation[];
@@ -321,6 +328,72 @@ export type IssueWork = {
   running: boolean;
   /** Why this app doesn't act on the issue ("" = it does): an instance, on any but its own worktree's (JSW-29). */
   read_only: string;
+};
+
+/**
+ * **An issue's QA** (JSW-51, `core/qa.py` `issue_state`): its setting (`mode`, and `from` the level whose grant says
+ * it; "" = the default, off), the latest QA run, and what the latest executor run's end said. `current` is which of
+ * the two is the word now: `run` (the QA run), else the executor's state ("" when nothing is known).
+ */
+export type IssueQa = {
+  mode: "off" | "reported" | "required";
+  from: "" | "project" | "issue";
+  current: "run" | QaExecutorState | "";
+  executor: QaExecutorSaid | null;
+  run: QaRunBrief | null;
+  /** This station's name, and whether it runs QA (Settings → QA). */
+  station: string;
+  station_enabled: boolean;
+  /** QA required and an instance shown: why a reviewer run would be refused now ("" = it wouldn't); null otherwise. */
+  hold: string | null;
+};
+
+/** What an executor run's end said about QA (JSW-51): `none` (its report said "QA: none, because …"), `no_plan`, `off`
+ * (QA off for the project), `no_browser` (this station doesn't run QA), `refused` (the QA run couldn't be queued), or
+ * `queued` (`run`, the QA run queued). */
+export type QaExecutorState = "queued" | "none" | "no_plan" | "off" | "no_browser" | "refused";
+
+export type QaExecutorSaid = {
+  id: number;
+  state: QaExecutorState;
+  plan?: string;
+  reason?: string;
+  station?: string;
+  run?: number;
+};
+
+export type QaRunBrief = {
+  id: number;
+  status: SetupRun["status"];
+  outcome: SetupRun["outcome"];
+  marker: string;
+  created: string;
+  finished: string | null;
+  heads: Record<string, string>;
+  error: string;
+};
+
+/** `GET runs/<id>/qa/` (JSW-51): what a QA run's `qa/` folder holds, its report's text, and the run's outcome. */
+export type QaEvidence = {
+  run: number;
+  folder: string;
+  /** `name` is relative to the folder (it may hold `/`); `gif`: a recording. */
+  files: { name: string; kind: "image" | "text"; size: number; gif: boolean }[];
+  /** `report.md`'s text; null when it has none. */
+  report: string | null;
+  outcome: QaOutcome | SetupRun["outcome"];
+  marker: string;
+};
+
+/** `GET qa-setting/` (JSW-51): whether this station runs QA, and the profile its QA runs get when the project's `qa`
+ * role has no default (null: `default_model`). */
+export type QaSetting = {
+  enabled: boolean;
+  profile: WorkerProfile | null;
+  station: string;
+  default_model: string;
+  updated_by: string;
+  updated: string | null;
 };
 
 /** One issue in flight, as the Active page lists it (`GET active/`, JSW-23). */

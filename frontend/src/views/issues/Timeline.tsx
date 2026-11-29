@@ -17,7 +17,9 @@ import { RunActivityLine } from "../projects/RunActivity";
 import { limitLabel } from "../projects/runActivityState";
 import { ISSUE_TIMELINE_PAGE, useTimelineFeed } from "./timelineFeed";
 
-const RUN_TAB = { executor: "executor", reviewer: "reviewer", assigner: "assigner" } as const;
+const RUN_TAB = { executor: "executor", reviewer: "reviewer", assigner: "assigner", qa: "qa" } as const;
+
+const QA_OUTCOMES = new Set<string>(["qa_passed", "qa_failed", "qa_incomplete", "qa_not_needed"]);
 
 function useFormats() {
   const { t, i18n } = useTranslation();
@@ -41,6 +43,8 @@ function runState(run: TimelineRun): StatusTimelineState {
   if (run.interrupted === "limit" || run.status === "cancelled") return "warning";
   if (run.status === "failed") return "failed";
   if (run.outcome === "changes_requested" || run.outcome === "not_resolved") return "warning";
+  // A QA run (JSW-51) that found a failure, or couldn't check every case: worth a look, as a review's changes are.
+  if (run.outcome === "qa_failed" || run.outcome === "qa_incomplete") return "warning";
   return "done";
 }
 
@@ -61,6 +65,7 @@ function runLabel(run: TimelineRun, t: TFunction, when: (v: string) => string): 
   else if (run.interrupted === "copied") parts.push(t("timeline.run.copied"));
   else if (run.outcome === "approved") parts.push(t("timeline.run.approved"));
   else if (run.outcome === "changes_requested") parts.push(t("timeline.run.changesRequested"));
+  else if (QA_OUTCOMES.has(run.outcome)) parts.push(t(`timeline.run.qa_outcome.${run.outcome}`));
   else if (run.status !== "done") parts.push(t(`timeline.run.status.${run.status}`));
   return parts.join(" · ");
 }

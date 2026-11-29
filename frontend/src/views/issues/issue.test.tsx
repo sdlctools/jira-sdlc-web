@@ -369,12 +369,13 @@ describe("the issue view", () => {
       const card = await screen.findByTestId("issue-merge-conflicts-paused");
       await screen.findByTestId("issue-grants");
       await screen.findByTestId("issue-merge-policy");
-      expect(grantsApi.getGrants).toHaveBeenCalledTimes(2);  // this panel's, and the merge setting's (JSW-44)
+      await screen.findByTestId("issue-qa-policy");
+      expect(grantsApi.getGrants).toHaveBeenCalledTimes(3);  // this panel's, the merge setting's (JSW-44) and the QA setting's (JSW-51)
       vi.mocked(workspace.getIssueWork).mockResolvedValue(work(paused({ grant: issueAllows })));
       vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ issue: issueAllows }));
       await userEvent.click(within(card).getByRole("button", { name: "…and for the rest of this issue" }));
       expect(workspace.requestResolution).toHaveBeenCalledWith("jsw", 4, { action: "agent", for_issue: true });
-      await waitFor(() => expect(grantsApi.getGrants).toHaveBeenCalledTimes(3));  // only the grant's panel reads again
+      await waitFor(() => expect(grantsApi.getGrants).toHaveBeenCalledTimes(4));  // only the grant's panel reads again
       expect(await screen.findByTestId("issue-grants-effective")).toHaveTextContent("Allowed, by this issue's grant.");
     });
 

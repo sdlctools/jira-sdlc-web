@@ -10,6 +10,7 @@ import { LoadingLine } from "../../design-system/components/states";
 import { PanelTabs, tabPanelProps } from "../../design-system/components/tabs";
 import { useIsStaff } from "../auth/AuthProvider";
 import MergePolicyPanel from "../shared/MergePolicyPanel";
+import QaPolicyPanel from "../shared/QaPolicyPanel";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
 import { useLoad } from "../shared/useLoad";
@@ -165,6 +166,8 @@ function SetupBody({ slug, section, setup, staff, profilesStaff, onReload }: Bod
         <ResolveGrantPanel slug={slug} staff={profilesStaff} testId="setup-grants" />
         {/* Who merges into the base (JSW-44): the merge grant, beside the merge-conflict one. */}
         <MergePolicyPanel slug={slug} staff={profilesStaff} testId="setup-merge-policy" />
+        {/* Whether QA runs after the executor, and whether the reviewer waits for it (JSW-51): the qa grant, beside it. */}
+        <QaPolicyPanel slug={slug} staff={profilesStaff} testId="setup-qa-policy" />
       </Box>
     </Box>
   );

@@ -22,11 +22,13 @@ export type WorkerProfile = {
 
 export type WorkerProfileFields = { name: string; model: string; effort: Effort | ""; note: string };
 
-/** The roles a project sets a default profile for; `landing` and `manager` have no run yet. */
-export const PROFILE_ROLES = ["assigner", "executor", "reviewer", "landing", "manager"] as const;
+/** The roles a project sets a default profile for; `landing` and `manager` have no run yet. `qa` (JSW-51): without a
+ * project default, a QA run gets this station's QA profile (Settings → QA), else Sonnet. */
+export const PROFILE_ROLES = ["assigner", "executor", "qa", "reviewer", "landing", "manager"] as const;
 export type ProfileRole = (typeof PROFILE_ROLES)[number];
 
-export type ProjectProfiles = { defaults: Record<ProfileRole, WorkerProfile | null>; profiles: WorkerProfile[] };
+/** A role the server doesn't send yet (a server before it) reads as none. */
+export type ProjectProfiles = { defaults: Partial<Record<ProfileRole, WorkerProfile | null>>; profiles: WorkerProfile[] };
 
 const send = (method: "POST" | "PUT" | "PATCH", body: unknown): RequestInit => ({
   method,

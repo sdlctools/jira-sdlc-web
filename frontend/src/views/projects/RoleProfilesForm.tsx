@@ -17,12 +17,15 @@ import { profileLabel } from "./profileLabel";
 type Choice = Record<ProfileRole, string>;
 
 const choiceOf = (data: ProjectProfiles): Choice =>
-  Object.fromEntries(PROFILE_ROLES.map((role) => [role, data.defaults[role] === null ? "" : String(data.defaults[role]!.id)])) as Choice;
+  Object.fromEntries(PROFILE_ROLES.map((role) => {
+    const profile = data.defaults[role] ?? null;
+    return [role, profile === null ? "" : String(profile.id)];
+  })) as Choice;
 
 /**
  * **The project's default worker profile per role** (JSW-20): a run of that role gets it unless staff pick another for
- * the run; none = the CLI's default model. Landing and the manager have no run yet: their defaults are kept for when
- * they do. The profiles themselves are the workspace's (Settings → Worker profiles).
+ * the run; none = the CLI's default model (for QA, JSW-51: this station's QA profile, else Sonnet). Landing and the
+ * manager have no run yet: their defaults are kept for when they do. The profiles themselves are the workspace's (Settings → Worker profiles).
  */
 export default function RoleProfilesForm({ slug, staff }: { slug: string; staff: boolean }) {
   const { t } = useTranslation();
@@ -80,7 +83,7 @@ function RoleProfilesBody({ slug, staff, initial }: { slug: string; staff: boole
           )}
           <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
             {PROFILE_ROLES.map((role) => {
-              const current = saved.defaults[role];
+              const current = saved.defaults[role] ?? null;
               // A retired default stays shown as such: runs of its role get the CLI's default until another is set.
               const options = saved.profiles.filter((p) => !p.retired || p.id === current?.id)
                 .map((p) => ({ value: String(p.id), label: p.retired ? t("setup.profiles.retired", { profile: profileLabel(p) }) : profileLabel(p) }));

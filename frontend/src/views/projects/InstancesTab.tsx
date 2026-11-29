@@ -23,6 +23,7 @@ import KeptInstance from "./KeptInstance";
 import MergePanel, { LandingLine } from "./MergePanel";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import { LANDING_BADGE, landingLive, landingPending } from "./landingState";
+import QaRunPanel from "./QaRunPanel";
 import ReviewerRunPanel from "./ReviewerRunPanel";
 import { useLoad } from "../shared/useLoad";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
@@ -56,7 +57,7 @@ export default function InstancesTab({ slug }: { slug: string }) {
   const refreshing = data?.refreshing ?? false;
   const live =
     refreshing ||
-    (data?.instances.some((i) => opLive(i.last_op) || opLive(i.last_run) || opLive(i.last_review) || landingLive(i.last_landing)) ?? false);
+    (data?.instances.some((i) => opLive(i.last_op) || opLive(i.last_run) || opLive(i.last_qa ?? null) || opLive(i.last_review) || landingLive(i.last_landing)) ?? false);
 
   const reload = () => getInstances(slug).then((next) => setLatest({ slug, data: next }), () => undefined);
 
@@ -206,6 +207,7 @@ function KeptRecord({ slug, id, staff, when, testId }: { slug: string; id: numbe
     <KeptInstance slug={slug} instance={instance} when={when} issueLink testId={`${testId}-record`}>
       {/* Its runs and its landing, the same panels as a live row's, read only: nothing runs in a worktree that is gone. */}
       <ExecutorRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-run`} />
+      <QaRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_qa ?? null} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-qa`} />
       <ReviewerRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_review} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-review`} />
       {instance.last_landing !== null && (
         <Box data-testid={`${testId}-landing`}>
@@ -225,6 +227,7 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
   const testId = `instance-${instance.issue_key || instance.id}`;
   const op = instance.last_op;
   const running = opLive(op);
+  const qa = instance.last_qa ?? null;
 
   return (
     <ExpandableRow
@@ -242,6 +245,14 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
               label={instance.last_run.waiting > 0 ? t("setup.runs.waitingForYou") : t(`instances.run.live.${instance.last_run.status}`)}
               size="small"
               testId={`${testId}-run-live`}
+            />
+          )}
+          {qa !== null && opLive(qa) && (
+            <StateBadge
+              state={qa.waiting > 0 ? "waiting" : "running"}
+              label={qa.waiting > 0 ? t("setup.runs.waitingForYou") : t(`instances.qa.live.${qa.status}`)}
+              size="small"
+              testId={`${testId}-qa-live`}
             />
           )}
           {instance.last_review !== null && opLive(instance.last_review) && (
@@ -291,6 +302,9 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
           <>
             {open && (
               <ExecutorRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />
+            )}
+            {open && (
+              <QaRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={qa} staff={staff} onChanged={onChanged} testId={`${testId}-qa`} />
             )}
             {open && (
               <ReviewerRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_review} staff={staff} onChanged={onChanged} testId={`${testId}-review`} />
