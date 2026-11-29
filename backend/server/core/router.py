@@ -7,6 +7,7 @@ from .auth_views import LoginView, LogoutView, SessionView
 from .credential_views import CredentialProfilesView, CredentialProfileView
 from .price_views import PricesView
 from .profile_views import ProfilesView, ProfileView
+from .station_views import StationCheckView, StationRepairView, StationsView, StationView
 from .stream_views import EventsStream, RunDetail, RunStream
 from .views import (
     ActiveView,
@@ -48,6 +49,11 @@ urlpatterns = [
     path("agent/exchange/", AgentExchangeView.as_view(), name="agent-exchange"),
     path("agent/me/", AgentMeView.as_view(), name="agent-me"),
     path("agent/lead-seat/", LeadSeatView.as_view(), name="agent-lead-seat"),
+    # The hub's stations (JSW-45).
+    path("stations/", StationsView.as_view(), name="stations"),
+    path("stations/<int:station_id>/", StationView.as_view(), name="station"),
+    path("stations/<int:station_id>/repair/", StationRepairView.as_view(), name="station-repair"),
+    path("stations/<int:station_id>/check/", StationCheckView.as_view(), name="station-check"),
     path("setup-runs/<int:run_id>/asks/", RunAsksView.as_view(), name="run-asks"),
     path("setup-runs/<int:run_id>/asks/<int:ask_id>/", RunAskView.as_view(), name="run-ask"),
     # The live reads (JSW-42), before the router's events/<pk>/.

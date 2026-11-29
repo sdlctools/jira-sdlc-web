@@ -9,7 +9,9 @@ import { apiRequest } from "./client";
 /** What an agent may hold (`core.actors.SCOPES`); `plan` is a lead's only. */
 export const AGENT_SCOPES = ["read", "run", "answer", "sync", "command", "plan", "merge"] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
-export type AgentRole = "lead" | "manager";
+export type AgentRole = "lead" | "manager" | "station";
+/** What a station session may hold (JSW-45, `core.agents.STATION_SCOPES`): a hub's read of this station. */
+export const STATION_SCOPES: readonly AgentScope[] = ["read", "sync"];
 /** `waiting`: its code isn't exchanged yet; `code_expired`: nor will it be. */
 export type AgentState = "live" | "waiting" | "code_expired" | "expired" | "revoked";
 
@@ -17,7 +19,7 @@ export type AgentSession = {
   id: number;
   label: string;
   role: AgentRole;
-  /** A manager's issue keys; [] = any issue. */
+  /** A manager's issue keys; [] = any issue (a lead and a station have none). */
   lane: string[];
   scopes: AgentScope[];
   /** The user it acts for. */

@@ -40,6 +40,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Off loopback (a station's LAN bind, JSW-45), a token or a staff session, for every URL.
+    "core.front_door.FrontDoor",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -115,6 +117,9 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 50,
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_THROTTLE_RATES": {"login": "10/min"},
+    # No proxy in front of the app (JSW-45): a throttle keys on REMOTE_ADDR, never on X-Forwarded-For, which a
+    # caller writes itself (rotating it would make every login and start-code exchange a new client).
+    "NUM_PROXIES": 0,
 }
 
 SPECTACULAR_SETTINGS = {

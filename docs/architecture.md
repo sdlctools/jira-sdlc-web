@@ -41,9 +41,20 @@ pipelines.
    the app never reads either back, never shows a value, never logs one. What it
    needs to know (is a role's token set, does it authenticate, which source the
    scripts read) comes from statuscheck's rows.
-6. **Local only, one staff user.** Every port binds to 127.0.0.1 or an
-   instance gateway; human actions need a Django session (CSRF included), as
-   in ControlFreak.
+6. **Local first, one staff user.** Every port binds to 127.0.0.1 (an instance
+   to its own loopback name, `i<N>.localhost`); human actions need a Django
+   session (CSRF included), as in ControlFreak. **The one exception is opt-in**
+   (JSW-45, [stations.md](stations.md)): a machine that is a station sets
+   `JSW_LAN_BIND` in its own `backend/.env.local`, and `./stack` runs a second
+   listener of the main app's API (the same `runserver`, same port) on that LAN
+   address; Dagster, the frontend, Postgres and every instance stay on loopback.
+   **Off loopback, nothing is anonymous**: one middleware beside `core.actors`
+   (`core/front_door.py`) asks every request whose `REMOTE_ADDR` (never a
+   header) isn't loopback for a live bearer token or a staff session, on every
+   URL (`status/*`, `admin/`, `api/schema/`, `api/docs/`, the plain views
+   included), else a 401 `{"error": reason}`; only `POST agent/exchange/` and
+   `POST auth/login/` (both throttled) stay open. From loopback the app behaves
+   as before.
 7. **One actor model** (JSW-41). A write's caller is a staff session or an
    agent session's bearer token (`core/agents.py`: a start code from Settings →
    Agents, single use and ten minutes, traded at `POST agent/exchange/`; only
@@ -56,7 +67,10 @@ pipelines.
    only with the user's grant, and never an issue's approval, a permission
    card, the Merge button's landing (an agent merges by policy, JSW-44), the merge screen, grants or settings. `by`
    on every row and event is `actor_name(request)`: `manager-2 for admin`. A
-   revoked or expired token is a 401 on any endpoint.
+   revoked or expired token is a 401 on any endpoint. A third role, **station**
+   (JSW-45), is what a hub reads this station with: `read` and `sync` only, no
+   lane, never the lead seat, and `actors.refusal` refuses it every other scope
+   whatever its row holds.
 
 ## 3. Lineage: what comes from where
 
@@ -108,7 +122,8 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes`, `policy` (an agent's merge by policy: who, the setting, what was checked; JSW-44) | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
 | `ModelPrice`, `CostSetting` | `model`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output` (per MTok), `updated_by`; one row: `window_k_usd` (K), `resume_short_max_tokens`, `resume_long_max_tokens` (the badge's session sizes) | the prices that make a run's tokens API-equivalent dollars, and K, dollars per 1% of the 5-hour window (JSW-38, §6 *Costs*) |
-| `AgentSession`, `LeadSeat` | `label`, `role` (`lead` / `manager`), `lane` (issue keys), `scopes`, `user` (whom it acts for), `expires_at`, `code_hash` / `code_expires_at` / `exchanged_at`, `token_hash`, `revoked_at` / `revoked_by`, `last_call_at` / `last_call`; one row: `session` (null = the user's), `taken_by`, `taken_at` | a coding assistant's identity and what it may do (JSW-41, §2 principle 7); the lead seat says who may plan |
+| `AgentSession`, `LeadSeat` | `label`, `role` (`lead` / `manager` / `station`), `lane` (issue keys), `scopes`, `user` (whom it acts for), `expires_at`, `code_hash` / `code_expires_at` / `exchanged_at`, `token_hash`, `revoked_at` / `revoked_by`, `last_call_at` / `last_call`; one row: `session` (null = the user's), `taken_by`, `taken_at` | a coding assistant's identity and what it may do (JSW-41, §2 principle 7); the lead seat says who may plan |
+| `Station` | `name`, `kind` (`pc`; `cluster` and `service` listed, not offered), `url` (its entry point), `paired_at`, `session_label`, `token_expires_at`, `checked_at`, `last_seen_at`, `health`, `api_version` / `events_version`, `refusal`, `live_runs` | a station this hub reads (JSW-45, [stations.md](stations.md)); its token is in a `0600` file, never here |
 | `Grant` | `project`, `scope` (`resolve-conflicts`, `done`, `wipe`, `merge`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `value` (`merge`'s policy, JSW-44), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
 | `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`; `abandoned`, JSW-34), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error`, `screen` (the merge screen's session: heads before, each repo's base and files, when pushed; JSW-34) | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
 | `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep and every read for a run that ended unseen; a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
@@ -573,7 +588,9 @@ PORTS_PER_INSTANCE=3
 ```
 
 All free on 2026-11-24 (`ss -ltn`, docker networks, other projects'
-`resources.conf`). The main checkout binds 127.0.0.1 at the four fixed ports.
+`resources.conf`). The main checkout binds 127.0.0.1 at the four fixed ports;
+a station's opt-in LAN bind (`JSW_LAN_BIND`, JSW-45) adds the API's port on
+that address only.
 Instance N binds 127.0.0.1 at `23000 + 3(N-1)` (api), `+1` (Dagster) and `+2`
 (frontend), named `i<N>.localhost`, so 250 instances use 23000-23749. Its
 Postgres is `10.231.N.20:5432` on its `10.231.N.0/24` network, with no host
@@ -689,3 +706,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-28 | The outbox is a contract (JSW-42): `docs/events.md` lists every type at `EVENTS_VERSION`, a test fails on an undocumented one; the wait is pushed (`NOTIFY` in `emit`'s transaction, `LISTEN` on a reader's own connection); `events/stream` and a run's `runs/<id>/stream` are server-sent events from plain Django views, a thread each on `runserver` (no new service or dependency); the UI polls only while its stream is down; sync heartbeats are hidden unless asked for. One connection per tab (a browser's six per host): the tab's stream carries its run panels' lines (`runs=`), and closes while the tab is hidden, resuming from its last id |
 | 2026-11-28 | A usage-limit stop is `failed` with `outcome` `limit_stopped`, not a status of its own (JSW-47): every reader that knows a run ended (`jsw wait`, `REVISABLE`, liveness, the backlog's and the resolutions' run-ended paths) keeps working, and the ones that judge it read the outcome. A run's live activity is read from its stream file on the heartbeat (the throttle), never from a pipe, and its event is hidden from the outbox's readers unless asked for, so the plugin's `jsw` contract doesn't change |
 | 2026-11-28 | The merge screen's editor is CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `search`, `merge`; MIT), approved by the admin over Monaco (megabytes, two-way diff only, weak right-to-left) and plain text fields (no line numbers, no change marks). It is the screen's own (`views/projects/MergeCodeEditor.tsx`), not a design-system component, so it stays in the screen's lazy chunk: 4.36 → 111 kB gzip there, nothing in the main one |
+| 2026-11-29 | Stations N0 (JSW-45, [stations.md](stations.md)): each station owns its rows, the hub reads it (copies by cursor come with N1), no shared database. The unit is a station: an entry point URL and a token. A PC station is reached on its LAN address by an opt-in second listener of the same API (not `0.0.0.0`, not an SSH tunnel); off loopback every request needs a token or a staff session, decided by one middleware for every URL from `REMOTE_ADDR` alone. A station token is an agent session of the role `station` (`read`, `sync`), with the agents' limits (12 h by default, 7 days at most); the hub says when it is close to expiry or expired and re-pairs it with a new code, the row kept. The token is a `0600` file in a `0700` `<config>/jira-sdlc/stations/` (an instance: its home's), never in the database, an answer, an event or a log |

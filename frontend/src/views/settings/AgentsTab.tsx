@@ -8,7 +8,7 @@ import Typography from "@mui/material/Typography";
 import AddRoundedIcon from "@mui/icons-material/AddRounded";
 
 import {
-  AGENT_SCOPES, createAgentSession, getAgentSessions, revokeAgentSession, takeLeadSeat,
+  AGENT_SCOPES, STATION_SCOPES, createAgentSession, getAgentSessions, revokeAgentSession, takeLeadSeat,
   type AgentRole, type AgentScope, type AgentSession, type AgentState,
 } from "../../api/agents";
 import { refusalText } from "../../api/client";
@@ -27,12 +27,21 @@ const BADGE: Record<AgentState, StateBadgeState> = {
 };
 const ENDED: AgentState[] = ["code_expired", "expired", "revoked"];
 const draftFor = (hours: number): Draft => ({ role: "manager", label: "", lane: "", scopes: ["read", "run", "answer"], hours: String(hours) });
+/** Whether a role may hold a scope: `plan` is a lead's; a station (JSW-45) reads, `read` and `sync` only. */
+const allowed = (role: AgentRole, scope: AgentScope) =>
+  role === "station" ? STATION_SCOPES.includes(scope) : !(scope === "plan" && role === "manager");
+/** A station starts with both of its scopes; leaving it, a role starts from the manager's defaults. */
+const withRole = (draft: Draft, role: AgentRole): Draft => ({
+  ...draft, role,
+  scopes: role === "station" ? [...STATION_SCOPES] : draft.role === "station" ? ["read", "run", "answer"] : draft.scopes,
+});
 
 /**
  * **Settings → Agents** (`/settings/agents`, JSW-41): the coding assistants that drive jira-sdlc through the API. Staff
  * create a session (a role, a manager's lane, its scopes, a label, an expiry) and get its start code once: single use,
  * ten minutes; the agent trades it for its token. The table lists the sessions (who, role, lane, scopes, last call)
- * and revokes one. The lead seat says who may plan (the user, or a lead agent) and takes it back for the user.
+ * and revokes one. The lead seat says who may plan (the user, or a lead agent) and takes it back for the user. A
+ * **station** session (JSW-45) is what a hub reads this station with: `read` and `sync` only, no lane, never the seat.
  */
 export default function AgentsTab() {
   const { t, i18n } = useTranslation();
@@ -65,7 +74,7 @@ export default function AgentsTab() {
     const lane = draft.lane.split(/[\s,]+/).filter(Boolean);
     const made = await createAgentSession({
       role: draft.role, label: draft.label.trim() || undefined, lane: draft.role === "manager" ? lane : [],
-      scopes: draft.role === "manager" ? draft.scopes.filter((s) => s !== "plan") : draft.scopes,
+      scopes: draft.scopes.filter((s) => allowed(draft.role, s)),
       expires_hours: Number(draft.hours) || undefined,
     });
     setDraft(null);
@@ -96,7 +105,7 @@ export default function AgentsTab() {
       ),
     },
     { id: "role", header: t("settings.agents.columns.role"), render: (s) => t(`settings.agents.roles.${s.role}`) },
-    { id: "lane", header: t("settings.agents.columns.lane"), dir: "ltr", render: (s) => (s.role === "lead" ? "—" : s.lane.join(", ") || t("settings.agents.anyIssue")) },
+    { id: "lane", header: t("settings.agents.columns.lane"), dir: "ltr", render: (s) => (s.role !== "manager" ? "—" : s.lane.join(", ") || t("settings.agents.anyIssue")) },
     { id: "scopes", header: t("settings.agents.columns.scopes"), dir: "ltr", render: (s) => s.scopes.join(" ") || "—" },
     {
       id: "state", header: t("settings.agents.columns.state"),
@@ -206,8 +215,8 @@ export default function AgentsTab() {
             <SelectField
               label={t("settings.agents.fields.role")}
               value={draft.role}
-              onChange={(role) => setDraft({ ...draft, role: role as AgentRole })}
-              options={(["manager", "lead"] as const).map((r) => ({ value: r, label: t(`settings.agents.roles.${r}`) }))}
+              onChange={(role) => setDraft(withRole(draft, role as AgentRole))}
+              options={(["manager", "lead", "station"] as const).map((r) => ({ value: r, label: t(`settings.agents.roles.${r}`) }))}
               helperText={t(`settings.agents.help.${draft.role}`)}
               fullWidth
               testId="agents-form-role"
@@ -237,9 +246,9 @@ export default function AgentsTab() {
                 <CheckboxField
                   key={scope}
                   label={<><Box component="span" dir="ltr" sx={{ fontFamily: "monospace" }}>{scope}</Box>{" · "}{t(`settings.agents.scopes.${scope}`)}</>}
-                  checked={draft.scopes.includes(scope) && !(scope === "plan" && draft.role === "manager")}
+                  checked={draft.scopes.includes(scope) && allowed(draft.role, scope)}
                   onChange={toggle(scope)}
-                  disabled={scope === "plan" && draft.role === "manager"}
+                  disabled={!allowed(draft.role, scope)}
                   size="small"
                   testId={`agents-form-scope-${scope}`}
                 />
