@@ -341,7 +341,8 @@ export type ActiveIssue = {
   read_only: string;
 };
 
-export type ActiveIssues = { rows: ActiveIssue[]; live: boolean };
+/** `live_runs`: every run queued or running, of any kind (JSW-45: what a hub shows as this station's live runs). */
+export type ActiveIssues = { rows: ActiveIssue[]; live: boolean; live_runs?: number };
 
 /** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
 export type BehindTip = { repo: string; base: string; key: string; sha: string };

@@ -9,10 +9,11 @@ import AppearanceTab from "./AppearanceTab";
 import CredentialProfilesTab from "./CredentialProfilesTab";
 import PricesTab from "./PricesTab";
 import ProfilesTab from "./ProfilesTab";
+import StationsTab from "./StationsTab";
 import { usePageTitle } from "../main/pageTitle";
 
 /** The tabs of `/settings/<tab>`. Settings is reached from the header's icon (`views/main/Layout.tsx`), not the sidebar. */
-const TABS = ["appearance", "profiles", "credentials", "prices", "agents"] as const;
+const TABS = ["appearance", "profiles", "credentials", "prices", "agents", "stations"] as const;
 type SettingsTab = (typeof TABS)[number];
 
 /** Each tab's name: its page title and its tab's label. */
@@ -22,6 +23,7 @@ const TAB_TITLE: Record<SettingsTab, string> = {
   credentials: "nav.settingsCredentials",
   prices: "nav.settingsPrices",
   agents: "nav.settingsAgents",
+  stations: "nav.settingsStations",
 };
 
 const isTab = (tab: string | undefined): tab is SettingsTab => TABS.includes(tab as SettingsTab);
@@ -29,7 +31,7 @@ const isTab = (tab: string | undefined): tab is SettingsTab => TABS.includes(tab
 /**
  * **Settings**, one tab per segment of `/settings/<tab>`: this device's appearance, the workspace's worker profiles
  * (JSW-20), the machine's credential profiles (JSW-37, staff), its model prices (JSW-38) and
- * its agent sessions (JSW-41, staff). `/settings` and an unknown
+ * its agent sessions (JSW-41, staff) and, on a hub, the stations it reads (JSW-45). `/settings` and an unknown
  * tab land on the first.
  */
 export default function SettingsMain() {
@@ -55,6 +57,7 @@ export default function SettingsMain() {
       {current === "credentials" && <CredentialProfilesTab />}
       {current === "prices" && <PricesTab />}
       {current === "agents" && <AgentsTab />}
+      {current === "stations" && <StationsTab />}
     </Box>
   );
 }
