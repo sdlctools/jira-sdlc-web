@@ -148,6 +148,12 @@ JSW_ASK_TIMEOUT_S = int(os.environ.get("JSW_ASK_TIMEOUT_S", "3600"))
 JSW_PERMIT_POLL_S = float(os.environ.get("JSW_PERMIT_POLL_S", "3"))
 # JSW-47: a live run whose stream showed no line for this many minutes reads "quiet for N min" (it may have hung).
 JSW_RUN_QUIET_MIN = int(os.environ.get("JSW_RUN_QUIET_MIN", "10"))
+# Stations N1 (JSW-46, core/station_sync.py): a station whose pull had no answer for this long is stale (its row and
+# its copied runs say so); each pull run long-polls the station's outbox for this long, then ends and is launched again;
+# and each of its requests waits up to this long for an event (the outbox's wait, 0-60 s).
+JSW_STATION_STALE_S = int(os.environ.get("JSW_STATION_STALE_S", "120"))
+JSW_STATION_PULL_S = int(os.environ.get("JSW_STATION_PULL_S", "300"))
+JSW_STATION_WAIT_S = min(60, max(0, int(os.environ.get("JSW_STATION_WAIT_S", "30"))))
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
 # The role a review's writes go as (core/issue_review.py, JSW-17): an edit and the approval comment on an
