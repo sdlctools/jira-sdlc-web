@@ -1,4 +1,5 @@
 import type { SvgIconComponent } from "@mui/icons-material";
+import type { NavCountId } from "./navCounts";
 import { navItemsInFolder } from "./navItems";
 import { navFolders } from "./navFolders";
 
@@ -16,6 +17,8 @@ export type NavTreeNode = {
   icon: SvgIconComponent;
   /** The route, screen nodes only. */
   to?: string;
+  /** The count shown beside a screen's name (`NavItem.count`). */
+  count?: NavCountId;
   children?: NavTreeNode[];
   /** Carried from a single-entry folder, for the top-level fold. */
   singleEntry?: boolean;
@@ -48,7 +51,7 @@ type FolderLike<Id extends string> = {
   keepFolder?: boolean;
 };
 
-type ScreenLike = { to: string; labelKey: string; icon: SvgIconComponent };
+type ScreenLike = { to: string; labelKey: string; icon: SvgIconComponent; count?: NavCountId };
 
 /**
  * Pure builder — folders in, tree out, with sub-folders ordered before the
@@ -74,6 +77,7 @@ export const buildNavTree = <Id extends string>(
         labelKey: item.labelKey,
         icon: item.icon,
         to: item.to,
+        ...(item.count !== undefined ? { count: item.count } : {}),
       })),
     ],
   }));
