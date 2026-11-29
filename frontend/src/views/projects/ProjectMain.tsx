@@ -25,6 +25,7 @@ import BacklogTab from "./BacklogTab";
 import InstancesTab from "./InstancesTab";
 import ProjectTimelineTab from "./ProjectTimelineTab";
 import SetupTab from "./SetupTab";
+import { isSetupSection, SETUP_SECTIONS } from "./setupSections";
 import { useLoad } from "../shared/useLoad";
 
 const TABS = ["info", "commits", "issues", "backlog", "conversations", "worktrees", "instances", "timeline", "setup"] as const;
@@ -34,12 +35,15 @@ type Tab = (typeof TABS)[number];
  * (JSW-48) and setup. */
 export default function ProjectMain() {
   const { t } = useTranslation();
-  const { slug = "", tab } = useParams();
+  // `/projects/:slug/setup/:section` (JSW-49) is the Setup tab too, on one of its sections.
+  const { slug = "", tab: tabSegment, section } = useParams();
+  const tab = section !== undefined ? "setup" : tabSegment;
   const loaded = useLoad(() => Promise.all([getProject(slug), listProjects()]), `project:${slug}`);
   const project = loaded.data?.[0];
   usePageTitle(project?.name);
 
   if (tab !== undefined && !(TABS as readonly string[]).includes(tab)) return <Navigate to={`/projects/${slug}`} replace />;
+  if (section !== undefined && !isSetupSection(section)) return <Navigate to={`/projects/${slug}/setup`} replace />;
   if (loaded.loading) return <LoadingLine testId="project-loading">{t("project.loading")}</LoadingLine>;
   if (project === undefined) {
     const missing = loaded.error instanceof ApiError && loaded.error.status === 404;
@@ -70,7 +74,7 @@ export default function ProjectMain() {
       {current === "worktrees" && <WorktreesTab slug={slug} />}
       {current === "instances" && <InstancesTab slug={slug} />}
       {current === "timeline" && <ProjectTimelineTab key={slug} slug={slug} />}
-      {current === "setup" && <SetupTab slug={slug} />}
+      {current === "setup" && <SetupTab slug={slug} section={isSetupSection(section) ? section : SETUP_SECTIONS[0]} />}
     </Box>
   );
 }
