@@ -618,7 +618,9 @@ class Run(models.Model):
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
                 ("not_written", "not written"), ("approved", "approved"), ("changes_requested", "changes requested"),
-                ("resolved", "conflict resolved"), ("not_resolved", "conflict not resolved")]
+                ("resolved", "conflict resolved"), ("not_resolved", "conflict not resolved"),
+                # JSW-47: it stopped on the plan's usage limit (status failed): an interruption, not a verdict.
+                ("limit_stopped", "stopped: usage limit")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")
@@ -682,6 +684,19 @@ class Run(models.Model):
     prs = models.JSONField(
         default=list, blank=True,
         help_text="the pull requests its report lists, kept at its end (JSW-42): [{url, slug, number}], in order")
+    # JSW-47: what its stream last showed while it ran (core.run_activity), read on each heartbeat.
+    last_line_at = models.DateTimeField(
+        null=True, blank=True, help_text="when its stream last grew (a line arrived): quiet reads it, not heartbeat_at")
+    activity = models.JSONField(
+        default=dict, blank=True,
+        help_text="its stream so far (JSW-47): {at, tool, turns, context, cost_usd}; context and cost null = unmeasured")
+    limit_window = models.CharField(
+        max_length=20, blank=True, help_text="a limit stop: the usage window it hit (five_hour, seven_day), JSW-47")
+    limit_resets_at = models.DateTimeField(null=True, blank=True, help_text="a limit stop: when that window resets")
+    not_before = models.DateTimeField(
+        null=True, blank=True, help_text="queued: not started before this (a resume after the reset, JSW-47)")
+    limit_resume = models.BooleanField(
+        default=False, help_text="a revision that resumes a run stopped on the usage limit (JSW-47)")
 
     class Meta:
         ordering = ["project", "-created"]

@@ -43,7 +43,8 @@ from .jira_sync import JiraError
 from .models import Project
 from .setup_actions import ActionRefused, action_payload, latest_actions, queue_action, remote_branches
 from . import asks, profiles
-from .setup_runs import RunRefused, cancel_run, latest_runs, queue_revision, queue_run, read_follow, survey_document
+from .setup_runs import (RunRefused, cancel_run, latest_runs, queue_resume, queue_revision, queue_run, read_follow,
+                         survey_document)
 from .setup_runs import payload as run_payload
 from .statuscheck import check_payload, plugin_problem, queue_check
 
@@ -317,6 +318,24 @@ class ProjectSetupActions:
         except RunRefused as exc:
             return _refused(exc)
         return Response(run_payload(revision), status=201)
+
+    @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/resume",
+            authentication_classes=AUTH)
+    def run_resume(self, request, slug=None, run_id=None):
+        """Resume after the reset (JSW-47): a run that stopped on the usage limit, resumed in its session at once when
+        its window has reset, else queued not before the reset (``not_before``). 201 with the new run."""
+        if (refused := signed_in(request) or object_body_response(request)) is not None:
+            return refused
+        run = self._run(run_id)
+        if run is None:
+            return Response({"error": f"no run {run_id} for this project"}, status=404)
+        if (refused := actor_allows(request, *_run_scope(run))) is not None:
+            return refused
+        try:
+            resumed = queue_resume(run, by=actor_name(request))
+        except RunRefused as exc:
+            return _refused(exc)
+        return Response(run_payload(resumed), status=201)
 
     # Any run of the project, a Setup step's or an executor's (slice 6a): the same handlers.
     @action(detail=True, methods=["get"], url_path=r"runs/(?P<run_id>[0-9]+)/stream")

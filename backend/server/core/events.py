@@ -104,6 +104,15 @@ def is_sync(type_: str) -> bool:
 
 
 SYNC_Q = Q(type__startswith="project.", type__endswith="_synced")
+# A live run's activity (JSW-47): one per beat per live run, hidden unless ``include=activity``, so a reader of
+# ``run.*`` (``jsw wait``) wakes on a run's changes of state, not on each of its beats.
+ACTIVITY_TYPES = ("run.activity", "setup_run.activity")
+ACTIVITY_Q = Q(type__in=ACTIVITY_TYPES)
+INCLUDES = ("sync", "activity")
+
+
+def is_activity(type_: str) -> bool:
+    return type_ in ACTIVITY_TYPES
 
 
 def cursor_of(raw, field: str = "after") -> int | None:
@@ -124,7 +133,8 @@ def filtered(params, qs: QuerySet | None = None) -> QuerySet:
 
     - ``project=<slug>``; ``issue=<KEY>``; ``subject=<Type>:<id>`` (``Run:12``);
     - ``types=`` a comma list, each a type (``run.finished``) or a prefix (``run.*``: every ``run.`` type);
-    - ``include=sync``: also the syncs' heartbeats (``project.*_synced``), hidden otherwise.
+    - ``include=sync``: also the syncs' heartbeats (``project.*_synced``), hidden otherwise; ``include=activity``: also
+      the live runs' activity (``run.activity``, ``setup_run.activity``, JSW-47), hidden otherwise; both: ``sync,activity``.
 
     The cursor (``after``) is the caller's: the streams take it from ``Last-Event-ID`` too.
     """
@@ -153,10 +163,12 @@ def filtered(params, qs: QuerySet | None = None) -> QuerySet:
             raise BadFilter("types", "name at least one type or prefix")
         qs = qs.filter(wanted)
     include = {v.strip() for v in str(params.get("include") or "").split(",") if v.strip()}
-    if include - {"sync"}:
-        raise BadFilter("include", "the only value is sync")
+    if include - set(INCLUDES):
+        raise BadFilter("include", "the values are sync and activity")
     if "sync" not in include:
         qs = qs.exclude(SYNC_Q)
+    if "activity" not in include:
+        qs = qs.exclude(ACTIVITY_Q)
     return qs
 
 

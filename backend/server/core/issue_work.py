@@ -57,6 +57,17 @@ def assigner_runs_of(project: Project, key: str) -> list[Run]:
     return [run for run in runs if key in (run.issue_keys or [])]
 
 
+def _latest_brief(run: Run, *, asking: bool) -> dict:
+    """The Active row's run: its kind, status and time, and (JSW-47) what its stream last showed, quiet minutes, a
+    limit stop and a scheduled resume's not-before time."""
+    from . import run_activity
+
+    return {"id": run.pk, "kind": run.kind, "status": run.status, "created": run.created, "outcome": run.outcome,
+            "activity": run.activity or {}, "last_line_at": run.last_line_at,
+            "quiet_min": run_activity.quiet_min(run, waiting=asking) if run.status == "running" else None,
+            "limit": run_activity.limit_payload(run), "not_before": run.not_before}
+
+
 def live_state(project: Project, key: str, instance_ids: list[int], done: bool) -> dict:
     """What is going on for the issue now. ``live``: ``waiting`` (on the human), ``running``, or ""."""
     live_runs = list(project.runs.filter(status__in=LIVE, kind__in=WORKTREE_KINDS, issue_key=key))
@@ -172,8 +183,7 @@ def active_issues() -> dict:
         state = live_state(project, key, [i.pk for i in own], done)
         if done and not state["running"]:
             continue  # Done, with nothing going: not in flight
-        latest = (project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key).order_by("-created", "-pk")
-                  .only("kind", "status", "created").first())
+        latest = project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key).order_by("-created", "-pk").first()
         rows.append({
             "key": key,
             "summary": issue.summary if issue is not None else "",
@@ -181,8 +191,7 @@ def active_issues() -> dict:
             "status": status,
             "stack": {"n": own[0].n, "state": own[0].state} if own else None,
             "merge": conflict_summary(own[0]) if own else None,  # JSW-32: the pause and the pairwise warnings
-            "latest_run": ({"kind": latest.kind, "status": latest.status, "created": latest.created}
-                           if latest is not None else None),
+            "latest_run": (_latest_brief(latest, asking=state["waiting_on"] == "ask") if latest is not None else None),
             "read_only": instance_guard.issue_refusal(project, key),  # JSW-29
             "group": ("waiting" if state["waiting_on"] else "running" if state["running"]
                       else "quiet" if latest is None and (not own or own[0].state == "no_stack") else "rest"),

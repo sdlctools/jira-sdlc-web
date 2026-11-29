@@ -12,6 +12,10 @@
  * last id (and each followed run's last line), so what happened meanwhile arrives with nothing lost. A run newly
  * followed opens a new stream too, from the same cursors. Without `EventSource` (jsdom, the tests) it is never up, and
  * every screen keeps its fallback poll.
+ *
+ * **A live run's activity** (`run.activity`, JSW-47: one per heartbeat per live run) is left out of the stream unless
+ * a screen asks for it (`wantActivity`: a run panel following a live run, Active); `isActivity` tells it apart, and
+ * the screens that read again on a run's events ignore it (`ofFamilies`, `aboutRun`): it patches what it names.
  */
 import { API_BASE_URL } from "./client";
 
@@ -29,6 +33,9 @@ export type AppEvent = {
 };
 
 export const EVENTS_STREAM_URL = `${API_BASE_URL}/api/v1/events/stream/`;
+
+/** A live run's activity (`run.activity`, `setup_run.activity`): a heartbeat, not a change of state. */
+export const isActivity = (event: Pick<AppEvent, "type">) => event.type === "run.activity" || event.type === "setup_run.activity";
 
 /** A line of a followed run: the transcript's entries of line `line`, `offset` the byte after it. */
 export type RunStreamLine<E> = { line: number; offset: number; entries: E[] };
@@ -82,6 +89,8 @@ export class EventHub {
   // The runs followed: each one's last line read, and its followers.
   private readonly runs = new Map<number, { line: number; followers: Set<RunFollower<unknown>> }>();
   private source: Source | null = null;
+  // How many screens asked for the runs' activity (`include=activity`).
+  private activity = 0;
   private lastId: number | null = null;
   private reopen: ReturnType<typeof setTimeout> | null = null;
   private idle: ReturnType<typeof setTimeout> | null = null;
@@ -147,6 +156,20 @@ export class EventHub {
     };
   }
 
+  /** Ask for the live runs' activity (`include=activity`) until the returned function is called: the open stream is
+   * opened again with it (from the same cursors) when it is the first to ask. Its events reach `subscribe`'s listeners. */
+  wantActivity(): () => void {
+    this.activity += 1;
+    if (this.activity === 1 && this.source !== null) this.restartSoon();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      // The open stream keeps carrying them until it is opened again: harmless, every reader ignores what it didn't ask.
+      this.activity = Math.max(0, this.activity - 1);
+    };
+  }
+
   /** `onChange` runs when the state changes (`useSyncExternalStore`'s subscribe). */
   onStatus = (onChange: StatusListener): (() => void) => {
     this.statusListeners.add(onChange);
@@ -186,6 +209,7 @@ export class EventHub {
   private url(): string {
     const query = new URLSearchParams();
     if (this.lastId !== null) query.set("after", String(this.lastId));
+    if (this.activity > 0) query.set("include", "activity");
     if (this.runs.size > 0) query.set("runs", [...this.runs].map(([id, { line }]) => `${id}:${line}`).join(","));
     const text = query.toString().replace(/%3A/g, ":").replace(/%2C/g, ",");
     return text === "" ? EVENTS_STREAM_URL : `${EVENTS_STREAM_URL}?${text}`;

@@ -13,7 +13,7 @@ import StopRoundedIcon from "@mui/icons-material/StopRounded";
 import type { ProfileRole } from "../../api/profiles";
 import type { SetupRun } from "../../api/setup";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
-import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
+import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
 import SignInHint from "../shared/SignInHint";
@@ -21,12 +21,10 @@ import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
 import FollowupChoice from "./FollowupChoice";
 import { freshNote } from "./followup";
+import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
+import { runBadge } from "./runActivityState";
 import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
 import { useRun, type RunSource } from "./useSetupRun";
-
-const RUN_STATE: Record<SetupRun["status"], StateBadgeState> = {
-  queued: "waiting", running: "running", done: "done", failed: "failed", cancelled: "cancelled",
-};
 
 /** The words a skill's panel uses (the screen's translations), and what its start asks for. */
 export type SkillRunTexts = {
@@ -94,7 +92,7 @@ export default function SkillRunPanel({
 }: Props) {
   const { t, i18n } = useTranslation();
   const follow = useRun(slug, initial, source);
-  const { run, entries, asks, live, error, busy, start, cancel, answer, revise } = follow;
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume } = follow;
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [revising, setRevising] = useState(false);
@@ -109,7 +107,6 @@ export default function SkillRunPanel({
     // `onChanged` is a fresh closure each render; only the run's liveness matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live]);
-  const waiting = run !== null && run.status === "running" && run.waiting > 0;
   const placed = useMemo(() => new Set(entries.flatMap((e) => (e.kind === "tool" && e.id !== "" ? [e.id] : []))), [entries]);
   const afterTool = (toolId: string) => {
     const decided = asks.filter((a) => a.tool_use_id === toolId && a.status !== "pending");
@@ -150,12 +147,7 @@ export default function SkillRunPanel({
       <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap", mb: 0.5 }}>
         {heading && <Typography variant="subtitle2" component={headingLevel} id={`${testId}-title`}>{texts.title}</Typography>}
         {heading && run !== null && (
-          <StateBadge
-            state={waiting ? "waiting" : RUN_STATE[run.status]}
-            label={waiting ? t("setup.runs.waitingForYou") : t(`setup.runs.status.${run.status}`)}
-            size="small"
-            testId={`${testId}-status`}
-          />
+          <StateBadge state={runBadge(run, t).state} label={runBadge(run, t).label} size="small" testId={`${testId}-status`} />
         )}
         <Box sx={{ flexGrow: 1 }} />
         {offers.cancel && (
@@ -214,6 +206,15 @@ export default function SkillRunPanel({
             {" · "}<RunProfileText run={run} testId={`${testId}-profile`} />
             <RunCostLine run={run} testId={`${testId}-cost`} />
           </Typography>
+          <RunActivityLine run={run} testId={`${testId}-activity`} />
+          <RunScheduled run={run} testId={`${testId}-scheduled`} />
+          <RunLimitNotice
+            run={run}
+            canResume={!readOnly && !live && run.resumable === true}
+            disabled={off}
+            onResume={() => void resume().then(onChanged)}
+            testId={`${testId}-limit`}
+          />
           {run.revises !== null && (
             <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
               <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
@@ -241,7 +242,7 @@ export default function SkillRunPanel({
               <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
             </Typography>
           )}
-          {run.error !== "" && run.status !== "cancelled" && (
+          {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && (
             <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${testId}-error`}>
               <span dir="auto">{run.error}</span>
             </InlineAlert>

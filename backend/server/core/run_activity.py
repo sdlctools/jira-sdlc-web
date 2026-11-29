@@ -1,0 +1,219 @@
+"""A run's activity while it runs, and how it stopped on the usage limit (JSW-47).
+
+**Activity, live.** Nothing in Python sees a run's stream lines as they arrive: ``claude -p`` writes them straight
+into ``runs/setup-<id>/stream.jsonl`` (``setup_runs._run_claimed``). So on each heartbeat (every ``HEARTBEAT_S``, which
+is also the throttle) ``Tail.update`` reads the bytes added since its last offset, up to the last complete line, and
+keeps on the row what the stream last showed (``Run.activity``):
+
+| key | what |
+| -- | -- |
+| ``at`` | when the stream last grew: the file's mtime when new lines arrived (also ``Run.last_line_at``) |
+| ``tool`` | the main session's last tool call, short: its name and its ``input.description`` ("Bash: Run the suite"), else its name |
+| ``turns`` | the main session's requests so far (an assistant message, once per message id) |
+| ``context`` | the last request's whole prompt (``run_costs.context``); null before any request |
+| ``cost_usd`` | this run's own tokens at the run model's prices (``run_costs.tokens_cost``); null without prices, never 0 |
+
+Parsed as ``run_costs.read_usage`` does: assistant events only, a sub-agent's lines (``parent_tool_use_id``) left out.
+Only a tool's name and its description leave the stream: no transcript text is copied onto the row or into events.
+An update that changed something emits ``run.activity`` (``setup_run.activity``), hidden from the outbox's readers
+unless they ask (``include=activity``, ``core.events``): it is a heartbeat, one per beat per live run at most.
+
+**Quiet** (``quiet_min``): a running run whose stream showed no line for ``JSW_RUN_QUIET_MIN`` minutes, and isn't
+waiting on a card (``asks.run_waiting``: waiting on you is not quiet). It reads ``last_line_at`` (else ``started``),
+never ``heartbeat_at``: ``core.liveness`` owns "lost" (no beat), and a quiet run still beats: it is alive.
+
+**A usage-limit stop** (``limit_stop``): the run's result is a 429 (``api_error_status``, or ``api_error_type``
+``rate_limit_error``) after a ``rate_limit_event`` whose ``rate_limit_info.status`` is ``rejected`` (an
+``allowed_warning`` doesn't count). The window is its ``rateLimitType``, the reset its ``resetsAt`` (epoch seconds),
+never the result's text.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from datetime import datetime, timedelta, timezone as dt_timezone
+from pathlib import Path
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from . import run_costs
+from .events import emit
+from .models import Run
+
+log = logging.getLogger(__name__)
+
+TOOL_MAX = 200  # a tool's short form, at most
+READ_MAX = 8 * 1024 * 1024  # one beat reads at most this much of the stream (a huge tool result waits for the next)
+
+
+def tool_line(block: dict) -> str:
+    """A ``tool_use`` block in short form: ``<name>: <input.description>``, else its name."""
+    name = str(block.get("name") or "").strip() or "a tool"
+    given = block.get("input") if isinstance(block.get("input"), dict) else {}
+    description = " ".join(str(given.get("description") or "").split())
+    text = f"{name}: {description}" if description else name
+    return text if len(text) <= TOOL_MAX else text[: TOOL_MAX - 1] + "…"
+
+
+class Tail:
+    """A live run's stream, read a beat at a time from where the last read ended."""
+
+    def __init__(self, path: Path, model: str = ""):
+        self.path, self.model = Path(path), model
+        self.offset = 0
+        self.messages: dict[str, dict] = {}  # message id -> {model, usage}, the main session's
+        self.tool = ""
+        self.at: datetime | None = None
+        self.shown: dict = {}
+
+    def read(self) -> bool:
+        """Read the lines added since the last read; whether any arrived."""
+        try:
+            size = os.path.getsize(self.path)
+            if size <= self.offset:
+                return False
+            with open(self.path, "rb") as f:
+                f.seek(self.offset)
+                data = f.read(min(size - self.offset, READ_MAX))
+            mtime = os.path.getmtime(self.path)
+        except OSError:
+            return False
+        end = data.rfind(b"\n") + 1  # a half-written last line waits for the next read
+        if end == 0:
+            if len(data) < READ_MAX:
+                return False
+            end = len(data)  # one line longer than a read: skipped, never re-read forever
+        self.offset += end
+        for raw in data[:end].splitlines():
+            self._line(raw)
+        self.at = datetime.fromtimestamp(mtime, tz=dt_timezone.utc)
+        return True
+
+    def _line(self, raw: bytes) -> None:
+        if b'"assistant"' not in raw:
+            return
+        try:
+            event = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return
+        if not isinstance(event, dict) or event.get("type") != "assistant" or event.get("parent_tool_use_id"):
+            return
+        message = event.get("message") if isinstance(event.get("message"), dict) else {}
+        key = str(message.get("id") or f"line-{len(self.messages)}")
+        seen = self.messages.setdefault(key, {"model": message.get("model") or ""})
+        if isinstance(message.get("usage"), dict):  # the message's events repeat it, the last the fullest
+            seen["usage"] = run_costs._usage(message["usage"])
+        for block in message.get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                self.tool = tool_line(block)
+
+    def activity(self, prices: dict | None = None) -> dict:
+        """What the stream showed so far (the module's table)."""
+        requests = [m for m in self.messages.values() if "usage" in m]
+        totals: dict[str, dict] = {}
+        for m in requests:
+            into = totals.setdefault(m["model"] or self.model or "unknown", dict.fromkeys(run_costs.FIELDS, 0))
+            for k in run_costs.FIELDS:
+                into[k] += m["usage"][k]
+        return {
+            "at": self.at.isoformat() if self.at else None,
+            "tool": self.tool,
+            "turns": len(requests),
+            "context": run_costs.context(requests[-1]["usage"]) if requests else None,
+            "cost_usd": run_costs.tokens_cost({"totals": totals}, prices) if totals else None,
+        }
+
+    def update(self, run: Run) -> bool:
+        """One beat: read what arrived; when what the row shows changed, keep it and emit ``run.activity``. Never
+        raises (a beat must go on); whether it emitted."""
+        from .setup_runs import event
+
+        try:
+            if not self.read():
+                return False
+            shown = self.activity()
+            if shown == self.shown:
+                return False
+            with transaction.atomic():
+                if not Run.objects.filter(pk=run.pk, status="running").update(activity=shown, last_line_at=self.at):
+                    return False
+                emit(event(run, "activity"), run, shown)
+            self.shown = shown
+            return True
+        except Exception:  # noqa: BLE001 - the heartbeat is what keeps the run alive
+            log.exception("run %s: reading its activity failed", run.pk)
+            return False
+
+
+def quiet_min(run: Run, *, waiting: bool | None = None, now: datetime | None = None) -> int | None:
+    """Minutes the running ``run``'s stream has been quiet, once that reaches ``JSW_RUN_QUIET_MIN``; None while it
+    isn't quiet, isn't running, or waits on a card (``waiting``: asked when not given)."""
+    if run.status != "running":
+        return None
+    since = run.last_line_at or run.started
+    if since is None:
+        return None
+    quiet = (now or timezone.now()) - since
+    if quiet < timedelta(minutes=settings.JSW_RUN_QUIET_MIN):
+        return None
+    if waiting is None:
+        from .asks import run_waiting
+
+        waiting = run_waiting(run.pk)
+    return None if waiting else int(quiet.total_seconds() // 60)
+
+
+# --- the usage limit -------------------------------------------------------------------------------------------------
+
+
+def _rejected(event: dict) -> dict | None:
+    info = event.get("rate_limit_info") if isinstance(event.get("rate_limit_info"), dict) else {}
+    return info if info.get("status") == "rejected" else None
+
+
+def is_429(final: dict | None) -> bool:
+    """The run's result is the API's usage-limit refusal."""
+    if not isinstance(final, dict) or not final.get("is_error"):
+        return False
+    return final.get("api_error_status") == 429 or final.get("api_error_type") == "rate_limit_error"
+
+
+def limit_stop(stream: Path, final: dict | None) -> dict | None:
+    """``{window, resets_at}`` when the run stopped on the usage limit (the module's rule), else None. ``resets_at``
+    is an aware datetime, or None when the event gave no ``resetsAt``."""
+    if not is_429(final):
+        return None
+    last = None
+    try:
+        with open(stream, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "rate_limit_event" not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "rate_limit_event":
+                    last = _rejected(event)  # the last one counts: an earlier rejection the run got past doesn't
+    except OSError:
+        return None
+    if last is None:
+        return None
+    resets = last.get("resetsAt")
+    try:
+        at = datetime.fromtimestamp(int(resets), tz=dt_timezone.utc) if resets not in (None, "") else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        at = None
+    window = str(last.get("rateLimitType") or "")[:20]
+    return {"window": window, "resets_at": at}
+
+
+def limit_payload(run: Run) -> dict | None:
+    """The run's limit stop as its JSON says it: ``{window, resets_at}``, or None."""
+    if run.outcome != "limit_stopped":
+        return None
+    return {"window": run.limit_window, "resets_at": run.limit_resets_at}

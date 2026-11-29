@@ -15,19 +15,20 @@ import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-syst
 import { TextInputField } from "../../design-system/components/forms";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
+import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
+import { runBadge } from "./runActivityState";
 import RunProfileField, { RunCostLine, RunProfileText } from "./RunProfileField";
 import SurveyDocument from "./SurveyDocument";
 import { isLive, useSetupRun } from "./useSetupRun";
 
-const RUN: Record<SetupRun["status"], StateBadgeState> = {
-  queued: "waiting", running: "running", done: "done", failed: "failed", cancelled: "cancelled",
-};
 const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   written: "done", untried: "waiting", skipped: "done", not_written: "waiting",
   // A reviewer's verdicts (slice 6c): never a Setup step's outcome.
   approved: "done", changes_requested: "failed",
   // The executor in resolve mode (JSW-33): never a Setup step's outcome either.
   resolved: "done", not_resolved: "failed",
+  // JSW-47: stopped on the usage limit, an interruption (the run's panel offers its resume).
+  limit_stopped: "waiting",
 };
 
 type Props = { slug: string; initial: SetupRuns; staff: boolean; check: StatusCheck | null };
@@ -76,8 +77,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
   const [profile, setProfile] = useState<number | null>(null);
   const [revising, setRevising] = useState(false);
   const [changes, setChanges] = useState("");
-  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, slug } = follow;
-  const waiting = run !== null && run.status === "running" && run.waiting > 0;
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, slug } = follow;
   // A decided question or permission is drawn under the tool call that raised it.
   const placed = useMemo(() => new Set(entries.flatMap((e) => (e.kind === "tool" && e.id !== "" ? [e.id] : []))), [entries]);
   const afterTool = (toolId: string) => {
@@ -97,13 +97,9 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
       <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap", mb: 0.5 }}>
         <Typography variant="subtitle1" component="h3" id={`${id}-title`} sx={{ fontWeight: 600 }}>{t(`setup.runs.${kind}.title`)}</Typography>
         {run !== null && (
-          <StateBadge
-            state={waiting ? "waiting" : RUN[run.status]}
-            label={waiting ? t("setup.runs.waitingForYou") : t(`setup.runs.status.${run.status}`)}
-            testId={`${id}-status`}
-          />
+          <StateBadge state={runBadge(run, t).state} label={runBadge(run, t).label} testId={`${id}-status`} />
         )}
-        {run !== null && run.outcome !== "" && (
+        {run !== null && run.outcome !== "" && run.outcome !== "limit_stopped" && (
           <StateBadge state={OUTCOME[run.outcome]} label={t(`setup.runs.outcome.${run.outcome}`)} variant="text" testId={`${id}-outcome`} />
         )}
         <Box sx={{ flexGrow: 1 }} />
@@ -148,6 +144,9 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
             {" · "}<RunProfileText run={run} testId={`${id}-profile`} />
             <RunCostLine run={run} testId={`${id}-cost`} />
           </Typography>
+          <RunActivityLine run={run} testId={`${id}-activity`} />
+          <RunScheduled run={run} testId={`${id}-scheduled`} />
+          <RunLimitNotice run={run} canResume={!live && run.resumable === true} disabled={!staff || busy} onResume={() => void resume()} testId={`${id}-limit`} />
           {run.revises !== null && (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${id}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
           )}
@@ -171,7 +170,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <span dir="ltr">{run.marker}</span>
             </InlineAlert>
           )}
-          {run.error !== "" && run.status !== "cancelled" && (
+          {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && (
             <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${id}-error`}>
               <span dir="auto">{run.error}</span>
             </InlineAlert>

@@ -156,7 +156,7 @@ export type SetupRun = {
   session_id: string;
   exit_code: number | null;
   /** What the skill's last line reported: its document or stack written, written but its trial not run, skipped, or not. */
-  outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved";
+  outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved" | "limit_stopped";
   marker: string;
   pr_url: string;
   cost_usd: number | null;
@@ -195,7 +195,36 @@ export type SetupRun = {
   cache_missed: boolean | null;
   /** Resume or start fresh: what each would cost (a finished executor or reviewer run with a session); null otherwise. */
   followup: Followup | null;
+  /** JSW-47: what its stream last showed (`{}` before its first line), updated live by `run.activity`. */
+  activity?: RunActivity | Record<string, never>;
+  /** When its stream last grew; null before its first line. */
+  last_line_at?: string | null;
+  /** A running run's stream quiet for the threshold: how many minutes (null otherwise, and while it waits on a card). */
+  quiet_min?: number | null;
+  /** The threshold, minutes (`JSW_RUN_QUIET_MIN`). */
+  quiet_after_min?: number;
+  /** It stopped on the usage limit (`outcome` `limit_stopped`): the window and when it resets; null otherwise. */
+  limit?: RunLimit | null;
+  /** It stopped on the usage limit and can be resumed after the reset. */
+  resumable?: boolean;
+  /** A queued resume waits for the reset: not started before this time. */
+  not_before?: string | null;
+  /** It resumes a run stopped on the usage limit. */
+  limit_resume?: boolean;
 };
+
+/** A run's activity (`run.activity`, JSW-47): only its last tool's name and description, never transcript text. */
+export type RunActivity = {
+  at: string | null;
+  tool: string;
+  turns: number;
+  /** The last request's whole prompt, tokens; null = unmeasured. */
+  context: number | null;
+  /** Its tokens at its model's prices; null = no prices (unknown, never 0). */
+  cost_usd: number | null;
+};
+
+export type RunLimit = { window: string; resets_at: string | null };
 
 export type AllowedTool = { rule: string; source: "fixed" | "project" | "issue" | "run"; id: number | null };
 
@@ -369,6 +398,9 @@ export const reviseRun = (slug: string, id: number, note: string) =>
 
 export const answerAsk = (slug: string, runId: number, askId: number, decision: AskDecision) =>
   apiRequest<RunAsk>(at(slug, `runs/${runId}/asks/${askId}/answer/`), send("POST", decision));
+
+/** Resume after the reset (JSW-47): at once when the window has reset, else queued not before it. */
+export const resumeRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/resume/`), send("POST", {}));
 
 export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/cancel/`), send("POST"));
 

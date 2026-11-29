@@ -244,7 +244,11 @@ def setup_queue(context: SensorEvaluationContext):
                 run_key=f"{SETUP_ACTION_KEY}{action_id}", job_name="setup_action",
                 run_config={"ops": {"run_setup_action": {"config": {"action_id": action_id}}}},
             )
-        queued = Run.objects.filter(status="queued").order_by("id")
+        # A resume after the usage limit's reset waits for it (JSW-47): never requested before its not-before time.
+        from django.utils import timezone
+
+        queued = (Run.objects.filter(status="queued")
+                  .filter(Q(not_before__isnull=True) | Q(not_before__lte=timezone.now())).order_by("id"))
         for run_id, checkout, repo in queued.values_list("id", "checkout_path", "project__repo_path"):
             yield setup_run_request(run_id, checkout or repo)
         for op_id, instance_id in InstanceOp.objects.filter(status="queued").order_by("id").values_list("id", "instance_id"):
