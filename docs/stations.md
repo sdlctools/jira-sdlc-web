@@ -1,0 +1,87 @@
+# Stations (N0, JSW-45): a hub reading another machine over the LAN
+
+A **station** is one entry point URL and a token, whatever is behind it. A PC running this app is a `pc` station; the
+hub (the machine whose Settings → Stations you use) is a station too, and lists itself first. Each station owns its own
+rows: the hub reads it, and from N1 on (JSW-46) keeps read-only copies of its runs, cards and events, pulled by cursor.
+Acting on a station's run is a command to that station (N3, later). There is no shared database.
+
+## The front door: nothing anonymous off loopback
+
+The app trusts loopback only. `core/front_door.py` (a middleware, after Django's authentication) decides every
+request, for every URL (the API, the plain views such as `runs/<id>/` and the streams, `status/*`, `admin/`,
+`api/schema/`, `api/docs/`):
+
+| the request's `REMOTE_ADDR` | needs |
+| -- | -- |
+| loopback: `127.0.0.0/8`, `::1` (an IPv4-mapped `::ffff:127.x` too) | nothing more than before: the app behaves as it always has |
+| anything else, or none | a live bearer token (`Authorization: Bearer <token>`, an agent session's) or a staff session; else **401** `{"error": reason}` |
+
+Only `REMOTE_ADDR` counts: `X-Forwarded-For` and every other header are ignored. Two paths stay open off loopback
+without either, both throttled (`login`, 10/min): `POST /api/v1/agent/exchange/` (the hub trades a start code there)
+and `POST /api/v1/auth/login/` (a staff session is accepted, so its login is reachable; a 401 from the front door
+carries the CSRF cookie, so the login can follow it). A revoked or expired token is a 401, as everywhere.
+
+## The station's side: the LAN bind
+
+Off by default. On the station, in its own `backend/.env.local` (never committed; the example file has it commented
+out):
+
+```bash
+JSW_LAN_BIND=10.0.0.3   # one of this machine's own addresses
+```
+
+Then `./stack restart api` (or `./stack start`). The main app's API also listens on `10.0.0.3:8590`: a second
+`runserver` of the same code, the service `api-lan`, started, stopped and restarted with the api. Dagster, the
+frontend, Postgres and every instance stay on loopback. `./stack start` refuses an address that isn't one of the
+machine's own, a wildcard (`0.0.0.0`, `::`) or loopback. `./stack status` says `LAN bind: on` and the address, or
+`off`; `./stack logs api-lan` is its log. Its wait at a start expects the front door's **401** from the machine's own
+LAN address (that call isn't from loopback): a 200 there would mean the door is open, and the start fails.
+
+To switch it off, remove the line and `./stack restart api`: the listener is stopped.
+
+### The firewall rule is yours
+
+The app doesn't touch the firewall. Limit the API port to the hub yourself, on the station, for example with `ufw`
+(the hub at `10.0.0.2`):
+
+```bash
+sudo ufw allow from 10.0.0.2 to any port 8590 proto tcp
+sudo ufw deny 8590/tcp    # everyone else (ufw denies by default when enabled; this says it)
+sudo ufw status numbered
+```
+
+With `nftables` or `iptables`, the same idea: accept TCP to the API port from the hub's address only. The front door
+still refuses anything without a token; the rule keeps the port from being probed at all.
+
+## Pairing
+
+1. **On the station**, Settings → Agents → New start code, role **Station**: scopes `read` and `sync` only (`command`
+   comes with N3), no lane, never the lead seat; 12 h by default, 168 h (7 days) at most. Its start code is shown
+   once, works once, for ten minutes.
+2. **On the hub**, Settings → Stations → Add a station: a name (`pc2`: the agents' label rules), a kind (`pc`; cluster
+   and service are listed, not offered yet), the entry point (`http://10.0.0.3:8590`) and the code.
+3. The hub trades the code at the station's `POST agent/exchange/`, refuses any session that isn't a station's, and
+   keeps the token **write-only**: `0600` in a `0700` `<config>/jira-sdlc/stations/` (`$XDG_CONFIG_HOME`, else
+   `~/.config`), one `<name>.json` per station. An instance (JSW-29) keeps its own in its home's `stations/`, never the
+   main app's. The token is never in the database, an API answer, an event, a log line or the UI.
+
+## What the hub shows and checks
+
+Each row, checked on demand (Check) and every 15 minutes (with the `sync_instances` job): the handshake
+(`GET status/version/`, `{api, events}`, as `jsw` checks it), refused on a mismatch with its reason on the row;
+health (`status/health/`: `ok`, `down`, `refused` when its token is); last seen (the last call it answered); the
+token's expiry (from the station's `agent/me/`), with **expires soon** (under a quarter of its life, at least an hour, at most half of it)
+and **expired: re-pair**; its live runs (`active/`'s `live_runs`, the station's own count). Every call carries the
+token, and goes to the station directly (no proxy).
+
+Actions: **Re-pair** (a new station session's code: the token file replaced, the row kept) and **Remove** (the row
+and the token file; the session on the station stays until it is revoked there). Events: `station.added`,
+`station.repaired`, `station.removed`, `station.checked` ([events.md](events.md)), none with a code or a token.
+
+| endpoint (hub) | who |
+| -- | -- |
+| `GET stations/` | a read: the hub first, then each station |
+| `POST stations/` `{name, kind, url, code}` | staff |
+| `POST stations/<id>/repair/` `{code}` | staff |
+| `POST stations/<id>/check/` | staff, or an agent with `sync` |
+| `DELETE stations/<id>/` | staff |
