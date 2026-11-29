@@ -71,6 +71,18 @@ describe("Settings → Lead", () => {
     await expectNoAxeViolations(screen.getByTestId("lead-tab"));
   });
 
+  it("says why a lead has no lead before it: none was live when it started (after a revoke, or the first)", async () => {
+    signIn(true);
+    vi.mocked(api.getLeadView).mockResolvedValue(view({ lead: lead({ previous: null }),
+      past: [lead({ ...past, state: "revoked", ended_how: "revoked", revoked_by: "s", next: null })] }));
+    renderApp("/settings/lead");
+    expect(await screen.findByTestId("lead-live-previous")).toHaveTextContent("Nobody: no lead was live when it started (it is the first, or the one before it was revoked).");
+    const table = screen.getByRole("table", { name: "Past lead conversations" });
+    expect(await within(table).findByText("Revoked by s")).toBeInTheDocument();
+    expect(within(table).getByText("after — · before —")).toBeInTheDocument();
+    expect(screen.getByTestId("lead-past")).toHaveTextContent("a lead that was revoked has no lead after it, and the next one made has none before it");
+  });
+
   it("is staff only", async () => {
     signIn(false);
     renderApp("/settings/lead");

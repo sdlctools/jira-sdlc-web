@@ -183,7 +183,9 @@ export default function LeadTab() {
                 <Box component="dt" sx={{ color: "text.secondary" }}>{t("settings.lead.fields.started")}</Box>
                 <Box component="dd" sx={{ m: 0 }}>{when(lead.exchanged_at)}</Box>
                 <Box component="dt" sx={{ color: "text.secondary" }}>{t("settings.lead.fields.previous")}</Box>
-                <Box component="dd" dir="ltr" sx={{ m: 0 }} data-testid="lead-live-previous">{lead.previous?.label ?? "—"}</Box>
+                <Box component="dd" sx={{ m: 0 }} data-testid="lead-live-previous">
+                  {lead.previous === null ? t("settings.lead.noPrevious") : <span dir="ltr">{lead.previous.label}</span>}
+                </Box>
                 <Box component="dt" sx={{ color: "text.secondary" }}>{t("settings.lead.fields.lastCall")}</Box>
                 <Box component="dd" sx={{ m: 0 }}>
                   {lead.last_call_at === null ? "—" : <>{when(lead.last_call_at)}{" · "}<Box component="span" dir="ltr" sx={{ fontFamily: "monospace", overflowWrap: "anywhere" }}>{lead.last_call}</Box></>}
