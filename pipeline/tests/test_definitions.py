@@ -7,6 +7,7 @@ from dagster._utils.tags import TagConcurrencyLimitsCounter
 
 from pipeline.definitions import defs
 from pipeline.sync import liveness, liveness_every_minute
+from pipeline.stations import STATION_TAG, held_stations, station_sync, station_sync_request
 from pipeline.setup import (
     CHECKOUT_TAG,
     INSTANCE_OP_KEY,
@@ -26,7 +27,7 @@ from pipeline.setup import (
 COORDINATOR = yaml.safe_load((Path(__file__).resolve().parents[1] / "dagster.yaml").read_text())["run_coordinator"]
 LIMITS = COORDINATOR["config"]["tag_concurrency_limits"]
 JOBS = {j.name: j for j in defs.resolve_all_job_defs()}
-OWN_SLOTS = ("setup-run", "instance-op", "landing")  # limited by jsw/checkout, jsw/instance, jsw/project
+OWN_SLOTS = ("setup-run", "instance-op", "landing", "station-sync")  # jsw/checkout, jsw/instance, jsw/project, jsw/station
 
 
 def test_every_sync_job_and_the_liveness_sweep_are_scheduled_and_running_by_default():
@@ -52,15 +53,17 @@ def test_the_liveness_sweep_never_piles_up_and_stays_outside_the_skill_runs_cap(
 
 
 def test_every_other_kind_runs_one_at_a_time_and_skill_runs_have_a_machine_cap():
-    one_each = {lim["value"]: lim["limit"] for lim in LIMITS if lim["key"] == "jsw/kind" and lim["value"] != "setup-run"}
+    one_each = {lim["value"]: lim["limit"] for lim in LIMITS
+                if lim["key"] == "jsw/kind" and lim["value"] not in ("setup-run", "station-sync")}
     kinds = {job.tags["jsw/kind"] for name, job in JOBS.items() if not name.startswith("__")}
     assert kinds - set(OWN_SLOTS) == set(one_each) and set(one_each.values()) == {1}
     # No per-value limit on jsw/kind: it would hold the skill runs and the ops to one too.
     assert not any(lim["key"] == "jsw/kind" and isinstance(lim.get("value"), dict) for lim in LIMITS)
     assert {"key": "jsw/kind", "value": "setup-run", "limit": 10} in LIMITS
     per_value = {lim["key"]: lim["limit"] for lim in LIMITS if isinstance(lim.get("value"), dict)}
-    assert per_value == {CHECKOUT_TAG: 1, INSTANCE_TAG: 1, PROJECT_TAG: 1}
-    assert COORDINATOR["config"]["max_concurrent_runs"] >= 10 + len(one_each)
+    assert per_value == {CHECKOUT_TAG: 1, INSTANCE_TAG: 1, PROJECT_TAG: 1, STATION_TAG: 1}
+    assert {"key": "jsw/kind", "value": "station-sync", "limit": 5} in LIMITS
+    assert COORDINATOR["config"]["max_concurrent_runs"] >= 10 + len(one_each) + 5
 
 
 def test_the_sensor_tags_a_run_with_its_checkout_and_an_op_with_its_instance():
@@ -125,3 +128,28 @@ def test_held_ids_are_the_rows_whose_run_dagster_holds_unfinished():
     assert held_ids(instance, "setup_run", SETUP_RUN_KEY) == [5]
     assert held_ids(instance, "instance_op", INSTANCE_OP_KEY) == [9]
     assert held_ids(instance, "landing", LANDING_KEY) == [4]
+
+
+def test_a_stations_pull_runs_one_at_a_time_beside_the_other_stations_and_the_skill_runs():
+    """JSW-46: one pull per station (jsw/station), 5 at most, never in a skill run's slot; each launch its own key."""
+    first = _run(station_sync, station_sync_request(3, 1000.0))
+    assert station_sync_request(3, 1000.0).run_key == "station-sync-3-1000000"
+    assert station_sync_request(3, 1001.0).run_key != station_sync_request(3, 1000.0).run_key
+    assert station_sync_request(3, 1000.0).run_config == {"ops": {"pull_station": {"config": {"station_id": 3}}}}
+    assert _blocked([first], _run(station_sync, station_sync_request(3, 1002.0)))
+    assert not _blocked([first], _run(station_sync, station_sync_request(4, 1002.0)))
+    five = [_run(station_sync, station_sync_request(i, 1.0)) for i in range(5)]
+    assert _blocked(five, _run(station_sync, station_sync_request(9, 1.0)))
+    ten = [_run(setup_run, setup_run_request(i, f"/w/{i}")) for i in range(10)]
+    assert not _blocked(ten, first)
+
+
+def test_held_stations_are_the_ones_whose_pull_dagster_holds_unfinished():
+    instance = DagsterInstance.ephemeral()
+    for station_id in (1, 2):
+        request = station_sync_request(station_id, 1.0)
+        run = instance.create_run_for_job(job_def=station_sync, run_config=request.run_config,
+                                          tags={**request.tags, "dagster/run_key": request.run_key})
+        if station_id == 2:
+            instance.report_run_failed(run)
+    assert held_stations(instance) == {1}

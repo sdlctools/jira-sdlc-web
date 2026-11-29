@@ -13,6 +13,8 @@ from .models import (
     Project,
     SessionCost,
     SetupAction,
+    StationEvent,
+    StationRun,
     StatusCheck,
     Worktree,
 )
@@ -54,6 +56,21 @@ class ConversationAdmin(ReadOnly):
     list_display = ["session_id", "project", "provider", "skill", "issue_key", "first_ts", "skill_turns"]
     list_filter = ["project", "provider", "skill", "provenance"]
     search_fields = ["session_id", "issue_key"]
+
+
+# A station's copies (JSW-46): read only, as the read model; only the station sync writes them.
+@admin.register(StationRun)
+class StationRunAdmin(ReadOnly):
+    list_display = ["station", "origin_id", "kind", "issue_key", "status", "outcome", "copied_at"]
+    list_filter = ["station", "kind", "status"]
+    search_fields = ["issue_key"]
+
+
+@admin.register(StationEvent)
+class StationEventAdmin(ReadOnly):
+    list_display = ["station", "origin_id", "type", "issue_key", "created"]
+    list_filter = ["station"]
+    search_fields = ["type", "issue_key"]
 
 
 for model in (Branch, Worktree, SessionCost, ImportRun, Event, MuseSessionFile, StatusCheck, SetupAction):

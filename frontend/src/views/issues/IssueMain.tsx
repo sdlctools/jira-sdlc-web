@@ -43,6 +43,8 @@ import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
+import StationRuns from "../shared/StationRuns";
+import { stationWaiting } from "../shared/stationWaiting";
 import { IssueTimelineTab } from "./Timeline";
 
 const TABS = ["overview", "description", "assigner", "executor", "reviewer", "stack", "landing", "timeline", "conversations"] as const;
@@ -64,7 +66,8 @@ const asInstance = (i: IssueInstance): Instance => ({ ...i, behind: i.behind ?? 
  * write goes through the project's own endpoints; without an instance the actions that need one are off, and say why.
  * A wiped or gone instance (JSW-26) is listed after the live one, its Stack tab its record, read only.
  * The issue's events make it read again; while something is going and the event stream is down, it asks every few
- * seconds.
+ * seconds. Other stations' runs of the issue (JSW-46) show under the hub's own in each role's tab, read only with their
+ * station's badge ("answer on pc2" for an open card there), copied as their stations' outboxes move.
  */
 export default function IssueMain() {
   const { t, i18n } = useTranslation();
@@ -86,7 +89,8 @@ export default function IssueMain() {
   // is down and something of the issue is going.
   const slugOfWork = work?.project.slug;
   useEventRefresh(
-    (event) => event.issue_key === key || (event.type === "instances.refreshed" && event.project_slug === slugOfWork),
+    (event) => event.issue_key === key || event.type === "station.pull_state"
+      || (event.type === "instances.refreshed" && event.project_slug === slugOfWork),
     () => void read(picked),
     { active: polling, fallbackMs: ISSUE_POLL_MS },
   );
@@ -108,6 +112,9 @@ export default function IssueMain() {
   const slug = work.project.slug;
   const summary = work.issue?.summary ?? "";
   const noInstance = workable === null ? t("issue.noInstance") : "";
+  const stationRuns = work.station_runs ?? [];
+  const ofKind = (kind: string) => stationRuns.filter((r) => r.kind === kind);
+  const remoteWaiting = stationRuns.find(stationWaiting);
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2, minHeight: 0 }}>
@@ -126,6 +133,9 @@ export default function IssueMain() {
                 label={work.live === "waiting" ? t(`issue.waitingOn.${work.waiting_on || "ask"}`) : t("issue.live.running")}
                 testId="issue-live"
               />
+            )}
+            {remoteWaiting !== undefined && (
+              <StateBadge state="waiting" label={t("issue.waitingOn.station", { station: remoteWaiting.station.name })} testId="issue-station-waiting" />
             )}
             {/* The pause shows as the live badge ("Paused: merge conflict"); the other issues it conflicts with beside it. */}
             {workable !== null && workable.merge !== undefined && (
@@ -151,6 +161,7 @@ export default function IssueMain() {
       {current === "overview" && <OverviewTab work={work} when={when} />}
       {current === "description" && <IssueReviewPanel key={`${slug}:${key}`} slug={slug} issueKey={key} />}
       {current === "assigner" && <AssignerTab work={work} staff={staff} onChanged={reload} />}
+      {current === "assigner" && <StationRuns runs={ofKind("assigner")} testId="issue-assigner-stations" />}
       {current === "executor" && (
         <RunsTab
           runs={work.runs.executor}
@@ -173,6 +184,7 @@ export default function IssueMain() {
           )}
         />
       )}
+      {current === "executor" && <StationRuns runs={ofKind("executor")} testId="issue-executor-stations" />}
       {current === "reviewer" && (
         <RunsTab
           runs={work.runs.reviewer}
@@ -195,6 +207,7 @@ export default function IssueMain() {
           )}
         />
       )}
+      {current === "reviewer" && <StationRuns runs={ofKind("reviewer")} testId="issue-reviewer-stations" />}
       {current === "stack" && (
         <Box data-testid="issue-stack">
           {shown === null ? (

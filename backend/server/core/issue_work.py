@@ -17,13 +17,18 @@ waiting on you (a run's question or permission, an issue paused by a merge confl
 not merged yet: no landing of it done, and ``repos.sh gate`` not read as merged since), running, the rest, and the
 quiet ones: no stack and no run, nothing going (an old worktree whose issue never left review), which the page folds
 away (JSW-25).
+
+**A station's work** (JSW-46, ``core.station_copies``): the issue view lists every station's copied runs of the issue
+(``station_runs``, read only, each with its station's badge), and Active adds a row per station issue (``station`` is
+its badge; the hub's own rows say ``station: null``), shown while a copied run is live and for a day after the latest
+ended, unless the issue is Done here. An open card on a station's run is ``waiting_on: "station"``: answered there.
 """
 
 import re
 
 from django.db.models import Count, Q, Sum
 
-from . import instance_guard
+from . import instance_guard, station_copies
 from .conflicts import summary as conflict_summary
 from .landing import landing_payload
 from .landing import paused as landing_paused
@@ -104,11 +109,24 @@ def _where(shown: Instance | None, runs: list[Run], landings: list[Landing]) -> 
     return {"branch": "", "worktree": latest.checkout_path if latest is not None else ""}
 
 
+def _station_only(key: str, station_runs: list[dict]) -> dict | None:
+    """An issue only a station's copies name: their runs, nothing of this hub's own."""
+    project = station_copies.project_of(key)
+    if project is None or not station_runs:
+        return None
+    return {"key": key, "project": project, "issue": None, "done_status": "", "done": False, "subtasks": [],
+            "instances": [], "shown": None, "runs": {"assigner": [], **{k: [] for k in WORKTREE_KINDS}},
+            "landings": [], "conversations": [], "where": {"branch": "", "worktree": ""}, "prs": [],
+            "cost": {"usd": None, "measured": 0, "runs": 0}, "read_only": "", "station_runs": station_runs,
+            "live": "", "waiting_on": "", "running": False}
+
+
 def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     """Everything the issue view shows, in one read; ``None`` when nothing here names the issue."""
+    station_runs = station_copies.issue_runs(key)
     project = project_of(key)
     if project is None:
-        return None
+        return _station_only(key, station_runs)
     issue = JiraIssue.objects.filter(project=project, key=key).prefetch_related("status_changes").first()
     instances = list(project.instances.filter(issue_key=key).order_by("-created", "-pk"))
     instances.sort(key=lambda i: i.retired)  # the live one first, then the wiped and gone ones, newest first (JSW-26)
@@ -120,7 +138,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     conversations = list(Conversation.objects.filter(project=project, issue_key=key)
                          .select_related("project", "claudeconversation", "museconversation").order_by("-first_ts"))
     if issue is None and not (instances or assigner or landings or conversations or any(by_kind.values())):
-        return None
+        return _station_only(key, station_runs)
 
     done_of: dict = {}
     status = issue.status if issue is not None else ""
@@ -151,6 +169,8 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         "cost": {"usd": cost["usd"] if cost["measured"] else None, "measured": cost["measured"], "runs": cost["runs"]},
         # Why this app doesn't act on the issue ("" = it does): on an instance, every issue but its own worktree's (JSW-29).
         "read_only": instance_guard.issue_refusal(project, key),
+        # Every station's copied runs of the issue (JSW-46), newest first: read only, acted on at their station.
+        "station_runs": station_runs,
         **live_state(project, key, [i.pk for i in instances], done),
     }
 
@@ -195,12 +215,48 @@ def active_issues() -> dict:
             "read_only": instance_guard.issue_refusal(project, key),  # JSW-29
             "group": ("waiting" if state["waiting_on"] else "running" if state["running"]
                       else "quiet" if latest is None and (not own or own[0].state == "no_stack") else "rest"),
+            "station": None,  # this hub's own (JSW-46)
             **state,
         })
+    rows.extend(_station_rows(done_of))
     # Each group's most recently active first (its latest run), then by key.
     rows.sort(key=lambda r: r["key"])
-    rows.sort(key=lambda r: r["latest_run"]["created"].timestamp() if r["latest_run"] else 0, reverse=True)
+    rows.sort(key=lambda r: r["latest_run"]["created"].timestamp() if r["latest_run"] and r["latest_run"]["created"]
+              else 0, reverse=True)
     rows.sort(key=lambda r: GROUPS.index(r["group"]))
     # Every run queued or running, of any kind: what a hub shows as a station's live runs (JSW-45).
     return {"rows": rows, "live": any(r["live"] for r in rows),
             "live_runs": Run.objects.filter(status__in=LIVE).count()}
+
+
+def _station_rows(done_of: dict) -> list[dict]:
+    """Each station's issues in flight (JSW-46): one row per (station, issue), its latest copied run, read only."""
+    from django.utils import timezone
+
+    now = timezone.now()
+    groups = {k: v for k, v in station_copies.active_groups(now).items() if station_copies.in_flight(v, now)}
+    issues = {i.key: i for i in JiraIssue.objects.filter(key__in={key for _, key in groups})}
+    briefs: dict[int, dict] = {}
+    rows = []
+    for (station_id, key), copies in groups.items():
+        latest = copies[0]
+        project = latest.project
+        issue = issues.get(key) if project is not None and issues.get(key) is not None and issues[key].project_id == project.pk else None
+        status = issue.status if issue is not None else ""
+        state = station_copies.live_of(copies)
+        if status != "" and project is not None and status == done_status(project, done_of) and not state["running"]:
+            continue  # Done here, with nothing going on the station
+        brief = briefs.setdefault(station_id, station_copies.station_brief(latest.station, now))
+        rows.append({
+            "key": key,
+            "summary": issue.summary if issue is not None else "",
+            "project": ({"slug": project.slug, "name": project.name, "jira_key": project.jira_key} if project is not None
+                        else {"slug": latest.project_slug, "name": latest.project_slug, "jira_key": key.rsplit("-", 1)[0]}),
+            "status": status, "stack": None, "merge": None,
+            "latest_run": station_copies.latest_brief(latest),
+            "read_only": f"{brief['name']}'s work: act on it there",
+            "group": "waiting" if state["waiting_on"] else "running" if state["running"] else "rest",
+            "station": {**brief, "link": station_copies.link_of(latest, latest.station)},
+            **state,
+        })
+    return rows
