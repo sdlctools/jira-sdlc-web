@@ -19,6 +19,12 @@ less than half its session from the cache (run 60 read 13K of ~250K).
 session × the 1-hour write price; then each turn reads the context again and writes and outputs what this run's turns
 did on average. A fresh run starts at the skill's measured first request (~32K written, ~15K read) and ~8 turns of
 rediscovery from ~48K. The cache stays warm ``WARM_FOR`` after the last request; the badge is the panel's (§7).
+
+**A run's context window** (JSW-58, ``window_of``): once it ended, the window Claude Code reported in its final result
+(``modelUsage.<model>.contextWindow``, kept as ``Run.usage.context_window`` by ``reported_window``); else its model's
+row on Settings → Prices (``ModelPrice.context_window``, matched as ``price_of`` matches prices); else unknown (null),
+never a made-up size. ``share`` is the context out of it. ``summary`` is an ended run's numbers for its row: turns,
+the session's size, the window, and each model's token totals.
 """
 
 from __future__ import annotations
@@ -136,15 +142,82 @@ def usage_of(run: Run) -> dict:
 # --- prices --------------------------------------------------------------------------------------
 
 
+def _matched(model: str, rows: dict):
+    name = (model or "").strip()
+    return rows.get(name) or rows.get(re.sub(r"\[.*\]$", "", name))
+
+
 def price_of(model: str, prices: dict | None = None) -> dict | None:
     """The model's prices per MTok (``FIELDS``), or None. ``claude-opus-5-5[1m]`` is priced as ``claude-opus-5-5``."""
-    prices = prices if prices is not None else all_prices()
-    name = (model or "").strip()
-    return prices.get(name) or prices.get(re.sub(r"\[.*\]$", "", name))
+    return _matched(model, prices if prices is not None else all_prices())
 
 
 def all_prices() -> dict[str, dict]:
     return {p.model: {k: getattr(p, k) for k in FIELDS} for p in ModelPrice.objects.all()}
+
+
+# --- the context window (JSW-58) -----------------------------------------------------------------
+
+
+def all_windows() -> dict[str, int]:
+    """Each model's context window, as Settings → Prices has it (the models whose window is known)."""
+    return dict(ModelPrice.objects.exclude(context_window=None).values_list("model", "context_window"))
+
+
+def model_window(model: str, windows: dict | None = None) -> int | None:
+    """The model's window from its row (``claude-opus-5-5[1m]`` reads ``claude-opus-5-5``'s), or None."""
+    return _matched(model, windows if windows is not None else all_windows()) if model else None
+
+
+def reported_window(final: dict | None, model: str) -> int | None:
+    """The window Claude Code reported for ``model`` in its final result (``modelUsage.<model>.contextWindow``): the
+    model's entry (by its name, without a ``[…]`` suffix, or its ``canonicalModel``), else the only entry; None when it
+    reported none."""
+    usage = (final or {}).get("modelUsage") if isinstance(final, dict) else None
+    if not isinstance(usage, dict) or not usage:
+        return None
+    entries = {k: v for k, v in usage.items() if isinstance(v, dict)}
+    name = (model or "").strip()
+    bare = re.sub(r"\[.*\]$", "", name)
+    found = entries.get(name) or entries.get(bare) or next(
+        (v for v in entries.values() if name and v.get("canonicalModel") in (name, bare)), None)
+    if found is None and len(entries) == 1:
+        found = next(iter(entries.values()))
+    window = (found or {}).get("contextWindow")
+    return int(window) if isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0 else None
+
+
+def share(tokens: int | None, window: int | None) -> float | None:
+    """The context out of the window (0–1, four places); None when either is unknown."""
+    if tokens is None or not window:
+        return None
+    return round(tokens / window, 4)
+
+
+def window_of(run: Run, windows: dict | None = None) -> dict:
+    """The run's window and where it came from: ``reported`` (its end's), ``model`` (its model's row) or ``""``
+    (unknown: ``window`` null)."""
+    usage = run.usage or {}
+    reported = usage.get("context_window") if run.finished is not None else None
+    if isinstance(reported, int) and reported > 0:
+        return {"window": reported, "source": "reported"}
+    model = usage.get("model") or (run.activity or {}).get("model") or ""
+    found = model_window(model, windows)
+    return {"window": found, "source": "model"} if found else {"window": None, "source": ""}
+
+
+def summary(run: Run) -> dict | None:
+    """An ended run's numbers for its row (JSW-58): ``{turns, context, window, window_source, share, totals}``, its
+    ``totals`` each model's tokens (``FIELDS``); None while it hasn't ended, or when its stream held no request."""
+    if run.finished is None:
+        return None
+    usage = usage_of(run)
+    if not usage or "unread" in usage:
+        return None
+    window = window_of(run)
+    return {"turns": usage.get("turns"), "context": usage.get("context"), "window": window["window"],
+            "window_source": window["source"], "share": share(usage.get("context"), window["window"]),
+            "totals": usage.get("totals") or {}}
 
 
 def cost(usage: dict, price: dict | None) -> float | None:
@@ -173,6 +246,12 @@ def window_k() -> float | None:
     return settings_row().window_k_usd
 
 
+def context_levels(row: CostSetting | None = None) -> dict:
+    """The live context warnings' thresholds, percent of the window (JSW-58): ``warn`` then ``high``."""
+    row = row or settings_row()
+    return {"warn": row.context_warn_pct, "high": row.context_high_pct}
+
+
 def resume_limits(row: CostSetting | None = None) -> dict:
     """The badge's session sizes (§7): ``short`` (a short fix, and the measured default) and ``long``."""
     row = row or settings_row()
@@ -181,11 +260,13 @@ def resume_limits(row: CostSetting | None = None) -> dict:
 
 def prices_payload() -> dict:
     row = settings_row()
-    return {"models": [{"model": p.model, **{k: getattr(p, k) for k in FIELDS}, "updated_by": p.updated_by,
-                        "updated": p.updated} for p in ModelPrice.objects.all()],
+    return {"models": [{"model": p.model, **{k: getattr(p, k) for k in FIELDS}, "context_window": p.context_window,
+                        "updated_by": p.updated_by, "updated": p.updated} for p in ModelPrice.objects.all()],
             "fields": list(FIELDS), "window_k_usd": row.window_k_usd,
             "resume_short_max_tokens": row.resume_short_max_tokens, "resume_long_max_tokens": row.resume_long_max_tokens,
             "resume_defaults": {"short": CostSetting.RESUME_SHORT_DEFAULT, "long": CostSetting.RESUME_LONG_DEFAULT},
+            "context_warn_pct": row.context_warn_pct, "context_high_pct": row.context_high_pct,
+            "context_defaults": {"warn": CostSetting.CONTEXT_WARN_DEFAULT, "high": CostSetting.CONTEXT_HIGH_DEFAULT},
             "window_updated_by": row.updated_by, "window_updated": row.updated}
 
 
@@ -220,10 +301,40 @@ def _tokens(value, what: str, current: int) -> int:
     return int(n)
 
 
+def _window(value, what: str) -> int | None:
+    """A model's context window in tokens; empty (or absent) = unknown."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise PriceRefused(f"{what} must be a whole number of tokens, or empty")
+    try:
+        n = float(value)
+    except ValueError:
+        raise PriceRefused(f"{what} must be a whole number of tokens, or empty") from None
+    if n != n or n != int(n) or not 1_000 <= n <= TOKENS_MAX:
+        raise PriceRefused(f"{what} must be a whole number of tokens between 1,000 and {TOKENS_MAX:,}, or empty")
+    return int(n)
+
+
+def _percent(value, what: str, current: int) -> int:
+    """A threshold in whole percent; absent keeps ``current``."""
+    if value is None:
+        return current
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise PriceRefused(f"{what} must be a whole percent")
+    try:
+        n = float(value)
+    except ValueError:
+        raise PriceRefused(f"{what} must be a whole percent") from None
+    if n != n or n != int(n) or not 0 < n < 100:
+        raise PriceRefused(f"{what} must be a whole percent between 1 and 99")
+    return int(n)
+
+
 def set_prices(data, *, by: str) -> dict:
-    """The whole table as staff saved it (``{models: [{model, input, …}], window_k_usd, resume_short_max_tokens?,
-    resume_long_max_tokens?}``): rows not in it are removed; a session size left out stays as it is. ``PriceRefused``
-    names the first field at fault."""
+    """The whole table as staff saved it (``{models: [{model, input, …, context_window?}], window_k_usd,
+    resume_short_max_tokens?, resume_long_max_tokens?, context_warn_pct?, context_high_pct?}``): rows not in it are
+    removed; a session size or a threshold left out stays as it is. ``PriceRefused`` names the first field at fault."""
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         raise PriceRefused("send {models: [...], window_k_usd}")
     rows, names = [], set()
@@ -236,13 +347,18 @@ def set_prices(data, *, by: str) -> dict:
         if name in names:
             raise PriceRefused(f"{name} is in the table twice")
         names.add(name)
-        rows.append({"model": name, **{k: _number(item.get(k), f"{name}'s {k.replace('_', ' ')}") for k in FIELDS}})
+        rows.append({"model": name, **{k: _number(item.get(k), f"{name}'s {k.replace('_', ' ')}") for k in FIELDS},
+                     "context_window": _window(item.get("context_window"), f"{name}'s context window")})
     k = _number(data.get("window_k_usd"), "K", allow_none=True)
     current = settings_row()
     short = _tokens(data.get("resume_short_max_tokens"), "A short fix's session size", current.resume_short_max_tokens)
     long_ = _tokens(data.get("resume_long_max_tokens"), "A long fix's session size", current.resume_long_max_tokens)
     if long_ > short:
         raise PriceRefused("A long fix's session size can't be larger than a short fix's: each turn re-reads it")
+    warn = _percent(data.get("context_warn_pct"), "The context warning", current.context_warn_pct)
+    high = _percent(data.get("context_high_pct"), "The high context warning", current.context_high_pct)
+    if warn >= high:
+        raise PriceRefused("The context warning must be below the high one")
     with transaction.atomic():
         ModelPrice.objects.exclude(model__in=names).delete()
         for row in rows:
@@ -250,9 +366,11 @@ def set_prices(data, *, by: str) -> dict:
         setting, _ = CostSetting.objects.get_or_create(pk=1)
         setting.window_k_usd, setting.updated_by = k, by[:40]
         setting.resume_short_max_tokens, setting.resume_long_max_tokens = short, long_
+        setting.context_warn_pct, setting.context_high_pct = warn, high
         setting.save()
         emit("prices.set", setting, {"by": by, "models": sorted(names), "window_k_usd": k,
-                                     "resume_short_max_tokens": short, "resume_long_max_tokens": long_})
+                                     "resume_short_max_tokens": short, "resume_long_max_tokens": long_,
+                                     "context_warn_pct": warn, "context_high_pct": high})
     return prices_payload()
 
 

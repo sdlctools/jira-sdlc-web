@@ -638,6 +638,8 @@ def _run_claimed(run: Run, token: str) -> dict:
     else:
         marker, outcome, pr_url = marker_of(text)
     usage = run_costs.read_usage(stream, timezone.now())
+    if reported := run_costs.reported_window(final, usage.get("model") or run.model):  # its window, as reported (JSW-58)
+        usage["context_window"] = reported
     uses = tool_rules.rule_uses(run, stream)  # each project or issue rule's matched calls, for the panel (JSW-38)
     limit = run_activity.limit_stop(stream, final) if exit_code is not None else None  # JSW-47
     tail.read()  # what arrived since the last beat: the row's last activity is the run's last
@@ -856,6 +858,8 @@ def hook_urls(run: Run) -> dict:
 def payload(run: Run | None) -> dict | None:
     if run is None:
         return None
+    from .qa import station_name
+
     waiting = run.asks.filter(status="pending").count() if run.status == "running" else 0
     return {
         "id": run.pk, "kind": run.kind, "status": run.status, "requested_by": run.requested_by, "note": run.note,
@@ -890,6 +894,11 @@ def payload(run: Run | None) -> dict | None:
         "quiet_after_min": settings.JSW_RUN_QUIET_MIN,
         "limit": run_activity.limit_payload(run), "resumable": resumable(run),
         "not_before": run.not_before, "limit_resume": run.limit_resume,
+        # JSW-58: the row's numbers. An ended run's summary ({turns, context, window, window_source, share, totals},
+        # null while live or unmeasured; a live run's are its activity's), the context warnings' thresholds and the
+        # level it was warned of, and the station it runs on.
+        "summary": run_costs.summary(run), "context_levels": run_costs.context_levels(),
+        "context_warned": run.context_warned, "station": station_name(),
     }
 
 

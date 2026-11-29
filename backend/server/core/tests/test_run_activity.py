@@ -134,8 +134,9 @@ def test_the_tail_reads_the_main_sessions_requests_and_last_tool_a_beat_at_a_tim
     assert not tail.read()  # no file yet
     with open(path, "w") as f:
         _line(f, {"type": "system", "subtype": "init"})
-        assert tail.read() and tail.activity({}) == {"at": tail.activity({})["at"], "tool": "", "turns": 0,
-                                                     "context": None, "cost_usd": None}
+        assert tail.read() and tail.activity({}, {}) == {"at": tail.activity({}, {})["at"], "tool": "", "turns": 0,
+                                                         "context": None, "model": "", "window": None, "share": None,
+                                                         "cost_usd": None}
         _line(f, {"type": "assistant", "message": {"id": "a", "model": "m", "usage": usage, "content": [
             {"type": "tool_use", "name": "Bash", "input": {"command": "rm -rf secret", "description": "Run   the suite"}}]}})
         _line(f, {"type": "assistant", "message": {"id": "a", "model": "m", "usage": usage, "content": []}})  # same request
@@ -145,16 +146,16 @@ def test_the_tail_reads_the_main_sessions_requests_and_last_tool_a_beat_at_a_tim
         f.write('{"type": "assistant", "message": {"id": "c"')  # half written: waits for the next beat
         f.flush()
         assert tail.read()
-        shown = tail.activity({})
+        shown = tail.activity({}, {})
         assert (shown["tool"], shown["turns"], shown["context"], shown["cost_usd"]) == ("Bash: Run the suite", 1, 125, None)
         f.write(', "model": "m", "usage": {"output_tokens": 1}, "content": [{"type": "tool_use", "name": "Monitor", '
                 '"input": {"description": "waiting on the CI run"}}]}}\n')
         f.flush()
         assert tail.read()
-        assert tail.activity({})["tool"] == "Monitor: waiting on the CI run" and tail.activity({})["turns"] == 2
+        assert tail.activity({}, {})["tool"] == "Monitor: waiting on the CI run" and tail.activity({}, {})["turns"] == 2
         assert not tail.read()  # nothing new
     prices = {"m": {"input": 1.0, "cache_read": 1.0, "cache_write_5m": 1.0, "cache_write_1h": 1.0, "output": 1.0}}
-    assert tail.activity(prices)["cost_usd"] == pytest.approx((5 + 100 + 20 + 7 + 1) / 1e6)
+    assert tail.activity(prices, {})["cost_usd"] == pytest.approx((5 + 100 + 20 + 7 + 1) / 1e6)
     assert tool_line({"name": "Edit", "input": {}}) == "Edit"
     assert len(tool_line({"name": "Bash", "input": {"description": "x" * 500}})) == run_activity.TOOL_MAX
 
@@ -172,7 +173,7 @@ def test_a_live_run_keeps_its_activity_on_its_row_and_emits_it_on_its_beats(proj
     tools = [e.payload["tool"] for e in beats]
     assert tools[0] == "Bash: Run the suite" and tools[-1] == "Read"  # a tool without a description: its name only
     for e in beats:  # the tool's name and description, and numbers: no transcript text
-        assert set(e.payload) == {"at", "tool", "turns", "context", "cost_usd"}
+        assert set(e.payload) == {"at", "tool", "turns", "context", "model", "window", "share", "cost_usd"}
         assert "/secret/text.py" not in json.dumps(e.payload) and "pytest -q" not in json.dumps(e.payload)
     assert len({json.dumps(e.payload) for e in beats}) == len(beats)  # only when something changed
     assert run.activity["turns"] == 2 and run.activity["context"] == 1210

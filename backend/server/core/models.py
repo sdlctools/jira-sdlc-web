@@ -712,6 +712,9 @@ class Run(models.Model):
         default=dict, blank=True,
         help_text="an executor run: what its end said about QA (JSW-51, core.qa): {state, plan, reason, station, run}; "
                   "{} = not read (a run from before, or one that didn't end done)")
+    context_warned = models.CharField(
+        max_length=10, blank=True,
+        help_text="the context level already warned while it ran (JSW-58, run.context_high): '', warn or high")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -847,9 +850,11 @@ class ToolRule(models.Model):
 
 class ModelPrice(models.Model):
     """A model's API prices per million tokens (JSW-38; ``core.run_costs``), staff-edited on Settings → Prices: what
-    a run's tokens would cost, API-equivalent. A model without a row has no estimate (never $0)."""
+    a run's tokens would cost, API-equivalent. A model without a row has no estimate (never $0). ``context_window``
+    (JSW-58): its context window in tokens, what a live run's context meter reads; null = unknown."""
 
     model = models.CharField(max_length=100, unique=True, help_text="as the stream names it (claude-opus-5-5)")
+    context_window = models.PositiveIntegerField(null=True, blank=True, help_text="tokens; null = unknown (JSW-58)")
     input = models.FloatField()
     cache_read = models.FloatField()
     cache_write_5m = models.FloatField()
@@ -869,13 +874,17 @@ class CostSetting(models.Model):
     """The workspace's cost settings (JSW-38), one row (pk 1): ``window_k_usd``, K, the API-equivalent dollars per 1%
     of a subscription's 5-hour window (``backlog/cache-resume-vs-fresh.md`` §2b); null = dollars only. The follow-up
     badge's two session sizes (§7): a warm session up to ``resume_short_max_tokens`` resumes for a short fix (and by
-    default), up to ``resume_long_max_tokens`` for a long one."""
+    default), up to ``resume_long_max_tokens`` for a long one. A live run's context warnings (JSW-58,
+    ``run.context_high``): ``context_warn_pct`` and ``context_high_pct`` of its window, 0 < warn < high < 100."""
 
     RESUME_SHORT_DEFAULT, RESUME_LONG_DEFAULT = 200_000, 100_000
+    CONTEXT_WARN_DEFAULT, CONTEXT_HIGH_DEFAULT = 70, 85
 
     window_k_usd = models.FloatField(null=True, blank=True)
     resume_short_max_tokens = models.PositiveIntegerField(default=RESUME_SHORT_DEFAULT)
     resume_long_max_tokens = models.PositiveIntegerField(default=RESUME_LONG_DEFAULT)
+    context_warn_pct = models.PositiveSmallIntegerField(default=CONTEXT_WARN_DEFAULT)
+    context_high_pct = models.PositiveSmallIntegerField(default=CONTEXT_HIGH_DEFAULT)
     updated_by = models.CharField(max_length=40, blank=True)
     updated = models.DateTimeField(auto_now=True)
 
@@ -1426,6 +1435,7 @@ class StationRun(StationCopy):
     waiting = models.IntegerField(default=0, help_text="its cards pending while it runs")
     activity = models.JSONField(default=dict, blank=True)
     limit = models.JSONField(null=True, blank=True)
+    summary = models.JSONField(null=True, blank=True, help_text="an ended run's numbers, as its station gave them (JSW-58)")
     created = models.DateTimeField(null=True, blank=True)
     started = models.DateTimeField(null=True, blank=True)
     finished = models.DateTimeField(null=True, blank=True)
