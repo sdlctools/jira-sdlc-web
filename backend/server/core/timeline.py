@@ -21,8 +21,10 @@ crash), ``lost`` (``core.liveness.was_lost``: finished while queued or running; 
 that ``revises`` it. **Who** is the recorded name (``requested_by``, ``by``: ``core.actors.actor_name``) and its kind:
 ``agent`` (``manager-2 for admin``), ``app`` (the app's own parts: ``landing 10``, ``resolution 3``, ``grant 2``,
 ``liveness``), ``unknown`` (a blank name: the row recorded nobody), else ``user``; null where nothing records it (Jira's
-transitions). **Where** is ``station_of``: the hub, until JSW-46. **Cost** is a run's own (``run_costs.own_cost``); a
-live run's cost so far is its ``activity``'s.
+transitions). **Where** is ``station_of``: ``hub`` for this hub's own rows, the station's name for a run another
+station ran (JSW-46: its read-only copy, ``StationRun``, an entry of kind ``run`` whose ``source`` is the copy and whose
+``detail`` says its id there, ``station_run``, and ``link``). **Cost** is a run's own (``run_costs.own_cost``; a
+station's run: its copy's); a live run's cost so far is its ``activity``'s.
 
 The project's timeline is every issue's entries (an assigner run once, with every key it made), newest first; the
 issue's, the same entries of one issue. Filters (``issue``, ``kinds``: the groups, ``station``) and paging (``limit``,
@@ -41,7 +43,8 @@ from django.conf import settings
 from . import run_activity, run_costs
 from .issue_work import assigner_runs_of
 from .liveness import COPIED_LIVE, was_lost
-from .models import BacklogItem, BacklogRequest, Event, Instance, JiraStatusChange, Project, Resolution, Run, RunAsk
+from .models import (BacklogItem, BacklogRequest, Event, Instance, JiraStatusChange, Project, Resolution, Run, RunAsk,
+                     StationRun)
 from .resolutions import REVIEW_LINE, is_resolver
 from .serializers import done_status
 
@@ -65,8 +68,9 @@ class BadTimelineFilter(ValueError):
 
 
 def station_of(row) -> str:
-    """Where a run or a landing ran: the hub, today. JSW-46 runs work on other stations: this is the one place that
-    changes."""
+    """Where a run or a landing ran: this hub, or (JSW-46) the station whose run a ``StationRun`` copies."""
+    if isinstance(row, StationRun):
+        return row.station.name
     return HUB
 
 
@@ -165,6 +169,47 @@ def _run_entries(project: Project, runs: list[Run]) -> list[dict]:
         waiting[run_id] = waiting.get(run_id, 0) + 1
     return [_run_entry(run, landing_reviews=set(landing_of), landing_of=landing_of, resolution_of=resolution_of,
                        waiting=waiting) for run in runs]
+
+
+def _station_role(copy: StationRun) -> str:
+    """A station's run's role, from what its copy keeps (its note isn't copied: a review is a review)."""
+    return {"assigner": "plan", "executor": "build"}.get(copy.kind, "review")
+
+
+def _station_interrupted(copy: StationRun) -> str:
+    if copy.outcome == "limit_stopped":
+        return "limit"
+    return "cancelled" if copy.status == "cancelled" else ""
+
+
+def _station_run_entry(copy: StationRun) -> dict:
+    """A run another station ran (JSW-46), from its read-only copy: the station's own fields, nothing of this hub's."""
+    from .station_copies import link_of
+
+    role = _station_role(copy)
+    interrupted = _station_interrupted(copy)
+    detail = {
+        "run": copy.origin_id, "kind": copy.kind, "role": role, "status": copy.status, "outcome": copy.outcome,
+        "marker": "", "error": _first_line(copy.error), "interrupted": interrupted, "cancelled_by": "",
+        "revises": None, "limit_resume": False, "not_before": None, "limit": copy.limit,
+        "created": copy.created, "started": copy.started, "finished": copy.finished,
+        "issue_key": copy.issue_key, "pr_url": copy.pr_url, "prs": copy.prs or [], "session_cost_usd": copy.cost_usd,
+        "landing": None, "resolution": None, "activity": copy.activity or {}, "last_line_at": copy.last_line_at,
+        "waiting": copy.waiting, "quiet_min": None, "quiet_after_min": settings.JSW_RUN_QUIET_MIN,
+        "station_run": f"{copy.station.name}:{copy.origin_id}", "link": link_of(copy, copy.station),
+    }
+    groups = [*ROLE_GROUPS[role], *(["stops"] if interrupted else [])]
+    keys = copy.issue_keys if copy.kind == "assigner" else [copy.issue_key] if copy.issue_key else []
+    return _entry(("StationRun", copy.pk), copy.created or copy.copied_at, "run", groups, keys, detail,
+                  by=copy.requested_by, station=station_of(copy), cost=copy.own_cost_usd)
+
+
+def _station_run_entries(project: Project, issue: str | None) -> list[dict]:
+    """Every station's copied runs of the project's issues (of ``issue``, when given)."""
+    copies = StationRun.objects.filter(project=project).select_related("station")
+    if issue:
+        copies = [c for c in copies if c.issue_key == issue or (c.kind == "assigner" and issue in (c.issue_keys or []))]
+    return [_station_run_entry(copy) for copy in copies]
 
 
 # --- landings, pauses, worktrees -------------------------------------------------------------------------------------
@@ -294,6 +339,7 @@ def entries(project: Project, issue: str | None = None) -> list[dict]:
     found = [
         *_backlog_entries(project, issue),
         *_run_entries(project, list(runs)),
+        *_station_run_entries(project, issue),
         *_review_events(project, issue),
         *(_landing_entry(landing) for landing in landings),
         *(_resolution_entry(res) for res in resolutions),

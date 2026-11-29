@@ -225,8 +225,29 @@ def test_a_bad_filter_is_a_400_and_an_unknown_issue_a_404(project):
     assert _get("/api/v1/issues/APP-1/timeline/").json()["count"] == 0  # its project is known by the prefix
 
 
-def test_the_station_is_the_hub_for_now():
+def test_the_station_is_the_hub_for_the_hubs_own_rows():
     assert timeline.station_of(object()) == "hub"
+
+
+@pytest.mark.django_db
+def test_a_run_another_station_ran_is_on_the_timeline_with_its_station(project):
+    """JSW-46: a station's run, from its read-only copy: its station, its id there, its cost, the link to it."""
+    from core.models import Station, StationRun, copy_writer
+
+    _run(project, "executor", "APP-45", requested_by="admin", at=60)
+    pc2 = Station.objects.create(name="pc2", url="http://10.0.0.3:8590", paired_at=_at(0), web_url="http://10.0.0.3:8790")
+    with copy_writer():
+        StationRun.objects.create(station=pc2, origin_id=12, project=project, project_slug="app", kind="reviewer",
+                                  issue_key="APP-45", status="done", outcome="approved", requested_by="executor",
+                                  own_cost_usd=0.9, cost_usd=0.9, created=_at(70), finished=_at(80), copied_at=_at(80))
+    shown = _get("/api/v1/issues/APP-45/timeline/?order=oldest").json()
+    assert [(e["station"], e["detail"]["kind"]) for e in shown["results"]] == [("hub", "executor"), ("pc2", "reviewer")]
+    copy = shown["results"][1]
+    assert (copy["detail"]["station_run"], copy["detail"]["role"], copy["cost_usd"], copy["groups"]) == (
+        "pc2:12", "review", 0.9, ["reviews"])
+    assert copy["detail"]["link"] == "http://10.0.0.3:8790/issues/APP-45" and copy["source"]["type"] == "StationRun"
+    assert shown["stations"] == ["hub", "pc2"]
+    assert _get("/api/v1/projects/app/timeline/?station=pc2").json()["count"] == 1
 
 
 @pytest.mark.parametrize("name,kind", [("admin", "user"), ("manager-2 for admin", "agent"), ("landing 10", "app"),
