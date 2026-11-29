@@ -375,6 +375,23 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`GET instances/<id>/`); the issue view's Stack tab shows the live instance first, else the kept record. A wipe's log is in the app's
   data dir and outlives it; a start's, stop's or teardown's was in the home, and says it went with it. Migration
   `0025` brought back the rows deleted before, from the `instance.gone` and `instance_op.*` events.
+- **Timelines** (JSW-48, `core/timeline.py`): an issue's (`/issues/<KEY>/timeline`, `GET issues/<KEY>/timeline/`) and
+  a project's (`/projects/<slug>/timeline`, `GET projects/<slug>/timeline/`) every recorded step from the request to
+  Done. One reader merges the rows and the outbox into entries, each from one stored row or event (`source`): the
+  backlog item and request whose `issue_keys` hold the issue, its runs (the assigner's by `issue_keys`, the rest by
+  `issue_key`; each with its role: plan, build, resolve, review, the landing PR's review, the resolution's review),
+  the review screen's `issue.approved` / `issue.edited`, each landing with its `steps`, each resolution and a pause
+  the gate reads now, a merge outside the app, the Jira read model's status changes (Done among them, as late as the
+  sync), and a wiped or gone worktree. Interruptions are a run's own: a usage-limit stop (never a failure) and the
+  resume that revises it, lost, cancelled, copied live into an instance. Each entry says when, who (the recorded
+  name; an agent, the app's own part, or a user; nobody where nothing records it), where (`station_of`: the hub,
+  until JSW-46 adds stations, the one place that changes), a run's own cost (null = unknown) and links to its run's
+  tab, PRs, landing or backlog. A step the app never recorded is absent, never guessed. The server filters (`issue`,
+  `kinds`: plan, runs, reviews, landings, pauses, stops, status, worktree; `station`), orders (`order`, newest first by
+  default) and pages (`count`, `next`, `results`), building the whole list per read (fine at hundreds of runs a
+  project). The UI reads again on the issue's or project's events and patches a live run's `run.activity` beats in
+  (asking for them while one runs): its last activity, context, cost so far, "quiet for N min" and "waiting on you".
+  Jira's steps arrive with the next read (its sync's heartbeats aren't on the stream). No new event type.
 
 ## 7. Instances
 
@@ -689,3 +706,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-28 | The outbox is a contract (JSW-42): `docs/events.md` lists every type at `EVENTS_VERSION`, a test fails on an undocumented one; the wait is pushed (`NOTIFY` in `emit`'s transaction, `LISTEN` on a reader's own connection); `events/stream` and a run's `runs/<id>/stream` are server-sent events from plain Django views, a thread each on `runserver` (no new service or dependency); the UI polls only while its stream is down; sync heartbeats are hidden unless asked for. One connection per tab (a browser's six per host): the tab's stream carries its run panels' lines (`runs=`), and closes while the tab is hidden, resuming from its last id |
 | 2026-11-28 | A usage-limit stop is `failed` with `outcome` `limit_stopped`, not a status of its own (JSW-47): every reader that knows a run ended (`jsw wait`, `REVISABLE`, liveness, the backlog's and the resolutions' run-ended paths) keeps working, and the ones that judge it read the outcome. A run's live activity is read from its stream file on the heartbeat (the throttle), never from a pipe, and its event is hidden from the outbox's readers unless asked for, so the plugin's `jsw` contract doesn't change |
 | 2026-11-28 | The merge screen's editor is CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `search`, `merge`; MIT), approved by the admin over Monaco (megabytes, two-way diff only, weak right-to-left) and plain text fields (no line numbers, no change marks). It is the screen's own (`views/projects/MergeCodeEditor.tsx`), not a design-system component, so it stays in the screen's lazy chunk: 4.36 → 111 kB gzip there, nothing in the main one |
+| 2026-11-29 | A timeline is read, never recorded again (JSW-48): one server-side reader merges the rows and the outbox into entries, filtered and paged like the events API, rather than a table of its own or a merge in the browser; every entry is a stored row or event, and a step nothing records is absent. Where a step ran is one function (`timeline.station_of`, the hub) until stations exist (JSW-45, JSW-46) |
