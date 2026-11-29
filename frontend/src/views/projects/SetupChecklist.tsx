@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
@@ -19,6 +21,7 @@ import {
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { ExpandableRow, type ExpandableRowTone } from "../../design-system/components/lists";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
+import { rowTarget, setupPath } from "./setupSections";
 
 /** How often a queued or running check is asked again, only while the event stream is down. */
 export const CHECK_POLL_MS = 3000;
@@ -33,7 +36,8 @@ type Props = { slug: string; initial: StatusCheck | null; staff: boolean; canRun
 
 /**
  * **The checklist is statuscheck**: its rows, grouped into `jst-install`'s four sections (and the
- * rows about running an issue, apart), each FAIL row with the script's own remedy under it. The app
+ * rows about running an issue, apart), each FAIL row with the script's own remedy under it, and a link to the Setup
+ * section that fixes it when one does (JSW-49, `setupSections.ts`). The app
  * judges nothing itself. A check runs in Dagster; its events make this read it again (a poll while it is queued or
  * running and the event stream is down).
  */
@@ -122,14 +126,14 @@ export default function SetupChecklist({ slug, initial, staff, canRun, onChange 
               {t("setup.checklist.behind", { count: check.base_sync.behind, base: check.base_sync.base })}
             </InlineAlert>
           )}
-          {check.sections.map((section) => <Section key={section.id} section={section} />)}
+          {check.sections.map((section) => <Section key={section.id} slug={slug} section={section} />)}
         </Stack>
       )}
     </Box>
   );
 }
 
-function Section({ section }: { section: CheckSection }) {
+function Section({ slug, section }: { slug: string; section: CheckSection }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(section.state === "fail" || section.state === "warn");
   const counts = { fail: 0, warn: 0 };
@@ -154,14 +158,17 @@ function Section({ section }: { section: CheckSection }) {
       testId={`setup-section-${section.id}`}
     >
       <Box component="ul" sx={{ listStyle: "none", p: 0, m: 0, display: "flex", flexDirection: "column", gap: 1.5 }}>
-        {section.rows.map((row) => <Row key={`${row.name}:${row.role ?? ""}`} row={row} healthcheck={section.id === "healthcheck"} />)}
+        {section.rows.map((row) => <Row key={`${row.name}:${row.role ?? ""}`} slug={slug} row={row} sectionId={section.id} />)}
       </Box>
     </ExpandableRow>
   );
 }
 
-function Row({ row, healthcheck }: { row: CheckRow; healthcheck: boolean }) {
+function Row({ slug, row, sectionId }: { slug: string; row: CheckRow; sectionId: CheckSection["id"] }) {
   const { t } = useTranslation();
+  const healthcheck = sectionId === "healthcheck";
+  // A failing row a form here fixes links to its section, at the form.
+  const target = row.status === "FAIL" ? rowTarget(row.name, sectionId) : null;
   const id = `setup-row-${row.name}${row.role && !healthcheck ? `-${row.role}` : ""}`;
   return (
     <Box component="li" data-testid={id} data-status={row.status}>
@@ -185,6 +192,13 @@ function Row({ row, healthcheck }: { row: CheckRow; healthcheck: boolean }) {
             <span dir="auto">{row.remedy}</span>
           </InlineAlert>
         </Box>
+      )}
+      {target !== null && (
+        <Typography variant="body2" sx={{ paddingInlineStart: 3.5, mt: 0.5 }}>
+          <Link component={RouterLink} to={setupPath(slug, target.section, target.anchor)} data-testid={`${id}-fix`}>
+            {t("setup.checklist.fixIn", { section: t(`setup.tabs.${target.section}`) })}
+          </Link>
+        </Typography>
       )}
     </Box>
   );

@@ -33,6 +33,8 @@ type Props = {
   offers?: CredentialOffer[];
   /** After the source changed: the setup as it is now (a check is queued). */
   onSource?: (setup: Setup) => void;
+  /** The local file's keys as a write left them (the Setup tab's badges follow them). */
+  onSaved?: (secrets: Secrets) => void;
 };
 
 /**
@@ -43,7 +45,7 @@ type Props = {
  * and then cleared; an empty one keeps what the file has. On a profile, the credential fields write the profile (every
  * project using it gets the change) and the others the local file.
  */
-export default function SecretsForm({ slug, initial, staff, named = "", source = null, offers = [], onSource }: Props) {
+export default function SecretsForm({ slug, initial, staff, named = "", source = null, offers = [], onSource, onSaved }: Props) {
   const { t } = useTranslation();
   const snackbar = useSnackbar();
   const [state, setState] = useState(initial);
@@ -74,7 +76,11 @@ export default function SecretsForm({ slug, initial, staff, named = "", source =
     const toLocal = filled.filter((k) => !toProfile.includes(k as CredentialKey));
     try {
       if (toProfile.length > 0) setWritten(await updateCredentialProfile(named, Object.fromEntries(toProfile.map((k) => [k, inputs[k]]))));
-      if (toLocal.length > 0) setState(await writeSecrets(slug, Object.fromEntries(toLocal.map((k) => [k, inputs[k]]))));
+      if (toLocal.length > 0) {
+        const next = await writeSecrets(slug, Object.fromEntries(toLocal.map((k) => [k, inputs[k]])));
+        setState(next);
+        onSaved?.(next);
+      }
       setInputs(EMPTY);
       snackbar.show({ message: t(toProfile.length > 0 ? "setup.secrets.savedProfile" : "setup.secrets.saved", { name: named }), severity: "success", testId: "setup-secrets-saved" });
     } catch (cause) {
@@ -90,7 +96,10 @@ export default function SecretsForm({ slug, initial, staff, named = "", source =
     setError(null);
     try {
       const next = await setCredentials(slug, name);
-      if (next.secrets !== null) setState(next.secrets);
+      if (next.secrets !== null) {
+        setState(next.secrets);
+        onSaved?.(next.secrets);
+      }
       onSource?.(next);
       snackbar.show({ message: name === null ? t("setup.credentials.usedOwn") : t("setup.credentials.used", { name }), severity: "success", testId: "setup-credentials-used" });
     } catch (cause) {

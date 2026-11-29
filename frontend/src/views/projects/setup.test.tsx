@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
+import i18n from "../../i18n";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
 
@@ -248,7 +249,7 @@ describe("the project's grant for merge conflicts (JSW-33)", () => {
   it("says none is set, and lets staff allow it with an expiry", async () => {
     arrange();
     vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: allow, ...grantsPayload({ project: allow }) });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/merging");
     const panel = await screen.findByTestId("setup-grants");
     expect(grantsApi.getGrants).toHaveBeenCalledWith("demo", "");
     expect(within(panel).getByTestId("setup-grants-here-state")).toHaveTextContent("Not set");
@@ -275,7 +276,7 @@ describe("the project's grant for merge conflicts (JSW-33)", () => {
     vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: deny, ...grantsPayload({ project: deny, history: [deny, cleared] }) });
     vi.mocked(grantsApi.clearGrant).mockResolvedValue({ grant: { ...deny, state: "cleared", cleared_by: "ada", cleared_at: "2026-11-28T10:00:00Z" },
       ...grantsPayload({ history: [{ ...deny, state: "cleared", cleared_by: "ada", cleared_at: "2026-11-28T10:00:00Z" }, cleared] }) });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/merging");
     const panel = await screen.findByTestId("setup-grants");
     expect(within(panel).getByTestId("setup-grants-here-state")).toHaveTextContent("Allowed");
     await userEvent.click(within(panel).getByRole("radio", { name: "Deny: always ask" }));
@@ -301,7 +302,7 @@ describe("the project's grant for merge conflicts (JSW-33)", () => {
   it("shows the server's refusal", async () => {
     arrange();
     vi.mocked(grantsApi.setGrant).mockRejectedValue(new ApiError(400, "expires_at is in the past", { error: "expires_at is in the past" }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/merging");
     const panel = await screen.findByTestId("setup-grants");
     await userEvent.click(within(panel).getByRole("button", { name: "Set the grant" }));
     expect(await within(panel).findByTestId("setup-grants-refused")).toHaveTextContent("expires_at is in the past");
@@ -310,7 +311,7 @@ describe("the project's grant for merge conflicts (JSW-33)", () => {
   it("is read only without staff: what is in force, the sign-in, no Allow / Deny", async () => {
     arrange(ANON);
     vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ project: allow }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/merging");
     const panel = await screen.findByTestId("setup-grants");
     expect(within(panel).getByTestId("setup-grants-here-state")).toHaveTextContent("Allowed");
     expect(within(panel).queryByRole("button", { name: "Set the grant" })).toBeNull();
@@ -324,7 +325,7 @@ describe("the project's merge setting (JSW-44)", () => {
     const set = mergeGrant({ id: 21, set_by: "ada" });
     arrange();
     vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: set, ...grantsPayload({ merge: { project: set } }) });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/merging");
     const panel = await screen.findByTestId("setup-merge-policy");
     expect(within(panel).getByTestId("setup-merge-policy-here-state")).toHaveTextContent("You merge");
     expect(within(panel).getByTestId("setup-merge-policy-here-line")).toHaveTextContent("Not set: you merge.");
@@ -346,7 +347,7 @@ describe("the project's merge setting (JSW-44)", () => {
     vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ merge: { project: approved } }));
     vi.mocked(grantsApi.setGrant).mockResolvedValue({ grant: approved, ...grantsPayload({ merge: { project: approved } }) });
     vi.mocked(grantsApi.clearGrant).mockResolvedValue({ grant: { ...approved, state: "cleared" }, ...grantsPayload() });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/merging");
     const panel = await screen.findByTestId("setup-merge-policy");
     expect(within(panel).getByTestId("setup-merge-policy-here-state")).toHaveTextContent("Agents, when approved");
     expect(within(panel).getByRole("radio", { name: "Agents, when approved (projects without CI)" })).toBeChecked();
@@ -361,7 +362,7 @@ describe("the project's merge setting (JSW-44)", () => {
   it("is read only without staff", async () => {
     arrange(ANON);
     vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload({ merge: { project: mergeGrant({}) } }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/merging");
     const panel = await screen.findByTestId("setup-merge-policy");
     expect(within(panel).getByTestId("setup-merge-policy-here-state")).toHaveTextContent("Agents, when approved and green");
     expect(within(panel).queryByRole("button", { name: "Save" })).toBeNull();
@@ -375,7 +376,7 @@ describe("the secrets form", () => {
     vi.mocked(setupApi.writeSecrets).mockResolvedValue({
       ...SECRETS, keys: SECRETS.keys.map((k) => (k.key === "JIRA_EXECUTOR_TOKEN" ? { ...k, state: "set" } : k)),
     });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     const input = await screen.findByTestId("setup-secret-JIRA_EXECUTOR_TOKEN-input");
     expect(input).toHaveAttribute("type", "password");
     expect(screen.getByTestId("setup-secrets-save")).toBeDisabled();
@@ -392,7 +393,7 @@ describe("the secrets form", () => {
     vi.mocked(setupApi.writeSecrets).mockRejectedValue(
       new ApiError(400, "some values were refused", { error: "some values were refused", fields: { WORKTREES_DIR: "must be an absolute path" } }),
     );
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     await userEvent.type(await screen.findByTestId("setup-secret-WORKTREES_DIR-input"), "relative/dir");
     await userEvent.click(screen.getByTestId("setup-secrets-save"));
     expect(await screen.findByText("must be an absolute path")).toBeInTheDocument();
@@ -422,7 +423,7 @@ describe("the credentials' source (JSW-37)", () => {
   it("offers the owner's profile and uses it", async () => {
     arrange(STAFF, { ...SETUP, credential_offers: [{ name: "acme", owners: ["acme"], default: false, private: true }] });
     vi.mocked(setupApi.setCredentials).mockResolvedValue(onProfile());
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     expect(await screen.findByTestId("setup-credentials-source")).toHaveTextContent("Not checked yet");
     await userEvent.click(screen.getByRole("button", { name: "Use profile acme (acme)" }));
     expect(setupApi.setCredentials).toHaveBeenCalledWith("demo", "acme");
@@ -433,7 +434,7 @@ describe("the credentials' source (JSW-37)", () => {
     vi.mocked(credentialApi.getCredentialProfiles).mockResolvedValue({ folder: "~/.config/jira-sdlc/profiles", default: null, profiles: [PROFILE], read_only: "" });
     vi.mocked(credentialApi.updateCredentialProfile).mockResolvedValue({ ...PROFILE, checks_queued: ["demo"] });
     vi.mocked(setupApi.writeSecrets).mockResolvedValue(onProfile().secrets!);
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     expect(await screen.findByTestId("setup-credentials-source")).toHaveTextContent("Profile acme (JST_CREDENTIALS in .jst/jira-sdlc-tools.env), for GitHub owners acme.");
     await waitFor(() => expect(screen.getByTestId("setup-secret-GITHUB_PAT_TOKEN-state")).toHaveTextContent("Set"));
     await userEvent.type(screen.getByTestId("setup-secret-GITHUB_PAT_TOKEN-input"), "pat-1");
@@ -451,7 +452,7 @@ describe("the credentials' source (JSW-37)", () => {
       ...SETUP,
       check: { ...CHECK, credentials: { source: "error", profile: "acme", detail: "profile 'acme' is for GitHub owner(s) acme, but this project's remotes are owned by globex", remedy: "name a profile whose owners cover globex" } },
     });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     const source = await screen.findByTestId("setup-credentials-source");
     expect(source).toHaveTextContent("owned by globex");
     expect(source).toHaveTextContent("name a profile whose owners cover globex");
@@ -462,7 +463,7 @@ describe("the team config form", () => {
   it("saves the edited values", async () => {
     arrange();
     vi.mocked(setupApi.writeTeamConfig).mockImplementation(async (_slug, values) => ({ ...SETUP.team_config!, values }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     const todo = await screen.findByRole("textbox", { name: "STATUS_TODO" });
     expect(screen.getByTestId("setup-team-save")).toBeDisabled();
     await userEvent.clear(todo);
@@ -531,7 +532,7 @@ describe("reading the board (jst-install 3b)", () => {
                  { name: "In Review", category: "indeterminate" }, { name: "Done", category: "done" }],
     });
     vi.mocked(setupApi.writeTeamConfig).mockImplementation(async (_slug, values) => ({ ...SETUP.team_config!, values }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     await userEvent.click(await screen.findByTestId("setup-team-read-jira"));
     expect(await screen.findByTestId("setup-team-board-state")).toHaveTextContent("DEM's board: 4 statuses.");
     expect(setupApi.getJiraStatuses).toHaveBeenCalledWith("demo", "DEM");
@@ -549,7 +550,7 @@ describe("reading the board (jst-install 3b)", () => {
   it("falls back to typing when Jira can't be read", async () => {
     arrange();
     vi.mocked(setupApi.getJiraProjects).mockRejectedValue(new ApiError(502, "jira.sh exited 3: HTTP 401", { error: "jira.sh exited 3: HTTP 401" }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     await userEvent.click(await screen.findByTestId("setup-team-read-jira"));
     expect(await screen.findByTestId("setup-team-board-error")).toHaveTextContent("HTTP 401");
     expect(screen.getByRole("textbox", { name: "STATUS_TODO" })).toBeEnabled();
@@ -573,7 +574,7 @@ describe("the base branch (jst-install 2b)", () => {
         results: { steps: [{ id: "probe", outcome: "done", detail: "origin lacks development" }, { id: "push", outcome: "done", detail: "development pushed to origin" }] },
       }),
     });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     expect(await screen.findByTestId("setup-branch")).toHaveTextContent("The base branch development is missing");
     await userEvent.click(screen.getByRole("button", { name: "Push development to origin…" }));
     const confirm = await screen.findByRole("dialog", { name: "Set up the branch development?" });
@@ -600,7 +601,7 @@ describe("the base branch (jst-install 2b)", () => {
     vi.mocked(setupApi.requestAction).mockResolvedValue(action({ params: { base: "development", production: "main", remote: "origin" } }));
     const params = { base: "development", production: "main", remote: "origin" };
     vi.mocked(setupApi.getActions).mockResolvedValue({ workflow_trial: null, base_branch: action({ status: "running", params }) });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     await userEvent.click(await screen.findByRole("button", { name: "Push development to origin…" }));
     await userEvent.click(within(await screen.findByRole("dialog", { name: "Set up the branch development?" })).getByRole("button", { name: "Go ahead" }));
     const stream = openEventStream();
@@ -624,7 +625,7 @@ describe("the base branch (jst-install 2b)", () => {
 
   it("says nothing while the branch is there", async () => {
     arrange();
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/config");
     await screen.findByTestId("setup-team");
     expect(screen.queryByTestId("setup-branch")).not.toBeInTheDocument();
   });
@@ -645,7 +646,7 @@ describe("the workflow trial (jst-install 3d)", () => {
         ],
       },
     }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     await userEvent.click(await screen.findByTestId("setup-trial-run"));
     const confirm = await screen.findByRole("dialog", { name: "Try the workflow on DEM's board?" });
     expect(confirm).toHaveTextContent("teammates may see it");
@@ -659,7 +660,7 @@ describe("the workflow trial (jst-install 3d)", () => {
 
   it("waits for a saved team config", async () => {
     arrange(STAFF, { ...SETUP, team_config: { ...SETUP.team_config!, exists: false } });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-trial-run")).toBeDisabled();
     expect(screen.getByTestId("setup-trial")).toHaveTextContent("Save the team config");
   });
@@ -704,7 +705,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
         { kind: "tool", id: "t1", name: "Bash", summary: "git status" },
       ]))
       .mockResolvedValue(stream(ended, [{ kind: "result", text: "STACK DOC WRITTEN https://github.com/o/r/pull/7", is_error: false, cost_usd: 0.42, turns: 9 }], 200));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("setup-run-survey-run"));
     const confirm = await screen.findByRole("dialog", { name: "Run the survey?" });
@@ -738,7 +739,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue({ ...stream(live, [{ kind: "text", text: "Reading the repo." }], 120), lines: 2 });
     vi.mocked(setupApi.getRun).mockResolvedValue({ ...live, report: "", prs: [], usage: {}, asks: [] });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const transcript = await screen.findByTestId("setup-run-stack-transcript");
     expect(await within(transcript).findByText("Reading the repo.")).toBeInTheDocument();
     // The transcript so far, then its lines on the tab's stream, from the line it ended at: one connection (F1).
@@ -780,7 +781,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue({ ...stream(live, [{ kind: "text", text: "Reading the repo." }], 120), lines: 2 });
     vi.mocked(setupApi.getRun).mockResolvedValue({ ...live, report: "", prs: [], usage: {}, asks: [] });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const transcript = await screen.findByTestId("setup-run-stack-transcript");
     await waitFor(() => expect(openStreams().at(-1)?.url).toContain("runs=41:2"));
     const first = openStreams()[0];
@@ -818,7 +819,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     let now = live;  // what the server says the run is
     vi.mocked(setupApi.getRunStream).mockImplementation(async () => stream(now, []));
     vi.mocked(setupApi.cancelRun).mockImplementation(async () => (now = cancelled));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("setup-run-stack-cancel"));
     const confirm = await screen.findByRole("dialog", { name: "Stop this run?" });
@@ -833,7 +834,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: stopped, history: [stopped] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(stopped, []));
     vi.mocked(setupApi.requestRun).mockRejectedValue(new ApiError(400, "a jst-survey run is running for this project (run 40)", { error: "a jst-survey run is running for this project (run 40)" }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-run-stack-marker")).toHaveTextContent("STACK NOT WRITTEN: no confirmed .jst/STACK.md");
     const user = userEvent.setup();
     await user.click(screen.getByTestId("setup-run-survey-run"));
@@ -854,7 +855,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     arrange(STAFF, { ...SETUP, check: before });
     vi.mocked(setupApi.requestCheck).mockResolvedValue({ ...before, status: "queued", finished: null });
     vi.mocked(setupApi.getCheck).mockResolvedValue(after);
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-run-survey-repo")).toHaveTextContent("In the main checkout, at the last check: .jst/STACK.md (layout single, pattern toolchain)");
     expect(screen.getByTestId("setup-run-stack-repo")).toHaveTextContent("but no .jst/bootstrap.sh yet");
     expect(screen.getByTestId("setup-run-stack-none")).toHaveTextContent("Not run from here yet.");
@@ -869,7 +870,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     const hook = run({ kind: "stack", status: "done", finished: "2026-11-25T09:15:00Z", outcome: "skipped", marker: "STACK SKIPPED https://github.com/o/r/pull/24", pr_url: "https://github.com/o/r/pull/24" });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: hook, history: [hook] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(hook, []));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-run-stack-outcome")).toHaveTextContent("Hook only (no ./stack needed)");
     expect(screen.queryByTestId("setup-run-stack-marker")).not.toBeInTheDocument();
   });
@@ -879,7 +880,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     const untried = run({ kind: "stack", status: "done", finished: "2026-11-25T11:00:00Z", outcome: "untried", marker, pr_url: "https://github.com/o/r/pull/7" });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: untried, history: [untried] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(untried, []));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-run-stack-outcome")).toHaveTextContent("Written, not tried");
     const alert = screen.getByTestId("setup-run-stack-marker");
     expect(alert).toHaveTextContent("the trial didn't run");
@@ -893,7 +894,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(live, [], 100, [ask()]));
     vi.mocked(setupApi.answerAsk).mockImplementation(async (_s, _r, _a, decision) =>
       ask({ status: "answered", decided_by: "human:ada", answers: "answers" in decision ? decision.answers : [] }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const card = await screen.findByRole("group", { name: "The run asks you" });
     expect(screen.getByTestId("setup-run-survey-status")).toHaveTextContent("Waiting for you");
     await expectNoAxeViolations(card);
@@ -920,7 +921,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     vi.mocked(setupApi.answerAsk)
       .mockRejectedValueOnce(new ApiError(400, "ask 6 is expired", { error: "ask 6 is expired" }))
       .mockResolvedValue(permission({ status: "denied", decided_by: "human:ada", note: "no network" }));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const card = await screen.findByRole("group", { name: "The run asks to use WebFetch" });
     expect(within(card).getByLabelText("What it would run")).toHaveTextContent('"url": "https://example.com"');
     const user = userEvent.setup();
@@ -937,7 +938,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     arrange(ANON, { ...SETUP, runs: { survey: live, stack: null, history: [live] } });
     const expired = ask({ id: 4, status: "expired", decided_by: "timeout" });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(live, [], 100, [expired, ask()]));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const card = await screen.findByRole("group", { name: "The run asks you" });
     expect(card).toHaveTextContent("A staff member answers here.");
     expect(within(card).queryByRole("button")).not.toBeInTheDocument();
@@ -952,7 +953,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     arrange(STAFF, { ...SETUP, runs: { survey: ended, stack: null, history: [ended] } });
     vi.mocked(setupApi.getRunStream).mockImplementation(async (_s, id) => stream(id === 42 ? revision : ended, []));
     vi.mocked(setupApi.reviseRun).mockResolvedValue(revision);
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Ask for changes…" }));
     const dialog = await screen.findByRole("dialog", { name: "Ask for changes?" });
@@ -972,7 +973,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     const cancelled = run({ id: 43, kind: "stack", status: "cancelled", finished: "2026-11-25T09:04:00Z", revisable: false });
     arrange(STAFF, { ...SETUP, runs: { survey: ended, stack: cancelled, history: [cancelled, ended] } });
     vi.mocked(setupApi.getRunStream).mockImplementation(async (_s, id) => stream(id === 41 ? ended : cancelled, []));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-run-survey-revise")).toBeInTheDocument();
     expect(screen.queryByTestId("setup-run-stack-revise")).not.toBeInTheDocument();
   });
@@ -986,7 +987,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
       { kind: "tool", id: "toolu_q", name: "AskUserQuestion", summary: "{}" },
       { kind: "tool_result", id: "toolu_q", is_error: false, text: "Your questions have been answered" },
     ], 100, [answered]));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const transcript = await screen.findByRole("list", { name: "The run's transcript" });
     const decided = await within(transcript).findByTestId("setup-run-survey-asks-5-decided");
     expect(decided).toHaveTextContent("Answered by ada:");
@@ -1003,7 +1004,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
       { kind: "tool", id: "toolu_q", name: "AskUserQuestion", summary: "{}" },
       { kind: "tool_result", id: "toolu_q", is_error: false, text: "Your questions have been answered" },
     ], 100, [answered]));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const transcript = await screen.findByRole("list", { name: "The run's transcript" });
     expect(await within(transcript).findByTestId("setup-run-survey-asks-5-decided")).toHaveTextContent("Answered by manager-2 for admin:");
   });
@@ -1013,7 +1014,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     vi.mocked(setupApi.getSurveyDocument)
       .mockResolvedValueOnce({ text: null, source: "" })
       .mockResolvedValue({ text: "# Stack\n\n| Run pattern | `toolchain` |\n|---|---|\n\n```mermaid\nflowchart LR\n  a --> b\n```\n", source: "the survey's worktree (chore/jst-survey)" });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Read the document" }));
     expect(await screen.findByTestId("setup-run-survey-document-none")).toHaveTextContent("No .jst/STACK.md yet");
@@ -1029,7 +1030,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
 
   it("offers no run without a staff session", async () => {
     arrange(ANON);
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-run-survey-none")).toHaveTextContent("Not run from here yet.");
     expect(screen.queryByTestId("setup-run-survey-repo")).not.toBeInTheDocument();
     expect(screen.queryByTestId("setup-run-survey-run")).not.toBeInTheDocument();
@@ -1041,7 +1042,7 @@ describe("the project's worker profiles per role (JSW-20)", () => {
     arrange();
     const next = { ...PROJECT_PROFILES, defaults: { ...PROJECT_PROFILES.defaults, assigner: PROJECT_PROFILES.profiles[1], reviewer: null } };
     vi.mocked(profilesApi.setProjectProfiles).mockResolvedValue(next);
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/workers");
     const user = userEvent.setup();
     const section = await screen.findByTestId("setup-profiles");
     expect(within(section).getByRole("combobox", { name: "Executor" })).toHaveTextContent("opus-high · claude-opus-5-5, high");
@@ -1067,7 +1068,7 @@ describe("the project's worker profiles per role (JSW-20)", () => {
     arrange(ANON);
     const retired = PROJECT_PROFILES.profiles[4];
     vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue({ ...PROJECT_PROFILES, defaults: { ...PROJECT_PROFILES.defaults, manager: retired } });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/workers");
     const section = await screen.findByTestId("setup-profiles");
     expect(within(section).queryByRole("button", { name: "Save the defaults" })).not.toBeInTheDocument();
     expect(within(section).getByTestId("setup-profiles-executor")).toBeDisabled();
@@ -1089,7 +1090,7 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
     const resumed = run({ id: 42, kind: "stack", status: "queued", started: null, revises: 41, limit_resume: true, not_before: null,
       note: "You stopped on the usage limit at 2026-11-28 19:53 UTC; continue where you stopped." });
     vi.mocked(setupApi.resumeRun).mockResolvedValue(resumed);
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const notice = await screen.findByTestId("setup-run-stack-limit");
     expect(notice).toHaveTextContent("Stopped: usage limit, resets");
     expect(notice).toHaveTextContent("5-hour limit stopped this run; it didn't crash");
@@ -1107,7 +1108,7 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
       not_before: new Date(Date.now() + 3 * 3600_000).toISOString() });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: waiting, history: [waiting] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(waiting, []));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-run-stack-scheduled")).toHaveTextContent("Resumes after the reset: starts at");
     expect(screen.getByTestId("setup-run-stack-cancel")).toBeEnabled();
   });
@@ -1119,7 +1120,7 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
     });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: quiet, history: [quiet] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(quiet, []));
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     const line = await screen.findByTestId("setup-run-stack-activity");
     expect(line).toHaveTextContent("Bash: Run the full suite · 34 turns · context 120K · cost so far unknown");
     expect(within(line).getByTestId("setup-run-stack-activity-quiet")).toHaveTextContent("Quiet for 12 min");
@@ -1141,7 +1142,7 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue({ ...stream(live, [], 120), lines: 2 });
     vi.mocked(setupApi.getRun).mockResolvedValue({ ...live, report: "", prs: [], usage: {}, asks: [] });
-    renderApp("/projects/demo/setup");
+    renderApp("/projects/demo/setup/stack");
     expect(await screen.findByTestId("setup-run-stack-activity")).toHaveTextContent("No line yet");
     await waitFor(() => expect(openStreams().at(-1)?.url).toContain("include=activity"));
     const tab = openStreams().at(-1)!;
@@ -1157,3 +1158,196 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
   });
 });
 
+describe("the Setup tab's sections (JSW-49)", () => {
+  const SECTIONS = ["checklist", "config", "stack", "workers", "merging"] as const;
+  const selected = (id: string) => expect(screen.getByTestId(`setup-tabs-tab-${id}`)).toHaveAttribute("aria-selected", "true");
+  const shown = (id: string) => {
+    for (const other of SECTIONS) {
+      if (other === id) expect(screen.getByTestId(`setup-panel-${other}`)).toBeVisible();
+      else expect(screen.getByTestId(`setup-panel-${other}`)).not.toBeVisible();
+    }
+  };
+  /** A set-up project: every key set, every row passing. */
+  const CLEAN: Setup = {
+    ...SETUP,
+    check: { ...CHECK, sections: CHECK.sections.map((s) => ({ ...s, state: "ok", rows: s.rows.map((r) => ({ ...r, status: "OK", remedy: "" })) })) },
+    secrets: { ...SECRETS, credential_group: "all", keys: SECRETS.keys.map((k) => ({ ...k, state: "set" })) },
+  };
+
+  it.each([
+    ["config", "setup-team"],
+    ["stack", "setup-trial"],
+    ["workers", "setup-profiles"],
+    ["merging", "setup-merge-policy"],
+  ])("opens %s at its own URL, as a reload of it does, the project's Setup tab selected", async (section, inside) => {
+    arrange();
+    renderApp(`/projects/demo/setup/${section}`);
+    expect(await screen.findByTestId("setup-tabs")).toBeInTheDocument();
+    selected(section);
+    shown(section);
+    expect(await within(screen.getByTestId(`setup-panel-${section}`)).findByTestId(inside)).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId(`setup-panel-${section}`)).toHaveAttribute("aria-labelledby", `setup-tab-${section}`);
+  });
+
+  it("lands an old /setup link on the checklist, the alerts above the strip on every section, and passes axe", async () => {
+    arrange(ANON);
+    const { router } = renderApp("/projects/demo/setup");
+    expect(await screen.findByTestId("setup-tabs")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/projects/demo/setup");
+    selected("checklist");
+    shown("checklist");
+    expect(screen.getByTestId("setup-read-only")).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: /Merging/ }));
+    expect(router.state.location.pathname).toBe("/projects/demo/setup/merging");
+    expect(screen.getByTestId("setup-read-only")).toBeVisible();
+    await expectNoAxeViolations(screen.getByTestId("setup-tabs").parentElement!);
+  });
+
+  it("lands an unknown section on the checklist", async () => {
+    arrange();
+    const { router } = renderApp("/projects/demo/setup/nope");
+    expect(await screen.findByTestId("setup-tabs")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/projects/demo/setup");
+    selected("checklist");
+  });
+
+  it("moves between sections on one load, a half-typed secret kept", async () => {
+    vi.mocked(setupApi.getSetup).mockClear();
+    arrange();
+    const { router } = renderApp("/projects/demo/setup/config");
+    await userEvent.type(await screen.findByTestId("setup-secret-WORKTREES_DIR-input"), "/srv/wt");
+    await userEvent.click(screen.getByRole("tab", { name: /^Stack/ }));
+    expect(router.state.location.pathname).toBe("/projects/demo/setup/stack");
+    shown("stack");
+    await userEvent.click(screen.getByRole("tab", { name: /^Config and credentials/ }));
+    expect(screen.getByTestId("setup-secret-WORKTREES_DIR-input")).toHaveValue("/srv/wt");
+    expect(setupApi.getSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts the failing rows and the values not set, with their words in the tab's name", async () => {
+    arrange();
+    renderApp("/projects/demo/setup");
+    // gh_auth and the executor's healthcheck fail; the PAT is the template's, the other six credentials and the site unset.
+    expect(await screen.findByRole("tab", { name: "Checklist 2 failing checks" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Config and credentials 1 failing check, 8 values not set" })).toBeInTheDocument();
+    // Apart, never added up: the template PAT is both a value not set and the failing gh_auth row.
+    expect(screen.getByTestId("setup-tabs-badge-config-fails")).toHaveTextContent(/^1$/);
+    expect(screen.getByTestId("setup-tabs-badge-config-unset")).toHaveTextContent(/^8$/);
+    expect(screen.getByTestId("setup-tabs-badge-config")).not.toHaveTextContent("9");
+    expect(screen.getByTestId("setup-tabs-badge-checklist-fails")).toHaveTextContent(/^2$/);
+    expect(screen.queryByTestId("setup-tabs-badge-checklist-unset")).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Stack" })).toBeInTheDocument();
+    expect(screen.queryByTestId("setup-tabs-badge-stack")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("setup-tabs-badge-workers")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("setup-tabs-badge-merging")).not.toBeInTheDocument();
+  });
+
+  it("counts no local credential on a profile", async () => {
+    arrange(STAFF, {
+      ...CLEAN,
+      secrets: { ...SECRETS, credential_group: "none", keys: SECRETS.keys.map((k) => ({ ...k, state: k.key === "WORKTREES_DIR" ? "set" : "unset" })) },
+      check: { ...CLEAN.check!, credentials: { source: "profile", profile: "acme", path: "p", via: "JST_CREDENTIALS", owners: ["acme"], detail: "" } },
+      team_config: { ...SETUP.team_config!, values: { ...SETUP.team_config!.values, JIRA_ACCOUNT_URL: "acme.atlassian.net" } },
+    });
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByRole("tab", { name: "Config and credentials" })).toBeInTheDocument();
+    expect(screen.queryByTestId("setup-tabs-badge-config")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("setup-tabs-badge-checklist")).not.toBeInTheDocument();
+  });
+
+  it("follows a new check without a reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    arrange(STAFF, { ...SETUP, secrets: CLEAN.secrets });
+    vi.mocked(setupApi.requestCheck).mockResolvedValue({ ...CHECK, status: "queued", finished: null });
+    vi.mocked(setupApi.getCheck).mockResolvedValue(CLEAN.check!);
+    renderApp("/projects/demo/setup");
+    expect(await screen.findByRole("tab", { name: "Config and credentials 1 failing check" })).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("setup-run-check"));
+    await act(async () => {
+      vi.advanceTimersByTime(CHECK_POLL_MS);
+    });
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Config and credentials" })).toBeInTheDocument());
+    expect(screen.getByRole("tab", { name: "Checklist" })).toBeInTheDocument();
+  });
+
+  it("follows a saved team config without a reload: the key, and the trial waiting on it", async () => {
+    arrange(STAFF, { ...CLEAN, team_config: { ...SETUP.team_config!, values: { ...SETUP.team_config!.values, STATUS_DONE: "" } } });
+    vi.mocked(setupApi.writeTeamConfig).mockImplementation(async (_slug, values) => ({ ...SETUP.team_config!, values }));
+    renderApp("/projects/demo/setup/config");
+    expect(await screen.findByRole("tab", { name: "Config and credentials 1 value not set" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Stack waits for the team config" })).toBeInTheDocument();
+    expect(screen.getByTestId("setup-tabs-badge-stack-waiting")).toBeInTheDocument();
+    expect(screen.getByTestId("setup-tabs-badge-config-unset")).toHaveTextContent(/^1$/);
+    expect(screen.queryByTestId("setup-tabs-badge-config-fails")).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: "STATUS_DONE" }), "Done");
+    await userEvent.click(screen.getByTestId("setup-team-save"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Config and credentials" })).toBeInTheDocument());
+    expect(screen.getByRole("tab", { name: "Stack" })).toBeInTheDocument();
+  });
+
+  it("follows saved secrets without a reload", async () => {
+    const pat = { ...CLEAN.secrets!, keys: CLEAN.secrets!.keys.map((k) => ({ ...k, state: k.key === "GITHUB_PAT_TOKEN" ? ("placeholder" as const) : k.state })) };
+    arrange(STAFF, { ...CLEAN, secrets: pat });
+    vi.mocked(setupApi.writeSecrets).mockResolvedValue(CLEAN.secrets!);
+    renderApp("/projects/demo/setup/config");
+    expect(await screen.findByRole("tab", { name: "Config and credentials 1 value not set" })).toBeInTheDocument();
+    await userEvent.type(screen.getByTestId("setup-secret-GITHUB_PAT_TOKEN-input"), "pat-1");
+    await userEvent.click(screen.getByTestId("setup-secrets-save"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Config and credentials" })).toBeInTheDocument());
+  });
+
+  it("links a failing row to the section and the form that fix it, and not a row no form fixes", async () => {
+    arrange();
+    const { router } = renderApp("/projects/demo/setup");
+    const link = await screen.findByRole("link", { name: "Fix it in Config and credentials" });
+    expect(link).toHaveAttribute("href", "/projects/demo/setup/config#setup-secrets-block");
+    expect(within(screen.getByTestId("setup-row-gh_auth")).getByTestId("setup-row-gh_auth-fix")).toBe(link);
+    expect(screen.queryByTestId("setup-row-executor-fix")).not.toBeInTheDocument();
+    await userEvent.click(link);
+    expect(router.state.location.pathname).toBe("/projects/demo/setup/config");
+    selected("config");
+    shown("config");
+    await waitFor(() => expect(document.getElementById("setup-secrets-block")).toHaveFocus());
+  });
+
+  it("brings the form back into view each time a fix link is followed, the same one again included", async () => {
+    // jsdom has no scrollIntoView: a spy for this test only.
+    const scroll = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { value: scroll, configurable: true, writable: true });
+    onTestFinished(() => {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    });
+    arrange();
+    const { router } = renderApp("/projects/demo/setup");
+    await userEvent.click(await screen.findByRole("link", { name: "Fix it in Config and credentials" }));
+    const block = document.getElementById("setup-secrets-block")!;
+    await waitFor(() => expect(block).toHaveFocus());
+    expect(scroll).toHaveBeenCalledTimes(1);
+    // Read on, then follow the very same link again: the address doesn't change, the form comes back anyway.
+    block.blur();
+    await act(async () => {
+      await router.navigate("/projects/demo/setup/config#setup-secrets-block");
+    });
+    await waitFor(() => expect(block).toHaveFocus());
+    expect(scroll).toHaveBeenCalledTimes(2);
+    // And from the checklist, by its link, once more.
+    await userEvent.click(screen.getByRole("tab", { name: /^Checklist/ }));
+    await userEvent.click(screen.getByRole("link", { name: "Fix it in Config and credentials" }));
+    await waitFor(() => expect(block).toHaveFocus());
+    expect(scroll).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads in Hebrew, right to left", async () => {
+    await i18n.changeLanguage("he");
+    arrange();
+    renderApp("/projects/demo/setup/stack");
+    expect(await screen.findByRole("tablist", { name: "חלקי ההגדרה" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "הסביבה" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "תצורה ואישורי גישה בדיקה אחת נכשלת, 8 ערכים לא הוגדרו" })).toBeInTheDocument();
+    // Not Settings → Agents' name; and the preposition never glued onto a tab's name.
+    expect(screen.getByRole("tab", { name: "עובדים" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { hidden: true, name: "לתיקון בלשונית תצורה ואישורי גישה" })).toBeInTheDocument();
+    expect(document.documentElement).toHaveAttribute("dir", "rtl");
+  });
+});
