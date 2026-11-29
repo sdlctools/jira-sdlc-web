@@ -8,8 +8,8 @@ import Typography from "@mui/material/Typography";
 import AddRoundedIcon from "@mui/icons-material/AddRounded";
 
 import {
-  AGENT_SCOPES, STATION_SCOPES, createAgentSession, getAgentSessions, revokeAgentSession, takeLeadSeat,
-  type AgentRole, type AgentScope, type AgentSession, type AgentState,
+  AGENT_SCOPES, STATION_SCOPES, createAgentSession, getAgentSessions, revokeAgentSession,
+  type AgentScope, type AgentSession, type AgentState, type CreatableRole,
 } from "../../api/agents";
 import { refusalText } from "../../api/client";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
@@ -20,18 +20,18 @@ import { useIsStaff } from "../auth/AuthProvider";
 import { useLoad } from "../shared/useLoad";
 
 type Column = "name" | "role" | "lane" | "scopes" | "state" | "last" | "actions";
-type Draft = { role: AgentRole; label: string; lane: string; scopes: AgentScope[]; hours: string };
+type Draft = { role: CreatableRole; label: string; lane: string; scopes: AgentScope[]; hours: string };
 
 const BADGE: Record<AgentState, StateBadgeState> = {
-  live: "running", waiting: "waiting", code_expired: "idle", expired: "idle", revoked: "cancelled",
+  live: "running", waiting: "waiting", code_expired: "idle", expired: "idle", revoked: "cancelled", handed_over: "idle",
 };
-const ENDED: AgentState[] = ["code_expired", "expired", "revoked"];
+const ENDED: AgentState[] = ["code_expired", "expired", "revoked", "handed_over"];
 const draftFor = (hours: number): Draft => ({ role: "manager", label: "", lane: "", scopes: ["read", "run", "answer"], hours: String(hours) });
-/** Whether a role may hold a scope: `plan` is a lead's; a station (JSW-45) reads, `read` and `sync` only. */
-const allowed = (role: AgentRole, scope: AgentScope) =>
-  role === "station" ? STATION_SCOPES.includes(scope) : !(scope === "plan" && role === "manager");
+/** Whether a role may hold a scope: `plan` is the lead conversation's (JSW-55), never one made here; a station (JSW-45) reads, `read` and `sync` only. */
+const allowed = (role: CreatableRole, scope: AgentScope) =>
+  role === "station" ? STATION_SCOPES.includes(scope) : scope !== "plan";
 /** A station starts with both of its scopes; leaving it, a role starts from the manager's defaults. */
-const withRole = (draft: Draft, role: AgentRole): Draft => ({
+const withRole = (draft: Draft, role: CreatableRole): Draft => ({
   ...draft, role,
   scopes: role === "station" ? [...STATION_SCOPES] : draft.role === "station" ? ["read", "run", "answer"] : draft.scopes,
 });
@@ -40,8 +40,9 @@ const withRole = (draft: Draft, role: AgentRole): Draft => ({
  * **Settings → Agents** (`/settings/agents`, JSW-41): the coding assistants that drive jira-sdlc through the API. Staff
  * create a session (a role, a manager's lane, its scopes, a label, an expiry) and get its start code once: single use,
  * ten minutes; the agent trades it for its token. The table lists the sessions (who, role, lane, scopes, last call)
- * and revokes one. The lead seat says who may plan (the user, or a lead agent) and takes it back for the user. A
- * **station** session (JSW-45) is what a hub reads this station with: `read` and `sync` only, no lane, never the seat.
+ * and revokes one. A manager or a station is made here; **the lead** is a conversation made in Settings → Lead
+ * (JSW-55), listed here with the rest. A **station** session (JSW-45) is what a hub reads this station with: `read`
+ * and `sync` only, no lane, never the lead.
  */
 export default function AgentsTab() {
   const { t, i18n } = useTranslation();
@@ -87,19 +88,14 @@ export default function AgentsTab() {
     snackbar.show({ message: t("settings.agents.revoked", { name: session.label }), severity: "success", testId: "agents-revoked" });
   });
 
-  const takeSeat = () => act(async () => {
-    await takeLeadSeat();
-    snackbar.show({ message: t("settings.agents.seatTaken"), severity: "success", testId: "agents-seat-taken" });
-  });
-
   const columns: DataTableColumn<AgentSession, Column>[] = [
     {
       id: "name", header: t("settings.agents.columns.name"), dir: "ltr",
       render: (s) => (
         <Stack sx={{ gap: 0.25 }}>
-          <Box component="span" sx={{ fontWeight: 600 }}>{s.name}{s.holds_seat ? ` · ${t("settings.agents.holdsSeat")}` : ""}</Box>
+          <Box component="span" sx={{ fontWeight: 600 }}>{s.name}{s.holds_seat ? ` · ${t("settings.agents.isLead")}` : ""}</Box>
           <Box component="span" sx={{ fontSize: "caption.fontSize", color: "text.secondary" }}>
-            {t("settings.agents.until", { when: when(s.expires_at) })}
+            {s.expires_at === null ? t("settings.agents.noExpiry") : t("settings.agents.until", { when: when(s.expires_at) })}
           </Box>
         </Stack>
       ),
@@ -172,17 +168,6 @@ export default function AgentsTab() {
             </Stack>
           </InlineAlert>
         )}
-        <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap" }} data-testid="agents-seat">
-          <Typography variant="subtitle2" component="h2">{t("settings.agents.seat")}</Typography>
-          <Typography variant="body2" sx={{ flex: 1 }} data-testid="agents-seat-holder">
-            {data === undefined ? "…" : data.seat.holder === "user" ? t("settings.agents.seatUser") : t("settings.agents.seatAgent", { name: data.seat.label })}
-          </Typography>
-          {data?.seat.holder === "agent" && (
-            <Button size="small" variant="outlined" onClick={() => void takeSeat()} disabled={busy} data-testid="agents-take-seat">
-              {t("settings.agents.takeSeat")}
-            </Button>
-          )}
-        </Stack>
         <DataTable<AgentSession, Column>
           columns={columns}
           rows={data?.sessions ?? []}
@@ -215,8 +200,8 @@ export default function AgentsTab() {
             <SelectField
               label={t("settings.agents.fields.role")}
               value={draft.role}
-              onChange={(role) => setDraft(withRole(draft, role as AgentRole))}
-              options={(["manager", "lead", "station"] as const).map((r) => ({ value: r, label: t(`settings.agents.roles.${r}`) }))}
+              onChange={(role) => setDraft(withRole(draft, role as CreatableRole))}
+              options={(["manager", "station"] as const).map((r) => ({ value: r, label: t(`settings.agents.roles.${r}`) }))}
               helperText={t(`settings.agents.help.${draft.role}`)}
               fullWidth
               testId="agents-form-role"

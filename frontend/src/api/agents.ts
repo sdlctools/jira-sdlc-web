@@ -1,19 +1,35 @@
 /**
  * Agent sessions (JSW-41, `backend/server/core/agents.py`, `core/actors.py`): a coding assistant's identity in the
  * app. Staff create one (a role, a lane, its scopes) and get its start code once; the agent trades the code for a
- * bearer token (`POST agent/exchange/`). Listing, creating and revoking are staff only; the lead seat is readable by
- * anyone and taken by a staff session (for the user) or a lead agent (for itself).
+ * bearer token (`POST agent/exchange/`). Listing, creating and revoking are staff only. A lead conversation (JSW-55)
+ * is a session too, made in the Lead view (`api/lead.ts`), never here.
  */
 import { apiRequest } from "./client";
 
-/** What an agent may hold (`core.actors.SCOPES`); `plan` is a lead's only. */
+/** What an agent may hold (`core.actors.SCOPES`); `plan` is the lead conversation's only. */
 export const AGENT_SCOPES = ["read", "run", "answer", "sync", "command", "plan", "merge"] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 export type AgentRole = "lead" | "manager" | "station";
+/** What Settings → Agents creates (`core.agents.CREATABLE`): a lead is made in the Lead view. */
+export type CreatableRole = Exclude<AgentRole, "lead">;
 /** What a station session may hold (JSW-45, `core.agents.STATION_SCOPES`): a hub's read of this station. */
 export const STATION_SCOPES: readonly AgentScope[] = ["read", "sync"];
-/** `waiting`: its code isn't exchanged yet; `code_expired`: nor will it be. */
-export type AgentState = "live" | "waiting" | "code_expired" | "expired" | "revoked";
+/** `waiting`: its code isn't exchanged yet; `code_expired`: nor will it be; `handed_over`: a lead, to the next one. */
+export type AgentState = "live" | "waiting" | "code_expired" | "expired" | "revoked" | "handed_over";
+
+/** A lead's away grant as it stands now (`core.agents.away`, JSW-55). */
+export type AwayGrant = {
+  /** The switch, its end not passed. */
+  on: boolean;
+  until: string | null;
+  /** It ran out at `until`. */
+  ended: boolean;
+  boxes: Record<string, boolean>;
+  /** The boxes the lead may use this moment. */
+  in_force: string[];
+  set_by: string;
+  set_at: string | null;
+};
 
 export type AgentSession = {
   id: number;
@@ -28,28 +44,28 @@ export type AgentSession = {
   name: string;
   state: AgentState;
   created: string;
-  expires_at: string;
+  /** Null: no expiry (a lead conversation). */
+  expires_at: string | null;
   code_expires_at: string;
   exchanged_at: string | null;
   revoked_at: string | null;
   revoked_by: string;
+  /** How it ended: `revoked`, or `handover` (a lead's, to the next lead); "" while it hasn't. */
+  ended_how: "" | "revoked" | "handover";
+  /** The Claude Code conversation it is bound to; "" for none. */
+  conversation_id: string;
   last_call_at: string | null;
   last_call: string;
+  /** It is the live lead conversation, who shares the seat with the user. */
   holds_seat: boolean;
+  /** A lead's away grant; null for the others. */
+  away: AwayGrant | null;
 };
 
-export type LeadSeat = {
-  holder: "user" | "agent";
-  session: number | null;
-  label: string;
-  taken_by: string;
-  taken_at: string | null;
-};
-
-export type AgentSessions = { sessions: AgentSession[]; seat: LeadSeat; default_hours: number; code_minutes: number };
+export type AgentSessions = { sessions: AgentSession[]; default_hours: number; code_minutes: number };
 
 export type NewAgentSession = {
-  role: AgentRole;
+  role: CreatableRole;
   label?: string;
   lane?: string[];
   scopes: AgentScope[];
@@ -64,9 +80,6 @@ export const getAgentSessions = () => apiRequest<AgentSessions>("/agent/sessions
 export const createAgentSession = (fields: NewAgentSession) =>
   apiRequest<{ session: AgentSession; code: string }>("/agent/sessions/", post(fields));
 
-/** End it now: its token gets 401 from then on, and a seat it held is the user's again. */
+/** End it now (a lead conversation too): its token gets 401 from then on. */
 export const revokeAgentSession = (id: number) =>
-  apiRequest<{ session: AgentSession; seat: LeadSeat }>(`/agent/sessions/${id}/revoke/`, post({}));
-
-/** Take the lead seat for the user. */
-export const takeLeadSeat = () => apiRequest<LeadSeat>("/agent/lead-seat/", post({}));
+  apiRequest<{ session: AgentSession }>(`/agent/sessions/${id}/revoke/`, post({}));
