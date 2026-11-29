@@ -123,7 +123,8 @@ pull isn't stopped, one at a time per station (`jsw/station`), five stations sid
 `pc2 · stale`): while a copied run is queued or running, and for a day after the latest ended, unless this hub's
 Jira read model has the issue Done. A copied run waiting on a card says **Answer on pc2**: answering from the hub is N3.
 The issue view lists every station's copied runs under the hub's own in each role's tab: outcome, cost and its own
-share, the profile, PRs, cards, report. Every screen updates from the hub's own event stream (`station.run_copied`,
+share, the profile, PRs, cards, report. The timelines (JSW-48) list them too, each entry naming its station
+(`station_of`: `hub` for this hub's own rows), so `?station=pc2` picks one station's. Every screen updates from the hub's own event stream (`station.run_copied`,
 `station.events_copied`, `station.pull_state`, [events.md](events.md)); the browser never polls a station.
 
 **The web address.** A station's frontend stays on loopback (only its API is LAN-bound), so the hub can't guess where
