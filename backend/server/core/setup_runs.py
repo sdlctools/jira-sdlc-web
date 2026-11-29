@@ -108,8 +108,11 @@ OUTCOME_OF = {
 URL_RE = re.compile(r"https://github\.com/\S+/pull/\d+")
 # A pull request's own address in a report (JSW-42): its repo and number, nothing after them (``/files``, punctuation).
 PR_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)(?![0-9])")
-NOTE_MAX = 2000
-REQUEST_MAX = 8000  # an assigner's request: the work to plan, in the human's words
+# The text a run is started with, as its prompt (through stdin from the run's prompt.md: no argv limit). Sized so a
+# request made of several designed backlog items, or a long revision note, fits; only a guard against a runaway paste
+# (backlog item 74: 8,000 and 2,000 had no technical reason and made the lead cut designs to fit).
+NOTE_MAX = 16000
+REQUEST_MAX = 64000  # an assigner's request: the work to plan, its items' texts included
 ASSIGNMENT_MARKER = "Assignment report"  # the assigner's report starts with it (its step 7)
 REVISABLE = ("done", "failed")
 # A resume after the usage limit's reset (JSW-47): the note it is queued with, and the prompt that frames it.
