@@ -250,6 +250,23 @@ def test_a_run_another_station_ran_is_on_the_timeline_with_its_station(project):
     assert _get("/api/v1/projects/app/timeline/?station=pc2").json()["count"] == 1
 
 
+@pytest.mark.django_db
+def test_a_qa_run_another_station_ran_is_qa_on_the_timeline_as_the_hubs_own(project):
+    """JSW-51 x JSW-46: a station's copied QA run takes QA's role (not a review's), as the hub's own QA run does."""
+    from core.models import Station, StationRun, copy_writer
+
+    _run(project, "qa", "APP-45", requested_by="run 7", at=60)
+    pc2 = Station.objects.create(name="pc2", url="http://10.0.0.3:8590", paired_at=_at(0), web_url="http://10.0.0.3:8790")
+    with copy_writer():
+        StationRun.objects.create(station=pc2, origin_id=13, project=project, project_slug="app", kind="qa",
+                                  issue_key="APP-45", status="done", outcome="qa_passed", requested_by="run 12",
+                                  created=_at(70), finished=_at(80), copied_at=_at(80))
+    shown = _get("/api/v1/issues/APP-45/timeline/?order=oldest").json()["results"]
+    assert [(e["station"], e["detail"]["kind"], e["detail"]["role"], e["groups"]) for e in shown] == [
+        ("hub", "qa", "qa", ["reviews"]), ("pc2", "qa", "qa", ["reviews"])]
+    assert shown[1]["detail"]["outcome"] == "qa_passed" and shown[1]["who"]["kind"] == "app"
+
+
 @pytest.mark.parametrize("name,kind", [("admin", "user"), ("manager-2 for admin", "agent"), ("landing 10", "app"),
                                        ("resolution 3", "app"), ("grant 2", "app"), ("", "unknown"), ("liveness", "app")])
 def test_who_names_an_agent_the_app_or_a_user(name, kind):

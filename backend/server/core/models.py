@@ -573,7 +573,7 @@ class ProjectProfile(models.Model):
     ``landing`` and ``manager`` have no run kind yet; they are stored for the slices that will read them."""
 
     ROLES = [("assigner", "assigner"), ("executor", "executor"), ("reviewer", "reviewer"), ("landing", "landing"),
-             ("manager", "manager")]
+             ("manager", "manager"), ("qa", "qa")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="role_profiles")
     role = models.CharField(max_length=20, choices=ROLES)
@@ -599,7 +599,11 @@ class Run(models.Model):
       plans the request into Jira issues, their branches and worktrees (``issue_keys``);
     - ``reviewer``: ``/jira-sdlc:jira-task-reviewer`` in an issue's worktree (slice 6c): it reviews the
       issue's PR(s), posts its verdict to GitHub and Jira (``outcome`` approved / changes requested,
-      ``marker`` its verdict line), never merges.
+      ``marker`` its verdict line), never merges;
+    - ``qa``: ``/jira-sdlc:jira-task-qa`` in an issue's worktree (JSW-51, ``core.qa``), with Claude in Chrome
+      (``--chrome``): it follows the executor's QA plan in a browser, keeps its evidence under its run's ``qa/`` folder
+      and ends on its marker (``outcome`` ``qa_passed``, ``qa_failed``, ``qa_incomplete``, ``qa_not_needed``); it
+      never edits code.
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in
@@ -616,14 +620,17 @@ class Run(models.Model):
     """
 
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
-             ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer")]
+             ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
                 ("not_written", "not written"), ("approved", "approved"), ("changes_requested", "changes requested"),
                 ("resolved", "conflict resolved"), ("not_resolved", "conflict not resolved"),
                 # JSW-47: it stopped on the plan's usage limit (status failed): an interruption, not a verdict.
-                ("limit_stopped", "stopped: usage limit")]
+                ("limit_stopped", "stopped: usage limit"),
+                # JSW-51: a QA run's marker (core.qa.MARKER_RE).
+                ("qa_passed", "QA passed"), ("qa_failed", "QA failed"), ("qa_incomplete", "QA incomplete"),
+                ("qa_not_needed", "QA not needed")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")
@@ -663,7 +670,8 @@ class Run(models.Model):
     effort = models.CharField(max_length=10, blank=True, help_text="--effort, as its profile said at queue time")
     heads = models.JSONField(
         default=dict, blank=True,
-        help_text="a reviewer run: each repo's origin/<branch> tip when it ended, what its verdict covers (JSW-33)")
+        help_text="a reviewer run: each repo's origin/<branch> tip when it ended, what its verdict covers (JSW-33); "
+                  "an executor or a QA run: the same, the code it pushed or checked (JSW-51)")
     keys_kept_at = models.DateTimeField(
         null=True, blank=True,
         help_text="an assigner run: when issue_keys were filtered to the issues it created (setup_runs.keep_made, "
@@ -700,6 +708,10 @@ class Run(models.Model):
         null=True, blank=True, help_text="queued: not started before this (a resume after the reset, JSW-47)")
     limit_resume = models.BooleanField(
         default=False, help_text="a revision that resumes a run stopped on the usage limit (JSW-47)")
+    qa = models.JSONField(
+        default=dict, blank=True,
+        help_text="an executor run: what its end said about QA (JSW-51, core.qa): {state, plan, reason, station, run}; "
+                  "{} = not read (a run from before, or one that didn't end done)")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -864,6 +876,18 @@ class CostSetting(models.Model):
     window_k_usd = models.FloatField(null=True, blank=True)
     resume_short_max_tokens = models.PositiveIntegerField(default=RESUME_SHORT_DEFAULT)
     resume_long_max_tokens = models.PositiveIntegerField(default=RESUME_LONG_DEFAULT)
+    updated_by = models.CharField(max_length=40, blank=True)
+    updated = models.DateTimeField(auto_now=True)
+
+
+class QaSetting(models.Model):
+    """This station's QA (JSW-51, ``core.qa``), one row (pk 1), as ``CostSetting`` is: whether it runs QA (Chrome with
+    Claude in Chrome signed in: one browser, so one QA run at a time), off by default, and the profile its QA runs get
+    when the project names none for the ``qa`` role (none: Sonnet)."""
+
+    enabled = models.BooleanField(default=False, help_text="this station runs QA: Chrome with Claude in Chrome")
+    profile = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+                                help_text="its QA runs' profile when the project's qa role has none; null = Sonnet")
     updated_by = models.CharField(max_length=40, blank=True)
     updated = models.DateTimeField(auto_now=True)
 

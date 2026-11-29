@@ -29,6 +29,8 @@ const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   resolved: "done", not_resolved: "failed",
   // JSW-47: stopped on the usage limit, an interruption (the run's panel offers its resume).
   limit_stopped: "waiting",
+  // A QA run's (JSW-51): never a Setup step's outcome either.
+  qa_passed: "done", qa_failed: "failed", qa_incomplete: "waiting", qa_not_needed: "idle",
 };
 
 type Props = { slug: string; initial: SetupRuns; staff: boolean; check: StatusCheck | null };

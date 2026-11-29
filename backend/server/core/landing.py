@@ -235,9 +235,10 @@ def merged_outside(instance_id: int, reason: str) -> bool:
 
 
 def latest_worktree_run(instance: Instance) -> Run | None:
-    from .setup_runs import WORKTREE_KINDS
+    """The worktree's latest executor or reviewer run: a QA run (JSW-51) never pushes, so it changes no approval."""
+    from .setup_runs import CHANGE_KINDS
 
-    return instance.own_runs().filter(kind__in=WORKTREE_KINDS).order_by("-created", "-pk").first()
+    return instance.own_runs().filter(kind__in=CHANGE_KINDS).order_by("-created", "-pk").first()
 
 
 def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
@@ -515,7 +516,7 @@ def review(landing: Landing, progress: _Progress, beat) -> Run:
     if instance is None:
         raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
     try:
-        run = queue_executor(instance, by=f"landing {landing.pk}", kind="reviewer",
+        run = queue_executor(instance, by=f"landing {landing.pk}", kind="reviewer", for_landing=True,
                              note=LANDING_NOTE.format(by=landing.requested_by or "staff"))
     except RunRefused as exc:
         progress.step("review", str(exc), ok=False)

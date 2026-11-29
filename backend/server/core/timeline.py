@@ -6,7 +6,7 @@ absent, never guessed, and an unmeasured cost or context is null. The entries, b
 | entry ``kind`` | from | when (``at``) | groups |
 | -- | -- | -- | -- |
 | ``backlog_item``, ``backlog_request`` | ``BacklogItem`` / ``BacklogRequest`` whose ``issue_keys`` hold the issue | created | plan |
-| ``run`` (``detail.role``: ``plan``, ``build``, ``resolve``, ``review``, ``landing_review``, ``resolution_review``) | ``Run``: the issue's by ``issue_key``, the assigner's by ``issue_keys`` | queued | by role; ``stops`` when interrupted or a resume |
+| ``run`` (``detail.role``: ``plan``, ``build``, ``resolve``, ``qa``, ``review``, ``landing_review``, ``resolution_review``) | ``Run``: the issue's by ``issue_key``, the assigner's by ``issue_keys`` | queued | by role; ``stops`` when interrupted or a resume |
 | ``approved``, ``edited`` | the ``issue.approved`` / ``issue.edited`` events (the review screen's, JSW-17) | the event | plan |
 | ``landing`` | ``Landing``, its ``steps`` inside it (each merge, the gate, the landing PR's review) | queued | landings (+ pauses) |
 | ``resolution`` | ``Resolution``: the conflict that paused the issue, its resolver and its review | started | pauses |
@@ -20,7 +20,7 @@ crash), ``lost`` (``core.liveness.was_lost``: finished while queued or running; 
 ``cancelled``, ``copied`` (an instance's copied database held it live); a resume is the run with ``limit_resume``
 that ``revises`` it. **Who** is the recorded name (``requested_by``, ``by``: ``core.actors.actor_name``) and its kind:
 ``agent`` (``manager-2 for admin``), ``app`` (the app's own parts: ``landing 10``, ``resolution 3``, ``grant 2``,
-``liveness``), ``unknown`` (a blank name: the row recorded nobody), else ``user``; null where nothing records it (Jira's
+``run 12``, the executor run whose end queued a QA run (JSW-51), ``liveness``), ``unknown`` (a blank name: the row recorded nobody), else ``user``; null where nothing records it (Jira's
 transitions). **Where** is ``station_of``: ``hub`` for this hub's own rows, the station's name for a run another
 station ran (JSW-46: its read-only copy, ``StationRun``, an entry of kind ``run`` whose ``source`` is the copy and whose
 ``detail`` says its id there, ``station_run``, and ``link``). **Cost** is a run's own (``run_costs.own_cost``; a
@@ -51,13 +51,14 @@ from .serializers import done_status
 HUB = "hub"
 GROUPS = ("plan", "runs", "reviews", "landings", "pauses", "stops", "status", "worktree")
 ORDERS = ("newest", "oldest")
-ISSUE_KINDS = ("executor", "reviewer")
+ISSUE_KINDS = ("executor", "reviewer", "qa")
 TEXT_MAX = 300  # a marker's or an error's first line, as the entry shows it
 
 # core.actors.name_of: "<label> for <user>"; the app's own parts, as they write requested_by and by.
 AGENT_RE = re.compile(r"^\S+ for \S+$")
-APP_RE = re.compile(r"^(?:landing|resolution|grant) \d+$|^(?:liveness|registration|hand|resolution)$")
-ROLE_GROUPS = {"plan": ["plan"], "build": ["runs"], "resolve": ["runs", "pauses"], "review": ["reviews"],
+APP_RE = re.compile(r"^(?:landing|resolution|grant|run) \d+$|^(?:liveness|registration|hand|resolution)$")
+ROLE_GROUPS = {"plan": ["plan"], "build": ["runs"], "resolve": ["runs", "pauses"], "qa": ["reviews"],
+               "review": ["reviews"],
                "landing_review": ["reviews", "landings"], "resolution_review": ["reviews", "pauses"]}
 
 
@@ -106,6 +107,8 @@ def _role(run: Run, landing_reviews: set[int]) -> str:
         return "plan"
     if run.kind == "executor":
         return "resolve" if is_resolver(run) else "build"
+    if run.kind == "qa":  # JSW-51: its outcome is detail.outcome (qa_passed, qa_failed, qa_incomplete, qa_not_needed)
+        return "qa"
     first = (run.note or "").split("\n", 1)[0].strip()
     if first == REVIEW_LINE or run.requested_by.startswith("resolution "):
         return "resolution_review"
@@ -172,8 +175,9 @@ def _run_entries(project: Project, runs: list[Run]) -> list[dict]:
 
 
 def _station_role(copy: StationRun) -> str:
-    """A station's run's role, from what its copy keeps (its note isn't copied: a review is a review)."""
-    return {"assigner": "plan", "executor": "build"}.get(copy.kind, "review")
+    """A station's run's role, from what its copy keeps (its note isn't copied: a review is a review; a QA run, JSW-51,
+    is QA, as this hub's own)."""
+    return {"assigner": "plan", "executor": "build", "qa": "qa"}.get(copy.kind, "review")
 
 
 def _station_interrupted(copy: StationRun) -> str:

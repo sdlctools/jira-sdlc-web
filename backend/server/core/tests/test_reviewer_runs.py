@@ -42,7 +42,7 @@ def test_the_reviewer_shares_the_worktree_with_the_executor_and_its_follow_up_is
     queue_executor(instance, by="s")
     with pytest.raises(RunRefused, match="for this worktree"):
         queue_executor(instance, by="s", kind="reviewer")
-    with pytest.raises(RunRefused, match="kind must be one of executor, reviewer"):
+    with pytest.raises(RunRefused, match="kind must be one of executor, reviewer, qa"):
         queue_executor(instance, by="s", kind="assigner")
     setup_runs.Run.objects.update(status="done")
     monkeypatch.setenv("FAKE_CLAUDE", "reviewer")

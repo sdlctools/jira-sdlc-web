@@ -60,7 +60,7 @@ function PolicyBody({ slug, issueKey, staff, initial, testId }: BodyProps) {
     setRefused(null);
     try {
       const next = await call();
-      setData({ scopes: next.scopes, settable: next.settable, levels: next.levels, history: next.history, merge_policies: next.merge_policies });
+      setData({ scopes: next.scopes, settable: next.settable, levels: next.levels, history: next.history, merge_policies: next.merge_policies, qa_modes: next.qa_modes });
       snackbar.show({ message: done, severity: "success", testId: doneId });
     } catch (cause) {
       setRefused(refusalText(cause));

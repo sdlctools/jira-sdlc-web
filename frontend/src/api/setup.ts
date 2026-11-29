@@ -141,8 +141,17 @@ export type SetupActions = Record<SetupActionKind, SetupAction | null>;
 
 /** A plugin onboarding skill run headless for the project (`core/setup_runs.py`, docs/onboarding.md §6.1). */
 export type SetupRunKind = "survey" | "stack";
-/** Every kind of run: the Setup tab's steps, and the executor in an issue's worktree (slice 6a). */
-export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer";
+/** Every kind of run: the Setup tab's steps, and the executor in an issue's worktree (slice 6a); `qa` (JSW-51) the QA
+ * skill in an issue's worktree, with Claude in Chrome. */
+export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer" | "qa";
+
+/** The kinds that run in an issue's worktree (`instances/<id>/runs/`). */
+export type InstanceRunKind = "executor" | "reviewer" | "qa";
+
+/** A QA run's outcomes (JSW-51), from its marker: `QA PASSED 3/3`, `QA FAILED 1/3: …`, `QA INCOMPLETE 2/3: …`,
+ * `QA NOT NEEDED: …`. */
+export const QA_OUTCOMES = ["qa_passed", "qa_failed", "qa_incomplete", "qa_not_needed"] as const;
+export type QaOutcome = (typeof QA_OUTCOMES)[number];
 
 export type SetupRun = {
   id: number;
@@ -156,7 +165,8 @@ export type SetupRun = {
   session_id: string;
   exit_code: number | null;
   /** What the skill's last line reported: its document or stack written, written but its trial not run, skipped, or not. */
-  outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved" | "limit_stopped";
+  outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved" | "limit_stopped"
+    | QaOutcome;
   marker: string;
   pr_url: string;
   cost_usd: number | null;
@@ -407,11 +417,12 @@ export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(s
 /** An instance's executor runs: the latest and its history (slice 6a). */
 export type InstanceRuns = { latest: SetupRun | null; history: SetupRun[] };
 
-export const getInstanceRuns = (slug: string, instanceId: number, kind: "executor" | "reviewer" = "executor") =>
-  apiRequest<InstanceRuns>(at(slug, `instances/${instanceId}/runs/${kind === "reviewer" ? "?kind=reviewer" : ""}`));
+export const getInstanceRuns = (slug: string, instanceId: number, kind: InstanceRunKind = "executor") =>
+  apiRequest<InstanceRuns>(at(slug, `instances/${instanceId}/runs/${kind === "executor" ? "" : `?kind=${kind}`}`));
 
-/** Run the executor in the instance's worktree (staff): the queued run, or a refusal saying why not. */
-export const requestExecutorRun = (slug: string, instanceId: number, note: string, kind: "executor" | "reviewer" = "executor",
+/** Run the executor (or the reviewer, or QA) in the instance's worktree (staff): the queued run, or a refusal saying why
+ * not. */
+export const requestExecutorRun = (slug: string, instanceId: number, note: string, kind: InstanceRunKind = "executor",
   profile: number | null = null) =>
   apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", withProfile(kind === "executor" ? { note } : { note, kind }, profile)));
 

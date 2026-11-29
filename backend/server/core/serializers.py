@@ -55,6 +55,7 @@ class InstanceSerializer(serializers.ModelSerializer):
     refusals = serializers.SerializerMethodField()
     last_run = serializers.SerializerMethodField()
     last_review = serializers.SerializerMethodField()
+    last_qa = serializers.SerializerMethodField()
     issue = serializers.SerializerMethodField()
     last_landing = serializers.SerializerMethodField()
     landing_refusal = serializers.SerializerMethodField()
@@ -67,7 +68,7 @@ class InstanceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
-                  "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review",
+                  "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review", "last_qa",
                   "issue", "last_landing", "landing_refusal", "behind", "gate", "merge", "created", "retired_at", "retired_by",
                   "ops", "read_only"]
 
@@ -150,6 +151,12 @@ class InstanceSerializer(serializers.ModelSerializer):
         from .setup_runs import payload
 
         return payload(obj.own_runs().filter(kind="reviewer").order_by("-created").first())
+
+    def get_last_qa(self, obj):
+        """Its worktree's latest QA run (JSW-51)."""
+        from .setup_runs import payload
+
+        return payload(obj.own_runs().filter(kind="qa").order_by("-created").first())
 
     def get_ops(self, obj):
         """A kept (wiped or gone) row's ops, newest first: its record (JSW-26); null for a live row, whose ``last_op``

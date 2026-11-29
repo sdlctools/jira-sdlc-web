@@ -154,6 +154,24 @@ describe("an issue's timeline (JSW-48)", () => {
   });
 });
 
+describe("an issue's timeline: QA runs (JSW-51)", () => {
+  it("names a QA run and its outcome, a failure as needing a look, and opens it on the issue's QA tab", async () => {
+    vi.mocked(timelineApi.getIssueTimeline).mockResolvedValue(page([
+      run(171, "2026-11-29T10:30:00Z", { kind: "qa", role: "qa", outcome: "qa_passed", marker: "QA PASSED 3/3" }),
+      run(170, "2026-11-29T10:00:00Z", { kind: "qa", role: "qa", outcome: "qa_failed", marker: "QA FAILED 1/3: the save button does nothing" }),
+    ]));
+    renderApp("/issues/JSW-44/timeline");
+    const list = await screen.findByTestId("issue-timeline-list");
+    expect(items(list).map((li) => li.querySelector("p")?.textContent)).toEqual([
+      "QA (run 170) · QA failed — needs a look",
+      "QA (run 171) · QA passed — done",
+    ]);
+    expect(screen.getByTestId("issue-timeline-list-run-170-detail-said")).toHaveTextContent("QA FAILED 1/3: the save button does nothing");
+    expect(within(screen.getByTestId("issue-timeline-list-run-171-detail")).getByRole("link", { name: "Open the run" }))
+      .toHaveAttribute("href", "/issues/JSW-44/qa");
+  });
+});
+
 describe("an issue's timeline, after review run 178 (JSW-48)", () => {
   it("says a landing liveness found lost, and an unknown who, and its detail is a block", async () => {
     const lostLanding: TimelineEntry = { ...STEPS[1], id: "landing:11", source: { type: "Landing", id: 11 }, who: { name: "", kind: "unknown" },

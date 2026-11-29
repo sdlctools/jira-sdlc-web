@@ -2,7 +2,7 @@
 
 A fake ``claude`` (a script on ``JSW_CLAUDE_BIN``) stands in for the CLI: it records its argv and
 stdin, prints a stream-json transcript and ends as told (``FAKE_CLAUDE`` = ``ok`` / ``hang`` /
-``fail`` / ``not_written``).
+``fail`` / ``not_written``; ``FAKE_RESULT``: its final message's last lines, whatever the mode).
 """
 
 import json
@@ -52,7 +52,7 @@ if mode == "hang":
     time.sleep(120)
 if mode == "fail":
     print("boom", file=sys.stderr); sys.exit(3)
-last = ("STACK DOC NOT WRITTEN: no confirmed .jst/STACK.md" if mode == "not_written"
+last = os.environ.get("FAKE_RESULT") or ("STACK DOC NOT WRITTEN: no confirmed .jst/STACK.md" if mode == "not_written"
         else "Builds on https://github.com/o/r/pull/3.\nPR: https://github.com/o/r/pull/9 (In Review)" if mode == "executor"
         else "Nothing to move to Done: the PR was rejected." if mode == "reviewer"
         else "Assignment report\n\nCreated APP-12 (https://x/browse/APP-12) with sub-tasks APP-13 and APP-14; APP-12 again." if mode == "assigner"

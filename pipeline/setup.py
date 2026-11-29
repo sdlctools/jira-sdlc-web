@@ -16,7 +16,8 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 
 **Side by side** (``dagster.yaml``, JSW-18): skill runs and instance ops don't queue behind one
 another. Each skill run's request carries ``jsw/checkout`` (its worktree, or for a main-checkout
-kind the project's ``repo_path``): one per checkout, 10 on the machine. Each op's carries
+kind the project's ``repo_path``): one per checkout, 10 on the machine; a QA run's also ``jsw/browser`` (JSW-51): one
+QA run at a time on the station, which has one browser. Each op's carries
 ``jsw/instance`` (the ``Instance`` id): one per instance. Each landing's carries ``jsw/project`` (the
 ``Project`` id): one per project, so a project's landings run one after another (JSW-21). The other jobs
 run one of a kind at a time.
@@ -47,6 +48,7 @@ from . import django_env
 CHECKOUT_TAG = "jsw/checkout"
 INSTANCE_TAG = "jsw/instance"
 PROJECT_TAG = "jsw/project"
+BROWSER_TAG = "jsw/browser"  # a QA run's (JSW-51): the station's one browser, one QA run at a time
 RUN_KEY_TAG = "dagster/run_key"  # set by Dagster on a run a sensor's RunRequest made
 SETUP_RUN_KEY = "setup-run-"
 INSTANCE_OP_KEY = "instance-op-"
@@ -156,10 +158,11 @@ def landing_request(landing_id: int, project_id: int) -> RunRequest:
     )
 
 
-def setup_run_request(run_id: int, checkout: str) -> RunRequest:
-    """A skill run's request: one per checkout (``CHECKOUT_TAG``)."""
+def setup_run_request(run_id: int, checkout: str, kind: str = "") -> RunRequest:
+    """A skill run's request: one per checkout (``CHECKOUT_TAG``); a QA run's also takes the browser (``BROWSER_TAG``)."""
+    tags = {CHECKOUT_TAG: checkout, **({BROWSER_TAG: "chrome"} if kind == "qa" else {})}
     return RunRequest(
-        run_key=f"{SETUP_RUN_KEY}{run_id}", job_name="setup_run", tags={CHECKOUT_TAG: checkout},
+        run_key=f"{SETUP_RUN_KEY}{run_id}", job_name="setup_run", tags=tags,
         run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},
     )
 
@@ -249,8 +252,8 @@ def setup_queue(context: SensorEvaluationContext):
 
         queued = (Run.objects.filter(status="queued")
                   .filter(Q(not_before__isnull=True) | Q(not_before__lte=timezone.now())).order_by("id"))
-        for run_id, checkout, repo in queued.values_list("id", "checkout_path", "project__repo_path"):
-            yield setup_run_request(run_id, checkout or repo)
+        for run_id, checkout, repo, kind in queued.values_list("id", "checkout_path", "project__repo_path", "kind"):
+            yield setup_run_request(run_id, checkout or repo, kind)
         for op_id, instance_id in InstanceOp.objects.filter(status="queued").order_by("id").values_list("id", "instance_id"):
             yield instance_op_request(op_id, instance_id)
         # In id order: Dagster's queue keeps it, so a project's landings land in the order they were asked for.

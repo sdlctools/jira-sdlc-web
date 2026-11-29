@@ -12,6 +12,10 @@ run's role (a retired default is passed over), else none, which is the CLI's def
 revision keeps the run it revises' profile, model and effort: it resumes that session. The run records the model
 and effort its profile said then (``Run.model``, ``Run.effort``), so a later edit of the profile doesn't rewrite
 what it ran with; ``setup_runs.command`` passes them as ``--model`` and ``--effort``.
+
+**A QA run** (JSW-51) without a profile picked or a project default for ``qa`` gets the station's QA profile
+(``QaSetting.profile``, Settings → QA), else Sonnet (``QA_MODEL``): never the CLI's default, a strong model's price for
+clicking through a UI.
 """
 
 from __future__ import annotations
@@ -25,7 +29,8 @@ from .models import Project, ProjectProfile, Run, WorkerProfile
 
 ROLES = tuple(role for role, _ in ProjectProfile.ROLES)
 # A run kind's role; survey and stack have none (only a profile picked for the run applies to them).
-ROLE_OF = {"assigner": "assigner", "executor": "executor", "reviewer": "reviewer"}
+ROLE_OF = {"assigner": "assigner", "executor": "executor", "reviewer": "reviewer", "qa": "qa"}
+QA_MODEL = "sonnet"
 EFFORTS = tuple(effort for effort, _ in WorkerProfile.EFFORTS)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 # A model's name or alias as ``claude --model`` takes it ("claude-opus-5-5", "opus", "claude-opus-5-5[1m]").
@@ -179,4 +184,11 @@ def resolve(project: Project, kind: str, *, chosen: WorkerProfile | None = None,
     default = project.role_profiles.select_related("profile").filter(role=role).first() if role else None
     if default is not None and not default.profile.retired:
         return default.profile, default.profile.model, default.profile.effort
+    if kind == "qa":
+        from .qa import station_setting
+
+        station = station_setting().profile
+        if station is not None and not station.retired:
+            return station, station.model, station.effort
+        return None, QA_MODEL, ""
     return None, "", ""

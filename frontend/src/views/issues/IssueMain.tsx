@@ -33,8 +33,10 @@ import MergePanel, { LandingLine } from "../projects/MergePanel";
 import { runBadge } from "../projects/runActivityState";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import MergePolicyPanel from "../shared/MergePolicyPanel";
+import QaPolicyPanel from "../shared/QaPolicyPanel";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
+import QaRunPanel from "../projects/QaRunPanel";
 import ReviewerRunPanel from "../projects/ReviewerRunPanel";
 import { isLive } from "../projects/useSetupRun";
 import ConversationsTable from "../shared/ConversationsTable";
@@ -43,11 +45,12 @@ import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
+import QaStateLine from "./QaState";
 import StationRuns from "../shared/StationRuns";
 import { stationWaiting } from "../shared/stationWaiting";
 import { IssueTimelineTab } from "./Timeline";
 
-const TABS = ["overview", "description", "assigner", "executor", "reviewer", "stack", "landing", "timeline", "conversations"] as const;
+const TABS = ["overview", "description", "assigner", "executor", "qa", "reviewer", "stack", "landing", "timeline", "conversations"] as const;
 type Tab = (typeof TABS)[number];
 
 /** How often the view asks again while something of the issue is going (as the Instances tab), only while the event
@@ -61,7 +64,7 @@ const asInstance = (i: IssueInstance): Instance => ({ ...i, behind: i.behind ?? 
  * `/issues/:key/:tab?` — **an issue's own view** (JSW-23): the issue, not its project, at the center of its work. Its
  * runs are found by its key, with or without an instance, so a wiped worktree's runs, transcripts and PRs stay
  * readable. Tabs: its Jira fields and history, its description (the review screen's, JSW-17), the assigner run that
- * created it, its executor and reviewer runs, its instance's stack, its landing, its timeline (every recorded step,
+ * created it, its executor, QA (JSW-51) and reviewer runs, its instance's stack, its landing, its timeline (every recorded step,
  * JSW-48) and its synced conversations. Every
  * write goes through the project's own endpoints; without an instance the actions that need one are off, and say why.
  * A wiped or gone instance (JSW-26) is listed after the live one, its Stack tab its record, read only.
@@ -185,6 +188,37 @@ export default function IssueMain() {
         />
       )}
       {current === "executor" && <StationRuns runs={ofKind("executor")} testId="issue-executor-stations" />}
+      {current === "qa" && (
+        <Stack sx={{ gap: 2 }}>
+          {work.qa !== undefined && <QaStateLine qa={work.qa} withHold testId="issue-qa-state" />}
+          <RunsTab
+            runs={work.runs.qa ?? []}
+            noInstance={noInstance}
+            testId="issue-qa"
+            render={(run, own, testId, heading) => (
+              <QaRunPanel
+                key={`${run?.id ?? "none"}:${own}`}
+                slug={slug}
+                issueKey={key}
+                instance={own ? workable : null}
+                latest={run}
+                staff={staff}
+                readOnly={!own}
+                heading={heading}
+                onChanged={reload}
+                headingLevel="h3"
+                testId={testId}
+              />
+            )}
+          />
+        </Stack>
+      )}
+      {current === "qa" && <StationRuns runs={ofKind("qa")} testId="issue-qa-stations" />}
+      {current === "reviewer" && work.qa?.hold && (
+        <InlineAlert severity="warning" title={t("qa.state.holdTitle")} testId="issue-reviewer-qa-hold">
+          <span dir="auto">{work.qa.hold}</span>
+        </InlineAlert>
+      )}
       {current === "reviewer" && (
         <RunsTab
           runs={work.runs.reviewer}
@@ -255,6 +289,8 @@ export default function IssueMain() {
           />
           {/* Who merges this issue into the base (JSW-44): its own setting, over the project's. */}
           <MergePolicyPanel key={`merge-policy:${key}`} slug={slug} issueKey={key} staff={staff} testId="issue-merge-policy" />
+          {/* Whether QA runs after this issue's executor, and whether its reviewer waits for it (JSW-51): over the project's. */}
+          <QaPolicyPanel key={`qa-policy:${key}`} slug={slug} issueKey={key} staff={staff} testId="issue-qa-policy" />
           {/* The tools this issue's runs may use without asking, beyond the project's (JSW-38). */}
           <ToolRulesPanel key={`rules:${key}`} slug={slug} issueKey={key} staff={staff} testId="issue-tool-rules" />
           {work.landings.length > 1 && (
@@ -360,6 +396,7 @@ function OverviewTab({ work, when }: { work: IssueWork; when: When }) {
               ),
             },
             { id: "cost", label: t("issue.fields.cost"), value: costText },
+            ...(work.qa !== undefined ? [{ id: "qa", label: t("issue.fields.qa"), value: <QaStateLine qa={work.qa} testId="issue-overview-qa" /> }] : []),
           ]}
         />
       </Box>

@@ -15,6 +15,6 @@ export const PROFILES: WorkerProfile[] = [
 
 /** A project whose executor runs on opus-high and reviewer on sonnet-high; no other role set. */
 export const PROJECT_PROFILES: ProjectProfiles = {
-  defaults: { assigner: null, executor: PROFILES[2], reviewer: PROFILES[3], landing: null, manager: null },
+  defaults: { assigner: null, executor: PROFILES[2], qa: null, reviewer: PROFILES[3], landing: null, manager: null },
   profiles: PROFILES,
 };

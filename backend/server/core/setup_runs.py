@@ -35,6 +35,14 @@ session id), so the skill keeps its context, worktree and branch; its prompt is 
 in ``REVISION_PROMPT``, a framing of the request, not process logic: what to do with it is the
 skill's. It asks and ends like any run.
 
+**QA** (JSW-51, ``core.qa``): a ``qa`` run is ``/jira-sdlc:jira-task-qa`` in an issue's worktree, queued when an executor
+run ends with a QA plan (``qa.executor_ended``), one at a time per worktree with the executor and the reviewer, and one
+at a time on the station (its Dagster request's ``jsw/browser`` tag). It runs with ``--chrome``, Claude in Chrome's tools
+(``qa.QA_TOOLS``) added to its allowed ones and ``Edit`` to its disallowed ones; its prompt adds ``evidence=`` (its
+session's ``qa/`` folder) to its note; its marker gives ``outcome``, and its end keeps the heads it checked, as a
+reviewer run's does. A reviewer run under "QA required" waits for it (``qa.review_refusal``), and its note gains
+``qa-report=`` when a QA report covers the head it reviews (``qa.report_line``).
+
 **The end**: the result event's text ends with the skill's marker line, which gives ``outcome``
 and the PR's URL. ``done`` = the process ended on its own with a result; ``failed`` = an exit
 code, a timeout or no result, or anything that went wrong after the claim; ``cancelled`` = the
@@ -53,6 +61,7 @@ cancel cancels it like any queued run.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -72,15 +81,18 @@ from .models import JiraIssue, Project, Run
 from .resolutions import is_resolver, resolver_marker
 
 COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor",
-            "assigner": "/jira-sdlc:jira-task-assigner", "reviewer": "/jira-sdlc:jira-task-reviewer"}
+            "assigner": "/jira-sdlc:jira-task-assigner", "reviewer": "/jira-sdlc:jira-task-reviewer",
+            "qa": "/jira-sdlc:jira-task-qa"}
 # The Setup tab's steps; the executor's runs belong to an issue's worktree (slice 6a).
 SETUP_KINDS = ("survey", "stack")
 # The kinds that work in the main checkout (pull the base branch, cut worktrees): one at a time per project.
 MAIN_CHECKOUT_KINDS = (*SETUP_KINDS, "assigner")
 # The kinds that work in an issue's worktree, on its branch: one at a time per worktree.
-WORKTREE_KINDS = ("executor", "reviewer")
+WORKTREE_KINDS = ("executor", "reviewer", "qa")
+# Of those, the ones whose order decides what an approval covers: a QA run after it (it never pushes) changes nothing.
+CHANGE_KINDS = ("executor", "reviewer")
 TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120),
-            "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60)}
+            "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60), "qa": timedelta(minutes=45)}
 ALLOWED_TOOLS = list(tool_rules.FIXED)  # every run's; a project adds rules after them (JSW-38)
 HEARTBEAT_S = liveness.HEARTBEAT_S
 LIVE = liveness.LIVE
@@ -124,6 +136,14 @@ Carry on in the same worktree and session. Ask (AskUserQuestion) if it is unclea
 post the new verdict as before; end with your review report, as before.
 """
 VERDICT_RE = re.compile(r"^\W*(APPROVED|CHANGES REQUESTED) — ")  # the report's load-bearing first line
+# A QA run's follow-up: it checks and reports, never edits (JSW-51).
+QA_PROMPT = """The human asks, about this QA run:
+
+{note}
+
+Carry on in the same worktree and session, and keep the evidence in the same folder. QA never edits code, commits or
+pushes. Ask (AskUserQuestion) if it is unclear. End with your QA report and its marker line, as before.
+"""
 REVISION_ENDING = {"survey": "End with your marker line, as before.", "stack": "End with your marker line, as before.",
                    "executor": "End with your run report, as before (in chat and as the issue's Jira comment)."}
 # What a run's process gets from the app's environment (core.instances.PASSTHROUGH_ENV, plus git over
@@ -138,6 +158,7 @@ REPLY_PROMPT = """The human answers you:
 Carry on from where you stopped, in the same checkout. Ask (AskUserQuestion) if something is still unclear.
 Once the issues, branches and worktrees exist, end with your Assignment report, as before.
 """
+log = logging.getLogger(__name__)
 RUN_ENV_EXTRA = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "TERM", "CLAUDE_CONFIG_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
                  "http_proxy", "https_proxy", "no_proxy")
 
@@ -164,14 +185,16 @@ def note_held(run_ids: list[int]) -> int:
 
 
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
-              instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False) -> Run:
+              instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
+              for_landing: bool = False) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else the project's default for its role,
     ``core.profiles.resolve``); a revision keeps its run's. ``resolution``: a reviewer run that is that merge-conflict
     resolution's review (JSW-33), the one review the pause lets start; with ``revises``, the resolution whose resolver or
     review run that was, which this run takes over (a resume after the usage limit, JSW-47). ``not_before``: a queued
-    row not started before then; ``limit_resume``: the run resumes one stopped on the usage limit (JSW-47)."""
+    row not started before then; ``limit_resume``: the run resumes one stopped on the usage limit (JSW-47).
+    ``for_landing``: a reviewer run a landing queues for its landing PR, which "QA required" doesn't hold (JSW-51)."""
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     in_worktree = kind in WORKTREE_KINDS
@@ -196,6 +219,17 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         chosen, model, effort = profiles.resolve(project, kind, chosen=profile, revises=revises)
     except profiles.ProfileRefused as exc:
         raise RunRefused(str(exc)) from None
+    from . import qa
+
+    if kind == "qa" and not qa.station_setting().enabled:  # one browser, on a station that has one (JSW-51)
+        raise RunRefused(f"QA: no browser on {qa.station_name()}: this station doesn't run QA (Settings → QA)")
+    # QA required (JSW-51): a review waits for QA on the code it would review. A resolution's review, a landing's and a
+    # resume carry on what was already let through.
+    if kind == "reviewer" and resolution is None and not for_landing and not limit_resume:
+        if reason := qa.review_refusal(instance):
+            raise RunRefused(reason)
+        if revises is None and (line := qa.report_line(instance)):
+            note = f"{note}\n{line}".strip()
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
         liveness.expire(project.runs.all())
@@ -230,7 +264,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             issue_key=key, checkout_path=instance.worktree_path if in_worktree else "",
             instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort,
             # Recorded like the profile's model (JSW-38): the rules in force now, and a revision's chain's run rules.
-            allowed_tools=tool_rules.allowed_for(project, key, revises), not_before=not_before,
+            allowed_tools=_allowed(kind, tool_rules.allowed_for(project, key, revises)), not_before=not_before,
             limit_resume=limit_resume)
         if resolution is not None and revises is not None:  # the resume carries the resolution on (JSW-47)
             from .models import Resolution
@@ -244,6 +278,17 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     return run
 
 
+def _allowed(kind: str, entries: list[dict]) -> list[dict]:
+    """A QA run's tools (JSW-51): Claude in Chrome's added, ``Edit`` taken away (it is disallowed too)."""
+    if kind != "qa":
+        return entries
+    from .qa import QA_DISALLOWED, QA_TOOLS
+
+    kept = [e for e in entries if e["rule"] not in QA_DISALLOWED]
+    return kept + [{"rule": rule, "source": "fixed", "id": None} for rule in QA_TOOLS
+                   if all(e["rule"] != rule for e in kept)]
+
+
 def queue_assigner(project: Project, *, by: str, request: str, profile=None) -> Run:
     """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees."""
     instance_guard.check(instance_guard.assigner_refusal())  # first: an instance says so before anything else (JSW-29)
@@ -252,9 +297,10 @@ def queue_assigner(project: Project, *, by: str, request: str, profile=None) -> 
     return queue_run(project, "assigner", by=by, note=request, profile=profile)
 
 
-def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None, resolution=None) -> Run:
-    """Run the executor (slice 6a), or the reviewer (``kind``, slice 6c), in ``instance``'s worktree:
-    the issue's key comes from its branch."""
+def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None, resolution=None,
+                   for_landing: bool = False) -> Run:
+    """Run the executor (slice 6a), the reviewer (``kind``, slice 6c) or QA (JSW-51) in ``instance``'s worktree:
+    the issue's key comes from its branch. A QA run's note is built (``qa.note_for``), a human's added under it."""
     if kind not in WORKTREE_KINDS:
         raise RunRefused(f"kind must be one of {', '.join(WORKTREE_KINDS)}")
     instance_guard.check(instance_guard.instance_refusal(instance))  # before the row's own refusals (JSW-29)
@@ -262,8 +308,12 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
         raise RunRefused(instance.retired_refusal)
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
+    if kind == "qa" and not any(line.startswith("plan=") for line in (note or "").splitlines()):
+        from .qa import note_for
+
+        note = "\n".join(part for part in (note_for(instance), (note or "").strip()) if part)
     return queue_run(instance.project, kind, by=by, note=note, instance=instance, profile=profile,
-                     resolution=resolution)
+                     resolution=resolution, for_landing=for_landing)
 
 
 def queue_revision(run: Run, *, by: str, note: str) -> Run:
@@ -352,7 +402,9 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
         *session,
         "--permission-mode", "default",
-        "--disallowedTools", "NotebookEdit",
+        # A QA run: Claude in Chrome (JSW-51), and never an edit.
+        *(["--chrome"] if run.kind == "qa" else []),
+        "--disallowedTools", "NotebookEdit", *(["Edit"] if run.kind == "qa" else []),
         "--mcp-config", str(mcp_config), "--strict-mcp-config",
         "--permission-prompt-tool", PERMIT_TOOL,
         # Its worker profile's, as recorded when it was queued (JSW-20); none = the CLI's default.
@@ -384,8 +436,15 @@ def prompt(run: Run) -> str:
             return REPLY_PROMPT.format(note=run.note)
         if run.kind == "reviewer":
             return REVIEW_PROMPT.format(note=run.note)
+        if run.kind == "qa":
+            return QA_PROMPT.format(note=run.note)
         return REVISION_PROMPT.format(note=run.note, ending=REVISION_ENDING[run.kind])
     text = COMMANDS[run.kind]
+    if run.kind == "qa":  # where its evidence goes: its own run's folder (JSW-51)
+        from .qa import evidence_dir
+
+        note = "\n".join(line for line in (run.note or "").splitlines() if not line.startswith("evidence="))
+        return f"{text} {note}".rstrip() + f"\nevidence={evidence_dir(run)}\n"
     return f"{text} {run.note}".strip() + "\n"
 
 
@@ -508,6 +567,10 @@ def _run_claimed(run: Run, token: str) -> dict:
     folder = run_dir(run)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "prompt.md").write_text(prompt(run), encoding="utf-8")
+    if run.kind == "qa":
+        from .qa import evidence_dir
+
+        evidence_dir(run).mkdir(parents=True, exist_ok=True)
     stream, stderr, mcp_config = folder / "stream.jsonl", folder / "stderr.txt", folder / "mcp.json"
     write_mcp_config(mcp_config, run, token)
 
@@ -550,6 +613,16 @@ def _run_claimed(run: Run, token: str) -> dict:
         # No marker: its report links the PR (the last link to a pull request in it).
         urls = URL_RE.findall(text)
         marker, outcome, pr_url = "", "", urls[-1].rstrip(").,`") if urls else ""
+        heads = reviewed_heads(run)  # what it pushed: QA's "QA: none" is for this code (JSW-51)
+    elif run.kind == "qa":
+        # Its last line is its marker (JSW-51): QA PASSED n/n, QA FAILED …, QA INCOMPLETE …, QA NOT NEEDED: ….
+        from . import qa
+
+        marker, outcome = qa.marker_of(text)
+        pr_url = ""
+        heads = reviewed_heads(run)  # what it checked: each repo's branch tip as it ended
+        if marker:
+            qa.ended(run, text)
     elif run.kind == "reviewer":
         # Its verdict line opens every report it writes; the last one in the run is its verdict (a final
         # message may come after it, when the human answered its offer to move the issue to Done).
@@ -734,6 +807,13 @@ def after_run(run: Run) -> None:
         from .models import Instance
 
         Instance.objects.filter(pk=run.instance_id, state="running").update(urls=urls)
+    if run.kind == "executor":  # its report's QA plan queues the QA run (JSW-51)
+        from .qa import executor_ended
+
+        try:
+            executor_ended(run)
+        except Exception:  # noqa: BLE001 - best effort: the run's outcome is kept
+            log.exception("QA after executor run %s", run.pk)
     if run.kind in WORKTREE_KINDS:  # a resolver's or a resolution review's end moves its resolution (JSW-33)
         from .resolutions import run_ended
 

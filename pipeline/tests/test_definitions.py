@@ -9,6 +9,7 @@ from pipeline.definitions import defs
 from pipeline.sync import liveness, liveness_every_minute
 from pipeline.stations import STATION_TAG, held_stations, station_sync, station_sync_request
 from pipeline.setup import (
+    BROWSER_TAG,
     CHECKOUT_TAG,
     INSTANCE_OP_KEY,
     INSTANCE_TAG,
@@ -61,6 +62,7 @@ def test_every_other_kind_runs_one_at_a_time_and_skill_runs_have_a_machine_cap()
     assert not any(lim["key"] == "jsw/kind" and isinstance(lim.get("value"), dict) for lim in LIMITS)
     assert {"key": "jsw/kind", "value": "setup-run", "limit": 10} in LIMITS
     per_value = {lim["key"]: lim["limit"] for lim in LIMITS if isinstance(lim.get("value"), dict)}
+    assert {"key": BROWSER_TAG, "limit": 1} in LIMITS  # JSW-51: one browser, every QA run on the station
     assert per_value == {CHECKOUT_TAG: 1, INSTANCE_TAG: 1, PROJECT_TAG: 1, STATION_TAG: 1}
     assert {"key": "jsw/kind", "value": "station-sync", "limit": 5} in LIMITS
     assert COORDINATOR["config"]["max_concurrent_runs"] >= 10 + len(one_each) + 5
@@ -96,6 +98,16 @@ def test_runs_in_other_checkouts_run_side_by_side_and_one_in_a_busy_checkout_wai
     assert _blocked(ten, _run(setup_run, setup_run_request(11, "/w/11")))  # the machine's cap
     sync = SimpleNamespace(tags=dict(JOBS["sync_git"].tags))
     assert not _blocked(ten, sync) and _blocked([*ten, sync], sync)  # syncs: one of a kind, beside the runs
+
+
+def test_two_qa_runs_never_run_at_once_on_the_station_and_other_runs_go_beside_them():
+    """JSW-51: a QA run's request takes the station's one browser (``jsw/browser``)."""
+    qa = setup_run_request(1, "/w/APP-1", "qa")
+    assert qa.tags == {CHECKOUT_TAG: "/w/APP-1", BROWSER_TAG: "chrome"}
+    assert setup_run_request(2, "/w/APP-2", "reviewer").tags == {CHECKOUT_TAG: "/w/APP-2"}
+    running = _run(setup_run, qa)
+    assert _blocked([running], _run(setup_run, setup_run_request(3, "/w/APP-3", "qa")))  # another worktree's QA waits
+    assert not _blocked([running], _run(setup_run, setup_run_request(4, "/w/APP-3", "executor")))
 
 
 def test_ops_on_other_instances_run_side_by_side():

@@ -84,7 +84,7 @@ is null, never 0: `context` before any request, `cost_usd` without the model's p
 
 ### Runs: the plugin's skills, run headless
 
-A run of the executor, the reviewer or the assigner is `run.*`; a Setup tab step's (`jst-survey`, `jst-stack`) is
+A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a Setup tab step's (`jst-survey`, `jst-stack`) is
 `setup_run.*`, with the same payloads. The subject is the `Run`.
 
 | type | subject | payload |
@@ -96,6 +96,7 @@ A run of the executor, the reviewer or the assigner is `run.*`; a Setup tab step
 | `run.finished` | Run | `status` (`done` / `failed` / `cancelled`), then either `outcome` and `pr_url` (it ended on its own; `outcome` `limit_stopped` with `failed` when it stopped on the usage limit, JSW-47), or `error` (it broke after its claim; `lost: true` and `killed` when `core.liveness` found it lost; `copied: true` when an instance's copied database held it live) |
 | `run.limit_stopped` | Run | right after its `run.finished` (JSW-47): its result was the API's 429 after a `rejected` rate-limit event. `key`, `window` (`five_hour` / `seven_day`, the event's `rateLimitType`), `resets_at` (ISO 8601, from its `resetsAt`; null when it gave none). An interruption, not a crash: "Resume after the reset" carries it on |
 | `run.cancelled` | Run | `by`, `was` (its status before); `lost: true`, `killed` when it was dead already |
+| `run.qa_skipped` | Run | an executor run whose report named a QA plan, and no QA run was queued (JSW-51): `key`, `plan`, `reason` (`no_browser`: this station doesn't run QA, `station` its name; `refused`: the queue refused it), `detail` (the sentence). A QA run's own events are `run.*` (`kind` `qa`); its `run.finished` `outcome` is `qa_passed` / `qa_failed` / `qa_incomplete` / `qa_not_needed`, or empty when its last line was no marker |
 | `setup_run.queued` | Run | as `run.queued` |
 | `setup_run.started` | Run | as `run.started` |
 | `setup_run.activity` | Run | as `run.activity` (left out unless `include=activity`) |
@@ -228,3 +229,4 @@ re-emitted here: these say that a copy was made, so the hub's screens read again
 | `profile.updated` | WorkerProfile | `by`, `changed`, the profile's fields |
 | `profile.retired` | WorkerProfile | `by`, `changed`, the profile's fields |
 | `prices.set` | CostSetting | `by`, `models`, `window_k_usd`, `resume_short_max_tokens`, `resume_long_max_tokens` |
+| `qa.setting_set` | QaSetting | this station's QA (JSW-51, Settings → QA): `by`, `changed` (`enabled`, `profile`: its name or null), `station` |
