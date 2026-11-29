@@ -1,7 +1,8 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .agent_views import AgentExchangeView, AgentMeView, AgentSessionRevokeView, AgentSessionsView, LeadSeatView
+from .agent_views import (AgentExchangeView, AgentMeView, AgentSessionRevokeView, AgentSessionsView, LeadAwayView,
+                          LeadView)
 from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
@@ -54,7 +55,8 @@ urlpatterns = [
     path("agent/sessions/<int:session_id>/revoke/", AgentSessionRevokeView.as_view(), name="agent-session-revoke"),
     path("agent/exchange/", AgentExchangeView.as_view(), name="agent-exchange"),
     path("agent/me/", AgentMeView.as_view(), name="agent-me"),
-    path("agent/lead-seat/", LeadSeatView.as_view(), name="agent-lead-seat"),
+    path("agent/lead/", LeadView.as_view(), name="agent-lead"),  # JSW-55
+    path("agent/lead/away/", LeadAwayView.as_view(), name="agent-lead-away"),
     # The hub's stations (JSW-45).
     path("stations/", StationsView.as_view(), name="stations"),
     path("stations/<int:station_id>/", StationView.as_view(), name="station"),

@@ -9,6 +9,7 @@ from core.adf_markdown import to_adf
 from core.issue_review import approval_of
 from core.models import Event, Run
 from core.setup_runs import queue_executor
+from core.tests.test_agents import away, client, lead_for, token_for
 from core.tests.test_executor_runs import instance  # noqa: F401 - fixture
 from core.tests.test_setup_runs import project, staff  # noqa: F401 - fixtures
 
@@ -216,6 +217,35 @@ def test_approving_posts_the_marker_comment_once_and_reads_it_back(project, jira
     assert len([c for c in jira.calls() if c["args"][:3] == ["issue", "comment", "add"]]) == 1
 
 
+@pytest.mark.django_db
+def test_a_leads_approval_under_its_away_box_is_read_back_under_the_leads_name(project, jira, assigned, staff):  # noqa: F811
+    """JSW-55: the lead's name has spaces (``lead-1 for s``). The marker must read it back whole, not fall back to
+    the comment's Jira author (the review role's account): the review screen and the Instances row both show
+    ``approval.by`` from this read."""
+    lead, _ = lead_for(label="lead-1")
+    refused = lead.post(URL + "approve/")
+    assert refused.status_code == 403 and '"Approve an issue" box' in refused.json()["error"]
+    assert [c for c in jira.calls() if c["args"][:3] == ["issue", "comment", "add"]] == []
+    away(True, ["approve"])
+    got = lead.post(URL + "approve/")
+    assert got.status_code == 201, got.json()
+    approval = got.json()["approval"]
+    assert (approval["by"], approval["author"]) == ("lead-1 for s", "Assigner")
+    posted = [c for c in jira.calls() if c["args"][:3] == ["issue", "comment", "add"]]
+    assert posted[0]["--body-file"].splitlines()[0] == f"Issue approved by lead-1 for s at {approval['at']} (jira-sdlc-web)."
+    # What the review screen and the Instances row read (GET …/review/), by anyone: the lead, never the Jira author.
+    for reader in (staff, APIClient(), lead):
+        assert reader.get(URL).json()["approval"] == approval
+    assert Event.objects.get(type="issue.approved").payload == {"key": "APP-12", "by": "lead-1 for s", "at": approval["at"]}
+    used = Event.objects.get(type="agent.away_used")
+    assert (used.payload["box"], used.payload["key"], used.payload["by"]) == ("approve", "APP-12", "lead-1 for s")
+    # Approved already: the lead's second ask posts nothing, and a manager's is refused as ever.
+    assert lead.post(URL + "approve/").status_code == 200
+    assert len([c for c in jira.calls() if c["args"][:3] == ["issue", "comment", "add"]]) == 1
+    manager, _ = token_for(label="mgr")
+    assert client(manager).post(URL + "approve/").json() == {"error": "mgr can't approve an issue: that is the user's"}
+
+
 def test_a_hand_written_approval_counts_and_the_latest_wins():
     def comment(cid, text, who="Val"):
         return {"id": cid, "author": {"displayName": who}, "created": f"2026-11-2{cid}T10:00:00.000+0200",
@@ -227,6 +257,13 @@ def test_a_hand_written_approval_counts_and_the_latest_wins():
     assert approval_of([comment("1", "Issue approved by a at 2026-11-20T10:00:00Z"),
                         comment("2", "Issue approved by b at 2026-11-22T09:30:00Z (jira-sdlc-web).", who="Assigner")]) == {
         "by": "b", "at": "2026-11-22T09:30:00Z", "author": "Assigner", "comment_id": "2"}
+    # A name is everything up to " at <UTC time>": an agent's has spaces (JSW-55), and may hold " at " itself.
+    for name in ("lead-3 for admin", "manager-2 for admin", "Val K", "val at home"):
+        for tail in ("", " (jira-sdlc-web)."):
+            assert approval_of([comment("1", f"Issue approved by {name} at 2026-11-22T09:30Z{tail}", who="Assigner")]) == {
+                "by": name, "at": "2026-11-22T09:30Z", "author": "Assigner", "comment_id": "1"}, (name, tail)
+    # Not the marker's form (no time): the comment's author and time, as before.
+    assert approval_of([comment("1", "Issue approved by lead-3 for admin, I think", who="Assigner")])["by"] == "Assigner"
 
 
 @pytest.mark.django_db

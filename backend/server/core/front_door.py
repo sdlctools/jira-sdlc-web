@@ -16,9 +16,11 @@ code is the credential) and ``POST auth/login/`` (a staff session is accepted, s
 throttled (``login``, 10/min). The login is CSRF-protected: a 401 here carries the CSRF cookie, so a client that was
 refused can sign in next.
 
-``X-Forwarded-For`` and every other header are ignored: nothing in front of the app is trusted to say who called. The
-token check is ``agents.session_for_token``, the one DRF's ``AgentTokenAuthentication`` uses; the session it opens is
-kept on the request, so the call is checked (and recorded) once.
+``X-Forwarded-For`` and every other header about the client are ignored: nothing in front of the app is trusted to say
+who called. The
+token check is ``agents.session_for_token``, the one DRF's ``AgentTokenAuthentication`` uses (the conversation a bound
+session answers to included: ``X-Jsw-Conversation``, JSW-55, the one header read here, and only to refuse); the session
+it opens is kept on the request, so the call is checked (and recorded) once.
 """
 
 from __future__ import annotations
@@ -73,7 +75,8 @@ def refusal(request) -> JsonResponse | None:
         if not token:
             return _refused(request, "Authorization: Bearer <token>, one token")
         try:
-            session = agents.session_for_token(token, call=f"{request.method} {request.path}")
+            session = agents.session_for_token(token, call=f"{request.method} {request.path}",
+                                               conversation=agents.conversation_of(request))
         except agents.TokenRefused as exc:
             return _refused(request, str(exc))
         setattr(request, SESSION_ATTR, session)

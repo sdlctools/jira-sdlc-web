@@ -1,25 +1,43 @@
-"""Agent sessions: start codes, bearer tokens and the lead seat (JSW-41, A0a).
+"""Agent sessions: start codes, bearer tokens, the lead conversation and its away grant (JSW-41, JSW-55).
 
 A coding assistant drives jira-sdlc through the API as an **agent session** (``models.AgentSession``):
 
-1. A staff user creates one on Settings → Agents (``create``): a role (``lead``, ``manager`` or ``station``), a lane (a
-   manager's issue keys; none = any issue), its scopes (``core.actors.SCOPES``), a label and an expiry (12 h by
-   default, 7 days at most). The answer carries its **start code** once: single use, ten minutes.
+1. A staff user creates one: a manager or a station on Settings → Agents (``create``: a lane, its scopes
+   (``core.actors.SCOPES``), a label, an expiry of 12 h by default and 7 days at most), a lead in the Lead view
+   (``create_lead``). The answer carries its **start code** once: single use, ten minutes.
 2. The agent trades the code for a **bearer token** (``exchange``, ``POST agent/exchange``), sent from then on as
    ``Authorization: Bearer <token>`` (``core.actors.AgentTokenAuthentication``). Only the sha256 of the code and the
    token is kept, as ``Run.ask_token_hash``.
 3. The token works until its expiry or a revoke (``revoke``); after either it gets 401.
 
+**Bound to its conversation** (JSW-55). ``jsw`` sends the Claude Code conversation's id (``CLAUDE_CODE_SESSION_ID``)
+as the ``X-Jsw-Conversation`` header on every call, the exchange included. A session exchanged with one is bound to it
+(``conversation_id``), and its token is refused (401, the reason names the bound conversation) from another
+conversation or from none: a headless run, another terminal session on the machine. A session exchanged without one
+(a hub's read of a station, a plain terminal) is bound to none. Mistakes, not a hostile caller, are the threat model
+(as JSW-44's merge guard): the id is not a secret.
+
 **A station session** (JSW-45) is what a hub reads this station with (``core.stations``, on the hub): ``read`` and
-``sync`` only (``STATION_SCOPES``; ``command`` comes with N3), no lane, never the lead seat. The hub exchanges its code
+``sync`` only (``STATION_SCOPES``; ``command`` comes with N3), no lane, never the lead. The hub exchanges its code
 at this station's ``agent/exchange/`` and keeps the token in a file of its own.
 
-**The lead seat** (``models.LeadSeat``): one holder, the user or a lead session. Taking it is explicit
-(``take_seat``); only its holder may plan. A lead session without the seat acts as a manager with no lane. A revoked
-or expired holder's seat is the user's again.
+**The lead conversation** (``role`` ``lead``): one conversation the user plans with. It is made in the Lead view
+(``create_lead``), which shows its code and the line to start it with, ``claude "/jira-sdlc:lead <code>"``; its code
+is exchanged only with a conversation id. **One is live at a time**: binding a new one ends the previous one in the
+same transaction (``ended_how`` ``handover``; its token then gets a 401 that names the handover), under the lead
+seat's lock (``models.LeadSeat``, one row: the live lead). A code never exchanged ends nothing. It holds every scope
+(``LEAD_SCOPES``), has no lane and **no expiry**: it lives until a handover or a revoke. It **shares the seat** with
+the user: its ``plan`` writes need nothing taken, and the user is never refused (``core.actors``).
 
-Every create, exchange, revoke and seat change emits an event (``agent.session_created``, ``agent.session_started``,
-``agent.session_revoked``, ``agent.lead_seat_taken``); none carries a code or a token.
+**Away mode** (``set_away``, ``away``): the user's grant to the live lead, kept on its row and read there on every
+check (``core.actors.refusal``), never from the lead's memory. A switch, a box per grantable action (``AWAY_BOXES``,
+every one unticked on a new lead), and an optional end (``away_until``), past which every box is inert by itself. A
+box is in force while the switch is on, the end not passed and the box ticked. Only a staff session changes them. A
+handover or a revoke switches it off: the grant was that conversation's.
+
+Every create, exchange, revoke, handover, switch and use emits an event (``agent.session_created``,
+``agent.session_started``, ``agent.session_revoked``, ``agent.lead_handed_over``, ``agent.lead_seat_taken``,
+``agent.away_on`` / ``_off`` / ``_changed`` / ``_expired`` / ``_used``); none carries a code or a token.
 """
 
 from __future__ import annotations
@@ -27,13 +45,15 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from .events import emit
-from .models import AgentSession, LeadSeat
+from .models import AgentSession, Conversation, LeadSeat
 
 CODE_TTL = timedelta(minutes=10)
 DEFAULT_HOURS = 12
@@ -41,10 +61,32 @@ MAX_HOURS = 7 * 24
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[0-9]+$")
 ROLES = ("lead", "manager", "station")
+# What Settings → Agents creates; a lead is made in the Lead view (``create_lead``).
+CREATABLE = ("manager", "station")
 # What a station session may hold (JSW-45): it reads, and asks for a read again now. Never run, answer, plan, merge or
-# command (N3 will add the latter), never a lane, never the lead seat.
+# command (N3 will add the latter), never a lane, never the lead.
 STATION_SCOPES = ("read", "sync")
+# A lead conversation holds every scope (``core.actors.SCOPES``); what it does with the user's actions is away mode's.
+LEAD_SCOPES = ("read", "run", "answer", "sync", "command", "plan", "merge")
 SEAT_PK = 1
+# The header jsw sends on every call: the Claude Code conversation's id.
+CONVERSATION_HEADER = "HTTP_X_JSW_CONVERSATION"
+CONVERSATION_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+LEAD_COMMAND = 'claude "/jira-sdlc:lead {code}"'
+# Away mode's boxes, by the action ``core.actors.refusal`` is asked: (the box's name, what it lets the lead do).
+AWAY_BOXES = {
+    "merge": ("Merge by policy", "merge an issue's PR by policy"),
+    "done": ("Done", "move an issue to Done"),
+    "wipe": ("Wipe", "wipe a landed issue's instance"),
+    "approve": ("Approve an issue", "approve an issue"),
+    "answer": ("Answer question cards", "answer a run's question card as the lead"),
+    "permission": ("Answer permission cards", "answer a permission card"),
+}
+# The riskiest: a permission card lets a run's tool call through.
+AWAY_RISKY = ("permission",)
+# Part of the list's design with nothing to gate yet: shown, never settable.
+AWAY_LATER = {"land-story": ("Land a story", "land a story into development (when stories exist)")}
+PAST_LEADS = 50
 
 
 class AgentRefused(ValueError):
@@ -54,36 +96,47 @@ class AgentRefused(ValueError):
 
 
 class TokenRefused(ValueError):
-    """A bearer token that doesn't open a session: unknown, revoked or expired (the 401's reason)."""
+    """A bearer token that doesn't open a session: unknown, revoked, expired, or sent from a conversation it isn't
+    bound to (the 401's reason)."""
 
 
 def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
+def name_of(session: AgentSession) -> str:
+    """What its rows and events say: ``manager-2 for admin``."""
+    return f"{session.label} for {session.user.get_username()}"[:40]
+
+
 def live(rows=None, now=None):
-    """Sessions still in force: not revoked, not expired (a code not yet exchanged included)."""
+    """Sessions still in force: not revoked, not expired (a code not yet exchanged included; a lead has no expiry)."""
     now = now or timezone.now()
     rows = AgentSession.objects.all() if rows is None else rows
-    return rows.filter(revoked_at__isnull=True, expires_at__gt=now)
+    return rows.filter(revoked_at__isnull=True).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
 
 
 def is_live(session: AgentSession, now=None) -> bool:
     now = now or timezone.now()
-    return session.revoked_at is None and session.expires_at > now
+    return session.revoked_at is None and (session.expires_at is None or session.expires_at > now)
 
 
 def state(session: AgentSession, now=None) -> str:
-    """``revoked``, ``expired``, ``waiting`` (its code not exchanged yet; ``code_expired`` past ten minutes) or
-    ``live``."""
+    """``revoked``, ``handed_over`` (a lead, to the next one), ``expired``, ``waiting`` (its code not exchanged yet;
+    ``code_expired`` past ten minutes) or ``live``."""
     now = now or timezone.now()
     if session.revoked_at is not None:
-        return "revoked"
-    if session.expires_at <= now:
+        return "handed_over" if session.ended_how == "handover" else "revoked"
+    if session.expires_at is not None and session.expires_at <= now:
         return "expired"
     if session.exchanged_at is None:
         return "waiting" if session.code_expires_at > now else "code_expired"
     return "live"
+
+
+def conversation_of(request) -> str:
+    """The conversation a request says it comes from (``X-Jsw-Conversation``), "" for none."""
+    return str(request.META.get(CONVERSATION_HEADER) or "").strip()
 
 
 def _scopes(value, role: str) -> list[str]:
@@ -96,8 +149,8 @@ def _scopes(value, role: str) -> list[str]:
         raise AgentRefused(f"unknown scope {', '.join(unknown)}: the scopes are {', '.join(SCOPES)}")
     if role == "station" and (extra := [s for s in SCOPES if s in value and s not in STATION_SCOPES]):
         raise AgentRefused(f"a station reads: {', '.join(STATION_SCOPES)} only, never {', '.join(extra)}")
-    if "plan" in value and role != "lead":
-        raise AgentRefused("plan is the lead seat's: a manager can't hold it")
+    if "plan" in value:
+        raise AgentRefused("plan is the lead conversation's: a manager can't hold it")
     return [s for s in SCOPES if s in value]
 
 
@@ -112,8 +165,6 @@ def _lane(value, role: str) -> list[str]:
     bad = [k for k in keys if not KEY_RE.match(k)]
     if bad:
         raise AgentRefused(f"not an issue key: {', '.join(bad)}")
-    if keys and role == "lead":
-        raise AgentRefused("a lead has no lane: it acts on any issue")
     if keys and role == "station":
         raise AgentRefused("a station has no lane: it reads, it doesn't act on issues")
     return keys
@@ -130,47 +181,85 @@ def _hours(value) -> int:
     return hours
 
 
+def _label(value, role: str) -> str:
+    """The label asked for, or the role's next free one (``manager-3``); called inside the creating transaction."""
+    label = str(value or "").strip().lower()
+    taken = set(live().values_list("label", flat=True))
+    if label:
+        if not LABEL_RE.match(label):
+            raise AgentRefused("label: up to 20 lowercase letters, digits and dashes, from a letter or digit")
+        if label in taken:
+            raise AgentRefused(f"a live session is called {label} already")
+        return label
+    n = AgentSession.objects.filter(role=role).count() + 1
+    while f"{role}-{n}" in taken:
+        n += 1
+    return f"{role}-{n}"
+
+
 def create(data, *, user) -> tuple[AgentSession, str]:
-    """A new session and its start code (returned once, never kept)."""
+    """A new manager or station session and its start code (returned once, never kept)."""
     if not isinstance(data, dict):
         raise AgentRefused("body must be an object")
     role = data.get("role")
-    if role not in ROLES:
-        raise AgentRefused("role must be lead, manager or station")
+    if role == "lead":
+        raise AgentRefused("a lead is made in the Lead view (Settings → Lead, POST agent/lead/), bound to its "
+                           "conversation: not here")
+    if role not in CREATABLE:
+        raise AgentRefused("role must be manager or station")
     scopes = _scopes(data.get("scopes", list(STATION_SCOPES) if role == "station" else ["read"]), role)
     lane = _lane(data.get("lane"), role)
     hours = _hours(data.get("expires_hours"))
-    label = str(data.get("label") or "").strip().lower()
     now = timezone.now()
     code = secrets.token_urlsafe(24)
     with transaction.atomic():
-        taken = set(live().values_list("label", flat=True))
-        if label:
-            if not LABEL_RE.match(label):
-                raise AgentRefused("label: up to 20 lowercase letters, digits and dashes, from a letter or digit")
-            if label in taken:
-                raise AgentRefused(f"a live session is called {label} already")
-        else:
-            n = AgentSession.objects.filter(role=role).count() + 1
-            while f"{role}-{n}" in taken:
-                n += 1
-            label = f"{role}-{n}"
         session = AgentSession.objects.create(
-            label=label, role=role, lane=lane, scopes=scopes, user=user, expires_at=now + timedelta(hours=hours),
-            code_hash=_hash(code), code_expires_at=now + CODE_TTL)
+            label=_label(data.get("label"), role), role=role, lane=lane, scopes=scopes, user=user,
+            expires_at=now + timedelta(hours=hours), code_hash=_hash(code), code_expires_at=now + CODE_TTL)
         emit("agent.session_created", session, {**_summary(session), "by": user.get_username()})
     return session, code
 
 
-def exchange(code) -> tuple[AgentSession, str]:
-    """Trade a start code for a bearer token: once, within ten minutes."""
+def create_lead(data, *, user) -> tuple[AgentSession, str]:
+    """A new lead conversation and its start code (returned once, never kept). It ends nobody: the live lead goes on
+    until this one's code is exchanged (``exchange``), and for good if it never is."""
+    if not isinstance(data, dict):
+        raise AgentRefused("body must be an object")
+    now = timezone.now()
+    code = secrets.token_urlsafe(24)
+    with transaction.atomic():
+        session = AgentSession.objects.create(
+            label=_label(data.get("label"), "lead"), role="lead", lane=[], scopes=list(LEAD_SCOPES), user=user,
+            expires_at=None, code_hash=_hash(code), code_expires_at=now + CODE_TTL)
+        emit("agent.session_created", session, {**_summary(session), "by": user.get_username()})
+    return session, code
+
+
+def _conversation(value) -> str:
+    value = "" if value is None else str(value).strip()
+    if value and not CONVERSATION_RE.match(value):
+        raise AgentRefused("X-Jsw-Conversation: a conversation id is up to 80 letters, digits, dots, dashes and "
+                           "underscores")
+    return value
+
+
+def exchange(code, conversation: str = "") -> tuple[AgentSession, str]:
+    """Trade a start code for a bearer token: once, within ten minutes. ``conversation``: the Claude Code conversation
+    the code is exchanged from (the request's ``X-Jsw-Conversation``), which the session is bound to from then on. A
+    lead's code needs one, and its exchange is the handover: the live lead before it ends in this transaction."""
     if not isinstance(code, str) or not code.strip():
         raise AgentRefused("body must be {\"code\": \"<start code>\"}")
+    conversation = _conversation(conversation)
+    code_hash = _hash(code.strip())
     now = timezone.now()
     token = secrets.token_urlsafe(32)
     with transaction.atomic():
+        # A lead's exchange changes the seat: its lock first, then the sessions (``revoke``'s order too).
+        seat = None
+        if AgentSession.objects.filter(code_hash=code_hash, role="lead").exists():
+            seat, _ = LeadSeat.objects.select_for_update().get_or_create(pk=SEAT_PK)
         session = (AgentSession.objects.select_for_update().select_related("user")
-                   .filter(code_hash=_hash(code.strip())).first())
+                   .filter(code_hash=code_hash).first())
         # One answer for every code that doesn't work: it says nothing about which sessions exist.
         if session is None or session.exchanged_at is not None:
             raise AgentRefused("this start code isn't valid (each works once)", 403)
@@ -178,66 +267,234 @@ def exchange(code) -> tuple[AgentSession, str]:
             raise AgentRefused("this start code expired: they last ten minutes", 403)
         if not is_live(session, now):
             raise AgentRefused(f"this session is {state(session, now)}", 403)
+        if session.role == "lead" and not conversation:
+            # Not used up: the same code still works from inside the conversation, within its ten minutes.
+            raise AgentRefused(
+                "a lead conversation's code is exchanged from inside its Claude Code conversation, which this call "
+                "doesn't name (no X-Jsw-Conversation: an older jsw, or a shell outside Claude Code): start it with "
+                + LEAD_COMMAND.format(code="<code>"), 403)
+        ended = _hand_over(seat, session, now) if session.role == "lead" else []
         session.code_hash, session.token_hash, session.exchanged_at = "", _hash(token), now
-        session.save(update_fields=["code_hash", "token_hash", "exchanged_at"])
-        emit("agent.session_started", session, _summary(session))
+        session.conversation_id = conversation
+        session.save(update_fields=["code_hash", "token_hash", "exchanged_at", "conversation_id", "previous"])
+        name = name_of(session)
+        emit("agent.session_started", session, {**_summary(session), "conversation": conversation})
+        for old, was_away in ended:
+            if was_away:
+                emit("agent.away_off", old, {**_summary(old), "by": name, "reason": "handover"})
+            emit("agent.lead_handed_over", old, {
+                **_summary(old), "conversation": old.conversation_id, "to": session.label, "to_session": session.pk,
+                "to_conversation": conversation, "by": name})
+        if seat is not None:
+            emit("agent.lead_seat_taken", seat, {"holder": session.label, "session": session.pk, "by": name,
+                                                 "conversation": conversation})
     return session, token
 
 
-def session_for_token(token: str, *, call: str = "") -> AgentSession:
-    """The live session a bearer token opens; ``TokenRefused`` with the reason otherwise. Records the call."""
+def _hand_over(seat: LeadSeat, session: AgentSession, now) -> list[tuple[AgentSession, bool]]:
+    """Bind ``session`` as the lead: every live lead before it ends (``handover``, its away mode off), and the seat
+    names the new one. The leads that ended, each with whether its away mode was on, for the events."""
+    before = [s for s in AgentSession.objects.select_for_update().select_related("user").filter(
+        role="lead", revoked_at__isnull=True, exchanged_at__isnull=False).exclude(pk=session.pk).order_by("exchanged_at", "pk")
+        if is_live(s, now)]
+    ended = []
+    for old in before:
+        ended.append((old, old.away_on))
+        old.revoked_at, old.revoked_by, old.ended_how, old.away_on = now, f"handover to {session.label}"[:40], "handover", False
+        old.save(update_fields=["revoked_at", "revoked_by", "ended_how", "away_on"])
+    session.previous = before[-1] if before else None
+    seat.session, seat.taken_by, seat.taken_at = session, name_of(session), now
+    seat.save()
+    return ended
+
+
+def _ended(session: AgentSession) -> str:
+    """Why a revoked session's token no longer works."""
+    if session.ended_how == "handover":
+        after = session.successors.order_by("pk").first()
+        to = f" to {after.label} (conversation {after.conversation_id})" if after is not None else ""
+        return (f"{session.label}'s lead conversation was handed over{to}: this conversation no longer acts as the "
+                "lead")
+    return f"{session.label}'s session was revoked"
+
+
+def session_for_token(token: str, *, call: str = "", conversation: str = "") -> AgentSession:
+    """The live session a bearer token opens; ``TokenRefused`` with the reason otherwise. ``conversation``: the one
+    the call says it comes from (``conversation_of``); a session bound to a conversation answers only to it. Records
+    the call."""
     if not token:
         raise TokenRefused("a bearer token is required")
     session = AgentSession.objects.select_related("user").filter(token_hash=_hash(token)).first()
     if session is None:
         raise TokenRefused("unknown agent token")
     if session.revoked_at is not None:
-        raise TokenRefused(f"{session.label}'s session was revoked")
+        raise TokenRefused(_ended(session))
     now = timezone.now()
-    if session.expires_at <= now:
+    if session.expires_at is not None and session.expires_at <= now:
         raise TokenRefused(f"{session.label}'s session expired")
+    if session.role == "lead" and not session.conversation_id:
+        raise TokenRefused(f"{session.label} is a lead bound to no conversation: make a lead conversation in the "
+                           "Lead view")
+    if session.conversation_id and conversation != session.conversation_id:
+        here = (f"conversation {conversation[:80]}" if conversation else
+                "no conversation (no X-Jsw-Conversation: an older jsw, or a shell outside Claude Code)")
+        raise TokenRefused(f"{session.label} is bound to conversation {session.conversation_id}: this call comes "
+                           f"from {here}, which doesn't act as it")
     AgentSession.objects.filter(pk=session.pk).update(last_call_at=now, last_call=call[:200])
     session.last_call_at, session.last_call = now, call[:200]
     return session
 
 
 def revoke(session: AgentSession, *, by: str) -> AgentSession:
-    """End a session now; its seat, if it held it, is the user's again."""
+    """End a session now; a lead's seat is the user's alone again, and its away mode off."""
     with transaction.atomic():
-        session = AgentSession.objects.select_for_update().get(pk=session.pk)
+        seat = None
+        if session.role == "lead":  # the seat's lock first, as ``exchange``
+            seat, _ = LeadSeat.objects.select_for_update().get_or_create(pk=SEAT_PK)
+        session = AgentSession.objects.select_for_update().select_related("user").get(pk=session.pk)
         if session.revoked_at is not None:
-            raise AgentRefused(f"{session.label} was revoked already, by {session.revoked_by}", 409)
-        session.revoked_at, session.revoked_by = timezone.now(), by[:40]
-        session.save(update_fields=["revoked_at", "revoked_by"])
-        seat = LeadSeat.objects.select_for_update().filter(pk=SEAT_PK, session=session).first()
-        if seat is not None:
-            seat.session, seat.taken_by, seat.taken_at = None, by[:40], timezone.now()
+            raise AgentRefused(f"{session.label} was handed over already ({session.revoked_by})"
+                               if session.ended_how == "handover" else
+                               f"{session.label} was revoked already, by {session.revoked_by}", 409)
+        now = timezone.now()
+        was_away = session.away_on
+        session.revoked_at, session.revoked_by, session.ended_how, session.away_on = now, by[:40], "revoked", False
+        session.save(update_fields=["revoked_at", "revoked_by", "ended_how", "away_on"])
+        vacated = seat is not None and seat.session_id == session.pk
+        if vacated:
+            seat.session, seat.taken_by, seat.taken_at = None, by[:40], now
             seat.save()
+        if was_away:
+            emit("agent.away_off", session, {**_summary(session), "by": by, "reason": "revoked"})
         emit("agent.session_revoked", session, {**_summary(session), "by": by})
+        if vacated:
+            emit("agent.lead_seat_taken", seat, {"holder": "user", "session": None, "by": by})
     return session
 
 
-def seat_holder() -> AgentSession | None:
-    """The lead session holding the seat, or None: the user's."""
+def live_lead(now=None) -> AgentSession | None:
+    """The live lead conversation (the one on the seat with the user), or None: the user plans alone."""
     seat = LeadSeat.objects.select_related("session", "session__user").filter(pk=SEAT_PK).first()
-    if seat is None or seat.session is None or not is_live(seat.session):
+    if seat is None or seat.session is None:
         return None
-    return seat.session
+    session = seat.session
+    return session if session.role == "lead" and session.exchanged_at is not None and is_live(session, now) else None
 
 
-def take_seat(session: AgentSession | None, *, by: str) -> LeadSeat:
-    """Give the seat to ``session`` (a live lead holding ``plan``), or to the user (None)."""
-    if session is not None and (session.role != "lead" or not is_live(session)):
-        raise AgentRefused(f"{session.label} isn't a live lead session: only a lead takes the seat", 403)
-    if session is not None and "plan" not in session.scopes:
-        raise AgentRefused(f"{session.label} has no plan scope: the seat is for planning", 403)
+# --- away mode -----------------------------------------------------------------------------------------------------
+
+
+def away(session: AgentSession, now=None) -> dict:
+    """The lead's away grant as it stands now: ``on`` (the switch, its end not passed), ``until``, ``ended`` (it ran
+    out at ``until``), each box, and ``in_force``: the boxes the lead may use this moment."""
+    now = now or timezone.now()
+    ended = session.away_until is not None and session.away_until <= now
+    on = session.away_on and not ended
+    ticked = [box for box in AWAY_BOXES if box in (session.away_boxes or [])]
+    return {"on": on, "until": session.away_until, "ended": ended,
+            "boxes": {box: box in ticked for box in AWAY_BOXES}, "in_force": ticked if on else [],
+            "set_by": session.away_set_by, "set_at": session.away_set_at}
+
+
+def away_refusal(session: AgentSession, box: str, now=None) -> str:
+    """Why the lead may not use ``box`` now ("" when it is in force); the reason names the box."""
+    title, what = AWAY_BOXES[box]
+    grant = away(session, now)
+    if box in grant["in_force"]:
+        return ""
+    where = "the user's, in the Lead view"
+    if grant["ended"]:
+        return (f"{session.label} can't {what}: away mode ended at {session.away_until:%Y-%m-%d %H:%M} UTC, so its "
+                f"\"{title}\" box is no longer in force ({where})")
+    if not grant["on"]:
+        return f"{session.label} can't {what}: away mode is off, and that needs its \"{title}\" box ({where})"
+    return f"{session.label} can't {what}: away mode's \"{title}\" box isn't ticked ({where})"
+
+
+def _until(value) -> datetime | None:
+    if value in (None, ""):
+        return None
+    when = value if isinstance(value, datetime) else parse_datetime(str(value))
+    if when is None:
+        raise AgentRefused("until must be an ISO 8601 date and time, or null")
+    return timezone.make_aware(when) if timezone.is_naive(when) else when
+
+
+def set_away(data, *, by: str) -> AgentSession:
+    """Set the live lead's away grant: ``{on?, boxes?, until?}``, each one given replacing its part. Switched off, it
+    has no end; a box stays ticked for the next time. The user's (``settings``): the caller checked."""
+    if not isinstance(data, dict):
+        raise AgentRefused("body must be an object")
+    expire_away()
     with transaction.atomic():
-        seat, _ = LeadSeat.objects.select_for_update().get_or_create(pk=SEAT_PK)
-        seat.session, seat.taken_by, seat.taken_at = session, by[:40], timezone.now()
-        seat.save()
-        emit("agent.lead_seat_taken", seat, {"holder": session.label if session else "user",
-                                             "session": session.pk if session else None, "by": by})
-    return seat
+        LeadSeat.objects.select_for_update().get_or_create(pk=SEAT_PK)
+        lead = live_lead()
+        if lead is None:
+            raise AgentRefused("no lead conversation is live: away mode is a live lead's", 409)
+        session = AgentSession.objects.select_for_update().select_related("user").get(pk=lead.pk)
+        now = timezone.now()
+        was_on = session.away_on
+        had = [box for box in AWAY_BOXES if box in (session.away_boxes or [])]
+        before_until = session.away_until if was_on else None
+        on = data.get("on", was_on)
+        if not isinstance(on, bool):
+            raise AgentRefused("on must be true or false")
+        boxes = data.get("boxes", had)
+        if not isinstance(boxes, list) or not all(isinstance(box, str) for box in boxes):
+            raise AgentRefused("boxes must be a list of box names")
+        if later := [box for box in boxes if box in AWAY_LATER]:
+            raise AgentRefused(f"{', '.join(later)} can't be granted yet: there is nothing for it to allow")
+        if unknown := [box for box in boxes if box not in AWAY_BOXES]:
+            raise AgentRefused(f"unknown box {', '.join(unknown)}: the boxes are {', '.join(AWAY_BOXES)}")
+        boxes = [box for box in AWAY_BOXES if box in boxes]
+        until = _until(data["until"]) if "until" in data else before_until
+        if not on:
+            until = None
+        elif until is not None and until <= now:
+            raise AgentRefused("until is in the past")
+        session.away_on, session.away_boxes, session.away_until = on, boxes, until
+        session.away_set_by, session.away_set_at = by[:40], now
+        session.save(update_fields=["away_on", "away_boxes", "away_until", "away_set_by", "away_set_at"])
+        said = {**_summary(session), "boxes": boxes, "until": until.isoformat() if until else None, "by": by}
+        if on and not was_on:
+            emit("agent.away_on", session, said)
+        elif was_on and not on:
+            emit("agent.away_off", session, {**said, "reason": "switched off"})
+        elif boxes != had or until != before_until:
+            emit("agent.away_changed", session, {**said, "added": [b for b in boxes if b not in had],
+                                                 "removed": [b for b in had if b not in boxes]})
+    return session
+
+
+def expire_away(now=None) -> int:
+    """Switch off every away mode whose end has passed, with its event (``agent.away_expired``); how many. The boxes
+    were inert from that moment anyway (``away``): this only records it, from the liveness job (each minute) and the
+    Lead view's and whoami's reads."""
+    now = now or timezone.now()
+    due = AgentSession.objects.filter(away_on=True, away_until__isnull=False, away_until__lte=now)
+    if not due.exists():
+        return 0
+    with transaction.atomic():
+        rows = list(AgentSession.objects.select_for_update().select_related("user").filter(
+            away_on=True, away_until__isnull=False, away_until__lte=now))
+        for session in rows:
+            session.away_on = False
+            session.save(update_fields=["away_on"])
+        for session in rows:
+            emit("agent.away_expired", session, {**_summary(session), "boxes": session.away_boxes,
+                                                 "until": session.away_until.isoformat()})
+    return len(rows)
+
+
+def note_away_use(session: AgentSession, box: str, issue: str | None, call: str) -> None:
+    """The lead was let through by an away box (``core.actors.actor_allows``): the use, as an event. What it asked for
+    may still be refused by its own conditions (a merge by the project's policy)."""
+    with transaction.atomic():
+        emit("agent.away_used", session, {**_summary(session), "box": box, "key": issue or "", "call": call[:200],
+                                          "by": name_of(session)})
+
+
+# --- what the pages and whoami show --------------------------------------------------------------------------------
 
 
 def _summary(session: AgentSession) -> dict:
@@ -245,31 +502,79 @@ def _summary(session: AgentSession) -> dict:
             "for": session.user.get_username()}
 
 
-def payload(session: AgentSession, now=None, holder: AgentSession | None | bool = False) -> dict:
-    """One session as the page and ``agent/me`` show it; ``holder`` the seat's, when the caller read it already."""
-    holder = seat_holder() if holder is False else holder
+def payload(session: AgentSession, now=None, lead: AgentSession | None | bool = False) -> dict:
+    """One session as the pages and ``agent/me`` show it; ``lead`` the live lead, when the caller read it already.
+    ``away`` is a lead's away grant (null for the others); ``holds_seat``: it is the live lead conversation."""
+    lead = live_lead(now) if lead is False else lead
     return {"id": session.pk, "label": session.label, "role": session.role, "lane": session.lane,
             "scopes": session.scopes, "for": session.user.get_username(),
-            "name": f"{session.label} for {session.user.get_username()}", "state": state(session, now),
+            "name": name_of(session), "state": state(session, now),
             "created": session.created, "expires_at": session.expires_at, "code_expires_at": session.code_expires_at,
             "exchanged_at": session.exchanged_at, "revoked_at": session.revoked_at, "revoked_by": session.revoked_by,
+            "ended_how": session.ended_how, "conversation_id": session.conversation_id,
             "last_call_at": session.last_call_at, "last_call": session.last_call,
-            "holds_seat": holder is not None and holder.pk == session.pk}
-
-
-def seat_payload() -> dict:
-    holder = seat_holder()
-    seat = LeadSeat.objects.filter(pk=SEAT_PK).first()
-    return {"holder": "agent" if holder else "user", "session": holder.pk if holder else None,
-            "label": holder.label if holder else "", "taken_by": seat.taken_by if seat else "",
-            "taken_at": seat.taken_at if seat else None}
+            "holds_seat": lead is not None and lead.pk == session.pk,
+            "away": away(session, now) if session.role == "lead" else None}
 
 
 def sessions_payload() -> dict:
-    """Settings → Agents: the newest 50 sessions (each with its ``state``: live, waiting for its code, ended), the
-    seat."""
+    """Settings → Agents: the newest 50 sessions (each with its ``state``: live, waiting for its code, ended)."""
     now = timezone.now()
     rows = list(AgentSession.objects.select_related("user").order_by("-created", "-pk")[:50])
-    holder = seat_holder()
-    return {"sessions": [payload(s, now, holder) for s in rows], "seat": seat_payload(),
+    lead = live_lead(now)
+    return {"sessions": [payload(s, now, lead) for s in rows],
             "default_hours": DEFAULT_HOURS, "code_minutes": int(CODE_TTL.total_seconds() // 60)}
+
+
+def _conversations(ids) -> dict[str, dict]:
+    """Each bound conversation as the transcript read model has it (``models.Conversation``: a row per skill the
+    session ran): ``{id, project, cost_usd}``, the id its first row's (the page reads the whole session from it), the
+    cost its rows' tokens at the model prices, null when a row can't be priced. A conversation not synced yet has no
+    entry."""
+    from .run_costs import all_prices, cost, price_of
+
+    found: dict[str, dict] = {}
+    prices = None
+    rows = Conversation.objects.filter(session_id__in=[i for i in ids if i]).select_related("project")
+    for row in rows.order_by("first_ts", "pk"):
+        prices = all_prices() if prices is None else prices
+        models_used = row.models_used or []
+        price = price_of(models_used[0], prices) if len(models_used) == 1 else None
+        # Claude Code writes its cache with the 1-hour TTL (``run_costs``): the row's cache writes are priced as that.
+        usage = {"input": row.tokens_in, "output": row.tokens_out, "cache_read": row.tokens_cache_read,
+                 "cache_write_1h": row.tokens_cache_write}
+        part = cost(usage, price) if None not in usage.values() else None
+        entry = found.setdefault(row.session_id, {"id": row.pk, "project": row.project.slug, "cost_usd": 0.0})
+        entry["cost_usd"] = None if part is None or entry["cost_usd"] is None else round(entry["cost_usd"] + part, 6)
+    return found
+
+
+def _lead_row(session: AgentSession, now, lead, conversations: dict) -> dict:
+    after = next(iter(session.successors.all()), None)
+    before = session.previous
+    return {**payload(session, now, lead),
+            "previous": {"id": before.pk, "label": before.label} if before is not None else None,
+            "next": {"id": after.pk, "label": after.label} if after is not None else None,
+            "conversation": conversations.get(session.conversation_id)}
+
+
+def lead_payload() -> dict:
+    """The Lead view: the live lead conversation (null: none), the ones waiting for their code to be exchanged, the
+    past ones (newest first: started ``exchanged_at``, ended ``revoked_at``, how ``ended_how``, the lead before and
+    after, its conversation in the transcript read model, null until it is synced), and away mode's boxes."""
+    expire_away()
+    now = timezone.now()
+    lead = live_lead(now)
+    rows = list(AgentSession.objects.filter(role="lead").select_related("user", "previous")
+                .prefetch_related("successors").order_by("-created", "-pk")[:PAST_LEADS + 10])
+    conversations = _conversations([s.conversation_id for s in rows])
+    shown = [_lead_row(s, now, lead, conversations) for s in rows]
+    boxes = [{"box": box, "name": title, "what": what, "risky": box in AWAY_RISKY, "available": True}
+             for box, (title, what) in AWAY_BOXES.items()]
+    boxes += [{"box": box, "name": title, "what": what, "risky": False, "available": False}
+              for box, (title, what) in AWAY_LATER.items()]
+    return {"lead": next((row for row in shown if row["holds_seat"]), None),
+            "waiting": [row for row in shown if row["state"] == "waiting"],
+            # A lead that never started (its code ran out) is no conversation: left out.
+            "past": [row for row in shown if row["exchanged_at"] is not None and not row["holds_seat"]][:PAST_LEADS],
+            "boxes": boxes, "code_minutes": int(CODE_TTL.total_seconds() // 60), "command": LEAD_COMMAND}

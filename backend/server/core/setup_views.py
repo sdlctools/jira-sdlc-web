@@ -16,14 +16,15 @@
 | ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, the next offset, the run and its asks |
 | ``GET projects/<slug>/setup/document/`` | anyone | the survey's ``.jst/STACK.md`` as its PR has it, and where it was read (slice 4c) |
 | ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note}`` | staff | ask for changes: a run that resumes this one's session (slice 4c) |
-| ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}``; decide a permission ``{allow, note?, scope?, rule?}`` (slice 4b; ``scope`` ``run`` / ``project``, JSW-38) |
+| ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}`` (an agent recording the user's own answer adds ``relayed: true``, JSW-55); decide a permission ``{allow, note?, scope?, rule?}`` (slice 4b; ``scope`` ``run`` / ``project``, JSW-38: never an agent's) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 | ``projects/<slug>/runs/<id>/stream/``, ``…/cancel/``, ``…/revise/``, ``…/asks/<ask>/answer/`` | as above | the same, for any run of the project: an executor's too (slice 6a) |
 
 Reads are open like the rest of the API (the stack binds to 127.0.0.1); every write needs a staff
 session and its CSRF token, or an agent's token where ``core.actors`` lets one: a statuscheck (``sync``), a run's
 cancel and revise (``run`` for an executor's or a reviewer's, ``plan`` for an assigner's), a question's answer
-(``answer``). The rest, and a permission's decision, stay the user's. **A secret value never comes back**: not in an answer, an error, an
+(``answer``; the lead's own answer and a permission's decision only under away mode's boxes, JSW-55). The rest stays
+the user's. **A secret value never comes back**: not in an answer, an error, an
 event or a log line.
 """
 
@@ -71,15 +72,16 @@ def _run_scope(run) -> tuple[str, str | None]:
     return scope, (run.issue_key if scope == "run" else None)
 
 
-def _answer_scope(run, ask) -> tuple[str, str | None]:
-    """What answering ``ask`` asks for: a permission card is never an agent's; a question card is ``answer`` on an
-    executor's or a reviewer's issue, ``plan`` on an assigner's (its answers steer the plan: the lead seat's), the
-    user's on an onboarding run's. Only an issue run's card is lane-checked, so a run without an issue never passes
-    as "any issue"."""
+def _answer_scope(run, ask, relayed: bool = False) -> tuple[str, str | None]:
+    """What answering ``ask`` asks for: a permission card is the user's (the lead's under its away box, never another
+    agent's); a question card is ``answer`` on an executor's or a reviewer's issue (``relay`` when an agent records the
+    user's own answer, ``relayed``), ``plan`` on an assigner's (its answers steer the plan: the lead's), the user's on
+    an onboarding run's. Only an issue run's card is lane-checked, so a run without an issue never passes as "any
+    issue"."""
     if ask.kind != "question":
         return "permission", run.issue_key
     scope, issue = _run_scope(run)
-    return ("answer", issue) if scope == "run" else (scope, None)
+    return (("relay" if relayed else "answer"), issue) if scope == "run" else (scope, None)
 
 
 def team_config_payload(project: Project) -> dict:
@@ -366,20 +368,25 @@ class ProjectSetupActions:
         ask = run.asks.filter(pk=ask_id).first() if run is not None else None
         if ask is None:
             return Response({"error": f"no ask {ask_id} in run {run_id} of this project"}, status=404)
-        if (refused := actor_allows(request, *_answer_scope(run, ask))) is not None:
+        actor = actor_of(request)
+        # ``relayed`` (JSW-55): an agent records the user's own answer to a question card, as an idea's question has it.
+        relayed = actor.agent and ask.kind == "question" and request.data.get("relayed") is True
+        if (refused := actor_allows(request, *_answer_scope(run, ask, relayed))) is not None:
             return refused
         by = actor_name(request)
+        if relayed:
+            by = f"{actor.session.user.get_username()} (relayed by {actor.session.label})"
         try:
             # ``scope`` (JSW-38): ``run`` / ``project`` with a permission's allow (and its ``rule``); refused on a question.
             scope = request.data.get("scope") or ""
             if ask.kind == "question":
                 ask = asks.answer_question(ask, by=by, answers=request.data.get("answers"),
                                            reply=request.data.get("reply") or "", scope=scope,
-                                           agent=actor_of(request).agent)
+                                           agent=actor.agent and not relayed, relayed=relayed)
             else:
                 ask = asks.decide_permission(ask, by=by, allow=request.data.get("allow"),
                                              note=request.data.get("note") or "", scope=scope,
-                                             rule=request.data.get("rule") or "")
+                                             rule=request.data.get("rule") or "", agent=actor.agent)
         except asks.AskRefused as exc:
             return _refused(exc)
         return Response(asks.payload(ask))

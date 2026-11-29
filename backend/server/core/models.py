@@ -1202,9 +1202,18 @@ class AgentSession(models.Model):
     (``code_hash``, ``code_expires_at``). ``POST agent/exchange`` trades it for a **bearer token**; only the sha256 of
     either is kept (as ``Run.ask_token_hash``), and the code's is blanked once used. The token works until
     ``expires_at`` (12 h by default) or a revoke. ``role`` is ``lead``, ``manager`` or ``station`` (JSW-45: a hub's
-read of this station, ``read`` and ``sync`` only); ``lane`` the issue keys a
+    read of this station, ``read`` and ``sync`` only); ``lane`` the issue keys a
     manager may act on (empty: any issue); ``scopes`` what it may do (``core.actors.SCOPES``). Every row and event it
     writes names it for its user: ``manager-2 for admin`` (``core.actors.Actor.name``).
+
+    **Bound to its conversation** (JSW-55): ``conversation_id`` is the Claude Code conversation that exchanged the code
+    (``jsw login`` sends its ``CLAUDE_CODE_SESSION_ID``); its token is refused from any other. Blank: exchanged from no
+    conversation (a hub's read of a station, a plain terminal), so bound to none.
+
+    **A lead conversation** (``role`` ``lead``, JSW-55) is made in the Lead view, never on Settings → Agents: one is
+    live at a time (``LeadSeat``), it has no expiry (``expires_at`` null: it ends by a handover or a revoke,
+    ``ended_how``), ``previous`` is the lead it took over from, and the ``away_*`` fields are the user's away grant
+    for it (``core.agents.away``): a switch, the boxes ticked, an optional end.
     """
 
     ROLES = [("lead", "lead"), ("manager", "manager"), ("station", "station")]
@@ -1216,7 +1225,8 @@ read of this station, ``read`` and ``sync`` only); ``lane`` the issue keys a
     user = models.ForeignKey("auth.User", on_delete=models.CASCADE, related_name="agent_sessions",
                              help_text="the staff user who created it, whom it acts for")
     created = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField(help_text="the token's end")
+    expires_at = models.DateTimeField(null=True, blank=True,
+                                      help_text="the token's end; null = none (a lead conversation)")
     code_hash = models.CharField(max_length=64, blank=True, db_index=True,
                                  help_text="sha256 of the start code; blank once exchanged")
     code_expires_at = models.DateTimeField()
@@ -1226,6 +1236,19 @@ read of this station, ``read`` and ``sync`` only); ``lane`` the issue keys a
     revoked_by = models.CharField(max_length=40, blank=True)
     last_call_at = models.DateTimeField(null=True, blank=True)
     last_call = models.CharField(max_length=200, blank=True, help_text="its last request: method and path")
+    conversation_id = models.CharField(
+        max_length=80, blank=True, db_index=True,
+        help_text="the Claude Code conversation it is bound to (its session id); blank = none")
+    ended_how = models.CharField(max_length=10, blank=True,
+                                 help_text="how it ended: revoked, or handover (a lead's, to the next lead); blank = not ended")
+    previous = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True, related_name="successors",
+                                 help_text="a lead conversation: the lead it took over from")
+    away_on = models.BooleanField(default=False, help_text="a lead conversation: away mode's switch")
+    away_boxes = models.JSONField(default=list, blank=True,
+                                  help_text="a lead conversation: the away boxes ticked (core.agents.AWAY_BOXES)")
+    away_until = models.DateTimeField(null=True, blank=True, help_text="away mode's end; null = until switched off")
+    away_set_by = models.CharField(max_length=40, blank=True)
+    away_set_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created", "-pk"]
@@ -1235,9 +1258,10 @@ read of this station, ``read`` and ``sync`` only); ``lane`` the issue keys a
 
 
 class LeadSeat(models.Model):
-    """The lead seat (JSW-41, ``core.agents``): one row, pk 1. Who holds it: the user (``session`` null, and no row
-    at all), or a lead agent session. Taking it is explicit (``POST agent/lead-seat``); the other holder's lead
-    actions (``plan``) are then refused. A revoked or expired holder's seat is the user's again."""
+    """The lead seat (JSW-41, JSW-55, ``core.agents``): one row, pk 1. ``session`` is the live lead conversation, who
+    shares the seat with the user (null, or no row at all: the user plans alone). It is never taken from the user:
+    binding a new lead conversation puts it here and ends the previous one (the handover), under this row's lock, so
+    one lead is live at a time. ``taken_by`` / ``taken_at``: who it changed for last, and when."""
 
     session = models.ForeignKey(AgentSession, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     taken_by = models.CharField(max_length=40, blank=True)

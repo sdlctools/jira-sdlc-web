@@ -170,15 +170,16 @@ def test_a_station_session_cant_be_given_more_than_read_and_sync(scope):
 
 
 @pytest.mark.django_db
-def test_a_station_has_no_lane_and_never_the_lead_seat(staff):  # noqa: F811
+def test_a_station_has_no_lane_and_is_never_the_lead(staff):  # noqa: F811
     with pytest.raises(agents.AgentRefused, match="a station has no lane"):
         agents.create({"role": "station", "lane": ["APP-1"]}, user=admin())
     token, session = station_token()
     assert session.scopes == ["read", "sync"] and session.lane == [] and session.label == "station-1"
-    with pytest.raises(agents.AgentRefused, match="only a lead takes the seat"):
-        agents.take_seat(session, by="s")
-    r = off(token).post("/api/v1/agent/lead-seat/", format="json")
-    assert r.status_code == 403 and agents.seat_holder() is None
+    r = off(token).post("/api/v1/agent/lead/", {}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "station-1 can't change settings: that is the user's"})
+    r = off(token).put("/api/v1/agent/lead/away/", {"on": True}, format="json")
+    assert r.status_code == 403 and agents.live_lead() is None
+    assert refusal(Actor("agent", None, session), "plan") == "station-1 is a station: it reads (read, sync), never plan"
     # The page creates one as any other role.
     r = staff.post("/api/v1/agent/sessions/", {"role": "station", "label": "hub-read"}, format="json")
     assert r.status_code == 201 and r.json()["session"]["scopes"] == ["read", "sync"]

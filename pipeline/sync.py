@@ -103,8 +103,10 @@ def check_stations_all(context: OpExecutionContext) -> dict:
 @op
 def sweep_liveness_all(context: OpExecutionContext) -> dict:
     django_env.setup()
+    from core.agents import expire_away
     from core.liveness import sweep
 
+    expire_away()  # an away mode past its end is switched off, with its event (JSW-55)
     return _each_project(context, sweep, (OSError,))
 
 

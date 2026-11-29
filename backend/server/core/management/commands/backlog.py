@@ -2,7 +2,7 @@
 
 One JSON document on stdout per call (its shape is in ``AGENTS.md`` → *The backlog from a session*, fixed by
 ``test_backlog.py``); a refusal is its reason on stderr and exit 1 (a bad argument: argparse's usage and exit 2).
-Planning a request isn't here: it stays a human's click until the lead seat exists.
+Planning a request isn't here: it is the Backlog tab's Plan it, or the lead conversation's ``jsw backlog request plan``.
 
     backlog add --project <slug> --title T --by B [--what W | --what-file F] [--why W | --why-file F]
                 [--urgency now|soon|later] [--impact high|medium|low] [--source …] [--ref R]… [--run <id>]

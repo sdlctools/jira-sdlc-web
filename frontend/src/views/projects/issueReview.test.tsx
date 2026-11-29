@@ -163,6 +163,15 @@ describe("an issue's review", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 
+  it("shows an approval by the lead conversation under the lead's name (JSW-55)", async () => {
+    // The lead approves under away mode's box: `by` is its name, spaces included, never the Jira role's account.
+    setUp(true, { ...ISSUE, approval: { by: "lead-3 for admin", at: "2026-11-26T19:05:00Z", author: "Assigner", comment_id: "9" } });
+    renderApp(URL);
+    expect(await screen.findByTestId("issue-review-approval")).toHaveTextContent("Approved by lead-3 for admin, ");
+    expect(screen.getByTestId("issue-review-approval")).not.toHaveTextContent("Approved by Assigner");
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
   it("says what the description keeps as Jira wrote it", async () => {
     setUp(true, { ...ISSUE, kept: ["table", "mention"], description: '```adf\n{"type": "table"}\n```' });
     renderApp(URL);

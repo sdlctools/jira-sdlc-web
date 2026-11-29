@@ -441,6 +441,14 @@ describe("the Instances tab", () => {
     expect(await screen.findByTestId("instance-CTA-1-issue-review-state")).toHaveTextContent("Approved by ada,");
     expect(screen.getByRole("link", { name: "Review the issue" })).toHaveAttribute("href", "/projects/cta/issues/CTA-1");
     expect(reviewApi.getIssueReview).toHaveBeenCalledWith("cta", "CTA-1");
+    // An approval by the lead conversation (JSW-55) reads under the lead's name, spaces included.
+    vi.mocked(reviewApi.getIssueReview).mockResolvedValue({
+      key: "CTA-1", url: "", summary: "A", description: "", kept: [], status: "To Do", type: "Story", updated: "",
+      approval: { by: "lead-3 for admin", at: "2026-11-26T09:30:00Z", author: "Assigner", comment_id: "1" }, roles: { read: "executor", write: "assigner" }, read_only: "",
+    });
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    expect(await screen.findByTestId("instance-CTA-1-issue-review-state")).toHaveTextContent("Approved by lead-3 for admin,");
     // An issue no assigner run created here has none.
     await userEvent.click(screen.getByTestId("instance-CTA-271-summary"));
     await screen.findByTestId("instance-CTA-271-explain");
