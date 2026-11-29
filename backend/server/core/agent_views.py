@@ -120,7 +120,7 @@ class LeadView(CsrfErrorMixin, APIView):
         except agents.AgentRefused as exc:
             return _refused(exc)
         return Response({"session": agents.payload(session), "code": code,
-                         "command": agents.LEAD_COMMAND.format(code=code)}, status=201)
+                         "command": agents.lead_command(code)}, status=201)
 
 
 @extend_schema_view(put=JSON)

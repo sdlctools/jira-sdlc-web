@@ -22,7 +22,7 @@ conversation or from none: a headless run, another terminal session on the machi
 at this station's ``agent/exchange/`` and keeps the token in a file of its own.
 
 **The lead conversation** (``role`` ``lead``): one conversation the user plans with. It is made in the Lead view
-(``create_lead``), which shows its code and the line to start it with, ``claude "/jira-sdlc:lead <code>"``; its code
+(``create_lead``), which shows its code and the line to start it with (``lead_command``: the app's plugin checkout and the standing instructions, ``claude --plugin-dir … "/jira-sdlc:lead <code>"``); its code
 is exchanged only with a conversation id. **One is live at a time**: binding a new one ends the previous one in the
 same transaction (``ended_how`` ``handover``; its token then gets a 401 that names the handover), under the lead
 seat's lock (``models.LeadSeat``, one row: the live lead). A code never exchanged ends nothing. It holds every scope
@@ -43,10 +43,13 @@ Every create, exchange, revoke, handover, switch and use emits an event (``agent
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import secrets
+import shlex
 from datetime import datetime, timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -72,7 +75,21 @@ SEAT_PK = 1
 # The header jsw sends on every call: the Claude Code conversation's id.
 CONVERSATION_HEADER = "HTTP_X_JSW_CONVERSATION"
 CONVERSATION_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
-LEAD_COMMAND = 'claude "/jira-sdlc:lead {code}"'
+
+
+def lead_command(code: str = "{code}") -> str:
+    """The line that starts a lead conversation, run from anywhere: the app's own plugin checkout
+    (``JSW_PLUGIN_ROOT``; the installed marketplace copy can predate the ``lead`` skill, backlog item 70) and, when the
+    file exists, the user's standing instructions (``JSW_LEAD_INSTRUCTIONS``, interim until item 71) added to the
+    conversation's system prompt. Paths are shell-quoted; ``code`` as given (the ``{code}`` placeholder by default)."""
+    parts = ["claude", "--plugin-dir", shlex.quote(str(settings.JSW_PLUGIN_ROOT))]
+    instructions = settings.JSW_LEAD_INSTRUCTIONS
+    if instructions and os.path.isfile(instructions):
+        parts += ["--append-system-prompt", f'"$(cat {shlex.quote(str(instructions))})"']
+    parts.append(f'"/jira-sdlc:lead {code}"')
+    return " ".join(parts)
+
+
 # Away mode's boxes, by the action ``core.actors.refusal`` is asked: (the box's name, what it lets the lead do).
 AWAY_BOXES = {
     "merge": ("Merge by policy", "merge an issue's PR by policy"),
@@ -272,7 +289,7 @@ def exchange(code, conversation: str = "") -> tuple[AgentSession, str]:
             raise AgentRefused(
                 "a lead conversation's code is exchanged from inside its Claude Code conversation, which this call "
                 "doesn't name (no X-Jsw-Conversation: an older jsw, or a shell outside Claude Code): start it with "
-                + LEAD_COMMAND.format(code="<code>"), 403)
+                + lead_command("<code>"), 403)
         ended = _hand_over(seat, session, now) if session.role == "lead" else []
         session.code_hash, session.token_hash, session.exchanged_at = "", _hash(token), now
         session.conversation_id = conversation
@@ -577,4 +594,4 @@ def lead_payload() -> dict:
             "waiting": [row for row in shown if row["state"] == "waiting"],
             # A lead that never started (its code ran out) is no conversation: left out.
             "past": [row for row in shown if row["exchanged_at"] is not None and not row["holds_seat"]][:PAST_LEADS],
-            "boxes": boxes, "code_minutes": int(CODE_TTL.total_seconds() // 60), "command": LEAD_COMMAND}
+            "boxes": boxes, "code_minutes": int(CODE_TTL.total_seconds() // 60), "command": lead_command()}
