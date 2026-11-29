@@ -23,7 +23,7 @@ export function StationChip({ station, testId }: { station: Pick<StationBadge, "
       size="small"
       variant="outlined"
       color={station.stale ? "warning" : "default"}
-      label={t(station.stale ? "issue.station.stale" : "issue.station.badge", { station: station.name })}
+      label={station.stale ? t("issue.station.stale", { station: station.name }) : station.name}
       title={station.stale ? t("issue.station.staleTitle", { station: station.name }) : undefined}
       data-testid={testId}
     />

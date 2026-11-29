@@ -156,7 +156,6 @@ const en = {
     station: {
       title: "On other stations",
       intro: "Copies of these runs from the station that ran them, read only: act on them there.",
-      badge: "{{station}}",
       stale: "{{station}} · stale",
       staleTitle: "{{station}} hasn't answered for a while, or its pull stopped: this copy may be behind.",
       runRow: "Run {{id}} on {{station}}",
@@ -166,7 +165,7 @@ const en = {
       noOutcome: "Not ended yet",
       unmeasured: "Not measured",
       noCards: "None",
-      card: "{{kind}} · {{status}}",
+      card: "a {{kind}} card, {{status}}",
       waitingCard: "waiting: answer on {{station}}",
     },
     jiraTitle: "In Jira",

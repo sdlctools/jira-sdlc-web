@@ -148,7 +148,6 @@ const he: typeof en = {
     station: {
       title: "בתחנות אחרות",
       intro: "עותקים של ההרצות האלה מהתחנה שהריצה אותן, לקריאה בלבד: פועלים עליהן שם.",
-      badge: "{{station}}",
       stale: "{{station}} · לא עדכני",
       staleTitle: "{{station}} לא ענתה זמן מה, או שהמשיכה ממנה נעצרה: ייתכן שהעותק הזה לא עדכני.",
       runRow: "הרצה {{id}} ב-{{station}}",
@@ -158,7 +157,7 @@ const he: typeof en = {
       noOutcome: "עוד לא הסתיימה",
       unmeasured: "לא נמדדה",
       noCards: "אין",
-      card: "{{kind}} · {{status}}",
+      card: "כרטיס {{kind}}, {{status}}",
       waitingCard: "ממתין: יש לענות ב-{{station}}",
     },
     jiraTitle: "ב-Jira",
