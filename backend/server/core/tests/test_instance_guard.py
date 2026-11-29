@@ -449,6 +449,15 @@ ALLOWED = {
     ("patch", "ProjectViewSet.backlog_request"): "edits a draft backlog request: rows in the instance's own database",
     ("post", "ProjectViewSet.backlog_request_discard"): "discards a draft request: rows in the instance's own database",
     ("post", "ProjectViewSet.backlog_request_stop"): "stops a planning request: rows in the instance's own database",
+    # The ideas (JSW-52): rows in the instance's own database; promote makes backlog items there too.
+    ("post", "ProjectViewSet.ideas"): "adds an idea: a row in the instance's own database",
+    ("patch", "ProjectViewSet.idea"): "edits an idea: rows in the instance's own database",
+    ("post", "ProjectViewSet.idea_status"): "moves an idea's status: a row in the instance's own database",
+    ("post", "ProjectViewSet.idea_promote"): "promotes an idea into backlog items: rows in the instance's own database",
+    ("post", "ProjectViewSet.idea_questions"): "asks an idea's question: a row in the instance's own database",
+    ("post", "ProjectViewSet.idea_question_answer"): "answers an idea's question: a row in the instance's own database",
+    ("post", "ProjectViewSet.idea_question_withdraw"): "withdraws an idea's question: a row in the instance's own "
+                                                       "database",
     # Agent sessions (JSW-41): rows in the instance's own database; what an agent then does is guarded where it acts.
     ("post", "AgentSessionsView.post"): "creates an agent session: a row in the instance's own database",
     ("post", "AgentSessionRevokeView.post"): "revokes an agent session: a row in the instance's own database",

@@ -11,11 +11,23 @@
 | ``GET/PATCH projects/<slug>/backlog/requests/<id>/`` ``{title?, text?, items?}`` | anyone / staff | a request in full (its run, its history); edit a draft |
 | ``POST projects/<slug>/backlog/requests/<id>/plan/`` ``{profile?}`` | staff | queue the assigner with its text: the request, planning; a refusal leaves it a draft |
 | ``POST projects/<slug>/backlog/requests/<id>/discard/``, ``…/stop/`` | staff | discard a draft; stop a request whose assigner waits for a reply |
+| ``GET projects/<slug>/ideas/`` ``?status=&q=`` | anyone | the ideas (JSW-52, ``core.ideas``), newest first, and the counts per status |
+| ``POST projects/<slug>/ideas/`` ``{title, words?, body?, source?, refs?, conversation?, moment?}`` | plan | add an idea: 201; ``conversation`` a conversation's id or a session id of the project's |
+| ``GET/PATCH projects/<slug>/ideas/<id>/`` ``{title?, words?, body?, refs?, links?}`` | anyone / plan | an idea in full (its links both ways, its questions, its items); edit it (``links``: ``{depends_on, alternative_to, part_of: [id…]}``, each kind given replaces that kind) |
+| ``POST projects/<slug>/ideas/<id>/status/`` ``{status, reason?}`` | plan | seed, exploring, shaped, parked, dropped (with a reason); never promoted, nor a promoted idea's |
+| ``POST projects/<slug>/ideas/<id>/promote/`` ``{items: [{title, what?, why?, urgency?, impact?}…]}`` | plan | make backlog items from it (each with ``idea``), the idea promoted: 201 |
+| ``POST projects/<slug>/ideas/<id>/questions/`` ``{text, suggestion?}`` | plan | ask an open question, numbered after the idea's last: 201 |
+| ``POST projects/<slug>/ideas/<id>/questions/<n>/answer/`` ``{answer, relayed?}`` | staff, or an agent with ``answer`` relaying the user's words (``relayed: true``) | answer an open question |
+| ``POST projects/<slug>/ideas/<id>/questions/<n>/withdraw/`` ``{reason?}`` | plan | withdraw an open question |
+| ``GET ideas/questions/`` ``?status=`` | anyone | every project's questions waiting on the user (default ``open``), the newest idea first, then by number |
 
 A refusal is ``{"error": reason}``: 400 a bad value, 403 not yours to do (staff only, an instance), 409 not in this
 state (another run live for the project included). ``by`` is the actor's name (``core.actors``): the staff user, or
 ``manager-2 for admin``. "staff" above is a staff session, or a lead agent holding the lead seat (``plan``); an agent
-adds items too (its ``source`` its role unless it says one).
+adds items too (its ``source`` its role unless it says one). "plan" (the ideas) is ``plan`` without the seat, as an
+item's triage: every staff session, whoever holds the seat, or the lead agent holding it; a manager is refused. An
+idea's answer is a staff session's (``relayed`` false, ``answered_by`` its user) or an agent's with ``answer`` that
+sends ``relayed: true`` (``answered_by`` its name); a station is refused every write.
 """
 
 from django.shortcuts import get_object_or_404
@@ -23,15 +35,20 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from . import backlog, profiles
+from . import backlog, ideas, profiles
 from .actors import AUTH, actor_allows, actor_name, actor_of, refusal
-from .models import BacklogItem, BacklogRequest
+from .models import BacklogItem, BacklogRequest, Idea
 
 FILTERS = [OpenApiParameter(name, str, description=what) for name, what in (
     ("status", "new, triaged, in_request, planned, merged, rejected (comma-separated for several)"),
     ("urgency", "now, soon, later"), ("impact", "high, medium, low"),
     ("source", "human, session, run, review, lead, manager"), ("q", "text in the title, what, why or by"))]
+IDEA_FILTERS = [OpenApiParameter(name, str, description=what) for name, what in (
+    ("status", "seed, exploring, shaped, promoted, parked, dropped (comma-separated for several)"),
+    ("q", "text in the title, words, body or by"))]
+RELAY_NEEDED = "an agent records the user's own answer: send relayed: true"
 JSON = {"request": OpenApiTypes.OBJECT, "responses": OpenApiTypes.OBJECT}
 
 
@@ -61,6 +78,29 @@ def _user(request):
 
 def _body(request) -> dict:
     return request.data if isinstance(request.data, dict) else {}
+
+
+def _source(request) -> str:
+    """Whose an idea or a promoted item is: an agent's its role, a staff session's ``human``."""
+    actor = actor_of(request)
+    return actor.session.role if actor.agent else "human"
+
+
+def _plans_ideas(request):
+    """An idea's writes: ``plan`` without the seat (``core.actors``), as an item's triage."""
+    return actor_allows(request, "plan", seat=False)
+
+
+def _answerer(request) -> tuple[Response | None, bool]:
+    """``(the refusal, relayed)``: a staff session answers as itself; an agent with ``answer`` only relays the user's
+    own words, and says so (``relayed: true``); a station, a manager without ``answer``, nobody: refused."""
+    if (refused := actor_allows(request, "answer")) is not None:
+        return refused, False
+    if not actor_of(request).agent:
+        return None, False
+    if _body(request).get("relayed") is not True:
+        return Response({"error": RELAY_NEEDED}, status=400), False
+    return None, True
 
 
 class ProjectBacklogActions:
@@ -212,3 +252,109 @@ class ProjectBacklogActions:
     def backlog_request_stop(self, request, slug=None, request_id=None):
         return self._request_action(request, request_id, "stop a request",
                                     lambda req, _b, by: backlog.stop(req, by=by))
+
+
+class ProjectIdeaActions:
+    """The ideas (JSW-52, ``core.ideas``), mixed into ``ProjectViewSet`` (``lookup_field = "slug"``)."""
+
+    def _idea(self, idea_id) -> Idea:
+        return get_object_or_404(Idea.objects.select_related("project"), project=self.get_object(), pk=idea_id)
+
+    @extend_schema(parameters=IDEA_FILTERS, **JSON)
+    @action(detail=True, methods=["get", "post"], url_path="ideas", authentication_classes=AUTH)
+    def ideas(self, request, slug=None):
+        project = self.get_object()
+        try:
+            if request.method == "GET":
+                return Response(ideas.list_ideas(project, request.query_params))
+            if (refused := _plans_ideas(request)) is not None:
+                return refused
+            data = request.data if isinstance(request.data, dict) else None
+            if data is not None and "source" not in data:
+                data = {**data, "source": _source(request)}
+            idea = ideas.add(project, data, by=actor_name(request), user=_user(request))
+        except backlog.BacklogRefused as exc:
+            return _refused(exc)
+        return Response(ideas.idea_payload(idea), status=201)
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["get", "patch"], url_path=r"ideas/(?P<idea_id>[0-9]+)",
+            authentication_classes=AUTH)
+    def idea(self, request, slug=None, idea_id=None):
+        if request.method == "PATCH" and (refused := _plans_ideas(request)) is not None:
+            return refused
+        idea = self._idea(idea_id)
+        if request.method == "PATCH":
+            try:
+                idea = ideas.edit(idea, request.data if isinstance(request.data, dict) else None,
+                                  by=actor_name(request))
+            except backlog.BacklogRefused as exc:
+                return _refused(exc)
+        return Response(ideas.idea_payload(idea))
+
+    def _idea_write(self, request, idea_id, call, *, status: int = 200):
+        if (refused := _plans_ideas(request)) is not None:
+            return refused
+        idea = self._idea(idea_id)
+        try:
+            out = call(idea, _body(request), actor_name(request))
+        except backlog.BacklogRefused as exc:
+            return _refused(exc)
+        return Response(out, status=status)
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"], url_path=r"ideas/(?P<idea_id>[0-9]+)/status", authentication_classes=AUTH)
+    def idea_status(self, request, slug=None, idea_id=None):
+        return self._idea_write(request, idea_id, lambda idea, body, by: ideas.idea_payload(
+            ideas.set_status(idea, body.get("status"), reason=body.get("reason"), by=by)))
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"], url_path=r"ideas/(?P<idea_id>[0-9]+)/promote",
+            authentication_classes=AUTH)
+    def idea_promote(self, request, slug=None, idea_id=None):
+        def call(idea, body, by):
+            idea, _made = ideas.promote(idea, body.get("items"), by=by, source=_source(request), user=_user(request))
+            return ideas.idea_payload(idea)
+        return self._idea_write(request, idea_id, call, status=201)
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"], url_path=r"ideas/(?P<idea_id>[0-9]+)/questions",
+            authentication_classes=AUTH)
+    def idea_questions(self, request, slug=None, idea_id=None):
+        return self._idea_write(request, idea_id, lambda idea, body, by: ideas.question_payload(
+            ideas.add_question(idea, text=body.get("text"), suggestion=body.get("suggestion"), by=by)), status=201)
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"], url_path=r"ideas/(?P<idea_id>[0-9]+)/questions/(?P<number>[0-9]+)/answer",
+            authentication_classes=AUTH)
+    def idea_question_answer(self, request, slug=None, idea_id=None, number=None):
+        refused, relayed = _answerer(request)
+        if refused is not None:
+            return refused
+        idea = self._idea(idea_id)
+        try:
+            question = ideas.answer(ideas.question_of(idea, number), answer=_body(request).get("answer"),
+                                    by=actor_name(request), relayed=relayed)
+        except backlog.BacklogRefused as exc:
+            return _refused(exc)
+        return Response(ideas.question_payload(question))
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"],
+            url_path=r"ideas/(?P<idea_id>[0-9]+)/questions/(?P<number>[0-9]+)/withdraw", authentication_classes=AUTH)
+    def idea_question_withdraw(self, request, slug=None, idea_id=None, number=None):
+        return self._idea_write(request, idea_id, lambda idea, body, by: ideas.question_payload(
+            ideas.withdraw(ideas.question_of(idea, number), reason=body.get("reason"), by=by)))
+
+
+class IdeaQuestionsView(APIView):
+    """``GET ideas/questions/?status=``: every project's idea questions waiting on the user (JSW-52)."""
+
+    @extend_schema(parameters=[OpenApiParameter("status", str, description="open (the default), answered, withdrawn; "
+                                                                           "comma-separated for several")],
+                   responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        try:
+            return Response(ideas.list_questions(request.query_params))
+        except backlog.BacklogRefused as exc:
+            return _refused(exc)

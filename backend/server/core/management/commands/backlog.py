@@ -16,6 +16,23 @@ Planning a request isn't here: it stays a human's click until the lead seat exis
     backlog reopen <id> --by B
     backlog request make <id>… --title T --by B
     backlog request show <id>
+
+The ideas (JSW-52, ``core.ideas``), in the API's shapes (an idea in full, ``{ideas, counts}``, a question):
+
+    backlog idea add --project P --title T --by B [--words W | --words-file F] [--body-file F] [--source S] [--ref R]…
+                [--conversation C] [--moment M]
+    backlog idea list --project P [--status S] [--q TEXT]
+    backlog idea show <id>
+    backlog idea edit <id> --by B [--title …] [--words … | --words-file …] [--body-file …] [--ref R… | --no-refs]
+                [--depends-on ID…] [--alternative-to ID…] [--part-of ID…]
+    backlog idea status <id> <status> --by B [--reason R]
+    backlog idea promote <id> --by B --item-file F
+    backlog idea question add <id> --text T [--suggestion S | --suggestion-file F] --by B
+    backlog idea question answer <id> <n> --by B (--answer A | --answer-file F) [--relayed]
+    backlog idea question withdraw <id> <n> --by B [--reason R]
+
+A file is ``-`` for stdin; ``--item-file`` is a JSON list of items (``{title, what?, why?, urgency?, impact?}``). A
+link option given with no ids clears that kind.
 """
 
 import json
@@ -25,8 +42,8 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 from django.core.serializers.json import DjangoJSONEncoder
 
-from core import backlog
-from core.models import BacklogItem, BacklogRequest, Project
+from core import backlog, ideas
+from core.models import BacklogItem, BacklogRequest, Idea, Project
 
 
 def _project(slug: str) -> Project:
@@ -43,17 +60,54 @@ def _item(pk: int) -> BacklogItem:
     return item
 
 
+def _read(path: str, option: str) -> str:
+    try:
+        return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise backlog.BacklogRefused(f"can't read {option}: {exc}", 400) from None
+
+
 def _text(options: dict, field: str) -> str | None:
     """``--<field>`` or ``--<field>-file`` (``-`` reads stdin); None when neither was given."""
     path = options.get(f"{field}_file")
     if path is not None:
         if options.get(field) is not None:
             raise backlog.BacklogRefused(f"--{field} or --{field}-file, not both", 400)
-        try:
-            return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
-        except OSError as exc:
-            raise backlog.BacklogRefused(f"can't read --{field}-file: {exc}", 400) from None
+        return _read(path, f"--{field.replace('_', '-')}-file")
     return options.get(field)
+
+
+def _idea(pk: int) -> Idea:
+    idea = Idea.objects.select_related("project").filter(pk=pk).first()
+    if idea is None:
+        raise ideas.IdeaRefused(f"no idea {pk}", 404)
+    return idea
+
+
+def _idea_fields(options: dict) -> dict:
+    data = {}
+    for field in ("title", "source", "conversation", "moment"):
+        if options.get(field) is not None:
+            data[field] = options[field]
+    if (words := _text(options, "words")) is not None:
+        data["words"] = words
+    if options.get("body_file") is not None:
+        data["body"] = _read(options["body_file"], "--body-file")
+    if options.get("no_refs"):
+        data["refs"] = []
+    elif options.get("ref"):
+        data["refs"] = options["ref"]
+    links = {kind: options[kind] for kind in ideas.LINKS if options.get(kind) is not None}
+    if links:
+        data["links"] = links
+    return data
+
+
+def _items(path: str):
+    try:
+        return json.loads(_read(path, "--item-file"))
+    except json.JSONDecodeError as exc:
+        raise ideas.IdeaRefused(f"--item-file isn't JSON: {exc}", 400) from None
 
 
 def _fields(options: dict) -> dict:
@@ -72,7 +126,8 @@ def _fields(options: dict) -> dict:
 
 
 class Command(BaseCommand):
-    help = "The backlog for a session: add, list, show, edit, triage, merge, reject, reopen items; make requests."
+    help = ("The backlog for a session: add, list, show, edit, triage, merge, reject, reopen items; make requests; "
+            "ideas and their questions.")
 
     def add_arguments(self, parser):
         sub = parser.add_subparsers(dest="verb", required=True)
@@ -133,6 +188,77 @@ class Command(BaseCommand):
         rshow = rsub.add_parser("show", help="a request in full: its items, its run, its history")
         rshow.add_argument("id", type=int)
 
+        self._idea_arguments(sub.add_parser("idea", help="ideas, before the backlog: add, list, show, edit, status, "
+                                                         "promote; their questions"), by)
+
+    def _idea_arguments(self, idea, by):
+        isub = idea.add_subparsers(dest="idea_verb", required=True)
+
+        def texts(p, *, adding: bool):
+            p.add_argument("--title", required=adding)
+            p.add_argument("--words", help="the user's words, quoted, Markdown")
+            p.add_argument("--words-file", help="the words from a file (- for stdin)")
+            p.add_argument("--body-file", help="the design, Markdown, from a file (- for stdin)")
+            p.add_argument("--ref", action="append", help="an issue key, a PR URL, a doc path (repeat it)")
+
+        add = isub.add_parser("add", help="add an idea (a seed)")
+        add.add_argument("--project", required=True)
+        texts(add, adding=True)
+        add.add_argument("--source", choices=backlog.CHOICES["source"])
+        add.add_argument("--conversation", help="the conversation it came up in: its id, or its session id")
+        add.add_argument("--moment", help="a message uuid or a timestamp in that conversation")
+        by(add)
+
+        listing = isub.add_parser("list", help="the project's ideas, newest first, and the counts per status")
+        listing.add_argument("--project", required=True)
+        listing.add_argument("--status", help="one value, or several comma-separated")
+        listing.add_argument("--q", help="text in the title, words, body or by")
+
+        show = isub.add_parser("show", help="an idea in full: its links, its questions, its items")
+        show.add_argument("id", type=int)
+
+        edit = isub.add_parser("edit", help="change an idea's texts, refs and links")
+        edit.add_argument("id", type=int)
+        texts(edit, adding=False)
+        edit.add_argument("--no-refs", action="store_true", help="clear its refs")
+        for kind in ideas.LINKS:
+            edit.add_argument(f"--{kind.replace('_', '-')}", dest=kind, type=int, nargs="*", metavar="ID",
+                              help="replaces that kind of link (none given: clears it)")
+        by(edit)
+
+        status = isub.add_parser("status", help="seed, exploring, shaped, parked, dropped (with --reason)")
+        status.add_argument("id", type=int)
+        status.add_argument("status", choices=ideas.SETTABLE)
+        status.add_argument("--reason")
+        by(status)
+
+        promote = isub.add_parser("promote", help="make backlog items from it: the idea promoted")
+        promote.add_argument("id", type=int)
+        promote.add_argument("--item-file", required=True, help="a JSON list of {title, what?, why?, urgency?, "
+                                                                "impact?} (- for stdin)")
+        by(promote)
+
+        question = isub.add_parser("question", help="an idea's questions: add, answer, withdraw")
+        qsub = question.add_subparsers(dest="question_verb", required=True)
+        qadd = qsub.add_parser("add", help="ask an open question")
+        qadd.add_argument("id", type=int)
+        qadd.add_argument("--text", required=True)
+        qadd.add_argument("--suggestion", help="a suggested answer, Markdown")
+        qadd.add_argument("--suggestion-file", help="the suggestion from a file (- for stdin)")
+        by(qadd)
+        qanswer = qsub.add_parser("answer", help="record the user's answer, in their words")
+        qanswer.add_argument("id", type=int)
+        qanswer.add_argument("number", type=int)
+        qanswer.add_argument("--answer")
+        qanswer.add_argument("--answer-file", help="the answer from a file (- for stdin)")
+        qanswer.add_argument("--relayed", action="store_true", help="the user gave it in chat, you record it")
+        by(qanswer)
+        qwithdraw = qsub.add_parser("withdraw", help="withdraw an open question")
+        qwithdraw.add_argument("id", type=int)
+        qwithdraw.add_argument("number", type=int)
+        qwithdraw.add_argument("--reason")
+        by(qwithdraw)
+
     def handle(self, *args, **options):
         try:
             out = self._run(options)
@@ -145,6 +271,8 @@ class Command(BaseCommand):
 
     def _run(self, options: dict) -> dict:
         verb = options["verb"]
+        if verb == "idea":
+            return self._run_idea(options)
         if verb == "add":
             item = backlog.add(_project(options["project"]), {**_fields(options), "source": options.get("source") or "session"},
                                by=options["by"])
@@ -179,3 +307,35 @@ class Command(BaseCommand):
         if req is None:
             raise backlog.BacklogRefused(f"no request {options['id']}", 404)
         return backlog.read_request(req)
+
+    def _run_idea(self, options: dict) -> dict:
+        verb, by = options["idea_verb"], options.get("by")
+        if verb == "add":
+            data = {**_idea_fields(options), "source": options.get("source") or "session"}
+            return ideas.idea_payload(ideas.add(_project(options["project"]), data, by=by))
+        if verb == "list":
+            filters = {k: options[k] for k in ("status", "q") if options.get(k)}
+            return ideas.list_ideas(_project(options["project"]), filters)
+        if verb == "show":
+            return ideas.idea_payload(_idea(options["id"]))
+        if verb == "edit":
+            return ideas.idea_payload(ideas.edit(_idea(options["id"]), _idea_fields(options), by=by))
+        if verb == "status":
+            return ideas.idea_payload(ideas.set_status(_idea(options["id"]), options["status"],
+                                                       reason=options.get("reason"), by=by))
+        if verb == "promote":
+            idea, _made = ideas.promote(_idea(options["id"]), _items(options["item_file"]), by=by, source="session")
+            return ideas.idea_payload(idea)
+        # question
+        idea = _idea(options["id"])
+        qverb = options["question_verb"]
+        if qverb == "add":
+            return ideas.question_payload(ideas.add_question(idea, text=options["text"],
+                                                             suggestion=_text(options, "suggestion"), by=by))
+        question = ideas.question_of(idea, options["number"])
+        if qverb == "answer":
+            text = _text(options, "answer")
+            if text is None:
+                raise ideas.IdeaRefused("say the answer (--answer or --answer-file)", 400)
+            return ideas.question_payload(ideas.answer(question, answer=text, by=by, relayed=options["relayed"]))
+        return ideas.question_payload(ideas.withdraw(question, reason=options.get("reason"), by=by))
