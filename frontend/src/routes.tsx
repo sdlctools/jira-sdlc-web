@@ -8,6 +8,7 @@ import OverviewMain from "./views/overview/OverviewMain";
 import IssuesMain from "./views/issues/IssuesMain";
 import IssueMain from "./views/issues/IssueMain";
 import ActiveMain from "./views/issues/ActiveMain";
+import WaitingMain from "./views/ideas/WaitingMain";
 import ProjectsMain from "./views/projects/ProjectsMain";
 import ResourcesMain from "./views/resources/ResourcesMain";
 import ProjectMain from "./views/projects/ProjectMain";
@@ -55,6 +56,8 @@ export const appRoutes: RouteObject[] = [
       { index: true, element: <OverviewMain />, handle: { title: "pages.overview" } },
       // The issues in flight, across every project (JSW-23).
       { path: "/active", element: <ActiveMain />, handle: { title: "pages.active" } },
+      // The open questions on ideas, across every project, answerable in place (JSW-53).
+      { path: "/waiting", element: <WaitingMain />, handle: { title: "pages.waiting" } },
       { path: "/issues", element: <IssuesMain />, handle: { title: "pages.issues" } },
       // An issue's own view (JSW-23); its tab is a segment, the first when absent.
       { path: "/issues/:key", element: <IssueMain />, handle: { title: "pages.issue" } },

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import Tooltip from "@mui/material/Tooltip";
 import { useTheme } from "@mui/material/styles";
+import Badge from "@mui/material/Badge";
 import Box from "@mui/material/Box";
 import Collapse from "@mui/material/Collapse";
 import Divider from "@mui/material/Divider";
@@ -16,6 +17,7 @@ import KeyboardDoubleArrowLeftRounded from "@mui/icons-material/KeyboardDoubleAr
 import { Link as RouterLink, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { AnchoredMenu } from "../../design-system/components/menus";
+import { useNavCounts, type NavCounts } from "./navCounts";
 import { folderChain, folderPath, navTree, screensUnder, type NavTreeNode } from "./navTree";
 
 /** Nesting step, in theme spacing units, plus the row's own base padding. */
@@ -28,13 +30,34 @@ type RowProps = {
   expanded: (id: string) => boolean;
   pathname: string;
   onToggle: (id: string) => void;
+  counts: NavCounts;
 };
 
-/** One row, plus — for a folder — its collapsible body, recursively. */
-function TreeRow({ node, depth, expanded, pathname, onToggle }: RowProps) {
+/** A screen's count when there is one to show (more than 0), and its row's accessible name with it. */
+const countOf = (node: NavTreeNode, counts: NavCounts): number | null => {
+  const count = node.count === undefined ? null : counts[node.count];
+  return count !== null && count > 0 ? count : null;
+};
+
+/**
+ * A row's count when there is one to show (more than 0) and its accessible name with it. A folder's, on the rail, is
+ * the sum of its screens' (its menu names each).
+ */
+function useCountOf(node: NavTreeNode, counts: NavCounts) {
   const { t } = useTranslation();
-  const Icon = node.icon;
   const label = t(node.labelKey);
+  if (node.kind === "folder") {
+    const total = screensUnder(node).reduce((sum, { screen }) => sum + (countOf(screen, counts) ?? 0), 0);
+    return { label, count: total > 0 ? total : null, name: total > 0 ? t("nav.counts.folder", { label, count: total }) : label };
+  }
+  const count = countOf(node, counts);
+  return { label, count, name: count === null ? label : t(`nav.counts.${node.count}`, { label, count }) };
+}
+
+/** One row, plus — for a folder — its collapsible body, recursively. */
+function TreeRow({ node, depth, expanded, pathname, onToggle, counts }: RowProps) {
+  const Icon = node.icon;
+  const { label, count, name } = useCountOf(node, counts);
   /*
     A logical inset, so depth reads as "further from the start of the line" in
     both directions: under RTL the sidebar sits on the right and the tree has to
@@ -54,6 +77,7 @@ function TreeRow({ node, depth, expanded, pathname, onToggle }: RowProps) {
           to={node.to ?? ""}
           selected={isActive}
           aria-current={isActive ? "page" : undefined}
+          aria-label={count === null ? undefined : name}
           sx={{ gap: 1, paddingInlineStart }}
         >
           <ListItemIcon
@@ -75,6 +99,26 @@ function TreeRow({ node, depth, expanded, pathname, onToggle }: RowProps) {
               },
             }}
           />
+          {count !== null && (
+            <Box
+              component="span"
+              aria-hidden
+              data-testid={`layout-nav-count-${node.count}`}
+              sx={{
+                minWidth: 20,
+                px: 0.75,
+                borderRadius: 10,
+                bgcolor: "primary.main",
+                color: "primary.contrastText",
+                fontSize: "0.75rem",
+                fontWeight: 700,
+                lineHeight: "20px",
+                textAlign: "center",
+              }}
+            >
+              {count}
+            </Box>
+          )}
         </ListItemButton>
       </ListItem>
     );
@@ -125,6 +169,7 @@ function TreeRow({ node, depth, expanded, pathname, onToggle }: RowProps) {
               expanded={expanded}
               pathname={pathname}
               onToggle={onToggle}
+              counts={counts}
             />
           ))}
         </List>
@@ -139,12 +184,12 @@ function TreeRow({ node, depth, expanded, pathname, onToggle }: RowProps) {
  * it, each named with the sub-folders on the way ("Reports / Monthly"), and
  * shows as current while the reader is on one of them.
  */
-function RailRow({ node, pathname }: { node: NavTreeNode; pathname: string }) {
+function RailRow({ node, pathname, counts }: { node: NavTreeNode; pathname: string; counts: NavCounts }) {
   const { t } = useTranslation();
   const theme = useTheme();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const Icon = node.icon;
-  const label = t(node.labelKey);
+  const { count, name } = useCountOf(node, counts);
   const screens = node.kind === "folder" ? screensUnder(node) : [];
   const isActive = node.kind === "screen" ? pathname === node.to : screens.some(({ screen }) => screen.to === pathname);
   // Beside the rail, towards the body: the rail is at the inline start.
@@ -152,20 +197,24 @@ function RailRow({ node, pathname }: { node: NavTreeNode; pathname: string }) {
   const buttonSx = { justifyContent: "center", px: 0, minHeight: 36, borderRadius: 1 };
   const icon = (
     <ListItemIcon sx={{ minWidth: 0, color: isActive ? "primary.main" : "text.secondary" }}>
-      <Icon fontSize="small" />
+      {count === null ? <Icon fontSize="small" /> : (
+        <Badge badgeContent={count} max={99} color="primary" data-testid={`layout-nav-count-${node.count}`}>
+          <Icon fontSize="small" />
+        </Badge>
+      )}
     </ListItemIcon>
   );
 
   return (
     <ListItem disablePadding sx={{ mb: 0.5 }}>
-      <Tooltip title={anchor === null ? label : ""} placement={placement}>
+      <Tooltip title={anchor === null ? name : ""} placement={placement}>
         {node.kind === "screen" ? (
           <ListItemButton
             component={RouterLink}
             to={node.to ?? ""}
             selected={isActive}
             aria-current={isActive ? "page" : undefined}
-            aria-label={label}
+            aria-label={name}
             sx={buttonSx}
           >
             {icon}
@@ -174,7 +223,7 @@ function RailRow({ node, pathname }: { node: NavTreeNode; pathname: string }) {
           <ListItemButton
             onClick={(event) => setAnchor(event.currentTarget)}
             selected={isActive}
-            aria-label={label}
+            aria-label={name}
             aria-haspopup="menu"
             aria-expanded={anchor !== null}
             sx={buttonSx}
@@ -190,7 +239,8 @@ function RailRow({ node, pathname }: { node: NavTreeNode; pathname: string }) {
           testId={`layout-sidebar-rail-menu-${node.id}`}
           entries={screens.map(({ screen, trail }) => ({
             id: screen.id,
-            label: [...trail.map((folder) => t(folder.labelKey)), t(screen.labelKey)].join(" / "),
+            label: [...trail.map((folder) => t(folder.labelKey)), countOf(screen, counts) === null ? t(screen.labelKey)
+              : t(`nav.counts.${screen.count}`, { label: t(screen.labelKey), count: countOf(screen, counts) })].join(" / "),
             link: { component: RouterLink, to: screen.to ?? "" },
             selected: screen.to === pathname,
           }))}
@@ -216,6 +266,7 @@ function RailRow({ node, pathname }: { node: NavTreeNode; pathname: string }) {
 function SidebarLinks({ tree: given, collapsed }: { tree?: NavTreeNode[]; collapsed: boolean }) {
   const { pathname } = useLocation();
   const { t } = useTranslation();
+  const counts = useNavCounts();
 
   /*
     `navTree()` is a walk over a few dozen nodes; memoising it keeps the
@@ -267,7 +318,7 @@ function SidebarLinks({ tree: given, collapsed }: { tree?: NavTreeNode[]; collap
   const rowsOf = (nodes: NavTreeNode[]) =>
     nodes.map((node) =>
       collapsed ? (
-        <RailRow key={`${node.kind}:${node.id}`} node={node} pathname={pathname} />
+        <RailRow key={`${node.kind}:${node.id}`} node={node} pathname={pathname} counts={counts} />
       ) : (
       <TreeRow
         key={`${node.kind}:${node.id}`}
@@ -276,6 +327,7 @@ function SidebarLinks({ tree: given, collapsed }: { tree?: NavTreeNode[]; collap
         expanded={expanded}
         pathname={pathname}
         onToggle={toggle}
+        counts={counts}
       />
       ),
     );
