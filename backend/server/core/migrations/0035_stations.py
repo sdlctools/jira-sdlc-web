@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0033_merge_by_policy'),
+        ('core', '0034_run_activity_limit'),
     ]
 
     operations = [
