@@ -7,17 +7,17 @@ a 403 with the reason: ``{"error": "manager-2 has no merge scope"}``. ``actor_na
 
 **A staff session may do everything it may today**, with one exception it chooses: while a lead agent holds the
 lead seat, the user's own requests and assigner (``plan``) are refused until they take the seat back (Settings → Agents); an
-issue's review edit and the backlog's items stay theirs. **An agent only
+issue's review edit, the backlog's items and the ideas stay theirs. **An agent only
 what its scopes allow**, and an issue-scoped action only on its lane's issues (no lane = any issue):
 
 | scope | lets an agent | issue-scoped |
 | -- | -- | -- |
 | ``read`` | the reads: open to anyone from loopback; off loopback (a station's LAN bind, JSW-45) only with a live token or a staff session (``core.front_door``) | |
 | ``run`` | queue the executor or the reviewer, a revision, cancel a run; the merge-conflict card's agent and review | yes |
-| ``answer`` | answer an executor's or a reviewer's question card (``RunAsk.kind == "question"``) | yes |
+| ``answer`` | answer an executor's or a reviewer's question card (``RunAsk.kind == "question"``); record the user's own answer to an idea's question (JSW-52), sent as ``relayed: true`` | yes (an idea's question has no issue) |
 | ``sync`` | read again now: the instances, the resources, a statuscheck, an instance's conflicts | the conflicts' |
 | ``command`` | an instance's start, stop and teardown (not wipe) | yes |
-| ``plan`` | the backlog's triage and requests, an issue's review edits, the assigner and its question cards, taking the lead seat: **the lead seat's holder only** | the review's |
+| ``plan`` | the backlog's triage and requests, the ideas' writes (JSW-52: add, edit, status, promote, ask and withdraw a question), an issue's review edits, the assigner and its question cards, taking the lead seat: **the lead seat's holder only** | the review's |
 | ``merge`` | merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/``, under the project's setting; the Merge button's landing stays the user's | yes |
 
 **Granted, never standing** (``GRANTED``): ``done`` and ``wipe`` (wipe also needs ``command``), only with the user's

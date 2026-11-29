@@ -1038,6 +1038,8 @@ class BacklogItem(models.Model):
                                 related_name="current_items", help_text="its current request")
     issue_keys = models.JSONField(default=list, blank=True, help_text="the issues its request was planned as")
     reject_reason = models.TextField(blank=True)
+    idea = models.ForeignKey("Idea", on_delete=models.SET_NULL, null=True, blank=True, related_name="items",
+                             help_text="the idea it was promoted from (JSW-52)")
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
 
@@ -1093,6 +1095,78 @@ class BacklogRequestItem(models.Model):
     class Meta:
         ordering = ["request", "position"]
         constraints = [models.UniqueConstraint(fields=["request", "item"], name="backlog_request_item_once")]
+
+
+class Idea(models.Model):
+    """A "what if", before the backlog (JSW-52, ``core.ideas``): explored, then promoted into backlog items, or parked,
+    or dropped.
+
+    ``words`` are the user's own words, quoted; ``body`` the design, both Markdown, kept here so every station and the
+    lead read the same one. ``seed`` → ``exploring`` → ``shaped``, and ``parked`` / ``dropped`` (``drop_reason``) from
+    any of them, freely back and forth; ``promoted`` only by ``ideas.promote``, which makes backlog items
+    (``BacklogItem.idea``) and is final (a promoted idea may promote more). ``by``, ``user`` and ``source`` as a backlog
+    item's. ``conversation`` and ``moment`` (a message uuid or a timestamp in it, free text) say where it came up.
+    Links are to ideas of the same project: ``depends_on`` (read back as ``depended_on_by``), ``alternative_to``
+    (symmetrical: either side lists the other), ``part_of`` (read back as ``parts``).
+    """
+
+    STATUSES = [("seed", "seed"), ("exploring", "exploring"), ("shaped", "shaped"), ("promoted", "promoted"),
+                ("parked", "parked"), ("dropped", "dropped")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="ideas")
+    title = models.CharField(max_length=300)
+    words = models.TextField(blank=True, help_text="the user's words, quoted, Markdown")
+    body = models.TextField(blank=True, help_text="the design, Markdown")
+    status = models.CharField(max_length=20, choices=STATUSES, default="seed")
+    drop_reason = models.TextField(blank=True)
+    source = models.CharField(max_length=10, choices=BacklogItem.SOURCES, default="human")
+    by = models.CharField(max_length=100)
+    user = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                             help_text="the staff user who added it from the web")
+    conversation = models.ForeignKey(Conversation, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name="ideas", help_text="the conversation it came up in")
+    moment = models.CharField(max_length=100, blank=True, help_text="a message uuid or a timestamp in it")
+    refs = models.JSONField(default=list, blank=True, help_text="issue keys, PR URLs, doc paths, backlog items")
+    depends_on = models.ManyToManyField("self", symmetrical=False, blank=True, related_name="depended_on_by")
+    alternative_to = models.ManyToManyField("self", symmetrical=True, blank=True)
+    part_of = models.ManyToManyField("self", symmetrical=False, blank=True, related_name="parts")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["project", "-created", "-pk"]
+        indexes = [models.Index(fields=["project", "status"])]
+
+    def __str__(self):
+        return f"{self.project.slug} idea {self.pk} {self.status}"
+
+
+class IdeaQuestion(models.Model):
+    """An idea's open question (JSW-52): numbered within its idea (1, 2, …, never reused), answered in the app in the
+    user's own words (``answer``, ``answered_by``, ``answered_at``; ``relayed`` when a session recorded an answer the
+    user gave it in chat), or withdrawn (``withdraw_reason``)."""
+
+    STATUSES = [("open", "open"), ("answered", "answered"), ("withdrawn", "withdrawn")]
+
+    idea = models.ForeignKey(Idea, on_delete=models.CASCADE, related_name="questions")
+    number = models.PositiveIntegerField()
+    text = models.TextField(help_text="Markdown")
+    suggestion = models.TextField(blank=True, help_text="the asker's suggested answer, Markdown")
+    status = models.CharField(max_length=20, choices=STATUSES, default="open")
+    answer = models.TextField(blank=True, help_text="the user's words, Markdown")
+    answered_by = models.CharField(max_length=100, blank=True)
+    answered_at = models.DateTimeField(null=True, blank=True)
+    relayed = models.BooleanField(default=False, help_text="a session recorded the answer the user gave in chat")
+    withdraw_reason = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["idea", "number"]
+        constraints = [models.UniqueConstraint(fields=["idea", "number"], name="uniq_idea_question_number")]
+        indexes = [models.Index(fields=["status"])]
+
+    def __str__(self):
+        return f"idea {self.idea_id} question {self.number} {self.status}"
 
 
 class Event(models.Model):

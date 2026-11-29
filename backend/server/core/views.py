@@ -47,7 +47,7 @@ from rest_framework.views import APIView
 from .models import Commit, Conversation, Grant, Instance, InstanceOp, JiraIssue, Landing, Project, ToolRule
 from .overview import load_overview
 from .setup_views import ProjectSetupActions
-from .backlog_views import ProjectBacklogActions
+from .backlog_views import ProjectBacklogActions, ProjectIdeaActions
 from .auth_views import CsrfErrorMixin
 from .actors import AUTH, actor_allows, actor_name, actor_of
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
@@ -90,7 +90,8 @@ def timeline_response(request, project, issue: str | None = None) -> Response:
     return response
 
 
-class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions, viewsets.ReadOnlyModelViewSet):
+class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions, ProjectIdeaActions,
+                     viewsets.ReadOnlyModelViewSet):
     queryset = Project.objects.all().order_by("slug")
     serializer_class = ProjectSerializer
     lookup_field = "slug"

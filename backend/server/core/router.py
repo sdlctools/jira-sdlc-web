@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .agent_views import AgentExchangeView, AgentMeView, AgentSessionRevokeView, AgentSessionsView, LeadSeatView
 from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
+from .backlog_views import IdeaQuestionsView
 from .credential_views import CredentialProfilesView, CredentialProfileView
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
@@ -39,6 +40,7 @@ urlpatterns = [
     path("issues/<str:key>/merge/", IssueMergeView.as_view(), name="issue-merge"),
     path("issues/<str:key>/timeline/", IssueTimelineView.as_view(), name="issue-timeline"),
     path("resources/", ResourcesView.as_view(), name="resources"),
+    path("ideas/questions/", IdeaQuestionsView.as_view(), name="idea-questions"),  # JSW-52
     path("profiles/", ProfilesView.as_view(), name="profiles"),
     path("profiles/<int:profile_id>/", ProfileView.as_view(), name="profile"),
     path("credential-profiles/", CredentialProfilesView.as_view(), name="credential-profiles"),

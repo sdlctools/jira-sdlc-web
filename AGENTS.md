@@ -76,11 +76,48 @@ human's **Plan it** on the tab. **The output is a contract** (sessions parse it;
 
 - an item (`add`, `show`, `edit`, `triage`, `merge`, `reject`, `reopen`): `id, project, title, what, why, urgency,
   impact, source, by, added_by_user, run, refs, status, merged_into, request, issue_keys, issues, reject_reason,
-  created, updated, merged_into_item, merged_items, requests, history`; `issues` is `[{key, summary, status, known}]`,
+  idea, created, updated, merged_into_item, merged_items, requests, history`; `issues` is `[{key, summary, status, known}]`,
   the planned issues as the Jira read model has them now; `history` is `[{id, type, payload, created}]`, its events.
 - `list`: `{items: [the item's fields up to updated], counts: {new, triaged, in_request, planned, merged, rejected}}`.
 - a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run,
   waiting_for_reply, issue_keys, issues, error, by, created, updated, run_detail, history`; `items` is
   `[{id, title, status, position}]`.
+
+**Ideas** (JSW-52, `core/ideas.py`, the project's **Ideas** tab): a stage before the backlog, a "what if" explored,
+then promoted into items, or parked, or dropped. Its design is its `body`, in the database (every station and the lead
+read the same one), not a `backlog/*.md` file; its open questions are rows the user answers in the app (or a session
+records with `--relayed`, the user's words as they gave them in chat).
+
+```bash
+manage.py backlog idea add --project <slug> --title T --by B [--words W | --words-file F] [--body-file F] [--source S] [--ref R]… \
+    [--conversation <id or session id>] [--moment <message uuid or timestamp>]
+manage.py backlog idea list --project <slug> [--status seed,exploring,…] [--q TEXT]
+manage.py backlog idea show <id>
+manage.py backlog idea edit <id> --by B [--title …] [--words … | --words-file …] [--body-file …] [--ref R… | --no-refs] \
+    [--depends-on ID…] [--alternative-to ID…] [--part-of ID…]      # a link option with no ids clears that kind
+manage.py backlog idea status <id> seed|exploring|shaped|parked|dropped --by B [--reason R]   # dropped needs --reason
+manage.py backlog idea promote <id> --by B --item-file F           # a JSON list of {title, what?, why?, urgency?, impact?}
+manage.py backlog idea question add <id> --text T [--suggestion S | --suggestion-file F] --by B
+manage.py backlog idea question answer <id> <n> --by B (--answer A | --answer-file F) [--relayed]
+manage.py backlog idea question withdraw <id> <n> --by B [--reason R]
+```
+
+`idea add`'s source defaults to `session`; a file is `-` for stdin. The shapes are the API's
+(`GET projects/<slug>/ideas/…`, `GET ideas/questions/`; `core/backlog_views.py`'s table), fixed by
+`core/tests/test_ideas.py` `test_the_idea_commands_json_is_stable`:
+
+- an idea's row (`idea list`): `id, project, title, status, source, by, open_questions, questions, items, created,
+  updated`, the last three counts.
+- an idea in full (`add`, `show`, `edit`, `status`, `promote`): the row's fields, but `questions` is the questions by
+  number and `items` the backlog items promoted from it (`[{id, title, status}]`), and `words, body, drop_reason,
+  added_by_user, refs, conversation, moment, links`; `conversation` is `{id, session_id, provider}` or null, `links`
+  is `{depends_on, alternative_to, part_of, parts, depended_on_by}`, each `[{id, title, status}]` (`alternative_to`
+  goes both ways).
+- `idea list`: `{ideas: [rows], counts: {seed, exploring, shaped, promoted, parked, dropped}}`.
+- a question (`question add`, `answer`, `withdraw`): `id, number, text, suggestion, status, answer, answered_by,
+  answered_at, relayed, withdraw_reason, created`; in `GET ideas/questions/` also `idea: {id, title, status}` and
+  `project: {slug, name}`.
+
+A promoted item's `idea` is the idea's id (null otherwise), and its refs include `idea:<id>`.
 
 Adding a field is fine; renaming or removing one is a change to every session's parser.

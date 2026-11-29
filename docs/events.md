@@ -190,6 +190,21 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 | `backlog_request.planned` | BacklogRequest | `by`, `run`, `keys` (the issues it created) |
 | `backlog_request.failed` | BacklogRequest | `by`, `run` and `error`, or `error` and `stopped: true` (staff stopped it) |
 
+### Ideas (JSW-52)
+
+Every payload has `by` and `idea` (the idea's id); the subject is the idea, its questions' events included, so each
+belongs to the idea's project.
+
+| type | subject | payload |
+| -- | -- | -- |
+| `idea.added` | Idea | `by`, `idea`, `title`, `status`, `source` |
+| `idea.edited` | Idea | `by`, `idea`, `fields` (`title`, `words`, `body`, `refs`, and the link kinds changed: `depends_on`, `alternative_to`, `part_of`) |
+| `idea.status` | Idea | `by`, `idea`, `status`, `reason` (`""` when none was given) |
+| `idea.promoted` | Idea | `by`, `idea`, `items` (the backlog items it made, each with its own `backlog_item.added` before it) |
+| `idea.question_added` | Idea | `by`, `idea`, `question` (its number) |
+| `idea.question_answered` | Idea | `by`, `idea`, `question`, `relayed` (a session recorded the user's answer) |
+| `idea.question_withdrawn` | Idea | `by`, `idea`, `question`; `reason` when one was given |
+
 ### Agents' identity (JSW-41)
 
 | type | subject | payload |

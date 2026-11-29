@@ -173,8 +173,9 @@ def _emit_item(what: str, item: BacklogItem, by: str, **extra) -> None:
     emit(f"backlog_item.{what}", item, {"by": by, "status": item.status, **extra})
 
 
-def add(project: Project, data: dict, *, by: str, user=None) -> BacklogItem:
-    """A new item: ``title`` (required), ``what``, ``why``, ``urgency``, ``impact``, ``source``, ``refs``, ``run``."""
+def add(project: Project, data: dict, *, by: str, user=None, idea=None) -> BacklogItem:
+    """A new item: ``title`` (required), ``what``, ``why``, ``urgency``, ``impact``, ``source``, ``refs``, ``run``.
+    ``idea``: the idea it is promoted from (``core.ideas.promote``)."""
     if not isinstance(data, dict):
         raise BacklogRefused("body must be an object", 400)
     by = _by(by)
@@ -183,7 +184,7 @@ def add(project: Project, data: dict, *, by: str, user=None) -> BacklogItem:
     values = _values(project, data, ITEM_FIELDS)
     with transaction.atomic():
         item = BacklogItem.objects.create(project=project, by=by, user=user if user and user.is_authenticated else None,
-                                          **values)
+                                          idea=idea, **values)
         _emit_item("added", item, by, title=item.title, source=item.source)
     return item
 
@@ -649,7 +650,7 @@ def item_payload(item: BacklogItem, *, detail: bool = False) -> dict:
         "run": item.run_id, "refs": item.refs, "status": item.status,
         "merged_into": item.merged_into_id, "request": item.request_id, "issue_keys": item.issue_keys,
         "issues": issues(item.project_id, item.issue_keys), "reject_reason": item.reject_reason,
-        "created": item.created, "updated": item.updated,
+        "idea": item.idea_id, "created": item.created, "updated": item.updated,
     }
     if detail:
         target = item.merged_into
