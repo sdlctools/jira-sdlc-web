@@ -34,7 +34,7 @@ const fromField = (value: string) => (value === "" || Number.isNaN(new Date(valu
 
 /**
  * **Settings → Lead** (`/settings/lead`, JSW-55): the one conversation the user plans with. "New lead conversation"
- * shows a one-time code and the line that starts it (`claude "/jira-sdlc:lead <code>"`), once; binding it ends the
+ * shows a one-time code and the line that starts it (the API's `command`: the app's plugin checkout and the standing instructions, then `"/jira-sdlc:lead <code>"`), once; binding it ends the
  * previous lead (the handover), and a code never used ends nothing. The live lead is shown with its conversation, and
  * **away mode**: a switch, a box per action the user may let the lead do while away, and an optional end after which
  * every box goes inert by itself. The past lead conversations are listed under it. Staff only.
