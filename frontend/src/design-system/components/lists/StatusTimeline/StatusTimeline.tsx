@@ -11,7 +11,8 @@ import { STATE_PALETTE } from "../../feedback";
 /** Where a stage is: finished, under way, failed, finished with something to look at, or not reached yet. */
 export type StatusTimelineState = "done" | "running" | "failed" | "warning" | "waiting";
 
-/** One stage: a stable id (its test id), its name, its state, and an optional line under it ("2 of 3 segments"). */
+/** One stage: a stable id (its test id), its name, its state, and an optional line under it ("2 of 3 segments"), which
+ * may hold blocks (vertical: it is a div). */
 export type StatusTimelineItem = {
   id: string;
   label: ReactNode;
@@ -109,7 +110,8 @@ function StatusTimeline({ items, stateLabels, ariaLabel, orientation = "vertical
               </Typography>
             </Typography>
             {item.detail !== undefined && (
-              <Typography variant="caption" component="p" sx={{ color: "text.secondary" }}>
+              // A div, not a p: a detail may hold blocks of its own (a line of badges, a list of steps).
+              <Typography variant="caption" component="div" sx={{ color: "text.secondary" }}>
                 {item.detail}
               </Typography>
             )}

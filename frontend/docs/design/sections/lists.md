@@ -49,7 +49,8 @@ Gallery: `/dev/design/lists`.
   `ariaLabel`, `orientation?: "vertical" | "horizontal"` (default
   `vertical`; across, a line joins the dots, green once the stage before
   is done), `testId` (each stage `<testId>-<id>` with `data-state`, each
-  connector `<testId>-<id>-connector`).
+  connector `<testId>-<id>-connector`). Down the page a `detail` is a
+  block (a `div`): it may hold a line of badges or a list of its own.
 - **Variations** — a pipeline under way; across the page; a failed stage.
 
 ## KeyValueList

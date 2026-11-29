@@ -27,7 +27,10 @@ function useFormats() {
  * pending) or "Quiet for N min" (no line for the threshold: a hung run shows without reading files). Unmeasured shows
  * as unknown, never 0. Nothing while the run isn't running.
  */
-export function RunActivityLine({ run, testId }: { run: SetupRun; testId: string }) {
+/** What the line reads of a run: a panel's `SetupRun`, or a timeline's run (JSW-48). */
+export type ActivityRun = Pick<SetupRun, "status" | "activity" | "last_line_at" | "waiting" | "started" | "quiet_after_min">;
+
+export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: string }) {
   const { t, time, tokens, usd } = useFormats();
   const now = useNow(QUIET_TICK_MS);
   if (run.status !== "running") return null;
