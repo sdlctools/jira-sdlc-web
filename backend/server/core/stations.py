@@ -10,7 +10,8 @@ and ``sync`` only, no lane, 12 h by default, 7 days at most) and reads its start
 station here (``add``: a name, a kind, the entry point, the code). The hub trades the code at the station's
 ``POST agent/exchange/`` (open off loopback, ``core.front_door``) and keeps the token **write-only**: ``0600`` in a
 ``0700`` ``<config>/jira-sdlc/stations/`` (``$XDG_CONFIG_HOME``, else ``~/.config``; an instance: its home's
-``stations/``, JSW-29), one ``<name>.json`` per station, ``{url, token}``. The token is never in the database, an API
+``stations/``, JSW-29, and an instance without its home is refused, never sent to the main app's folder), one
+``<name>.json`` per station, ``{url, token}``. The token is never in the database, an API
 answer, an event, a log line or the UI; the row keeps only when it expires. A code that opens anything but a station
 session is refused (the hub needs no more than a read). A token close to its end (``expires_soon``: under a quarter of
 its life, at least an hour but never more than half of it) or past it (``expired``) is said on the row; ``repair`` trades a new code and replaces
@@ -26,7 +27,9 @@ the token, each a GET with a short timeout:
 | ``agent/me/`` | the station session's ``expires_at`` and its name |
 | ``active/`` | ``live_runs``: the runs it has queued or running (its own read; no copies yet, that is N1) |
 
-``last_seen_at`` is the last call it answered (any HTTP answer). Every add, re-pair, removal and check emits an event
+``last_seen_at`` is the last call it answered (any HTTP answer). Every call goes to the entry point directly: no proxy,
+and **no redirect followed** (a 3xx is no answer, its ``Location`` the reason), so the token is never sent anywhere
+else. Every add, re-pair, removal and check emits an event
 (``station.added``, ``station.repaired``, ``station.removed``, ``station.checked``); none carries a code or a token.
 """
 
@@ -47,7 +50,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.debug import sensitive_variables
 
-from . import jst_config
+from . import instance_guard, jst_config
 from .agents import LABEL_RE
 from .credential_profiles import config_home
 from .events import EVENTS_VERSION, emit
@@ -73,9 +76,17 @@ class StationRefused(ValueError):
 
 
 def stations_dir() -> Path:
-    """``<config>/jira-sdlc/stations``; an instance's home ``stations/`` (JSW-29: never the main app's files)."""
-    home = getattr(settings, "JSW_INSTANCE_HOME", "") if getattr(settings, "JSW_INSTANCE", None) else ""
-    return Path(home) / "stations" if home else config_home() / "stations"
+    """``<config>/jira-sdlc/stations``; an instance's home ``stations/`` (JSW-29: never the main app's files). An
+    instance without its home is refused (``InstanceRefused``, a 403), never sent to the main app's folder."""
+    n = instance_guard.instance()
+    if n is None:
+        return config_home() / "stations"
+    home = str(getattr(settings, "JSW_INSTANCE_HOME", "") or "").strip()
+    if not home:
+        raise instance_guard.InstanceRefused(
+            f"instance {n} has no JSW_INSTANCE_HOME, so its station tokens have no folder of their own (never the "
+            f"main app's): start it with ./stack start --instance {n}, which writes it")
+    return Path(home) / "stations"
 
 
 def token_path(name: str) -> Path:
@@ -136,8 +147,16 @@ def entry_point(value) -> str:
     return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
 
 
-# No proxy: a station is reached directly (a proxy in between would see its token).
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect isn't followed: the token goes to the entry point and nowhere else (urllib would send it on, even to
+    another host). The 3xx comes back as an ``HTTPError``, which ``_call`` reads as no answer, with its reason."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# No proxy: a station is reached directly (a proxy in between would see its token). No redirect either (above).
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 @sensitive_variables("token", "headers")
@@ -155,6 +174,10 @@ def _call(url: str, path: str, *, token: str | None = None, body: dict | None = 
         with _OPENER.open(request, timeout=TIMEOUT_S) as response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            where = str(exc.headers.get("Location") or "?")[:200]
+            return None, None, (f"{url}{path} answered {exc.code}, a redirect to {where}: not followed (the token "
+                                "goes to the entry point only)")
         status, raw = exc.code, exc.read()
     except (urllib.error.URLError, OSError, ValueError) as exc:
         reason = getattr(exc, "reason", exc)
@@ -223,6 +246,7 @@ def add(data, *, by: str) -> Station:
     """Add a station: trade its code, keep the token's file, then check it."""
     if not isinstance(data, dict):
         raise StationRefused("body must be an object")
+    stations_dir()  # an instance without its home is refused before any code is traded
     name = _checked_name(data.get("name"))
     kind = _checked_kind(data.get("kind"))
     url = entry_point(data.get("url"))
@@ -244,6 +268,7 @@ def add(data, *, by: str) -> Station:
 @sensitive_variables("token", "code")
 def repair(station: Station, code, *, by: str) -> Station:
     """A new start code for the station: its token file replaced, the row kept."""
+    stations_dir()  # as add's: refused before the code is traded
     token, session = _exchange(station.url, code)
     _write_token(station.name, station.url, token)
     with transaction.atomic():

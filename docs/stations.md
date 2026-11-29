@@ -19,7 +19,8 @@ request, for every URL (the API, the plain views such as `runs/<id>/` and the st
 Only `REMOTE_ADDR` counts: `X-Forwarded-For` and every other header are ignored. Two paths stay open off loopback
 without either, both throttled (`login`, 10/min): `POST /api/v1/agent/exchange/` (the hub trades a start code there)
 and `POST /api/v1/auth/login/` (a staff session is accepted, so its login is reachable; a 401 from the front door
-carries the CSRF cookie, so the login can follow it). A revoked or expired token is a 401, as everywhere.
+carries the CSRF cookie, so the login can follow it). The throttle counts by `REMOTE_ADDR` too (`NUM_PROXIES: 0`): a
+rotated `X-Forwarded-For` is the same client. A revoked or expired token is a 401, as everywhere.
 
 ## The station's side: the LAN bind
 
@@ -63,7 +64,8 @@ still refuses anything without a token; the rule keeps the port from being probe
 3. The hub trades the code at the station's `POST agent/exchange/`, refuses any session that isn't a station's, and
    keeps the token **write-only**: `0600` in a `0700` `<config>/jira-sdlc/stations/` (`$XDG_CONFIG_HOME`, else
    `~/.config`), one `<name>.json` per station. An instance (JSW-29) keeps its own in its home's `stations/`, never the
-   main app's. The token is never in the database, an API answer, an event, a log line or the UI.
+   main app's; an instance without its home (`JSW_INSTANCE_HOME`) is refused, never sent to the main app's folder. The
+   token is never in the database, an API answer, an event, a log line or the UI.
 
 ## What the hub shows and checks
 
@@ -72,7 +74,8 @@ Each row, checked on demand (Check) and every 15 minutes (with the `sync_instanc
 health (`status/health/`: `ok`, `down`, `refused` when its token is); last seen (the last call it answered); the
 token's expiry (from the station's `agent/me/`), with **expires soon** (under a quarter of its life, at least an hour, at most half of it)
 and **expired: re-pair**; its live runs (`active/`'s `live_runs`, the station's own count). Every call carries the
-token, and goes to the station directly (no proxy).
+token, and goes to the entry point directly: no proxy, and no redirect followed (a `3xx` is an error on the row, its
+`Location` the reason), so the token never reaches another host.
 
 Actions: **Re-pair** (a new station session's code: the token file replaced, the row kept) and **Remove** (the row
 and the token file; the session on the station stays until it is revoked there). Events: `station.added`,

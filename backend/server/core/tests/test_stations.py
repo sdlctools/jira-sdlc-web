@@ -8,6 +8,7 @@ hub's would.
 import json
 import os
 import stat
+from pathlib import Path
 from datetime import timedelta
 
 import pytest
@@ -418,3 +419,94 @@ def test_the_entry_point_is_the_apis_origin():
     assert stations.entry_point("http://10.0.0.3:8590/") == "http://10.0.0.3:8590"
     assert stations.entry_point(" https://pc2.lan/api/v1 ") == "https://pc2.lan"
     assert stations.entry_point("http://[fe80::1]:8590") == "http://[fe80::1]:8590"
+
+
+# --- the review's fixes (JSW-45, hub run 173) ----------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_login_throttle_keys_on_remote_addr_never_a_rotated_forwarded_for():
+    User.objects.create_user("t", password="pw-long-enough-1", is_staff=True)
+    answers = [APIClient(REMOTE_ADDR=HUB_LAN).post("/api/v1/auth/login/", {"username": "t", "password": "wrong"},
+                                                   format="json", HTTP_X_FORWARDED_FOR=f"192.0.2.{i}")
+               for i in range(1, 12)]
+    assert [r.status_code for r in answers[:10]] == [400] * 10
+    assert answers[10].status_code == 429
+
+
+@pytest.mark.django_db
+def test_the_exchange_throttle_keys_on_remote_addr_never_a_rotated_forwarded_for():
+    answers = [off().post("/api/v1/agent/exchange/", {"code": f"wrong-{i}"}, format="json",
+                          HTTP_X_FORWARDED_FOR=f"198.51.100.{i}") for i in range(1, 12)]
+    assert [r.status_code for r in answers[:10]] == [403] * 10
+    assert answers[10].status_code == 429
+
+
+def test_the_hub_never_follows_a_redirect_so_the_token_goes_to_the_entry_point_only():
+    """A station answering 302 to another host: the hub doesn't call it (``_OPENER`` is the real one here)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen: list[tuple[str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path == "/elsewhere/":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"api": 1, "events": 1}')
+                return
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/elsewhere/")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}"
+        status, found, error = stations._call(url, "/status/version/", token="the-station-token")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (status, found) == (None, None)
+    assert error == (f"{url}/status/version/ answered 302, a redirect to {url}/elsewhere/: not followed "
+                     "(the token goes to the entry point only)")
+    assert [path for path, _ in seen] == ["/status/version/"]  # never the redirect's target
+
+
+@pytest.mark.django_db
+def test_a_redirecting_station_is_down_with_the_redirect_as_its_reason(staff, station_app):  # noqa: F811
+    _, code = station_code()
+    staff.post("/api/v1/stations/", {"name": "pc2", "url": f"http://{LAN}:8590", "code": code}, format="json")
+    reason = f"http://{LAN}:8590/status/version/ answered 302, a redirect to http://elsewhere/: not followed"
+    original = station_app
+
+    def redirected(url, path, *, token=None, body=None):
+        if path == "/status/version/":
+            return None, None, reason
+        return original(url, path, token=token, body=body)
+
+    stations._call = redirected  # the station_app fixture's monkeypatch restores the real one
+    station = stations.check(Station.objects.get())
+    assert (station.health, station.refusal) == ("down", reason)
+
+
+@pytest.mark.django_db
+def test_an_instance_without_its_home_is_refused_never_the_main_apps_folder(settings, staff, station_app):  # noqa: F811
+    from core.instance_guard import InstanceRefused
+
+    settings.JSW_INSTANCE, settings.JSW_INSTANCE_HOME = "7", ""
+    with pytest.raises(InstanceRefused, match="instance 7 has no JSW_INSTANCE_HOME"):
+        stations.stations_dir()
+    session, code = station_code()
+    r = staff.post("/api/v1/stations/", {"name": "pc2", "url": f"http://{LAN}:8590", "code": code}, format="json")
+    assert r.status_code == 403 and r.json()["reason"] == "instance"
+    # Refused before the code was traded, and nothing written anywhere.
+    assert AgentSession.objects.get(pk=session.pk).exchanged_at is None and station_app.calls == []
+    assert not (Path(os.environ["XDG_CONFIG_HOME"]) / "jira-sdlc" / "stations").exists()
+    assert not Station.objects.exists()
