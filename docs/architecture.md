@@ -383,7 +383,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   the review screen's `issue.approved` / `issue.edited`, each landing with its `steps`, each resolution and a pause
   the gate reads now, a merge outside the app, the Jira read model's status changes (Done among them, as late as the
   sync), and a wiped or gone worktree. Interruptions are a run's own: a usage-limit stop (never a failure) and the
-  resume that revises it, lost, cancelled, copied live into an instance. Each entry says when, who (the recorded
+  resume that revises it, lost (as `core.liveness.was_lost` says: queued and never started or no longer held, or running and
+  gone; a landing too), cancelled, copied live into an instance. Each entry says when, who (the recorded
   name; an agent, the app's own part, or a user; nobody where nothing records it), where (`station_of`: the hub,
   until JSW-46 adds stations, the one place that changes), a run's own cost (null = unknown) and links to its run's
   tab, PRs, landing or backlog. A step the app never recorded is absent, never guessed. The server filters (`issue`,

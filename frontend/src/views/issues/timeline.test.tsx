@@ -57,7 +57,7 @@ const STEPS: TimelineEntry[] = [
   { id: "landing:10", at: "2026-11-28T21:45:48Z", kind: "landing", groups: ["landings"], issue_keys: ["JSW-44"],
     who: { name: "admin", kind: "user" }, station: "hub", cost_usd: null, source: { type: "Landing", id: 10 },
     detail: { landing: 10, status: "done", steps: [{ step: "merge", ok: true, detail: "sdlctools/jira-sdlc-web#49 merged into development", at: "2026-11-28T21:46:15Z" }],
-      merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/49"], error: "", resumes: null, review_run: 167, policy: null,
+      merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/49"], error: "", lost: false, resumes: null, review_run: 167, policy: null,
       created: "2026-11-28T21:45:48Z", started: null, finished: null } },
   run(166, "2026-11-28T21:36:21Z", { kind: "reviewer", role: "review", outcome: "approved", marker: "APPROVED — both PRs", revises: 164 }),
   run(165, "2026-11-28T21:20:00Z", { status: "failed", outcome: "limit_stopped", interrupted: "limit",
@@ -151,6 +151,38 @@ describe("an issue's timeline (JSW-48)", () => {
     stream.send(appEvent({ type: "run.finished", issue_key: "JSW-45", project_slug: "jsw" }));
     await new Promise((r) => setTimeout(r, 50));
     expect(timelineApi.getIssueTimeline).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("an issue's timeline, after review run 178 (JSW-48)", () => {
+  it("says a landing liveness found lost, and an unknown who, and its detail is a block", async () => {
+    const lostLanding: TimelineEntry = { ...STEPS[1], id: "landing:11", source: { type: "Landing", id: 11 }, who: { name: "", kind: "unknown" },
+      detail: { ...(STEPS[1].detail as Extract<TimelineEntry, { kind: "landing" }>["detail"]), landing: 11, status: "failed", lost: true,
+        error: "never started within 10 min (is Dagster running?)", steps: [] } } as TimelineEntry;
+    vi.mocked(timelineApi.getIssueTimeline).mockResolvedValue(page([lostLanding]));
+    renderApp("/issues/JSW-44/timeline");
+    const item = await screen.findByTestId("issue-timeline-list-landing-11");
+    expect(item).toHaveTextContent("Landing 11 · lost: its worker stopped answering — failed");
+    expect(screen.getByTestId("issue-timeline-list-landing-11-detail-who")).toHaveTextContent("unknown");
+    expect(screen.getByTestId("issue-timeline-list-landing-11-detail").tagName).toBe("DIV");
+  });
+
+  it("reads again on its assigner run's events, whose issue_key is blank", async () => {
+    installEventSource();
+    const plan = run(169, "2026-11-28T21:00:00Z", { kind: "assigner", role: "plan", issue_key: "", status: "queued", finished: null }, null);
+    vi.mocked(timelineApi.getIssueTimeline).mockResolvedValue(page([plan]));
+    renderApp("/issues/JSW-44/timeline");
+    await screen.findByTestId("issue-timeline-list-run-169");
+    const stream = openEventStream();
+    await waitFor(() => expect(timelineApi.getIssueTimeline).toHaveBeenCalledTimes(2));  // the stream came up: read once
+    stream.send(appEvent({ type: "run.started", issue_key: "", project_slug: "jsw", subject_type: "Run", subject_id: 169 }));
+    await waitFor(() => expect(timelineApi.getIssueTimeline).toHaveBeenCalledTimes(3));
+    stream.send(appEvent({ type: "ask.created", issue_key: "", project_slug: "jsw", subject_type: "RunAsk", subject_id: 5, payload: { run: 169 } }));
+    await waitFor(() => expect(timelineApi.getIssueTimeline).toHaveBeenCalledTimes(4));
+    // Another assigner run's isn't this issue's.
+    stream.send(appEvent({ type: "run.started", issue_key: "", project_slug: "jsw", subject_type: "Run", subject_id: 170 }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(timelineApi.getIssueTimeline).toHaveBeenCalledTimes(4);
   });
 });
 

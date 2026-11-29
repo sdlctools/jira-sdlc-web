@@ -7,7 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import timeline
+from core import liveness, timeline
 from core.events import emit
 from core.liveness import COPIED_LIVE
 from core.models import (BacklogItem, BacklogRequest, Instance, JiraIssue, JiraStatusChange, Landing, Project,
@@ -230,6 +230,45 @@ def test_the_station_is_the_hub_for_now():
 
 
 @pytest.mark.parametrize("name,kind", [("admin", "user"), ("manager-2 for admin", "agent"), ("landing 10", "app"),
-                                       ("resolution 3", "app"), ("grant 2", "app"), ("", "app"), ("liveness", "app")])
+                                       ("resolution 3", "app"), ("grant 2", "app"), ("", "unknown"), ("liveness", "app")])
 def test_who_names_an_agent_the_app_or_a_user(name, kind):
     assert timeline.who(name) == {"name": name, "kind": kind}
+
+
+@pytest.mark.django_db
+def test_a_run_and_a_landing_lost_while_queued_show_as_lost_under_stops(project):
+    """core.liveness finishes a queued row that never started, or that Dagster stopped holding, with a reason that
+    isn't "lost: …": the timeline asks liveness (``was_lost``), never the text."""
+    old = timezone.now() - liveness.QUEUED_LOST_AFTER - timedelta(minutes=1)
+    never = _run(project, "executor", "APP-6", status="queued", at=0)
+    Run.objects.filter(pk=never.pk).update(created=old)
+    dropped = Landing.objects.create(project=project, issue_key="APP-6", worktree_path="/w/APP-6", branch="feature/APP-6-x",
+                                     status="queued", requested_by="admin", dagster_seen_at=old)
+    gone = _run(project, "reviewer", "APP-6", status="running", started=old, heartbeat_at=old, at=1)
+    assert set(liveness.expire(project.runs.all())) == {never.pk, gone.pk}
+    assert set(liveness.expire(project.landings.all())) == {dropped.pk}
+    never.refresh_from_db()
+    dropped.refresh_from_db()
+    assert never.error.startswith(liveness.NEVER_STARTED) and dropped.error.startswith(liveness.NOT_HELD)
+
+    stops = _get("/api/v1/issues/APP-6/timeline/?kinds=stops").json()["results"]
+
+    by_id = {e["id"]: e for e in stops}
+    assert set(by_id) == {f"run:{never.pk}", f"run:{gone.pk}", f"landing:{dropped.pk}"}
+    assert by_id[f"run:{never.pk}"]["detail"]["interrupted"] == "lost"
+    assert by_id[f"run:{gone.pk}"]["detail"]["interrupted"] == "lost"
+    assert by_id[f"landing:{dropped.pk}"]["detail"]["lost"] is True
+    assert by_id[f"landing:{dropped.pk}"]["groups"] == ["landings", "stops"]
+
+
+@pytest.mark.django_db
+def test_liveness_says_what_it_finished_as_lost_and_nothing_else():
+    def row(status, error):
+        return Run(status=status, error=error)
+
+    for reason in ("lost: no heartbeat for 45 s (its Dagster run died?)", "never started within 10 min (is Dagster running?)",
+                   "Dagster hasn't held it for 10 min (its run ended before it started, or Dagster stopped)"):
+        assert liveness.was_lost(row("failed", reason))
+    assert not liveness.was_lost(row("failed", "boom"))
+    assert not liveness.was_lost(row("cancelled", "lost: no heartbeat for 45 s"))  # a cancel stays a cancel
+    assert not liveness.was_lost(row("done", ""))

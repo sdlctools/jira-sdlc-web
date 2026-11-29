@@ -8,7 +8,8 @@ import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
-import { getIssueTimeline, type TimelineEntry, type TimelineRun, type TimelineWho } from "../../api/timeline";
+import type { AppEvent } from "../../api/events";
+import { getIssueTimeline, type TimelineEntry, type TimelinePage, type TimelineRun, type TimelineWho } from "../../api/timeline";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { StatusTimeline, type StatusTimelineItem, type StatusTimelineState } from "../../design-system/components/lists";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
@@ -29,6 +30,7 @@ function useFormats() {
 
 function whoText(who: TimelineWho | null, t: TFunction): string {
   if (who === null) return "";
+  if (who.kind === "unknown") return t("timeline.who.unknown");
   if (who.kind === "app") return who.name === "" ? t("timeline.who.app") : t("timeline.who.appPart", { name: who.name });
   return who.name;
 }
@@ -72,7 +74,7 @@ function label(entry: TimelineEntry, t: TFunction, when: (v: string) => string):
       const parts = [t("timeline.landing.title", { id: d.landing })];
       if (d.policy !== null) parts.push(t("timeline.landing.policy", { policy: d.policy.policy }));
       if (d.resumes !== null) parts.push(t("timeline.landing.resumes", { id: d.resumes }));
-      parts.push(t(`timeline.landing.status.${d.status}`, { defaultValue: d.status }));
+      parts.push(d.lost ? t("timeline.landing.lost") : t(`timeline.landing.status.${d.status}`, { defaultValue: d.status }));
       return parts.join(" · ");
     }
     case "resolution":
@@ -205,7 +207,7 @@ function Detail({ entry, showIssue, slug, testId }: { entry: TimelineEntry; show
   }
 
   return (
-    <Stack component="span" sx={{ gap: 0.5, display: "flex" }} data-testid={testId}>
+    <Stack sx={{ gap: 0.5 }} data-testid={testId}>
       <Box component="span" sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "baseline" }} data-testid={`${testId}-meta`}>
         {meta.flatMap((part, i) => (i === 0 ? [part] : [<span key={`sep-${i}`} aria-hidden>·</span>, part]))}
         {links}
@@ -247,6 +249,13 @@ export function TimelineList({ entries, showIssue, slug, testId }: TimelineListP
   );
 }
 
+/** An event of an assigner run on the timeline (its own, its ask's, its activity): its `issue_key` is blank (it plans
+ * several issues), so the issue's filter alone would miss it. */
+function ofAssignerRun(event: AppEvent, shown: TimelinePage | undefined): boolean {
+  const id = event.subject_type === "Run" ? event.subject_id : event.type.startsWith("ask.") ? Number(event.payload.run) : NaN;
+  return shown?.results.some((e) => e.kind === "run" && e.detail.kind === "assigner" && e.detail.run === id) ?? false;
+}
+
 /**
  * **The issue's timeline** (`/issues/:key/timeline`, JSW-48): every recorded step from the request to Done, newest
  * last, read newest first a page at a time ("Show earlier steps"), live through the issue's events.
@@ -257,7 +266,7 @@ export function IssueTimelineTab({ issueKey, slug }: { issueKey: string; slug: s
   const feed = useTimelineFeed(
     () => getIssueTimeline(issueKey, { limit }),
     `timeline:${issueKey}:${limit}`,
-    (event) => event.issue_key === issueKey || (event.project_slug === slug && event.type.startsWith("backlog_")),
+    (event, shown) => event.issue_key === issueKey || (event.project_slug === slug && (event.type.startsWith("backlog_") || ofAssignerRun(event, shown))),
   );
   if (feed.error !== undefined) return <InlineAlert severity="error" testId="issue-timeline-error">{t("timeline.error")}</InlineAlert>;
   if (feed.page === undefined) return <LoadingLine testId="issue-timeline-loading">{t("timeline.loading")}</LoadingLine>;

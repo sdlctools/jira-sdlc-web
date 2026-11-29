@@ -16,10 +16,11 @@ absent, never guessed, and an unmeasured cost or context is null. The entries, b
 | ``wiped``, ``gone`` | a retired ``Instance`` (JSW-26): the Wipe's ``retired_by``, or found gone | retired | worktree |
 
 **Interruptions** are a run's ``detail.interrupted``: ``limit`` (JSW-47's usage-limit stop: status ``failed``, never a
-crash), ``lost`` (``core.liveness`` finished it), ``cancelled``, ``copied`` (an instance's copied database held it
-live); a resume is the run with ``limit_resume`` that ``revises`` it. **Who** is the recorded name (``requested_by``,
-``by``: ``core.actors.actor_name``) and its kind: ``agent`` (``manager-2 for admin``), ``app`` (the app's own parts:
-``landing 10``, ``resolution 3``, ``grant 2``, ``liveness``), else ``user``; null where nothing records it (Jira's
+crash), ``lost`` (``core.liveness.was_lost``: finished while queued or running; a landing's ``detail.lost``),
+``cancelled``, ``copied`` (an instance's copied database held it live); a resume is the run with ``limit_resume``
+that ``revises`` it. **Who** is the recorded name (``requested_by``, ``by``: ``core.actors.actor_name``) and its kind:
+``agent`` (``manager-2 for admin``), ``app`` (the app's own parts: ``landing 10``, ``resolution 3``, ``grant 2``,
+``liveness``), ``unknown`` (a blank name: the row recorded nobody), else ``user``; null where nothing records it (Jira's
 transitions). **Where** is ``station_of``: the hub, until JSW-46. **Cost** is a run's own (``run_costs.own_cost``); a
 live run's cost so far is its ``activity``'s.
 
@@ -39,7 +40,7 @@ from django.conf import settings
 
 from . import run_activity, run_costs
 from .issue_work import assigner_runs_of
-from .liveness import COPIED_LIVE
+from .liveness import COPIED_LIVE, was_lost
 from .models import BacklogItem, BacklogRequest, Event, Instance, JiraStatusChange, Project, Resolution, Run, RunAsk
 from .resolutions import REVIEW_LINE, is_resolver
 from .serializers import done_status
@@ -70,9 +71,12 @@ def station_of(row) -> str:
 
 
 def who(name: str | None) -> dict:
-    """``{name, kind}``: an agent (``manager-2 for admin``), the app's own part, or a user, as the row recorded it."""
+    """``{name, kind}``: an agent (``manager-2 for admin``), the app's own part, or a user, as the row recorded it;
+    ``unknown`` when it recorded a blank name (never taken for the app's)."""
     name = (name or "").strip()
-    kind = "app" if not name or APP_RE.match(name) else "agent" if AGENT_RE.match(name) else "user"
+    if not name:
+        return {"name": "", "kind": "unknown"}
+    kind = "app" if APP_RE.match(name) else "agent" if AGENT_RE.match(name) else "user"
     return {"name": name, "kind": kind}
 
 
@@ -111,7 +115,7 @@ def _interrupted(run: Run) -> str:
         return "limit"
     if run.status == "cancelled":
         return "cancelled"
-    if run.status == "failed" and run.error.startswith("lost"):
+    if was_lost(run):  # core.liveness finished it: queued and never started, or running and gone
         return "lost"
     if run.status == "failed" and run.error.startswith(COPIED_LIVE):
         return "copied"
@@ -170,11 +174,12 @@ def _landing_entry(landing) -> dict:
     steps = [{"step": s.get("step", ""), "ok": bool(s.get("ok", True)), "detail": str(s.get("detail") or "")[:500],
               "at": s.get("at")} for s in landing.steps or [] if isinstance(s, dict)]
     paused = landing.status in ("paused", "resumed") or any(s["step"] == "paused" for s in steps)
-    lost = landing.status == "failed" and (landing.error or "").startswith("lost")
+    lost = was_lost(landing)
     policy = landing.policy or {}
     detail = {
         "landing": landing.pk, "status": landing.status, "steps": steps, "merged": landing.merged or [],
-        "error": _first_line(landing.error), "resumes": landing.resumes_id, "review_run": landing.review_run_id,
+        "error": _first_line(landing.error), "lost": lost, "resumes": landing.resumes_id,
+        "review_run": landing.review_run_id,
         "policy": {"policy": policy.get("policy", ""), "by": policy.get("by", "")} if policy else None,
         "created": landing.created, "started": landing.started, "finished": landing.finished,
     }

@@ -51,6 +51,11 @@ RUNNING_LOST_AFTER = timedelta(seconds=45)
 PROCESS_GONE_AFTER = timedelta(seconds=30)
 KILL_GRACE_S = 5.0
 LIVE = ("queued", "running")
+# How each of ``lost``'s reasons starts: a row it finished keeps its reason in ``error``, which ``was_lost`` reads back.
+LOST_RUNNING = "lost: "
+NEVER_STARTED = "never started within "
+NOT_HELD = "Dagster hasn't held it for "
+LOST_REASONS = (LOST_RUNNING, NEVER_STARTED, NOT_HELD)
 
 
 def _span(after: timedelta) -> str:
@@ -62,9 +67,9 @@ def queued_lost(created, seen, now, after: timedelta = QUEUED_LOST_AFTER) -> str
     """Why a queued row counts as lost ("" while it doesn't): Dagster never received its run within
     ``after``, or hasn't held it for ``after``. One waiting in Dagster's queue is seen every tick."""
     if seen is None:
-        return f"never started within {_span(after)} (is Dagster running?)" if now - created > after else ""
+        return f"{NEVER_STARTED}{_span(after)} (is Dagster running?)" if now - created > after else ""
     if now - seen > after:
-        return f"Dagster hasn't held it for {_span(after)} (its run ended before it started, or Dagster stopped)"
+        return f"{NOT_HELD}{_span(after)} (its run ended before it started, or Dagster stopped)"
     return ""
 
 
@@ -116,10 +121,17 @@ def lost(row, now=None) -> str:
         return ""
     quiet = _quiet(row, now)
     if quiet > RUNNING_LOST_AFTER:
-        return f"lost: no heartbeat for {_span(RUNNING_LOST_AFTER)} (its Dagster run died?)"
+        return f"{LOST_RUNNING}no heartbeat for {_span(RUNNING_LOST_AFTER)} (its Dagster run died?)"
     if isinstance(row, Run) and quiet > PROCESS_GONE_AFTER and process_alive(row) is False:
-        return "lost: its process is gone and its Dagster run stopped answering"
+        return f"{LOST_RUNNING}its process is gone and its Dagster run stopped answering"
     return ""
+
+
+def was_lost(row) -> bool:
+    """Whether this module finished ``row`` as lost: failed with one of ``lost``'s reasons, while it was queued (it never
+    started, or Dagster stopped holding it) or running (no heartbeat, its process gone). A cancel it finished keeps its
+    status, so it is a cancel, not this."""
+    return row.status == "failed" and (row.error or "").startswith(LOST_REASONS)
 
 
 def unfinished_cancel(run: Run, now=None) -> bool:

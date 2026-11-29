@@ -1436,6 +1436,7 @@ const en = {
       status: { queued: "queued", running: "running", done: "landed", failed: "failed", cancelled: "cancelled", paused: "paused", resumed: "carried on by a new landing" },
       stepOk: "ok",
       stepFailed: "failed",
+      lost: "lost: its worker stopped answering",
     },
     resolution: {
       agent: "Paused on a merge conflict: the agent resolves it (resolution {{id}})",
@@ -1451,7 +1452,7 @@ const en = {
     approved: "Approved for work",
     edited: "Edited on the review screen ({{fields}})",
     status: { created: "Created in Jira as {{to}}", moved: "Jira: {{from}} → {{to}}", done: "Done in Jira ({{from}} → {{to}})" },
-    who: { app: "the app", appPart: "the app ({{name}})" },
+    who: { app: "the app", appPart: "the app ({{name}})", unknown: "unknown" },
     onHub: "on the hub",
     onStation: "on {{station}}",
     costUnknown: "cost unknown",

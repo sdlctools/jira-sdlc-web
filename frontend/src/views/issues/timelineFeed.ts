@@ -31,11 +31,15 @@ const isRun = (entry: TimelineEntry): entry is Extract<TimelineEntry, { kind: "r
 
 /**
  * **A timeline, live**: `load` read once per `key` (the last page stays on screen until the new one answers), then
- * again on each burst of events `match` accepts (`useEventRefresh`). While a run runs its activity is asked for
+ * again on each burst of events `match` accepts, given the page shown (`useEventRefresh`). While a run runs its activity is asked for
  * (`wantActivity`) and patched in as it comes, never read again for it; while one is going and the stream is down, it
  * polls.
  */
-export function useTimelineFeed(load: () => Promise<TimelinePage>, key: string, match: (event: AppEvent) => boolean) {
+export function useTimelineFeed(
+  load: () => Promise<TimelinePage>,
+  key: string,
+  match: (event: AppEvent, shown: TimelinePage | undefined) => boolean,
+) {
   const [read, setRead] = useState<{ key: string; page: TimelinePage } | null>(null);
   const [failed, setFailed] = useState<{ key: string; error: unknown } | null>(null);
   useEffect(() => {
@@ -60,7 +64,7 @@ export function useTimelineFeed(load: () => Promise<TimelinePage>, key: string, 
   useEffect(() => (running ? eventHub().wantActivity() : undefined), [running]);
 
   useEventRefresh(
-    match,
+    (event) => match(event, page),
     (events) => {
       const beats = events.filter(isActivity);
       if (beats.length > 0 && page !== undefined && current) setRead({ key, page: patchActivity(page, beats) });

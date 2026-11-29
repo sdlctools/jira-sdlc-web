@@ -11,7 +11,8 @@ export const TIMELINE_GROUPS = ["plan", "runs", "reviews", "landings", "pauses",
 export type TimelineGroup = (typeof TIMELINE_GROUPS)[number];
 
 /** Who did it, as the row recorded it: an agent ("manager-2 for admin"), the app's own part ("landing 10"), a user. */
-export type TimelineWho = { name: string; kind: "user" | "agent" | "app" };
+/** `unknown`: the row recorded a blank name (who did it isn't known; never taken for the app). */
+export type TimelineWho = { name: string; kind: "user" | "agent" | "app" | "unknown" };
 
 export type RunRole = "plan" | "build" | "resolve" | "review" | "landing_review" | "resolution_review";
 
@@ -55,6 +56,8 @@ export type TimelineLanding = {
   steps: TimelineLandingStep[];
   merged: string[];
   error: string;
+  /** `core.liveness` finished it as lost: queued and never started, or Dagster stopped holding it, or it stopped beating. */
+  lost: boolean;
   resumes: number | null;
   review_run: number | null;
   policy: { policy: string; by: string } | null;

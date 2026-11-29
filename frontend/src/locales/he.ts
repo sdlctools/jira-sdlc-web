@@ -1423,6 +1423,7 @@ const he: typeof en = {
       status: { queued: "בתור", running: "רץ", done: "מוזג", failed: "נכשל", cancelled: "בוטל", paused: "מושהה", resumed: "נמשך במיזוג חדש" },
       stepOk: "תקין",
       stepFailed: "נכשל",
+      lost: "אבד: העובד שלו הפסיק לענות",
     },
     resolution: {
       agent: "מושהה על התנגשות מיזוג: הסוכן פותר אותה (פתרון {{id}})",
@@ -1438,7 +1439,7 @@ const he: typeof en = {
     approved: "אושר לעבודה",
     edited: "נערך במסך הסקירה ({{fields}})",
     status: { created: "נוצר ב-Jira כ-{{to}}", moved: "ב-Jira: {{from}} ← {{to}}", done: "הושלם ב-Jira ({{from}} ← {{to}})" },
-    who: { app: "האפליקציה", appPart: "האפליקציה ({{name}})" },
+    who: { app: "האפליקציה", appPart: "האפליקציה ({{name}})", unknown: "לא ידוע" },
     onHub: "ברכזת",
     onStation: "ב-{{station}}",
     costUnknown: "עלות לא ידועה",
