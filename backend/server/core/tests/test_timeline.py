@@ -1,0 +1,235 @@
+"""JSW-48: an issue's and a project's timeline, every recorded step read from the rows and the outbox."""
+
+from datetime import timedelta
+
+import pytest
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from core import timeline
+from core.events import emit
+from core.liveness import COPIED_LIVE
+from core.models import (BacklogItem, BacklogRequest, Instance, JiraIssue, JiraStatusChange, Landing, Project,
+                         Resolution, Run, RunAsk)
+
+T0 = timezone.now() - timedelta(days=1)
+
+
+@pytest.fixture
+def project(tmp_path):
+    return Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP",
+                                  jira_url="x.atlassian.net")
+
+
+def _at(minutes):
+    return T0 + timedelta(minutes=minutes)
+
+
+def _run(project, kind, key="", *, at, **over):
+    run = Run.objects.create(project=project, kind=kind, issue_key=key, status=over.pop("status", "done"), **over)
+    Run.objects.filter(pk=run.pk).update(created=_at(at))  # auto_now_add: set after
+    run.refresh_from_db()
+    return run
+
+
+def _created(model, row, at):
+    model.objects.filter(pk=row.pk).update(created=_at(at))
+    row.refresh_from_db()
+    return row
+
+
+def _get(path):
+    return APIClient().get(path)
+
+
+def _story(project):
+    """JSW-44's issue as it was recorded: planned from the backlog, approved, built, reviewed (changes asked, then the
+    fix, then approved), landed (its merges, the landing PR's review) and Done in Jira."""
+    issue = JiraIssue.objects.create(project=project, key="APP-44", summary="Merge by policy", status="Done")
+    item = _created(BacklogItem, BacklogItem.objects.create(project=project, title="Agents merge", by="admin",
+                                                            status="planned", issue_keys=["APP-44"]), 0)
+    req = _created(BacklogRequest, BacklogRequest.objects.create(project=project, title="Merge by policy", by="admin",
+                                                                 status="planned", issue_keys=["APP-44"]), 1)
+    plan = _run(project, "assigner", issue_keys=["APP-44"], requested_by="admin", cost_usd=1.5, at=2)
+    with transaction.atomic():
+        approved = emit("issue.approved", project, {"key": "APP-44", "by": "admin", "at": _at(3).isoformat()})
+    approved.created = _at(3)
+    approved.save(update_fields=["created"])
+    build = _run(project, "executor", "APP-44", requested_by="manager-2 for admin", cost_usd=4.0,
+                 pr_url="https://github.com/o/app/pull/4", at=10)
+    asked = _run(project, "reviewer", "APP-44", requested_by="manager-2 for admin", cost_usd=1.0,
+                 outcome="changes_requested", marker="CHANGES REQUESTED — the gate's row", at=20)
+    fix = _run(project, "executor", "APP-44", requested_by="admin", cost_usd=5.5, revises=build, at=30)
+    ok = _run(project, "reviewer", "APP-44", requested_by="admin", cost_usd=0.5, outcome="approved",
+              marker="APPROVED — both PRs", at=40)
+    landing = _created(Landing, Landing.objects.create(
+        project=project, issue_key="APP-44", worktree_path="/w/APP-44", branch="feature/APP-44-x", status="done",
+        requested_by="admin", merged=["https://github.com/o/app/pull/4"],
+        steps=[{"step": "gate", "ok": True, "detail": "review: 1 open", "at": _at(50).isoformat()},
+               {"step": "merge", "ok": True, "detail": "o/app#4 merged into development", "at": _at(51).isoformat()},
+               {"step": "review", "ok": True, "detail": "reviewer run queued", "at": _at(52).isoformat()}]), 50)
+    landing_review = _run(project, "reviewer", "APP-44", requested_by=f"landing {landing.pk}", outcome="approved",
+                          marker="APPROVED — the landing PR", at=52)
+    Landing.objects.filter(pk=landing.pk).update(review_run=landing_review)
+    for at, before, after in ((9, "To Do", "In Progress"), (15, "In Progress", "In Review"),
+                              (25, "In Review", "In Progress"), (35, "In Progress", "In Review"),
+                              (55, "In Review", "Done")):
+        JiraStatusChange.objects.create(issue=issue, at=_at(at).isoformat(), from_status=before, to_status=after)
+    return {"item": item, "request": req, "plan": plan, "approved": approved, "build": build, "asked": asked,
+            "fix": fix, "ok": ok, "landing": landing, "landing_review": landing_review}
+
+
+@pytest.mark.django_db
+def test_an_issue_reads_end_to_end_from_the_request_to_done(project):
+    rows = _story(project)
+    _run(project, "executor", "APP-45", at=12)  # another issue's run isn't this one's
+
+    body = _get("/api/v1/issues/APP-44/timeline/?order=oldest&limit=100").json()
+
+    steps = [(e["kind"], e["detail"].get("role") or e["detail"].get("to") or "") for e in body["results"]]
+    assert steps == [
+        ("backlog_item", ""), ("backlog_request", ""), ("run", "plan"), ("approved", ""),
+        ("status", "In Progress"), ("run", "build"), ("status", "In Review"), ("run", "review"),
+        ("status", "In Progress"), ("run", "build"), ("status", "In Review"), ("run", "review"),
+        ("landing", ""), ("run", "landing_review"), ("status", "Done")]
+    by_id = {e["id"]: e for e in body["results"]}
+    review = by_id[f"run:{rows['asked'].pk}"]
+    assert (review["detail"]["outcome"], review["detail"]["marker"]) == ("changes_requested",
+                                                                         "CHANGES REQUESTED — the gate's row")
+    assert review["groups"] == ["reviews"] and review["who"] == {"name": "manager-2 for admin", "kind": "agent"}
+    assert review["station"] == "hub"
+    # The fix is a revision: its own cost is its session's total less the run it resumed.
+    fix = by_id[f"run:{rows['fix'].pk}"]
+    assert (fix["detail"]["revises"], fix["cost_usd"], fix["detail"]["session_cost_usd"]) == (rows["build"].pk, 1.5, 5.5)
+    landing = by_id[f"landing:{rows['landing'].pk}"]
+    assert [s["step"] for s in landing["detail"]["steps"]] == ["gate", "merge", "review"]
+    assert landing["detail"]["review_run"] == rows["landing_review"].pk and landing["who"]["kind"] == "user"
+    lr = by_id[f"run:{rows['landing_review'].pk}"]
+    assert lr["groups"] == ["reviews", "landings"] and lr["who"] == {"name": f"landing {rows['landing'].pk}",
+                                                                     "kind": "app"}
+    assert lr["detail"]["landing"] == rows["landing"].pk
+    done = body["results"][-1]
+    assert done["detail"] == {"from": "In Review", "to": "Done", "done": True} and done["who"] is None
+    assert by_id[f"event:{rows['approved'].pk}"]["who"] == {"name": "admin", "kind": "user"}
+    # The planning run is counted once, with the issues it made; the approval and the status steps ran nowhere.
+    assert by_id[f"run:{rows['plan'].pk}"]["issue_keys"] == ["APP-44"]
+    assert by_id[f"event:{rows['approved'].pk}"]["station"] is None
+    assert (body["count"], body["issue"], body["stations"]) == (15, "APP-44", ["hub"])
+
+
+@pytest.mark.django_db
+def test_a_usage_limit_stop_and_its_resume_show_as_such_not_as_a_failure(project):
+    resets = timezone.now() + timedelta(hours=2)
+    stopped = _run(project, "executor", "APP-7", status="failed", outcome="limit_stopped", limit_window="five_hour",
+                   limit_resets_at=resets, cost_usd=2.0, session_id="s", at=0)
+    resume = _run(project, "executor", "APP-7", status="queued", revises=stopped, limit_resume=True, not_before=resets,
+                  session_id="s", at=5)
+
+    results = _get("/api/v1/issues/APP-7/timeline/?order=oldest").json()["results"]
+
+    first, second = (e["detail"] for e in results)
+    assert (first["interrupted"], first["status"], first["limit"]["window"]) == ("limit", "failed", "five_hour")
+    assert results[0]["groups"] == ["runs", "stops"]
+    assert (second["revises"], second["limit_resume"], second["interrupted"]) == (stopped.pk, True, "")
+    assert second["not_before"] is not None and results[1]["groups"] == ["runs", "stops"]
+    assert resume.pk == results[1]["source"]["id"]
+
+
+@pytest.mark.django_db
+def test_the_live_run_shows_its_activity_quiet_and_waiting_on_you(project, settings):
+    settings.JSW_RUN_QUIET_MIN = 10
+    activity = {"at": _at(0).isoformat(), "tool": "Bash: Run the suite", "turns": 12, "context": None, "cost_usd": None}
+    _run(project, "executor", "APP-8", status="running", started=timezone.now() - timedelta(minutes=40),
+                 last_line_at=timezone.now() - timedelta(minutes=25), activity=activity, at=0)
+    asking = _run(project, "reviewer", "APP-9", status="running", started=timezone.now() - timedelta(minutes=40),
+                  last_line_at=timezone.now() - timedelta(minutes=25), at=0)
+    RunAsk.objects.create(setup_run=asking, kind="question")
+
+    q = _get("/api/v1/issues/APP-8/timeline/").json()["results"][0]
+    a = _get("/api/v1/issues/APP-9/timeline/").json()["results"][0]
+
+    assert (q["detail"]["quiet_min"], q["detail"]["waiting"]) == (25, 0)
+    # Unmeasured is unknown, never 0: the context and the cost so far stay null, and the run's own cost too.
+    assert q["detail"]["activity"] == activity and q["cost_usd"] is None
+    assert (a["detail"]["quiet_min"], a["detail"]["waiting"]) == (None, 1)
+
+
+@pytest.mark.django_db
+def test_an_unknown_cost_is_null_never_zero(project):
+    before = _run(project, "executor", "APP-3", at=0)  # its cost was never read
+    _run(project, "executor", "APP-3", revises=before, cost_usd=3.0, at=5)
+    costs = [e["cost_usd"] for e in _get("/api/v1/issues/APP-3/timeline/?order=oldest").json()["results"]]
+    assert costs == [None, None]
+
+
+@pytest.mark.django_db
+def test_interruptions_a_pause_its_resolution_and_the_wipe_are_recorded_steps(project):
+    _run(project, "executor", "APP-5", status="failed", error="lost: no heartbeat for 10 min", at=0)
+    _run(project, "executor", "APP-5", status="cancelled", error="cancelled by admin", at=1)
+    _run(project, "executor", "APP-5", status="failed", error=COPIED_LIVE, at=2)
+    resolver = _run(project, "executor", "APP-5", note="mode=resolve-conflicts\nThe app paused APP-5", at=3)
+    review = _run(project, "reviewer", "APP-5", note="mode=resolution-review\n…", requested_by="resolution 1", at=4)
+    res = Resolution.objects.create(project=project, issue_key="APP-5", worktree_path="/w/APP-5", status="approved",
+                                    by="agent", started_by="admin", conflict="conflicts with origin/development in .",
+                                    resolver_run=resolver, review_run=review)
+    _created(Resolution, res, 3)
+    now = timezone.now()
+    Instance.objects.create(project=project, worktree_path="/w/APP-5", issue_key="APP-5", n=4, state="wiped",
+                            checked_at=now, retired_at=now, retired_by="admin")
+    Instance.objects.create(project=project, worktree_path="/w/APP-5", issue_key="APP-5", n=5, state="running",
+                            checked_at=now, gate_phase="conflict", gate_reason="conflicts in web: a.py", gate_read_at=now)
+
+    results = _get("/api/v1/issues/APP-5/timeline/?order=oldest").json()["results"]
+
+    runs = [e for e in results if e["kind"] == "run"]
+    assert [e["detail"]["interrupted"] for e in runs] == ["lost", "cancelled", "copied", "", ""]
+    assert runs[1]["detail"]["cancelled_by"] == "admin"
+    assert [e["detail"]["role"] for e in runs[3:]] == ["resolve", "resolution_review"]
+    assert runs[3]["detail"]["resolution"] == res.pk and runs[3]["groups"] == ["runs", "pauses"]
+    resolution = next(e for e in results if e["kind"] == "resolution")
+    assert (resolution["detail"]["status"], resolution["who"]["name"]) == ("approved", "admin")
+    kinds = [e["kind"] for e in results if e["kind"] in ("wiped", "paused")]
+    assert sorted(kinds) == ["paused", "wiped"]
+    wiped = next(e for e in results if e["kind"] == "wiped")
+    assert wiped["who"] == {"name": "admin", "kind": "user"} and wiped["groups"] == ["worktree"]
+
+
+@pytest.mark.django_db
+def test_the_project_timeline_filters_by_issue_kind_and_station_and_pages(project):
+    _story(project)
+    _run(project, "executor", "APP-45", requested_by="admin", at=60)
+
+    newest = _get("/api/v1/projects/app/timeline/?limit=5").json()
+    assert newest["count"] == 16 and len(newest["results"]) == 5 and newest["next"] is not None
+    assert newest["results"][0]["issue_keys"] == ["APP-45"]  # newest first
+    assert newest["issues"] == ["APP-44", "APP-45"] and newest["stations"] == ["hub"]
+    second = APIClient().get(newest["next"]).json()
+    assert len(second["results"]) == 5 and second["results"][0]["id"] not in {e["id"] for e in newest["results"]}
+
+    only = _get("/api/v1/projects/app/timeline/?issue=APP-45").json()
+    assert [e["issue_keys"] for e in only["results"]] == [["APP-45"]]
+    reviews = _get("/api/v1/projects/app/timeline/?kinds=reviews").json()["results"]
+    assert [e["detail"]["role"] for e in reviews] == ["landing_review", "review", "review"]
+    landings = _get("/api/v1/projects/app/timeline/?kinds=landings,stops").json()["results"]
+    assert {e["kind"] for e in landings} == {"landing", "run"}
+    assert _get("/api/v1/projects/app/timeline/?station=hub").json()["count"] == 8  # the runs and the landing
+    assert _get("/api/v1/projects/app/timeline/?station=pc2").json()["count"] == 0
+
+
+@pytest.mark.django_db
+def test_a_bad_filter_is_a_400_and_an_unknown_issue_a_404(project):
+    assert _get("/api/v1/projects/app/timeline/?kinds=nope").status_code == 400
+    assert _get("/api/v1/projects/app/timeline/?order=sideways").json() == {"order": "must be newest or oldest"}
+    assert _get("/api/v1/issues/ZZZ-1/timeline/").status_code == 404
+    assert _get("/api/v1/issues/APP-1/timeline/").json()["count"] == 0  # its project is known by the prefix
+
+
+def test_the_station_is_the_hub_for_now():
+    assert timeline.station_of(object()) == "hub"
+
+
+@pytest.mark.parametrize("name,kind", [("admin", "user"), ("manager-2 for admin", "agent"), ("landing 10", "app"),
+                                       ("resolution 3", "app"), ("grant 2", "app"), ("", "app"), ("liveness", "app")])
+def test_who_names_an_agent_the_app_or_a_user(name, kind):
+    assert timeline.who(name) == {"name": name, "kind": kind}

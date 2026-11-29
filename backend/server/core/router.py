@@ -14,6 +14,7 @@ from .views import (
     ConversationViewSet,
     EventViewSet,
     IssueMergeView,
+    IssueTimelineView,
     IssueWorkView,
     JiraIssueViewSet,
     OverviewView,
@@ -34,6 +35,7 @@ urlpatterns = [
     # Before the router's issues/<key>/: an issue the Jira sync hasn't seen yet still has its work read.
     path("issues/<str:key>/work/", IssueWorkView.as_view(), name="issue-work"),
     path("issues/<str:key>/merge/", IssueMergeView.as_view(), name="issue-merge"),
+    path("issues/<str:key>/timeline/", IssueTimelineView.as_view(), name="issue-timeline"),
     path("resources/", ResourcesView.as_view(), name="resources"),
     path("profiles/", ProfilesView.as_view(), name="profiles"),
     path("profiles/<int:profile_id>/", ProfileView.as_view(), name="profile"),
