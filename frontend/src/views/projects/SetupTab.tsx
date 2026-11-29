@@ -58,7 +58,7 @@ type BodyProps = { slug: string; section: SetupSection; setup: Setup; staff: boo
 
 function SetupBody({ slug, section, setup, staff, profilesStaff, onReload }: BodyProps) {
   const { t } = useTranslation();
-  const { hash } = useLocation();
+  const { hash, key: navigation } = useLocation();
   // The saved team config, as the form last wrote it: the trial and the badges follow it without a reload.
   const [team, setTeam] = useState(setup.team_config);
   // The local file's keys, as the secrets form last wrote them: the config's badge follows them.
@@ -69,12 +69,13 @@ function SetupBody({ slug, section, setup, staff, profilesStaff, onReload }: Bod
   const badges = sectionBadges({ check, team, secrets, source, checkoutPresent: setup.checkout_present });
 
   // A failing row's link names the block that fixes it (`#setup-secrets-block`): brought into view, and focus moved to it.
+  // On every navigation to it, not only a new address: following the same link again brings the form back too.
   useEffect(() => {
     if (hash === "") return;
     const block = document.getElementById(decodeURIComponent(hash.slice(1)));
     block?.focus({ preventScroll: true });
     block?.scrollIntoView?.({ block: "start" });
-  }, [section, hash]);
+  }, [navigation, hash]);
 
   // Every section stays mounted, the others hidden: a half-edited form and each panel's live refreshes outlive a move.
   const panel = (id: SetupSection) => ({
@@ -169,41 +170,37 @@ function SetupBody({ slug, section, setup, staff, profilesStaff, onReload }: Bod
   );
 }
 
+const PILL = {
+  minWidth: 20, height: 20, px: 0.75, borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center",
+  fontSize: "caption.fontSize", fontWeight: 700, lineHeight: 1,
+} as const;
+
 /**
- * A section's tab label and its badge: a count of what needs doing there (red with a failing row, amber with only
- * values not set), or a dot while a step waits on another section. Its words are in the tab's name, not only its colour.
+ * A section's tab label and its badges, the two counts apart, so one cause is never added up twice (a template PAT is
+ * a value not set and the failing gh_auth row): a red count of its failing checks, an amber count of its values not
+ * set, or a dot while a step waits on another section. Their words are in the tab's name, not only their colours.
  */
 function SectionLabel({ text, badge, testId }: { text: string; badge: SectionBadge; testId: string }) {
   const { t, i18n } = useTranslation();
-  const total = badge.fails + badge.unset;
+  const waiting = badge.fails === 0 && badge.unset === 0 && badge.waiting;
   const parts = [
     ...(badge.fails > 0 ? [t("setup.tabs.fails", { count: badge.fails })] : []),
     ...(badge.unset > 0 ? [t("setup.tabs.unset", { count: badge.unset })] : []),
-    ...(total === 0 && badge.waiting ? [t("setup.tabs.waiting")] : []),
+    ...(waiting ? [t("setup.tabs.waiting")] : []),
   ];
   const said = new Intl.ListFormat(i18n.language, { type: "unit" }).format(parts);
-  const tone = badge.fails > 0 ? "error" : "warning";
   return (
     <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.75 }}>
       {text}
       {parts.length > 0 && (
-        <Box
-          component="span"
-          aria-hidden
-          title={said}
-          data-testid={testId}
-          data-fails={badge.fails}
-          data-unset={badge.unset}
-          sx={
-            total > 0
-              ? {
-                  minWidth: 20, height: 20, px: 0.75, borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center",
-                  fontSize: "caption.fontSize", fontWeight: 700, lineHeight: 1, bgcolor: `${tone}.main`, color: `${tone}.contrastText`,
-                }
-              : { width: 8, height: 8, borderRadius: "50%", bgcolor: "warning.main" }
-          }
-        >
-          {total > 0 ? total : null}
+        <Box component="span" aria-hidden title={said} data-testid={testId} sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
+          {badge.fails > 0 && (
+            <Box component="span" data-testid={`${testId}-fails`} sx={{ ...PILL, bgcolor: "error.main", color: "error.contrastText" }}>{badge.fails}</Box>
+          )}
+          {badge.unset > 0 && (
+            <Box component="span" data-testid={`${testId}-unset`} sx={{ ...PILL, bgcolor: "warning.main", color: "warning.contrastText" }}>{badge.unset}</Box>
+          )}
+          {waiting && <Box component="span" data-testid={`${testId}-waiting`} sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: "warning.main" }} />}
         </Box>
       )}
       {/* Its own box, so the tab's name keeps the space before it. */}

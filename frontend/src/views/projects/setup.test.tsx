@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -1231,7 +1231,12 @@ describe("the Setup tab's sections (JSW-49)", () => {
     // gh_auth and the executor's healthcheck fail; the PAT is the template's, the other six credentials and the site unset.
     expect(await screen.findByRole("tab", { name: "Checklist 2 failing checks" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Config and credentials 1 failing check, 8 values not set" })).toBeInTheDocument();
-    expect(screen.getByTestId("setup-tabs-badge-config")).toHaveTextContent("9");
+    // Apart, never added up: the template PAT is both a value not set and the failing gh_auth row.
+    expect(screen.getByTestId("setup-tabs-badge-config-fails")).toHaveTextContent(/^1$/);
+    expect(screen.getByTestId("setup-tabs-badge-config-unset")).toHaveTextContent(/^8$/);
+    expect(screen.getByTestId("setup-tabs-badge-config")).not.toHaveTextContent("9");
+    expect(screen.getByTestId("setup-tabs-badge-checklist-fails")).toHaveTextContent(/^2$/);
+    expect(screen.queryByTestId("setup-tabs-badge-checklist-unset")).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Stack" })).toBeInTheDocument();
     expect(screen.queryByTestId("setup-tabs-badge-stack")).not.toBeInTheDocument();
     expect(screen.queryByTestId("setup-tabs-badge-workers")).not.toBeInTheDocument();
@@ -1272,6 +1277,9 @@ describe("the Setup tab's sections (JSW-49)", () => {
     renderApp("/projects/demo/setup/config");
     expect(await screen.findByRole("tab", { name: "Config and credentials 1 value not set" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Stack waits for the team config" })).toBeInTheDocument();
+    expect(screen.getByTestId("setup-tabs-badge-stack-waiting")).toBeInTheDocument();
+    expect(screen.getByTestId("setup-tabs-badge-config-unset")).toHaveTextContent(/^1$/);
+    expect(screen.queryByTestId("setup-tabs-badge-config-fails")).not.toBeInTheDocument();
     await userEvent.type(screen.getByRole("textbox", { name: "STATUS_DONE" }), "Done");
     await userEvent.click(screen.getByTestId("setup-team-save"));
     await waitFor(() => expect(screen.getByRole("tab", { name: "Config and credentials" })).toBeInTheDocument());
@@ -1303,6 +1311,33 @@ describe("the Setup tab's sections (JSW-49)", () => {
     await waitFor(() => expect(document.getElementById("setup-secrets-block")).toHaveFocus());
   });
 
+  it("brings the form back into view each time a fix link is followed, the same one again included", async () => {
+    // jsdom has no scrollIntoView: a spy for this test only.
+    const scroll = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { value: scroll, configurable: true, writable: true });
+    onTestFinished(() => {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    });
+    arrange();
+    const { router } = renderApp("/projects/demo/setup");
+    await userEvent.click(await screen.findByRole("link", { name: "Fix it in Config and credentials" }));
+    const block = document.getElementById("setup-secrets-block")!;
+    await waitFor(() => expect(block).toHaveFocus());
+    expect(scroll).toHaveBeenCalledTimes(1);
+    // Read on, then follow the very same link again: the address doesn't change, the form comes back anyway.
+    block.blur();
+    await act(async () => {
+      await router.navigate("/projects/demo/setup/config#setup-secrets-block");
+    });
+    await waitFor(() => expect(block).toHaveFocus());
+    expect(scroll).toHaveBeenCalledTimes(2);
+    // And from the checklist, by its link, once more.
+    await userEvent.click(screen.getByRole("tab", { name: /^Checklist/ }));
+    await userEvent.click(screen.getByRole("link", { name: "Fix it in Config and credentials" }));
+    await waitFor(() => expect(block).toHaveFocus());
+    expect(scroll).toHaveBeenCalledTimes(3);
+  });
+
   it("reads in Hebrew, right to left", async () => {
     await i18n.changeLanguage("he");
     arrange();
@@ -1310,6 +1345,9 @@ describe("the Setup tab's sections (JSW-49)", () => {
     expect(await screen.findByRole("tablist", { name: "חלקי ההגדרה" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "הסביבה" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "תצורה ואישורי גישה בדיקה אחת נכשלת, 8 ערכים לא הוגדרו" })).toBeInTheDocument();
+    // Not Settings → Agents' name; and the preposition never glued onto a tab's name.
+    expect(screen.getByRole("tab", { name: "עובדים" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { hidden: true, name: "לתיקון בלשונית תצורה ואישורי גישה" })).toBeInTheDocument();
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
   });
 });
