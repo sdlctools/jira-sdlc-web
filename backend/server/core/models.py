@@ -13,6 +13,9 @@ Unmeasured is not zero: a conversation metric the profiler could not read is
 null, never 0 (the GitHub Web Viewer's rule, kept).
 """
 
+import contextlib
+import contextvars
+
 from django.db import models
 
 
@@ -1197,9 +1200,143 @@ class Station(models.Model):
     refusal = models.CharField(max_length=300, blank=True,
                                help_text="why its last check didn't read it (a version mismatch, a 401, no answer)")
     live_runs = models.IntegerField(null=True, blank=True, help_text="its runs queued or running; null = unread")
+    # N1 (JSW-46): the pull of its outbox (core.station_sync), and where its own UI is.
+    web_url = models.CharField(max_length=200, blank=True,
+                               help_text="its web UI as this hub's browser reaches it (a copied run links there); blank = none")
+    cursor = models.BigIntegerField(default=0, help_text="the last event id of its outbox copied here")
+    pulled_at = models.DateTimeField(null=True, blank=True, help_text="the last pull it answered")
+    pull_error = models.CharField(max_length=300, blank=True, help_text="why its last pull got no answer; blank = it answered")
+    pull_stopped = models.CharField(max_length=300, blank=True,
+                                    help_text="why its pull stopped (its token, a version mismatch); blank = it pulls")
+    stale_since = models.DateTimeField(null=True, blank=True, help_text="when its pull was found stale; null = it isn't")
 
     class Meta:
         ordering = ["name"]
 
     def __str__(self):
         return f"{self.name} ({self.kind}) {self.url}"
+
+
+# --- a station's copies (JSW-46, stations N1) ----------------------------------------------------------------------
+
+_COPY_WRITER = contextvars.ContextVar("jsw_station_copy_writer", default=False)
+
+
+class CopyRefused(RuntimeError):
+    """A write to a station's copy from anything but the station sync (the one-writer rule)."""
+
+
+@contextlib.contextmanager
+def copy_writer():
+    """The station sync's writes (``core.station_sync``): the only code that writes a copy."""
+    token = _COPY_WRITER.set(True)
+    try:
+        yield
+    finally:
+        _COPY_WRITER.reset(token)
+
+
+def _refuse_unless_writer() -> None:
+    if not _COPY_WRITER.get():
+        raise CopyRefused("a station's copy is read only here: only the station sync writes it (core.station_sync)")
+
+
+class CopyQuerySet(models.QuerySet):
+    """Writes in bulk are the station sync's only. (A station's removal still deletes its copies: a cascade.)"""
+
+    def update(self, **kwargs):
+        _refuse_unless_writer()
+        return super().update(**kwargs)
+
+    def bulk_create(self, objs, *args, **kwargs):
+        _refuse_unless_writer()
+        return super().bulk_create(objs, *args, **kwargs)
+
+    def bulk_update(self, objs, *args, **kwargs):
+        _refuse_unless_writer()
+        return super().bulk_update(objs, *args, **kwargs)
+
+    def delete(self):
+        _refuse_unless_writer()
+        return super().delete()
+
+
+class StationCopy(models.Model):
+    """A row a station owns, copied here: its writes are the station sync's only (``CopyRefused`` otherwise)."""
+
+    objects = CopyQuerySet.as_manager()
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args, **kwargs):
+        _refuse_unless_writer()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        _refuse_unless_writer()
+        return super().delete(*args, **kwargs)
+
+
+class StationEvent(StationCopy):
+    """One event of a station's outbox, as the station gave it (``events/``): never edited once copied."""
+
+    station = models.ForeignKey(Station, on_delete=models.CASCADE, related_name="event_copies")
+    origin_id = models.BigIntegerField(help_text="its id in the station's outbox")
+    type = models.CharField(max_length=60)
+    subject_type = models.CharField(max_length=30, blank=True)
+    subject_id = models.BigIntegerField(null=True, blank=True)
+    issue_key = models.CharField(max_length=40, blank=True, db_index=True)
+    project_slug = models.CharField(max_length=80, blank=True, help_text="the station's project slug")
+    payload = models.JSONField(default=dict, blank=True)
+    created = models.DateTimeField(null=True, blank=True, help_text="when the station emitted it")
+    copied_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["station", "origin_id"]
+        constraints = [models.UniqueConstraint(fields=["station", "origin_id"], name="uniq_station_event")]
+
+    def __str__(self):
+        return f"{self.station_id}:{self.origin_id} {self.type}"
+
+
+class StationRun(StationCopy):
+    """A station's run, as its ``runs/<id>/`` last answered: replaced from a fresh read on each event that names it.
+    Its global id is (station, origin id)."""
+
+    station = models.ForeignKey(Station, on_delete=models.CASCADE, related_name="run_copies")
+    origin_id = models.BigIntegerField(help_text="its id on the station")
+    project = models.ForeignKey(Project, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                                help_text="this hub's project it belongs to (by slug, else the key's), if any")
+    project_slug = models.CharField(max_length=80, blank=True, help_text="the station's project slug")
+    kind = models.CharField(max_length=20)
+    issue_key = models.CharField(max_length=40, blank=True, db_index=True)
+    issue_keys = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=20)
+    outcome = models.CharField(max_length=20, blank=True)
+    requested_by = models.CharField(max_length=40, blank=True)
+    profile = models.CharField(max_length=40, blank=True, help_text="its worker profile's name on the station")
+    model = models.CharField(max_length=100, blank=True)
+    effort = models.CharField(max_length=10, blank=True)
+    cost_usd = models.FloatField(null=True, blank=True, help_text="the session's running total")
+    own_cost_usd = models.FloatField(null=True, blank=True)
+    pr_url = models.CharField(max_length=300, blank=True)
+    prs = models.JSONField(default=list, blank=True)
+    report = models.TextField(blank=True)
+    error = models.TextField(blank=True)
+    asks = models.JSONField(default=list, blank=True, help_text="[{id, kind, status, tool_name, questions, created}]")
+    waiting = models.IntegerField(default=0, help_text="its cards pending while it runs")
+    activity = models.JSONField(default=dict, blank=True)
+    limit = models.JSONField(null=True, blank=True)
+    created = models.DateTimeField(null=True, blank=True)
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    last_line_at = models.DateTimeField(null=True, blank=True)
+    copied_at = models.DateTimeField(help_text="when it was last read from the station")
+
+    class Meta:
+        ordering = ["station", "-origin_id"]
+        constraints = [models.UniqueConstraint(fields=["station", "origin_id"], name="uniq_station_run")]
+
+    def __str__(self):
+        return f"{self.station_id}:{self.origin_id} {self.kind} {self.status}"

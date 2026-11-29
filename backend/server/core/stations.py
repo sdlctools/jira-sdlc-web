@@ -27,7 +27,15 @@ the token, each a GET with a short timeout:
 | ``agent/me/`` | the station session's ``expires_at`` and its name |
 | ``active/`` | ``live_runs``: the runs it has queued or running (its own read; no copies yet, that is N1) |
 
-``last_seen_at`` is the last call it answered (any HTTP answer). Every call goes to the entry point directly: no proxy,
+``last_seen_at`` is the last call it answered (any HTTP answer).
+
+**N1 (JSW-46): the copies.** ``core.station_sync`` pulls each station's outbox by cursor and keeps read-only copies of
+its events and runs (``StationEvent``, ``StationRun``); this module is its registry side. A station is **stale**
+(``is_stale``) when its pull has stopped, or hasn't had an answer for ``JSW_STATION_STALE_S`` (2 minutes by default):
+its row and every copied run from it say so. A pull stops (``pull_stopped``, its reason on the row) on an expired or
+refused token or a version mismatch, and never retries on its own: a re-pair, or a check that reads the station
+cleanly again, clears it. ``web_url`` is optional: the station's UI as this hub's browser reaches it (its frontend
+stays on loopback, so a tunnel or a LAN bind of its own); a copied run links to its issue there. Every call goes to the entry point directly: no proxy,
 and **no redirect followed** (a 3xx is no answer, its ``Location`` the reason), so the token is never sent anywhere
 else. Every add, re-pair, removal and check emits an event
 (``station.added``, ``station.repaired``, ``station.removed``, ``station.checked``); none carries a code or a token.
@@ -160,8 +168,10 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 
 @sensitive_variables("token", "headers")
-def _call(url: str, path: str, *, token: str | None = None, body: dict | None = None) -> tuple[int | None, object, str]:
-    """``(status, json or None, error)``: status None when nothing answered (``error`` says why)."""
+def _call(url: str, path: str, *, token: str | None = None, body: dict | None = None,
+          timeout: float = TIMEOUT_S) -> tuple[int | None, object, str]:
+    """``(status, json or None, error)``: status None when nothing answered (``error`` says why). ``timeout`` is longer
+    for a long-poll (``core.station_sync``)."""
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -171,7 +181,7 @@ def _call(url: str, path: str, *, token: str | None = None, body: dict | None = 
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url + path, data=data, headers=headers, method="POST" if body is not None else "GET")
     try:
-        with _OPENER.open(request, timeout=TIMEOUT_S) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as exc:
         if 300 <= exc.code < 400:
@@ -208,6 +218,23 @@ def _exchange(url: str, code) -> tuple[str, dict]:
                              f"({session.get('name') or '?'}): pair with a station session's code, and revoke that one "
                              "on the station's Settings → Agents")
     return found["token"], session
+
+
+def web_url(value) -> str:
+    """A station's web address as kept: ``""``, or ``http(s)://host[:port][/path]`` with no trailing ``/``."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(text)
+        parts.port  # noqa: B018 - a bad port raises here
+    except ValueError:
+        parts = None
+    if (parts is None or parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
+            or parts.password is not None or parts.query or parts.fragment or len(text) > 200):
+        raise StationRefused("the web address is the station's UI as your browser reaches it: http://<address>:<port>",
+                             fields={"web_url": "http://<address>:<port>, as http://10.0.0.3:8790"})
+    return text.rstrip("/")
 
 
 def _iso(value) -> str | None:
@@ -250,12 +277,13 @@ def add(data, *, by: str) -> Station:
     name = _checked_name(data.get("name"))
     kind = _checked_kind(data.get("kind"))
     url = entry_point(data.get("url"))
+    web = web_url(data.get("web_url"))
     token, session = _exchange(url, data.get("code"))
     _write_token(name, url, token)
     try:
         with transaction.atomic():
             station = Station.objects.create(
-                name=name, kind=kind, url=url, added_by=by[:40], paired_at=timezone.now(),
+                name=name, kind=kind, url=url, web_url=web, added_by=by[:40], paired_at=timezone.now(),
                 session_label=str(session.get("name") or "")[:40], token_expires_at=_expiry(session))
             emit("station.added", station, {"name": name, "kind": kind, "url": url, "by": by,
                                             "expires_at": _iso(station.token_expires_at)})
@@ -275,10 +303,22 @@ def repair(station: Station, code, *, by: str) -> Station:
         station = Station.objects.select_for_update().get(pk=station.pk)
         station.paired_at, station.session_label = timezone.now(), str(session.get("name") or "")[:40]
         station.token_expires_at, station.refusal = _expiry(session), ""
-        station.save(update_fields=["paired_at", "session_label", "token_expires_at", "refusal"])
+        station.pull_stopped = ""  # a new token: the pull starts again (JSW-46)
+        station.save(update_fields=["paired_at", "session_label", "token_expires_at", "refusal", "pull_stopped"])
         emit("station.repaired", station, {"name": station.name, "by": by,
                                            "expires_at": _iso(station.token_expires_at)})
     return check(station, by=by)
+
+
+def set_web_url(station: Station, value, *, by: str) -> Station:
+    """Its web address (JSW-46): where a copied run's link opens; ``""`` for none."""
+    web = web_url(value)
+    with transaction.atomic():
+        station = Station.objects.select_for_update().get(pk=station.pk)
+        station.web_url = web
+        station.save(update_fields=["web_url"])
+        emit("station.edited", station, {"name": station.name, "web_url": web, "by": by})
+    return station
 
 
 def remove(station: Station, *, by: str) -> None:
@@ -329,6 +369,9 @@ def check(station: Station, *, by: str = "schedule") -> Station:
                     found["session_label"] = str(session.get("name") or station.session_label)[:40]
                 status, active, _ = _call(station.url, "/api/v1/active/", token=token)
                 found["live_runs"] = _int(active.get("live_runs")) if status == 200 and isinstance(active, dict) else None
+    # Read cleanly: a pull stopped on the token or a version mismatch may start again (JSW-46).
+    if found["health"] == "ok" and not found["refusal"]:
+        found["pull_stopped"] = ""
     with transaction.atomic():
         locked = Station.objects.select_for_update().filter(pk=station.pk).first()
         if locked is None:  # removed meanwhile: nothing to record
@@ -375,9 +418,26 @@ def token_state(station: Station, now=None) -> str:
     return "live"
 
 
+def is_stale(station: Station, now=None) -> bool:
+    """Its copies may be behind (JSW-46): its pull stopped, was found stale, or hasn't had an answer for
+    ``JSW_STATION_STALE_S``."""
+    now = now or timezone.now()
+    if station.pull_stopped or station.stale_since is not None:
+        return True
+    seen = station.pulled_at or station.paired_at
+    return seen is None or now - seen > timedelta(seconds=settings.JSW_STATION_STALE_S)
+
+
+def pull_payload(station: Station, now=None) -> dict:
+    """Its pull (JSW-46): the cursor, the last answer, why it failed or stopped, and whether its copies are stale."""
+    return {"web_url": station.web_url, "cursor": station.cursor, "pulled_at": station.pulled_at,
+            "pull_error": station.pull_error, "pull_stopped": station.pull_stopped,
+            "stale": is_stale(station, now), "stale_after_s": settings.JSW_STATION_STALE_S}
+
+
 def payload(station: Station, now=None) -> dict:
     """One station's row (never its token)."""
-    return {"id": station.pk, "name": station.name, "kind": station.kind, "url": station.url, "hub": False,
+    return {**pull_payload(station, now),"id": station.pk, "name": station.name, "kind": station.kind, "url": station.url, "hub": False,
             "added_by": station.added_by, "created": station.created, "paired_at": station.paired_at,
             "session": station.session_label, "token_expires_at": station.token_expires_at,
             "token_state": token_state(station, now), "checked_at": station.checked_at,
@@ -396,7 +456,10 @@ def hub_payload(now=None) -> dict:
     return {"id": None, "name": "this hub", "kind": "pc", "url": f"{origin.scheme}://{origin.netloc}", "hub": True,
             "added_by": "", "created": None, "paired_at": None, "session": "", "token_expires_at": None,
             "token_state": "none", "checked_at": now, "last_seen_at": now, "health": "ok", "api_version": API_VERSION,
-            "events_version": EVENTS_VERSION, "refusal": "", "live_runs": live_runs()}
+            "events_version": EVENTS_VERSION, "refusal": "", "live_runs": live_runs(),
+            # The hub reads itself in process: nothing pulled, never stale.
+            "web_url": "", "cursor": None, "pulled_at": None, "pull_error": "", "pull_stopped": "", "stale": False,
+            "stale_after_s": settings.JSW_STATION_STALE_S}
 
 
 def stations_payload() -> dict:

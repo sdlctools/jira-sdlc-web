@@ -15,6 +15,7 @@ vi.mock("../../api/stations", async (importOriginal) => ({
   repairStation: vi.fn(),
   checkStation: vi.fn(),
   removeStation: vi.fn(),
+  setStationWebUrl: vi.fn(),
 }));
 import * as authApi from "../../api/auth";
 import * as api from "../../api/stations";
@@ -26,11 +27,12 @@ const station = (over: Partial<Station> = {}): Station => ({
   id: 4, name: "pc2", kind: "pc", url: "http://10.0.0.3:8590", hub: false, added_by: "s", created: "2026-11-28T10:00:00Z",
   paired_at: "2026-11-28T10:00:00Z", session: "station-1 for s", token_expires_at: "2026-11-28T22:00:00Z", token_state: "live",
   checked_at: "2026-11-28T10:05:00Z", last_seen_at: "2026-11-28T10:05:00Z", health: "ok", api_version: 1, events_version: 1,
-  refusal: "", live_runs: 2, ...over,
+  refusal: "", live_runs: 2, web_url: "", cursor: 42, pulled_at: "2026-11-28T10:06:00Z", pull_error: "", pull_stopped: "",
+  stale: false, stale_after_s: 120, ...over,
 });
 
 const hub = station({ id: null, name: "this hub", url: "http://127.0.0.1:8590", hub: true, session: "", token_state: "none",
-  token_expires_at: null, live_runs: 0 });
+  token_expires_at: null, live_runs: 0, cursor: null, pulled_at: null });
 
 const payload = (rows: Station[] = [station()]): Stations => ({
   stations: [hub, ...rows],
@@ -90,8 +92,9 @@ describe("Settings → Stations", () => {
     await user.type(screen.getByTestId("stations-form-name"), "pc2");
     await user.type(screen.getByTestId("stations-form-url"), "http://10.0.0.3:8590");
     await user.type(screen.getByTestId("stations-form-code"), "the-code");
+    await user.type(screen.getByTestId("stations-form-web"), "http://10.0.0.3:8790");
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
-    expect(api.addStation).toHaveBeenCalledWith({ name: "pc2", kind: "pc", url: "http://10.0.0.3:8590", code: "the-code" });
+    expect(api.addStation).toHaveBeenCalledWith({ name: "pc2", kind: "pc", url: "http://10.0.0.3:8590", code: "the-code", web_url: "http://10.0.0.3:8790" });
     expect(await screen.findByTestId("stations-added")).toHaveTextContent("pc2 added.");
     expect(api.getStations).toHaveBeenCalledTimes(2);
   });
@@ -127,6 +130,34 @@ describe("Settings → Stations", () => {
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
     expect(api.removeStation).toHaveBeenCalledWith(4);
     expect(await screen.findByTestId("stations-removed")).toHaveTextContent("pc2 removed.");
+  });
+
+  it("says each station's pull: pulling, stale, or stopped with its reason (JSW-46)", async () => {
+    signIn(true);
+    vi.mocked(api.getStations).mockResolvedValue(payload([
+      station(),
+      station({ id: 5, name: "pc3", stale: true, pull_error: "no answer from http://10.0.0.4:8590: [Errno 111] Connection refused" }),
+      station({ id: 6, name: "pc4", stale: true, pull_stopped: "version mismatch: the station speaks api 2 and events 1, this hub api 1 and events 1: update the older one" }),
+    ]));
+    renderApp("/settings/stations");
+    expect(await screen.findByTestId("station-pc2-pull")).toHaveTextContent("Pulling");
+    expect(screen.getByTestId("station-pc3-pull")).toHaveTextContent("Stale");
+    expect(screen.getByTestId("station-pc3-pull-reason")).toHaveTextContent("Connection refused");
+    expect(screen.getByTestId("station-pc4-pull")).toHaveTextContent("Stopped");
+    expect(screen.getByTestId("station-pc4-pull-reason")).toHaveTextContent("version mismatch");
+    await expectNoAxeViolations(screen.getByTestId("stations-tab"));
+  });
+
+  it("sets a station's web address, where its copied runs link", async () => {
+    signIn(true);
+    vi.mocked(api.setStationWebUrl).mockResolvedValue({ station: station({ web_url: "http://10.0.0.3:8790" }) });
+    const user = userEvent.setup();
+    renderApp("/settings/stations");
+    await user.click(await screen.findByRole("button", { name: "Set pc2's web address" }));
+    await user.type(screen.getByTestId("stations-web-url"), "http://10.0.0.3:8790");
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
+    expect(api.setStationWebUrl).toHaveBeenCalledWith(4, "http://10.0.0.3:8790");
+    expect(await screen.findByTestId("stations-web-saved")).toHaveTextContent("pc2's web address saved.");
   });
 
   it("shows the list to anyone, its actions to staff only", async () => {

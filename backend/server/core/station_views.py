@@ -6,7 +6,8 @@
 | ``POST stations/`` ``{name, kind, url, code}`` | staff | add one: the code traded at the station's ``agent/exchange/``, its token kept in a file, then checked; 201 with the row |
 | ``POST stations/<id>/repair/`` ``{code}`` | staff | a new start code: the token file replaced, the row kept, then checked |
 | ``POST stations/<id>/check/`` | staff, or an agent with ``sync`` | check it now |
-| ``DELETE stations/<id>/`` | staff | remove it: the row and its token file |
+| ``PATCH stations/<id>/`` ``{web_url}`` | staff | its web address (JSW-46): where a copied run's link opens, ``""`` for none |
+| ``DELETE stations/<id>/`` | staff | remove it: the row, its token file and its copies (JSW-46) |
 
 A refusal is ``{"error": reason}`` (with ``fields`` for a field's); 502 when the station didn't answer. No answer here
 carries a code or a token.
@@ -50,9 +51,21 @@ class StationsView(CsrfErrorMixin, APIView):
         return Response({"station": stations.payload(station)}, status=201)
 
 
-@extend_schema_view(delete=JSON)
+@extend_schema_view(patch=JSON, delete=JSON)
 class StationView(CsrfErrorMixin, APIView):
     authentication_classes = AUTH
+
+    def patch(self, request, station_id):
+        if (refused := actor_allows(request, "settings")) is not None:
+            return refused
+        station = get_object_or_404(Station, pk=station_id)
+        if not isinstance(request.data, dict) or set(request.data) != {"web_url"}:
+            return Response({"error": "the body is {web_url}: its other fields are the pairing's"}, status=400)
+        try:
+            station = stations.set_web_url(station, request.data.get("web_url"), by=actor_name(request))
+        except stations.StationRefused as exc:
+            return _refused(exc)
+        return Response({"station": stations.payload(station)})
 
     def delete(self, request, station_id):
         if (refused := actor_allows(request, "settings")) is not None:

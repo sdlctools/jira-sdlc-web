@@ -36,6 +36,17 @@ export type Station = {
   refusal: string;
   /** Its runs queued or running; null when unread. */
   live_runs: number | null;
+  /** N1 (JSW-46): its UI as this hub's browser reaches it (`""`: none; a copied run links there), the last event of its
+   * outbox copied here (null for the hub), its last pull answer, why the last pull got none, why its pull stopped (a
+   * token, a version mismatch: it doesn't retry until a re-pair or a clean check), and whether its copies may be behind
+   * (`stale`: stopped, or no answer for `stale_after_s`). */
+  web_url: string;
+  cursor: number | null;
+  pulled_at: string | null;
+  pull_error: string;
+  pull_stopped: string;
+  stale: boolean;
+  stale_after_s: number;
 };
 
 export type Stations = {
@@ -45,7 +56,7 @@ export type Stations = {
   version: { api: number; events: number };
 };
 
-export type NewStation = { name: string; kind: StationKind; url: string; code: string };
+export type NewStation = { name: string; kind: StationKind; url: string; code: string; web_url?: string };
 
 const post = (body: unknown): RequestInit => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
@@ -60,5 +71,9 @@ export const repairStation = (id: number, code: string) =>
 
 export const checkStation = (id: number) => apiRequest<{ station: Station }>(`/stations/${id}/check/`, post({}));
 
-/** Its row and its token file. */
+/** Its web address (JSW-46): where a copied run's link opens; `""` for none. */
+export const setStationWebUrl = (id: number, webUrl: string) =>
+  apiRequest<{ station: Station }>(`/stations/${id}/`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ web_url: webUrl }) });
+
+/** Its row, its token file and its copies. */
 export const removeStation = (id: number) => apiRequest<{ removed: number }>(`/stations/${id}/`, { method: "DELETE" });

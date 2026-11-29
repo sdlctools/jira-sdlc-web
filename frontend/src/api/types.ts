@@ -297,7 +297,60 @@ export type IssueInstance = Omit<Instance, "behind" | "landing_refusal"> & { beh
 export type IssueLive = "waiting" | "running" | "";
 
 /** Why an issue waits on the human: a run's question or permission, or a reviewer-approved issue not merged yet. */
-export type IssueWaitingOn = "ask" | "conflict" | "approved" | "";
+/** `station` (JSW-46): a station's run waits on a card, answered on that station. */
+export type IssueWaitingOn = "ask" | "conflict" | "approved" | "station" | "";
+
+/** A station's badge on its copied work (JSW-46): its name, entry point and UI, and whether its copies may be behind
+ * (`stale`: its pull stopped, `stopped` says why, or it hasn't answered for a while). */
+export type StationBadge = {
+  name: string;
+  url: string;
+  /** Its UI as this hub's browser reaches it; `""` when the hub doesn't know it. */
+  web_url: string;
+  stale: boolean;
+  stopped: string;
+  pulled_at: string | null;
+};
+
+/** A card on a station's run, as its copy keeps it. */
+export type StationAsk = { id: number | null; kind: string; status: string; tool_name: string; questions: string[]; created: string | null };
+
+/** A station's run, copied here read only (JSW-46, `core/station_copies.py`): acted on at its station. */
+export type StationRun = {
+  station: StationBadge;
+  /** Its id on the station. */
+  id: number;
+  /** `<station>:<id>`. */
+  global_id: string;
+  kind: RunKind;
+  status: SetupRun["status"];
+  outcome: string;
+  issue_key: string;
+  issue_keys: string[];
+  project_slug: string;
+  requested_by: string;
+  profile: string;
+  model: string;
+  effort: string;
+  /** The session's running total; null when unmeasured. */
+  cost_usd: number | null;
+  own_cost_usd: number | null;
+  pr_url: string;
+  prs: { url: string; slug?: string; number?: number }[];
+  report: string;
+  error: string;
+  asks: StationAsk[];
+  /** Its cards pending while it runs. */
+  waiting: number;
+  created: string;
+  started: string | null;
+  finished: string | null;
+  last_line_at: string | null;
+  copied_at: string;
+  /** The issue on the station's own UI; `""` without its web address. */
+  link: string;
+  read_only: true;
+};
 
 /** An issue's work in one read (`GET issues/<KEY>/work/`, JSW-23): its runs by key, with or without an instance. */
 export type IssueWork = {
@@ -328,6 +381,8 @@ export type IssueWork = {
   running: boolean;
   /** Why this app doesn't act on the issue ("" = it does): an instance, on any but its own worktree's (JSW-29). */
   read_only: string;
+  /** Every station's copied runs of the issue (JSW-46), newest first; read only. */
+  station_runs: StationRun[];
 };
 
 /**
@@ -410,7 +465,7 @@ export type ActiveIssue = {
     | ({ kind: RunKind; status: SetupRun["status"]; created: string; id?: number; outcome?: SetupRun["outcome"] } & Pick<
         SetupRun,
         "activity" | "last_line_at" | "quiet_min" | "limit" | "not_before"
-      >)
+      > & { /** A station's run (JSW-46): its cost and end. */ cost_usd?: number | null; finished?: string | null })
     | null;
   group: "waiting" | "running" | "rest" | "quiet";
   live: IssueLive;
@@ -418,6 +473,8 @@ export type ActiveIssue = {
   running: boolean;
   /** As `IssueWork.read_only` (JSW-29). */
   read_only: string;
+  /** A station's issue (JSW-46): its badge and the link to it there; null for this hub's own. */
+  station: (StationBadge & { link: string }) | null;
 };
 
 /** `live_runs`: every run queued or running, of any kind (JSW-45: what a hub shows as this station's live runs). */

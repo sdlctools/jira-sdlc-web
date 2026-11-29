@@ -48,6 +48,10 @@ export type TimelineRun = {
   waiting: number;
   quiet_min: number | null;
   quiet_after_min: number;
+  /** A run another station ran (JSW-46, its read-only copy; the entry's `station` names it): `<station>:<id>` (`run` is
+   * its id there), and its issue on that station's own UI (`""` when this hub doesn't know its web address). */
+  station_run?: string;
+  link?: string;
 };
 
 export type TimelineLandingStep = { step: string; ok: boolean; detail: string; at: string | null };

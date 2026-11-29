@@ -75,7 +75,7 @@ const WORK: IssueWork = {
   issue: null, done_status: "Done", done: false, subtasks: [], instances: [INSTANCE], shown: 4,
   runs: { assigner: [], executor: [run({ id: 11, kind: "executor" })], reviewer: [], qa: [FAILED] },
   landings: [], conversations: [], where: { branch: "feature/JSW-20-profiles", worktree: "/w/worktree-JSW-20" }, prs: [],
-  cost: { usd: null, measured: 0, runs: 1 }, live: "", waiting_on: "", running: false,
+  cost: { usd: null, measured: 0, runs: 1 }, live: "", waiting_on: "", running: false, station_runs: [],
   qa: qa({
     mode: "required", current: "run", executor: { id: 11, state: "queued", plan: "docs/qa/JSW-20.md", run: 21 },
     run: { id: 21, status: "done", outcome: "qa_failed", marker: FAILED.marker, created: FAILED.created, finished: FAILED.finished, heads: {}, error: "" },

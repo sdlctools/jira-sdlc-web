@@ -459,7 +459,8 @@ ALLOWED = {
     ("post", "StationsView.post"): "adds a station: a row in the instance's own database, a token file in its home",
     ("post", "StationRepairView.post"): "re-pairs a station: a row and a token file of the instance's own",
     ("post", "StationCheckView.post"): "checks a station: reads it, records it on the instance's own row",
-    ("delete", "StationView.delete"): "removes a station: a row and a token file of the instance's own",
+    ("patch", "StationView.patch"): "sets a station's web address: a field of the instance's own row (JSW-46)",
+    ("delete", "StationView.delete"): "removes a station: a row, its copies and a token file of the instance's own",
 }
 ALLOWED_PREFIXES = {"admin/": "Django's admin: rows in the instance's own database"}
 

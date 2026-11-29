@@ -9,7 +9,7 @@ import AddRoundedIcon from "@mui/icons-material/AddRounded";
 
 import { refusalText } from "../../api/client";
 import {
-  addStation, checkStation, getStations, removeStation, repairStation,
+  addStation, checkStation, getStations, removeStation, repairStation, setStationWebUrl,
   type Station, type StationHealth, type Stations, type StationKind, type StationTokenState,
 } from "../../api/stations";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
@@ -20,14 +20,18 @@ import { useIsStaff } from "../auth/AuthProvider";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
 
-type Column = "name" | "kind" | "version" | "health" | "seen" | "token" | "runs" | "actions";
-type Draft = { name: string; kind: StationKind; url: string; code: string };
+type Column = "name" | "kind" | "version" | "health" | "seen" | "pull" | "token" | "runs" | "actions";
+type Draft = { name: string; kind: StationKind; url: string; code: string; web_url: string };
 
 const HEALTH: Record<Exclude<StationHealth, "">, StateBadgeState> = { ok: "done", down: "failed", refused: "failed" };
 const TOKEN: Record<StationTokenState, StateBadgeState> = {
   live: "done", expires_soon: "waiting", expired: "failed", missing: "failed", unknown: "idle", none: "idle",
 };
-const EMPTY: Draft = { name: "", kind: "pc", url: "", code: "" };
+const EMPTY: Draft = { name: "", kind: "pc", url: "", code: "", web_url: "" };
+
+/** Its pull (JSW-46): stopped (it doesn't retry), stale (no answer for a while), or pulling. */
+const pullState = (s: Station): "stopped" | "stale" | "pulling" => (s.pull_stopped ? "stopped" : s.stale ? "stale" : "pulling");
+const PULL: Record<ReturnType<typeof pullState>, StateBadgeState> = { pulling: "done", stale: "waiting", stopped: "failed" };
 
 /**
  * **Settings → Stations** (`/settings/stations`, JSW-45): the stations this hub reads, the hub itself first. A station
@@ -35,6 +39,11 @@ const EMPTY: Draft = { name: "", kind: "pc", url: "", code: "" };
  * Settings → Agents; the hub trades it and keeps the token in a file, never shown. Each row says the version handshake
  * (a mismatch with its reason, never hidden), health, last seen, the token's expiry ("expires soon", "expired:
  * re-pair") and its live runs. Re-pair takes a new code; remove deletes the row and the token file.
+ *
+ * N1 (JSW-46): each row also says its pull, the hub's read-only copies of its events and runs: pulling, stale (no answer
+ * for a while: its copied runs show stale too) or stopped (its token or a version mismatch, with the reason; a re-pair
+ * or a clean check starts it again), with the last answer and the cursor. Its web address (optional: its UI as this
+ * browser reaches it) is where a copied run's link opens.
  */
 export default function StationsTab() {
   const { t, i18n } = useTranslation();
@@ -46,6 +55,7 @@ export default function StationsTab() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [repairing, setRepairing] = useState<{ station: Station; code: string } | null>(null);
   const [removing, setRemoving] = useState<Station | null>(null);
+  const [editing, setEditing] = useState<{ station: Station; web_url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const data = latest ?? loaded.data;
@@ -68,7 +78,7 @@ export default function StationsTab() {
   };
 
   const add = () => draft && act("add", async () => {
-    const { station } = await addStation({ ...draft, name: draft.name.trim(), url: draft.url.trim(), code: draft.code.trim() });
+    const { station } = await addStation({ ...draft, name: draft.name.trim(), url: draft.url.trim(), code: draft.code.trim(), web_url: draft.web_url.trim() });
     setDraft(null);
     snackbar.show({ message: t("settings.stations.added", { name: station.name }), severity: "success", testId: "stations-added" });
   });
@@ -85,6 +95,12 @@ export default function StationsTab() {
     setRemoving(null);
   });
 
+  const saveWebUrl = () => editing && act("web", async () => {
+    const { station } = await setStationWebUrl(editing.station.id as number, editing.web_url.trim());
+    setEditing(null);
+    snackbar.show({ message: t("settings.stations.webSaved", { name: station.name }), severity: "success", testId: "stations-web-saved" });
+  });
+
   const check = (station: Station) => act(`check-${station.id}`, async () => {
     await checkStation(station.id as number);
   });
@@ -97,6 +113,11 @@ export default function StationsTab() {
           <Box component="span" dir="ltr" sx={{ fontWeight: 600 }}>{s.hub ? t("settings.stations.hub") : s.name}</Box>
           <Box component="span" dir="ltr" sx={{ fontFamily: "monospace", fontSize: "caption.fontSize", color: "text.secondary", overflowWrap: "anywhere" }}>{s.url}</Box>
           {s.session && <Box component="span" dir="ltr" sx={{ fontSize: "caption.fontSize", color: "text.secondary" }}>{s.session}</Box>}
+          {s.web_url && (
+            <Box component="span" dir="ltr" sx={{ fontSize: "caption.fontSize", color: "text.secondary", overflowWrap: "anywhere" }} data-testid={`station-${s.name}-web`}>
+              {t("settings.stations.webShown", { url: s.web_url })}
+            </Box>
+          )}
           {s.refusal && (
             <Box component="span" dir="auto" sx={{ fontSize: "caption.fontSize", color: "error.main" }} data-testid={`station-${s.name}-refusal`}>{s.refusal}</Box>
           )}
@@ -116,6 +137,22 @@ export default function StationsTab() {
     },
     { id: "seen", header: t("settings.stations.columns.seen"), render: (s) => when(s.last_seen_at) },
     {
+      id: "pull", header: t("settings.stations.columns.pull"),
+      render: (s) => (s.hub ? t("settings.stations.pullHub") : (
+        <Stack sx={{ gap: 0.25, alignItems: "flex-start" }}>
+          <StateBadge state={PULL[pullState(s)]} label={t(`settings.stations.pull.${pullState(s)}`)} size="small" testId={`station-${s.name}-pull`} />
+          <Box component="span" sx={{ fontSize: "caption.fontSize", color: "text.secondary" }}>
+            {t("settings.stations.pulled", { when: when(s.pulled_at), cursor: s.cursor ?? 0 })}
+          </Box>
+          {(s.pull_stopped || s.pull_error) && (
+            <Box component="span" dir="auto" sx={{ fontSize: "caption.fontSize", color: s.pull_stopped ? "error.main" : "text.secondary" }} data-testid={`station-${s.name}-pull-reason`}>
+              {s.pull_stopped || s.pull_error}
+            </Box>
+          )}
+        </Stack>
+      )),
+    },
+    {
       id: "token", header: t("settings.stations.columns.token"),
       render: (s) => (s.hub ? t("settings.stations.tokenNone") : (
         <Stack sx={{ gap: 0.25, alignItems: "flex-start" }}>
@@ -134,6 +171,9 @@ export default function StationsTab() {
           <Button size="small" onClick={() => void check(s)} disabled={busy !== null} aria-label={t("settings.stations.checkOne", { name: s.name })} data-testid={`station-${s.name}-check`}>
             {t("settings.stations.check")}
           </Button>
+          <Button size="small" onClick={() => { setError(null); setEditing({ station: s, web_url: s.web_url }); }} aria-label={t("settings.stations.webOne", { name: s.name })} data-testid={`station-${s.name}-web-edit`}>
+            {t("settings.stations.web")}
+          </Button>
           <Button size="small" onClick={() => { setError(null); setRepairing({ station: s, code: "" }); }} aria-label={t("settings.stations.repairOne", { name: s.name })} data-testid={`station-${s.name}-repair`}>
             {t("settings.stations.repair")}
           </Button>
@@ -145,7 +185,7 @@ export default function StationsTab() {
     },
   ];
 
-  const open = error !== null && draft === null && repairing === null && removing === null;
+  const open = error !== null && draft === null && repairing === null && removing === null && editing === null;
 
   return (
     <Paper variant="outlined" data-testid="stations-tab" sx={{ p: 3 }}>
@@ -232,6 +272,16 @@ export default function StationsTab() {
               monospace
               testId="stations-form-code"
             />
+            <TextInputField
+              label={t("settings.stations.fields.web")}
+              value={draft.web_url}
+              onChange={(web_url) => setDraft({ ...draft, web_url })}
+              helperText={t("settings.stations.help.web")}
+              placeholder="http://10.0.0.3:8790"
+              dir="ltr"
+              monospace
+              testId="stations-form-web"
+            />
           </Stack>
         )}
       </FormDialog>
@@ -260,6 +310,35 @@ export default function StationsTab() {
               dir="ltr"
               monospace
               testId="stations-repair-code"
+            />
+          </Stack>
+        )}
+      </FormDialog>
+      <FormDialog
+        open={editing !== null}
+        onClose={() => setEditing(null)}
+        onSubmit={() => void saveWebUrl()}
+        title={t("settings.stations.webTitle", { name: editing?.station.name ?? "" })}
+        submitLabel={t("settings.stations.webSave")}
+        cancelLabel={t("register.cancel")}
+        busy={busy === "web"}
+        testId="stations-web"
+      >
+        {editing !== null && (
+          <Stack sx={{ gap: 2 }}>
+            <Typography variant="body2">{t("settings.stations.webIntro")}</Typography>
+            {error !== null && (
+              <InlineAlert severity="error" title={t("settings.stations.refused")} testId="stations-web-refused"><span dir="auto">{error}</span></InlineAlert>
+            )}
+            <TextInputField
+              label={t("settings.stations.fields.web")}
+              value={editing.web_url}
+              onChange={(web_url) => setEditing({ ...editing, web_url })}
+              helperText={t("settings.stations.help.web")}
+              placeholder="http://10.0.0.3:8790"
+              dir="ltr"
+              monospace
+              testId="stations-web-url"
             />
           </Stack>
         )}

@@ -22,6 +22,7 @@ import { QUIET_TICK_MS, scheduledFor } from "../projects/runActivityState";
 import { activityOf } from "../projects/useSetupRun";
 import { useNow } from "../shared/useNow";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
+import { StationChip } from "../shared/StationRuns";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
 
@@ -39,7 +40,9 @@ export const ACTIVE_POLL_MS = INSTANCES_POLL_MS;
  * run: old worktrees whose issues never reached Done) fold into one row at the end, closed (JSW-25), so the work in
  * flight is what shows. Each row opens the issue's view. A running run's row says what it is doing, live (JSW-47: its
  * last tool call, "quiet for N min"), a run stopped on the usage limit says so and when it resets, and a resume waiting
- * for the reset when it starts.
+ * for the reset when it starts. Another station's issue (JSW-46) is a row of its own with its station's badge (stale
+ * when that station's copies may be behind), its card "answer on pc2", and its run's end with its cost; it opens the
+ * issue's view here, which links to the station's own page.
  */
 export default function ActiveMain() {
   const { t } = useTranslation();
@@ -64,7 +67,7 @@ export default function ActiveMain() {
   }, [live]);
 
   // Any project's work in flight moving says when to read again (JSW-42); a poll only while the stream is down.
-  useEventRefresh(ofFamilies(INSTANCE_FAMILIES), () => void getActiveIssues().then(setLatest, () => undefined),
+  useEventRefresh(ofFamilies([...INSTANCE_FAMILIES, "station."]), () => void getActiveIssues().then(setLatest, () => undefined),
     { active: live, fallbackMs: ACTIVE_POLL_MS });
 
   return (
@@ -115,6 +118,10 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
     if (run === null) return [];
     const at = scheduledFor(run, now);
     if (at !== null) return [t("active.runScheduled", { when: when(at) })];
+    // A station's run (JSW-46): its end says its cost.
+    if (r.station !== null && run.status !== "running" && run.cost_usd !== undefined && run.cost_usd !== null) {
+      return [new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(run.cost_usd)];
+    }
     if (run.status !== "running") return [];
     const live = run.id !== undefined ? activity[run.id] : undefined;
     const shown = live ?? (run.activity && "turns" in run.activity ? run.activity : null);
@@ -126,7 +133,15 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const testId = heading ? `active-${group}` : `active-${group}-rows`;
   const columns: DataTableColumn<ActiveIssue, Column>[] = [
-    { id: "key", header: t("active.columns.key"), dir: "ltr", render: (r) => r.key },
+    {
+      id: "key", header: t("active.columns.key"), dir: "ltr",
+      render: (r) => (r.station === null ? r.key : (
+        <Stack direction="row" sx={{ gap: 0.5, alignItems: "center", flexWrap: "wrap" }}>
+          <span>{r.key}</span>
+          <StationChip station={r.station} testId={`${testId}-station-${r.station.name}-${r.key}`} />
+        </Stack>
+      )),
+    },
     {
       id: "summary",
       header: t("active.columns.summary"),
@@ -161,7 +176,7 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
         r.live === "" ? "—" : (
           <StateBadge
             state={r.live === "waiting" ? "waiting" : "running"}
-            label={r.live === "waiting" ? t(`issue.waitingOn.${r.waiting_on || "ask"}`) : t("issue.live.running")}
+            label={r.live === "waiting" ? t(`issue.waitingOn.${r.waiting_on || "ask"}`, { station: r.station?.name ?? "" }) : t("issue.live.running")}
             size="small"
             testId={`${testId}-live-${r.key}`}
           />
@@ -199,7 +214,7 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
       <DataTable<ActiveIssue, Column>
         columns={columns}
         rows={rows}
-        rowId={(r) => `${r.project.slug}:${r.key}`}
+        rowId={(r) => `${r.station?.name ?? ""}:${r.project.slug}:${r.key}`}
         rowLink={(r) => ({ component: RouterLink, to: `/issues/${r.key}` })}
         linkTestId={(r) => `${testId}-link-${r.key}`}
         emptyLabel={t("active.empty")}

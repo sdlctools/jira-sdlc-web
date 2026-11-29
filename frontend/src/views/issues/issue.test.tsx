@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
 import i18n from "../../i18n";
-import type { ActiveIssue, ActiveIssues, IssueInstance, IssueWork, Landing, Project } from "../../api/types";
+import type { ActiveIssue, ActiveIssues, IssueInstance, IssueWork, Landing, Project, StationRun } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
 
@@ -107,6 +107,7 @@ const WIPED: IssueWork = {
   live: "",
   waiting_on: "",
   running: false,
+  station_runs: [],
 };
 
 /** JSW-20: in flight, its instance running. */
@@ -538,7 +539,48 @@ describe("the issue view", () => {
 const active = (over: Partial<ActiveIssue>): ActiveIssue => ({
   key: "JSW-20", summary: "Worker profiles", project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW" }, status: "In Review",
   stack: { n: 58, state: "running" }, latest_run: { kind: "executor", status: "done", created: "2026-11-26T08:00:00Z" },
-  group: "rest", live: "", waiting_on: "", running: false, read_only: "", merge: null, ...over,
+  group: "rest", live: "", waiting_on: "", running: false, read_only: "", merge: null, station: null, ...over,
+});
+
+
+const stationRun = (over: Partial<StationRun>): StationRun => ({
+  station: { name: "pc2", url: "http://10.0.0.3:8590", web_url: "", stale: false, stopped: "", pulled_at: "2026-11-29T10:00:00Z" },
+  id: 12, global_id: "pc2:12", kind: "executor", status: "done", outcome: "completed", issue_key: "JSW-20", issue_keys: [],
+  project_slug: "jsw", requested_by: "s", profile: "opus-high", model: "claude-opus-5-5", effort: "high", cost_usd: 1.25,
+  own_cost_usd: 0.75, pr_url: "", prs: [{ url: "https://github.com/sdlctools/jira-sdlc-web/pull/60" }], report: "Implemented N1.",
+  error: "", asks: [], waiting: 0, created: "2026-11-29T09:00:00Z", started: "2026-11-29T09:00:05Z", finished: "2026-11-29T09:40:00Z",
+  last_line_at: null, copied_at: "2026-11-29T09:40:02Z", link: "", read_only: true, ...over,
+});
+
+describe("another station's runs (JSW-46)", () => {
+  it("shows a station's run under the hub's own, read only: its outcome, cost and report, and a link when it has one", async () => {
+    setUp(true, { ...LIVE, station_runs: [stationRun({ station: { ...stationRun({}).station, web_url: "http://10.0.0.3:8790" }, link: "http://10.0.0.3:8790/issues/JSW-20" })] });
+    renderApp("/issues/JSW-20/executor");
+    const section = await screen.findByTestId("issue-executor-stations");
+    expect(within(section).getByRole("heading", { name: "On other stations" })).toBeInTheDocument();
+    const row = within(section).getByTestId("issue-executor-stations-pc2-12");
+    expect(within(row).getByTestId("issue-executor-stations-pc2-12-station")).toHaveTextContent("pc2");
+    expect(within(row).getByTestId("issue-executor-stations-pc2-12-cost")).toHaveTextContent("$1.25");
+    expect(within(row).getByTestId("issue-executor-stations-pc2-12-report")).toHaveTextContent("Implemented N1.");
+    expect(within(row).getByRole("link", { name: /Open on pc2/ })).toHaveAttribute("href", "http://10.0.0.3:8790/issues/JSW-20");
+    // Nothing on it acts here.
+    expect(within(row).queryByRole("button", { name: /Stop|Ask for changes|Resume/ })).not.toBeInTheDocument();
+    await expectNoAxeViolations(section);
+  });
+
+  it("says a station's open card is answered there, and a stale station's copy may be behind", async () => {
+    const waiting = stationRun({ status: "running", outcome: "", finished: null, waiting: 1,
+      station: { ...stationRun({}).station, stale: true },
+      asks: [{ id: 4, kind: "question", status: "pending", tool_name: "AskUserQuestion", questions: ["Which base?"], created: null }] });
+    setUp(false, { ...LIVE, station_runs: [waiting] });
+    renderApp("/issues/JSW-20/executor");
+    expect(await screen.findByTestId("issue-station-waiting")).toHaveTextContent("Answer on pc2");
+    const row = screen.getByTestId("issue-executor-stations-pc2-12");
+    expect(within(row).getByTestId("issue-executor-stations-pc2-12-status")).toHaveTextContent("Answer on pc2");
+    expect(within(row).getByTestId("issue-executor-stations-pc2-12-station")).toHaveTextContent("pc2 · stale");
+    expect(within(row).getByTestId("issue-executor-stations-pc2-12-cards")).toHaveTextContent("Which base? — waiting: answer on pc2");
+    expect(within(row).getByTestId("issue-executor-stations-pc2-12-no-link")).toHaveTextContent("its web address isn't set");
+  });
 });
 
 describe("the Active page", () => {
@@ -678,6 +720,31 @@ describe("the Active page", () => {
     await userEvent.click(screen.getByTestId("active-quiet-summary"));
     expect(await screen.findByTestId("active-quiet-rows-link-PGN-4")).toHaveAttribute("href", "/issues/PGN-4");
     await expectNoAxeViolations(screen.getByTestId("active-quiet"));
+  });
+
+  it("lists a station's issue as its own row with its badge, its card answered there (JSW-46)", async () => {
+    signIn(false);
+    const badge = { name: "pc2", url: "http://10.0.0.3:8590", web_url: "", stale: false, stopped: "", pulled_at: null, link: "" };
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue({
+      live: true,
+      rows: [
+        active({ key: "JSW-46", group: "waiting", live: "waiting", waiting_on: "station", running: true, stack: null, station: badge,
+          latest_run: { id: 12, kind: "executor", status: "running", created: "2026-11-29T09:00:00Z" } }),
+        active({ key: "JSW-46", group: "rest", stack: { n: 58, state: "running" } }),
+        active({ key: "JSW-47", group: "rest", stack: null, station: { ...badge, stale: true },
+          latest_run: { id: 13, kind: "executor", status: "done", created: "2026-11-29T08:00:00Z", cost_usd: 2 } }),
+      ],
+    });
+    renderApp("/active");
+    const waiting = await screen.findByTestId("active-waiting");
+    expect(within(waiting).getByTestId("active-waiting-live-JSW-46")).toHaveTextContent("Answer on pc2");
+    expect(within(waiting).getByTestId("active-waiting-station-pc2-JSW-46")).toHaveTextContent("pc2");
+    const rest = screen.getByTestId("active-rest");
+    // The hub's own row of the same key stays beside it.
+    expect(within(rest).getByTestId("active-rest-stack-JSW-46")).toHaveTextContent("N=58");
+    expect(within(rest).getByTestId("active-rest-station-pc2-JSW-47")).toHaveTextContent("pc2 · stale");
+    expect(within(rest).getByTestId("active-rest-run-JSW-47")).toHaveTextContent("$2.00");
+    await expectNoAxeViolations(waiting);
   });
 
   it("says when nothing is in flight", async () => {

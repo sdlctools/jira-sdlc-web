@@ -36,7 +36,7 @@ const WORK = {
   key: "JSW-44", read_only: "", project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "" },
   issue: null, done_status: "Done", done: false, subtasks: [], instances: [], shown: null,
   runs: { assigner: [], executor: [], reviewer: [] }, landings: [], conversations: [], where: { branch: "", worktree: "" },
-  prs: [], cost: { usd: null, measured: 0, runs: 0 }, live: "", waiting_on: "", running: false,
+  prs: [], cost: { usd: null, measured: 0, runs: 0 }, live: "", waiting_on: "", running: false, station_runs: [],
 } as IssueWork;
 
 const run = (id: number, at: string, over: Partial<TimelineRun> = {}, cost: number | null = 1.25): TimelineEntry => ({

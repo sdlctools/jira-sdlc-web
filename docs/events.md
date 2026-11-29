@@ -209,6 +209,17 @@ None carries a start code or a token: the token is in the station's file only (`
 | `station.repaired` | Station | `name`, `expires_at` (the new token's), `by` |
 | `station.removed` | Station | `name`, `url`, `by` (the row is gone after it: its `subject_id` names no row) |
 | `station.checked` | Station | `name`, `health` (`ok` / `down` / `refused`), `api`, `events` (its handshake, null when unread), `refusal` (why it wasn't read, `""` when it was), `live_runs` (null when unread), `by` (`schedule`, or who asked) |
+| `station.edited` | Station | `name`, `web_url` (its UI's address as the hub's browser reaches it, `""` for none, JSW-46), `by` |
+
+**A station's copies** (JSW-46, stations N1, `core/station_sync.py`): the hub pulls each station's outbox by cursor and
+keeps read-only copies of its events (`StationEvent`) and runs (`StationRun`). The station's own events are not
+re-emitted here: these say that a copy was made, so the hub's screens read again.
+
+| type | subject | payload |
+| -- | -- | -- |
+| `station.events_copied` | Station | `name`, `count` (the page's events copied), `after` (the cursor before), `cursor` (after), `runs` (the station's run ids re-read with it) |
+| `station.run_copied` | StationRun | `station` (its name), `run` (its id on the station), `kind`, `status`, `outcome`, `key` (its issue), `waiting` (its pending cards). Its `issue_key` is the run's, its `project` this hub's project of it (null for none) |
+| `station.pull_state` | Station | `name`, `state` (`stale`: no answer for `JSW_STATION_STALE_S`; `stopped`: its token, a refused read or a version mismatch, `reason` says which; `pulling`: it answered again after it was stale), `was`, `reason` |
 
 ### Worker profiles and costs
 

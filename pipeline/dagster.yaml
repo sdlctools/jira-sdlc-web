@@ -4,9 +4,9 @@ run_coordinator:
   module: dagster._core.run_coordinator
   class: QueuedRunCoordinator
   config:
-    # 10 skill runs, the 8 one-at-a-time kinds below, 7 instance ops (JSW-18, JSW-19) and 5 landings,
-    # one per project (JSW-21).
-    max_concurrent_runs: 30
+    # 10 skill runs, the 8 one-at-a-time kinds below, 7 instance ops (JSW-18, JSW-19), 5 landings,
+    # one per project (JSW-21), and 5 stations' pulls (JSW-46).
+    max_concurrent_runs: 35
     # Dagster applies every limit a run's tags match, so the skill runs and the instance ops
     # (jsw/kind setup-run, instance-op, landing) take their concurrency from keys of their own, and the
     # one-at-a-time kinds are named one by one: a per-value limit on jsw/kind would hold them to
@@ -31,6 +31,12 @@ run_coordinator:
       - {key: "jsw/browser", limit: 1}
       # Instance ops: one per instance, the instances side by side.
       - key: "jsw/instance"
+        value:
+          applyLimitPerUniqueValue: true
+        limit: 1
+      # Stations' pulls (JSW-46): one per station, the stations side by side, 5 at most.
+      - {key: "jsw/kind", value: "station-sync", limit: 5}
+      - key: "jsw/station"
         value:
           applyLimitPerUniqueValue: true
         limit: 1
