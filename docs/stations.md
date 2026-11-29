@@ -57,7 +57,7 @@ still refuses anything without a token; the rule keeps the port from being probe
 ## Pairing
 
 1. **On the station**, Settings → Agents → New start code, role **Station**: scopes `read` and `sync` only (`command`
-   comes with N3), no lane, never the lead seat; 12 h by default, 168 h (7 days) at most. Its start code is shown
+   comes with N3), no lane, never the lead; 12 h by default, 168 h (7 days) at most. Its start code is shown
    once, works once, for ten minutes.
 2. **On the hub**, Settings → Stations → Add a station: a name (`pc2`: the agents' label rules), a kind (`pc`; cluster
    and service are listed, not offered yet), the entry point (`http://10.0.0.3:8590`) and the code.

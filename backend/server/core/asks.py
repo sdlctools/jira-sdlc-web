@@ -216,7 +216,7 @@ def ask_for_permit(ask: RunAsk) -> dict:
 
 
 def _decide(ask_id: int, kind: str, fields: dict, by: str, *, scope: str = "", rule: str = "",
-            agent: bool = False) -> RunAsk:
+            agent: bool = False, relayed: bool = False) -> RunAsk:
     with transaction.atomic():
         ask = RunAsk.objects.select_for_update().select_related("setup_run").get(pk=ask_id)
         instance_guard.check(instance_guard.run_refusal(ask.setup_run))  # JSW-29
@@ -240,30 +240,39 @@ def _decide(ask_id: int, kind: str, fields: dict, by: str, *, scope: str = "", r
                 raise AskRefused(str(exc)) from None
         ask.save()
         emit("ask.answered", ask, {"run": ask.setup_run_id, "kind": ask.kind, "status": ask.status, "by": by,
-                                   **({"scope": scope, "rule": rule} if scope else {})})
+                                   **({"scope": scope, "rule": rule} if scope else {}),
+                                   **({"relayed": True} if relayed else {})})
     return ask
 
 
 SCOPES = ("run", "project")
 
 
-def answer_question(ask: RunAsk, *, by: str, answers=None, reply="", scope="", agent: bool = False) -> RunAsk:
-    """Answer a question card; ``agent``: by an agent session (JSW-41), recorded as itself, not as the human."""
+def answer_question(ask: RunAsk, *, by: str, answers=None, reply="", scope="", agent: bool = False,
+                    relayed: bool = False) -> RunAsk:
+    """Answer a question card; ``agent``: by an agent session (JSW-41), recorded as itself, not as the human;
+    ``relayed`` (JSW-55): the human's own answer, recorded by an agent (``by``: ``admin (relayed by lead-3)``)."""
     if scope:  # questions always reach the human: nothing allows them ahead (JSW-38)
         raise AskRefused("a question is answered each time: it takes no run or project scope")
     answers, reply = validate_answers(ask.questions, answers, reply)
-    return _decide(ask.pk, "question", {"status": "answered", "answers": answers, "reply": reply}, by, agent=agent)
+    return _decide(ask.pk, "question", {"status": "answered", "answers": answers, "reply": reply}, by, agent=agent,
+                   relayed=relayed)
 
 
-def decide_permission(ask: RunAsk, *, by: str, allow, note="", scope="", rule="") -> RunAsk:
+def decide_permission(ask: RunAsk, *, by: str, allow, note="", scope="", rule="", agent: bool = False) -> RunAsk:
     """Allow or deny; an allow with ``scope`` ``run`` also allows ``rule`` (the card's proposal, maybe narrowed) for
     the rest of the run and its revisions, ``project`` for the project's runs from now on (JSW-38). A Bash call takes
-    only ``run``, and its rule is its exact command: no prefix, no project rule (the user's decision, 2026-11-28)."""
+    only ``run``, and its rule is its exact command: no prefix, no project rule (the user's decision, 2026-11-28).
+    ``agent`` (JSW-55): the lead, under away mode's box, recorded as itself; it decides this call only, since a rule
+    for the run or the project is a tool rule, the user's."""
     if not isinstance(allow, bool):
         raise AskRefused("allow must be true or false")
     scope = scope if isinstance(scope, str) else None
     if scope is None or (scope and scope not in SCOPES):
         raise AskRefused("scope must be run or project")
+    if scope and agent:
+        raise AskRefused("an agent decides this call only: allowing it for the run or the project is a tool rule, "
+                         "the user's")
     if scope and ask.kind != "permission":
         raise AskRefused("a question is answered each time: it takes no run or project scope")
     if scope and not allow:
@@ -288,9 +297,10 @@ def decide_permission(ask: RunAsk, *, by: str, allow, note="", scope="", rule=""
     else:
         rule = ""
     note = _clean((note or "").strip(), TEXT_MAX) if isinstance(note, str) else ""
-    message = "" if allow else DENIED_MESSAGE + (f" Their note: {note}" if note else "") + DENY_SUFFIX
+    denied = "The lead denied this, for the human while they are away." if agent else DENIED_MESSAGE
+    message = "" if allow else denied + (f" Their note: {note}" if note else "") + DENY_SUFFIX
     return _decide(ask.pk, "permission", {"status": "allowed" if allow else "denied", "note": note,
-                                          "message": message}, by, scope=scope, rule=rule)
+                                          "message": message}, by, scope=scope, rule=rule, agent=agent)
 
 
 # --- expiry and the clock ------------------------------------------------------------------------

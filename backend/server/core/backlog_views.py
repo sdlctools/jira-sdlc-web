@@ -23,11 +23,11 @@
 
 A refusal is ``{"error": reason}``: 400 a bad value, 403 not yours to do (staff only, an instance), 409 not in this
 state (another run live for the project included). ``by`` is the actor's name (``core.actors``): the staff user, or
-``manager-2 for admin``. "staff" above is a staff session, or a lead agent holding the lead seat (``plan``); an agent
-adds items too (its ``source`` its role unless it says one). "plan" (the ideas) is ``plan`` without the seat, as an
-item's triage: every staff session, whoever holds the seat, or the lead agent holding it; a manager is refused. An
-idea's answer is a staff session's (``relayed`` false, ``answered_by`` its user) or an agent's with ``answer`` that
-sends ``relayed: true`` (``answered_by`` its name); a station is refused every write.
+``lead-3 for admin``. "staff" and "plan" above are the same rule (``plan``, JSW-55): a staff session, always, or the
+live lead conversation, which shares the seat with the user; a manager is refused. An agent adds items too (its
+``source`` its role unless it says one). An idea's answer is a staff session's (``relayed`` false, ``answered_by`` its
+user) or an agent's with ``answer`` that sends ``relayed: true`` (``answered_by`` its name); a station is refused every
+write.
 """
 
 from django.shortcuts import get_object_or_404
@@ -56,18 +56,17 @@ def _refused(exc: backlog.BacklogRefused) -> Response:
     return Response({"error": str(exc)}, status=exc.status)
 
 
-def _staff(request, what: str, *, seat: bool = False):
-    """The lead's work (``core.actors``: ``plan``): a staff session, or the lead agent holding the lead seat. Nobody
-    else signed in: "only staff …", as before agents. ``seat``: a request's edit or plan, which a staff session too
-    does only while the user holds the seat; an item's triage stays every staff session's."""
+def _staff(request, what: str):
+    """The lead's work (``core.actors``: ``plan``): a staff session, or the live lead conversation. Nobody else signed
+    in: "only staff …", as before agents."""
     if actor_of(request).kind == "none":
         return Response({"error": f"only staff {what}"}, status=403)
-    return actor_allows(request, "plan", seat=seat)
+    return actor_allows(request, "plan")
 
 
 def _may_triage(request) -> bool:
     actor = actor_of(request)
-    return actor.kind != "none" and not refusal(actor, "plan", seat=False)
+    return actor.kind != "none" and not refusal(actor, "plan")
 
 
 def _user(request):
@@ -87,17 +86,17 @@ def _source(request) -> str:
 
 
 def _plans_ideas(request):
-    """An idea's writes: ``plan`` without the seat (``core.actors``), as an item's triage."""
-    return actor_allows(request, "plan", seat=False)
+    """An idea's writes: ``plan`` (``core.actors``), as an item's triage."""
+    return actor_allows(request, "plan")
 
 
 def _answerer(request) -> tuple[Response | None, bool]:
     """``(the refusal, relayed)``: a staff session answers as itself; an agent with ``answer`` only relays the user's
     own words, and says so (``relayed: true``); a station, a manager without ``answer``, nobody: refused."""
-    if (refused := actor_allows(request, "answer")) is not None:
-        return refused, False
     if not actor_of(request).agent:
-        return None, False
+        return actor_allows(request, "answer"), False
+    if (refused := actor_allows(request, "relay")) is not None:
+        return refused, False
     if _body(request).get("relayed") is not True:
         return Response({"error": RELAY_NEEDED}, status=400), False
     return None, True
@@ -193,7 +192,7 @@ class ProjectBacklogActions:
         project = self.get_object()
         if request.method == "GET":
             return Response(backlog.list_requests(project))
-        if (refused := _staff(request, "make a request", seat=True)) is not None:
+        if (refused := _staff(request, "make a request")) is not None:
             return refused
         body = _body(request)
         try:
@@ -210,7 +209,7 @@ class ProjectBacklogActions:
         req = self._request(request_id)
         if request.method == "GET":
             return Response(backlog.read_request(req))
-        if (refused := _staff(request, "edit a request", seat=True)) is not None:
+        if (refused := _staff(request, "edit a request")) is not None:
             return refused
         try:
             req = backlog.edit_request(req, request.data if isinstance(request.data, dict) else None,
@@ -220,7 +219,7 @@ class ProjectBacklogActions:
         return Response(backlog.request_payload(req, detail=True))
 
     def _request_action(self, request, request_id, what: str, call):
-        if (refused := _staff(request, what, seat=True)) is not None:
+        if (refused := _staff(request, what)) is not None:
             return refused
         req = self._request(request_id)
         try:

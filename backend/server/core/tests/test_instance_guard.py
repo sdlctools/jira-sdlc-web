@@ -462,7 +462,8 @@ ALLOWED = {
     ("post", "AgentSessionsView.post"): "creates an agent session: a row in the instance's own database",
     ("post", "AgentSessionRevokeView.post"): "revokes an agent session: a row in the instance's own database",
     ("post", "AgentExchangeView.post"): "trades a start code for a token: a row in the instance's own database",
-    ("post", "LeadSeatView.post"): "takes the lead seat: a row in the instance's own database",
+    ("post", "LeadView.post"): "makes a lead conversation (JSW-55): a row in the instance's own database",
+    ("put", "LeadAwayView.put"): "sets the lead's away grant (JSW-55): a row in the instance's own database",
     # The hub's stations (JSW-45): on an instance its own registry, the token files in its home's stations/
     # (core.stations.stations_dir), never the main app's; the calls to a station are reads with its own token.
     ("post", "StationsView.post"): "adds a station: a row in the instance's own database, a token file in its home",

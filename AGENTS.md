@@ -53,7 +53,11 @@ project JSW (the workspace's `.jst/`); the plugin repo on its own uses JST.
 
 Findings and requests go into the app's backlog (`core/backlog.py`, the project's **Backlog** tab), not into
 markdown. A coding-assistant session uses `jsw backlog` (the plugin's `jsw.sh`, JSW-43: the API, as its agent
-session) or `manage.py backlog`; run the latter from `backend/server/` in the main checkout (`$PWD/../../venv/bin/python manage.py backlog …`), which writes the main app's database:
+session) or `manage.py backlog`; run the latter from `backend/server/` in the main checkout (`$PWD/../../venv/bin/python manage.py backlog …`), which writes the main app's database. **The lead conversation uses `jsw` for
+all of it** (JSW-55): its triage, requests, plans and ideas' writes need no seat taken (it shares the seat with the
+user) and are recorded as its own (`lead-3 for admin`), so it has no reason left for `manage.py`, which checks no
+rights and records a free-text `--by`. Another session (a manager, an executor's run) adds items and relays answers
+with `jsw`, and is refused the planning writes: those it leaves to the lead or the user.
 
 ```bash
 manage.py backlog add --project <slug> --title T --by "<session label>" [--what W | --what-file F] [--why W | --why-file F] \

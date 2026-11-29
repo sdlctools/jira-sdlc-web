@@ -1,37 +1,61 @@
-"""One actor model (JSW-41, A0a): who is calling, and what it may do.
+"""One actor model (JSW-41, A0a; JSW-55): who is calling, and what it may do.
 
 A request's **actor** is a staff session (the human's login), an **agent** (a bearer token from ``core.agents``), or
 nobody. Every write endpoint asks one function, ``actor_allows(request, scope, issue)``, which answers None (go on) or
 a 403 with the reason: ``{"error": "manager-2 has no merge scope"}``. ``actor_name(request)`` is the ``by`` /
 ``requested_by`` every row and event records: the staff user's name, or ``manager-2 for admin``, never free text.
 
-**A staff session may do everything it may today**, with one exception it chooses: while a lead agent holds the
-lead seat, the user's own requests and assigner (``plan``) are refused until they take the seat back (Settings → Agents); an
-issue's review edit, the backlog's items and the ideas stay theirs. **An agent only
-what its scopes allow**, and an issue-scoped action only on its lane's issues (no lane = any issue):
+**A staff session may do everything**: it is never refused here, whoever else is live. **An agent only what its
+scopes allow**, and an issue-scoped action only on its lane's issues (no lane = any issue):
 
 | scope | lets an agent | issue-scoped |
 | -- | -- | -- |
 | ``read`` | the reads: open to anyone from loopback; off loopback (a station's LAN bind, JSW-45) only with a live token or a staff session (``core.front_door``) | |
 | ``run`` | queue the executor or the reviewer, a revision, cancel a run; the merge-conflict card's agent and review | yes |
-| ``answer`` | answer an executor's or a reviewer's question card (``RunAsk.kind == "question"``); record the user's own answer to an idea's question (JSW-52), sent as ``relayed: true`` | yes (an idea's question has no issue) |
+| ``answer`` | answer an executor's or a reviewer's question card (``RunAsk.kind == "question"``) as itself; record the user's own answer, sent as ``relayed: true`` (the ``relay`` action below) | yes (an idea's question has no issue) |
 | ``sync`` | read again now: the instances, the resources, a statuscheck, an instance's conflicts | the conflicts' |
 | ``command`` | an instance's start, stop and teardown (not wipe) | yes |
-| ``plan`` | the backlog's triage and requests, the ideas' writes (JSW-52: add, edit, status, promote, ask and withdraw a question), an issue's review edits, the assigner and its question cards, taking the lead seat: **the lead seat's holder only** | the review's |
+| ``plan`` | the backlog's triage and requests, the ideas' writes (JSW-52: add, edit, status, promote, ask and withdraw a question), an issue's review edits, the assigner and its question cards: **the lead conversation's only** | the review's |
 | ``merge`` | merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/``, under the project's setting; the Merge button's landing stays the user's | yes |
 
-**Granted, never standing** (``GRANTED``): ``done`` and ``wipe`` (wipe also needs ``command``), only with the user's
-grant for the issue (``core.grants``: the issue's, else the project's). **Never an agent's, whatever its scopes**
-(``USER_ONLY``): approving an issue, answering a permission card, the Merge button's landing (an agent's merge is by
-policy), the merge screen, grants,
-tool rules, worker and credential profiles, prices, onboarding (its runs' question cards included), and agent sessions
-themselves.
+**The lead conversation shares the seat with the user** (JSW-55, ``core.agents``): the one live lead conversation
+plans (``plan``) with nothing to take, and the user is never refused while it is live. The seat's exclusivity only
+stops a second lead: a manager (``plan`` is never a manager's), or a lead token that isn't the live lead
+conversation's. A lead has every scope and no lane.
 
-A lead session without the seat acts as a manager with no lane. **A station session** (JSW-45: what a hub reads this
-station with) holds ``read`` and ``sync`` at most, has no lane, never takes the lead seat, and is refused every other
-scope here too, whatever its row says (``STATION_SCOPES``). Bearer tokens are checked on every endpoint (the default
-authentication class): an unknown, revoked or expired one is a 401, ``{"error": reason}``; off loopback, the front
-door (``core.front_door``) refuses a request without one (or a staff session) before any view runs.
+**Relaying the user's own words** (``relay``, asked with ``relayed: true``) is the ``answer`` scope, for any agent: an
+idea's question (JSW-52), and an executor's or a reviewer's question card (JSW-55), recorded as the user's answer and
+who relayed it (``admin (relayed by lead-3)``). It is not answering as the agent, so no away box gates it.
+
+**Granted, never standing** (``GRANTED``): ``done`` and ``wipe`` (wipe also needs ``command``), only with the user's
+grant for the issue (``core.grants``: the issue's, else the project's; a deny there wins over everything below).
+
+**Away mode** (``core.agents.AWAY_BOXES``): what the user lets the live lead do while they are away, a box each, read
+from the lead's row on every check and in force only while its switch is on, its end not passed and the box ticked.
+One rule per box, each refusal naming the box:
+
+| box | the action asked here | without the box, the lead |
+| -- | -- | -- |
+| Merge by policy | ``merge`` (then the project's setting and ``core.merge_policy``'s conditions decide, as for any agent) | is refused, whatever the project's setting |
+| Done | ``done`` | needs the user's ``done`` grant for the issue, as any agent |
+| Wipe | ``wipe`` | needs the user's ``wipe`` grant for the issue, as any agent |
+| Approve an issue | ``approve`` | is refused: the user's |
+| Answer question cards | ``answer`` on an executor's or a reviewer's card, as the lead | relays the user's own answer (``relay``) |
+| Answer permission cards | ``permission``: this call only, never a rule for the run or the project | is refused: the user's |
+
+A manager's ``answer`` and ``merge`` are its session's scopes, chosen when it was made: the boxes are the lead's.
+Each use of a box emits ``agent.away_used`` (``actor_allows``). **Never an agent's, whatever its scopes or the boxes**
+(``USER_ONLY``): the Merge button's landing (an agent's merge is by policy), the merge screen, grants, away mode and
+its boxes, lead conversations and agent sessions, tool rules, worker and credential profiles, prices, onboarding (its
+runs' question cards included) and every other setting; and for every agent but the lead under its box, approving an
+issue and answering a permission card.
+
+**A station session** (JSW-45: what a hub reads this station with) holds ``read`` and ``sync`` at most, has no lane,
+is never the lead, and is refused every other scope here too, whatever its row says (``STATION_SCOPES``). Bearer
+tokens are checked on every endpoint (the default authentication class): an unknown, revoked or expired one, one
+handed over, or one sent from a conversation it isn't bound to (``X-Jsw-Conversation``, ``core.agents``) is a 401,
+``{"error": reason}``; off loopback, the front door (``core.front_door``) refuses a request without one (or a staff
+session) before any view runs.
 """
 
 from __future__ import annotations
@@ -49,7 +73,10 @@ from .models import AgentSession
 SCOPES = ("read", "run", "answer", "sync", "command", "plan", "merge")
 # Granted per issue by the user (core.grants), never standing; the value is the scope it needs as well.
 GRANTED = {"done": "", "wipe": "command"}
-# The user's, whatever an agent's scopes: what each refusal says the agent can't do.
+# Recording the user's own words (``relayed: true``): the scope it needs.
+RELAYED = {"relay": "answer"}
+# The user's, whatever an agent's scopes: what each refusal says the agent can't do. ``approve`` and ``permission``
+# are the live lead's too, under its away box (``agents.AWAY_BOXES``); the rest are never grantable.
 USER_ONLY = {
     "approve": "approve an issue",
     "permission": "answer a permission card",
@@ -82,8 +109,7 @@ class AgentUser:
         return self.get_username()
 
 
-def name_of(session: AgentSession) -> str:
-    return f"{session.label} for {session.user.get_username()}"[:40]
+name_of = agents.name_of
 
 
 class AgentTokenAuthentication(BaseAuthentication):
@@ -105,7 +131,8 @@ class AgentTokenAuthentication(BaseAuthentication):
         except UnicodeDecodeError:
             raise exceptions.AuthenticationFailed("unknown agent token") from None
         try:
-            session = agents.session_for_token(token, call=f"{request.method} {request.path}")
+            session = agents.session_for_token(token, call=f"{request.method} {request.path}",
+                                               conversation=agents.conversation_of(request))
         except agents.TokenRefused as exc:
             raise exceptions.AuthenticationFailed(str(exc)) from None
         return AgentUser(session), session
@@ -174,59 +201,83 @@ def actor_name(request) -> str:
 
 
 def _lane_refusal(session: AgentSession, issue) -> str:
-    # A lead has no lane (with the seat or without: then it acts as a manager with no lane).
-    if issue is None or session.role == "lead" or not session.lane:
+    if issue is None or session.role == "lead" or not session.lane:  # a lead has no lane
         return ""
     if issue not in session.lane:
         return f"{issue or 'this'} isn't in {session.label}'s lane ({', '.join(session.lane)})"
     return ""
 
 
-def _seat_refusal(actor: Actor) -> str:
-    holder = agents.seat_holder()
-    if actor.agent:
-        if holder is None or holder.pk != actor.session.pk:
-            return f"the lead seat is {holder.label if holder else 'the user'}'s"
+def _lead_refusal(session: AgentSession) -> str:
+    """Why this lead session isn't the lead ("" when it is the live lead conversation)."""
+    lead = agents.live_lead()
+    if lead is not None and lead.pk == session.pk:
         return ""
-    if holder is not None:
-        return f"the lead seat is {holder.label}'s: take it back on Settings → Agents"
-    return ""
+    if lead is None:
+        return f"{session.label} isn't the live lead conversation: there is none (the Lead view makes one)"
+    return (f"{session.label} isn't the lead: the lead conversation is {lead.label} (conversation "
+            f"{lead.conversation_id})")
 
 
-def refusal(actor: Actor, scope: str, issue: str | None = None, project=None, *, seat: bool = True) -> str:
-    """Why ``actor`` may not do ``scope`` (on ``issue``: "" for a thing without one), or "" when it may. ``seat``
-    False: a ``plan`` action the lead seat doesn't take from a staff session (an issue's review edit, an item's
-    triage); an agent still needs ``plan`` and the seat for it."""
-    if scope not in SCOPES and scope not in GRANTED and scope not in USER_ONLY:
+def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, str]:
+    """``(why not, the away box that let it through)``: at most one of the two is set."""
+    if scope not in SCOPES and scope not in GRANTED and scope not in USER_ONLY and scope not in RELAYED:
         raise ValueError(f"unknown scope {scope}")
     if actor.kind == "none":
-        return "staff session required"
+        return "staff session required", ""
     if actor.kind == "staff":
-        return _seat_refusal(actor) if scope == "plan" and seat else ""
+        return "", ""
     session = actor.session
+    lead = session.role == "lead"
     if scope in USER_ONLY:
-        return f"{session.label} can't {USER_ONLY[scope]}: that is the user's"
+        if not (lead and scope in agents.AWAY_BOXES):
+            return f"{session.label} can't {USER_ONLY[scope]}: that is the user's", ""
+        if reason := _lead_refusal(session) or agents.away_refusal(session, scope):
+            return reason, ""
+        return "", scope
     if session.role == "station" and scope not in agents.STATION_SCOPES:
-        return f"{session.label} is a station: it reads ({', '.join(agents.STATION_SCOPES)}), never {scope}"
+        return (f"{session.label} is a station: it reads ({', '.join(agents.STATION_SCOPES)}), never "
+                f"{RELAYED.get(scope, scope)}"), ""
     if scope in GRANTED:
         needed = GRANTED[scope]
         if needed and needed not in session.scopes:
-            return f"{session.label} has no {needed} scope"
+            return f"{session.label} has no {needed} scope", ""
         if reason := _lane_refusal(session, issue):
-            return reason
+            return reason, ""
         from . import grants
 
-        if project is None or not issue or grants.allows(project, scope, issue) is None:
-            return f"{session.label} can't {scope} {issue or 'this'}: that needs the user's {scope} grant for it"
-        return ""
-    if scope not in session.scopes:
-        return f"{session.label} has no {scope} scope"
+        found = grants.resolve(project, scope, issue) if project is not None and issue else None
+        if found is not None and found.allow:
+            return "", ""
+        needs = f"{session.label} can't {scope} {issue or 'this'}: that needs the user's {scope} grant for it"
+        if found is not None:  # a deny, the issue's or the project's: it wins over the away box
+            return needs, ""
+        if not lead:
+            return needs, ""
+        if reason := _lead_refusal(session):
+            return reason, ""
+        if agents.away_refusal(session, scope):
+            title = agents.AWAY_BOXES[scope][0]
+            return f"{needs}, or away mode's \"{title}\" box in force (the user's, in the Lead view)", ""
+        return "", scope
+    needed = RELAYED.get(scope, scope)
+    if needed not in session.scopes:
+        return f"{session.label} has no {needed} scope", ""
     if scope == "plan":
-        if session.role != "lead":
-            return f"{session.label} is a manager: plan is the lead seat's"
-        if reason := _seat_refusal(actor):
-            return reason
-    return _lane_refusal(session, issue)
+        if not lead:
+            return f"{session.label} is a {session.role}: plan is the lead conversation's", ""
+        return _lead_refusal(session), ""
+    if lead and scope in agents.AWAY_BOXES:  # merge, and a question card answered as the lead
+        if reason := _lead_refusal(session) or agents.away_refusal(session, scope):
+            return reason, ""
+        return "", scope
+    return _lane_refusal(session, issue), ""
+
+
+def refusal(actor: Actor, scope: str, issue: str | None = None, project=None) -> str:
+    """Why ``actor`` may not do ``scope`` (on ``issue``: "" for a thing without one), or "" when it may: the module's
+    tables. ``project`` is needed for the granted scopes (``done``, ``wipe``)."""
+    return _check(actor, scope, issue, project)[0]
 
 
 def signed_in(request) -> Response | None:
@@ -234,8 +285,13 @@ def signed_in(request) -> Response | None:
     return Response({"error": "staff session required"}, status=403) if actor_of(request).kind == "none" else None
 
 
-def actor_allows(request, scope: str, issue: str | None = None, *, project=None, seat: bool = True) -> Response | None:
-    """None when the request's actor may do ``scope`` (on ``issue``), else the 403 that says why. ``project`` is
-    needed for the granted scopes (``done``, ``wipe``); ``seat`` as ``refusal``'s."""
-    reason = refusal(actor_of(request), scope, issue, project, seat=seat)
-    return Response({"error": reason}, status=403) if reason else None
+def actor_allows(request, scope: str, issue: str | None = None, *, project=None) -> Response | None:
+    """None when the request's actor may do ``scope`` (on ``issue``), else the 403 that says why. A lead let through by
+    an away box has the use recorded (``agent.away_used``): call this once, where the action is about to happen."""
+    actor = actor_of(request)
+    reason, box = _check(actor, scope, issue, project)
+    if reason:
+        return Response({"error": reason}, status=403)
+    if box:
+        agents.note_away_use(actor.session, box, issue, f"{request.method} {request.path}")
+    return None

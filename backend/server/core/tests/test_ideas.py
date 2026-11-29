@@ -10,7 +10,7 @@ from rest_framework.test import APIClient
 
 from core import ideas
 from core.models import BacklogItem, Conversation, Event, Idea, IdeaQuestion, Project
-from core.tests.test_agents import SEAT, client, token_for
+from core.tests.test_agents import client, lead_for, token_for
 from core.tests.test_backlog import ITEM_DETAIL_KEYS, member  # noqa: F401 - fixtures
 from core.tests.test_setup_runs import project, staff  # noqa: F401 - fixtures
 from core.tests.test_stations import station_token
@@ -291,25 +291,31 @@ def test_nobody_signed_in_and_a_member_who_isnt_staff_are_refused_every_write(pr
 
 
 @pytest.mark.django_db
-def test_plan_is_the_lead_seats_for_an_agent_and_every_staff_sessions_even_while_a_lead_holds_it(project, staff):  # noqa: F811
+def test_plan_is_the_lead_conversations_and_every_staff_sessions_with_no_seat_to_take(project, staff):  # noqa: F811
     manager, _ = token_for("manager", scopes=("read", "run", "answer"), label="manager-2")
     r = client(manager).post(IDEAS, {"title": "x"}, format="json")
     assert (r.status_code, r.json()) == (403, {"error": "manager-2 has no plan scope"})
-    lead, _ = token_for("lead", scopes=("read", "plan", "answer"), label="lead-1")
-    r = client(lead).post(IDEAS, {"title": "x"}, format="json")
-    assert (r.status_code, r.json()) == (403, {"error": "the lead seat is the user's"})
-    assert client(lead).post(SEAT, format="json").status_code == 200
-    made = client(lead).post(IDEAS, {"title": "From the lead"}, format="json")
+    # The live lead conversation writes ideas as itself (JSW-55): it shares the seat with the user.
+    lead, _ = lead_for(label="lead-1")
+    made = lead.post(IDEAS, {"title": "From the lead"}, format="json")
     assert made.status_code == 201, made.json()
     assert (made.json()["source"], made.json()["by"], made.json()["added_by_user"]) == ("lead", "lead-1 for s", "")
     a = made.json()["id"]
-    assert client(lead).post(f"{IDEAS}{a}/questions/", {"text": "Q?"}, format="json").status_code == 201
-    promoted = client(lead).post(f"{IDEAS}{a}/promote/", {"items": [{"title": "I"}]}, format="json")
+    assert lead.patch(f"{IDEAS}{a}/", {"words": "the user's words"}, format="json").status_code == 200
+    assert lead.post(f"{IDEAS}{a}/status/", {"status": "exploring"}, format="json").status_code == 200
+    asked = lead.post(f"{IDEAS}{a}/questions/", {"text": "Q?"}, format="json")
+    assert asked.status_code == 201
+    assert [payload["by"] for _, payload in events(a)] == ["lead-1 for s"] * 4
+    # The user's own answer, relayed by the lead with the user present: no away box is asked.
+    r = lead.post(f"{IDEAS}{a}/questions/1/answer/", {"answer": "Yes.", "relayed": True}, format="json")
+    assert (r.status_code, r.json()["answered_by"], r.json()["relayed"]) == (200, "lead-1 for s", True)
+    lead.post(f"{IDEAS}{a}/questions/", {"text": "Q2?"}, format="json")
+    promoted = lead.post(f"{IDEAS}{a}/promote/", {"items": [{"title": "I"}]}, format="json")
     assert promoted.status_code == 201
     assert BacklogItem.objects.get(idea_id=a).source == "lead"
-    # The staff session still writes ideas while the lead holds the seat (plan without the seat, as triage).
+    # The staff session writes ideas too while its lead is live: it is never refused.
     assert new_idea(staff, "The user's")["by"] == "s"
-    assert staff.post(f"{IDEAS}{a}/questions/1/withdraw/", {}, format="json").status_code == 200
+    assert staff.post(f"{IDEAS}{a}/questions/2/withdraw/", {}, format="json").status_code == 200
 
 
 @pytest.mark.django_db

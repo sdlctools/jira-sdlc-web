@@ -59,9 +59,9 @@ pipelines.
    agent session's bearer token (`core/agents.py`: a start code from Settings →
    Agents, single use and ten minutes, traded at `POST agent/exchange/`; only
    sha256s kept). Every write asks `core.actors.actor_allows(request, scope,
-   issue)`: staff may do what it always could; an agent only its scopes
+   issue)`: staff may do everything, and is never refused; an agent only its scopes
    (`read`, `run`, `answer` on an issue run's question cards, `sync`,
-   `command`, `plan` for the lead seat's holder, which an assigner's
+   `command`, `plan` for the lead conversation, which an assigner's
    question cards need too, `merge`), a manager only on its lane's issues
    (a run without an issue is never "any issue"), `done` and `wipe`
    only with the user's grant, and never an issue's approval, a permission
@@ -69,8 +69,21 @@ pipelines.
    on every row and event is `actor_name(request)`: `manager-2 for admin`. A
    revoked or expired token is a 401 on any endpoint. A third role, **station**
    (JSW-45), is what a hub reads this station with: `read` and `sync` only, no
-   lane, never the lead seat, and `actors.refusal` refuses it every other scope
+   lane, never the lead, and `actors.refusal` refuses it every other scope
    whatever its row holds.
+   **The lead is one conversation** (JSW-55): made in Settings → Lead, started
+   with `claude "/jira-sdlc:lead <code>"`, and bound to that Claude Code
+   conversation's id (`jsw` sends it on every call as `X-Jsw-Conversation`; its
+   token from another conversation, or from none, is a 401 that names the bound
+   one). One is live at a time: binding a new one ends the previous (the
+   handover); it has no expiry. It shares the seat with the user: its `plan`
+   writes need nothing taken, and the user is never refused. **Away mode** is
+   the user's grant to it, a switch and a box per action (merge by policy, Done,
+   wipe, approve an issue, answer question cards, answer permission cards) with
+   an optional end, kept on the lead's row and read there by `actors.refusal`
+   on every check, shown by `GET agent/me/`, never taken from the lead's
+   memory. With the user present the lead relays their own answer to a card
+   (`relayed: true`).
 
 ## 3. Lineage: what comes from where
 
@@ -123,7 +136,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
 | `QaSetting` | one row: `enabled` (this station runs QA: Chrome with Claude in Chrome), `profile` (its QA runs' when the project's `qa` role has none; none = Sonnet), `updated_by` | this station's QA (JSW-51, §6 *QA*), Settings → QA |
 | `ModelPrice`, `CostSetting` | `model`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output` (per MTok), `updated_by`; one row: `window_k_usd` (K), `resume_short_max_tokens`, `resume_long_max_tokens` (the badge's session sizes) | the prices that make a run's tokens API-equivalent dollars, and K, dollars per 1% of the 5-hour window (JSW-38, §6 *Costs*) |
-| `AgentSession`, `LeadSeat` | `label`, `role` (`lead` / `manager` / `station`), `lane` (issue keys), `scopes`, `user` (whom it acts for), `expires_at`, `code_hash` / `code_expires_at` / `exchanged_at`, `token_hash`, `revoked_at` / `revoked_by`, `last_call_at` / `last_call`; one row: `session` (null = the user's), `taken_by`, `taken_at` | a coding assistant's identity and what it may do (JSW-41, §2 principle 7); the lead seat says who may plan |
+| `AgentSession`, `LeadSeat` | `label`, `role` (`lead` / `manager` / `station`), `lane` (issue keys), `scopes`, `user` (whom it acts for), `expires_at` (null: a lead conversation has none), `code_hash` / `code_expires_at` / `exchanged_at`, `token_hash`, `revoked_at` / `revoked_by` / `ended_how` (`revoked`, `handover`), `last_call_at` / `last_call`, `conversation_id` (the Claude Code conversation it is bound to, JSW-55), a lead's `previous` and its away grant (`away_on`, `away_boxes`, `away_until`, `away_set_by` / `away_set_at`); one row: `session` (the live lead conversation; null = the user plans alone), `taken_by`, `taken_at` | a coding assistant's identity and what it may do (JSW-41, §2 principle 7); the lead conversation, which shares the seat with the user, and what the user lets it do while away (JSW-55) |
 | `Station` | `name`, `kind` (`pc`; `cluster` and `service` listed, not offered), `url` (its entry point), `paired_at`, `session_label`, `token_expires_at`, `checked_at`, `last_seen_at`, `health`, `api_version` / `events_version`, `refusal`, `live_runs`; N1: `web_url`, `cursor`, `pulled_at`, `pull_error`, `pull_stopped`, `stale_since` | a station this hub reads (JSW-45, [stations.md](stations.md)); its token is in a `0600` file, never here |
 | `StationEvent`, `StationRun` | `station`, `origin_id` (unique together); an event's `type`, `subject_type`/`subject_id`, `issue_key`, `project_slug`, `payload`, `created`; a run's `kind`, `issue_key`(`s`), `status`, `outcome`, `profile`, `model`, `cost_usd` / `own_cost_usd`, `report`, `prs`, `asks`, `waiting`, its times, `copied_at`, `project` (this hub's, if any) | a station's work, copied read only (JSW-46): written by `core/station_sync.py` alone, never edited elsewhere |
 | `Grant` | `project`, `scope` (`resolve-conflicts`, `done`, `wipe`, `merge`, `qa`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `value` (`merge`'s policy, JSW-44; `qa`'s `reported` / `required`, JSW-51), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |

@@ -104,7 +104,7 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 | `setup_run.limit_stopped` | Run | as `run.limit_stopped` |
 | `setup_run.cancelled` | Run | as `run.cancelled` |
 | `ask.created` | RunAsk | `run` (its run's id), `kind` (`question` / `permission`), `tool_name` |
-| `ask.answered` | RunAsk | `run`, `kind`, `status` (`answered` / `allowed` / `denied` / `expired`), `by` (who, or why it expired); `scope` and `rule` when the answer allowed a tool rule; `rule` when a rule allowed it without a card |
+| `ask.answered` | RunAsk | `run`, `kind`, `status` (`answered` / `allowed` / `denied` / `expired`), `by` (who, or why it expired); `scope` and `rule` when the answer allowed a tool rule; `rule` when a rule allowed it without a card; `relayed` (true) when an agent recorded the user's own answer to a question card (JSW-55: `by` is then `admin (relayed by lead-3)`) |
 
 ### Instances, their ops, landings and merge conflicts
 
@@ -205,14 +205,22 @@ belongs to the idea's project.
 | `idea.question_answered` | Idea | `by`, `idea`, `question`, `relayed` (a session recorded the user's answer) |
 | `idea.question_withdrawn` | Idea | `by`, `idea`, `question`; `reason` when one was given |
 
-### Agents' identity (JSW-41)
+### Agents' identity (JSW-41), the lead conversation and away mode (JSW-55)
+
+None carries a start code or a token. `conversation` is a Claude Code conversation's id (not a secret).
 
 | type | subject | payload |
 | -- | -- | -- |
-| `agent.session_created` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its user), `by` |
-| `agent.session_started` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its start code was exchanged for its token) |
+| `agent.session_created` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its user), `by`. A lead conversation made in the Lead view is `role` `lead` |
+| `agent.session_started` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its start code was exchanged for its token), `conversation` (the conversation it is bound to from then on, `""` for none) |
 | `agent.session_revoked` | AgentSession | `label`, `role`, `lane`, `scopes`, `for`, `by` |
-| `agent.lead_seat_taken` | LeadSeat | `holder` (a session's label, or `user`), `session` (its id, or null), `by` |
+| `agent.lead_handed_over` | AgentSession | the lead that ended, because a new lead conversation was bound: `label`, `role`, `lane`, `scopes`, `for`, `conversation` (its own), `to` (the new lead's label), `to_session` (its id), `to_conversation`, `by` (the new lead's name) |
+| `agent.lead_seat_taken` | LeadSeat | who shares the seat with the user now: `holder` (the live lead's label, or `user`: none, after a revoke), `session` (its id, or null), `by`; `conversation` with a lead |
+| `agent.away_on` | AgentSession | the live lead's away mode was switched on: `label`, `role`, `lane`, `scopes`, `for`, `boxes` (the boxes ticked: `merge`, `done`, `wipe`, `approve`, `answer`, `permission`), `until` (its end, or null), `by` |
+| `agent.away_off` | AgentSession | switched off: the same keys, and `reason` (`switched off`); or the lead ended with it on: `label`, `role`, `lane`, `scopes`, `for`, `by`, `reason` (`handover`, `revoked`) |
+| `agent.away_changed` | AgentSession | a box or the end changed: the keys of `agent.away_on`, and `added`, `removed` (boxes) |
+| `agent.away_expired` | AgentSession | its `until` passed (recorded within a minute; the boxes were inert from that moment): `label`, `role`, `lane`, `scopes`, `for`, `boxes`, `until` |
+| `agent.away_used` | AgentSession | the lead was let through by a box: `label`, `role`, `lane`, `scopes`, `for`, `box`, `key` (the issue, `""` for none), `call` (the request: method and path), `by`. What it asked for may still be refused by its own conditions (a merge by the project's policy) |
 
 ### Stations (JSW-45, on the hub)
 
