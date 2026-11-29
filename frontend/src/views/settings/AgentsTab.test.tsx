@@ -78,6 +78,26 @@ describe("Settings → Agents", () => {
     expect(screen.queryByDisplayValue("the-start-code")).not.toBeInTheDocument();
   });
 
+  it("creates a station session (JSW-45): read and sync only, no lane", async () => {
+    signIn(true);
+    vi.mocked(api.createAgentSession).mockResolvedValue({
+      session: session({ label: "station-1", role: "station", lane: [], scopes: ["read", "sync"], name: "station-1 for s", state: "waiting" }),
+      code: "the-station-code" });
+    const user = userEvent.setup();
+    renderApp("/settings/agents");
+    await user.click(await screen.findByTestId("agents-new"));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("combobox", { name: "Role" }));
+    await user.click(await screen.findByRole("option", { name: "Station (a hub's read)" }));
+    expect(screen.queryByTestId("agents-form-lane")).not.toBeInTheDocument();
+    for (const scope of ["run", "answer", "command", "plan", "merge"]) expect(screen.getByTestId(`agents-form-scope-${scope}`)).toBeDisabled();
+    expect(screen.getByTestId("agents-form-scope-read")).toBeChecked();
+    expect(screen.getByTestId("agents-form-scope-sync")).toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Create the start code" }));
+    expect(api.createAgentSession).toHaveBeenCalledWith({ role: "station", label: undefined, lane: [], scopes: ["read", "sync"], expires_hours: 12 });
+    expect(await screen.findByTestId("agents-code")).toHaveTextContent("station-1 for s");
+  });
+
   it("revokes a session and takes the seat back for the user", async () => {
     signIn(true);
     vi.mocked(api.revokeAgentSession).mockResolvedValue({ session: session({ state: "revoked" }), seat: payload().seat });

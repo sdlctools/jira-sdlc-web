@@ -32,6 +32,11 @@ cd backend/server && $PWD/../../venv/bin/python manage.py import_viewer <viewer 
 
 Ports and the instance subnet are in `stack.d/resources.conf`.
 
+Everything listens on loopback. A machine a hub reads as a **station** (JSW-45) opts in to one more listener, the API
+on its LAN address (`JSW_LAN_BIND` in its `backend/.env.local`); off loopback every request then needs a token or a
+staff session. The firewall rule limiting that port to the hub is yours to add (e.g.
+`sudo ufw allow from <hub> to any port 8590 proto tcp`): [docs/stations.md](docs/stations.md).
+
 Four Dagster schedules keep the data current (git, Jira, Jira full nightly, conversations), on
 from the start; see `docs/architecture.md` → *The syncs*. A sensor (`setup_queue`) runs the Setup
 tab's statuschecks and a newly registered project's first sync (§8). Jira is read through the jira-sdlc

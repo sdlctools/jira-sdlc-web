@@ -26,12 +26,13 @@ beforeEach(() => {
   });
 });
 
-/** JSW-37 added Credential profiles, JSW-38 Prices and JSW-41 Agents to the same tab list: none may drop another. */
+/** JSW-37 added Credential profiles, JSW-38 Prices, JSW-41 Agents and JSW-45 Stations to the same tab list: none may drop
+ * another. */
 describe("Settings tabs", () => {
   it("lists every tab, credential profiles, prices and agents, in order", async () => {
     renderApp("/settings/appearance");
     const tabs = within(await screen.findByTestId("settings-tabs")).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Appearance", "Worker profiles", "Credential profiles", "Prices", "Agents"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Appearance", "Worker profiles", "Credential profiles", "Prices", "Agents", "Stations"]);
   });
 
   it.each([

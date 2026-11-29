@@ -12,7 +12,7 @@ what its scopes allow**, and an issue-scoped action only on its lane's issues (n
 
 | scope | lets an agent | issue-scoped |
 | -- | -- | -- |
-| ``read`` | the reads (open to anyone today, as the stack binds to 127.0.0.1) | |
+| ``read`` | the reads: open to anyone from loopback; off loopback (a station's LAN bind, JSW-45) only with a live token or a staff session (``core.front_door``) | |
 | ``run`` | queue the executor or the reviewer, a revision, cancel a run; the merge-conflict card's agent and review | yes |
 | ``answer`` | answer an executor's or a reviewer's question card (``RunAsk.kind == "question"``) | yes |
 | ``sync`` | read again now: the instances, the resources, a statuscheck, an instance's conflicts | the conflicts' |
@@ -27,8 +27,11 @@ policy), the merge screen, grants,
 tool rules, worker and credential profiles, prices, onboarding (its runs' question cards included), and agent sessions
 themselves.
 
-A lead session without the seat acts as a manager with no lane. Bearer tokens are checked on every endpoint (the
-default authentication class): an unknown, revoked or expired one is a 401, ``{"error": reason}``.
+A lead session without the seat acts as a manager with no lane. **A station session** (JSW-45: what a hub reads this
+station with) holds ``read`` and ``sync`` at most, has no lane, never takes the lead seat, and is refused every other
+scope here too, whatever its row says (``STATION_SCOPES``). Bearer tokens are checked on every endpoint (the default
+authentication class): an unknown, revoked or expired one is a 401, ``{"error": reason}``; off loopback, the front
+door (``core.front_door``) refuses a request without one (or a staff session) before any view runs.
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ from rest_framework import exceptions
 from rest_framework.authentication import BaseAuthentication, SessionAuthentication, get_authorization_header
 from rest_framework.response import Response
 
-from . import agents
+from . import agents, front_door
 from .models import AgentSession
 
 SCOPES = ("read", "run", "answer", "sync", "command", "plan", "merge")
@@ -93,6 +96,10 @@ class AgentTokenAuthentication(BaseAuthentication):
             return None
         if len(header) != 2:
             raise exceptions.AuthenticationFailed("Authorization: Bearer <token>, one token")
+        # Checked (and its call recorded) already at the front door (off loopback, JSW-45): the same token.
+        checked = getattr(getattr(request, "_request", request), front_door.SESSION_ATTR, None)
+        if checked is not None:
+            return AgentUser(checked), checked
         try:
             token = header[1].decode("ascii")
         except UnicodeDecodeError:
@@ -199,6 +206,8 @@ def refusal(actor: Actor, scope: str, issue: str | None = None, project=None, *,
     session = actor.session
     if scope in USER_ONLY:
         return f"{session.label} can't {USER_ONLY[scope]}: that is the user's"
+    if session.role == "station" and scope not in agents.STATION_SCOPES:
+        return f"{session.label} is a station: it reads ({', '.join(agents.STATION_SCOPES)}), never {scope}"
     if scope in GRANTED:
         needed = GRANTED[scope]
         if needed and needed not in session.scopes:

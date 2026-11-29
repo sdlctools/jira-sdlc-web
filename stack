@@ -18,7 +18,15 @@
 #                                      venv, the frontend's node_modules and the transcript copies
 #                                      from the main checkout)
 #   ./stack restart <api|dagster|frontend|all> [--instance N]
-#   ./stack logs <api|dagster|frontend|postgres> [--instance N]
+#   ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]
+#
+# A station's LAN bind (JSW-45, the main checkout only, off by default): JSW_LAN_BIND=<one of this
+# machine's addresses> in backend/.env.local makes the API also listen there, as a second runserver
+# of the same code at the same port (the service api-lan: started, stopped and restarted with the
+# api). Off loopback every request needs a token or a staff session (core/front_door.py). Instances,
+# the frontend, Dagster and Postgres stay on loopback. start refuses an address that isn't the
+# machine's own (or is loopback or a wildcard); status says whether it is on, and where. The
+# firewall rule that limits the port to the hub is the user's: docs/stations.md.
 #
 # An instance's addresses (JSW-30, stack.d/README.md): its services bind 127.0.0.1 at
 # PORT_BASE + (N - INSTANCE_MIN) * PORTS_PER_INSTANCE + 0 (api), 1 (dagster), 2 (frontend), and
@@ -60,10 +68,14 @@ PYTHON_VERSION=3.14
 HEALTH_PATH=/status/health/
 
 usage() {
-  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all>|logs <api|dagster|frontend|postgres>> [--instance N]"
+  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all>|logs <api|api-lan|dagster|frontend|postgres>> [--instance N]"
 }
 
-svc_port() { case $1 in api) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
+svc_port() { case $1 in api | api-lan) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
+# the address a service binds: the LAN listener's own, every other one's $BIND
+svc_bind() { if [ "$1" = api-lan ]; then echo "$LAN"; else echo "$BIND"; fi; }
+# the services this start runs: the LAN listener after the api, when it is on
+services() { if [ -n "$LAN" ]; then echo "api api-lan dagster frontend"; else echo "$SERVICES"; fi; }
 
 # --- the two modes: where things are --------------------------------------------------------------
 
@@ -73,6 +85,7 @@ use_main() {
   unset JSW_INSTANCE
   RUN="$ROOT/logs/stack" LOGS="$ROOT/logs/stack"
   ENV_FILE="$BACKEND/.env.local"
+  LAN=$(env_get JSW_LAN_BIND)   # the station's LAN bind (JSW-45): empty = off
   DAGSTER_HOME_DIR="$ROOT/pipeline/.dagster_home"
   PY="$ROOT/venv/bin/python"   # absolute: Python 3.14 warns about relative venv paths
   DAGSTER_BIN="$ROOT/venv/bin/dagster"
@@ -99,7 +112,7 @@ use_instance() {
   octets=${BASH_REMATCH[1]}
   [[ ${PORT_BASE:-} =~ ^[0-9]+$ && ${PORTS_PER_INSTANCE:-} =~ ^[0-9]+$ ]] && [ "$PORTS_PER_INSTANCE" -ge 3 ] \
     || refuse "PORT_BASE and PORTS_PER_INSTANCE (3 or more) must be set in stack.d/resources.conf"
-  MODE=instance N=$n
+  MODE=instance N=$n LAN=""   # an instance never binds off loopback (JSW-45)
   # Postgres on the instance's network; the services on loopback, at its ports, named i<N>.localhost
   GATEWAY="$octets.$N.1" INSTANCE_SUBNET="$octets.$N.0/24" PG_IP="$octets.$N.20"
   first=$((PORT_BASE + (N - INSTANCE_MIN) * PORTS_PER_INSTANCE))
@@ -380,18 +393,20 @@ fail_dead_runs() {
 }
 
 start_svc() {
-  local name=$1 port; port=$(svc_port "$name")
+  local name=$1 port bind; port=$(svc_port "$name") bind=$(svc_bind "$name")
   if alive "$name"; then log "  $name: already running (pid $(pid_of "$name"))"; return 0; fi
-  if port_up "$BIND" "$port"; then
+  if port_up "$bind" "$port"; then
     if [ "$MODE" = main ]; then
-      log "  $name: $(warn "$BIND:$port is taken by pid $(port_pid "$BIND" "$port")"), not started by ./stack: stop it, then ./stack start"
+      log "  $name: $(warn "$bind:$port is taken by pid $(port_pid "$bind" "$port")"), not started by ./stack: stop it, then ./stack start"
       return 0
     fi
-    log "  $name: $BIND:$port is taken by pid $(port_pid "$BIND" "$port")"
+    log "  $name: $bind:$port is taken by pid $(port_pid "$bind" "$port")"
     return 1
   fi
   case $name in
     api) launch api "$SERVER" "$PY" manage.py runserver "$BIND:$API_PORT" ;;
+    # The same api on the LAN address (JSW-45): another runserver of the same code, at the same port.
+    api-lan) launch api-lan "$SERVER" "$PY" manage.py runserver "$(addr_port "$LAN" "$API_PORT")" ;;
     dagster)
       # pipeline/dagster.yaml is checked-in config: refresh the Dagster home's copy on every
       # start. Its Postgres settings come from the env file.
@@ -416,11 +431,17 @@ start_svc() {
   esac
 }
 
-start_services() { local s; for s in $SERVICES; do start_svc "$s"; done; }
+start_services() { local s; for s in $(services); do start_svc "$s"; done; }
+
+# ADDR:PORT, an IPv6 address in brackets
+addr_port() { if [[ $1 == *:* ]]; then echo "[$1]:$2"; else echo "$1:$2"; fi; }
 
 svc_url() {
   case $1 in
     api) echo "http://$HOST:$API_PORT$HEALTH_PATH 200" ;;
+    # From this machine to its own LAN address the call isn't from loopback: the front door answers 401
+    # without a token. Anything else (a 200: the door open) is not this listener working.
+    api-lan) echo "http://$(addr_port "$LAN" "$API_PORT")$HEALTH_PATH 401" ;;
     dagster) echo "http://$HOST:$DAGSTER_PORT/server_info any" ;;
     frontend) echo "http://$HOST:$FRONTEND_PORT/ 200" ;;
   esac
@@ -438,17 +459,36 @@ wait_svc() {
   wait_http "$name" "$url" "$want"
 }
 
-wait_services() { local s rc=0; for s in $SERVICES; do wait_svc "$s" || rc=1; done; return $rc; }
+wait_services() { local s rc=0; for s in $(services); do wait_svc "$s" || rc=1; done; return $rc; }
 
 # stop a service; in the main checkout, one started by hand is left alone
 stop_service() {
-  local name=$1 port; port=$(svc_port "$name")
-  if ! alive "$name" && [ "$MODE" = main ] && port_up "$BIND" "$port"; then
+  local name=$1 port bind; port=$(svc_port "$name") bind=$(svc_bind "$name")
+  # The LAN listener: off and not running, there is nothing to say (one left running is stopped, the bind off or not).
+  if [ "$name" = api-lan ] && [ -z "$LAN" ] && ! alive api-lan; then rm -f "$RUN/api-lan.pid"; return 0; fi
+  if ! alive "$name" && [ "$MODE" = main ] && port_up "$bind" "$port"; then
     rm -f "$RUN/$name.pid"
-    log "  $name: $(warn "runs outside ./stack") (pid $(port_pid "$BIND" "$port")): left alone"
+    log "  $name: $(warn "runs outside ./stack") (pid $(port_pid "$bind" "$port")): left alone"
     return 0
   fi
   stop_svc "$name"
+}
+
+# JSW_LAN_BIND (JSW-45): one of this machine's own addresses, never loopback or a wildcard.
+machine_addresses() {
+  { ip -o addr show 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }'; } || true
+  { hostname -I 2>/dev/null | tr ' ' '\n'; } || true
+}
+check_lan_bind() {
+  [[ $LAN =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ || $LAN =~ ^[0-9A-Fa-f:]+$ ]] \
+    || refuse "JSW_LAN_BIND in backend/.env.local must be an IP address (got '$LAN')"
+  case $LAN in
+    0.0.0.0 | :: | 127.* | ::1) refuse "JSW_LAN_BIND=$LAN: a LAN address of this machine, never a wildcard or loopback (the api is on loopback already)" ;;
+  esac
+  local own; own=$(machine_addresses | grep -v '^$' | sort -u)
+  grep -qxF "$LAN" <<<"$own" \
+    || refuse "JSW_LAN_BIND=$LAN isn't one of this machine's addresses ($(echo $own | tr ' ' ',')): fix backend/.env.local"
+  log "  on: the api also listens on $(addr_port "$LAN" "$API_PORT"); off loopback a token or a staff session (the firewall rule is yours: docs/stations.md)"
 }
 
 remove_network() {
@@ -504,6 +544,7 @@ start() {
   step "Create the Dagster database" make_dagster_db
   [ "$MODE" = main ] || step "Copy the main database" copy_main_db
   step "Migrate the database" migrate
+  [ -z "$LAN" ] || step "Check the LAN bind" check_lan_bind
   [ "$MODE" = main ] || step "Fail the copied live work" fail_copied_live
   [ "$MODE" = main ] || step "Create the UI-check staff user" ui_check_user
   step "Start the services" start_services
@@ -517,7 +558,7 @@ start() {
 
 stop() {
   local infra=$1 s
-  for s in frontend dagster api; do stop_service "$s"; done
+  for s in frontend dagster api-lan api; do stop_service "$s"; done
   if [ "$MODE" = instance ]; then
     step "Stop Postgres (data kept)" compose stop
   elif [ -n "$infra" ]; then
@@ -547,11 +588,15 @@ teardown() {
 restart() {
   local which=$1 s
   case $which in
-    api | dagster | frontend) ;;
-    all) which=$SERVICES ;;
+    api) if [ -n "$LAN" ] || alive api-lan; then which="api api-lan"; fi ;;  # the LAN listener with the api (JSW-45)
+    dagster | frontend) ;;
+    all) which=$(services) ;;
     *) log "usage: ./stack restart <api|dagster|frontend|all> [--instance N]"; return 2 ;;
   esac
   load_env
+  if [ -n "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then step "Check the LAN bind" check_lan_bind; fi
+  # The bind switched off since the start: its listener is stopped, not started again.
+  if [ -z "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then stop_service api-lan; which=${which/api-lan/}; fi
   for s in $which; do stop_service "$s"; done
   for s in $which; do step "Start $s" start_svc "$s"; done
   for s in $which; do step "Wait for $s" wait_svc "$s"; done
@@ -559,9 +604,9 @@ restart() {
 
 logs() {
   case ${1:-} in
-    api | dagster | frontend) tail -f "$LOGS/$1.log" ;;
+    api | api-lan | dagster | frontend) tail -f "$LOGS/$1.log" ;;
     postgres) compose logs -f ;;
-    *) log "usage: ./stack logs <api|dagster|frontend|postgres> [--instance N]"; return 2 ;;
+    *) log "usage: ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]"; return 2 ;;
   esac
 }
 
@@ -582,20 +627,20 @@ infra_lines() {
 
 # one service's line; returns 0 when it answers HTTP
 svc_line() {
-  local name=$1 port pid url want code
-  port=$(svc_port "$name")
+  local name=$1 port pid url want code bind
+  port=$(svc_port "$name") bind=$(svc_bind "$name")
   read -r url want <<<"$(svc_url "$name")"
   code=$(http_code "$url")
   local answers=1
   if { [ "$want" = any ] && [ -n "$code" ] && [ "$code" != 000 ]; } || [ "$code" = "$want" ]; then answers=0; fi
   if alive "$name"; then
     printf '  %-10s %s %s\n' "$name" "$( [ $answers = 0 ] && ok running || warn "running, no answer ($code)")" \
-      "$BIND:$port  pid $(pid_of "$name"), log $LOGS/$name.log"
-  elif port_up "$BIND" "$port"; then
-    pid=$(port_pid "$BIND" "$port")
-    printf '  %-10s %s %s\n' "$name" "$(warn "running, not by ./stack")" "$BIND:$port  pid ${pid:-?}: $(cmd_of "${pid:-0}")"
+      "$bind:$port  pid $(pid_of "$name"), log $LOGS/$name.log"
+  elif port_up "$bind" "$port"; then
+    pid=$(port_pid "$bind" "$port")
+    printf '  %-10s %s %s\n' "$name" "$(warn "running, not by ./stack")" "$bind:$port  pid ${pid:-?}: $(cmd_of "${pid:-0}")"
   else
-    printf '  %-10s %s %s\n' "$name" "$(bad stopped)" "$BIND:$port"
+    printf '  %-10s %s %s\n' "$name" "$(bad stopped)" "$bind:$port"
   fi
   return $answers
 }
@@ -610,7 +655,16 @@ status() {
   echo "$(b Infrastructure)"
   infra_lines
   echo "$(b Services)"
-  for s in $SERVICES; do svc_line "$s" || rc=1; done
+  for s in $(services); do svc_line "$s" || rc=1; done
+  if [ "$MODE" = main ]; then
+    echo "$(b "LAN bind") (JSW_LAN_BIND, JSW-45)"
+    if [ -n "$LAN" ]; then
+      echo "  $(ok on): the api also listens on $(addr_port "$LAN" "$API_PORT"), a token or a staff session off loopback"
+    else
+      echo "  off: the api listens on loopback only"
+      if alive api-lan; then echo "  $(warn "api-lan still runs") (pid $(pid_of api-lan)): ./stack restart api stops it"; fi
+    fi
+  fi
   if [ "$MODE" = main ]; then
     echo "$(b Code)"
     local branch head dirty
@@ -640,6 +694,7 @@ status() {
   echo "  admin     http://$HOST:$API_PORT/admin/"
   echo "  dagster   http://$HOST:$DAGSTER_PORT (Dagster UI)"
   echo "  frontend  http://$HOST:$FRONTEND_PORT"
+  [ -z "$LAN" ] || echo "  lan api   http://$(addr_port "$LAN" "$API_PORT")/api/v1/   (a token: Settings → Agents, a station session)"
   return $rc
 }
 

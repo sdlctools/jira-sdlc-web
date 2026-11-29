@@ -10,7 +10,7 @@ fails at the end if any project failed, so the Dagster UI shows it.
 | ``sync_jira`` | every 15 min | issues updated since the last sync (``core.jira_sync``) |
 | ``sync_jira_full`` | 03:30 daily | every issue; drops what Jira no longer has |
 | ``sync_conversations`` | every 15 min | new or grown Claude Code transcripts (``core.conversation_sync``), then the Muse Code store (``core.muse_sync``) |
-| ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``) |
+| ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``); beside it, the hub's stations checked (``core.stations.check_all``, JSW-45) |
 | ``liveness`` | every minute, skipped while one is still in progress | the lost runs, ops, checks and actions finished (``core.liveness.sweep``): work that died is cleaned up without anything new being queued |
 
 The liveness sweep is one of a kind like the syncs (``pipeline/dagster.yaml``), outside the skill
@@ -90,6 +90,17 @@ def sync_instances_all(context: OpExecutionContext) -> dict:
 
 
 @op
+def check_stations_all(context: OpExecutionContext) -> dict:
+    """The hub's stations (JSW-45): each one's handshake, health, token expiry and live runs, recorded on its row."""
+    django_env.setup()
+    from core.stations import check_all
+
+    results = check_all(by="schedule")
+    context.log.info(str(results))
+    return results
+
+
+@op
 def sweep_liveness_all(context: OpExecutionContext) -> dict:
     django_env.setup()
     from core.liveness import sweep
@@ -120,6 +131,7 @@ def sync_conversations():
 @job(tags={"jsw/kind": "sync-instances"})
 def sync_instances():
     sync_instances_all()
+    check_stations_all()
 
 
 @job(tags={"jsw/kind": "liveness"})
