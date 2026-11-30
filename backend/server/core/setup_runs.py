@@ -65,7 +65,8 @@ A run whose result is the API's 429 after a ``rejected`` rate-limit event ends `
 ``limit_stopped``, its window and reset time kept (``limit_window``, ``limit_resets_at``), and ``run.limit_stopped``
 emitted: an interruption, not a crash. ``queue_resume`` resumes its session with ``RESUME_NOTE`` (a revision,
 ``limit_resume``): at once when the reset has passed, else not before it (``not_before``: the sensor doesn't request
-the row earlier, and ``core.liveness`` counts its queued time from then). It holds its worktree while it waits, and a
+the row earlier, and ``core.liveness`` counts its queued time from then), or until a later run proves the window
+reopened (``core.jobs.release_window_waits``, JSW-64). It holds its worktree while it waits, and a
 cancel cancels it like any queued run.
 """
 
