@@ -39,7 +39,7 @@ from . import recap as recaps
 from .events import emit
 from .models import AgentSession, Conversation, LeadHandover, LeadInstructions, Run
 
-# The skills' names are the contract (the workspace's AGENTS.md): the line runs the first, a handover run the second.
+# The skills' names are the contract (the plugin's contracts/lead-start.txt): the line runs the first, a handover run the second.
 LEAD_SKILL = "/jira-sdlc:lead"
 HANDOVER_SKILL = "/jira-sdlc:handover"
 INSTRUCTIONS_MAX = 32_000
