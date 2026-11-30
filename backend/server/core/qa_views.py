@@ -2,8 +2,8 @@
 
 | endpoint | who | what |
 | -- | -- | -- |
-| ``GET qa-setting/`` | anyone | ``{enabled, profile, station, default_model, updated_by, updated}``: whether this station runs QA |
-| ``PUT qa-setting/`` ``{enabled?, profile?}`` | staff | set it: 200, or 400 with the reason |
+| ``GET qa-setting/`` | anyone | ``{enabled, station, updated_by, updated}``: whether this station runs QA |
+| ``PUT qa-setting/`` ``{enabled}`` | staff | set it: 200, or 400 with the reason |
 | ``GET runs/<id>/qa/`` | anyone | a QA run's evidence: ``{run, folder, files: [{name, kind, size, gif}], report, outcome, marker}`` |
 | ``GET runs/<id>/qa/files/<name>`` | anyone | one file of it, an image or text (``text/plain``, never HTML); 404 for anything else |
 

@@ -23,6 +23,8 @@ away (JSW-25).
 its badge; the hub's own rows say ``station: null``), shown while a copied run is live and for a day after the latest
 ended, unless the issue is Done here. An open card on a station's run is ``waiting_on: "station"``: answered there.
 
+**Its request** (JSW-61): the backlog request it (or its parent) was planned from, with its team (``core.teams``).
+
 **Its stages** (JSW-57, ``core.issue_stages``): the issue view's strip, ``stages``, derived on each read from the same
 records: done, now (and what the user does), still to come, skipped (and why), unknown.
 """
@@ -64,6 +66,18 @@ def assigner_runs_of(project: Project, key: str) -> list[Run]:
     newest first. Filtered here rather than with ``issue_keys__contains``, which SQLite (the tests') lacks."""
     runs = project.runs.filter(kind="assigner").order_by("-created", "-pk")
     return [run for run in runs if key in (run.issue_keys or [])]
+
+
+def request_brief(project: Project, key: str) -> dict | None:
+    """The backlog request the issue (or its parent) was planned from (JSW-61, ``teams.request_of``): its team, and who
+    switched it when."""
+    from . import teams
+
+    req = teams.request_of(project, key)
+    if req is None:
+        return None
+    return {"id": req.pk, "title": req.title, "status": req.status, "project": project.slug,
+            "team": teams.brief(req.team), "team_changes": teams.changes(req)}
 
 
 def _latest_brief(run: Run, *, asking: bool) -> dict:
@@ -123,6 +137,7 @@ def _station_only(key: str, station_runs: list[dict]) -> dict | None:
             "instances": [], "shown": None, "runs": {"assigner": [], **{k: [] for k in WORKTREE_KINDS}},
             "landings": [], "conversations": [], "where": {"branch": "", "worktree": ""}, "prs": [],
             "cost": {"usd": None, "measured": 0, "runs": 0}, "read_only": "", "station_runs": station_runs, "stages": [],
+            "request": None,
             "live": "", "waiting_on": "", "running": False}
 
 
@@ -183,6 +198,8 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         "stages": stages(project, key, instances=instances, done=done, qa=qa),
         # Every station's copied runs of the issue (JSW-46), newest first: read only, acted on at their station.
         "station_runs": station_runs,
+        # JSW-61: the backlog request it (or its parent) was planned from, its team and the team's switches; null: none.
+        "request": request_brief(project, key),
         **live_state(project, key, [i.pk for i in instances], done),
     }
 

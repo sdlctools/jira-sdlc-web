@@ -9,7 +9,8 @@
 | ``GET projects/<slug>/backlog/requests/`` | anyone | the requests, newest first |
 | ``POST projects/<slug>/backlog/requests/`` ``{items: [id…], title}`` | staff | combine triaged items into a draft, its text prefilled: 201 |
 | ``GET/PATCH projects/<slug>/backlog/requests/<id>/`` ``{title?, text?, items?}`` | anyone / staff | a request in full (its run, its history); edit a draft |
-| ``POST projects/<slug>/backlog/requests/<id>/plan/`` ``{profile?}`` | staff | queue the assigner with its text: the request, planning; a refusal leaves it a draft |
+| ``POST projects/<slug>/backlog/requests/<id>/plan/`` ``{team?, profile?}`` | staff | queue the assigner with its text: the request, planning; a refusal leaves it a draft. ``team`` a team's id (JSW-61; none: the station's default team), ``profile`` the assigner run's own |
+| ``POST projects/<slug>/backlog/requests/<id>/team/`` ``{team}`` | staff | switch a planning or planned request's team (JSW-61): the runs not yet queued take it |
 | ``POST projects/<slug>/backlog/requests/<id>/discard/``, ``…/stop/`` | staff | discard a draft; stop a request whose assigner waits for a reply |
 | ``GET projects/<slug>/ideas/`` ``?status=&q=`` | anyone | the ideas (JSW-52, ``core.ideas``), newest first, and the counts per status |
 | ``POST projects/<slug>/ideas/`` ``{title, words?, body?, source?, refs?, conversation?, moment?}`` | plan | add an idea: 201; ``conversation`` a conversation's id or a session id of the project's |
@@ -37,7 +38,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import backlog, ideas, profiles
+from . import backlog, ideas, profiles, teams
 from .actors import AUTH, actor_allows, actor_name, actor_of, refusal
 from .models import BacklogItem, BacklogRequest, Idea
 
@@ -228,6 +229,8 @@ class ProjectBacklogActions:
             return Response({"error": str(exc), "request": backlog.read_request(req)}, status=exc.status)
         except profiles.ProfileRefused as exc:
             return Response({"error": str(exc)}, status=400)
+        except teams.TeamRefused as exc:
+            return Response({"error": str(exc), **({"fields": exc.fields} if exc.fields else {})}, status=exc.status)
         return Response(backlog.request_payload(req, detail=True))
 
     @extend_schema(**JSON)
@@ -236,7 +239,17 @@ class ProjectBacklogActions:
     def backlog_request_plan(self, request, slug=None, request_id=None):
         return self._request_action(
             request, request_id, "plan a request",
-            lambda req, body, by: backlog.plan(req, by=by, profile=profiles.pick(body.get("profile"))))
+            lambda req, body, by: backlog.plan(req, by=by, profile=profiles.pick(body.get("profile")),
+                                               team=teams.pick(body.get("team"))))
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"], url_path=r"backlog/requests/(?P<request_id>[0-9]+)/team",
+            authentication_classes=AUTH)
+    def backlog_request_team(self, request, slug=None, request_id=None):
+        """Switch a planned request's team (JSW-61): its runs not yet queued take their profiles from it."""
+        return self._request_action(
+            request, request_id, "change a request's team",
+            lambda req, body, by: teams.change_request_team(req, teams.pick(body.get("team")), by=by))
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/requests/(?P<request_id>[0-9]+)/discard",

@@ -465,7 +465,7 @@ ITEM_KEYS = ["id", "project", "title", "what", "why", "urgency", "impact", "sour
              "updated"]
 ITEM_DETAIL_KEYS = [*ITEM_KEYS, "merged_into_item", "merged_items", "requests", "history"]
 REQUEST_KEYS = ["id", "project", "title", "text", "text_max", "status", "items", "run", "current_run",
-                "waiting_for_reply", "issue_keys", "issues", "error", "by", "created", "updated"]
+                "waiting_for_reply", "issue_keys", "issues", "error", "by", "created", "updated", "team", "team_changes"]
 
 
 @pytest.mark.django_db

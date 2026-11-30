@@ -79,42 +79,30 @@ def station_name() -> str:
 
 
 def station_setting() -> QaSetting:
-    return QaSetting.objects.select_related("profile").filter(pk=1).first() or QaSetting(pk=1)
+    return QaSetting.objects.filter(pk=1).first() or QaSetting(pk=1)
 
 
 def setting_payload() -> dict:
-    from . import profiles
-
     row = station_setting()
-    return {"enabled": row.enabled, "profile": profiles.payload(row.profile), "station": station_name(),
-            "default_model": "sonnet", "updated_by": row.updated_by, "updated": row.updated if row.pk and row.updated
-            else None}
+    return {"enabled": row.enabled, "station": station_name(), "updated_by": row.updated_by,
+            "updated": row.updated if row.pk and row.updated else None}
 
 
 def set_station_setting(data: dict, *, by: str) -> dict:
-    """``PUT qa-setting/`` (staff): ``{enabled, profile}``, either one; ``profile`` a profile's id or null."""
-    from . import profiles
-
+    """``PUT qa-setting/`` (staff): ``{enabled}``. Its QA runs' profile is a team's (JSW-61, Settings → Teams)."""
     if not isinstance(data, dict):
         raise QaRefused("body must be an object")
-    unknown = sorted(set(data) - {"enabled", "profile"})
+    unknown = sorted(set(data) - {"enabled"})
     if unknown:
-        raise QaRefused(f"unknown field(s): {', '.join(unknown)}")
+        raise QaRefused(f"unknown field(s): {', '.join(unknown)}"
+                        + (" (a QA run's profile is its team's: Settings → Teams)" if "profile" in unknown else ""))
     if "enabled" in data and not isinstance(data["enabled"], bool):
         raise QaRefused("enabled must be true or false")
-    try:
-        profile = profiles.pick(data.get("profile")) if "profile" in data else None
-    except profiles.ProfileRefused as exc:
-        raise QaRefused(str(exc)) from None
-    if profile is not None and profile.retired:
-        raise QaRefused(f"profile {profile.name} is retired: pick another")
     with transaction.atomic():
         row, _ = QaSetting.objects.select_for_update().get_or_create(pk=1)
         changed = {}
         if "enabled" in data and data["enabled"] != row.enabled:
             row.enabled, changed["enabled"] = data["enabled"], data["enabled"]
-        if "profile" in data and (profile.pk if profile else None) != row.profile_id:
-            row.profile, changed["profile"] = profile, profile.name if profile else None
         if changed:
             row.updated_by = by[:40]
             row.save()

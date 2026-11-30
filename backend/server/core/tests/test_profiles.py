@@ -1,5 +1,5 @@
-"""Worker profiles (JSW-20): a run's profile is the one picked for it, else the project's default for its role, else
-none (the CLI's default model); a revision keeps its run's; a retired profile can't be picked for a new run."""
+"""Worker profiles (JSW-20): a run's profile is the one picked for it, else its team's (JSW-61, ``test_teams``); a
+revision keeps its run's; a retired profile can't be picked for a new run, nor retired while a team holds it."""
 
 import json
 
@@ -7,8 +7,9 @@ import pytest
 from rest_framework.test import APIClient
 
 from core import setup_runs
-from core.models import Event, ProjectProfile, Run, WorkerProfile
-from core.profiles import ProfileRefused, create_profile, resolve, set_project_defaults, update_profile
+from core.models import Event, Run, WorkerProfile
+from core.profiles import ProfileRefused, create_profile, resolve, update_profile
+from core.teams import TeamRefused, create_team
 from core.setup_runs import RunRefused, queue_executor, queue_revision, queue_run, run_setup
 from core.tests.test_executor_runs import instance  # noqa: F401 - fixtures
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
@@ -16,6 +17,11 @@ from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401
 
 def seeded(name: str) -> WorkerProfile:
     return WorkerProfile.objects.get(name=name)
+
+
+def default_team(**roles) -> None:
+    """The station's default team, holding the seeded profiles named per role."""
+    create_team({"name": "main", "default": True, "roles": {r: seeded(n).pk for r, n in roles.items()}}, by="s")
 
 
 def argv_of(fake_claude) -> list[str]:  # noqa: F811
@@ -34,15 +40,15 @@ def test_the_migration_seeds_the_four_profiles():
 
 
 @pytest.mark.django_db
-def test_resolution_the_runs_choice_then_the_projects_default_for_its_role_then_the_cli_default(project):  # noqa: F811
-    assert resolve(project, "executor") == (None, "", "")  # no default: the CLI's
-    set_project_defaults(project, {"executor": seeded("opus-high").pk, "reviewer": seeded("sonnet-high").pk}, by="s")
-    assert resolve(project, "executor") == (seeded("opus-high"), "claude-opus-5-5", "high")
+def test_resolution_the_runs_choice_then_its_team(project):  # noqa: F811
+    assert resolve(project, "executor") == (None, "opus", "high", "built-in")  # no team: the built-in default
+    default_team(executor="opus-high", reviewer="sonnet-high")
+    assert resolve(project, "executor") == (seeded("opus-high"), "claude-opus-5-5", "high", "main")
     assert resolve(project, "reviewer")[0] == seeded("sonnet-high")
     assert resolve(project, "executor", chosen=seeded("fable-medium")) == (
-        seeded("fable-medium"), "claude-fable-5-2", "medium")
-    assert resolve(project, "assigner") == (None, "", "")  # its role has no default
-    assert resolve(project, "survey") == (None, "", "")  # a Setup step has no role: only a pick applies
+        seeded("fable-medium"), "claude-fable-5-2", "medium", "")
+    assert resolve(project, "assigner") == (None, "opus", "high", "main")  # the team leaves it to the built-in
+    assert resolve(project, "survey") == (None, "", "", "")  # a Setup step has no role: only a pick applies
     assert resolve(project, "survey", chosen=seeded("fable-high"))[0] == seeded("fable-high")
 
 
@@ -50,7 +56,7 @@ def test_resolution_the_runs_choice_then_the_projects_default_for_its_role_then_
 def test_a_reviewer_on_sonnet_after_an_executor_on_opus_each_run_passes_its_model_and_effort(
         project, instance, fake_claude, monkeypatch):  # noqa: F811
     monkeypatch.setattr(setup_runs, "after_run", lambda run: None)
-    set_project_defaults(project, {"executor": seeded("opus-high").pk, "reviewer": seeded("sonnet-high").pk}, by="s")
+    default_team(executor="opus-high", reviewer="sonnet-high")
     monkeypatch.setenv("FAKE_CLAUDE", "executor")
     executor = queue_executor(instance, by="s")
     run_setup(executor.pk)
@@ -66,7 +72,8 @@ def test_a_reviewer_on_sonnet_after_an_executor_on_opus_each_run_passes_its_mode
     assert (shown["executor"]["profile"]["name"], shown["executor"]["model"]) == ("opus-high", "claude-opus-5-5")
     assert (shown["reviewer"]["profile"]["name"], shown["reviewer"]["model"]) == ("sonnet-high", "claude-sonnet-5-5")
     queued = Event.objects.filter(type="run.queued").order_by("id")
-    assert [e.payload["profile"] for e in queued] == ["opus-high", "sonnet-high"]
+    assert [(e.payload["profile"], e.payload["team"]) for e in queued] == [("opus-high", "main"), ("sonnet-high", "main")]
+    assert {shown["executor"]["team"], shown["reviewer"]["team"]} == {"main"}
 
 
 @pytest.mark.django_db
@@ -76,7 +83,7 @@ def test_without_a_profile_a_run_passes_no_model_and_shows_the_default(project, 
     argv = argv_of(fake_claude)
     assert "--model" not in argv and "--effort" not in argv
     shown = setup_runs.payload(Run.objects.get(pk=run.pk))
-    assert (shown["profile"], shown["model"], shown["effort"]) == (None, "", "")
+    assert (shown["profile"], shown["model"], shown["effort"], shown["team"]) == (None, "", "", "")
 
 
 @pytest.mark.django_db
@@ -95,12 +102,13 @@ def test_a_revision_keeps_its_runs_profile_even_once_the_profile_changed(project
     first = queue_executor(instance, by="s", profile=seeded("fable-high"))
     run_setup(first.pk)
     first.refresh_from_db()
-    # The profile is edited, then retired, and the project gets another default: the revision is still its run's.
+    # The profile is edited, then retired, and the station gets a default team: the revision is still its run's.
     update_profile(seeded("fable-high"), {"effort": "max"}, by="s")
     update_profile(seeded("fable-high"), {"retired": True}, by="s")
-    set_project_defaults(project, {"executor": seeded("opus-high").pk}, by="s")
+    default_team(executor="opus-high")
     revision = queue_revision(first, by="s", note="Rename the flag.")
-    assert (revision.profile, revision.model, revision.effort) == (seeded("fable-high"), "claude-fable-5-2", "high")
+    assert (revision.profile, revision.model, revision.effort, revision.team) == (
+        seeded("fable-high"), "claude-fable-5-2", "high", "")
     run_setup(revision.pk)
     argv = argv_of(fake_claude)
     assert flag(argv, "--resume") == first.session_id
@@ -119,17 +127,21 @@ def test_editing_a_profile_doesnt_rewrite_what_a_run_ran_with(project):  # noqa:
 
 
 @pytest.mark.django_db
-def test_a_retired_profile_cant_be_picked_nor_set_as_a_default_and_a_retired_default_is_passed_over(project):  # noqa: F811
-    set_project_defaults(project, {"executor": seeded("opus-high").pk}, by="s")
-    update_profile(seeded("opus-high"), {"retired": True}, by="s")
-    with pytest.raises(RunRefused, match="opus-high is retired"):
-        queue_run(project, "survey", by="s", profile=seeded("opus-high"))
-    with pytest.raises(ProfileRefused, match="retired"):
-        set_project_defaults(project, {"reviewer": seeded("opus-high").pk}, by="s")
-    assert resolve(project, "executor") == (None, "", "")  # retired: the CLI's default, until another is set
+def test_a_retired_profile_cant_be_picked_nor_put_in_a_team_and_a_profile_a_team_holds_cant_be_retired(project):  # noqa: F811
+    default_team(executor="opus-high")
+    create_team({"name": "beta", "roles": {"qa": seeded("opus-high").pk}}, by="s")
+    with pytest.raises(ProfileRefused, match=r"opus-high is in team\(s\) beta, main: take it out of them first") as refused:
+        update_profile(seeded("opus-high"), {"retired": True}, by="s")
+    assert "retired" in refused.value.fields and not seeded("opus-high").retired
+    assert not Event.objects.filter(type="profile.retired").exists()
+    update_profile(seeded("fable-high"), {"retired": True}, by="s")  # no team holds it
+    with pytest.raises(RunRefused, match="fable-high is retired"):
+        queue_run(project, "survey", by="s", profile=seeded("fable-high"))
+    with pytest.raises(TeamRefused, match="fable-high is retired"):
+        create_team({"name": "gamma", "roles": {"reviewer": seeded("fable-high").pk}}, by="s")
     assert Run.objects.count() == 0
-    update_profile(seeded("opus-high"), {"retired": False}, by="s")  # brought back: it applies again
-    assert resolve(project, "executor")[0] == seeded("opus-high")
+    update_profile(seeded("fable-high"), {"retired": False}, by="s")  # brought back: it can be picked again
+    assert resolve(project, "survey", chosen=seeded("fable-high"))[0] == seeded("fable-high")
 
 
 @pytest.mark.django_db
@@ -140,18 +152,6 @@ def test_profiles_are_checked(project):  # noqa: F811
         with pytest.raises(ProfileRefused) as refused:
             create_profile(data, by="s")
         assert field in refused.value.fields
-    with pytest.raises(ProfileRefused, match="not a role"):
-        set_project_defaults(project, {"deployer": seeded("opus-high").pk}, by="s")
-
-
-@pytest.mark.django_db
-def test_landing_and_manager_defaults_are_stored_and_cleared(project):  # noqa: F811
-    shown = set_project_defaults(project, {"landing": seeded("sonnet-high").pk, "manager": seeded("fable-high").pk}, by="s")
-    assert (shown["landing"]["name"], shown["manager"]["name"], shown["executor"]) == ("sonnet-high", "fable-high", None)
-    shown = set_project_defaults(project, {"landing": None}, by="s")
-    assert shown["landing"] is None and ProjectProfile.objects.filter(project=project).count() == 1
-    assert [e.payload["changed"] for e in Event.objects.filter(type="project.profiles_set")] == [
-        {"landing": "sonnet-high", "manager": "fable-high"}, {"landing": None}]
 
 
 @pytest.mark.django_db
@@ -172,13 +172,8 @@ def test_the_profiles_api(project, staff, instance):  # noqa: F811
     assert [p["name"] for p in anon.get("/api/v1/profiles/").json()["profiles"]][-1] == "haiku-low"  # retired last
     assert Event.objects.filter(type="profile.retired").count() == 1
 
-    # A project's defaults.
-    url = "/api/v1/projects/app/profiles/"
-    assert anon.put(url, {"executor": seeded("opus-high").pk}, format="json").status_code == 403
-    put = staff.put(url, {"executor": seeded("opus-high").pk, "reviewer": seeded("sonnet-high").pk}, format="json")
-    assert put.status_code == 200 and put.json()["defaults"]["executor"]["name"] == "opus-high"
-    assert staff.put(url, {"executor": pid}, format="json").status_code == 400  # retired
-    assert set(anon.get(url).json()["defaults"]) == {"assigner", "executor", "reviewer", "landing", "manager", "qa"}
+    # A project's role defaults are gone (JSW-61): its runs' profiles are a team's.
+    assert anon.get("/api/v1/projects/app/profiles/").status_code == 404
 
     # A profile picked for one run, through each queue: by id; a retired one or a bad id is refused.
     runs = f"/api/v1/projects/app/instances/{instance.pk}/runs/"
@@ -186,7 +181,7 @@ def test_the_profiles_api(project, staff, instance):  # noqa: F811
     assert picked.status_code == 201 and picked.json()["profile"]["name"] == "fable-high"
     Run.objects.all().delete()
     defaulted = staff.post(runs, {"kind": "reviewer"}, format="json")
-    assert defaulted.status_code == 201 and defaulted.json()["model"] == "claude-sonnet-5-5"
+    assert defaulted.status_code == 201 and (defaulted.json()["model"], defaulted.json()["team"]) == ("sonnet", "built-in")
     Run.objects.all().delete()
     assert staff.post(runs, {"profile": pid}, format="json").status_code == 400
     assert staff.post(runs, {"profile": "opus-high"}, format="json").status_code == 400

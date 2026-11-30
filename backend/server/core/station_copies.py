@@ -46,7 +46,7 @@ def run_payload(copy: StationRun, brief: dict | None = None, now=None) -> dict:
         "station": brief or station_brief(station, now), "id": copy.origin_id, "global_id": f"{station.name}:{copy.origin_id}",
         "kind": copy.kind, "status": copy.status, "outcome": copy.outcome, "issue_key": copy.issue_key,
         "issue_keys": copy.issue_keys, "project_slug": copy.project_slug, "requested_by": copy.requested_by,
-        "profile": copy.profile, "model": copy.model, "effort": copy.effort,
+        "profile": copy.profile, "model": copy.model, "effort": copy.effort, "team": copy.team,
         "cost_usd": copy.cost_usd, "own_cost_usd": copy.own_cost_usd, "pr_url": copy.pr_url, "prs": copy.prs,
         "report": copy.report, "error": copy.error, "asks": copy.asks, "waiting": copy.waiting,
         "activity": copy.activity or {}, "limit": copy.limit, "summary": copy.summary,

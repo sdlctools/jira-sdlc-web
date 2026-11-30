@@ -110,7 +110,7 @@ def test_an_executor_run_with_a_plan_queues_a_qa_run_that_runs_with_chrome_and_n
     assert executor.heads == HEADS  # what it pushed: a QA: none would be for it
     assert (run.checkout_path, run.issue_key, run.requested_by, run.note) == (
         instance.worktree_path, "APP-7", f"run {executor.pk}", f"plan={PLAN}")
-    assert run.model == "sonnet" and run.profile is None  # no qa role default, no station profile
+    assert (run.model, run.profile, run.team) == ("sonnet", None, "built-in")  # no team: the built-in default
     rules = [e["rule"] for e in run.allowed_tools]
     assert "mcp__claude-in-chrome__*" in rules and "Edit" not in rules
     argv = command(run, setup_runs.run_dir(run) / "mcp.json")
@@ -215,14 +215,13 @@ def test_a_qa_run_stopped_on_the_usage_limit_resumes_in_its_session_and_writes_w
 
 
 @pytest.mark.django_db
-def test_a_qa_run_gets_the_projects_qa_profile_else_the_stations_else_sonnet(project, instance, qa_on):  # noqa: F811
-    station = WorkerProfile.objects.create(name="qa-haiku", model="haiku")
-    QaSetting.objects.filter(pk=1).update(profile=station)
-    assert profiles.resolve(project, "qa")[:2] == (station, "haiku")
+def test_a_qa_run_gets_its_teams_qa_profile_else_sonnet(project, instance, qa_on):  # noqa: F811
+    from core.teams import create_team
+
+    assert profiles.resolve(project, "qa") == (None, "sonnet", "", "built-in")  # never the CLI's default
     own = WorkerProfile.objects.create(name="qa-sonnet", model="claude-sonnet-5-5", effort="low")
-    profiles.set_project_defaults(project, {"qa": own.pk}, by="s")
-    assert profiles.resolve(project, "qa") == (own, "claude-sonnet-5-5", "low")
-    assert profiles.resolve(project, "executor") == (None, "", "")  # other kinds keep the CLI's default
+    create_team({"name": "main", "default": True, "roles": {"qa": own.pk}}, by="s")
+    assert profiles.resolve(project, "qa") == (own, "claude-sonnet-5-5", "low", "main")
 
 
 # --- QA required -----------------------------------------------------------------------------------------------------
@@ -346,18 +345,16 @@ def test_the_evidence_endpoint_lists_and_serves_only_the_runs_qa_folder(
 @pytest.mark.django_db
 def test_the_stations_qa_setting_is_off_by_default_and_staff_set_it(staff):  # noqa: F811
     got = APIClient().get("/api/v1/qa-setting/").json()
-    assert (got["enabled"], got["profile"], got["default_model"], got["station"]) == (
-        False, None, "sonnet", qa.station_name())
+    assert (got["enabled"], got["station"]) == (False, qa.station_name())
+    assert "profile" not in got  # a QA run's profile is its team's (JSW-61)
     assert APIClient().put("/api/v1/qa-setting/", {"enabled": True}, format="json").status_code in (401, 403)
-    profile = WorkerProfile.objects.create(name="qa", model="sonnet")
-    r = staff.put("/api/v1/qa-setting/", {"enabled": True, "profile": profile.pk}, format="json")
-    assert r.status_code == 200 and (r.json()["enabled"], r.json()["profile"]["name"]) == (True, "qa")
-    assert Event.objects.get(type="qa.setting_set").payload["changed"] == {"enabled": True, "profile": "qa"}
+    r = staff.put("/api/v1/qa-setting/", {"enabled": True}, format="json")
+    assert r.status_code == 200 and r.json()["enabled"] is True
+    assert Event.objects.get(type="qa.setting_set").payload["changed"] == {"enabled": True}
     assert staff.put("/api/v1/qa-setting/", {"enabled": "yes"}, format="json").status_code == 400
     assert staff.put("/api/v1/qa-setting/", {"browser": True}, format="json").status_code == 400
-    profile.retired = True
-    profile.save()
-    assert "retired" in staff.put("/api/v1/qa-setting/", {"profile": profile.pk}, format="json").json()["error"]
+    refused = staff.put("/api/v1/qa-setting/", {"profile": 1}, format="json")
+    assert refused.status_code == 400 and "Settings → Teams" in refused.json()["error"]
 
 
 @pytest.mark.django_db
