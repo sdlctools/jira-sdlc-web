@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { JobDetail, JobRun, PlanNode } from "../../api/jobs";
 import { expectNoAxeViolations } from "../../test/axe";
+import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { renderApp } from "../../test/renderApp";
 import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
 import { TEAMS } from "../../test/profiles";
@@ -98,6 +99,26 @@ describe("a job's page", () => {
     expect(await screen.findByTestId("job-state")).toHaveTextContent("Running");
   });
 
+  it("Undo takes the nodes it removes out of the selection, so no merge of a node that's gone is sent", async () => {
+    setUp();
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job());
+    vi.mocked(jobsApi.runPlan).mockResolvedValue(job({ state: "running" }));
+    renderApp("/projects/jsw/jobs/4");
+    const card = await screen.findByRole("group", { name: "The plan waits for you" });
+    await userEvent.click(within(card).getByRole("button", { name: "Add a node…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a node" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Title" }), "Docs");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Brief" }), "Read docs/.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add it" }));
+    await userEvent.click(await within(card).findByRole("checkbox", { name: "Docs" }));
+    await userEvent.click(within(card).getByRole("checkbox", { name: "Frontend" }));
+    await userEvent.click(within(card).getByTestId("job-plan-card-undo"));
+    await waitFor(() => expect(within(card).queryByTestId("job-plan-card-node-a1")).toBeNull());
+    expect(within(card).getByTestId("job-plan-card-merge")).toBeDisabled();
+    await userEvent.click(within(card).getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(jobsApi.runPlan).toHaveBeenCalledWith(4, []));
+  });
+
   it("sends the plan back to the manager with a note", async () => {
     setUp();
     vi.mocked(jobsApi.getJob).mockResolvedValue(job());
@@ -157,6 +178,56 @@ describe("a job's page", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Backend: transcript" })).toBeNull());
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(jobsApi.retryJob).toHaveBeenCalledWith(4));
+  });
+
+  it("reads a run's transcript once it ended, though the page never saw it running", async () => {
+    installEventSource();
+    setUp();
+    const queued = job({ state: "running", plan: PROPOSED.slice(0, 1),
+      run_details: [run(10, { kind: "manager", job_node: "start", role: "manager", status: "running", finished: null }),
+                    run(11, { job_node: "backend", status: "queued", started: null, finished: null })] });
+    vi.mocked(jobsApi.getJob).mockResolvedValue(queued);
+    // While queued, its transcript is empty.
+    vi.mocked(setupApi.getRunStream).mockImplementation((_slug, id, from) => Promise.resolve(
+      id === 11 && from === 0 && vi.mocked(jobsApi.getJob).mock.calls.length < 2
+        ? { entries: [], offset: 0, lines: 0, status: "queued", run: run(id, {}), asks: [] }
+        : { entries: [{ kind: "text", text: `Run ${id} reads the code.` }], offset: 50, lines: 1, status: "done", run: run(id, {}), asks: [] }));
+    renderApp("/projects/jsw/jobs/4");
+    const stream = openEventStream();
+    await waitFor(() => expect(setupApi.getRunStream).toHaveBeenCalledWith("jsw", 11, 0));
+    expect(screen.getByTestId("job-grid-11-state")).toHaveTextContent("Queued");
+    // The next read of the job finds it ended: the page saw it queued, then done.
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job({ ...queued, run_details: [queued.run_details[0], run(11, { job_node: "backend" })] }));
+    stream.send(appEvent({ type: "run.finished", subject_type: "Run", subject_id: 11, payload: { job: 4 } }));
+    await waitFor(() => expect(screen.getByTestId("job-grid-11-lines")).toHaveTextContent("Run 11 reads the code."));
+  });
+
+  it("a card answered in its tile takes the tile out of Waiting for you, and an ask event reads the job again", async () => {
+    installEventSource();
+    setUp();
+    const ask = {
+      ...ASK_DEFAULTS, id: 70, kind: "permission" as const, status: "pending" as const, tool_use_id: "t9", tool_name: "Bash",
+      input: { command: "npm test" }, questions: [], answers: [], reply: "", note: "", decided_by: "", decided_at: null,
+      expires_at: null, created: "2026-11-30T10:02:00Z",
+    };
+    // The job's count says the run waits: answering in place must win over it.
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job({ state: "running", plan: PROPOSED.slice(0, 1),
+      run_details: [run(12, { job_node: "backend", status: "running", finished: null, waiting: 1 })] }));
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, lines: 0, status: "running", run: run(12, {}), asks: [ask] });
+    vi.mocked(setupApi.answerAsk).mockResolvedValue({ ...ask, status: "allowed", decided_by: "admin" });
+    vi.mocked(setupApi.getRun).mockResolvedValue({ ...run(12, {}), asks: [{ ...ask, status: "allowed", decided_by: "admin" }] } as never);
+    renderApp("/projects/jsw/jobs/4");
+    const stream = openEventStream();
+    const tile = await screen.findByTestId("job-run-12-asks");
+    expect(screen.getByTestId("job-grid-12-state")).toHaveTextContent("Waiting for you");
+    await userEvent.click(within(tile).getByRole("button", { name: /^Allow/ }));
+    await waitFor(() => expect(setupApi.answerAsk).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("job-grid-12-state")).toHaveTextContent("Running"));
+    // The answer's event (its subject the ask, its run in the payload) reads the job again.
+    const reads = vi.mocked(jobsApi.getJob).mock.calls.length;
+    stream.send(appEvent({ type: "ask.answered", subject_type: "Ask", subject_id: 70, payload: { run: 12, status: "allowed" } }));
+    await waitFor(() => expect(vi.mocked(jobsApi.getJob).mock.calls.length).toBeGreaterThan(reads));
+    await act(async () => undefined);
   });
 
   it("shows the report once handed", async () => {

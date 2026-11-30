@@ -47,8 +47,8 @@ const en = {
     settingsQa: "QA",
     /** A sidebar entry's name with its count beside it (`views/main/navCounts.ts`). */
     counts: {
-      waiting_one: "{{label}}: {{count}} open question",
-      waiting_other: "{{label}}: {{count}} open questions",
+      waiting_one: "{{label}}: {{count}} to answer",
+      waiting_other: "{{label}}: {{count}} to answer",
       folder: "{{label}} ({{count}} waiting)",
     },
   },

@@ -45,6 +45,8 @@ export default function PlanCard({ proposed, canAnswer, readOnlyNote, onRun, onR
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const plan = applyEdits(proposed, edits);
+  // Only the plan's nodes are selected: an Undo can take away a node that was ticked (an added one, a merge's).
+  const picked = selected.filter((id) => plan.some((node) => node.id === id));
   const edit = (more: PlanEdit) => {
     setEdits((before) => [...before, more]);
     setSelected([]);
@@ -79,7 +81,7 @@ export default function PlanCard({ proposed, canAnswer, readOnlyNote, onRun, onR
                     // The node's title is the box's label: ticking it selects the node to merge.
                     <CheckboxField
                       label={node.title}
-                      checked={selected.includes(node.id)}
+                      checked={picked.includes(node.id)}
                       onChange={(on) => setSelected((before) => (on ? [...before, node.id] : before.filter((n) => n !== node.id)))}
                       size="small"
                       testId={`${id}-select`}
@@ -131,13 +133,13 @@ export default function PlanCard({ proposed, canAnswer, readOnlyNote, onRun, onR
         {canAnswer && (
           <>
             <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
-              <Button variant="outlined" size="small" disabled={selected.length < 2 || busy} onClick={() => edit({ op: "merge", nodes: selected })} data-testid={`${testId}-merge`}>
-                {t("jobs.card.merge", { count: selected.length })}
+              <Button variant="outlined" size="small" disabled={picked.length < 2 || busy} onClick={() => edit({ op: "merge", nodes: picked })} data-testid={`${testId}-merge`}>
+                {t("jobs.card.merge", { count: picked.length })}
               </Button>
               <Button variant="outlined" size="small" disabled={busy} onClick={() => setAdding({ title: "", brief: "", role: "reviewer" })} data-testid={`${testId}-add`}>
                 {t("jobs.card.add")}
               </Button>
-              <Button size="small" disabled={edits.length === 0 || busy} onClick={() => setEdits((before) => before.slice(0, -1))} data-testid={`${testId}-undo`}>
+              <Button size="small" disabled={edits.length === 0 || busy} onClick={() => { setEdits((before) => before.slice(0, -1)); setSelected([]); }} data-testid={`${testId}-undo`}>
                 {t("jobs.card.undo")}
               </Button>
               <Box sx={{ flexGrow: 1 }} />

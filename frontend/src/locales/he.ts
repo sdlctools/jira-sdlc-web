@@ -41,8 +41,8 @@ const he: typeof en = {
     settingsStations: "תחנות",
     settingsQa: "בדיקות QA",
     counts: {
-      waiting_one: "{{label}}: שאלה פתוחה אחת",
-      waiting_other: "{{label}}: {{count}} שאלות פתוחות",
+      waiting_one: "{{label}}: פריט אחד לתשובה",
+      waiting_other: "{{label}}: {{count}} פריטים לתשובה",
       folder: "{{label}} ({{count}} ממתינים)",
     },
   },

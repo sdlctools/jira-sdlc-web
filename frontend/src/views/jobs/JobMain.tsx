@@ -24,7 +24,7 @@ import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import { useNow } from "../shared/useNow";
-import { JOB_POLL_MS, JOB_STATE, aboutJob, costOf, linesOf, runState, secondsOf, tokensUsed } from "./jobFormat";
+import { JOB_POLL_MS, JOB_STATE, aboutJob, costOf, linesOnce, runState, secondsOf, tokensUsed } from "./jobFormat";
 import PlanCard from "./PlanCard";
 import { useJobRuns } from "./useJobRuns";
 
@@ -90,20 +90,23 @@ export default function JobMain() {
     const cost = costOf(run);
     const seconds = secondsOf(run, now);
     const pending = (log?.asks ?? []).filter((a) => a.status === "pending");
+    // Once its log is read, a run's cards are the log's (answered in place, read again on its `ask.*` events); the job's
+    // count is only what the page knew before.
+    const waiting = log === undefined ? run.waiting : pending.length;
     const waitsReset = run.status === "queued" && run.not_before && new Date(run.not_before).getTime() > now;
     return {
       id: run.id,
       name: runName(run) + (run.revises !== null ? ` (${t("jobs.resumed")})` : ""),
       role: t(`teams.roles.${run.role || (run.kind === "manager" ? "manager" : "reviewer")}`),
-      state: runState({ status: run.status, waiting: Math.max(run.waiting, pending.length) }),
-      stateLabel: run.status === "running" && (run.waiting > 0 || pending.length > 0) ? t("jobs.waitingForYou")
+      state: runState({ status: run.status, waiting }),
+      stateLabel: run.status === "running" && waiting > 0 ? t("jobs.waitingForYou")
         : run.status === "queued" ? t("jobs.queued") : t(`jobs.runStatus.${run.status}`),
       figures: [
         ...(tokens !== null ? [t("jobs.figures.tokens", { n: compactNumber(tokens, i18n.language) })] : []),
         ...(cost !== null ? [t("jobs.figures.cost", { n: cost.toFixed(2) })] : []),
         ...(seconds !== null ? [duration(seconds)] : []),
       ],
-      lines: linesOf(log?.entries ?? []),
+      lines: log === undefined ? [] : linesOnce(log.entries),
       note: waitsReset ? t("jobs.queuedUntil", { at: clock(run.not_before!) }) : undefined,
       cards: pending.length > 0 ? (
         <RunAsks asks={pending} staff={staff} onAnswer={(ask, decision) => answer(run.id, ask, decision)} testId={`job-run-${run.id}-asks`} />
@@ -170,6 +173,7 @@ export default function JobMain() {
         <Typography id="job-plan-heading" variant="h6" component="h2">{t("jobs.planHeading")}</Typography>
         {job.state === "plan_ready" ? (
           <PlanCard
+            key={job.id}
             proposed={job.plan_proposed}
             canAnswer={staff && !terminal}
             readOnlyNote={terminal ? t("jobs.card.terminal") : undefined}

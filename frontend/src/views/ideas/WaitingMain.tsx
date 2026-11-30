@@ -35,7 +35,8 @@ const byIdea = (questions: WaitingQuestion[]): Group[] => {
 /**
  * **Waiting on you** (JSW-53, `/waiting`): every open question on an idea, across every project, newest idea first,
  * each answerable here (an answer keeps the user's words, who and when). Live: any `idea.*` event reads it again, as it
- * does the sidebar's count. Above them, the jobs whose plan card waits for the user (JSW-62), each linking to it.
+ * does the sidebar's count. Above them, the jobs whose plan card waits for the user (JSW-62), each linking to it; the
+ * page says nothing waits only when neither does.
  */
 export default function WaitingMain() {
   const { t } = useTranslation();
@@ -50,12 +51,13 @@ export default function WaitingMain() {
   const plans = useLoad(() => listJobsIn(["plan_ready"]), `waiting-jobs:${jobsVersion}`);
   useEventRefresh(ofFamilies(["job."]), () => setJobsVersion((v) => v + 1), { active: false, fallbackMs: 60_000 });
   const questions = loaded.data?.questions ?? kept;
+  const plansWaiting = (plans.data?.jobs.length ?? 0) > 0;
 
   return (
     <Stack sx={{ gap: 2 }}>
       <ScreenHeader title={t("pages.waiting")} subtitle={t("waiting.intro")} />
       <SignInHint text={t("waiting.signIn")} testId="waiting-sign-in-hint" />
-      {(plans.data?.jobs.length ?? 0) > 0 && (
+      {plansWaiting && (
         <Stack component="section" aria-labelledby="waiting-plans" sx={{ gap: 1 }} data-testid="waiting-plans">
           <Typography variant="h6" component="h2" id="waiting-plans">{t("jobs.waiting.heading")}</Typography>
           {plans.data!.jobs.map((job) => (
@@ -73,7 +75,7 @@ export default function WaitingMain() {
       {questions === null
         ? loaded.error === undefined && <LoadingLine testId="waiting-loading">{t("waiting.loading")}</LoadingLine>
         : questions.length === 0
-          ? <EmptyState testId="waiting-empty">{t("waiting.empty")}</EmptyState>
+          ? !plansWaiting && <EmptyState testId="waiting-empty">{t("waiting.empty")}</EmptyState>
           : (
             <Stack sx={{ gap: 3 }} data-testid="waiting-list">
               {byIdea(questions).map((group) => (

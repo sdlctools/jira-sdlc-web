@@ -54,6 +54,18 @@ export function linesOf(entries: readonly RunEntry[]): ConversationLine[] {
   return lines;
 }
 
+const LINES = new WeakMap<readonly RunEntry[], ConversationLine[]>();
+
+/** `linesOf`, once per read of a run's log (a new entries array): the job page's clock re-renders it every second. */
+export function linesOnce(entries: readonly RunEntry[]): ConversationLine[] {
+  let lines = LINES.get(entries);
+  if (lines === undefined) {
+    lines = linesOf(entries);
+    LINES.set(entries, lines);
+  }
+  return lines;
+}
+
 /** A run's tokens: an ended run's from its summary, a live one's context so far; null when unmeasured. */
 export function tokensUsed(run: JobRun): number | null {
   const ended = tokensOf(run.summary ?? null);
@@ -81,8 +93,10 @@ export const JOB_POLL_MS = 3000;
 /** A job's page. */
 export const jobPath = (slug: string, id: number) => `/projects/${slug}/jobs/${id}`;
 
-/** An event about this job: its own (`job.*`), or one of its runs' (`run.*` of a run it has, or a run it just queued). */
+/** An event about this job: its own (`job.*`), one of its runs' (`run.*` of a run it has, or a run it just queued), or
+ * a card of one of its runs filed or answered (`ask.*`, whose subject is the ask: the run is in its payload). */
 export const aboutJob = (id: number, runIds: ReadonlySet<number>) => (event: AppEvent) =>
   !isActivity(event) && (
     (event.subject_type === "Job" && event.subject_id === id)
-    || (event.subject_type === "Run" && (runIds.has(event.subject_id) || event.payload.job === id)));
+    || (event.subject_type === "Run" && (runIds.has(event.subject_id) || event.payload.job === id))
+    || (event.type.startsWith("ask.") && runIds.has(Number(event.payload.run))));

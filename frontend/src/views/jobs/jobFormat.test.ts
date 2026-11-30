@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { RunEntry } from "../../api/setup";
-import { linesOf, runState } from "./jobFormat";
+import { linesOf, linesOnce, runState } from "./jobFormat";
 
 describe("linesOf", () => {
   it("draws a tile's lines: words, tool calls and results, never a lone bracket, the final result only when it failed", () => {
@@ -16,6 +16,12 @@ describe("linesOf", () => {
     expect(linesOf(entries).map((l) => [l.kind, l.text])).toEqual([
       ["text", "Reading the plan."], ["tool", "Bash: jsw job show 1"], ["result", "\"id\": 1,"], ["error", "exit 5: refused"],
     ]);
+  });
+
+  it("draws a log's lines once per read of it", () => {
+    const entries: RunEntry[] = [{ kind: "text", text: "One." }];
+    expect(linesOnce(entries)).toBe(linesOnce(entries));
+    expect(linesOnce([...entries])).not.toBe(linesOnce(entries));
   });
 
   it("says a running run that waits on a card is waiting, a queued one idle", () => {

@@ -35,7 +35,7 @@
 | # | Do | Expect | Evidence | Touches |
 | -- | -- | -- | -- | -- |
 | 1 | sign in, then open `<frontend>/projects/qa-jobs/jobs` | a tab "Jobs" selected; a table with the rows "QA job: run" and "QA job: revise", each in state "Plan waits for you"; a button "New job…" | screenshot | `jira-sdlc-web/frontend/src/views/jobs/JobsTab.tsx`, `jira-sdlc-web/frontend/src/views/projects/ProjectMain.tsx` |
-| 2 | open `<frontend>/waiting` | a section "Plans waiting for you" listing "QA job: run" and "QA job: revise", each with "Plan waits for you" and "QA jobs" | screenshot | `jira-sdlc-web/frontend/src/views/ideas/WaitingMain.tsx`, `jira-sdlc-web/backend/server/core/job_views.py` |
+| 2 | open `<frontend>/waiting` | a section "Plans waiting for you" listing "QA job: run" and "QA job: revise", each with "Plan waits for you" and "QA jobs"; no line "Nothing is waiting on you."; the sidebar's "Waiting on you" shows a number of at least 2 (the plans count with the ideas' open questions) | screenshot | `jira-sdlc-web/frontend/src/views/ideas/WaitingMain.tsx`, `jira-sdlc-web/frontend/src/views/main/navCounts.ts`, `jira-sdlc-web/backend/server/core/job_views.py` |
 | 3 | click "QA job: run" | the page `/projects/qa-jobs/jobs/<A>`, heading "QA job: run", the line `/qa-none`, a badge "Plan waits for you", a card "The plan waits for you" with three nodes "Backend" (`1200`), "Frontend" (`800`), "Plugin" (`300`), and the text "3 node(s) will run" | screenshot | `jira-sdlc-web/frontend/src/views/jobs/JobMain.tsx`, `jira-sdlc-web/frontend/src/views/jobs/PlanCard.tsx` |
 | 4 | click "Brief" on the Backend node | under it: "Review core/: the step mover." with "core/" in bold; the button now reads "Hide the brief" | screenshot | `jira-sdlc-web/frontend/src/views/jobs/PlanCard.tsx` |
 | 5 | tick "Frontend" and "Plugin", then click "Merge the selected (2)" | two nodes: "Backend" and "Frontend + Plugin" (size `1100`, the line "from frontend, plugin"); "2 node(s) will run" | screenshot | `jira-sdlc-web/frontend/src/lib/jobs/plan.ts` |
@@ -61,7 +61,7 @@
 | 7. Terminal jobs: `jsw job start --drive terminal`; the plan answered in chat; Take over | none in a browser: `test_jobs.py` (terminal tests), `jsw.test.sh` (§12, jobs) |
 | 8. Report: `jsw job report FILE`, in the notes folder, linked, copied | none here (Setup runs no manager): `test_jobs.py` (`test_every_agent_ended_starts_the_report_step_and_its_report_ends_the_job`); the proof job's page in the PR |
 | 9. Job page and list | 1, 3, 9, 10 |
-| 10. Conversation grid: one component, tiles live, cards in place, opening the transcript | 9, 10 (tiles); `blocks/conversations/ConversationGrid` tests and gallery; `views/jobs/jobs.test.tsx` (cards in a tile, the transcript dialog); the proof's live screenshots in the PR |
+| 10. Conversation grid: one component, tiles live, cards in place, opening the transcript | 9, 10 (tiles); `blocks/conversations/ConversationGrid` tests and gallery; `views/jobs/jobs.test.tsx` (cards in a tile, the transcript dialog, a run first seen queued and next ended still read, a card answered in place taking its tile out of "Waiting for you"); the proof's live screenshots in the PR |
 | 11. jsw verbs and §14 | none in a browser: `jsw.test.sh`, `check-contracts.sh`, `jira-api-reference.md` §14 |
 | 12. Docs | none in a browser: `docs/architecture.md` §6 *Jobs*, `docs/events.md` *Jobs*, the workspace's `docs/agent-operations.md` *Jobs* |
 | 13. Tests | none in a browser: the suites above |
