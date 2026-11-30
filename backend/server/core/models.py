@@ -568,23 +568,31 @@ class WorkerProfile(models.Model):
         return self.name
 
 
-class ProjectProfile(models.Model):
-    """A project's default profile for one role (JSW-20): what a run of that role gets unless one is picked for it.
-    ``landing`` and ``manager`` have no run kind yet; they are stored for the slices that will read them."""
+class Team(models.Model):
+    """This station's team (JSW-61, ``core.teams``): a name and a worker profile per role, the profiles a request's runs
+    take. A role left unset means the built-in default for that role (``teams.BUILTIN``). At most one team is the
+    station's default (``is_default``): a request planned without one gets it, and a run no request's team covers takes
+    it. A team never holds a retired profile, and a profile a team holds isn't retired (``profiles.update_profile``).
+    Never deleted in phase 1: requests point at it."""
 
-    ROLES = [("assigner", "assigner"), ("executor", "executor"), ("reviewer", "reviewer"), ("landing", "landing"),
-             ("manager", "manager"), ("qa", "qa")]
+    ROLES = ("assigner", "executor", "reviewer", "qa")
 
-    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="role_profiles")
-    role = models.CharField(max_length=20, choices=ROLES)
-    profile = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, related_name="+")
+    name = models.CharField(max_length=40, unique=True)
+    assigner = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    executor = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    reviewer = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    qa = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    is_default = models.BooleanField(default=False, help_text="the station's default team (at most one)")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ["project", "role"]
-        constraints = [models.UniqueConstraint(fields=["project", "role"], name="uniq_project_role_profile")]
+        ordering = ["name"]
+        constraints = [models.UniqueConstraint(fields=["is_default"], condition=models.Q(is_default=True),
+                                               name="one_default_team")]
 
     def __str__(self):
-        return f"{self.project.slug} {self.role}: {self.profile.name}"
+        return self.name
 
 
 class Run(models.Model):
@@ -619,7 +627,8 @@ class Run(models.Model):
 
     ``profile`` is the worker profile it runs with (JSW-20), and ``model`` and ``effort`` what that profile said
     when the run was queued, so a later edit of the profile doesn't rewrite it; all empty = the CLI's default model
-    (a run from before profiles, or one with no profile picked and no project default for its role).
+    (a run from before profiles, or a kind with no role and no profile picked). ``team`` (JSW-61) is the team it took
+    them from, as its name was then: ``built-in`` for the built-in default, empty when its profile was picked for it.
     """
 
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
@@ -674,6 +683,10 @@ class Run(models.Model):
         help_text="the worker profile it runs with (JSW-20); null = the CLI's default model")
     model = models.CharField(max_length=100, blank=True, help_text="--model, as its profile said at queue time")
     effort = models.CharField(max_length=10, blank=True, help_text="--effort, as its profile said at queue time")
+    team = models.CharField(
+        max_length=40, blank=True,
+        help_text="the team it took its profile from, by its name then (JSW-61); built-in: the built-in default; "
+                  "empty: a profile picked for it, or a kind with no role")
     heads = models.JSONField(
         default=dict, blank=True,
         help_text="a reviewer run: each repo's origin/<branch> tip when it ended, what its verdict covers (JSW-33); "
@@ -900,12 +913,10 @@ class CostSetting(models.Model):
 
 class QaSetting(models.Model):
     """This station's QA (JSW-51, ``core.qa``), one row (pk 1), as ``CostSetting`` is: whether it runs QA (Chrome with
-    Claude in Chrome signed in: one browser, so one QA run at a time), off by default, and the profile its QA runs get
-    when the project names none for the ``qa`` role (none: Sonnet)."""
+    Claude in Chrome signed in: one browser, so one QA run at a time), off by default. Its QA runs' profile is a team's
+    (JSW-61, ``core.teams``)."""
 
     enabled = models.BooleanField(default=False, help_text="this station runs QA: Chrome with Claude in Chrome")
-    profile = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
-                                help_text="its QA runs' profile when the project's qa role has none; null = Sonnet")
     updated_by = models.CharField(max_length=40, blank=True)
     updated = models.DateTimeField(auto_now=True)
 
@@ -1090,6 +1101,9 @@ class BacklogRequest(models.Model):
     run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True, related_name="backlog_requests",
                             help_text="the assigner run it queued; its revisions answer the assigner's questions")
     issue_keys = models.JSONField(default=list, blank=True, help_text="the issues its run created")
+    team = models.ForeignKey(
+        Team, on_delete=models.PROTECT, null=True, blank=True, related_name="requests",
+        help_text="the team its runs take their profiles from (JSW-61), chosen at Plan it; null = the station's default")
     error = models.TextField(blank=True)
     by = models.CharField(max_length=100)
     created = models.DateTimeField(auto_now_add=True)
@@ -1495,6 +1509,7 @@ class StationRun(StationCopy):
     profile = models.CharField(max_length=40, blank=True, help_text="its worker profile's name on the station")
     model = models.CharField(max_length=100, blank=True)
     effort = models.CharField(max_length=10, blank=True)
+    team = models.CharField(max_length=40, blank=True, help_text="the team it took its profile from, by name (JSW-61)")
     cost_usd = models.FloatField(null=True, blank=True, help_text="the session's running total")
     own_cost_usd = models.FloatField(null=True, blank=True)
     pr_url = models.CharField(max_length=300, blank=True)

@@ -9,6 +9,7 @@ import { MeterChip } from "../../design-system/components/charts";
 import { DurationText } from "../../design-system/components/feedback";
 import { quietMinutes } from "../projects/runActivityState";
 import { useNow } from "./useNow";
+import { runTeamText } from "./teamText";
 import { liveContext, profileText, secondsSince, tokensOf, toolName, type NumbersRun } from "./runNumbers";
 
 /** How often a live row reads the clock again ("Read · 20 s ago"); the elapsed time ticks on its own. */
@@ -50,7 +51,7 @@ function Figure({ name, value, title, color, words, testId }: { name: string; va
 
 /**
  * **A run's numbers on its collapsed row** (JSW-58): compact chips on one line that wrap. Live: its profile, the time
- * it has run (ticking), turns, a context meter out of its window (neutral, then amber from the warning, red from the
+ * and its team (JSW-61), the time it has run (ticking), turns, a context meter out of its window (neutral, then amber from the warning, red from the
  * high mark; the exact numbers in its tooltip), the cost so far, its last activity ("Read · 20 s ago", quiet, or
  * waiting on you) and its station. Ended: its outcome, how long it took, turns, tokens in and out with the cache's
  * share, its own cost (and a revision's session total), its PRs as links. Queued: its profile and a scheduled resume.
@@ -74,6 +75,8 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
   const figures: ReactNode[] = [
     <Figure key="profile" name={t("runNumbers.profile")} value={profile} testId={`${testId}-profile`} />,
   ];
+  const team = runTeamText(run.team, t);
+  if (team !== null) figures.push(<Figure key="team" name={t("runNumbers.team")} value={team} testId={`${testId}-team`} />);
 
   if (run.status === "queued") {
     if (run.not_before !== null && new Date(run.not_before).getTime() > now) {

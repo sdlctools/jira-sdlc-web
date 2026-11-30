@@ -203,6 +203,7 @@ def copy_fields(run: dict, project_slug: str) -> dict:
         "status": status, "outcome": str(run.get("outcome") or "")[:20],
         "requested_by": str(run.get("requested_by") or "")[:40], "profile": str(profile.get("name") or "")[:40],
         "model": str(run.get("model") or "")[:100], "effort": str(run.get("effort") or "")[:10],
+        "team": str(run.get("team") or "")[:40],  # JSW-61: its team's name on the station (a station from before: "")
         "cost_usd": _float(run.get("session_cost_usd", run.get("cost_usd"))), "own_cost_usd": _float(run.get("own_cost_usd")),
         "pr_url": str(run.get("pr_url") or "")[:300], "prs": [p for p in prs if isinstance(p, dict)][:50],
         "report": str(run.get("report") or ""), "error": str(run.get("error") or ""), "asks": asks,

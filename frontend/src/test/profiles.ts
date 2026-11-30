@@ -1,4 +1,5 @@
-import type { ProjectProfiles, WorkerProfile } from "../api/profiles";
+import type { WorkerProfile } from "../api/profiles";
+import type { Team, Teams } from "../api/teams";
 
 /** Worker profiles as the server seeds them (JSW-20), and one retired. */
 export const profile = (over: Partial<WorkerProfile>): WorkerProfile => ({
@@ -13,8 +14,27 @@ export const PROFILES: WorkerProfile[] = [
   profile({ id: 9, name: "haiku-old", model: "claude-haiku-4-5", effort: "", retired: true }),
 ];
 
-/** A project whose executor runs on opus-high and reviewer on sonnet-high; no other role set. */
-export const PROJECT_PROFILES: ProjectProfiles = {
-  defaults: { assigner: null, executor: PROFILES[2], qa: null, reviewer: PROFILES[3], landing: null, manager: null },
-  profiles: PROFILES,
+/** A team (JSW-61): every role on the built-in default unless given. */
+export const team = (over: Partial<Team> & Pick<Team, "id" | "name">): Team => ({
+  default: false, roles: { assigner: null, executor: null, reviewer: null, qa: null },
+  created: "2026-11-29T10:00:00Z", updated: "2026-11-29T10:00:00Z", ...over,
+});
+
+/** The station's teams: acme, the default, runs its executor on opus-high and its reviewer on sonnet-high; beta sets
+ * only the assigner (fable-medium). */
+export const TEAMS: Teams = {
+  teams: [
+    team({ id: 7, name: "acme", default: true, roles: { assigner: null, executor: PROFILES[2], reviewer: PROFILES[3], qa: null } }),
+    team({ id: 8, name: "beta", roles: { assigner: PROFILES[1], executor: null, reviewer: null, qa: null } }),
+  ],
+  default: 7,
+  builtin: {
+    assigner: { model: "opus", effort: "high" }, executor: { model: "opus", effort: "high" },
+    reviewer: { model: "sonnet", effort: "high" }, qa: { model: "sonnet", effort: "" },
+  },
+  roles: ["assigner", "executor", "reviewer", "qa"],
+  station: "hub",
 };
+
+/** The same station with no default team. */
+export const TEAMS_NO_DEFAULT: Teams = { ...TEAMS, default: null, teams: TEAMS.teams.map((one) => ({ ...one, default: false })) };

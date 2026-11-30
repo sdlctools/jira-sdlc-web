@@ -22,7 +22,6 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
 | ``POST projects/<slug>/issues/<KEY>/review/approve/`` | staff | post the approval comment (information only: it gates nothing): 201, or 200 when approved already |
-| ``GET/PUT projects/<slug>/profiles/`` ``{role: profile id \| null}`` | anyone / staff | the project's default worker profile per role, and every profile (JSW-20); set the roles named |
 | ``POST issues/<KEY>/merge/`` ``{instance?}`` | an agent with ``merge`` / staff | merge by policy (JSW-44, ``core.merge_policy``): an agent's merge under the project's setting, every condition checked, then the landing queued: 201 with the landing, 409 naming the condition that failed (404 without a live worktree); a staff session's is its Merge button's |
 | ``GET issues/<KEY>/work/`` ``?instance=<id>`` | anyone | an issue's work in one read (JSW-23): the issue, its project, its instances, its runs by kind (by key, with or without an instance), its landings and conversations; only the instance shown (the newest, or ``instance``) reads git |
 | ``GET active/`` | anyone | every project's issues in flight, grouped: waiting on you, running, the rest (JSW-23) |
@@ -58,7 +57,6 @@ from .issue_work import active_issues, issue_work, project_of
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
 from . import profiles
-from .profile_views import refused as profile_refused
 from .setup_runs import RunRefused, assigner_runs, instance_runs, queue_assigner, queue_executor
 from .setup_runs import payload as run_payload
 from .transcript import file_transcript
@@ -198,18 +196,6 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         except (RunRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)
-
-    @action(detail=True, methods=["get", "put"], authentication_classes=AUTH)
-    def profiles(self, request, slug=None):
-        project = self.get_object()
-        if request.method == "PUT":
-            if (refused := actor_allows(request, "settings")) is not None:
-                return refused
-            try:
-                profiles.set_project_defaults(project, request.data, by=actor_name(request))
-            except profiles.ProfileRefused as exc:
-                return profile_refused(exc)
-        return Response({"defaults": profiles.project_defaults(project), "profiles": profiles.all_profiles()})
 
     @action(detail=True, methods=["get", "patch"], url_path=r"issues/(?P<key>[^/]+)/review",
             authentication_classes=AUTH)

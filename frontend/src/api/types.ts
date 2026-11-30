@@ -4,7 +4,8 @@
  */
 
 import type { QaOutcome, RunActivity, RunKind, RunSummary, SetupRun } from "./setup";
-import type { WorkerProfile } from "./profiles";
+import type { RequestStatus } from "./backlog";
+import type { TeamChange, TeamRef } from "./teams";
 
 export type ProjectCounts = {
   commits: number;
@@ -332,6 +333,8 @@ export type StationRun = {
   profile: string;
   model: string;
   effort: string;
+  /** The team it took its profile from (JSW-61), as `SetupRun.team`; absent from a station before it. */
+  team?: string;
   /** The session's running total; null when unmeasured. */
   cost_usd: number | null;
   own_cost_usd: number | null;
@@ -389,6 +392,19 @@ export type IssueWork = {
   station_runs: StationRun[];
   /** Its stages, in order (JSW-57, `core/issue_stages.py`): derived on each read; absent from a server before it. */
   stages?: IssueStage[];
+  /** The backlog request whose planned issues include this issue (or its parent), with its team (JSW-61); null for
+   * none, absent from a server before it. */
+  request?: IssueRequest | null;
+};
+
+/** The backlog request an issue was planned from (JSW-61): `project` its project's slug. */
+export type IssueRequest = {
+  id: number;
+  title: string;
+  status: RequestStatus;
+  project: string;
+  team: TeamRef | null;
+  team_changes: TeamChange[];
 };
 
 /** A stage of an issue's flow (JSW-57): `pr_merged` stands for the three member stages in a single-repo project. */
@@ -507,13 +523,10 @@ export type QaEvidence = {
   marker: string;
 };
 
-/** `GET qa-setting/` (JSW-51): whether this station runs QA, and the profile its QA runs get when the project's `qa`
- * role has no default (null: `default_model`). */
+/** `GET qa-setting/` (JSW-51): whether this station runs QA. Its QA runs' profile is their team's `qa` role (JSW-61). */
 export type QaSetting = {
   enabled: boolean;
-  profile: WorkerProfile | null;
   station: string;
-  default_model: string;
   updated_by: string;
   updated: string | null;
 };

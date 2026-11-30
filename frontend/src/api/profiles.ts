@@ -1,7 +1,7 @@
 /**
  * Worker profiles (JSW-20, `backend/server/core/profiles.py`): runs are given a profile (a name for a model and an
- * effort), never a model name. The profiles are workspace level (`profiles/`); each project has a default per role
- * (`projects/<slug>/profiles/`). Every write needs a staff session.
+ * effort), never a model name. The profiles are workspace level (`profiles/`); a team (JSW-61, `teams.ts`) picks one per
+ * role. Every write needs a staff session.
  */
 import { apiRequest } from "./client";
 
@@ -22,14 +22,6 @@ export type WorkerProfile = {
 
 export type WorkerProfileFields = { name: string; model: string; effort: Effort | ""; note: string };
 
-/** The roles a project sets a default profile for; `landing` and `manager` have no run yet. `qa` (JSW-51): without a
- * project default, a QA run gets this station's QA profile (Settings → QA), else Sonnet. */
-export const PROFILE_ROLES = ["assigner", "executor", "qa", "reviewer", "landing", "manager"] as const;
-export type ProfileRole = (typeof PROFILE_ROLES)[number];
-
-/** A role the server doesn't send yet (a server before it) reads as none. */
-export type ProjectProfiles = { defaults: Partial<Record<ProfileRole, WorkerProfile | null>>; profiles: WorkerProfile[] };
-
 const send = (method: "POST" | "PUT" | "PATCH", body: unknown): RequestInit => ({
   method,
   headers: { "Content-Type": "application/json" },
@@ -42,10 +34,3 @@ export const createProfile = (fields: WorkerProfileFields) => apiRequest<WorkerP
 
 export const updateProfile = (id: number, fields: Partial<WorkerProfileFields> & { retired?: boolean }) =>
   apiRequest<WorkerProfile>(`/profiles/${id}/`, send("PATCH", fields));
-
-export const getProjectProfiles = (slug: string) =>
-  apiRequest<ProjectProfiles>(`/projects/${encodeURIComponent(slug)}/profiles/`);
-
-/** Set the roles named (`null` clears one: the CLI's default model). */
-export const setProjectProfiles = (slug: string, defaults: Partial<Record<ProfileRole, number | null>>) =>
-  apiRequest<ProjectProfiles>(`/projects/${encodeURIComponent(slug)}/profiles/`, send("PUT", defaults));

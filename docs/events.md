@@ -97,7 +97,7 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 
 | type | subject | payload |
 | -- | -- | -- |
-| `run.queued` | Run | `kind`, `by`, `revises` (the run it resumes, or null), `key` (its issue), `profile` (its worker profile's name, or null) |
+| `run.queued` | Run | `kind`, `by`, `revises` (the run it resumes, or null), `key` (its issue), `profile` (its worker profile's name, or null), `team` (JSW-61: the team it took its profile from, `built-in`, or null when a profile was picked for it) |
 | `run.started` | Run | `session_id` |
 | `run.queued` (a resume) | Run | as above, and `resume: true` when it resumes a run stopped on the usage limit; `not_before` (ISO 8601) when it waits for the reset (JSW-47) |
 | `run.activity` | Run | left out unless `include=activity` (JSW-47). What the stream last showed, emitted on a heartbeat (every 10 s at most) when it changed: `at` (when the stream last grew, ISO 8601), `tool` (the main session's last tool call: its name and its `description`, `Bash: Run the suite`; `""` before one), `turns` (its requests so far), `context` (the last request's input + cache read + cache write; null before one), `model` (the last request's, as the stream names it; `""` before one), `window` (that model's context window from Settings → Prices, a `[1m]` suffix stripped; null when unknown), `share` (`context` / `window`, 0–1; null when either is unknown, never a guess; JSW-58), `cost_usd` (its tokens at its model's prices; null without prices). No transcript text beyond the tool's name and description |
@@ -163,7 +163,6 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 | `project.credentials_source_set` | Project | `by`, `profile`, `removed_keys` |
 | `project.credential_profile_created` | Project | `profile`, `keys`, `by` (for each project that names the profile) |
 | `project.credential_profile_changed` | Project | `profile`, `keys`, `by` |
-| `project.profiles_set` | Project | `by`, `changed` (each role's worker profile) |
 | `project.resources_checked` | Project | `fails`, `before` (the check's FAIL rows now and before: only when they changed) |
 | `statuscheck.queued` | StatusCheck | `by` |
 | `statuscheck.started` | StatusCheck | — |
@@ -197,9 +196,10 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 | `backlog_request.made` | BacklogRequest | `by`, `items`, `title` |
 | `backlog_request.edited` | BacklogRequest | `by`, `fields`; `items` when they changed |
 | `backlog_request.discarded` | BacklogRequest | `by` |
-| `backlog_request.planning` | BacklogRequest | `by`, `run` (its assigner run) |
+| `backlog_request.planning` | BacklogRequest | `by`, `run` (its assigner run), `team` (JSW-61: its team's name, or null) |
 | `backlog_request.planned` | BacklogRequest | `by`, `run`, `keys` (the issues it created) |
 | `backlog_request.failed` | BacklogRequest | `by`, `run` and `error`, or `error` and `stopped: true` (staff stopped it) |
+| `backlog_request.team_changed` | BacklogRequest | JSW-61: its team switched (planning or planned): `by`, `from`, `to` (the teams' names; `from` null when it had none) |
 
 ### Ideas (JSW-52)
 
@@ -264,5 +264,8 @@ re-emitted here: these say that a copy was made, so the hub's screens read again
 | `profile.created` | WorkerProfile | `by`, the profile's fields |
 | `profile.updated` | WorkerProfile | `by`, `changed`, the profile's fields |
 | `profile.retired` | WorkerProfile | `by`, `changed`, the profile's fields |
+| `team.created` | Team | JSW-61, Settings → Teams: `by`, `name`, `roles` (each role's profile name, or null: the built-in default) |
+| `team.updated` | Team | `by`, `changed` (`name`, the roles), `name`, `roles` |
+| `team.default_set` | Team | the station's default team changed: `by`, `team` (the new default's name, or null: none), `from` (the previous default's name, or null) |
 | `prices.set` | CostSetting | `by`, `models`, `window_k_usd`, `resume_short_max_tokens`, `resume_long_max_tokens`, `context_warn_pct`, `context_high_pct` (JSW-58) |
-| `qa.setting_set` | QaSetting | this station's QA (JSW-51, Settings → QA): `by`, `changed` (`enabled`, `profile`: its name or null), `station` |
+| `qa.setting_set` | QaSetting | this station's QA (JSW-51, Settings → QA): `by`, `changed` (`enabled`), `station` |

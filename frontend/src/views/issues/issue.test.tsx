@@ -35,7 +35,7 @@ vi.mock("../../api/grants", async (importOriginal) => ({
 }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
-  getProjectProfiles: vi.fn(),
+  getProfiles: vi.fn(),
 }));
 vi.mock("../../api/review", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/review")>()),
@@ -49,7 +49,7 @@ import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { baseRow, grant, grantsPayload, mergeConflicts, mergeGrant, NO_MERGE } from "../../test/mergeConflicts";
-import { PROJECT_PROFILES } from "../../test/profiles";
+import { PROFILES } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream, openStreams } from "../../test/eventSource";
 import { ISSUE_POLL_MS } from "./IssueMain";
 import { RUN_DEFAULTS } from "../../test/runs";
@@ -132,7 +132,7 @@ const signIn = (staff: boolean) =>
 const setUp = (staff: boolean, work: IssueWork) => {
   signIn(staff);
   vi.mocked(workspace.getIssueWork).mockResolvedValue(work);
-  vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
+  vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
   vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload());
   vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => {
     const all = [...work.runs.assigner, ...work.runs.executor, ...work.runs.reviewer];
@@ -162,6 +162,33 @@ describe("the issue view", () => {
     expect(within(overview).getByRole("link", { name: "sdlctools/jira-sdlc-web/pull/22" })).toBeInTheDocument();
     expect(within(overview).getByTestId("issue-cost")).toHaveTextContent("$2.40 (API-equivalent) over 2 of its 3 executor and reviewer runs");
     await expectNoAxeViolations(overview);
+  });
+
+  it("names the backlog request it was planned from, its team and the team's changes, and each run's team (JSW-61)", async () => {
+    setUp(false, {
+      ...LIVE,
+      runs: { ...LIVE.runs, executor: [run({ id: 11, issue_key: "JSW-20", instance: 4, profile: PROFILES[2], model: "claude-opus-5-5", effort: "high", team: "beta" })] },
+      request: {
+        id: 9, title: "Queue fixes", status: "planned", project: "jsw", team: { id: 8, name: "beta" },
+        team_changes: [{ by: "s", at: "2026-11-28T12:00:00Z", from: "acme", to: "beta" }],
+      },
+    });
+    renderApp("/issues/JSW-20");
+    const overview = await screen.findByTestId("issue-overview");
+    expect(within(overview).getByRole("link", { name: "Queue fixes" })).toHaveAttribute("href", "/projects/jsw/backlog?request=9");
+    expect(within(overview).getByTestId("issue-request-team-name")).toHaveTextContent("beta");
+    expect(within(overview).getByTestId("issue-request-team-changes")).toHaveTextContent("acme → beta, by s");
+    await expectNoAxeViolations(overview);
+    await userEvent.click(screen.getByRole("tab", { name: /Executor/ }));
+    expect(await screen.findByTestId(/-numbers-team$/)).toHaveTextContent("beta");
+  });
+
+  it("shows no request where the issue wasn't planned from one (JSW-61)", async () => {
+    setUp(false, { ...LIVE, request: null });
+    renderApp("/issues/JSW-20");
+    const overview = await screen.findByTestId("issue-overview");
+    expect(within(overview).queryByTestId("issue-request-link")).toBeNull();
+    expect(within(overview).queryByTestId("issue-request-team")).toBeNull();
   });
 
   it("shows its stages under the title and above the tabs, on every tab (JSW-57)", async () => {
@@ -606,6 +633,15 @@ describe("another station's runs (JSW-46)", () => {
     // Nothing on it acts here.
     expect(within(row).queryByRole("button", { name: /Stop|Ask for changes|Resume/ })).not.toBeInTheDocument();
     await expectNoAxeViolations(section);
+  });
+
+  it("shows the team a station's run took its profile from, and none where its profile was picked (JSW-61)", async () => {
+    setUp(true, { ...LIVE, station_runs: [stationRun({ team: "built-in" }), stationRun({ id: 13, global_id: "pc2:13", team: "" })] });
+    renderApp("/issues/JSW-20/executor");
+    const section = await screen.findByTestId("issue-executor-stations");
+    expect(within(section).getByTestId("issue-executor-stations-pc2-12-numbers-team")).toHaveTextContent("built-in");
+    expect(within(section).getByTestId("issue-executor-stations-pc2-12-team")).toHaveTextContent("built-in");
+    expect(within(section).queryByTestId("issue-executor-stations-pc2-13-numbers-team")).toBeNull();
   });
 
   it("says a station's open card is answered there, and a stale station's copy may be behind", async () => {

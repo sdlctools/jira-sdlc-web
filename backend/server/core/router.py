@@ -10,7 +10,7 @@ from .backlog_views import IdeaQuestionsView
 from .credential_views import CredentialProfilesView, CredentialProfileView
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
-from .profile_views import ProfilesView, ProfileView
+from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
 from .station_views import StationCheckView, StationRepairView, StationsView, StationView
 from .stream_views import EventsStream, RunDetail, RunStream
 from .views import (
@@ -45,6 +45,8 @@ urlpatterns = [
     path("ideas/questions/", IdeaQuestionsView.as_view(), name="idea-questions"),  # JSW-52
     path("profiles/", ProfilesView.as_view(), name="profiles"),
     path("profiles/<int:profile_id>/", ProfileView.as_view(), name="profile"),
+    path("teams/", TeamsView.as_view(), name="teams"),  # JSW-61
+    path("teams/<int:team_id>/", TeamView.as_view(), name="team"),
     path("credential-profiles/", CredentialProfilesView.as_view(), name="credential-profiles"),
     path("credential-profiles/<str:name>/", CredentialProfileView.as_view(), name="credential-profile"),
     path("prices/", PricesView.as_view(), name="prices"),

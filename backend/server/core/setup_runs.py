@@ -198,11 +198,12 @@ def note_held(run_ids: list[int]) -> int:
 
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
               instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
-              for_landing: bool = False, lead=None, checkout: str = "", model: str = "") -> Run:
+              for_landing: bool = False, lead=None, checkout: str = "", model: str = "", backlog_request=None) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
-    ``profile`` is the worker profile picked for this run (else the project's default for its role,
-    ``core.profiles.resolve``); a revision keeps its run's. ``resolution``: a reviewer run that is that merge-conflict
+    ``profile`` is the worker profile picked for this run (else its team's, ``core.profiles.resolve``: the team of
+    ``backlog_request``, the request an assigner run plans, or of the request the issue belongs to, JSW-61); a revision
+    keeps its run's. ``resolution``: a reviewer run that is that merge-conflict
     resolution's review (JSW-33), the one review the pause lets start; with ``revises``, the resolution whose resolver or
     review run that was, which this run takes over (a resume after the usage limit, JSW-47). ``not_before``: a queued
     row not started before then; ``limit_resume``: the run resumes one stopped on the usage limit (JSW-47).
@@ -232,7 +233,9 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     if len(note) > limit:
         raise RunRefused(f"the {'request' if kind == 'assigner' else 'note'} is longer than {limit} characters")
     try:
-        chosen, model, effort = profiles.resolve(project, kind, chosen=profile, revises=revises)
+        chosen, model, effort, team = profiles.resolve(
+            project, kind, chosen=profile, revises=revises,
+            issue_key=instance.issue_key if in_worktree and instance is not None else "", request=backlog_request)
     except profiles.ProfileRefused as exc:
         raise RunRefused(str(exc)) from None
     from . import qa
@@ -278,7 +281,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         run = Run.objects.create(
             project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
             issue_key=key, checkout_path=instance.worktree_path if in_worktree else "",
-            instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort,
+            instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort, team=team,
             # Recorded like the profile's model (JSW-38): the rules in force now, and a revision's chain's run rules.
             allowed_tools=_allowed(kind, tool_rules.allowed_for(project, key, revises)), not_before=not_before,
             limit_resume=limit_resume)
@@ -289,6 +292,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             Resolution.objects.filter(pk=resolution.pk, review_run=revises).update(review_run=run)
         emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
                                          "key": run.issue_key, "profile": chosen.name if chosen else None,
+                                         "team": team or None,
                                          **({"not_before": not_before.isoformat()} if not_before else {}),
                                          **({"resume": True} if limit_resume else {})})
     return run
@@ -326,12 +330,13 @@ def _allowed(kind: str, entries: list[dict]) -> list[dict]:
                    if all(e["rule"] != rule for e in kept)]
 
 
-def queue_assigner(project: Project, *, by: str, request: str, profile=None) -> Run:
-    """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees."""
+def queue_assigner(project: Project, *, by: str, request: str, profile=None, backlog_request=None) -> Run:
+    """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees.
+    ``backlog_request``: the backlog request it plans, whose team it takes its profile from (JSW-61)."""
     instance_guard.check(instance_guard.assigner_refusal())  # first: an instance says so before anything else (JSW-29)
     if not (request or "").strip():
         raise RunRefused("say what to plan")
-    return queue_run(project, "assigner", by=by, note=request, profile=profile)
+    return queue_run(project, "assigner", by=by, note=request, profile=profile, backlog_request=backlog_request)
 
 
 def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None, resolution=None,
@@ -940,6 +945,8 @@ def payload(run: Run | None) -> dict | None:
         "landing_review": run.landings.values_list("pk", flat=True).first() if run.kind == "reviewer" else None,
         # Its worker profile (JSW-20), and the model and effort it recorded at queue time ("" = the CLI's default).
         "profile": profiles.payload(run.profile), "model": run.model, "effort": run.effort,
+        # JSW-61: the team it took its profile from (its name then), "built-in", or "" (a profile picked for it).
+        "team": run.team,
         # JSW-38: the --allowedTools it was queued with ({rule, source, id}; a run from before: the fixed ones), and
         # its costs: a revision's own share beside the session's running total, the cost from its own tokens, a resume
         # that missed the cache, and what a follow-up would cost (resume or fresh).

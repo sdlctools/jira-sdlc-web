@@ -192,6 +192,9 @@ export type SetupRun = {
   /** The model and effort its profile said when it was queued ("" = the CLI's default): what it ran with. */
   model: string;
   effort: string;
+  /** The team it took its profile from (JSW-61): a team's name, `"built-in"` when no team applied, `""` when its
+   * profile was picked for it or its kind has no role (survey, stack, handover). Absent from a server before it. */
+  team?: string;
   /** The `--allowedTools` it was queued with (JSW-38): the fixed ones, then its project's and issue's rules, and a
    * revision's chain's "for this run" rules (`id`: the rule's row, or the ask that set a run rule). */
   allowed_tools: AllowedTool[];

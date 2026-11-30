@@ -1,21 +1,15 @@
 """Worker profiles (JSW-20): runs are given a profile (a name for a model and an effort), never a model name.
 
 **The profiles** (``WorkerProfile``) are workspace level: staff create, edit and retire them (Settings → Worker
-profiles). A profile is never deleted: old runs keep pointing at it. A retired one can't be picked for a new run,
-nor set as a project's default.
+profiles). A profile is never deleted: old runs keep pointing at it. A retired one can't be picked for a new run, nor
+put in a team; and a profile a team holds can't be retired (JSW-61): the refusal names the teams.
 
-**A project's defaults** (``ProjectProfile``): one profile per role (``ROLES``). ``landing`` and ``manager`` have no
-run kind yet; they are stored for the slices that will read them.
-
-**Resolution** (``resolve``, at queue time): the profile picked for the run, else the project's default for the
-run's role (a retired default is passed over), else none, which is the CLI's default model (no ``--model``). A
-revision keeps the run it revises' profile, model and effort: it resumes that session. The run records the model
-and effort its profile said then (``Run.model``, ``Run.effort``), so a later edit of the profile doesn't rewrite
-what it ran with; ``setup_runs.command`` passes them as ``--model`` and ``--effort``.
-
-**A QA run** (JSW-51) without a profile picked or a project default for ``qa`` gets the station's QA profile
-(``QaSetting.profile``, Settings → QA), else Sonnet (``QA_MODEL``): never the CLI's default, a strong model's price for
-clicking through a UI.
+**Which profile a run gets** (``resolve``, at queue time): a revision keeps the run it revises' profile, model, effort
+and team (it resumes that session); else the profile picked for the run; else its team's (``core.teams``: the request's
+team, else the station's default team, else the built-in default). The run records the model and effort its profile
+said then (``Run.model``, ``Run.effort``) and the team (``Run.team``), so a later edit doesn't rewrite what it ran
+with; ``setup_runs.command`` passes them as ``--model`` and ``--effort``. (A project's own role defaults, and the
+station's QA profile, were folded into teams by JSW-61's migration.)
 """
 
 from __future__ import annotations
@@ -25,12 +19,8 @@ import re
 from django.db import transaction
 
 from .events import emit
-from .models import Project, ProjectProfile, Run, WorkerProfile
+from .models import BacklogRequest, Project, Run, WorkerProfile
 
-ROLES = tuple(role for role, _ in ProjectProfile.ROLES)
-# A run kind's role; survey and stack have none (only a profile picked for the run applies to them).
-ROLE_OF = {"assigner": "assigner", "executor": "executor", "reviewer": "reviewer", "qa": "qa"}
-QA_MODEL = "sonnet"
 EFFORTS = tuple(effort for effort, _ in WorkerProfile.EFFORTS)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 # A model's name or alias as ``claude --model`` takes it ("claude-opus-5-5", "opus", "claude-opus-5-5[1m]").
@@ -104,6 +94,12 @@ def update_profile(profile: WorkerProfile, data: dict, *, by: str) -> WorkerProf
     with transaction.atomic():
         profile = WorkerProfile.objects.select_for_update().get(pk=profile.pk)
         changed = {k: v for k, v in fields.items() if getattr(profile, k) != v}
+        if changed.get("retired") is True:
+            from .teams import holding
+
+            if names := holding(profile):  # under the profile's lock: a team write locks it too
+                reason = f"profile {profile.name} is in team(s) {', '.join(names)}: take it out of them first"
+                raise ProfileRefused(reason, {"retired": reason})
         for key, value in changed.items():
             setattr(profile, key, value)
         if changed:
@@ -111,49 +107,6 @@ def update_profile(profile: WorkerProfile, data: dict, *, by: str) -> WorkerProf
             emit("profile.retired" if changed.get("retired") is True else "profile.updated", profile,
                  {"by": by, "changed": sorted(changed), **payload(profile)})
     return profile
-
-
-def project_defaults(project: Project) -> dict:
-    """``{role: profile payload | None}`` for every role."""
-    chosen = {pp.role: pp.profile for pp in project.role_profiles.select_related("profile")}
-    return {role: payload(chosen.get(role)) for role in ROLES}
-
-
-def set_project_defaults(project: Project, data: dict, *, by: str) -> dict:
-    """Set the roles ``data`` names (``{role: profile id | null}``; null clears it). A retired profile is refused."""
-    if not isinstance(data, dict):
-        raise ProfileRefused("body must be an object")
-    errors, wanted = {}, {}
-    for role, value in data.items():
-        if role not in ROLES:
-            errors[role] = f"not a role: one of {', '.join(ROLES)}"
-        elif value is None or value == "":
-            wanted[role] = None
-        elif not isinstance(value, int) or isinstance(value, bool):
-            errors[role] = "a profile's id, or null"
-        elif (profile := WorkerProfile.objects.filter(pk=value).first()) is None:
-            errors[role] = f"no profile {value}"
-        elif profile.retired:
-            errors[role] = f"{profile.name} is retired"
-        else:
-            wanted[role] = profile
-    if errors:
-        raise ProfileRefused("; ".join(f"{k}: {v}" for k, v in errors.items()), errors)
-    with transaction.atomic():
-        Project.objects.select_for_update().filter(pk=project.pk).first()
-        before = {pp.role: pp.profile_id for pp in project.role_profiles.all()}
-        changed = {}
-        for role, profile in wanted.items():
-            if before.get(role) == (profile.pk if profile else None):
-                continue
-            changed[role] = profile.name if profile else None
-            if profile is None:
-                project.role_profiles.filter(role=role).delete()
-            else:
-                ProjectProfile.objects.update_or_create(project=project, role=role, defaults={"profile": profile})
-        if changed:
-            emit("project.profiles_set", project, {"by": by, "changed": changed})
-    return project_defaults(project)
 
 
 def pick(value) -> WorkerProfile | None:
@@ -168,27 +121,19 @@ def pick(value) -> WorkerProfile | None:
     return profile
 
 
-def resolve(project: Project, kind: str, *, chosen: WorkerProfile | None = None,
-            revises: Run | None = None) -> tuple[WorkerProfile | None, str, str]:
-    """``(profile, model, effort)`` a new run of ``kind`` gets: its revised run's, else the one chosen for it, else the
-    project's default for its role, else none (the CLI's default model: no ``--model``)."""
+def resolve(project: Project, kind: str, *, chosen: WorkerProfile | None = None, revises: Run | None = None,
+            issue_key: str = "", request: BacklogRequest | None = None) -> tuple[WorkerProfile | None, str, str, str]:
+    """``(profile, model, effort, team)`` a new run of ``kind`` gets: its revised run's, else the one chosen for it
+    (``team`` empty), else its team's (``core.teams.resolve``: ``request``'s team, else that of the request ``issue_key``
+    belongs to, else the station's default, else the built-in default)."""
     if revises is not None:
         if chosen is not None and chosen.pk != revises.profile_id:
             raise ProfileRefused("a revision keeps its run's profile")
-        return revises.profile, revises.model, revises.effort
+        return revises.profile, revises.model, revises.effort, revises.team
     if chosen is not None:
         if chosen.retired:
             raise ProfileRefused(f"profile {chosen.name} is retired: pick another")
-        return chosen, chosen.model, chosen.effort
-    role = ROLE_OF.get(kind)
-    default = project.role_profiles.select_related("profile").filter(role=role).first() if role else None
-    if default is not None and not default.profile.retired:
-        return default.profile, default.profile.model, default.profile.effort
-    if kind == "qa":
-        from .qa import station_setting
+        return chosen, chosen.model, chosen.effort, ""
+    from . import teams
 
-        station = station_setting().profile
-        if station is not None and not station.retired:
-            return station, station.model, station.effort
-        return None, QA_MODEL, ""
-    return None, "", ""
+    return teams.resolve(project, kind, issue_key=issue_key, request=request)

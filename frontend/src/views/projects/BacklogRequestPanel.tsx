@@ -10,7 +10,7 @@ import ArrowUpwardRoundedIcon from "@mui/icons-material/ArrowUpwardRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 
 import {
-  discardBacklogRequest, editBacklogRequest, getBacklogRequest, planBacklogRequest, stopBacklogRequest,
+  discardBacklogRequest, editBacklogRequest, getBacklogRequest, planBacklogRequest, setBacklogRequestTeam, stopBacklogRequest,
   type BacklogItem, type BacklogRequestDetail, type ItemBrief,
 } from "../../api/backlog";
 import { refusalText } from "../../api/client";
@@ -23,6 +23,7 @@ import { MarkdownText } from "../../design-system/patterns/content";
 import { InspectorPanel } from "../../design-system/patterns/panels";
 import { useInstance } from "../auth/AuthProvider";
 import { useUnsavedWorkGuard } from "../main/unsavedWork";
+import RequestTeam from "../shared/RequestTeam";
 import SignInHint from "../shared/SignInHint";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
@@ -30,6 +31,7 @@ import AssignerPanel from "./AssignerPanel";
 import BacklogHistory from "./BacklogHistory";
 import { PlannedIssues } from "./BacklogItemPanel";
 import { REQUEST_STATE } from "./backlogFormat";
+import { ChangeTeamDialog, PlanRequestDialog } from "./RequestTeamDialogs";
 
 /** How often a planning request is read again (its run's revisions, its move once the run ends), only while the event
  * stream is down. */
@@ -54,9 +56,10 @@ const sameItems = (a: ItemBrief[], b: ItemBrief[]) => a.length === b.length && a
 
 /**
  * **A backlog request's panel** (JSW-35): a draft's title, text (prefilled from its items, within the assigner's
- * limit) and items in their order, saved, discarded or planned; then the assigner run it queued, followed as the
- * Instances tab follows one (its questions too: a question in prose waits for the Reply under it), and once it ends the
- * issues it created, or why it failed.
+ * limit) and items in their order, saved, discarded or planned (Plan it picks the station and the team, JSW-61); then
+ * its team (changeable while planning or planned) and the assigner run it queued, followed as the Instances tab follows
+ * one (its questions too: a question in prose waits for the Reply under it), and once it ends the issues it created, or
+ * why it failed.
  */
 export default function BacklogRequestPanel({ slug, id, items, staff, onChanged, onOpenItem, onClose, testId = "backlog-request" }: Props) {
   const { t } = useTranslation();
@@ -68,7 +71,9 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
   const [draft, setDraft] = useState<{ id: number; updated: string; value: Draft } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState<"plan" | "discard" | "stop" | null>(null);
+  const [confirm, setConfirm] = useState<"discard" | "stop" | null>(null);
+  // Plan it's dialog (where and with which team, JSW-61), and a planned request's team change.
+  const [dialog, setDialog] = useState<"plan" | "team" | null>(null);
 
   // Kept across a re-read (the poll's, a save's), so the panel doesn't blink while it loads.
   if (loaded.data !== undefined && loaded.data !== shown) setShown(loaded.data);
@@ -184,15 +189,26 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
         <Button size="small" variant="outlined" onClick={save} disabled={off || !dirty || tooLong || value.title.trim() === ""} data-testid={`${testId}-save`}>{t("backlog.request.save")}</Button>
         <Button size="small" variant="outlined" color="error" onClick={() => setConfirm("discard")} disabled={off} data-testid={`${testId}-discard`}>{t("backlog.request.discard")}</Button>
         <Box component="span" title={planBlocked || undefined}>
-          <Button size="small" variant="contained" onClick={() => setConfirm("plan")} disabled={off || planBlocked !== ""} data-testid={`${testId}-plan`}>{t("backlog.request.plan")}</Button>
+          <Button size="small" variant="contained" onClick={() => setDialog("plan")} disabled={off || planBlocked !== ""} data-testid={`${testId}-plan`}>{t("backlog.request.plan")}</Button>
         </Box>
         {planBlocked !== "" && <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-plan-blocked`}>{planBlocked}</Typography>}
       </Stack>
     </Stack>
   );
 
+  // Who may plan may change a planning or planned request's team (JSW-61).
+  const teamChangeable = staff && (req.status === "planning" || req.status === "planned");
   const ended = (
     <Stack sx={{ gap: 2 }}>
+      <Box data-testid={`${testId}-team`}>
+        <Typography variant="subtitle2" component="h3">{t("backlog.request.team.label")}</Typography>
+        <RequestTeam team={req.team} changes={req.team_changes} testId={`${testId}-team-shown`} />
+        {teamChangeable && (
+          <Button size="small" variant="outlined" sx={{ mt: 1 }} onClick={() => setDialog("team")} disabled={busy} data-testid={`${testId}-team-change`}>
+            {t("backlog.request.team.change")}
+          </Button>
+        )}
+      </Box>
       {req.issues.length > 0 && <PlannedIssues issues={req.issues} testId={`${testId}-issues`} />}
       {req.status === "failed" && (
         <InlineAlert severity="error" title={t("backlog.request.failed")} testId={`${testId}-failed`}>
@@ -275,7 +291,6 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
         onConfirm={() => {
           const what = confirm;
           setConfirm(null);
-          if (what === "plan") void act(() => planBacklogRequest(slug, req.id));
           if (what === "discard") void act(() => discardBacklogRequest(slug, req.id));
           if (what === "stop") void act(() => stopBacklogRequest(slug, req.id));
         }}
@@ -285,6 +300,27 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
         cancelLabel={t("register.cancel")}
         testId={`${testId}-confirm`}
       />
+      {dialog === "plan" && (
+        <PlanRequestDialog
+          onClose={() => setDialog(null)}
+          onPlan={(team) => {
+            setDialog(null);
+            void act(() => planBacklogRequest(slug, req.id, { team }));
+          }}
+          testId={`${testId}-plan-dialog`}
+        />
+      )}
+      {dialog === "team" && (
+        <ChangeTeamDialog
+          current={req.team}
+          onClose={() => setDialog(null)}
+          onChange={(team) => {
+            setDialog(null);
+            void act(() => setBacklogRequestTeam(slug, req.id, team));
+          }}
+          testId={`${testId}-team-dialog`}
+        />
+      )}
     </>
   );
 }

@@ -39,7 +39,10 @@ from anywhere after it).
 
 Every change emits its event through ``core.events.emit``, last in its transaction, with its actor (``by``):
 ``backlog_item.<added|edited|triaged|merged|rejected|reopened|in_request|returned|planned>`` and
-``backlog_request.<made|edited|discarded|planning|planned|failed>``.
+``backlog_request.<made|edited|discarded|planning|planned|failed|team_changed>``.
+
+**A request's team** (JSW-61, ``core.teams``): chosen at ``plan`` (none: the station's default team), changed any time
+after (``teams.change_request_team``, planning or planned); every run of its issues takes its role's profile from it.
 """
 
 from __future__ import annotations
@@ -50,6 +53,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.db.models import Count, Q
 
+from . import teams
 from .events import emit
 from .models import BacklogItem, BacklogRequest, BacklogRequestItem, Event, JiraIssue, Project, Run
 
@@ -434,13 +438,19 @@ def discard_request(req: BacklogRequest, *, by: str) -> BacklogRequest:
     return req
 
 
-def plan(req: BacklogRequest, *, by: str, profile=None) -> BacklogRequest:
+_STATION_DEFAULT = object()
+
+
+def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT) -> BacklogRequest:
     """Queue the assigner with the draft's text: ``planning``, its run kept. A refusal (an instance's, another
     main-checkout run live for the project, the text's length) is the request's: it stays a draft. An instance's is its
-    ``InstanceRefused``, raised before anything is read."""
+    ``InstanceRefused``, raised before anything is read. ``team`` (JSW-61): the team its runs take their profiles from;
+    none given (or None), the station's default team, as Plan it presets it (none either: the built-in default).
+    ``profile``: the assigner run's own pick, over its team's."""
     from . import instance_guard
     from .profiles import ProfileRefused
     from .setup_runs import RunRefused, queue_assigner
+    from .teams import station_default
 
     # First, as the assigner's own: an instance never plans (JSW-29), its 403 the app's usual one ("reason": "instance").
     instance_guard.check(instance_guard.assigner_refusal())
@@ -450,13 +460,14 @@ def plan(req: BacklogRequest, *, by: str, profile=None) -> BacklogRequest:
         _draft(req)
         if not req.entries.exists():
             raise BacklogRefused(f"request {req.pk} has no items")
+        req.team = station_default() if team is _STATION_DEFAULT or team is None else team
         try:
-            run = queue_assigner(req.project, by=by[:40], request=req.text, profile=profile)
+            run = queue_assigner(req.project, by=by[:40], request=req.text, profile=profile, backlog_request=req)
         except (RunRefused, ProfileRefused) as exc:
             raise BacklogRefused(str(exc)) from None
         req.status, req.run, req.error = "planning", run, ""
         req.save()
-        emit("backlog_request.planning", req, {"by": by, "run": run.pk})
+        emit("backlog_request.planning", req, {"by": by, "run": run.pk, "team": req.team.name if req.team else None})
     return req
 
 
@@ -681,6 +692,9 @@ def request_payload(req: BacklogRequest, *, detail: bool = False) -> dict:
         "waiting_for_reply": req.status == "planning" and waiting_for_reply(current),
         "issue_keys": req.issue_keys, "issues": issues(req.project_id, req.issue_keys), "error": req.error,
         "by": req.by, "created": req.created, "updated": req.updated,
+        # JSW-61: the team its runs take their profiles from (null: the station's default team, else the built-in), and
+        # its switches since Plan it.
+        "team": teams.brief(req.team), "team_changes": teams.changes(req),
     }
     if detail:
         out["run_detail"] = _run_brief(current)
@@ -721,7 +735,7 @@ def list_items(project: Project, filters: dict | None = None) -> dict:
 
 def list_requests(project: Project) -> dict:
     advance(project)
-    reqs = project.backlog_requests.select_related("project", "run").order_by("-created", "-pk")
+    reqs = project.backlog_requests.select_related("project", "run", "team").order_by("-created", "-pk")
     return {"requests": [request_payload(req) for req in reqs]}
 
 

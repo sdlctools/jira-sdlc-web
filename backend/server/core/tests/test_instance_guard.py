@@ -423,7 +423,9 @@ ALLOWED = {
     ("post", "ProjectViewSet.inspect"): "reads a path to say what it holds; writes nothing",
     ("post", "ProjectViewSet.instances"): "queues the instance sync: instance.sh lookup|owner|list, ./stack status (read-only)",
     ("post", "ResourcesView.post"): "queues the resources sync: stack-resources.sh check (read-only)",
-    ("put", "ProjectViewSet.profiles"): "a project's default profiles: rows in the instance's own database",
+    # JSW-61: this station's teams, rows in the instance's own database, read by the runs it queues.
+    ("post", "TeamsView.post"): "a new team: a row in the instance's own database",
+    ("patch", "TeamView.patch"): "a team's edit, or the station's default: rows in the instance's own database",
     ("post", "ProjectViewSet.grants"): "a grant: a row in the instance's own database; what it starts is guarded itself",
     ("post", "ProjectViewSet.grant_clear"): "clears a grant: a row in the instance's own database",
     # JSW-38: a project's allowed tools and the prices: rows in the instance's own database, read by the runs it queues.
@@ -449,6 +451,8 @@ ALLOWED = {
     ("patch", "ProjectViewSet.backlog_request"): "edits a draft backlog request: rows in the instance's own database",
     ("post", "ProjectViewSet.backlog_request_discard"): "discards a draft request: rows in the instance's own database",
     ("post", "ProjectViewSet.backlog_request_stop"): "stops a planning request: rows in the instance's own database",
+    ("post", "ProjectViewSet.backlog_request_team"): "switches a request's team (JSW-61): a row in the instance's own "
+                                                     "database; it starts nothing",
     # The ideas (JSW-52): rows in the instance's own database; promote makes backlog items there too.
     ("post", "ProjectViewSet.ideas"): "adds an idea: a row in the instance's own database",
     ("patch", "ProjectViewSet.idea"): "edits an idea: rows in the instance's own database",

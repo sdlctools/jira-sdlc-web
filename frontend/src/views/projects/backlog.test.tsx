@@ -7,6 +7,7 @@ import type { BacklogItem, BacklogItemDetail, BacklogRequestDetail } from "../..
 import type { Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
+import { TEAMS, TEAMS_NO_DEFAULT } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -22,6 +23,15 @@ vi.mock("../../api/backlog", async (importOriginal) => ({
   getBacklogRequest: vi.fn(),
   editBacklogRequest: vi.fn(),
   planBacklogRequest: vi.fn(),
+  setBacklogRequestTeam: vi.fn(),
+}));
+vi.mock("../../api/teams", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/teams")>()),
+  getTeams: vi.fn(),
+}));
+vi.mock("../../api/stations", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/stations")>()),
+  getStations: vi.fn(),
 }));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
@@ -35,6 +45,9 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
 import * as authApi from "../../api/auth";
 import * as backlogApi from "../../api/backlog";
 import * as setupApi from "../../api/setup";
+import * as stationsApi from "../../api/stations";
+import type { Station } from "../../api/stations";
+import * as teamsApi from "../../api/teams";
 import * as workspace from "../../api/workspace";
 
 const PROJECT = { id: 1, slug: "cta", name: "Chess trainer", jira_key: "CTA", jira_url: "", repo_path: "/r", counts: {} } as unknown as Project;
@@ -60,7 +73,7 @@ afterEach(() => {
 const REQUEST: BacklogRequestDetail = {
   id: 9, project: "cta", title: "Queue fixes", text: "## Lost runs block the queue", text_max: 8000, status: "draft",
   items: [{ id: 1, title: "Lost runs block the queue", status: "in_request", position: 0 }, { id: 3, title: "Finding 3", status: "in_request", position: 1 }],
-  run: null, current_run: null, waiting_for_reply: false, issue_keys: [], issues: [], error: "", by: "s",
+  run: null, current_run: null, waiting_for_reply: false, issue_keys: [], issues: [], error: "", by: "s", team: null, team_changes: [],
   created: "2026-11-28T11:00:00Z", updated: "2026-11-28T11:00:00Z", run_detail: null, history: [],
 };
 
@@ -73,7 +86,15 @@ const setUp = (who: "staff" | "member" | "anonymous") => {
   vi.mocked(backlogApi.listBacklogRequests).mockResolvedValue({ requests: [] });
   vi.mocked(backlogApi.getBacklogItem).mockImplementation((_slug, id) => Promise.resolve(detail(ITEMS.find((i) => i.id === id)!)));
   vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue(REQUEST);
+  vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS);
+  vi.mocked(stationsApi.getStations).mockResolvedValue({ stations: STATIONS, kinds: [], version: { api: 1, events: 1 } });
 };
+
+/** The hub (this station) and one paired station. */
+const STATIONS = [
+  { id: null, name: "hub", hub: true },
+  { id: 2, name: "pc2", hub: false },
+] as unknown as Station[];
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -173,7 +194,9 @@ describe("a project's backlog", () => {
     vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue({ ...REQUEST, text: `${REQUEST.text}!`, updated: "2026-11-28T11:01:00Z" });
     await waitFor(() => expect(within(panel).getByTestId("backlog-request-plan")).toBeEnabled());
     await userEvent.click(within(panel).getByTestId("backlog-request-plan"));
-    await userEvent.click(within(screen.getByTestId("backlog-request-confirm")).getByRole("button", { name: "Plan it" }));
+    const dialog = await screen.findByRole("dialog", { name: "Plan the request" });
+    await within(dialog).findByTestId("backlog-request-plan-dialog-here");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Plan it" }));
     expect(await within(panel).findByTestId("backlog-request-refused")).toHaveTextContent("a jst-survey run is queued for this project (run 12)");
     expect(within(panel).getByTestId("backlog-request-status")).toHaveTextContent("Draft");
   });
@@ -224,5 +247,80 @@ describe("a project's backlog", () => {
     expect(within(panel).getByTestId("backlog-request-run")).toBeInTheDocument();
     expect(within(panel).getByTestId("backlog-request-run-revise")).toHaveTextContent("Reply");
     expect(within(panel).getByTestId("backlog-request-stop")).toBeEnabled();
+  });
+
+  it("plans in a dialog: this station ticked, its team preset to the default; other stations shown, needing N3 (JSW-61)", async () => {
+    setUp("staff");
+    vi.mocked(backlogApi.planBacklogRequest).mockResolvedValue({ ...REQUEST, status: "planning", team: { id: 8, name: "beta" } });
+    renderApp("/projects/cta/backlog?request=9");
+    const panel = await screen.findByTestId("backlog-request");
+    await userEvent.click(await within(panel).findByTestId("backlog-request-plan"));
+    const dialog = await screen.findByRole("dialog", { name: "Plan the request" });
+    const here = await within(dialog).findByTestId("backlog-request-plan-dialog-here");
+    expect(within(here).getByRole("checkbox", { name: "hub (this station)" })).toBeChecked();
+    expect(within(here).getByRole("combobox", { name: "Team on hub" })).toHaveTextContent("acme");
+    const other = within(dialog).getByTestId("backlog-request-plan-dialog-station-2");
+    const otherBox = within(other).getByRole("checkbox", { name: "pc2" });
+    expect(otherBox).toBeDisabled();
+    expect(otherBox).not.toBeChecked();
+    expect(other).toHaveTextContent("needs N3");
+    await expectNoAxeViolations(dialog);
+    // Unticking this station leaves nothing to plan.
+    await userEvent.click(within(here).getByRole("checkbox", { name: "hub (this station)" }));
+    expect(within(dialog).getByRole("button", { name: "Plan it" })).toBeDisabled();
+    await userEvent.click(within(here).getByRole("checkbox", { name: "hub (this station)" }));
+    await userEvent.click(within(here).getByRole("combobox", { name: "Team on hub" }));
+    await userEvent.click(await screen.findByRole("option", { name: "beta" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Plan it" }));
+    await waitFor(() => expect(backlogApi.planBacklogRequest).toHaveBeenCalledWith("cta", 9, { team: 8 }));
+  });
+
+  it("plans on the built-in default when the station has no default team, and with the stations unread shows this one (JSW-61)", async () => {
+    setUp("staff");
+    vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS_NO_DEFAULT);
+    vi.mocked(stationsApi.getStations).mockRejectedValue(new ApiError(500, "down"));
+    vi.mocked(backlogApi.planBacklogRequest).mockResolvedValue({ ...REQUEST, status: "planning" });
+    renderApp("/projects/cta/backlog?request=9");
+    await userEvent.click(await within(await screen.findByTestId("backlog-request")).findByTestId("backlog-request-plan"));
+    const dialog = await screen.findByRole("dialog", { name: "Plan the request" });
+    expect(await within(dialog).findByRole("combobox", { name: "Team on hub" })).toHaveTextContent("The built-in default");
+    expect(within(dialog).getByTestId("backlog-request-plan-dialog-stations-error")).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("backlog-request-plan-dialog-station-2")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Plan it" }));
+    await waitFor(() => expect(backlogApi.planBacklogRequest).toHaveBeenCalledWith("cta", 9, { team: null }));
+  });
+
+  it("shows a planned request's team and its changes, and lets whoever may plan change it (JSW-61)", async () => {
+    setUp("staff");
+    const planned: BacklogRequestDetail = {
+      ...REQUEST, status: "planned", team: { id: 7, name: "acme" },
+      team_changes: [{ by: "s", at: "2026-11-28T12:00:00Z", from: null, to: "acme" }],
+    };
+    vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue(planned);
+    vi.mocked(backlogApi.setBacklogRequestTeam).mockResolvedValue({
+      ...planned, team: { id: 8, name: "beta" }, team_changes: [...planned.team_changes, { by: "s", at: "2026-11-28T13:00:00Z", from: "acme", to: "beta" }],
+    });
+    renderApp("/projects/cta/backlog?request=9");
+    const panel = await screen.findByTestId("backlog-request");
+    expect(await within(panel).findByTestId("backlog-request-team-shown-name")).toHaveTextContent("acme");
+    expect(within(panel).getByTestId("backlog-request-team-shown-changes")).toHaveTextContent("none → acme, by s");
+    await userEvent.click(within(panel).getByRole("button", { name: "Change the team…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Change the request's team" });
+    const submit = within(dialog).getByRole("button", { name: "Change it" });
+    await waitFor(() => expect(within(dialog).getByRole("combobox", { name: "Team" })).toHaveTextContent("acme"));
+    expect(submit).toBeDisabled(); // the team it has
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Team" }));
+    await userEvent.click(await screen.findByRole("option", { name: "beta" }));
+    await userEvent.click(submit);
+    await waitFor(() => expect(backlogApi.setBacklogRequestTeam).toHaveBeenCalledWith("cta", 9, 8));
+  });
+
+  it("shows the team without the change to a member, and no change once a request failed (JSW-61)", async () => {
+    setUp("member");
+    vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue({ ...REQUEST, status: "planned", team: null });
+    renderApp("/projects/cta/backlog?request=9");
+    const panel = await screen.findByTestId("backlog-request");
+    expect(await within(panel).findByTestId("backlog-request-team-shown-name")).toHaveTextContent("None: this station's default team, else the built-in default");
+    expect(within(panel).queryByRole("button", { name: "Change the team…" })).toBeNull();
   });
 });

@@ -89,8 +89,8 @@ human's **Plan it** on the tab. **The output is a contract** (sessions parse it;
   the planned issues as the Jira read model has them now; `history` is `[{id, type, payload, created}]`, its events.
 - `list`: `{items: [the item's fields up to updated], counts: {new, triaged, in_request, planned, merged, rejected}}`.
 - a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run,
-  waiting_for_reply, issue_keys, issues, error, by, created, updated, run_detail, history`; `items` is
-  `[{id, title, status, position}]`.
+  waiting_for_reply, issue_keys, issues, error, by, created, updated, team, team_changes, run_detail, history`; `items`
+  is `[{id, title, status, position}]`, `team` `{id, name}` or null (JSW-61), `team_changes` `[{by, at, from, to}]`.
 
 **Ideas** (JSW-52, `core/ideas.py`, the project's **Ideas** tab): a stage before the backlog, a "what if" explored,
 then promoted into items, or parked, or dropped. Its design is its `body`, in the database (every station and the lead
