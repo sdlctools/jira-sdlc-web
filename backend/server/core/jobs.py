@@ -1,0 +1,990 @@
+"""Jobs (JSW-62, slice 1): work for the system itself (an architecture review, an investigation, an audit) as a
+project's job: a skill, a manager and its agents, all app runs.
+
+**A job** (``models.Job``) runs a skill (``skill``, ``args``) for a project. Its **manager** holds the skill's judgment,
+in steps; its **agents** do the work, one per node of the plan. The app holds the mechanics: the state, the plan, the
+agents in the station's slots, the record, the step mover. Every state change emits ``job.<what>``.
+
+| step | who | what |
+| -- | -- | -- |
+| ``plan`` | a ``manager`` run (``job_node`` ``plan``) | measures the work and proposes the plan: ``jsw job plan JOB --propose FILE`` (``propose``) → ``plan_ready`` |
+| the plan card | the user (in the app) | merge, drop, add nodes, then **Run** (``run_plan``: the plan as run recorded, with the edits) → ``running``; or **Revise with a note** (``revise_plan``) → ``planning``, the plan step again with the note |
+| ``start`` | a ``manager`` run (``start``) | starts each node's agent: ``jsw job agent start JOB --node ID`` (``start_agent``), never sub-agents of its own |
+| the agents | ``agent`` runs (``job_node`` the node's id) | read-only in the project's main checkout, each its node's brief as its prompt; every one ended → ``reporting`` |
+| ``report`` | a ``manager`` run (``report``) | verifies, writes the report in the project's notes folder, hands it: ``jsw job report JOB FILE`` (``hand_report``) → ``done`` |
+
+**Who drives** (``Job.drive``, chosen at the start): ``fresh``, the app queues a fresh manager run per step (each
+starts with the skill's invocation); ``continue``, the app resumes one manager conversation step by step (the first
+step's session, ``Job.session_id``); ``terminal``, the user's own conversation runs the skill (``jsw job start --drive
+terminal``): it proposes, shows the plan in its chat and runs it (``jsw job plan --run``) once the user agrees, starts
+the agents and reports, through its own jsw session (``Job.driver``), while the app runs the agents and keeps the same
+record. **Take over** (``take_over``, the user's): once that conversation has gone quiet, the app drives on
+(``continue``, resuming the terminal conversation's session where it ran, ``Job.cwd``).
+
+**The step mover** (``advance``): reads the job's recorded state (its row and its runs), never a process's memory, and
+queues what is due. It runs when a job's run ends (``run_ended``), on every write here, and on the liveness sweep's
+minute (``core.liveness.sweep``), so a job moves on after a restart. Under the job's row lock, so two callers queue a
+step once. **A node that stops for a mechanical reason resumes by itself** (idea 13's rule):
+
+| a node's latest run | then |
+| -- | -- |
+| stopped on the usage limit (``outcome`` ``limit_stopped``, JSW-47) | its session resumes at the window's reset (``setup_runs.queue_resume``, ``not_before``); the job shows "paused" until then |
+| lost (``core.liveness``: a restart, a dead worker) | its session resumes once (``lost_resume``; one lost while queued is queued again once); lost again → stopped |
+| failed, cancelled, a step that ended without its output (no plan proposed, a node with no agent, no report) | **stopped** (``stop_reason``, ``stop_run``): ``job.stopped`` wakes whoever drives; **Retry** (``retry``) queues that run's step or node again |
+
+**Nodes not started yet wait instead of starting into the limit**: a job run queued while any run of the station is
+stopped on the usage limit with its reset ahead (``limit_hold``) is queued not before that reset.
+
+**Runs** (``queue_job_run``): a manager run works in the project's main checkout (a taken-over terminal job's, where
+that conversation ran), with the fixed tools and the project's rules, and a token (``JSW_TOKEN``) bound to its own
+session and good only for its job's verbs, gone when the run ends (``run_for_token``); an agent run is read-only
+(``AGENT_TOOLS``; ``AGENT_DISALLOWED`` disallowed; any other call, a Bash command beyond what Claude Code itself reads
+as read-only included, is a permission card). Neither takes the project's main-checkout lock nor a checkout slot: they
+run beside the project's other runs, in the station's skill-run slots (``pipeline/dagster.yaml``). Their profiles: the
+job's team (``Job.team``, else the station's default), the manager seat for the manager, each agent the seat for its
+node's role (``core.teams``).
+
+**The report** (``hand_report``): a file in the project's notes folder (``NOTES_DIR``, ``backlog/`` until the file
+store), linked from the job; the app keeps a copy under its data root (``jobs/<id>/report.md``) for the job page.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+import secrets
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from .events import emit
+from .models import AgentSession, Job, Project, Run, Team
+
+log = logging.getLogger(__name__)
+
+KINDS = ("manager", "agent")
+STEPS = ("plan", "start", "report")
+DRIVES = ("fresh", "continue", "terminal")
+LIVE_STATES = ("planning", "plan_ready", "running", "reporting")
+ENDED_STATES = ("done", "cancelled")
+RUN_LIVE = ("queued", "running")
+NOTES_DIR = "backlog"  # a project's notes folder, until the file store (idea 9)
+SKILL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,99}$")
+NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+TITLE_MAX, ARGS_MAX, BRIEF_MAX, NOTE_MAX, NODES_MAX, SIZE_MAX = 200, 4000, 16000, 4000, 40, 40
+REPORT_MAX = 2_000_000
+AGENT_TOOLS = ("Read", "Grep", "Glob")
+AGENT_DISALLOWED = ("Edit", "Write", "NotebookEdit")
+AGENT_ROLES = ("reviewer", "executor", "assigner", "qa")  # an agent's seat: any role but the manager's
+DEFAULT_ROLE = "reviewer"
+TIMEOUTS = {"manager": timedelta(minutes=90), "agent": timedelta(minutes=60)}
+# Take over: the terminal conversation's session quiet for this long (no jsw call), or ended.
+TAKE_OVER_QUIET = timedelta(minutes=5)
+LOST_NOTE = "Your run stopped when the app lost it (a restart, or its worker died) at {at}; continue where you stopped."
+LOST_PROMPT = """{note}
+
+Carry on with what this session was asked to do, in the same place, and end as it asks you to end.
+"""
+
+JOB_FRAME = """This is job {id} of the jira-sdlc web app, for project {project}{title}. The app runs it in steps, and \
+this run is its **{step}** step. Learn the job's state from the app, never from memory: `bash {jsw} job show {id}` \
+gives the plan, each node's agent run and its report, and the user's edits and notes. `jsw` is already signed in for \
+this run: its token is good for this job's verbs only, and only while this run runs.
+
+"""
+STEP_TEXT = {
+    "plan": """Plan the work and propose it. Write the plan to a file as a JSON list of nodes, each \
+{{"id", "title", "size", "brief", "role"}}: role is the team seat its agent takes (reviewer by default), and brief is \
+everything that agent needs, since it sees nothing else. Then run `bash {jsw} job plan {id} --propose FILE` and end. \
+The user shapes the plan on the app's plan card (merge, drop and add nodes, or revise it with a note), and the app \
+starts the next step. Start no agents and no sub-agents in this step.""",
+    "start": """The user ran the plan: `bash {jsw} job show {id}` gives the plan as run (the nodes kept, merged and \
+added, with their briefs, and the edits that made them). Start each node's agent with \
+`bash {jsw} job agent start {id} --node ID [--brief-file F]`, one call per node. Pass --brief-file only when a merged \
+or added node's brief needs rewriting from the briefs it combines. Never use sub-agents of your own: the app wouldn't \
+see them. Then end. The app runs the agents read-only in this checkout, and starts the report step once every one has \
+ended.""",
+    "report": """Every agent of the plan has ended: `bash {jsw} job show {id}` lists each node's run and its report, \
+and `bash {jsw} run show RUN` shows one in full. Verify what they found, then write the job's report as a markdown \
+file in the project's notes folder ({notes}/). Hand it over with `bash {jsw} job report {id} FILE`, then end.""",
+}
+REVISE_TEXT = """The user asked to revise the plan:
+
+{revise_notes}
+
+Propose the revised plan the same way: `bash {jsw} job plan {id} --propose FILE`, then end."""
+AGENT_PROMPT = """You are an agent of job {id} of the jira-sdlc web app (project {project}): node {node}, {title}.
+You work read-only in this checkout. Read, search and run read-only commands; never edit, write, commit or push (any \
+other command reaches the user as a permission card). Do what your brief asks and nothing else, then end with your \
+output as your final message, which the job's manager reads.
+
+Your brief:
+
+{brief}
+"""
+
+
+class JobRefused(ValueError):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def jsw_path() -> str:
+    return str(Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/scripts/posix/jsw.sh")
+
+
+def app_url() -> str:
+    """The app's origin as ``jsw`` takes it (``JSW_URL``): the API's URL without ``/api/v1``."""
+    url = settings.JSW_API_URL.rstrip("/")
+    return url[:-len("/api/v1")] if url.endswith("/api/v1") else url
+
+
+def data_dir(job: Job) -> Path:
+    return Path(settings.JSW_DATA_ROOT) / "jobs" / str(job.pk)
+
+
+# --- tokens (a manager run's JSW_TOKEN) ------------------------------------------------------------------------------
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def new_token(run: Run) -> str:
+    """A manager run's ``JSW_TOKEN``: only its hash is kept (``Run.job_token_hash``)."""
+    token = secrets.token_urlsafe(32)
+    run.job_token_hash = _hash(token)
+    return token
+
+
+def run_for_token(token: str, conversation: str = "") -> Run | None:
+    """The manager run a bearer token is the job token of (None: it isn't one), while it runs and only from its own
+    session (``X-Jsw-Conversation``: Claude Code's ``CLAUDE_CODE_SESSION_ID`` in the run's shell). ``TokenRefused``
+    with the reason for a token that was one."""
+    from .agents import TokenRefused
+
+    if not token:
+        return None
+    run = Run.objects.select_related("job", "project").filter(job_token_hash=_hash(token)).first()
+    if run is None:
+        return None
+    if run.status != "running":
+        raise TokenRefused(f"run {run.pk} is {run.status}: its job token ended with it")
+    if not run.session_id or conversation != run.session_id:
+        raise TokenRefused(f"run {run.pk}'s job token is bound to its own session ({run.session_id}): this call comes "
+                           f"from {('conversation ' + conversation[:80]) if conversation else 'no conversation'}")
+    return run
+
+
+def actor_name_of(run: Run) -> str:
+    return f"job-{run.job_id} {run.job_node} (run {run.pk})"[:40]
+
+
+# --- who may do what --------------------------------------------------------------------------------------------------
+
+# A verb's step: the manager run's step that may call it.
+VERB_STEP = {"propose": "plan", "agent": "start", "report": "report"}
+
+
+def refusal(actor, job: Job, verb: str) -> str:
+    """Why ``actor`` (``core.actors.Actor``) may not do ``verb`` on ``job`` ("" when it may).
+
+    - the skill's verbs (``propose``, ``agent``, ``report``): the job's own manager run, in its step; a terminal job's
+      driver; staff.
+    - the plan card (``run_plan``, ``revise``): staff, or the lead conversation (``plan``); a terminal job's driver.
+    - ``cancel``, ``retry``: staff, an agent with the ``run`` scope; a terminal job's driver.
+    - ``take_over``: the user's (staff)."""
+    from . import actors
+
+    if actor.kind == "staff":
+        return ""
+    if actor.kind == "none":
+        return "staff session required"
+    run = getattr(actor, "run", None)
+    if run is not None:  # a manager run's job token
+        if run.job_id != job.pk:
+            return f"run {run.pk} is job {run.job_id}'s: its token acts on its own job only"
+        step = VERB_STEP.get(verb)
+        if step is None:
+            return f"run {run.pk} is job {job.pk}'s manager: {verb} is the user's"
+        if run.job_node != step:
+            return f"run {run.pk} is job {job.pk}'s {run.job_node} step: {verb} is the {step} step's"
+        return ""
+    session = actor.session
+    if job.drive == "terminal" and verb != "take_over":
+        if job.driver_id == session.pk:
+            return ""
+        driver = job.driver.label if job.driver_id else "a terminal conversation"
+        return f"job {job.pk} is driven by {driver}: {session.label} isn't it"
+    if verb in VERB_STEP:
+        return f"job {job.pk} is driven by the app: {verb} is its manager run's"
+    if verb == "take_over":
+        return actors.refusal(actor, "settings")
+    if verb in ("run_plan", "revise"):
+        return actors.refusal(actor, "plan")
+    return actors.refusal(actor, "run")
+
+
+# --- reading ----------------------------------------------------------------------------------------------------------
+
+
+def _run_brief(run: Run) -> dict:
+    from .setup_runs import payload
+
+    p = payload(run)
+    return {**p, "job_node": run.job_node, "role": run.role, "lost_resume": run.lost_resume}
+
+
+def guard(project: Project) -> None:
+    """An instance's refusal (JSW-29, ``InstanceRefused``) for a job of a project whose checkout isn't its own: a job's
+    runs work there."""
+    from . import instance_guard
+
+    instance_guard.check(instance_guard.project_refusal(project))
+
+
+def limit_hold(now=None):
+    """The latest usage-limit reset still ahead, of any run of the station stopped on it (JSW-47): a job's run queued
+    now waits for it instead of starting into the limit; None when there is none."""
+    now = now or timezone.now()
+    stopped = (Run.objects.filter(outcome="limit_stopped", limit_resets_at__gt=now)
+               .order_by("-limit_resets_at").values_list("limit_resets_at", "limit_window").first())
+    return stopped
+
+
+def paused(job: Job, runs: list[Run], now=None) -> dict | None:
+    """``{window, resumes_at}`` while a node of the job waits for the usage limit's reset (a resume queued not before
+    it, or a run queued behind it); None otherwise."""
+    now = now or timezone.now()
+    waiting = [r for r in runs if r.status == "queued" and r.not_before and r.not_before > now]
+    if not waiting:
+        return None
+    at = max(r.not_before for r in waiting)
+    window = next((r.revises.limit_window for r in waiting if r.revises_id and r.revises.limit_window), "")
+    if not window:
+        hold = limit_hold(now)
+        window = hold[1] if hold else ""
+    return {"window": window or "five_hour", "resumes_at": at}
+
+
+def _cost(runs: list[Run]) -> float | None:
+    from .run_costs import costs_payload
+
+    known = [c for c in (costs_payload(r).get("own_cost_usd") for r in runs) if c is not None]
+    return round(sum(known), 6) if known else None
+
+
+def _seconds(run: Run) -> int | None:
+    if run.started is None:
+        return None
+    return int(((run.finished or timezone.now()) - run.started).total_seconds())
+
+
+def nodes_payload(job: Job, runs: list[Run]) -> list[dict]:
+    """The plan as run (else as proposed), each node with its agent runs (oldest first), cost and time."""
+    plan = job.plan or job.plan_proposed or []
+    out = []
+    for node in plan:
+        mine = [r for r in runs if r.kind == "agent" and r.job_node == node.get("id")]
+        latest = mine[-1] if mine else None
+        times = [s for s in (_seconds(r) for r in mine) if s is not None]
+        out.append({**node, "runs": [r.pk for r in mine], "run": latest.pk if latest else None,
+                    "status": latest.status if latest else "", "outcome": latest.outcome if latest else "",
+                    "cost_usd": _cost(mine), "seconds": sum(times) if times else None})
+    return out
+
+
+def payload(job: Job, *, runs: list[Run] | None = None) -> dict:
+    """A job as the list shows it."""
+    runs = list(job.runs.order_by("pk")) if runs is None else runs
+    times = [s for s in (_seconds(r) for r in runs) if s is not None]
+    return {
+        "id": job.pk, "project": job.project.slug, "title": job.title, "skill": job.skill, "args": job.args,
+        "drive": job.drive, "state": job.state, "team": {"id": job.team_id, "name": job.team.name} if job.team_id else None,
+        "by": job.by, "driver": job.driver.label if job.driver_id else None, "session_id": job.session_id,
+        "created": job.created, "updated": job.updated, "finished": job.finished,
+        "nodes": len(job.plan or job.plan_proposed or []), "runs": len(runs),
+        "live_runs": sum(1 for r in runs if r.status in RUN_LIVE),
+        "cost_usd": _cost(runs), "seconds": sum(times) if times else None,
+        "stop_reason": job.stop_reason, "paused": paused(job, runs),
+        "report": job.report_path or None,
+    }
+
+
+def detail(job: Job) -> dict:
+    """``GET jobs/<id>/``: the job, its plan as proposed and as run with each node's runs, its manager's steps, every
+    run, the edits and notes, the report."""
+    runs = list(job.runs.select_related("revises", "profile").order_by("pk"))
+    managers = [r for r in runs if r.kind == "manager"]
+    return {
+        **payload(job, runs=runs),
+        "plan_proposed": job.plan_proposed, "plan": job.plan, "plan_edits": job.plan_edits, "plan_notes": job.plan_notes,
+        "plan_run_by": job.plan_run_by, "plan_run_at": job.plan_run_at,
+        "node_runs": nodes_payload(job, runs),
+        "steps": [{"step": r.job_node, "run": r.pk, "status": r.status, "outcome": r.outcome} for r in managers],
+        "run_details": [_run_brief(r) for r in runs],
+        "report_path": job.report_path, "report_at": job.report_at, "report_text": report_text(job),
+        "stopped_from": job.stopped_from, "stop_run": job.stop_run_id, "error": job.error,
+        "cwd": job.cwd, "notes_dir": NOTES_DIR,
+        "can_take_over": take_over_refusal(job) == "",
+    }
+
+
+def report_text(job: Job) -> str | None:
+    if not job.report_copy:
+        return None
+    try:
+        return Path(job.report_copy).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def across(states: list[str]) -> dict:
+    """Every project's jobs in ``states`` (all, when none is named), newest first: the Waiting list's plan cards."""
+    rows = Job.objects.select_related("team", "driver", "project").order_by("-created", "-pk")
+    if states:
+        rows = rows.filter(state__in=states)
+    return {"jobs": [{**payload(j), "project_name": j.project.name} for j in rows[:200]]}
+
+
+def listing(project: Project) -> dict:
+    jobs = list(project.jobs.select_related("team", "driver", "project").order_by("-created", "-pk")[:200])
+    return {"jobs": [payload(j) for j in jobs]}
+
+
+# --- starting a job ----------------------------------------------------------------------------------------------------
+
+
+def _text(value, field: str, limit: int, *, required: bool = False) -> str:
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise JobRefused(f"{field} must be a string")
+    value = value.strip()
+    if required and not value:
+        raise JobRefused(f"{field} is required")
+    if len(value) > limit:
+        raise JobRefused(f"{field} is longer than {limit} characters")
+    return value
+
+
+def start_job(project: Project, data, *, by: str, actor=None) -> Job:
+    """A new job: ``{skill, args?, title?, drive?, team?, cwd?}``. ``fresh`` and ``continue`` start the plan step at
+    once; ``terminal`` is the caller's conversation's (an agent session bound to one), which drives it."""
+    from . import instance_guard
+    from .teams import TeamRefused, pick
+
+    if not isinstance(data, dict):
+        raise JobRefused("body must be an object")
+    skill = _text(data.get("skill"), "skill", 100, required=True).lstrip("/")
+    if not SKILL_RE.match(skill):
+        raise JobRefused("skill: a skill's name as it is invoked (architecture-review, or plugin:skill)")
+    args = _text(data.get("args"), "args", ARGS_MAX)
+    title = _text(data.get("title"), "title", TITLE_MAX) or skill
+    drive = data.get("drive") or "fresh"
+    if drive not in DRIVES:
+        raise JobRefused(f"drive must be one of {', '.join(DRIVES)}")
+    try:
+        team = pick(data.get("team"))
+    except TeamRefused as exc:
+        raise JobRefused(str(exc)) from None
+    driver, session_id, cwd = None, "", ""
+    if drive == "terminal":
+        session = getattr(actor, "session", None)
+        if session is None or not session.conversation_id:
+            raise JobRefused("a terminal job is driven by the conversation that starts it: start it with jsw from that "
+                             "conversation, signed in (jsw login), not from the app")
+        driver, session_id = session, session.conversation_id
+        cwd = _text(data.get("cwd"), "cwd", 500)
+        if cwd and not os.path.isabs(cwd):
+            raise JobRefused("cwd must be an absolute path: where the conversation runs")
+    else:
+        guard(project)
+        if not os.path.isdir(project.repo_path):
+            raise JobRefused(f"the main checkout is missing: {project.repo_path}")
+    with transaction.atomic():
+        job = Job.objects.create(project=project, skill=skill, args=args, title=title, drive=drive, team=team, by=by[:40],
+                                 driver=driver, session_id=session_id, cwd=cwd)
+        emit("job.created", job, {"by": by, "skill": skill, "drive": drive, "title": title,
+                                  "team": team.name if team else None, "driver": driver.label if driver else None})
+    advance(job)
+    return job
+
+
+# --- the plan ----------------------------------------------------------------------------------------------------------
+
+
+def _size(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise JobRefused("size: a number or a short text")
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str) and len(value.strip()) <= SIZE_MAX:
+        return value.strip()
+    raise JobRefused(f"size: a number or a text of at most {SIZE_MAX} characters")
+
+
+def _role(value) -> str:
+    role = value or DEFAULT_ROLE
+    if role not in AGENT_ROLES:
+        raise JobRefused(f"role must be one of {', '.join(AGENT_ROLES)} (a team seat; the manager's is its own)")
+    return role
+
+
+def _node(raw, index: int, taken: set[str]) -> dict:
+    if not isinstance(raw, dict):
+        raise JobRefused(f"node {index + 1}: an object {{id, title, size, brief, role}}")
+    unknown = set(raw) - {"id", "title", "size", "brief", "role"}
+    if unknown:
+        raise JobRefused(f"node {index + 1}: unknown field(s) {', '.join(sorted(unknown))}")
+    node_id = raw.get("id")
+    node_id = str(node_id).strip() if node_id not in (None, "") else f"n{index + 1}"
+    if not NODE_RE.match(node_id):
+        raise JobRefused(f"node {index + 1}: id is up to 40 letters, digits, '.', '_' or '-'")
+    if node_id in taken:
+        raise JobRefused(f"node {node_id}: two nodes have this id")
+    taken.add(node_id)
+    return {"id": node_id, "title": _text(raw.get("title"), f"node {node_id}'s title", TITLE_MAX, required=True),
+            "size": _size(raw.get("size")), "brief": _text(raw.get("brief"), f"node {node_id}'s brief", BRIEF_MAX,
+                                                             required=True),
+            "role": _role(raw.get("role"))}
+
+
+def _nodes(value) -> list[dict]:
+    if not isinstance(value, list) or not value:
+        raise JobRefused("nodes: a non-empty list of {id, title, size, brief, role}")
+    if len(value) > NODES_MAX:
+        raise JobRefused(f"a plan has at most {NODES_MAX} nodes")
+    taken: set[str] = set()
+    return [_node(raw, i, taken) for i, raw in enumerate(value)]
+
+
+def _lock(job: Job) -> Job:
+    return Job.objects.select_for_update(of=("self",)).select_related("project").get(pk=job.pk)
+
+
+def _set_state(job: Job, state: str, event: str, payload: dict, **fields) -> None:
+    job.state = state
+    for key, value in fields.items():
+        setattr(job, key, value)
+    if state in ENDED_STATES and job.finished is None:
+        job.finished = timezone.now()
+    job.save()
+    emit(f"job.{event}", job, {"state": state, **payload})
+
+
+def propose(job: Job, nodes, *, by: str) -> Job:
+    """The manager's plan (``jsw job plan JOB --propose FILE``): the plan card waits for the user."""
+    plan = _nodes(nodes)
+    with transaction.atomic():
+        job = _lock(job)
+        if job.state != "planning":
+            raise JobRefused(f"job {job.pk} is {job.state}: a plan is proposed while it plans", 409)
+        _set_state(job, "plan_ready", "plan_proposed", {"by": by, "nodes": len(plan)}, plan_proposed=plan)
+    return job
+
+
+def _merged(nodes: list[dict], title: str) -> dict:
+    sizes = [n["size"] for n in nodes]
+    if all(isinstance(s, (int, float)) for s in sizes):
+        size = sum(sizes)
+    else:
+        size = " + ".join(str(s) for s in sizes if s not in (None, "")) or None
+    brief = "\n\n".join(f"## {n['title']}\n\n{n['brief']}" for n in nodes)
+    return {"id": nodes[0]["id"], "title": title or " + ".join(n["title"] for n in nodes), "size": size,
+            "brief": brief[:BRIEF_MAX], "role": nodes[0]["role"], "merged": [n["id"] for n in nodes]}
+
+
+def apply_edits(proposed: list[dict], edits) -> tuple[list[dict], list[dict]]:
+    """``(plan as run, the edits as recorded)``: the user's ``merge``, ``drop``, ``add`` and ``edit`` applied in order
+    to the proposed plan, each checked. ``merge {nodes: [ids], title?}`` keeps the first's id; ``add {title, brief,
+    role?, size?}`` gets ``a1``, ``a2``…; ``edit {node, title?, brief?, role?, size?}``."""
+    if edits is None:
+        edits = []
+    if not isinstance(edits, list):
+        raise JobRefused("edits: a list of {op: merge|drop|add|edit, …}")
+    plan = [dict(n) for n in proposed]
+    recorded = []
+    added = 0
+    for i, edit in enumerate(edits):
+        if not isinstance(edit, dict) or edit.get("op") not in ("merge", "drop", "add", "edit"):
+            raise JobRefused(f"edit {i + 1}: {{op: merge|drop|add|edit, …}}")
+        op = edit["op"]
+        ids = [n["id"] for n in plan]
+        if op == "drop":
+            node = edit.get("node")
+            if node not in ids:
+                raise JobRefused(f"edit {i + 1}: no node {node} to drop")
+            plan = [n for n in plan if n["id"] != node]
+            recorded.append({"op": "drop", "node": node})
+        elif op == "merge":
+            nodes = edit.get("nodes")
+            if not isinstance(nodes, list) or len(nodes) < 2 or len(set(nodes)) != len(nodes):
+                raise JobRefused(f"edit {i + 1}: merge names two nodes or more, once each")
+            missing = [n for n in nodes if n not in ids]
+            if missing:
+                raise JobRefused(f"edit {i + 1}: no node {', '.join(map(str, missing))} to merge")
+            title = _text(edit.get("title"), f"edit {i + 1}'s title", TITLE_MAX)
+            chosen = [n for n in plan if n["id"] in nodes]
+            chosen.sort(key=lambda n: nodes.index(n["id"]))
+            merged = _merged(chosen, title)
+            at = min(ids.index(n) for n in nodes)
+            plan = [n for n in plan if n["id"] not in nodes]
+            plan.insert(at, merged)
+            recorded.append({"op": "merge", "nodes": nodes, "into": merged["id"], "title": merged["title"]})
+        elif op == "add":
+            added += 1
+            node_id = f"a{added}"
+            while node_id in ids:
+                added += 1
+                node_id = f"a{added}"
+            node = {"id": node_id, "title": _text(edit.get("title"), f"edit {i + 1}'s title", TITLE_MAX, required=True),
+                    "size": _size(edit.get("size")),
+                    "brief": _text(edit.get("brief"), f"edit {i + 1}'s brief", BRIEF_MAX, required=True),
+                    "role": _role(edit.get("role")), "added": True}
+            plan.append(node)
+            recorded.append({"op": "add", "node": node_id, "title": node["title"], "role": node["role"]})
+        else:
+            node_id = edit.get("node")
+            if node_id not in ids:
+                raise JobRefused(f"edit {i + 1}: no node {node_id} to edit")
+            node = plan[ids.index(node_id)]
+            changed = {}
+            for key in ("title", "brief"):
+                if key in edit:
+                    limit = TITLE_MAX if key == "title" else BRIEF_MAX
+                    node[key] = changed[key] = _text(edit[key], f"edit {i + 1}'s {key}", limit, required=True)
+            if "role" in edit:
+                node["role"] = changed["role"] = _role(edit["role"])
+            if "size" in edit:
+                node["size"] = changed["size"] = _size(edit["size"])
+            if not changed:
+                raise JobRefused(f"edit {i + 1}: edit changes title, brief, role or size")
+            recorded.append({"op": "edit", "node": node_id, "fields": sorted(changed)})
+    if not plan:
+        raise JobRefused("the plan as run needs one node at least: drop fewer, or cancel the job")
+    return plan, recorded
+
+
+def run_plan(job: Job, edits, *, by: str) -> Job:
+    """**Run** on the plan card (``jsw job plan JOB --run``): the plan as run is recorded with the edits that made it,
+    and the job runs. Nothing runs before it."""
+    with transaction.atomic():
+        job = _lock(job)
+        if job.state != "plan_ready":
+            raise JobRefused(f"job {job.pk} is {job.state}: Run is the plan card's, once a plan is proposed", 409)
+        plan, recorded = apply_edits(job.plan_proposed, edits)
+        now = timezone.now()
+        _set_state(job, "running", "plan_run", {"by": by, "nodes": len(plan), "edits": recorded},
+                   plan=plan, plan_edits=[{**e, "by": by, "at": now.isoformat()} for e in recorded],
+                   plan_run_by=by[:40], plan_run_at=now)
+    advance(job)
+    return job
+
+
+def revise_plan(job: Job, note, *, by: str) -> Job:
+    """**Revise with a note**: the plan step again, with the user's note (a terminal job's conversation reads it from
+    ``jsw job show``)."""
+    note = _text(note, "note", NOTE_MAX, required=True)
+    with transaction.atomic():
+        job = _lock(job)
+        if job.state != "plan_ready":
+            raise JobRefused(f"job {job.pk} is {job.state}: a plan is revised from its card, once proposed", 409)
+        notes = [*job.plan_notes, {"note": note, "by": by, "at": timezone.now().isoformat()}]
+        _set_state(job, "planning", "plan_revise", {"by": by, "note": note}, plan_notes=notes)
+    advance(job)
+    return job
+
+
+# --- agents ------------------------------------------------------------------------------------------------------------
+
+
+def start_agent(job: Job, node_id, *, by: str, brief=None) -> Run:
+    """``jsw job agent start JOB --node ID [--brief-file F]``: the node's agent, a run of its own. Refused for a node
+    the plan as run doesn't hold, a job not in its run step, and a node whose agent is live or has ended done."""
+    if brief is not None:
+        brief = _text(brief, "brief", BRIEF_MAX, required=True)
+    with transaction.atomic():
+        job = _lock(job)
+        if job.state != "running":
+            raise JobRefused(f"job {job.pk} is {job.state}: agents start in its run step (once the plan is run)", 409)
+        node = next((n for n in job.plan if n.get("id") == node_id), None)
+        if node is None:
+            held = ", ".join(n["id"] for n in job.plan)
+            raise JobRefused(f"job {job.pk}'s plan as run holds no node {node_id} (its nodes: {held})", 409)
+        mine = job.runs.filter(kind="agent", job_node=node_id).order_by("-pk").first()
+        if mine is not None and (mine.status in RUN_LIVE or mine.status == "done"):
+            raise JobRefused(f"node {node_id}'s agent is {mine.status} already (run {mine.pk})", 409)
+        if brief is not None and brief != node["brief"]:
+            node["brief"] = brief
+            job.save(update_fields=["plan", "updated"])
+        run = queue_job_run(job, "agent", node_id, by=by, note=node["brief"], role=node.get("role") or DEFAULT_ROLE)
+    return run
+
+
+# --- the report --------------------------------------------------------------------------------------------------------
+
+
+def _notes_roots(job: Job) -> list[Path]:
+    roots = [Path(job.project.repo_path)]
+    if job.cwd:
+        roots.append(Path(job.cwd))
+    return [(r / NOTES_DIR).resolve() for r in roots]
+
+
+def hand_report(job: Job, path, text, *, by: str) -> Job:
+    """``jsw job report JOB FILE``: the report stays where it is, in the project's notes folder; the job links it and
+    the app keeps a copy. A terminal job is done with it; an app job once its report step's run ends."""
+    if not isinstance(path, str) or not path.strip():
+        raise JobRefused("path: the report's file, an absolute path")
+    if not isinstance(text, str) or not text.strip():
+        raise JobRefused("text: the report's text (jsw reads it from the file)")
+    if len(text) > REPORT_MAX:
+        raise JobRefused(f"the report is longer than {REPORT_MAX} characters")
+    if job.state not in ("running", "reporting"):  # again under the lock, below
+        raise JobRefused(f"job {job.pk} is {job.state}: a report is handed once its agents ran", 409)
+    found = Path(path).expanduser().resolve()
+    roots = _notes_roots(job)
+    root = next((r for r in roots if found == r or r in found.parents), None)
+    if root is None:
+        raise JobRefused(f"the report goes in the project's notes folder ({roots[0]}/), not {found}")
+    if not found.is_file():
+        raise JobRefused(f"no file at {found}")
+    copy = data_dir(job) / "report.md"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(text, encoding="utf-8")
+    with transaction.atomic():
+        job = _lock(job)
+        if job.state not in ("running", "reporting"):
+            raise JobRefused(f"job {job.pk} is {job.state}: a report is handed once its agents ran", 409)
+        if job.runs.filter(kind="agent", status__in=RUN_LIVE).exists():
+            raise JobRefused(f"job {job.pk} has agents still running: report once every one has ended", 409)
+        job.report_path = str(found.relative_to(root.parent))
+        job.report_copy, job.report_at = str(copy), timezone.now()
+        job.save()
+        emit("job.report", job, {"by": by, "path": job.report_path, "chars": len(text)})
+        if job.drive == "terminal":
+            _set_state(job, "done", "done", {"by": by})
+    advance(job)
+    return job
+
+
+# --- control -------------------------------------------------------------------------------------------------------------
+
+
+def cancel(job: Job, *, by: str) -> Job:
+    """Cancel the job and every live run of it."""
+    from .setup_runs import RunRefused, cancel_run
+
+    with transaction.atomic():
+        job = _lock(job)
+        if job.state in ENDED_STATES:
+            raise JobRefused(f"job {job.pk} is {job.state}", 409)
+        _set_state(job, "cancelled", "cancelled", {"by": by})
+    for run in job.runs.filter(status__in=RUN_LIVE):
+        try:
+            cancel_run(run, by=by)
+        except RunRefused:
+            pass
+    return job
+
+
+def take_over_refusal(job: Job, now=None) -> str:
+    """Why the app can't take a terminal job over now ("" when it can): its conversation must have gone quiet."""
+    if job.drive != "terminal":
+        return f"job {job.pk} is driven by the app already"
+    if job.state not in LIVE_STATES and job.state != "stopped":
+        return f"job {job.pk} is {job.state}"
+    if not job.session_id:
+        return f"job {job.pk} has no conversation to resume"
+    now = now or timezone.now()
+    driver = job.driver
+    if driver is not None:
+        from .agents import is_live
+
+        if is_live(driver, now) and driver.last_call_at and now - driver.last_call_at < TAKE_OVER_QUIET:
+            minutes = int(TAKE_OVER_QUIET.total_seconds() // 60)
+            return (f"its conversation ({driver.label}) called the app in the last {minutes} min: take over once it "
+                    "has ended")
+    return ""
+
+
+def take_over(job: Job, *, by: str) -> Job:
+    """The app drives a terminal job on: ``continue``, resuming its conversation's session where it ran."""
+    with transaction.atomic():
+        job = _lock(job)
+        if reason := take_over_refusal(job):
+            raise JobRefused(reason, 409)
+        job.drive = "continue"
+        job.save(update_fields=["drive", "updated"])
+        emit("job.taken_over", job, {"by": by, "state": job.state, "session_id": job.session_id})
+    advance(job)
+    return job
+
+
+def retry(job: Job, *, by: str) -> Job:
+    """A stopped job carries on: the run that stopped it, its step's or its node's, queued again (fresh)."""
+    with transaction.atomic():
+        job = _lock(job)
+        if job.state != "stopped":
+            raise JobRefused(f"job {job.pk} is {job.state}: only a stopped job is retried", 409)
+        stopped = job.stop_run
+        state = job.stopped_from or "planning"
+        _set_state(job, state, "retried", {"by": by, "run": stopped.pk if stopped else None},
+                   stop_reason="", stopped_from="", stop_run=None)
+        if stopped is not None and not (job.drive == "terminal" and stopped.kind == "manager"):
+            # Fresh: a manager step's prompt made again from the job; an agent's, its node's brief.
+            node = next((n for n in job.plan if n.get("id") == stopped.job_node), None)
+            note = ((node or {}).get("brief") or stopped.note) if stopped.kind == "agent" else ""
+            queue_job_run(job, stopped.kind, stopped.job_node, by=by, note=note, role=stopped.role, retry=True)
+    advance(job)
+    return job
+
+
+# --- queueing a job's run ------------------------------------------------------------------------------------------------
+
+
+def manager_note(job: Job, step: str, *, first: bool) -> str:
+    """A manager step's prompt: the skill's invocation (a fresh run per step, or the conversation's first), the job's
+    frame and the step's text. Recorded on the run as its note."""
+    fmt = {"id": job.pk, "jsw": jsw_path(), "notes": NOTES_DIR}
+    text = STEP_TEXT[step].format(**fmt)
+    if step == "plan" and job.plan_notes:
+        notes = "\n".join(f"- {n['note']} ({n['by']})" for n in job.plan_notes)
+        revise = REVISE_TEXT.format(revise_notes=notes, **fmt)
+        text = text + "\n\n" + revise if first else revise
+    frame = JOB_FRAME.format(id=job.pk, project=job.project.slug, title=f": {job.title}" if job.title else "",
+                             step=step, jsw=jsw_path())
+    invoke = f"/{job.skill} {job.args}".strip() + "\n\n" if first else ""
+    return f"{invoke}{frame}{text}"
+
+
+def agent_prompt(run: Run) -> str:
+    job = run.job
+    node = next((n for n in job.plan if n.get("id") == run.job_node), {"title": run.job_node})
+    return AGENT_PROMPT.format(id=job.pk, project=job.project.slug, node=run.job_node, title=node.get("title", ""),
+                               brief=run.note)
+
+
+def _agent_tools(project: Project) -> list[dict]:
+    from . import tool_rules
+
+    entries = [{"rule": tool, "source": "fixed", "id": None} for tool in AGENT_TOOLS]
+    # The project's own rules (a WebFetch domain, a Skill), never a Bash or a writing tool's.
+    for rule in tool_rules.in_force(project, ""):
+        if not rule.rule.startswith(("Bash", *AGENT_DISALLOWED)):
+            entries.append({"rule": rule.rule, "source": rule.level, "id": rule.pk})
+    return entries
+
+
+def queue_job_run(job: Job, kind: str, node: str, *, by: str, note: str = "", role: str = "", revises: Run | None = None,
+                  not_before=None, limit_resume: bool = False, lost_resume: bool = False, retry: bool = False) -> Run:
+    """A job's run, queued: a manager step (``kind`` manager, ``node`` its step) or a node's agent. It takes no
+    checkout lock. A resume (``revises``) keeps its run's profile and session; a new one waits for a usage limit's
+    reset still ahead (``limit_hold``). Called inside the job's lock."""
+    from . import profiles, tool_rules
+    from .setup_runs import event
+
+    if kind not in KINDS:
+        raise JobRefused(f"kind must be one of {', '.join(KINDS)}")
+    project = job.project
+    checkout = job.cwd if kind == "manager" and job.cwd and job.drive != "terminal" else ""
+    if revises is None and not_before is None and (hold := limit_hold()) is not None:
+        not_before = hold[0]
+    if revises is None and kind == "manager" and not note:
+        first = job.drive == "fresh" or not job.session_id
+        note = manager_note(job, node, first=first)
+    seat = "manager" if kind == "manager" else (role or DEFAULT_ROLE)
+    chosen, model, effort, team = profiles.resolve(project, kind, revises=revises, role=seat, team=job.team)
+    allowed = (_agent_tools(project) if kind == "agent" else
+               tool_rules.allowed_for(project, "", revises))
+    run = Run.objects.create(
+        project=project, kind=kind, requested_by=by[:40], note=note, revises=revises, checkout_path=checkout,
+        profile=chosen, model=model, effort=effort, team=team, allowed_tools=allowed, not_before=not_before,
+        limit_resume=limit_resume, lost_resume=lost_resume, job=job, job_node=node,
+        role=seat)
+    emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None, "key": "",
+                                     "profile": chosen.name if chosen else None, "team": team or None,
+                                     "job": job.pk, "node": node,
+                                     **({"not_before": not_before.isoformat()} if not_before else {}),
+                                     **({"resume": True} if limit_resume else {}),
+                                     **({"lost_resume": True} if lost_resume else {}),
+                                     **({"retry": True} if retry else {})})
+    return run
+
+
+# --- the step mover -----------------------------------------------------------------------------------------------------
+
+
+def _latest(runs: list[Run]) -> dict[tuple[str, str], Run]:
+    latest: dict[tuple[str, str], Run] = {}
+    for run in runs:
+        latest[(run.kind, run.job_node)] = run
+    return latest
+
+
+def _what(run: Run) -> str:
+    return f"the {run.job_node} step (run {run.pk})" if run.kind == "manager" else f"node {run.job_node}'s agent (run {run.pk})"
+
+
+def _stop(job: Job, run: Run | None, reason: str) -> None:
+    _set_state(job, "stopped", "stopped", {"reason": reason, "run": run.pk if run else None, "from": job.state},
+               stop_reason=reason[:2000], stopped_from=job.state, stop_run=run)
+
+
+def _resume(job: Job, run: Run, now) -> str:
+    """Resume ``run`` for a mechanical stop: ``""`` when it did (or nothing was due), else why the node stops."""
+    from . import liveness
+    from .setup_runs import resumable
+
+    if run.outcome == "limit_stopped":
+        if not resumable(run):
+            return f"{_what(run)} stopped on the usage limit and can't be resumed: {run.reply_closed or 'no session'}"
+        not_before = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > now else None
+        from .setup_runs import RESUME_NOTE
+        from datetime import timezone as dt_timezone
+
+        at = (run.finished or now).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        queue_job_run(job, run.kind, run.job_node, by="job", note=RESUME_NOTE.format(at=at), revises=run,
+                      not_before=not_before, limit_resume=True, role=run.role)
+        return ""
+    if liveness.was_lost(run):
+        if run.lost_resume:
+            return f"{_what(run)} was lost again after its resume: {run.error}"
+        at = (run.finished or now).strftime("%Y-%m-%d %H:%M UTC")
+        if run.session_id:
+            queue_job_run(job, run.kind, run.job_node, by="job", note=LOST_NOTE.format(at=at), revises=run,
+                          lost_resume=True, role=run.role)
+        else:  # lost before it started: queued again as it was
+            queue_job_run(job, run.kind, run.job_node, by="job", note=run.note, lost_resume=True, role=run.role)
+        return ""
+    return "not mechanical"
+
+
+def advance(job: Job) -> Job:
+    """The step mover: read the job's recorded state and queue what is due (the module's tables). An instance leaves a
+    job of a project it doesn't own as it is (its copy of the main database holds the main app's jobs, JSW-29)."""
+    from . import instance_guard
+
+    if instance_guard.project_refusal(job.project):
+        return job
+    try:
+        with transaction.atomic():
+            job = _lock(job)
+            if job.state not in LIVE_STATES:
+                return job
+            _advance(job)
+    except JobRefused:
+        log.exception("job %s: advance", job.pk)
+    return job
+
+
+def _advance(job: Job) -> None:
+    now = timezone.now()
+    runs = list(job.runs.order_by("pk"))
+    latest = _latest(runs)
+    app = job.drive != "terminal"
+    # 1. Each node's and step's latest run that ended: resumed (a mechanical stop), or the job stops (its work's own).
+    for run in latest.values():
+        if run.status in RUN_LIVE or run.status == "done":
+            continue
+        if run.status == "cancelled":
+            return _stop(job, run, f"{_what(run)} was cancelled ({run.error or 'by the user'})")
+        why = _resume(job, run, now)
+        if why == "not mechanical":
+            return _stop(job, run, f"{_what(run)} failed: {(run.error or 'no reason given')[:500]}")
+        if why:
+            return _stop(job, run, why)
+    runs = list(job.runs.order_by("pk"))
+    latest = _latest(runs)
+    managers_live = any(r.kind == "manager" and r.status in RUN_LIVE for r in runs)
+    agents = [r for r in runs if r.kind == "agent"]
+    # 2. The steps.
+    if job.state == "planning":
+        if not app:
+            return
+        plan_run = latest.get(("manager", "plan"))
+        noted = datetime.fromisoformat(job.plan_notes[-1]["at"]) if job.plan_notes else None
+        due = plan_run is None or (noted is not None and plan_run.created < noted)
+        if due and not managers_live:
+            queue_job_run(job, "manager", "plan", by="job")
+        elif plan_run is not None and plan_run.status == "done" and not due:
+            _stop(job, plan_run, f"{_what(plan_run)} ended without proposing a plan (jsw job plan --propose)")
+        return
+    if job.state == "running":
+        start_run = latest.get(("manager", "start"))
+        if app and start_run is None and not managers_live:
+            queue_job_run(job, "manager", "start", by="job")
+            return
+        if app and start_run is not None and start_run.status in RUN_LIVE:
+            return
+        ended = {n["id"]: latest.get(("agent", n["id"])) for n in job.plan}
+        if all(r is not None and r.status == "done" for r in ended.values()):
+            _set_state(job, "reporting", "reporting", {"agents": len(agents)})
+            if app:
+                queue_job_run(job, "manager", "report", by="job")
+            return
+        if app and start_run is not None and start_run.status == "done":
+            missing = [node for node, r in ended.items() if r is None]
+            if missing:
+                _stop(job, start_run, f"{_what(start_run)} ended without starting node(s) {', '.join(missing)}")
+        return
+    if job.state == "reporting":
+        report_run = latest.get(("manager", "report"))
+        if job.report_copy and not managers_live:
+            _set_state(job, "done", "done", {"by": "job"})
+            return
+        if not app:
+            return
+        if report_run is None and not managers_live:
+            queue_job_run(job, "manager", "report", by="job")
+        elif report_run is not None and report_run.status == "done":
+            _stop(job, report_run, f"{_what(report_run)} ended without a report (jsw job report)")
+
+
+def advance_project(project: Project) -> list[int]:
+    """Every live job of the project moved on (the liveness sweep's minute)."""
+    moved = []
+    for job in project.jobs.filter(state__in=LIVE_STATES):
+        before = (job.state, job.runs.count())
+        job = advance(job)
+        job.refresh_from_db()
+        if (job.state, job.runs.count()) != before:
+            moved.append(job.pk)
+    return moved
+
+
+def run_ended(run: Run) -> None:
+    """A job's run ended (its worker, a cancel, liveness): the job moves on. Best effort: the run's end is kept."""
+    if not run.job_id:
+        return
+    try:
+        advance(run.job)
+    except Exception:  # noqa: BLE001 - the run's end is kept; the sweep tries again
+        log.exception("job %s after run %s", run.job_id, run.pk)
+
+
+def claim_session(run: Run) -> tuple[str, bool]:
+    """``(session id, resume)`` a job's run starts on, at its claim: a resume's (``revises``) its run's session; a
+    ``continue`` job's manager the job's conversation (a taken-over terminal job's, or its first step's, recorded on
+    the job here); else a new one."""
+    import uuid
+
+    if run.revises_id:
+        return run.revises.session_id, True
+    job = run.job
+    if run.kind == "manager" and job.drive == "continue":
+        if job.session_id:
+            return job.session_id, True
+        session = str(uuid.uuid4())
+        Job.objects.filter(pk=job.pk, session_id="").update(session_id=session)
+        return session, False
+    return str(uuid.uuid4()), False

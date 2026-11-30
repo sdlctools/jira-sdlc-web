@@ -165,3 +165,14 @@ def test_held_stations_are_the_ones_whose_pull_dagster_holds_unfinished():
         if station_id == 2:
             instance.report_run_failed(run)
     assert held_stations(instance) == {1}
+
+
+def test_a_jobs_runs_take_no_checkout_slot_only_the_skill_runs_cap():
+    """JSW-62: a job's agents read the project's main checkout side by side; a job's manager holds no checkout either."""
+    main = _run(setup_run, setup_run_request(1, "/src/app"))  # the project's main checkout: an assigner, say
+    agents = [_run(setup_run, setup_run_request(i, "/src/app", "agent")) for i in range(2, 5)]
+    assert all(a.tags.get(CHECKOUT_TAG) is None for a in agents)
+    assert not _blocked([main, *agents[:2]], agents[2])
+    assert not _blocked([main], _run(setup_run, setup_run_request(5, "/src/app", "manager")))
+    ten = [_run(setup_run, setup_run_request(i, f"/w/{i}")) for i in range(10)]
+    assert _blocked(ten, agents[0])  # the machine's cap still holds them

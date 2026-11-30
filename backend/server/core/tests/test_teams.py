@@ -153,10 +153,13 @@ def test_request_of_finds_the_newest_live_request_naming_the_issue(project):  # 
 def test_the_teams_api_lists_creates_edits_and_moves_the_default(staff):  # noqa: F811
     anon = APIClient()
     empty = anon.get(TEAMS).json()
-    assert (empty["teams"], empty["default"], empty["roles"]) == ([], None, ["assigner", "executor", "reviewer", "qa"])
+    # JSW-62: the fifth seat, a job's manager.
+    assert (empty["teams"], empty["default"], empty["roles"]) == ([], None, ["assigner", "executor", "reviewer", "qa",
+                                                                           "manager"])
     assert empty["builtin"] == {"assigner": {"model": "opus", "effort": "high"},
                                 "executor": {"model": "opus", "effort": "high"},
-                                "reviewer": {"model": "sonnet", "effort": "high"}, "qa": {"model": "sonnet", "effort": ""}}
+                                "reviewer": {"model": "sonnet", "effort": "high"}, "qa": {"model": "sonnet", "effort": ""},
+                                "manager": {"model": "opus", "effort": "high"}}
     assert anon.post(TEAMS, {"name": "x"}, format="json").status_code in (401, 403)
     made = staff.post(TEAMS, {"name": "alpha", "default": True, "roles": {"executor": seeded("opus-high").pk}},
                       format="json")

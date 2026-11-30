@@ -64,7 +64,8 @@ def _guard(request, scope: str = "settings", issue: str | None = None):
 
 # What a run's cancel or revise asks for, by its kind: an executor's, a reviewer's or a QA run's is ``run`` (on its issue), an
 # assigner's ``plan``, an onboarding run's the user's.
-RUN_SCOPE = {"executor": "run", "reviewer": "run", "qa": "run", "assigner": "plan"}  # qa: JSW-51
+RUN_SCOPE = {"executor": "run", "reviewer": "run", "qa": "run", "assigner": "plan",  # qa: JSW-51
+             "manager": "run", "agent": "run"}  # a job's runs (JSW-62): their cards, and a cancel
 
 
 def _run_scope(run) -> tuple[str, str | None]:
