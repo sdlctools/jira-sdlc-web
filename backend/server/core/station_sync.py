@@ -209,6 +209,7 @@ def copy_fields(run: dict, project_slug: str) -> dict:
         "waiting": sum(1 for a in asks if a["status"] == "pending") if status == "running" else 0,
         "activity": run.get("activity") if isinstance(run.get("activity"), dict) else {},
         "limit": run.get("limit") if isinstance(run.get("limit"), dict) else None,
+        "summary": run.get("summary") if isinstance(run.get("summary"), dict) else None,  # JSW-58
         "created": _time(run.get("created")), "started": _time(run.get("started")),
         "finished": _time(run.get("finished")), "last_line_at": _time(run.get("last_line_at")),
     }

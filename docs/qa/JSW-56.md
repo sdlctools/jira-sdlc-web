@@ -12,7 +12,7 @@ cover them.
 - URLs: frontend http://i111.localhost:23332 · api http://i111.localhost:23330 (the names `./stack status --instance 111`
   prints: `web app`, `API docs`)
 - Start: `./stack start --instance 111` from the worktree root. It migrates the instance's database to
-  `core.0040_lead_handover`, which seeds the instructions' version 1; `./stack restart api` alone doesn't.
+  `core.0041_lead_handover`, which seeds the instructions' version 1; `./stack restart api` alone doesn't.
 - Login: the instance's UI-check staff user, `JSW_UI_CHECK_USER` / `JSW_UI_CHECK_PASSWORD` (set in the main checkout's
   `jira-sdlc-web/backend/.env.local`; the stack creates the user at every start). Sign in at
   http://i111.localhost:23332/login; take no screenshot while the password field is filled.
@@ -47,7 +47,7 @@ at version 1 any more (an earlier run saved one), step 2's version numbers are o
 
 | # | Do | Expect | Evidence | Touches |
 | -- | -- | -- | -- | -- |
-| 1 | open http://i111.localhost:23332/settings/lead | a section titled "Standing instructions", its line reads "Version 1, saved by docs/lead-instructions.md," followed by a date, and the field below holds text starting "- Drive the app through jsw first." | screenshot | `jira-sdlc-web/frontend/src/views/settings/LeadTab.tsx`, `jira-sdlc-web/backend/server/core/lead_start.py`, `jira-sdlc-web/backend/server/core/migrations/0040_lead_handover.py` |
+| 1 | open http://i111.localhost:23332/settings/lead | a section titled "Standing instructions", its line reads "Version 1, saved by docs/lead-instructions.md," followed by a date, and the field below holds text starting "- Drive the app through jsw first." | screenshot | `jira-sdlc-web/frontend/src/views/settings/LeadTab.tsx`, `jira-sdlc-web/backend/server/core/lead_start.py`, `jira-sdlc-web/backend/server/core/migrations/0041_lead_handover.py` |
 | 2 | at the end of the "Instructions" field, type a new line `- QA rule <T>: it's "quoted", $HOME stays` and click "Save a new version" | a message "Version 2 saved." appears, and the section's line reads "Version 2, saved by" followed by the UI-check user's name | screenshot, console | `jira-sdlc-web/frontend/src/views/settings/LeadTab.tsx`, `jira-sdlc-web/backend/server/core/agent_views.py` |
 | 3 | look at the "The lead conversation" section | it names `<B>`; its "Instructions" row reads "v1 · v2 is current: it reads them again (jsw lead instructions)"; its "Handover" row reads "No handover" | screenshot | `jira-sdlc-web/frontend/src/views/settings/LeadTab.tsx`, `jira-sdlc-web/backend/server/core/agents.py` |
 | 4 | in the "Past lead conversations" table, find the row of `<A>` | its "Instructions" cell reads "v1" and its "Handover" cell starts "Written" | screenshot | `jira-sdlc-web/frontend/src/views/settings/LeadTab.tsx` |

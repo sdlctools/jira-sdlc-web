@@ -5,7 +5,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 
-import type { SetupRun } from "../../api/setup";
+import type { RunActivity, SetupRun } from "../../api/setup";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { useNow } from "../shared/useNow";
 import { limitLabel, QUIET_TICK_MS, quietMinutes, scheduledFor } from "./runActivityState";
@@ -17,6 +17,7 @@ function useFormats() {
     time: (v: string) => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }).format(new Date(v)),
     when: (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)),
     tokens: (n: number) => new Intl.NumberFormat(i18n.language, { notation: "compact", maximumFractionDigits: 1 }).format(n),
+    percent: (share: number) => Math.round(share * 100),
     usd: (n: number) => new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(n),
   };
 }
@@ -26,15 +27,22 @@ export type ActivityRun = Pick<SetupRun, "status" | "activity" | "last_line_at" 
 
 /**
  * **What a live run is doing** (JSW-47): its stream's last line's time, its last tool call (name and description),
- * turns, context and cost so far, as `run.activity` keeps them live; and, beside them, "Waiting on you" (a card is
+ * turns, context (out of its model's window and its share, JSW-58; "window unknown" without one) and cost so far, as
+ * `run.activity` keeps them live; and, beside them, "Waiting on you" (a card is
  * pending) or "Quiet for N min" (no line for the threshold: a hung run shows without reading files). Unmeasured shows
  * as unknown, never 0. Nothing while the run isn't running.
  */
 export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: string }) {
-  const { t, time, tokens, usd } = useFormats();
+  const { t, time, tokens, usd, percent } = useFormats();
   const now = useNow(QUIET_TICK_MS);
   if (run.status !== "running") return null;
-  const activity = run.activity && "turns" in run.activity ? run.activity : null;
+  const contextText = (a: RunActivity) => {
+    if (a.context === null) return t("setup.runs.activity.contextUnknown");
+    const window = a.window ?? null;
+    if (window === null) return a.window === undefined ? t("setup.runs.activity.context", { tokens: tokens(a.context) }) : t("setup.runs.activity.contextNoWindow", { tokens: tokens(a.context) });
+    return t("setup.runs.activity.contextOf", { tokens: tokens(a.context), window: tokens(window), share: percent(a.share ?? a.context / window) });
+  };
+  const activity = run.activity && "turns" in run.activity ? (run.activity as RunActivity) : null;
   const at = run.last_line_at ?? activity?.at ?? null;
   const quiet = quietMinutes(run, now);
   const parts = [
@@ -42,7 +50,7 @@ export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: str
     ...(activity === null ? [] : [
       ...(activity.tool !== "" ? [activity.tool] : []),
       t("setup.runs.activity.turns", { count: activity.turns }),
-      activity.context === null ? t("setup.runs.activity.contextUnknown") : t("setup.runs.activity.context", { tokens: tokens(activity.context) }),
+      contextText(activity),
       activity.cost_usd === null ? t("setup.runs.activity.costUnknown") : t("setup.runs.activity.cost", { cost: usd(activity.cost_usd) }),
     ]),
   ];

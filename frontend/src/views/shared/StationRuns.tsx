@@ -13,6 +13,8 @@ import type { StationBadge, StationRun } from "../../api/types";
 import { StateBadge } from "../../design-system/components/feedback";
 import { ExpandableRow, KeyValueList } from "../../design-system/components/lists";
 import { runBadge } from "../projects/runActivityState";
+import RunNumbers from "./RunNumbers";
+import { fromStationRun } from "./runNumbers";
 import { stationWaiting } from "./stationWaiting";
 
 /** A station's badge (JSW-46): its name, and "stale" when its copies may be behind. */
@@ -33,7 +35,8 @@ export function StationChip({ station, testId }: { station: Pick<StationBadge, "
 /**
  * **A station's copied runs** (JSW-46): each the station's run as its last copy has it, read only, with its station's
  * badge. Its end shows its outcome, cost and report; an open card says "answer on pc2", and the link opens the issue on
- * the station's own UI (when the hub knows its web address): acting on it is the station's.
+ * the station's own UI (when the hub knows its web address): acting on it is the station's. Its row shows the same
+ * numbers as this station's runs (JSW-58), from what the copy carries; the rest is unmeasured.
  */
 export default function StationRuns({ runs, testId }: { runs: StationRun[]; testId: string }) {
   const { t } = useTranslation();
@@ -71,6 +74,7 @@ function StationRunRow({ run, first, testId }: { run: StationRun; first: boolean
         </>
       }
       preview={<span dir="ltr">{when(run.finished ?? run.created)}</span>}
+      figures={<RunNumbers run={fromStationRun(run)} testId={`${testId}-numbers`} />}
       tone="neutral"
       expanded={open}
       onChange={setOpen}

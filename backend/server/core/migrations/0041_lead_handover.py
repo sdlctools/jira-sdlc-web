@@ -26,7 +26,7 @@ def seed_instructions(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0039_lead_conversations'),
+        ('core', '0040_run_numbers'),
     ]
 
     operations = [
