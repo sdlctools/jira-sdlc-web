@@ -34,8 +34,11 @@ step once. **A node that stops for a mechanical reason resumes by itself** (idea
 | lost (``core.liveness``: a restart, a dead worker) | its session resumes once (``lost_resume``; one lost while queued is queued again once); lost again → stopped |
 | failed, cancelled, a step that ended without its output (no plan proposed, a node with no agent, no report) | **stopped** (``stop_reason``, ``stop_run``): ``job.stopped`` wakes whoever drives; **Retry** (``retry``) queues that run's step or node again |
 
-**Nodes not started yet wait instead of starting into the limit**: a job run queued while any run of the station is
-stopped on the usage limit with its reset ahead (``limit_hold``) is queued not before that reset.
+**Nodes not started yet wait instead of starting into the limit**: a job run queued while the usage window is closed
+(``limit_hold``) is queued not before its reset. The window is closed while a run of the station stopped on the limit,
+its reset ahead, is still the latest evidence: no run started after that stop and ended without one (a resume of it,
+or any other run). Once newer evidence shows the window reopened, the liveness sweep releases every queued run still
+waiting for it (``release_window_waits``, ``run.released``), a limit resume's own wait included (JSW-64).
 
 **Runs** (``queue_job_run``): a manager run works in the project's main checkout (a taken-over terminal job's, where
 that conversation ran), with the fixed tools and the project's rules, and a token (``JSW_TOKEN``) bound to its own
@@ -267,12 +270,50 @@ def guard(project: Project) -> None:
 
 
 def limit_hold(now=None):
-    """The latest usage-limit reset still ahead, of any run of the station stopped on it (JSW-47): a job's run queued
-    now waits for it instead of starting into the limit; None when there is none."""
+    """``(resets_at, window)`` while the usage window is closed now; None when it is open (JSW-47, JSW-64).
+
+    A limit stop is the latest evidence about the window only until newer evidence exists: it holds while its reset is
+    ahead and no run of the station started after it ended (its ``finished``) and itself ended without a limit stop (a
+    resume of it, or any other run). A later limit stop is newer evidence, judged the same way. The latest reset of
+    the stops that still hold is the hold. Every reader (``queue_job_run``, ``paused``, ``release_window_waits``)
+    takes it as is."""
+    from django.db.models import Exists, OuterRef
+
     now = now or timezone.now()
-    stopped = (Run.objects.filter(outcome="limit_stopped", limit_resets_at__gt=now)
-               .order_by("-limit_resets_at").values_list("limit_resets_at", "limit_window").first())
-    return stopped
+    reopened = (Run.objects.filter(started__isnull=False, started__gt=OuterRef("finished"), finished__isnull=False)
+                .exclude(outcome="limit_stopped"))
+    return (Run.objects.filter(outcome="limit_stopped", limit_resets_at__gt=now)
+            .filter(~Exists(reopened))
+            .order_by("-limit_resets_at").values_list("limit_resets_at", "limit_window").first())
+
+
+def release_window_waits(project: Project, now=None) -> list[int]:
+    """The project's queued runs waiting for the usage window (``not_before`` ahead: stamped from ``limit_hold``, or
+    a limit resume's own reset) released once ``limit_hold`` holds nothing (JSW-64): ``not_before`` set to now, so the
+    sensor requests them on its next tick and liveness counts their queued time from the release, with
+    ``run.released``. Called on the liveness sweep's minute. The ids released."""
+    from . import instance_guard
+    from .setup_runs import event
+
+    if instance_guard.project_refusal(project):  # an instance leaves the main app's rows as they are (JSW-29)
+        return []
+    now = now or timezone.now()
+    waiting = list(project.runs.filter(status="queued", not_before__gt=now).values_list("pk", flat=True))
+    if not waiting or limit_hold(now) is not None:
+        return []
+    released = []
+    for pk in waiting:
+        with transaction.atomic():
+            run = Run.objects.select_for_update().filter(pk=pk, status="queued", not_before__gt=now).first()
+            if run is None:  # started, cancelled or released meanwhile
+                continue
+            was = run.not_before
+            run.not_before = now
+            run.save(update_fields=["not_before"])
+            emit(event(run, "released"), run, {"key": run.issue_key, "job": run.job_id, "was": was.isoformat(),
+                                               "not_before": now.isoformat(), "resume": run.limit_resume})
+        released.append(pk)
+    return released
 
 
 def paused(job: Job, runs: list[Run], now=None) -> dict | None:

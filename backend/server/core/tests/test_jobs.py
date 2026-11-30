@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core import agents, job_kinds, jobs, liveness, setup_runs
-from core.models import Event, Job, JobKind, Run, Team, WorkerProfile
+from core.models import Event, Job, JobKind, Project, Run, Team, WorkerProfile
 from core.teams import create_team
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
 
@@ -349,6 +349,72 @@ def test_an_agent_stopped_on_the_usage_limit_resumes_its_session_at_the_reset(pr
     jobs.start_agent(job, "frontend", by="m")
     assert agent(job, "frontend").not_before == resets
     assert setup_runs.prompt(resumed).startswith("You stopped on the usage limit")
+
+
+def ran(project, ago: timedelta, took: timedelta, resets=None, kind="executor"):  # noqa: F811
+    """A run of the station that started ``ago`` and ended ``took`` later: on the usage limit when ``resets``."""
+    started = timezone.now() - ago
+    return Run.objects.create(project=project, kind=kind, issue_key="APP-1", started=started, finished=started + took,
+                              status="failed" if resets else "done", outcome="limit_stopped" if resets else "written",
+                              limit_window="five_hour" if resets else "", limit_resets_at=resets)
+
+
+@pytest.mark.django_db
+def test_a_limit_stop_holds_only_until_a_later_run_ends_without_one(project):  # noqa: F811
+    """JSW-64: the hold means "the window is closed now", decided from the records at the moment of queueing."""
+    resets = timezone.now() + timedelta(hours=2)
+    minute = timedelta(minutes=1)
+    # A normal run that ended before the stop, and one that started before it and ended after: no newer evidence.
+    ran(project, timedelta(hours=6), minute)
+    stop = ran(project, timedelta(hours=4), minute, resets=resets)
+    ran(project, timedelta(hours=4, minutes=5), timedelta(minutes=30))
+    assert jobs.limit_hold() == (resets, "five_hour")
+    assert step(job_of(project), "plan").not_before == resets  # queued now: it waits for the reset
+    # A run still running after the stop proves nothing yet.
+    Run.objects.create(project=project, kind="reviewer", status="running", started=stop.finished + minute)
+    assert jobs.limit_hold() == (resets, "five_hour")
+    # A run of the station (any project's) that started after the stop and ended without one: the window reopened.
+    other = Project.objects.create(slug="other", name="Other", repo_path=str(Path(project.repo_path).parent / "o"))
+    ran(other, timedelta(hours=3), minute)
+    assert jobs.limit_hold() is None
+    assert step(job_of(project), "plan").not_before is None
+    # A later stop is newer evidence, judged the same way.
+    later = timezone.now() + timedelta(minutes=50)
+    ran(project, timedelta(hours=1), minute, resets=later)
+    assert jobs.limit_hold() == (later, "five_hour")
+    ran(project, timedelta(minutes=30), minute)
+    assert jobs.limit_hold() is None
+
+
+@pytest.mark.django_db
+def test_runs_queued_under_a_hold_are_released_once_a_later_run_proves_the_window_reopened(project):  # noqa: F811
+    """JSW-64: a limit resume's own wait and a run queued under the hold go on the next sweep, not at the reset."""
+    job = proposed_and_run(project, [{"op": "drop", "node": "plugin"}])
+    jobs.start_agent(job, "backend", by="m")
+    resets = timezone.now() + timedelta(hours=3)
+    stopped = end(agent(job, "backend"), status="failed", outcome="limit_stopped", session_id="sess-a",
+                  limit_window="five_hour", limit_resets_at=resets)
+    Run.objects.filter(pk=stopped.pk).update(finished=timezone.now() - timedelta(hours=2))
+    resumed = agent(job, "backend")
+    jobs.start_agent(job, "frontend", by="m")
+    held = agent(job, "frontend")
+    assert (resumed.limit_resume, resumed.not_before, held.not_before) == (True, resets, resets)
+    assert liveness.sweep(project) == {}  # nothing newer yet: they wait
+    job.refresh_from_db()
+    assert jobs.payload(job)["paused"]["resumes_at"] == resets
+    ran(project, timedelta(hours=1), timedelta(minutes=1))
+    found = liveness.sweep(project)
+    assert found == {"released": sorted([resumed.pk, held.pk])}
+    for run in (resumed, held):
+        run.refresh_from_db()
+        assert run.status == "queued" and run.not_before <= timezone.now()
+    events = {e.subject_id: e.payload for e in Event.objects.filter(type="run.released")}
+    assert set(events) == {resumed.pk, held.pk}
+    released = next(p for p in events.values() if p["resume"])
+    assert (released["job"], released["was"]) == (job.pk, resets.isoformat())
+    job.refresh_from_db()
+    assert jobs.payload(job)["paused"] is None
+    assert liveness.sweep(project) == {}  # once; and liveness counts their queued time from the release
 
 
 @pytest.mark.django_db

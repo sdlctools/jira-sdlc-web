@@ -23,7 +23,8 @@ A ``paused`` ``Landing`` (JSW-33: it met a merge conflict and waits for its reso
 holds it, so nothing here expires it; a new landing carries it on (``core.resolutions.resume``).
 
 **Jobs** (JSW-62): the sweep also moves every live job of the project on (``core.jobs.advance_project``): a job's run
-this module finished as lost is resumed there, once.
+this module finished as lost is resumed there, once. Before that it releases the project's queued runs that wait for
+the usage window once a later run proved it reopened (``core.jobs.release_window_waits``, JSW-64).
 
 **Who calls it.** The queue functions (``queue_run``, ``queue_op``, ``queue_check``,
 ``queue_action``, ``queue_landing``) expire their own scope before deciding what is busy, and the ``liveness`` job
@@ -296,8 +297,12 @@ def sweep(project: Project) -> dict:
     from .backlog import advance as backlog_advance
 
     backlog_advance(project)
+    # A queued run waiting for the usage window goes once a later run proved it reopened (JSW-64).
+    from .jobs import advance_project, release_window_waits
+
+    if released := release_window_waits(project):
+        found["released"] = released
     # A job moves on from its recorded state (JSW-62): a lost node resumed, a step due queued, after a restart too.
-    from .jobs import advance_project
 
     if moved := advance_project(project):
         found["jobs"] = moved
