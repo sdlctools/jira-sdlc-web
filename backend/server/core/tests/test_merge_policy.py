@@ -405,3 +405,165 @@ def test_under_qa_required_an_agents_merge_waits_for_qa_on_the_approved_heads(pr
     assert r.status_code == 201, r.json()
     landing = Landing.objects.get()
     assert landing.policy["qa"] == "required" and landing.policy["summary"].endswith(", QA cleared")
+
+
+# --- the landing PR's CI (JSW-60) ----------------------------------------------------------------------------------
+#
+# With member repos the workspace's landing PR opens during the landing (the reviewer's ``repos.sh land``), after the
+# merge was asked for: under "approved and green" the landing reads its CI before merging it, waiting while it runs.
+
+LANDING_HEAD = "a" * 40  # the fake gh's head for a PR with no view file
+
+
+class _Clock:
+    """``landing``'s clock and sleep: no test sleeps for real. ``on_sleep`` sees the clock after each sleep."""
+
+    def __init__(self, on_sleep=None):
+        self.now, self.slept, self.on_sleep = 1000.0, [], on_sleep
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+        if self.on_sleep:
+            self.on_sleep(self)
+
+
+def _landing_pr_ready(project, gh, monkeypatch, settings, *, policy="approved-green"):  # noqa: F811
+    """DEM-1 with a member: its member PR merged (gate reads ``land``), approved on its tip, the setting ``policy``;
+    the landing's reviewer opens the landing PR o/ws#9 and approves it."""
+    from core import landing as landings
+    from core.models import Run
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"), state="none")
+    (gh / "state.json").write_text(json.dumps({"o/web#5": "MERGED"}))
+    _, tip = _reviewed_tip(one, gh)
+    _setting(project, policy)
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 60, 20
+
+    def reviewer_lands(run, beat):
+        known = json.loads((gh / "state.json").read_text())
+        known["o/ws#9"] = "OPEN"
+        (gh / "state.json").write_text(json.dumps(known))
+        Run.objects.filter(pk=run.pk).update(status="done", outcome="approved", marker="APPROVED — landing ready",
+                                             finished=timezone.now())
+        run.refresh_from_db()
+        return run
+
+    monkeypatch.setattr(landings, "wait_run", reviewer_lands)
+    return one, tip
+
+
+def _ask_and_land(monkeypatch, clock=None):
+    from core import landing as landings
+
+    r = _agent().post(URL, {}, format="json")
+    assert r.status_code == 201, r.json()
+    monkeypatch.setattr(landings, "time", clock or _Clock())
+    run_landing(r.json()["id"])
+    return Landing.objects.get(pk=r.json()["id"])
+
+
+def _ci_reads(gh):  # noqa: F811
+    return (gh / "log").read_text().count(f"actions/runs?head_sha={LANDING_HEAD}")
+
+
+@pytest.mark.django_db
+def test_the_landing_pr_merges_once_its_checks_are_green_and_its_comment_counts_them(project, gh, monkeypatch,  # noqa: F811
+                                                                                     settings):
+    _, tip = _landing_pr_ready(project, gh, monkeypatch, settings)
+    _ci(gh, LANDING_HEAD, "success", "success")
+    landing = _ask_and_land(monkeypatch)
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["9 o/ws"]
+    ci = [s for s in landing.steps if s["step"] == "ci"]
+    assert [(s["ok"], s["detail"]) for s in ci] == [(True, "o/ws#9: 2 check(s) green on aaaaaaa")]
+    summary = (f"merged by manager-2 for s under agents when approved and green: APPROVED at `{tip[:7]}`, "
+               "2 checks green (2 on the landing PR)")
+    assert landing.policy["summary"] == summary
+    assert landing.policy["landing_pr"] == {"slug": "o/ws", "number": 9, "head": LANDING_HEAD, "checks_green": 2}
+    assert f"pr comment 9 -R o/ws --body {summary} (landing {landing.pk}, jira-sdlc-web) token" in (gh / "log").read_text()
+
+
+@pytest.mark.django_db
+def test_a_landing_pr_with_failing_checks_or_none_isnt_merged(project, gh, monkeypatch, settings):  # noqa: F811
+    _landing_pr_ready(project, gh, monkeypatch, settings)
+    _ci(gh, LANDING_HEAD, "success", "failure")
+    landing = _ask_and_land(monkeypatch)
+    assert landing.status == "failed" and _merges(gh) == []
+    assert landing.error == "not merged: o/ws#9 has failing checks on aaaaaaa: job-1"
+    assert landing.steps[-1] == {**landing.steps[-1], "step": "ci", "ok": False}
+    assert "pr comment" not in (gh / "log").read_text()
+
+
+@pytest.mark.django_db
+def test_a_landing_pr_with_no_checks_isnt_merged(project, gh, monkeypatch, settings):  # noqa: F811
+    _landing_pr_ready(project, gh, monkeypatch, settings)
+    landing = _ask_and_land(monkeypatch)
+    assert landing.status == "failed" and _merges(gh) == []
+    assert landing.error.startswith('not merged: o/ws#9 has no checks on aaaaaaa: under "when approved and checks are '
+                                    'green" a PR needs green CI')
+
+
+@pytest.mark.django_db
+def test_a_landing_pr_whose_checks_cant_be_read_isnt_merged(project, gh, monkeypatch, settings):  # noqa: F811
+    _landing_pr_ready(project, gh, monkeypatch, settings)
+    (gh / "actions-error").write_text("HTTP 403: Resource not accessible by personal access token\n")
+    landing = _ask_and_land(monkeypatch)
+    assert landing.status == "failed" and _merges(gh) == []
+    assert landing.error == ("not merged: o/ws#9's checks can't be read, so they aren't known green: CI: actions runs: "
+                             "HTTP 403: Resource not accessible by personal access token")
+    assert _ci_reads(gh) == 1  # an error is never waited on as if it were running
+
+
+@pytest.mark.django_db
+def test_the_landing_waits_for_running_checks_and_merges_once_they_pass(project, gh, monkeypatch, settings):  # noqa: F811
+    _landing_pr_ready(project, gh, monkeypatch, settings)
+    _ci(gh, LANDING_HEAD, "success", None)
+
+    def ends_after_30_s(clock):
+        if clock.now >= 1030:
+            _ci(gh, LANDING_HEAD, "success", "success")
+
+    clock = _Clock(ends_after_30_s)
+    landing = _ask_and_land(monkeypatch, clock)
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["9 o/ws"] and _ci_reads(gh) == 3  # at 0 s, 20 s (still running), 40 s
+    assert sum(clock.slept) == 40 and max(clock.slept) <= 10  # it beats every 10 s while it waits
+    ci = [s["detail"] for s in landing.steps if s["step"] == "ci"]
+    assert ci == ["o/ws#9: 1 check(s) still running on aaaaaaa, waiting up to 1 min", "o/ws#9: 2 check(s) green on aaaaaaa"]
+
+
+@pytest.mark.django_db
+def test_checks_still_running_past_the_bound_stop_the_landing_unmerged(project, gh, monkeypatch, settings):  # noqa: F811
+    _landing_pr_ready(project, gh, monkeypatch, settings)
+    _ci(gh, LANDING_HEAD, "success", None)
+    clock = _Clock()
+    landing = _ask_and_land(monkeypatch, clock)
+    assert landing.status == "failed" and _merges(gh) == []
+    assert landing.error == ("not merged: o/ws#9 has 1 check(s) still running on aaaaaaa (job-1) after 1 min (the "
+                             "landing's bound, JSW_LANDING_CI_WAIT_S): ask again once they end")
+    assert sum(clock.slept) == 60 and _ci_reads(gh) == 4  # at 0, 20, 40 and 60 s
+
+
+@pytest.mark.django_db
+def test_the_humans_merge_isnt_held_to_the_landing_prs_ci(project, gh, monkeypatch, settings):  # noqa: F811
+    one, _ = _landing_pr_ready(project, gh, monkeypatch, settings, policy="you")
+    landing = landings_queue(one)  # the Merge button: no checks on the landing PR at all, and it merges
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["9 o/ws"] and _ci_reads(gh) == 0
+    assert not [s for s in landing.steps if s["step"] == "ci"]
+
+
+@pytest.mark.django_db
+def test_a_merge_when_approved_reads_no_ci_of_the_landing_pr(project, gh, monkeypatch, settings):  # noqa: F811
+    _landing_pr_ready(project, gh, monkeypatch, settings, policy="approved")  # a project without CI
+    landing = _ask_and_land(monkeypatch)
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["9 o/ws"] and _ci_reads(gh) == 0
+    assert landing.policy["summary"].endswith("under agents when approved: APPROVED at `" + landing.policy["heads"][0] + "`")

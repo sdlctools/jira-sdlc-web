@@ -279,7 +279,11 @@ def read_tail(path: Path, size: int = TAIL_BYTES) -> str:
 
 
 def parse_urls(output: str) -> dict:
-    """The ``urls`` of the last line that parses as ``{"urls": {...}}``: only label → http(s) URL pairs."""
+    """The ``urls`` of the last line that parses as ``{"urls": {...}}``: only label → http(s) URL pairs.
+
+    The plugin's contract: ``contract: stack-verbs`` in stack/contract.md, its cases in
+    ``skills/_shared/contracts/stack-verbs.txt`` (``core/tests/test_contracts.py``).
+    """
     for line in reversed(output.splitlines()):
         line = line.strip()
         if not line.startswith("{"):
@@ -294,7 +298,20 @@ def parse_urls(output: str) -> dict:
     return {}
 
 
+def unsafe_rows(out: str) -> list[str]:
+    """``repos.sh remove-check``'s rows that aren't ``ok`` (TSV ``repo result detail`` after its header), each as one
+    line: the wipe's refusal. Its ``safe=yes`` is exit 0. The plugin's contract: ``contract: repos-remove-check`` in
+    ``repos.sh``, its cases in ``skills/_shared/contracts/repos-remove-check.txt``."""
+    return [line.replace("\t", " ") for line in out.splitlines()[1:]
+            if line.count("\t") == 2 and line.split("\t")[1] != "ok"]
+
+
 def failed_step(output: str) -> str:
+    """The step a failed ``./stack`` op stopped at: its last ``::step-failed::<step> (exit N)`` line.
+
+    The plugin's contract: ``contract: stack-verbs`` in stack/contract.md, its cases in
+    ``skills/_shared/contracts/stack-verbs.txt`` (``core/tests/test_contracts.py``).
+    """
     found = STEP_FAILED_RE.findall(output)
     return found[-1].strip()[:300] if found else ""
 
@@ -421,9 +438,7 @@ def wipe(op: InstanceOp) -> dict:
 
             code, out, err = step(["bash", str(settings.JSW_REPOS_SH), "remove-check"], wt)
             if code != 0:
-                rows = [line.replace("\t", " ") for line in out.splitlines()[1:]
-                        if line.count("\t") == 2 and line.split("\t")[1] != "ok"]
-                said = "; ".join(rows) or err.strip()[:300] or ("timed out" if code is None else f"exit {code}")
+                said = "; ".join(unsafe_rows(out)) or err.strip()[:300] or ("timed out" if code is None else f"exit {code}")
                 raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
             own = n  # the N this wipe tears down and releases: the worktree's claim only (JSW-31)
             if n is not None and (reason := claim_refusal(instance, wt, resources_conf(wt, main), n)):

@@ -291,13 +291,20 @@ def _record(instance: Instance, screen: dict, repo: str, base: str) -> None:
         entry["files"][file] = kind_of(path, file)
 
 
+def parse_values(out: str) -> dict[str, str]:
+    """``repos.sh sync``'s and ``push``'s ``key=value`` lines (``synced=``, ``conflict=``, ``files=``, ``pushed=``,
+    ``error=``). The plugin's contract: ``contract: repos-sync`` in ``repos.sh``, its cases in
+    ``skills/_shared/contracts/repos-sync.txt`` (``core/tests/test_contracts.py`` reads them)."""
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
 def _sync(instance: Instance, screen: dict) -> None:
     """``repos.sh sync``: each member merges its base; the clean ones are committed, the first conflict stays."""
     from django.conf import settings
 
     code, out, err = _run(["bash", str(settings.JSW_REPOS_SH), "sync", "--branch", instance.branch],
                           instance.worktree_path, SYNC_TIMEOUT_S)
-    values = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    values = parse_values(out)
     for repo in (values.get("synced") or "").split():
         screen["repos"].setdefault(repo, {"base": "", "files": {}, "merged": True, "committed": ""})["synced"] = True
     if code == 0:
@@ -570,7 +577,7 @@ def save(instance: Instance, *, by: str) -> dict:
             code, out, err = _run(["bash", str(settings.JSW_REPOS_SH), "push", "--branch", instance.branch],
                                   instance.worktree_path, PUSH_TIMEOUT_S)
             if code != 0:
-                values = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+                values = parse_values(out)
                 raise MergeFailed(f"repos.sh push failed: {values.get('error') or _said(code, out, err)}")
         except MergeFailed as exc:
             _save_screen(res, screen, str(exc))

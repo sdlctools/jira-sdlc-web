@@ -319,7 +319,11 @@ def set_team_value(repo: str, key: str, value: str | None) -> None:
 
 
 def local_template() -> str | None:
-    """The plugin's placeholder file (``skills/_shared/templates/…local.env.example``)."""
+    """The plugin's placeholder file (``skills/_shared/templates/…local.env.example``).
+
+    The plugin's contract: ``contract: env-template`` in the template itself, its cases in
+    ``skills/_shared/contracts/env-template.txt`` (``core/tests/test_contracts.py``).
+    """
     try:
         return _read(Path(settings.JSW_LOCAL_ENV_TEMPLATE))
     except OSError:

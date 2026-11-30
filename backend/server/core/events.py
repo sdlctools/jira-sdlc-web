@@ -28,6 +28,7 @@ from .models import Event, Project
 log = logging.getLogger(__name__)
 
 EVENT_LOCK_KEY = 0x6A737701  # "jsw" + 1
+# The plugin's jsw.sh parses it (JSW_EVENTS): ``contract: jsw-api``, skills/_shared/contracts/jsw-api.txt.
 EVENTS_VERSION = 1  # docs/events.md's: a type renamed or removed, or a payload key, is a new version
 CHANNEL = "jsw_events"
 POLL_S = 0.25  # without LISTEN (SQLite), how often a waiting reader reads the table again

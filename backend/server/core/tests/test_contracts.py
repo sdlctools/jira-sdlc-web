@@ -1,0 +1,457 @@
+"""The plugin's contracts with this app (JSW-60): every case of every file in the plugin's
+``skills/_shared/contracts/`` (at ``JSW_PLUGIN_ROOT``: the member checkout here, the commit CI pins, the commit a
+workspace landing PR records), through the parser that reads it.
+
+The plugin's ``scripts/check-contracts.sh`` checks that its scripts still print each case, and its skills still name
+each marker; these check that the app still reads them as it should. A contract file or a case this module doesn't
+know fails: a new format is read here, in the same issue, before it lands (``test_every_contract_is_read_here``).
+The format of the files is the folder's ``README.md``.
+"""
+
+import json
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from django.conf import settings
+
+from core import (conflicts, credential_profiles, events, instance_ops, instances, issue_review, jira_sync, jst_config,
+                  landing, lead_start, merge_screen, qa, resolutions, resources, setup_runs, statuscheck, version)
+from core.models import Run
+
+CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
+HEADER_KEYS = ("contract", "kind", "source", "parser", "checked-by", "literal", "shape", "what")
+
+
+@dataclass
+class Case:
+    name: str
+    attrs: dict
+    lines: list[str]
+    stdout: str = ""
+    stderr: str = ""
+    code: int | None = None
+    text: str = field(default="")
+
+
+def load(name: str) -> tuple[dict[str, list[str]], dict[str, Case]]:
+    """A contract file: its header (``key: [values]``) and its cases by name, in order."""
+    header: dict[str, list[str]] = {}
+    found: dict[str, Case] = {}
+    case, last = None, ""
+    for line in (CONTRACTS / f"{name}.txt").read_text(encoding="utf-8").splitlines():
+        if line.startswith("=== "):
+            words = line[4:].split()
+            case = Case(words[0], dict(w.split("=", 1) for w in words[1:] if "=" in w), [])
+            found[case.name] = case
+        elif case is None:
+            key, sep, value = line[2:].partition(": ")
+            if line.startswith("# ") and sep and key in HEADER_KEYS:
+                header.setdefault(key, []).append(value)
+            elif line.startswith("# ") and last:
+                header[last][-1] += " " + line[2:]  # a value goes on over lines (what:'s prose)
+                continue
+            last = key if line.startswith("# ") and sep and key in HEADER_KEYS else last
+        else:
+            case.lines.append(line)
+    for case in found.values():
+        while case.lines and not case.lines[-1].strip():
+            case.lines.pop()
+        while case.lines and not case.lines[0].strip():
+            case.lines.pop(0)
+        case.text = "\n".join(case.lines) + "\n"
+        if header.get("kind") == ["script"]:
+            assert case.lines and case.lines[-1].startswith("exit="), f"{name}/{case.name}: no exit= line"
+            case.code = int(case.lines[-1][5:])
+            body = case.lines[:-1]
+            case.stderr = "".join(f"{ln[8:]}\n" for ln in body if ln.startswith("stderr: "))
+            out = [ln for ln in body if not ln.startswith("stderr: ")]
+            case.stdout = "".join(f"{ln}\n" for ln in out)
+    return header, found
+
+
+def cases(name: str) -> dict[str, Case]:
+    return load(name)[1]
+
+
+def ran(case: Case):
+    """A fake ``_run``: the case's exit code, stdout and stderr, whatever it was asked."""
+    return lambda *args, **kwargs: (case.code, case.stdout, case.stderr)
+
+
+# --- what each case reads as: one entry per case of every contract ----------------------------------------------
+
+GATE = {"none": "none", "review": "review", "land": "land", "review-landing": "review-landing", "merged": "merged",
+        "stop": "stop", "stop-unknown-prs": "stop", "conflict": "conflict", "conflict-sensitive": "conflict",
+        "stop-unknown-conflicts": "stop"}
+CONFLICTS = {
+    "clean": [(".", "origin/development", "clean"), ("app", "origin/development", "clean")],
+    "against-branch": [(".", "origin/development", "clean"), (".", "feature/XX-12-two", "clean"),
+                       ("app", "origin/development", "clean"), ("app", "feature/XX-12-two", "conflict")],
+    "error": [(".", "origin/development", "clean"), (".", "feature/XX-99-gone", "error"),
+              ("app", "origin/development", "clean")],
+    "behind": [(".", "origin/development", "clean"), ("app", "origin/development", "behind")],
+    "conflict": [(".", "origin/development", "clean"), ("app", "origin/development", "conflict")],
+    "sensitive-recipe": [(".", "origin/development", "clean"), ("app", "origin/development", "conflict")],
+    "gitlink": [(".", "origin/development", "gitlink")],
+}
+SYNC = {"synced": {"synced": "app server"}, "conflict": {"conflict": "app", "files": "README.md", "synced": ""},
+        "pushed-nothing": {"pushed": ""}}
+REMOVE = {"safe": [], "dirty": ["server dirty 1 uncommitted or untracked path(s)"]}
+RESOLUTIONS = {"resolutions-hand", "since-approved", "since-resolution-review", "since-full"}  # the reviewer's only
+INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "120"}, "lookup": {"instance": "120"},
+            "owner": {"owner": "<LAB>/co/one"}, "owner-none": {"owner": "none"}, "list": {},
+            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,120"}, "release": {"released": "9"}}
+STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
+JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
+        "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
+        "forbidden": (403, "forbidden")}
+STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile", "credentials-default": "profile",
+               "credentials-missing-profile": "error", "credentials-partial": "error",
+               "credentials-owner-mismatch": "error", "credentials-open-profile": "error"}
+GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "api-error"}
+GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
+EXPECTED = {
+    "repos-gate": set(GATE), "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
+    "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "instance": set(INSTANCE),
+    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK), "gh": GH,
+    "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"keys"}, "jsw-api": {"handshake"},
+    "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss"},
+    "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
+    "reviewer-verdict": {"approved", "changes-requested", "heading", "hyphen", "note-resolution-review",
+                         "note-qa-report"},
+    "qa-markers": {"note", "passed", "failed", "incomplete", "not-needed", "near-miss-count", "near-miss-no-reason"},
+    "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
+    "lead-start": {"start", "start-first", "handover-late"},
+    "stack-verbs": {"urls", "step-failed"},
+}
+
+
+def test_every_contract_is_read_here():
+    """Every contract file, and every case in it, has its reading below: a new one fails until it does."""
+    assert CONTRACTS.is_dir(), f"no contracts at {CONTRACTS}: JSW_PLUGIN_ROOT predates JSW-60"
+    assert {p.stem for p in CONTRACTS.glob("*.txt")} == set(EXPECTED)
+    for name, want in EXPECTED.items():
+        header, found = load(name)
+        assert header["contract"] == [name]
+        assert set(found) == want, f"{name}: the cases changed: {sorted(set(found) ^ want)}"
+
+
+# --- the scripts ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", GATE)
+def test_repos_gate(name, monkeypatch):
+    case = cases("repos-gate")[name]
+    gate = landing.parse_gate(case.stdout)
+    assert gate["phase"] == GATE[name]
+    assert [r["repo"] for r in gate["rows"]] == [".", "app", "server"]
+    if name == "conflict-sensitive":
+        assert gate["sensitive"] == ["app:.github/workflows/ci.yml"]
+    if name == "conflict":
+        assert gate["sensitive"] == []
+    assert gate.get("unknown", "") == {"stop-unknown-prs": "prs", "stop-unknown-conflicts": "conflicts"}.get(name, "")
+    if name == "review":
+        assert gate["rows"][1] == {"repo": "app", "slug": "acme/app", "number": 11, "state": "OPEN",
+                                   "base": "development", "url": "https://github.com/acme/app/pull/11"}
+    monkeypatch.setattr(landing, "_run", ran(case))
+    assert landing.read_gate("/nowhere", "feature/XX-5-land")["phase"] == GATE[name]
+
+
+@pytest.mark.parametrize("name", CONFLICTS)
+def test_repos_conflicts(name, monkeypatch):
+    case = cases("repos-conflicts")[name]
+    rows = conflicts.parse_conflicts(case.stdout)
+    assert [(r["repo"], r["against"], r["result"]) for r in rows] == CONFLICTS[name]
+    monkeypatch.setattr(conflicts, "_run", ran(case))
+    read, error = conflicts.read_conflicts("/nowhere", "feature/XX-11-one", [])
+    assert read == rows and error == ""  # exit 4 with error rows is a table, kept as it is
+    if name == "error":
+        assert rows[1]["reason"] == "origin has no feature/XX-99-gone" and rows[1]["files"] == []
+    if name == "sensitive-recipe":
+        app = rows[1]
+        assert app["files"] == [".github/workflows/ci.yml", "core/migrations/0002_ours.py"]
+        assert app["sensitive"] == [".github/workflows/ci.yml"]
+        assert app["recipes"] == ["migration-number:core/migrations/0002_ours.py"]
+    if name == "gitlink":
+        assert rows[0]["recipes"] == ["gitlink:app"] and rows[0]["base"]
+
+
+@pytest.mark.parametrize("name", SYNC)
+def test_repos_sync(name):
+    case = cases("repos-sync")[name]
+    assert merge_screen.parse_values(case.stdout) == SYNC[name]
+    assert case.code == (1 if name == "conflict" else 0)  # _sync: 0 synced, 1 with conflict= the screen's next
+
+
+@pytest.mark.parametrize("name", REMOVE)
+def test_repos_remove_check(name):
+    case = cases("repos-remove-check")[name]
+    assert instance_ops.unsafe_rows(case.stdout) == REMOVE[name]
+    assert (case.code == 0) == (name == "safe") and f"safe={'yes' if name == 'safe' else 'no'}" in case.lines
+
+
+def test_repos_resolutions_are_the_reviewers():
+    header, found = load("repos-resolutions")
+    assert header["parser"][0].startswith("none")  # not run by the app: nothing here may start parsing it unnoticed
+    assert all(c.code == 0 for c in found.values())
+
+
+@pytest.mark.parametrize("name", INSTANCE)
+def test_instance(name, monkeypatch):
+    case = cases("instance")[name]
+    monkeypatch.setattr(instances, "_run", ran(case))
+    code, values, err = instances.instance_sh("/nowhere", "lookup")
+    assert code == case.code and err == case.stderr.strip()
+    for key, value in INSTANCE[name].items():
+        assert values[key] == value
+    if name in ("lookup", "assign", "owner", "owner-none"):
+        assert values["home"].startswith("<LAB>/home/.local/state/")
+    if name == "list":
+        n, state, owner = case.stdout.split()
+        assert n.isdigit() and state in ("live", "stale") and owner  # stale_claims' "<N> <live|stale> <owner>"
+
+
+@pytest.mark.parametrize("name", STACK_RESOURCES)
+def test_stack_resources(name, monkeypatch):
+    case = cases("stack-resources")[name]
+    monkeypatch.setattr(resources, "_run", ran(case))
+    result = resources.run_check("/nowhere/resources.conf", [], "/nowhere")
+    kind, failing = STACK_RESOURCES[name]
+    assert result["exit_code"] == case.code
+    if kind == "error":
+        assert "is not KEY=value" in result["error"]
+    else:
+        assert [r["name"] for r in result["rows"]] == ["keys", "port_block", "others"]
+        assert [r["name"] for r in result["rows"] if r["status"] == "FAIL"] == failing
+
+
+@pytest.mark.parametrize("name", JIRA)
+def test_jira(name, monkeypatch):
+    case = cases("jira")[name]
+    done = subprocess.CompletedProcess(["jira.sh"], case.code, case.stdout, case.stderr)
+    monkeypatch.setattr(issue_review, "run_jira", lambda *a, **k: done)
+    monkeypatch.setattr(jira_sync, "run_jira", lambda *a, **k: done)
+    want = JIRA[name]
+    if isinstance(want, tuple):
+        with pytest.raises(issue_review.ReviewError) as caught:
+            issue_review._jira(None, "assigner", "issue", "view", "XX-1")
+        assert (caught.value.status, caught.value.reason) == want
+        assert case.stderr.strip() in str(caught.value)  # its reason, as jira.sh said it
+        with pytest.raises(jira_sync.JiraError):
+            jira_sync.jira_get(None, "/issue/XX-1")
+    elif want == "json":
+        assert isinstance(issue_review._json(issue_review._jira(None, "assigner", "raw"), name), dict)
+        assert isinstance(jira_sync.jira_get(None, "/search/jql"), dict)
+    else:
+        assert issue_review._jira(None, "assigner", "issue", "edit", "XX-1") == ""  # a write prints nothing
+
+
+def test_the_approval_line_the_app_writes_is_the_one_it_reads():
+    """The approval comment is the app's own line, posted with jira.sh issue comment add (contracts/jira.txt)."""
+    assert "`Issue approved by <name> at <UTC>`" in load("jira")[0]["what"][0]
+    first = f"{issue_review.APPROVAL_MARKER} by lead-3 for admin at 2026-11-30T04:41:46Z (jira-sdlc-web)."
+    comment = {"id": "1", "body": {"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": first}]}]}}
+    assert issue_review.approval_of([comment])["by"] == "lead-3 for admin"
+
+
+@pytest.mark.parametrize("name", STATUSCHECK)
+def test_statuscheck(name):
+    case = cases("statuscheck")[name]
+    report = statuscheck.parse_output(case.stdout)
+    assert report["title"].startswith("jira-sdlc statuscheck")
+    assert [r["name"] for r in report["rows"]] == ["credentials"]
+    row = report["rows"][0]
+    assert (row["status"] == "FAIL") == bool(row["remedy"])
+    source = statuscheck.credential_source({"executor": report})
+    assert source["source"] == STATUSCHECK[name]
+    if name in ("credentials-profile", "credentials-default"):
+        assert source["owners"] == ["acme"]
+        assert source["profile"] == {"credentials-profile": "acme", "credentials-default": "dflt"}[name]
+    if name in ("credentials-missing-profile", "credentials-owner-mismatch", "credentials-open-profile"):
+        assert source["profile"] == {"credentials-missing-profile": "nosuch", "credentials-owner-mismatch": "acme",
+                                     "credentials-open-profile": "loose"}[name]
+
+
+def _gh_from(*named: str):
+    """A fake ``landing.gh``: each named case of contracts/gh.txt answers the call it is the answer to."""
+    found = cases("gh")
+    calls = {
+        "actions-runs": ("api", "repos/acme/app/actions/runs?head_sha=0123456789abcdef0123456789abcdef01234567"
+                                "&per_page=100"),
+        "actions-jobs": ("api", "repos/acme/app/actions/runs/501/jobs?per_page=100"),
+        "pr-view": ("pr", "view", "7", "-R", "acme/app", "--json",
+                    "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid"),
+        "base-tip": ("api", "repos/acme/app/branches/development", "--jq", ".commit.sha"),
+    }
+    answers = {calls[n]: found[n] for n in named if n in calls}
+
+    def gh(project, *args, **kwargs):
+        case = answers.get(args) or found["api-error"]
+        return case.code, case.stdout, case.stderr
+    return gh
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_gh_ci_rows(monkeypatch):
+    monkeypatch.setattr(landing, "gh", _gh_from("actions-runs", "actions-jobs"))
+    rows, why = landing._ci_rows(None, "acme/app", SHA)
+    assert why == ""
+    assert [(r["name"], r["workflow"], r["bucket"]) for r in rows] == [("backend", "CI", "pass"),
+                                                                       ("frontend", "CI", "pending")]
+    assert rows[0]["link"].endswith("/job/9001")
+    checks = landing._checks(None, "acme/app", SHA)
+    assert checks["total"] == 2 and checks["counts"]["pending"] == 1 and checks["error"] == ""
+
+
+def test_gh_api_error_is_never_no_checks(monkeypatch):
+    monkeypatch.setattr(landing, "gh", _gh_from())
+    rows, why = landing._ci_rows(None, "acme/app", SHA)
+    assert rows is None and "Not Found" in why
+    assert landing._checks(None, "acme/app", SHA)["total"] is None
+    assert cases("gh")["api-error"].code != 0
+
+
+def test_gh_pr_view(monkeypatch):
+    monkeypatch.setattr(landing, "gh", _gh_from("pr-view"))
+    view = landing._view(None, "acme/app", 7)
+    assert view["error"] == "" and view["head"] == SHA
+    assert view["sensitive"] == [".github/workflows/ci.yml"] and view["files_complete"]
+    assert (view["additions"], view["deletions"], view["changed_files"]) == (12, 3, 2)
+
+
+def test_gh_base_tip(monkeypatch):
+    monkeypatch.setattr(landing, "gh", _gh_from("base-tip"))
+    progress = SimpleNamespace(step=lambda *a, **k: None)
+    gate = {"rows": [{"repo": "app", "slug": "acme/app", "state": "MERGED", "base": "development"}]}
+    tips = landing.base_tips(SimpleNamespace(project=None), gate, progress)
+    assert tips == [{"repo": "app", "slug": "acme/app", "base": "development",
+                     "sha": "89abcdef0123456789abcdef0123456789abcdef"}]
+
+
+@pytest.mark.parametrize("name", GH_MERGE)
+def test_gh_merge(name, monkeypatch):
+    case = cases("gh-merge")[name]
+    seen = {}
+
+    def gh(project, *args, env=None, **kwargs):
+        seen["env"] = env
+        return case.code, case.stdout, case.stderr
+    monkeypatch.setattr(landing, "gh", gh)
+    progress = SimpleNamespace(step=lambda *a, **k: None, merged=[])
+    row = {"slug": "acme/app", "number": 7, "base": "development", "url": "https://github.com/acme/app/pull/7"}
+    lnd = SimpleNamespace(pk=12, policy={}, project=None)
+    if GH_MERGE[name] == "refused":
+        with pytest.raises(landing.LandingError) as caught:
+            landing.merge(lnd, row, progress)
+        assert "jst-gh: gh pr merge refused" in str(caught.value)  # stderr's first line is the reason
+    else:
+        landing.merge(lnd, row, progress)
+        assert progress.merged == [row["url"]]
+    assert seen["env"] == {"JSW_LANDING": "12"}  # the landing queue's merge, and only it
+
+
+@pytest.mark.django_db
+def test_credential_profile_as_the_app_writes_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(credential_profiles, "_guard", lambda: None)
+    written = cases("credential-profile")["written"]
+    values = {k: jst_config.get_value(written.text, k) for k in (*jst_config.CREDENTIAL_KEYS,
+                                                                  credential_profiles.OWNERS_KEY)}
+    assert all(values.values())
+    credential_profiles.create_profile({"name": "contract", **values}, by="test")
+    text = credential_profiles.profile_path("contract").read_text()
+    assert {k: jst_config.get_value(text, k) for k in values} == values
+
+
+def test_env_template_has_every_key_the_app_reads():
+    template = jst_config.local_template()
+    assert template, "the plugin's local env template is missing"
+    keys = cases("env-template")["keys"].lines
+    assert set(keys) <= set(jst_config.LOCAL_KEYS)
+    for key in keys:
+        assert jst_config.get_value(template, key) is not None, key
+
+
+def test_jsw_api_handshake():
+    case = cases("jsw-api")["handshake"]
+    assert json.loads(case.stdout) == {"api": version.API_VERSION, "events": events.EVENTS_VERSION}
+
+
+# --- the skills' markers ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["qa-plan-line"]))
+def test_qa_plan_line(name):
+    case = cases("qa-plan-line")[name]
+    kind, _ = qa.plan_line(case.text)
+    assert kind == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["resolve-markers"]))
+def test_resolve_markers(name):
+    case = cases("resolve-markers")[name]
+    if name == "note":
+        assert case.lines[0] == resolutions.MODE_LINE and resolutions.SENSITIVE_LINE in case.lines
+        return
+    _, outcome = resolutions.resolver_marker(case.text)
+    assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["reviewer-verdict"]))
+def test_reviewer_verdict(name):
+    case = cases("reviewer-verdict")[name]
+    if name == "note-resolution-review":
+        assert case.lines[0] == resolutions.REVIEW_LINE
+        return
+    if name == "note-qa-report":
+        assert case.lines[0].startswith("qa-report=/") and case.lines[0].endswith(f"/{qa.REPORT}")
+        return
+    _, outcome, url = setup_runs.review_verdict(Run(pk=-1), case.text)
+    assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
+    if name == "approved":
+        assert url == "https://github.com/acme/app/pull/12"
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["qa-markers"]))
+def test_qa_markers(name):
+    case = cases("qa-markers")[name]
+    if name == "note":
+        keys = [line.split("=", 1)[0] for line in case.lines]
+        assert keys == ["plan", "evidence", "previous", "since"]  # note_for's, and the evidence= prompt() adds
+        return
+    _, outcome = qa.marker_of(case.text)
+    assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["setup-markers"]))
+def test_setup_markers(name):
+    case = cases("setup-markers")[name]
+    _, outcome, url = setup_runs.marker_of(case.text)
+    assert outcome == case.attrs["reads"]
+    assert bool(url) == (outcome != "not_written")
+
+
+def test_lead_start_line_and_handover(settings):
+    found = cases("lead-start")
+    start = found["start"]
+    code = start.lines[0].split()[1]
+    after = "\n".join(start.lines[1:])
+    line = lead_start.start_line(code, instructions=None, after=after)
+    assert line.endswith(lead_start.sh_quote(start.text.rstrip("\n")))
+    assert found["start-first"].lines == [f"{lead_start.LEAD_SKILL} {code}"]
+    assert lead_start.start_line(code, instructions=None).endswith(lead_start.sh_quote(found["start-first"].lines[0]))
+    assert found["handover-late"].lines == [f"{lead_start.HANDOVER_SKILL} mode=late"]
+    assert setup_runs.prompt(Run(kind="handover")) == found["handover-late"].text
+
+
+def test_stack_verbs():
+    found = cases("stack-verbs")
+    assert instance_ops.parse_urls(found["urls"].text) == {
+        "web app": "http://i16.localhost:23047", "API docs": "http://i16.localhost:23045/api/docs/"}
+    assert instance_ops.failed_step(found["step-failed"].text) == found["step-failed"].attrs["reads"]

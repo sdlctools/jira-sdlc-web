@@ -41,6 +41,9 @@ def run_jira(project: Project, role: str, *args: str, timeout: int = TIMEOUT_S) 
 
     Its exit code is the answer's kind (0 ok, 3 auth, 4 not found, 5 validation, 8 no such
     transition, …); its stderr names a failure and never prints a token.
+
+    The plugin's contract: ``contract: jira`` in jira.sh, its cases in ``skills/_shared/contracts/jira.txt``
+    (``core/tests/test_contracts.py``).
     """
     script = settings.JSW_JIRA_SH
     if not script.is_file():

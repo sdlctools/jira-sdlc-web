@@ -30,10 +30,12 @@ env:
   NODE_VERSION: "24.22.2"  # no .nvmrc or engines: the dev machine's Node (fnm's default, JSW_NODE_BIN)
   YARN_VERSION: "1.22.22"  # Yarn classic, as yarn.lock (v1) was written with
   RUFF_VERSION: "0.15.22"  # a CI-only tool, in neither requirements file: the dev machine's ruff
-  # The jira-sdlc plugin whose scripts the backend tests run (JSW_PLUGIN_ROOT): sdlctools/jira-sdlc-tools at
-  # the commit the jira-sdlc workspace records for its jira-sdlc-plugin member. Bump it deliberately, with
-  # the workspace's pointer, when the app starts relying on a newer script.
-  JSW_PLUGIN_REF: fc36db2ea5110985f7e87bdbeb71007fb324771d  # JSW-44: gh.sh refuses pr merge without JSW_LANDING (plugin #311's head, development merged in); re-pin to the plugin PR's merge commit
+  # The jira-sdlc plugin whose scripts the backend tests run (JSW_PLUGIN_ROOT), and whose contract files
+  # (skills/_shared/contracts/, JSW-60) core/tests/test_contracts.py parses: sdlctools/jira-sdlc-tools at the
+  # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
+  # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
+  # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
+  JSW_PLUGIN_REF: 015edb37a06d42910775d4af0173cfa140a5886c  # JSW-60: the contract files (plugin PR's head); re-pin to its merge commit
 
 jobs:
   backend:

@@ -312,7 +312,11 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   `Run.heads`, and with `approved-green` each PR's CI (at least one check, none failing or pending). Then it queues
   the Merge button's landing, with what was checked as `Landing.policy`: the `landing.queued` event and a comment on
   each PR it merges say who and what ("merged by manager-2 for admin under agents when approved and green: APPROVED
-  at `cd09f85`, 3 checks green"). A policy landing paused on a conflict is cancelled, not carried on, once the
+  at `cd09f85`, 3 checks green"). With member repos the workspace's landing PR opens during the landing, after that
+  check: under `approved-green` the landing reads its CI before merging it (JSW-60, `landing.landing_ci`), re-reading
+  every `JSW_LANDING_CI_POLL_S` (30 s) while checks run, up to `JSW_LANDING_CI_WAIT_S` (15 min), and stops unmerged on
+  a failing check, none, one still running past the bound, or checks it can't read; its comment counts those checks
+  too ("5 checks green (2 on the landing PR)"). The human's Merge isn't held by it. A policy landing paused on a conflict is cancelled, not carried on, once the
   resolution is approved: its checks were of the old head. A staff session's call queues the Merge button's landing,
   under no setting. **Only the landing queue merges**: the landing runs `gh.sh pr merge` with `JSW_LANDING=<landing
   id>` for that subprocess only, and the plugin's `gh.sh` refuses `pr merge` without it (exit 5, "merges go through the

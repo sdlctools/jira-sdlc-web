@@ -46,7 +46,11 @@ def parse_conflicts(out: str) -> list[dict] | None:
     """``repos.sh conflicts``'s table: ``[{repo, against, result, files, sensitive, recipes, reason, base}]``; None
     without its header. ``base``: the row is against the repo's base (``origin/<base>``), not another issue's branch.
     An ``error`` row's ``files`` column is its reason. ``sensitive`` (JSW-33): the conflicted files a human resolves,
-    grant or not; ``recipes``: ``<recipe>:<path>``, the files a mechanical recipe resolves (the plugin's reading)."""
+    grant or not; ``recipes``: ``<recipe>:<path>``, the files a mechanical recipe resolves (the plugin's reading).
+
+    The plugin's contract: ``contract: repos-conflicts`` in repos.sh, its cases in
+    ``skills/_shared/contracts/repos-conflicts.txt`` (``core/tests/test_contracts.py``).
+    """
     lines = out.splitlines()
     header = HEADER if HEADER in lines else OLD_HEADER if OLD_HEADER in lines else None
     if header is None:

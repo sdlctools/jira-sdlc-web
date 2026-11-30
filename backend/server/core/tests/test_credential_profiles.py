@@ -261,7 +261,7 @@ def test_an_instance_writes_no_profile_outside_its_own_home(staff, settings, tem
 
 @pytest.mark.django_db
 def test_the_plugins_gh_sh_runs_on_a_profile_the_app_wrote(staff, config_home, template, repo, tmp_path, monkeypatch):
-    """The contract (the workspace AGENTS.md): the profile file is the app's write path, the plugin's reader its reader."""
+    """The contract (the plugin's contracts/credential-profile.txt): the profile file is the app's write path, the plugin's reader its reader."""
     gh_sh = Path(django_settings.JSW_PLUGIN_ROOT) / "skills/_shared/scripts/posix/gh.sh"
     if not (gh_sh.parent / "_jst_config.sh").is_file():
         pytest.skip("the plugin at JSW_PLUGIN_ROOT predates credential profiles (JSW-37)")
