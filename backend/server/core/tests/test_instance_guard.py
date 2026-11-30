@@ -555,6 +555,16 @@ GUARDED = {
         "summary": "New", "base": {"summary": "Old", "description": ""}}),
     ("post", "ProjectViewSet.issue_approve"): ("projects/demo/issues/DEM-2/review/approve/", {}),
     ("post", "ProjectViewSet.backlog_request_plan"): ("projects/demo/backlog/requests/{backlog_request}/plan/", {}),
+    # A project's jobs (JSW-62): their runs work in the project's checkout.
+    ("post", "ProjectJobsView.post"): ("projects/demo/jobs/", {"skill": "architecture-review"}),
+    ("post", "JobProposeView.post"): ("jobs/{job}/plan/", {"nodes": [{"title": "A", "brief": "b"}]}),
+    ("post", "JobRunPlanView.post"): ("jobs/{job}/plan/run/", {}),
+    ("post", "JobReviseView.post"): ("jobs/{job}/plan/revise/", {"note": "again"}),
+    ("post", "JobAgentsView.post"): ("jobs/{job}/agents/", {"node": "a"}),
+    ("post", "JobReportView.post"): ("jobs/{job}/report/", {"path": "/tmp/r.md", "text": "r"}),
+    ("post", "JobCancelView.post"): ("jobs/{job}/cancel/", {}),
+    ("post", "JobRetryView.post"): ("jobs/{job}/retry/", {}),
+    ("post", "JobTakeOverView.post"): ("jobs/{job}/take-over/", {}),
 }
 
 
@@ -596,8 +606,11 @@ def test_every_guarded_write_route_answers_the_instances_403_on_another_worktree
 
     item = backlog.triage(backlog.add(demo, {"title": "A finding"}, by="main"), by="main")
     backlog_request = backlog.make_request(demo, [item.pk], title="Plan it", by="main")
+    from core.models import Job
+
+    job = Job.objects.create(project=demo, skill="architecture-review", drive="fresh", by="main", state="plan_ready")
     ids = {"other": other.pk, "done": done.pk, "running": running.pk, "ask": ask.pk, "landing": landing.pk,
-           "other_repo": str(other_repo), "backlog_request": backlog_request.pk}
+           "other_repo": str(other_repo), "backlog_request": backlog_request.pk, "job": job.pk}
     be_instance(own.worktree_path, n=own.n)
     counts = {model: model.objects.count() for model in (Event, Run, RunAsk, Landing, InstanceOp, StatusCheck,
                                                           SetupAction, Project)}

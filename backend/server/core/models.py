@@ -573,15 +573,16 @@ class Team(models.Model):
     take. A role left unset means the built-in default for that role (``teams.BUILTIN``). At most one team is the
     station's default (``is_default``): a request planned without one gets it, and a run no request's team covers takes
     it. A team never holds a retired profile, and a profile a team holds isn't retired (``profiles.update_profile``).
-    Never deleted in phase 1: requests point at it."""
+    Never deleted in phase 1: requests point at it. ``manager`` (JSW-62): a job's manager runs' seat (``core.jobs``)."""
 
-    ROLES = ("assigner", "executor", "reviewer", "qa")
+    ROLES = ("assigner", "executor", "reviewer", "qa", "manager")
 
     name = models.CharField(max_length=40, unique=True)
     assigner = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     executor = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     reviewer = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     qa = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    manager = models.ForeignKey(WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
     is_default = models.BooleanField(default=False, help_text="the station's default team (at most one)")
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
@@ -614,7 +615,11 @@ class Run(models.Model):
       never edits code;
     - ``handover``: ``/jira-sdlc:handover`` in an ended lead conversation, forked (JSW-56, ``core.lead_start``):
       ``claude --resume <its conversation> --fork-session``, where that conversation ran, so the old one stays as it
-      was; its final message is stored as that lead's brief (``lead``, ``LeadHandover`` ``late``).
+      was; its final message is stored as that lead's brief (``lead``, ``LeadHandover`` ``late``);
+    - ``manager`` and ``agent`` (JSW-62, ``core.jobs``): a job's steps. A manager run is one step of the job's skill
+      (``job_node`` plan, start or report) in the project's main checkout, with a token for its job's verbs; an agent
+      run is one node of the plan as run (``job_node`` the node's id), read-only, its brief its prompt. Neither holds a
+      checkout: they run beside the project's other runs, in the station's skill-run slots.
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in
@@ -633,7 +638,7 @@ class Run(models.Model):
 
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
              ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa"),
-             ("handover", "handover")]
+             ("handover", "handover"), ("manager", "job manager"), ("agent", "job agent")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
@@ -737,6 +742,20 @@ class Run(models.Model):
     lead = models.ForeignKey(
         "AgentSession", on_delete=models.SET_NULL, null=True, blank=True, related_name="handover_runs",
         help_text="a handover run (JSW-56): the lead conversation whose brief it makes, forking its conversation")
+    # JSW-62: a job's runs (core.jobs).
+    job = models.ForeignKey(
+        "Job", on_delete=models.CASCADE, null=True, blank=True, related_name="runs",
+        help_text="a manager or agent run: the job it belongs to")
+    job_node = models.CharField(
+        max_length=40, blank=True,
+        help_text="its part in its job: a manager run's step (plan, start, report), an agent run's node id")
+    role = models.CharField(
+        max_length=20, blank=True, help_text="an agent run: the team seat it took its profile from (its node's role)")
+    job_token_hash = models.CharField(
+        max_length=64, blank=True, db_index=True,
+        help_text="a manager run: sha256 of its JSW_TOKEN, good for its job's verbs while it runs (core.jobs)")
+    lost_resume = models.BooleanField(
+        default=False, help_text="a job's run that resumes one lost (a restart, a dead worker): once only (JSW-62)")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -744,6 +763,77 @@ class Run(models.Model):
 
     def __str__(self):
         return f"{self.project.slug} run {self.pk} {self.kind} {self.status}"
+
+
+class Job(models.Model):
+    """Work for the system itself (JSW-62, ``core.jobs``): an architecture review, an investigation, an audit. A
+    project's job runs a skill (``skill`` and its ``args``); its **manager** holds the skill's judgment in steps (plan,
+    start the agents, report), each a ``manager`` run; its **agents** are ``agent`` runs, one per node of the plan as
+    run. The row is the job's whole state: which step it is in, the plan as proposed and as run, the user's edits, the
+    report; the step mover (``core.jobs.advance``) reads it, never a process's memory, so a job resumes after a restart.
+
+    ``drive``: who moves the manager. ``fresh``: the app, a fresh manager run per step; ``continue``: the app, one
+    manager session resumed step by step (``session_id``); ``terminal``: the user's own conversation runs the skill
+    (``driver``, its agent session; ``session_id`` its conversation, ``cwd`` where it runs), the app keeps the record and
+    runs the agents, and can take over (``drive`` becomes ``continue``) once that conversation has ended.
+
+    ``state``: ``planning`` → ``plan_ready`` (the plan card waits for the user) → ``running`` (the start step and the
+    agents) → ``reporting`` → ``done``; ``stopped`` (the work's own failure: it waits for whoever drives),
+    ``cancelled``. A node stopped for a mechanical reason (the usage limit, a lost run) isn't a state: it resumes by
+    itself (``core.jobs``)."""
+
+    DRIVES = [("fresh", "the app: a fresh manager run per step"),
+              ("continue", "the app: one manager conversation, resumed step by step"),
+              ("terminal", "a terminal conversation: the user's")]
+    STATES = [("planning", "planning"), ("plan_ready", "plan ready"), ("running", "running"), ("reporting", "reporting"),
+              ("done", "done"), ("stopped", "stopped"), ("cancelled", "cancelled")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="jobs")
+    title = models.CharField(max_length=200, blank=True)
+    skill = models.CharField(max_length=100, help_text="the skill it runs, as it is invoked: architecture-review")
+    args = models.TextField(blank=True, help_text="the skill's arguments")
+    drive = models.CharField(max_length=10, choices=DRIVES)
+    state = models.CharField(max_length=20, choices=STATES, default="planning")
+    team = models.ForeignKey(Team, on_delete=models.PROTECT, null=True, blank=True, related_name="jobs",
+                             help_text="the team its runs take their profiles from; null = the station's default then")
+    by = models.CharField(max_length=40, help_text="who started it")
+    driver = models.ForeignKey(
+        "AgentSession", on_delete=models.SET_NULL, null=True, blank=True, related_name="jobs",
+        help_text="a terminal job: the agent session of the conversation that drives it")
+    session_id = models.CharField(
+        max_length=80, blank=True,
+        help_text="the manager's Claude Code session: the terminal conversation's, or (continue) the first step's")
+    cwd = models.CharField(max_length=500, blank=True, help_text="a terminal job: where its conversation runs")
+    plan_proposed = models.JSONField(
+        default=list, blank=True, help_text="the plan the manager proposed: [{id, title, size, brief, role}]")
+    plan = models.JSONField(default=list, blank=True, help_text="the plan as run, the same shape; [] before Run")
+    plan_edits = models.JSONField(default=list, blank=True,
+                                  help_text="the user's edits, in order: [{op: merge|drop|add, …}]")
+    plan_notes = models.JSONField(
+        default=list, blank=True, help_text="the user's Revise with a note, in order: [{note, by, at}]")
+    plan_run_by = models.CharField(max_length=40, blank=True)
+    plan_run_at = models.DateTimeField(null=True, blank=True)
+    report_path = models.CharField(max_length=500, blank=True,
+                                   help_text="the report in the project's notes folder, from its checkout's root")
+    report_copy = models.CharField(max_length=500, blank=True,
+                                   help_text="the app's copy, under its data root (jobs/<id>/report.md)")
+    report_at = models.DateTimeField(null=True, blank=True)
+    stop_reason = models.TextField(blank=True, help_text="stopped: why (the work's own failure)")
+    stopped_from = models.CharField(max_length=20, blank=True, help_text="stopped: the state it stopped in")
+    stop_run = models.ForeignKey(
+        "Run", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+        help_text="stopped: the run whose end stopped it, which Retry queues again")
+    error = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["project", "-created", "-pk"]
+        indexes = [models.Index(fields=["state"])]
+
+    def __str__(self):
+        return f"{self.project.slug} job {self.pk} {self.skill} {self.state}"
 
 
 class Landing(models.Model):

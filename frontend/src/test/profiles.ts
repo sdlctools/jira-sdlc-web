@@ -16,7 +16,7 @@ export const PROFILES: WorkerProfile[] = [
 
 /** A team (JSW-61): every role on the built-in default unless given. */
 export const team = (over: Partial<Team> & Pick<Team, "id" | "name">): Team => ({
-  default: false, roles: { assigner: null, executor: null, reviewer: null, qa: null },
+  default: false, roles: { assigner: null, executor: null, reviewer: null, qa: null, manager: null },
   created: "2026-11-29T10:00:00Z", updated: "2026-11-29T10:00:00Z", ...over,
 });
 
@@ -24,15 +24,16 @@ export const team = (over: Partial<Team> & Pick<Team, "id" | "name">): Team => (
  * only the assigner (fable-medium). */
 export const TEAMS: Teams = {
   teams: [
-    team({ id: 7, name: "acme", default: true, roles: { assigner: null, executor: PROFILES[2], reviewer: PROFILES[3], qa: null } }),
-    team({ id: 8, name: "beta", roles: { assigner: PROFILES[1], executor: null, reviewer: null, qa: null } }),
+    team({ id: 7, name: "acme", default: true, roles: { assigner: null, executor: PROFILES[2], reviewer: PROFILES[3], qa: null, manager: null } }),
+    team({ id: 8, name: "beta", roles: { assigner: PROFILES[1], executor: null, reviewer: null, qa: null, manager: null } }),
   ],
   default: 7,
   builtin: {
     assigner: { model: "opus", effort: "high" }, executor: { model: "opus", effort: "high" },
     reviewer: { model: "sonnet", effort: "high" }, qa: { model: "sonnet", effort: "" },
+    manager: { model: "opus", effort: "high" },
   },
-  roles: ["assigner", "executor", "reviewer", "qa"],
+  roles: ["assigner", "executor", "reviewer", "qa", "manager"],
   station: "hub",
 };
 

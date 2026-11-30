@@ -122,7 +122,8 @@ def pick(value) -> WorkerProfile | None:
 
 
 def resolve(project: Project, kind: str, *, chosen: WorkerProfile | None = None, revises: Run | None = None,
-            issue_key: str = "", request: BacklogRequest | None = None) -> tuple[WorkerProfile | None, str, str, str]:
+            issue_key: str = "", request: BacklogRequest | None = None, role: str = "",
+            team=None) -> tuple[WorkerProfile | None, str, str, str]:
     """``(profile, model, effort, team)`` a new run of ``kind`` gets: its revised run's, else the one chosen for it
     (``team`` empty), else its team's (``core.teams.resolve``: ``request``'s team, else that of the request ``issue_key``
     belongs to, else the station's default, else the built-in default)."""
@@ -136,4 +137,4 @@ def resolve(project: Project, kind: str, *, chosen: WorkerProfile | None = None,
         return chosen, chosen.model, chosen.effort, ""
     from . import teams
 
-    return teams.resolve(project, kind, issue_key=issue_key, request=request)
+    return teams.resolve(project, kind, issue_key=issue_key, request=request, role=role, team=team)

@@ -7,8 +7,8 @@
 import { apiRequest } from "./client";
 import type { WorkerProfile } from "./profiles";
 
-/** The roles a team sets a profile for, in this order. */
-export const TEAM_ROLES = ["assigner", "executor", "reviewer", "qa"] as const;
+/** The roles a team sets a profile for, in this order; `manager` (JSW-62): a job's manager runs' seat. */
+export const TEAM_ROLES = ["assigner", "executor", "reviewer", "qa", "manager"] as const;
 export type TeamRole = (typeof TEAM_ROLES)[number];
 
 /** What a team's name may be (the server checks it too): lowercase, digits, `.`, `_`, `-`; never `built-in`. */

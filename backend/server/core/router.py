@@ -8,6 +8,8 @@ from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
 from .credential_views import CredentialProfilesView, CredentialProfileView
+from .job_views import (JobAgentsView, JobCancelView, JobProposeView, JobReportView, JobRetryView, JobReviseView,
+                        JobRunPlanView, JobsView, JobTakeOverView, JobView, ProjectJobsView)
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
@@ -67,6 +69,18 @@ urlpatterns = [
     path("agent/lead/<int:session_id>/brief/", LeadBriefView.as_view(), name="agent-lead-brief"),
     path("agent/lead/<int:session_id>/handover-run/", LeadHandoverRunView.as_view(), name="agent-lead-handover-run"),
     path("recap/", RecapView.as_view(), name="recap"),
+    # JSW-62: a project's jobs, and a job's verbs (core.jobs).
+    path("projects/<str:slug>/jobs/", ProjectJobsView.as_view(), name="project-jobs"),
+    path("jobs/", JobsView.as_view(), name="jobs"),
+    path("jobs/<int:job_id>/", JobView.as_view(), name="job"),
+    path("jobs/<int:job_id>/plan/", JobProposeView.as_view(), name="job-propose"),
+    path("jobs/<int:job_id>/plan/run/", JobRunPlanView.as_view(), name="job-plan-run"),
+    path("jobs/<int:job_id>/plan/revise/", JobReviseView.as_view(), name="job-plan-revise"),
+    path("jobs/<int:job_id>/agents/", JobAgentsView.as_view(), name="job-agents"),
+    path("jobs/<int:job_id>/report/", JobReportView.as_view(), name="job-report"),
+    path("jobs/<int:job_id>/cancel/", JobCancelView.as_view(), name="job-cancel"),
+    path("jobs/<int:job_id>/retry/", JobRetryView.as_view(), name="job-retry"),
+    path("jobs/<int:job_id>/take-over/", JobTakeOverView.as_view(), name="job-take-over"),
     # The hub's stations (JSW-45).
     path("stations/", StationsView.as_view(), name="stations"),
     path("stations/<int:station_id>/", StationView.as_view(), name="station"),

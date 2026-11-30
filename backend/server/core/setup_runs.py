@@ -52,6 +52,13 @@ and the PR's URL. ``done`` = the process ended on its own with a result; ``faile
 code, a timeout or no result, or anything that went wrong after the claim; ``cancelled`` = the
 human stopped it. A row ``core.liveness`` finished meanwhile (lost) is left as it found it.
 
+**A job's runs** (JSW-62, ``core.jobs``): ``manager`` (a step of the job's skill) and ``agent`` (a node of its plan),
+queued by ``core.jobs.queue_job_run``, never here. They hold no checkout (no project lock, no ``jsw/checkout`` slot):
+they run beside the project's other runs in the station's skill-run slots. A manager run's prompt is its note (the
+skill's invocation, the job's frame, the step), its environment carries ``JSW_TOKEN`` (its job token, ``core.jobs``),
+``JSW_URL`` and ``JSW_JOB``; an agent run's prompt is its brief, framed (``jobs.agent_prompt``), read-only (``Read``,
+``Grep``, ``Glob``; ``Edit``, ``Write`` and ``NotebookEdit`` disallowed). Their end moves the job (``jobs.run_ended``).
+
 **Live activity and the usage limit** (JSW-47, ``core.run_activity``): each heartbeat keeps on the row what the
 stream last showed (its last line's time, its last tool call, turns, context, cost so far) and emits ``run.activity``.
 A run whose result is the API's 429 after a ``rejected`` rate-limit event ends ``failed`` with ``outcome``
@@ -77,8 +84,8 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import (asks, instance_guard, instances, liveness, profiles, run_activity, run_costs, statuscheck, tool_rules,
-               transcript, worker_proc)
+from . import (asks, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, statuscheck,
+               tool_rules, transcript, worker_proc)
 from .events import emit
 from .safe_git import safe_git
 from .models import JiraIssue, Project, Run
@@ -97,7 +104,8 @@ WORKTREE_KINDS = ("executor", "reviewer", "qa")
 CHANGE_KINDS = ("executor", "reviewer")
 TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120),
             "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60), "qa": timedelta(minutes=45),
-            "handover": timedelta(minutes=20)}
+            "handover": timedelta(minutes=20), "manager": timedelta(minutes=90), "agent": timedelta(minutes=60)}
+JOB_KINDS = ("manager", "agent")  # a job's (JSW-62): queued by core.jobs, never by queue_run
 # A handover run (JSW-56, ``core.lead_start``): an ended lead's conversation forked where it ran, holding no checkout.
 # It writes nothing and runs nothing: it reads, and its final message is the brief.
 HANDOVER_TOOLS = ["Read", "Grep", "Glob"]
@@ -210,6 +218,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     ``for_landing``: a reviewer run a landing queues for its landing PR, which "QA required" doesn't hold (JSW-51).
     A ``handover`` run (JSW-56, ``core.lead_start.queue_handover_run``): ``lead`` the lead whose conversation it forks,
     ``checkout`` where that conversation ran, ``model`` its model; it holds no checkout and waits for none."""
+    if kind in JOB_KINDS:
+        raise RunRefused("a job's runs are queued by its job (core.jobs), not here")
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     if kind == "handover":
@@ -361,6 +371,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
 def queue_revision(run: Run, *, by: str, note: str) -> Run:
     """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile."""
     instance_guard.check(instance_guard.run_refusal(run))  # before the run's own refusals (JSW-29)
+    if run.job_id:
+        raise RunRefused(f"run {run.pk} is job {run.job_id}'s: a job's runs move with the job (its plan card, Retry)")
     if run.status not in REVISABLE or not run.session_id:
         raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
     if not (note or "").strip():
@@ -385,6 +397,8 @@ def queue_resume(run: Run, *, by: str, now=None) -> Run:
     instance_guard.check(instance_guard.run_refusal(run))  # JSW-29
     if run.outcome != "limit_stopped":
         raise RunRefused(f"run {run.pk} didn't stop on the usage limit: ask for changes instead")
+    if run.job_id:
+        raise RunRefused(f"run {run.pk} is job {run.job_id}'s: the job resumes it by itself at the window's reset")
     if not resumable(run):
         raise RunRefused(run.reply_closed or f"run {run.pk} is {run.status}: only a run that ended with a session can be "
                          "resumed")
@@ -426,6 +440,8 @@ def cancel_run(run: Run, *, by: str) -> Run:
         from .backlog import run_ended
 
         run_ended(run)
+    if run.job_id and run.finished is not None:  # its job stops, unless the job itself is being cancelled (JSW-62)
+        jobs.run_ended(run)
     return run
 
 
@@ -439,9 +455,10 @@ PERMIT_TOOL = "mcp__jsw__permit"
 def command(run: Run, mcp_config: Path) -> list[str]:
     # A revision resumes its run's session under the same id; a new run gets the id we chose; a handover run forks its
     # lead's conversation into a new one, under the id we chose (JSW-56), so the old one stays as it was.
+    resume = run.revises_id or getattr(run, "resume_session", False)  # a job's run may resume its job's (JSW-62)
     session = (["--resume", run.lead.conversation_id, "--fork-session", "--session-id", run.session_id]
                if run.kind == "handover" else
-               ["--resume", run.session_id] if run.revises_id else ["--session-id", run.session_id])
+               ["--resume", run.session_id] if resume else ["--session-id", run.session_id])
     return [
         settings.JSW_CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose",
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
@@ -450,6 +467,7 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         # A QA run: Claude in Chrome (JSW-51), and never an edit.
         *(["--chrome"] if run.kind == "qa" else []),
         "--disallowedTools", *(HANDOVER_DISALLOWED if run.kind == "handover" else
+                               list(jobs.AGENT_DISALLOWED) if run.kind == "agent" else
                                ["NotebookEdit", *(["Edit"] if run.kind == "qa" else [])]),
         "--mcp-config", str(mcp_config), "--strict-mcp-config",
         "--permission-prompt-tool", PERMIT_TOOL,
@@ -458,7 +476,8 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         *(["--effort", run.effort] if run.effort else []),
         # The fixed tools, then the rules it was queued with (JSW-38); a run from before has none recorded.
         # A rule the check refuses today (a row from before it tightened) is left out: Claude Code matches its own list.
-        "--allowedTools", *([e["rule"] for e in tool_rules.passable(run.allowed_tools)] or ALLOWED_TOOLS),  # last
+        "--allowedTools", *([e["rule"] for e in tool_rules.passable(run.allowed_tools)]
+                            or (list(jobs.AGENT_TOOLS) if run.kind == "agent" else ALLOWED_TOOLS)),  # last
     ]
 
 
@@ -478,6 +497,13 @@ def prompt(run: Run) -> str:
     if run.revises_id:
         if run.limit_resume:  # JSW-47: whatever the skill, it carries on as it was asked to
             return RESUME_PROMPT.format(note=run.note)
+        if run.lost_resume:  # JSW-62: a job's run the app lost, resumed once
+            return jobs.LOST_PROMPT.format(note=run.note)
+    if run.kind == "manager":  # its note is the whole prompt (core.jobs.manager_note)
+        return run.note.rstrip() + "\n"
+    if run.kind == "agent":
+        return jobs.agent_prompt(run)
+    if run.revises_id:
         if run.kind == "assigner":
             return REPLY_PROMPT.format(note=run.note)
         if run.kind == "reviewer":
@@ -496,26 +522,36 @@ def prompt(run: Run) -> str:
     return f"{text} {run.note}".strip() + "\n"
 
 
-def _env() -> dict:
+def _env(run: Run | None = None, job_token: str = "") -> dict:
     """A run's environment, built from an allow-list (``RUN_ENV_EXTRA``): never the app's own
     secrets, and never a parent Claude Code session's markers (a stack started from inside one
-    must not make the run look nested)."""
+    must not make the run look nested). A job's manager run (JSW-62) also gets its job token and where the app is, for
+    ``jsw``: ``JSW_TOKEN``, ``JSW_URL``, ``JSW_JOB``, ``JSW_PROJECT``."""
     env = instances.stack_env()
     extra = set(RUN_ENV_EXTRA) | {k.strip() for k in settings.JSW_RUN_ENV_PASS.split(",") if k.strip()}
     env.update({k: v for k, v in os.environ.items() if k in extra or k.startswith("ANTHROPIC_")})
+    if run is not None and run.job_id and job_token:
+        env.update({"JSW_TOKEN": job_token, "JSW_URL": jobs.app_url(), "JSW_JOB": str(run.job_id),
+                    "JSW_PROJECT": run.project.slug})
     return env
 
 
 def _claim(run_id: int) -> tuple[Run, str] | None:
-    """The run, now running, and the token its permit server files asks with."""
+    """The run, now running, and the token its permit server files asks with. A job's manager run also gets its job
+    token (``run.job_token``, JSW-62), and a job's run may resume its job's session (``run.resume_session``)."""
     with transaction.atomic():
-        run = Run.objects.select_for_update().select_related("project").filter(pk=run_id).first()
+        run = Run.objects.select_for_update(of=("self",)).select_related("project", "job").filter(pk=run_id).first()
         if run is None or run.status != "queued":
             return None
         run.status, run.started, run.heartbeat_at = "running", timezone.now(), timezone.now()
-        run.session_id = run.revises.session_id if run.revises_id else str(uuid.uuid4())
+        run.resume_session = False
+        if run.job_id:
+            run.session_id, run.resume_session = jobs.claim_session(run)
+        else:
+            run.session_id = run.revises.session_id if run.revises_id else str(uuid.uuid4())
         token = asks.new_token(run)
-        run.save(update_fields=["status", "started", "heartbeat_at", "session_id", "ask_token_hash"])
+        run.job_token = jobs.new_token(run) if run.kind == "manager" else ""
+        run.save(update_fields=["status", "started", "heartbeat_at", "session_id", "ask_token_hash", "job_token_hash"])
         emit(event(run, "started"), run, {"session_id": run.session_id})
     return run, token
 
@@ -612,6 +648,8 @@ def _fail(run: Run, why: str) -> dict:
         from .backlog import run_ended
 
         run_ended(run)
+    elif run.job_id:  # the job moves on (JSW-62)
+        jobs.run_ended(run)
     return {"run": run.pk, "status": run.status, "outcome": "", "marker": ""}
 
 
@@ -643,7 +681,8 @@ def _run_claimed(run: Run, token: str) -> dict:
                 command(run, mcp_config), timeout_s=TIMEOUTS[run.kind].total_seconds(),
                 heartbeat=beat, heartbeat_s=HEARTBEAT_S, on_start=on_start,
                 paused=lambda: asks.run_waiting(run.pk),
-                cwd=run.checkout_path or run.project.repo_path, env=_env(), stdin=stdin, stdout=out, stderr=err,
+                cwd=run.checkout_path or run.project.repo_path, env=_env(run, getattr(run, "job_token", "")),
+                stdin=stdin, stdout=out, stderr=err,
             )
         exit_code, why = result.exit_code, ("timed out" if result.timed_out else "cancelled" if result.stopped else "")
     except OSError as exc:
@@ -687,6 +726,8 @@ def _run_claimed(run: Run, token: str) -> dict:
 
         marker, pr_url, brief = "", "", late_text(text)
         outcome = "brief_too_long" if over_budget(brief) else "written" if brief else "not_written"
+    elif run.kind in JOB_KINDS:  # a job's (JSW-62): its final text is its output, read by the job's manager
+        marker, outcome, pr_url = "", "", ""
     elif run.kind == "assigner":
         # Its report's first line is the marker; of the issues it names, after_run keeps the ones it made.
         marker, outcome, pr_url = assignment_of(text), "", ""
@@ -733,6 +774,8 @@ def _run_claimed(run: Run, token: str) -> dict:
                 "resets_at": run.limit_resets_at.isoformat() if run.limit_resets_at else None})
     if run.kind in (*WORKTREE_KINDS, "assigner"):
         after_run(run)
+    elif run.job_id:  # the job moves on (JSW-62)
+        jobs.run_ended(run)
     elif run.kind == "handover":
         from .lead_start import handover_run_ended
 
@@ -966,6 +1009,8 @@ def payload(run: Run | None) -> dict | None:
         "summary": run_costs.summary(run), "context_levels": run_costs.context_levels(),
         "context_warned": run.context_warned, "station": station_name(),
         "prs": run.prs,  # the PRs its report lists (JSW-42), for its row's links
+        # JSW-62: a job's run: its job, its part in it (a manager's step, an agent's node), the seat it took.
+        "job": run.job_id, "job_node": run.job_node, "role": run.role,
     }
 
 

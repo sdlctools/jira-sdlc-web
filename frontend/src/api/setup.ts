@@ -143,7 +143,7 @@ export type SetupActions = Record<SetupActionKind, SetupAction | null>;
 export type SetupRunKind = "survey" | "stack";
 /** Every kind of run: the Setup tab's steps, and the executor in an issue's worktree (slice 6a); `qa` (JSW-51) the QA
  * skill in an issue's worktree, with Claude in Chrome. */
-export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer" | "qa";
+export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer" | "qa" | "manager" | "agent";  // a job's two (JSW-62)
 
 /** The kinds that run in an issue's worktree (`instances/<id>/runs/`). */
 export type InstanceRunKind = "executor" | "reviewer" | "qa";

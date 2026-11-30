@@ -50,6 +50,10 @@ its boxes, lead conversations and agent sessions, tool rules, worker and credent
 runs' question cards included) and every other setting; and for every agent but the lead under its box, approving an
 issue and answering a permission card.
 
+**A job's manager run** (JSW-62, ``core.jobs``) holds a token of its own (``JSW_TOKEN``, ``RunUser``): bound to its
+run's session, gone when the run ends, and good only for its own job's verbs in its step (``core.jobs.refusal``); every
+scope here refuses it.
+
 **A station session** (JSW-45: what a hub reads this station with) holds ``read`` and ``sync`` at most, has no lane,
 is never the lead, and is refused every other scope here too, whatever its row says (``STATION_SCOPES``). Bearer
 tokens are checked on every endpoint (the default authentication class): an unknown, revoked or expired one, one
@@ -112,6 +116,29 @@ class AgentUser:
 name_of = agents.name_of
 
 
+class RunUser:
+    """``request.user`` for a job's manager run (JSW-62): signed in as that run, never staff."""
+
+    is_authenticated = True
+    is_anonymous = False
+    is_active = True
+    is_staff = False
+    is_superuser = False
+    pk = None
+    id = None
+
+    def __init__(self, run):
+        self.run = run
+
+    def get_username(self) -> str:
+        from .jobs import actor_name_of
+
+        return actor_name_of(self.run)
+
+    def __str__(self) -> str:
+        return self.get_username()
+
+
 class AgentTokenAuthentication(BaseAuthentication):
     """``Authorization: Bearer <token>``: the agent session's (``core.agents``). Without the header it passes (another
     class, or nobody); with a token that doesn't open a live session it is a 401 with the reason."""
@@ -130,11 +157,19 @@ class AgentTokenAuthentication(BaseAuthentication):
             token = header[1].decode("ascii")
         except UnicodeDecodeError:
             raise exceptions.AuthenticationFailed("unknown agent token") from None
+        conversation = agents.conversation_of(request)
         try:
-            session = agents.session_for_token(token, call=f"{request.method} {request.path}",
-                                               conversation=agents.conversation_of(request))
+            session = agents.session_for_token(token, call=f"{request.method} {request.path}", conversation=conversation)
         except agents.TokenRefused as exc:
-            raise exceptions.AuthenticationFailed(str(exc)) from None
+            from .jobs import run_for_token
+
+            try:  # a job's manager run's own token (JSW-62)?
+                run = run_for_token(token, conversation)
+            except agents.TokenRefused as refused:
+                raise exceptions.AuthenticationFailed(str(refused)) from None
+            if run is None:
+                raise exceptions.AuthenticationFailed(str(exc)) from None
+            return RunUser(run), run
         return AgentUser(session), session
 
     def authenticate_header(self, request):
@@ -168,14 +203,17 @@ def exception_handler(exc, context):
 
 @dataclass
 class Actor:
-    kind: str  # "staff", "agent" or "none"
+    kind: str  # "staff", "agent", "run" (a job's manager run, JSW-62) or "none"
     user: object = None
     session: AgentSession | None = None
+    run: object = None
 
     @property
     def name(self) -> str:
         if self.session is not None:
             return name_of(self.session)
+        if self.run is not None:
+            return self.user.get_username()
         # A signed-in user who isn't staff may still add a backlog item, under their own name.
         if self.user is not None and getattr(self.user, "is_authenticated", False):
             return self.user.get_username()
@@ -190,6 +228,8 @@ def actor_of(request) -> Actor:
     user = getattr(request, "user", None)
     if isinstance(user, AgentUser):
         return Actor("agent", user, user.session)
+    if isinstance(user, RunUser):
+        return Actor("run", user, run=user.run)
     if user is not None and getattr(user, "is_authenticated", False) and getattr(user, "is_staff", False):
         return Actor("staff", user)
     return Actor("none", user)
@@ -227,6 +267,9 @@ def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, s
         return "staff session required", ""
     if actor.kind == "staff":
         return "", ""
+    if actor.kind == "run":
+        return (f"{actor.name} is job {actor.run.job_id}'s manager run: its token is good only for its own job's "
+                "verbs"), ""
     session = actor.session
     lead = session.role == "lead"
     if scope in USER_ONLY:

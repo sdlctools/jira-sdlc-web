@@ -117,6 +117,27 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 | `ask.created` | RunAsk | `run` (its run's id), `kind` (`question` / `permission`), `tool_name` |
 | `ask.answered` | RunAsk | `run`, `kind`, `status` (`answered` / `allowed` / `denied` / `expired`), `by` (who, or why it expired); `scope` and `rule` when the answer allowed a tool rule; `rule` when a rule allowed it without a card; `relayed` (true) when an agent recorded the user's own answer to a question card (JSW-55: `by` is then `admin (relayed by lead-3)`) |
 
+### Jobs (JSW-62)
+
+A project's job (`core.jobs`): a skill, a manager and its agents. Its runs are `run.*` (`kind` `manager` or `agent`):
+their `run.queued` adds `job` (the job's id) and `node` (a manager's step, `plan` / `start` / `report`, or an agent's
+node id), and `lost_resume: true` when it resumes a run the app lost (once), `retry: true` when a Retry queued it. Every
+state change of the job is `job.<what>`, its subject the `Job`, its payload's `state` the state it moved to.
+
+| type | subject | payload |
+| -- | -- | -- |
+| `job.created` | Job | `by`, `skill`, `drive` (`fresh` / `continue` / `terminal`), `title`, `team` (its name, or null: the station's default), `driver` (a terminal job's session label, or null) |
+| `job.plan_proposed` | Job | the manager proposed the plan: `state` `plan_ready`, `by`, `nodes` (how many) |
+| `job.plan_run` | Job | the plan card's Run: `state` `running`, `by`, `nodes` (the plan as run), `edits` (`[{op, …}]`: the user's merges, drops, adds and edits) |
+| `job.plan_revise` | Job | Revise with a note: `state` `planning`, `by`, `note` |
+| `job.reporting` | Job | every agent ended: `state` `reporting`, `agents` (its agent runs) |
+| `job.report` | Job | the report handed: `by`, `path` (from its checkout's root), `chars` |
+| `job.done` | Job | `state` `done`, `by` |
+| `job.stopped` | Job | the work's own failure: `state` `stopped`, `reason`, `run` (the run that stopped it, or null), `from` (the state it stopped in). It waits for whoever drives: Retry, or cancel |
+| `job.retried` | Job | `state` (the one it stopped in), `by`, `run` (the run queued again's predecessor, or null) |
+| `job.taken_over` | Job | the app drives a terminal job on: `by`, `state`, `session_id` (the conversation it resumes) |
+| `job.cancelled` | Job | `state` `cancelled`, `by` |
+
 ### Instances, their ops, landings and merge conflicts
 
 | type | subject | payload |

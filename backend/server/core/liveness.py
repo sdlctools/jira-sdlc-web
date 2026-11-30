@@ -22,6 +22,9 @@ token) is removed.
 A ``paused`` ``Landing`` (JSW-33: it met a merge conflict and waits for its resolution) isn't live: no Dagster run
 holds it, so nothing here expires it; a new landing carries it on (``core.resolutions.resume``).
 
+**Jobs** (JSW-62): the sweep also moves every live job of the project on (``core.jobs.advance_project``): a job's run
+this module finished as lost is resumed there, once.
+
 **Who calls it.** The queue functions (``queue_run``, ``queue_op``, ``queue_check``,
 ``queue_action``, ``queue_landing``) expire their own scope before deciding what is busy, and the ``liveness`` job
 (``pipeline/sync.py``, every minute) sweeps every project, so dead work is cleaned up without
@@ -293,4 +296,9 @@ def sweep(project: Project) -> dict:
     from .backlog import advance as backlog_advance
 
     backlog_advance(project)
+    # A job moves on from its recorded state (JSW-62): a lost node resumed, a step due queued, after a restart too.
+    from .jobs import advance_project
+
+    if moved := advance_project(project):
+        found["jobs"] = moved
     return {kind: sorted(pks) for kind, pks in found.items() if pks}

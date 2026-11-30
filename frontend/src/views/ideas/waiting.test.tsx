@@ -14,7 +14,12 @@ vi.mock("../../api/ideas", async (importOriginal) => ({
   answerIdeaQuestion: vi.fn(),
   listWaitingQuestions: vi.fn(),
 }));
+vi.mock("../../api/jobs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/jobs")>()),
+  listJobsIn: vi.fn(),
+}));
 import * as authApi from "../../api/auth";
+import * as jobsApi from "../../api/jobs";
 import * as ideasApi from "../../api/ideas";
 import { NAV_COUNT_POLL_MS } from "../main/navCounts";
 import { SIDEBAR_STORAGE_KEY } from "../main/sidebarState";
@@ -30,14 +35,42 @@ const QUESTIONS = [
   waiting(21, { number: 1, text: "Which provider first?", idea: { id: 4, title: "שאלות פתוחות", status: "seed" }, project: { slug: "jsw", name: "jira-sdlc" } }),
 ];
 
+const PLAN = {
+  id: 4, project: "jsw", project_name: "jira-sdlc", title: "Review 02", skill: "architecture-review", args: "", drive: "fresh" as const,
+  state: "plan_ready" as const, team: null, by: "admin", driver: null, session_id: "", created: "2026-11-30T10:00:00Z",
+  updated: "2026-11-30T10:00:00Z", finished: null, nodes: 3, runs: 1, live_runs: 0, cost_usd: 1.2, seconds: 300,
+  stop_reason: "", paused: null, report: null,
+};
+
 const setUp = (staff: boolean) => {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, own: null });
   vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: QUESTIONS, count: 3 });
+  vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [] });
 };
 
 beforeEach(() => vi.clearAllMocks());
 
 describe("Waiting on you", () => {
+  it("lists the jobs whose plan card waits for the user, each linking to its page (JSW-62)", async () => {
+    setUp(true);
+    vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [PLAN] });
+    renderApp("/waiting");
+    const plans = await screen.findByTestId("waiting-plans");
+    expect(within(plans).getByRole("link", { name: "Open the plan of Review 02" })).toHaveAttribute("href", "/projects/jsw/jobs/4");
+    expect(jobsApi.listJobsIn).toHaveBeenCalledWith(["plan_ready"]);
+  });
+
+  it("with only a plan waiting, doesn't say nothing waits, and the sidebar counts the plan", async () => {
+    setUp(true);
+    vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: [], count: 0 });
+    vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [PLAN] });
+    renderApp("/waiting");
+    await screen.findByTestId("waiting-plans");
+    await waitFor(() => expect(screen.getByTestId("layout-nav-count-waiting")).toHaveTextContent("1"));
+    expect(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("link", { name: "Waiting on you: 1 to answer" })).toBeInTheDocument();
+    expect(screen.queryByTestId("waiting-empty")).not.toBeInTheDocument();
+  });
+
   it("lists every project's open questions by idea, each idea linking to its panel, and counts them in the sidebar", async () => {
     setUp(false);
     renderApp("/waiting");
@@ -54,7 +87,7 @@ describe("Waiting on you", () => {
     expect(screen.getByTestId("waiting-sign-in-hint")).toBeInTheDocument();
     // The sidebar: the page's entry, current, with its count.
     const nav = screen.getByRole("navigation", { name: "Main navigation" });
-    const entry = within(nav).getByRole("link", { name: "Waiting on you: 3 open questions" });
+    const entry = within(nav).getByRole("link", { name: "Waiting on you: 3 to answer" });
     expect(entry).toHaveAttribute("aria-current", "page");
     expect(within(entry).getByTestId("layout-nav-count-waiting")).toHaveTextContent("3");
     expect(document.title).toContain("Waiting on you");
@@ -128,6 +161,6 @@ describe("Waiting on you", () => {
     const nav = await screen.findByRole("navigation", { name: "Main navigation" });
     const folder = await within(nav).findByRole("button", { name: "Workspace (3 waiting)" });
     await userEvent.click(folder);
-    expect(await screen.findByRole("menuitem", { name: "Waiting on you: 3 open questions" })).toBeInTheDocument();
+    expect(await screen.findByRole("menuitem", { name: "Waiting on you: 3 to answer" })).toBeInTheDocument();
   });
 });

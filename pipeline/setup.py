@@ -16,7 +16,8 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 
 **Side by side** (``dagster.yaml``, JSW-18): skill runs and instance ops don't queue behind one
 another. Each skill run's request carries ``jsw/checkout`` (its worktree, or for a main-checkout
-kind the project's ``repo_path``): one per checkout, 10 on the machine; a QA run's also ``jsw/browser`` (JSW-51): one
+kind the project's ``repo_path``): one per checkout, 10 on the machine (a job's runs, JSW-62, take no checkout: only
+the 10); a QA run's also ``jsw/browser`` (JSW-51): one
 QA run at a time on the station, which has one browser. Each op's carries
 ``jsw/instance`` (the ``Instance`` id): one per instance. Each landing's carries ``jsw/project`` (the
 ``Project`` id): one per project, so a project's landings run one after another (JSW-21). The other jobs
@@ -158,9 +159,14 @@ def landing_request(landing_id: int, project_id: int) -> RunRequest:
     )
 
 
+JOB_KINDS = ("manager", "agent")  # a job's runs (JSW-62): read-only or notes-only, they hold no checkout
+
+
 def setup_run_request(run_id: int, checkout: str, kind: str = "") -> RunRequest:
-    """A skill run's request: one per checkout (``CHECKOUT_TAG``); a QA run's also takes the browser (``BROWSER_TAG``)."""
-    tags = {CHECKOUT_TAG: checkout, **({BROWSER_TAG: "chrome"} if kind == "qa" else {})}
+    """A skill run's request: one per checkout (``CHECKOUT_TAG``); a QA run's also takes the browser (``BROWSER_TAG``);
+    a job's run (JSW-62) no checkout: several of a job's agents read the project's main checkout side by side, in the
+    skill runs' slots only."""
+    tags = {} if kind in JOB_KINDS else {CHECKOUT_TAG: checkout, **({BROWSER_TAG: "chrome"} if kind == "qa" else {})}
     return RunRequest(
         run_key=f"{SETUP_RUN_KEY}{run_id}", job_name="setup_run", tags=tags,
         run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},

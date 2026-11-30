@@ -1,7 +1,7 @@
 """Teams (JSW-61, phase 1): which worker profiles a request's runs get, chosen once per request, per station.
 
 **A team** (``Team``) is this station's: a name and a worker profile per role (``ROLES``: assigner, executor, reviewer,
-QA). A role left unset means the built-in default for that role. Staff create and edit teams (Settings → Teams); one
+QA, and the manager, JSW-62: a job's manager runs' seat). A role left unset means the built-in default for that role. Staff create and edit teams (Settings → Teams); one
 can be the **station's default** (at most one, a partial unique constraint). A team never holds a retired profile: a
 retired one is refused here, and retiring a profile a team holds is refused in ``profiles.update_profile``, naming the
 teams (a gate, never a silent fallback). Teams are machine-specific because the subscriptions and models a station has
@@ -13,6 +13,9 @@ profile named opus-high): what a station with no default team gives, and what a 
 **A request's team** (``BacklogRequest.team``) is chosen at Plan it (``backlog.plan``; none chosen: the station's
 default then) and can change any time after (``change_request_team``): the change applies to runs not yet queued, as
 the profile is read at queue time; a queued or running run keeps its own, and a revision keeps its run's.
+
+**A job's runs** (JSW-62, ``core.jobs``) take the job's team (``Job.team``; none: the station's default then): its
+manager runs the manager seat, each agent the seat for its node's role (a review's reviewers: the reviewer seat).
 
 **Resolution** (``resolve``, from ``profiles.resolve`` at queue time), for a run with no profile picked: the team of
 the request whose issues include the run's issue (or its parent: sub-tasks included; ``request_of``), else, for the
@@ -34,9 +37,9 @@ ROLES = Team.ROLES
 BUILTIN_NAME = "built-in"
 # The built-in default: (model, effort) per role. QA's is Sonnet at the CLI's default effort (QA's fallback since JSW-51).
 BUILTIN = {"assigner": ("opus", "high"), "executor": ("opus", "high"), "reviewer": ("sonnet", "high"),
-           "qa": ("sonnet", "")}
+           "qa": ("sonnet", ""), "manager": ("opus", "high")}
 # A run kind's role; the others (survey, stack, handover) have none: only a profile picked for the run applies to them.
-ROLE_OF = {"assigner": "assigner", "executor": "executor", "reviewer": "reviewer", "qa": "qa"}
+ROLE_OF = {"assigner": "assigner", "executor": "executor", "reviewer": "reviewer", "qa": "qa", "manager": "manager"}
 LIVE_REQUEST = ("planning", "planned")  # a request whose team still decides runs, and may change
 
 
@@ -267,17 +270,19 @@ def request_of(project: Project, key: str) -> BacklogRequest | None:
 # --- resolution -----------------------------------------------------------------------------------
 
 
-def resolve(project: Project, kind: str, *, issue_key: str = "", request: BacklogRequest | None = None
-            ) -> tuple[WorkerProfile | None, str, str, str]:
+def resolve(project: Project, kind: str, *, issue_key: str = "", request: BacklogRequest | None = None,
+            role: str = "", team: Team | None = None) -> tuple[WorkerProfile | None, str, str, str]:
     """``(profile, model, effort, team)`` for a run of ``kind`` with no profile picked: the request's team (``request``,
     else the one ``issue_key`` belongs to), else the station's default team, else the built-in default. ``team`` is the
-    team's name, or ``built-in``; a kind with no role gets nothing (the CLI's default) and no team."""
-    role = ROLE_OF.get(kind)
+    team's name, or ``built-in``; a kind with no role gets nothing (the CLI's default) and no team. A job's run (JSW-62)
+    names its ``role`` (an agent's: its node's) and its job's ``team``."""
+    role = role or ROLE_OF.get(kind)
     if role is None:
         return None, "", "", ""
-    if request is None and issue_key:
-        request = request_of(project, issue_key)
-    team = request.team if request is not None and request.team_id else station_default()
+    if team is None:
+        if request is None and issue_key:
+            request = request_of(project, issue_key)
+        team = request.team if request is not None and request.team_id else station_default()
     if team is None:
         model, effort = BUILTIN[role]
         return None, model, effort, BUILTIN_NAME
