@@ -3,7 +3,7 @@
  * read them. Unmeasured is not zero: a metric the profiler couldn't read is `null`.
  */
 
-import type { QaOutcome, RunKind, SetupRun } from "./setup";
+import type { QaOutcome, RunActivity, RunKind, RunSummary, SetupRun } from "./setup";
 import type { WorkerProfile } from "./profiles";
 
 export type ProjectCounts = {
@@ -340,6 +340,10 @@ export type StationRun = {
   report: string;
   error: string;
   asks: StationAsk[];
+  /** What its stream last showed, as the station gave it (JSW-47; `{}` when it gave none). */
+  activity?: RunActivity | Record<string, never>;
+  /** An ended run's numbers, as the station gave them (JSW-58); null from a station before it. */
+  summary?: RunSummary | null;
   /** Its cards pending while it runs. */
   waiting: number;
   created: string;

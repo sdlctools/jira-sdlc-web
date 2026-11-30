@@ -221,6 +221,32 @@ export type SetupRun = {
   not_before?: string | null;
   /** It resumes a run stopped on the usage limit. */
   limit_resume?: boolean;
+  /** JSW-58: an ended run's numbers for its row; null while it runs (its activity has them) or when unmeasured. */
+  summary?: RunSummary | null;
+  /** The context warnings' thresholds, percent of the window (Settings → Prices). */
+  context_levels?: ContextLevels;
+  /** The warning it was sent (`run.context_high`): "", "warn" or "high". */
+  context_warned?: "" | "warn" | "high";
+  /** The station it runs on (this one's name). */
+  station?: string;
+  /** The PRs its report lists (JSW-42), kept at its end. */
+  prs?: RunPr[];
+};
+
+export type ContextLevels = { warn: number; high: number };
+
+/** Each model's tokens over a run (`core/run_costs.py` FIELDS). */
+export type TokenTotals = { input: number; cache_read: number; cache_write_5m: number; cache_write_1h: number; output: number };
+
+/** An ended run's numbers (JSW-58): `window` the one Claude Code reported (`reported`), else its model's (`model`),
+ * else null (`""`); `share` context / window, null when either is unknown. */
+export type RunSummary = {
+  turns: number | null;
+  context: number | null;
+  window: number | null;
+  window_source: "reported" | "model" | "";
+  share: number | null;
+  totals: Record<string, TokenTotals>;
 };
 
 /** A run's activity (`run.activity`, JSW-47): only its last tool's name and description, never transcript text. */
@@ -230,6 +256,11 @@ export type RunActivity = {
   turns: number;
   /** The last request's whole prompt, tokens; null = unmeasured. */
   context: number | null;
+  /** JSW-58: the last request's model, its context window (Settings → Prices; null = unknown) and context / window
+   * (0–1; null when either is unknown). Absent on a run from before. */
+  model?: string;
+  window?: number | null;
+  share?: number | null;
   /** Its tokens at its model's prices; null = no prices (unknown, never 0). */
   cost_usd: number | null;
 };
