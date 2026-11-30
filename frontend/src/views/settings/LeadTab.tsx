@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
@@ -24,7 +24,7 @@ import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
 
-type PastColumn = "lead" | "started" | "ended" | "how" | "chain" | "instructions" | "handover" | "conversation";
+type PastColumn = "lead" | "started" | "ended" | "how" | "chain" | "instructions" | "brief" | "handover" | "conversation";
 type Predecessor = NonNullable<LeadView["predecessor"]>;
 const LIVE_RUN = ["queued", "running"];
 
@@ -49,9 +49,13 @@ const fromField = (value: string) => (value === "" || Number.isNaN(new Date(valu
  * every box goes inert by itself. The past lead conversations are listed under it. Staff only.
  *
  * JSW-56: the **standing instructions** are a field here (each save a version); the line carries them inline, shown
- * wrapped and copied exact. A new lead starts with its predecessor's recap; when that one has no handover the view asks
- * first: make it from its conversation (the cost shown), or skip. Each lead shows the instructions' version it started
- * with and its brief or "no handover"; opened, its brief, the recap it started with and its own recap, in place.
+ * wrapped and copied exact. Each lead shows the instructions' version it started with and its brief or "no handover";
+ * opened, its brief, the brief it started with and its own recap (on demand), in place.
+ *
+ * JSW-59, **the gate**: a new lead's line carries its predecessor's brief after the code, never a recap. While that
+ * predecessor has none, the app refuses a code (409), and "New lead conversation" offers three ways on: run
+ * `/jira-sdlc:handover` in it (when it is live), make a late one from its conversation (the cost shown), both followed
+ * on the agents' events until the brief exists, then the code is made; or start without it, chosen explicitly.
  */
 export default function LeadTab() {
   const { t, i18n } = useTranslation();
@@ -63,6 +67,9 @@ export default function LeadTab() {
   const [code, setCode] = useState<{ command: string; name: string } | null>(null);
   const [revoking, setRevoking] = useState<LeadConversation | null>(null);
   const [asking, setAsking] = useState<Predecessor | null>(null);
+  // Waiting in the gate for the predecessor's brief (its /jira-sdlc:handover, or a late one): made once it exists.
+  const [awaiting, setAwaiting] = useState(false);
+  const made = useRef(false);
   const [opened, setOpened] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,7 +77,8 @@ export default function LeadTab() {
   const view = latest !== null && latest.version === version ? latest.view : loaded.data;
   const reload = () => void getLeadView().then((next) => setLatest({ version, view: next }), () => undefined);
   // The view changes when its code is exchanged in a terminal: follow the agents' events, and poll while one waits.
-  useEventRefresh(ofFamilies(["agent."]), reload, { active: staff && (view?.waiting.length ?? 0) > 0, fallbackMs: 5_000 });
+  // So does a brief being written while the gate waits for it (agent.handover_written; a late run's end, by the poll).
+  useEventRefresh(ofFamilies(["agent."]), reload, { active: staff && ((view?.waiting.length ?? 0) > 0 || awaiting), fallbackMs: 5_000 });
   const when = (v: string | null) => (v ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)) : "—");
   const usd = (v: number | null) => (v === null ? t("common.notMeasured") : new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(v));
 
@@ -87,23 +95,35 @@ export default function LeadTab() {
     }
   };
 
-  const create = () => act(async () => {
+  const create = (withoutBrief = false) => act(async () => {
+    const answer = await createLeadConversation({ withoutBrief });
     setAsking(null);
-    const made = await createLeadConversation();
-    setCode({ command: made.command, name: made.session.name });
+    setAwaiting(false);
+    setCode({ command: answer.command, name: answer.session.name });
   });
 
-  // A predecessor with no handover: ask first, make it from its conversation or skip it (the recap alone).
+  // A predecessor with no brief: the gate (the app refuses the code), with its three ways on.
   const startNew = () => {
     const before = view?.predecessor ?? null;
-    if (before !== null && !before.handover) setAsking(before);
-    else void create();
+    if (before !== null && !before.handover) {
+      made.current = false;
+      setAwaiting(false);
+      setAsking(before);
+    } else void create();
   };
 
   const makeHandover = () => asking && act(async () => {
     const { run } = await queueHandoverRun(asking.id);
     snackbar.show({ message: t("settings.lead.ask.queued", { name: asking.label, run: run.id }), severity: "success", testId: "lead-handover-queued" });
-    setAsking(null);
+    setAwaiting(true);
+  });
+
+  // The gate as the view reads it now: the brief written meanwhile goes on to the code, once.
+  const gate = asking !== null && view?.predecessor?.id === asking.id ? view.predecessor : asking;
+  useEffect(() => {
+    if (gate === null || !awaiting || !gate.handover || made.current) return;
+    made.current = true;
+    void create();
   });
 
   const handoverCell = (s: LeadConversation) => (
@@ -139,6 +159,12 @@ export default function LeadTab() {
     </Stack>
   ));
 
+  /** The brief a lead started with, in a few words (its row, the live lead's fields). */
+  const startedWith = (s: LeadConversation) => (s.start_brief === null ? t("settings.lead.brief.none")
+    : s.start_brief.without ? t("settings.lead.brief.without", { name: s.start_brief.of.label })
+      : s.start_brief.version === null ? t("settings.lead.brief.unrecorded", { name: s.start_brief.of.label })
+        : t("settings.lead.brief.of", { name: s.start_brief.of.label, version: s.start_brief.version }));
+
   const columns: DataTableColumn<LeadConversation, PastColumn>[] = [
     {
       id: "lead", header: t("settings.lead.columns.lead"), dir: "ltr",
@@ -164,6 +190,10 @@ export default function LeadTab() {
       id: "instructions", header: t("settings.lead.columns.instructions"),
       render: (s) => <span data-testid={`lead-row-${s.id}-instructions`}>{s.instructions_version === null ? "—" : t("settings.lead.version", { version: s.instructions_version })}</span>,
     },
+    {
+      id: "brief", header: t("settings.lead.columns.brief"),
+      render: (s) => <span dir="auto" data-testid={`lead-row-${s.id}-brief`}>{startedWith(s)}</span>,
+    },
     { id: "handover", header: t("settings.lead.columns.handover"), render: handoverCell },
     { id: "conversation", header: t("settings.lead.columns.conversation"), render: (s) => conversation(s, `lead-past-${s.id}-conversation`) },
   ];
@@ -187,7 +217,7 @@ export default function LeadTab() {
           </Button>
         </Stack>
         {loaded.error !== undefined && <InlineAlert severity="error" testId="lead-error">{t("settings.lead.error")}</InlineAlert>}
-        {error !== null && revoking === null && asking === null && (
+        {error !== null && revoking === null && gate === null && (
           <InlineAlert severity="error" title={t("settings.agents.refused")} testId="lead-refused"><span dir="auto">{error}</span></InlineAlert>
         )}
         {code !== null && (
@@ -248,6 +278,8 @@ export default function LeadTab() {
                   {view?.instructions.version != null && lead.instructions_version !== view.instructions.version
                     ? ` · ${t("settings.lead.instructionsMoved", { version: view.instructions.version })}` : ""}
                 </Box>
+                <Box component="dt" sx={{ color: "text.secondary" }}>{t("settings.lead.fields.brief")}</Box>
+                <Box component="dd" sx={{ m: 0 }} data-testid="lead-live-brief">{startedWith(lead)}</Box>
                 <Box component="dt" sx={{ color: "text.secondary" }}>{t("settings.lead.fields.handover")}</Box>
                 <Box component="dd" sx={{ m: 0 }}>{handoverCell(lead)}</Box>
               </Box>
@@ -304,9 +336,10 @@ export default function LeadTab() {
         busy={busy}
         testId="lead-revoke"
       />
-      {asking !== null && (
-        <HandoverAsk before={asking} busy={busy} error={error} usd={usd} onMake={() => void makeHandover()} onSkip={() => void create()}
-          onClose={() => { setAsking(null); setError(null); }} />
+      {gate !== null && (
+        <HandoverAsk before={gate} busy={busy} awaiting={awaiting} error={error} usd={usd} onMake={() => void makeHandover()}
+          onWait={() => setAwaiting(true)} onWithout={() => void create(true)}
+          onClose={() => { setAsking(null); setAwaiting(false); setError(null); }} />
       )}
     </Paper>
   );
@@ -315,45 +348,81 @@ export default function LeadTab() {
 type HandoverAskProps = {
   before: Predecessor;
   busy: boolean;
+  /** Waiting for its brief: the view makes the code once it exists. */
+  awaiting: boolean;
   error: string | null;
   usd: (v: number | null) => string;
   onMake: () => void;
-  onSkip: () => void;
+  onWait: () => void;
+  onWithout: () => void;
   onClose: () => void;
 };
 
-/** The predecessor has no handover: make it from its conversation (a headless fork, with its cost), or skip it. */
-function HandoverAsk({ before, busy, error, usd, onMake, onSkip, onClose }: HandoverAskProps) {
+/**
+ * The gate (JSW-59): the predecessor has no brief, so no code yet. Three ways on: its own `/jira-sdlc:handover` (live
+ * only), a late one from its conversation (a headless fork, with its cost), or starting without it.
+ */
+function HandoverAsk({ before, busy, awaiting, error, usd, onMake, onWait, onWithout, onClose }: HandoverAskProps) {
   const { t, i18n } = useTranslation();
   const estimate = useLoad(() => getHandoverEstimate(before.id), `handover-estimate:${before.id}`);
   const e = estimate.data;
-  const running = before.handover_run !== null && LIVE_RUN.includes(before.handover_run.status);
+  const run = before.handover_run;
+  const running = run !== null && LIVE_RUN.includes(run.status);
   const tokens = (n: number | null) => (n === null ? t("common.notMeasured") : new Intl.NumberFormat(i18n.language).format(n));
   return (
     <BaseDialog open onClose={onClose} title={t("settings.lead.ask.title", { name: before.label })} width="sm" testId="lead-ask"
-      actions={(
-        <>
-          <Button onClick={onClose} disabled={busy} data-testid="lead-ask-cancel">{t("register.cancel")}</Button>
-          <Button onClick={onSkip} disabled={busy} data-testid="lead-ask-skip">{t("settings.lead.ask.skip")}</Button>
-          <Button variant="contained" onClick={onMake} disabled={busy || running || e === undefined || !e.available} data-testid="lead-ask-make">
+      actions={<Button onClick={onClose} disabled={busy} data-testid="lead-ask-cancel">{t("register.cancel")}</Button>}>
+      <Stack sx={{ gap: 2 }}>
+        <Typography variant="body2">{t("settings.lead.ask.intro", { name: before.label, budget: new Intl.NumberFormat(i18n.language).format(before.brief_budget) })}</Typography>
+        {awaiting && (
+          <InlineAlert severity="info" testId="lead-ask-awaiting">
+            {running ? t("settings.lead.ask.awaitingRun", { name: before.label, run: run?.id }) : t("settings.lead.ask.awaiting", { name: before.label })}
+          </InlineAlert>
+        )}
+        {run !== null && run.refused !== "" && (
+          <InlineAlert severity="warning" title={t("settings.lead.ask.refusedRun", { run: run.id })} testId="lead-ask-run-refused">
+            <span dir="auto">{run.refused}</span>
+          </InlineAlert>
+        )}
+
+        <Stack component="section" aria-labelledby="lead-ask-own" sx={{ gap: 0.75, alignItems: "flex-start" }} data-testid="lead-ask-own-way">
+          <Typography id="lead-ask-own" variant="subtitle2" component="h3">{t("settings.lead.ask.ownTitle")}</Typography>
+          {before.live ? (
+            <>
+              <Typography variant="body2">{t("settings.lead.ask.own", { name: before.label })}</Typography>
+              <Button size="small" variant="outlined" onClick={onWait} disabled={busy || awaiting} data-testid="lead-ask-wait">{t("settings.lead.ask.wait")}</Button>
+            </>
+          ) : (
+            <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="lead-ask-own-ended">{t("settings.lead.ask.ownEnded", { name: before.label })}</Typography>
+          )}
+        </Stack>
+
+        <Stack component="section" aria-labelledby="lead-ask-late" sx={{ gap: 0.75, alignItems: "flex-start" }}>
+          <Typography id="lead-ask-late" variant="subtitle2" component="h3">{t("settings.lead.ask.lateTitle")}</Typography>
+          <Typography variant="body2">{t("settings.lead.ask.late")}</Typography>
+          {running && <InlineAlert severity="info" testId="lead-ask-running">{t("settings.lead.ask.running", { run: run?.id })}</InlineAlert>}
+          {estimate.error !== undefined && <InlineAlert severity="error" testId="lead-ask-error">{t("settings.lead.ask.estimateError")}</InlineAlert>}
+          {e === undefined && estimate.error === undefined && <Typography variant="body2" data-testid="lead-ask-loading">{t("settings.lead.ask.loading")}</Typography>}
+          {e !== undefined && (e.available ? (
+            <Typography variant="body2" data-testid="lead-ask-cost">
+              {t("settings.lead.ask.cost", { cost: usd(e.cost_usd), context: tokens(e.context), model: e.model || "—" })}
+              {e.model_from !== "" && <>{" "}{t("settings.lead.ask.modelFrom")} <span dir="auto" data-testid="lead-ask-model-from">{e.model_from}</span></>}
+            </Typography>
+          ) : (
+            <InlineAlert severity="warning" testId="lead-ask-unavailable"><span dir="auto">{e.reason}</span></InlineAlert>
+          ))}
+          <Button size="small" variant="outlined" onClick={onMake} disabled={busy || running || e === undefined || !e.available} data-testid="lead-ask-make">
             {e?.cost_usd != null ? t("settings.lead.ask.makeCost", { cost: usd(e.cost_usd) }) : t("settings.lead.ask.make")}
           </Button>
-        </>
-      )}>
-      <Stack sx={{ gap: 1.5 }}>
-        <Typography variant="body2">{t(before.live ? "settings.lead.ask.introLive" : "settings.lead.ask.intro", { name: before.label })}</Typography>
-        {running && <InlineAlert severity="info" testId="lead-ask-running">{t("settings.lead.ask.running", { run: before.handover_run?.id })}</InlineAlert>}
-        {estimate.error !== undefined && <InlineAlert severity="error" testId="lead-ask-error">{t("settings.lead.ask.estimateError")}</InlineAlert>}
-        {e === undefined && estimate.error === undefined && <Typography variant="body2" data-testid="lead-ask-loading">{t("settings.lead.ask.loading")}</Typography>}
-        {e !== undefined && (e.available ? (
-          <Typography variant="body2" data-testid="lead-ask-cost">
-            {t("settings.lead.ask.cost", { cost: usd(e.cost_usd), context: tokens(e.context), model: e.model || "—" })}
-            {e.model_from !== "" && <>{" "}{t("settings.lead.ask.modelFrom")} <span dir="auto" data-testid="lead-ask-model-from">{e.model_from}</span></>}
-          </Typography>
-        ) : (
-          <InlineAlert severity="warning" testId="lead-ask-unavailable"><span dir="auto">{e.reason}</span></InlineAlert>
-        ))}
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>{t("settings.lead.ask.skipHelp")}</Typography>
+        </Stack>
+
+        <Stack component="section" aria-labelledby="lead-ask-without" sx={{ gap: 0.75, alignItems: "flex-start" }}>
+          <Typography id="lead-ask-without" variant="subtitle2" component="h3">{t("settings.lead.ask.withoutTitle")}</Typography>
+          <Typography variant="body2">{t("settings.lead.ask.withoutHelp", { name: before.label })}</Typography>
+          <Button size="small" variant="outlined" color="warning" onClick={onWithout} disabled={busy} data-testid="lead-ask-without-start">
+            {t("settings.lead.ask.without", { name: before.label })}
+          </Button>
+        </Stack>
         {error !== null && <InlineAlert severity="error" title={t("settings.agents.refused")} testId="lead-ask-refused"><span dir="auto">{error}</span></InlineAlert>}
       </Stack>
     </BaseDialog>
@@ -362,7 +431,7 @@ function HandoverAsk({ before, busy, error, usd, onMake, onSkip, onClose }: Hand
 
 type LeadOpenedProps = { id: number; when: (v: string | null) => string; usd: (v: number | null) => string; onClose: () => void };
 
-/** One lead opened in place: its brief (every version's latest), the recap and instructions it started with, its own recap. */
+/** One lead opened in place: its brief (every version's latest), the brief and instructions it started with, its own recap. */
 function LeadOpened({ id, when, usd, onClose }: LeadOpenedProps) {
   const { t } = useTranslation();
   const detail = useLoad(() => getLeadDetail(id), `lead-detail:${id}`);
@@ -412,10 +481,12 @@ function LeadOpened({ id, when, usd, onClose }: LeadOpenedProps) {
               <Typography variant="subtitle2" component="h4">{t("settings.lead.opened.startedWith")}</Typography>
               <Typography variant="body2" data-testid={`lead-opened-${id}-started`}>
                 {d.instructions_version === null ? t("settings.lead.opened.noInstructions") : t("settings.lead.opened.instructions", { version: d.instructions_version })}
-                {" "}{d.start_recap?.of ? t("settings.lead.opened.recapOf", { name: d.start_recap.of.label }) : t("settings.lead.opened.noRecap")}
-                {d.start_recap?.cut ? ` ${t("settings.lead.opened.cut", { cut: d.start_recap.cut })}` : ""}
+                {" "}{d.start_brief === null ? t("settings.lead.opened.noBrief")
+                  : d.start_brief.without ? t("settings.lead.opened.without", { name: d.start_brief.of.label })
+                    : d.start_brief.version === null ? t("settings.lead.opened.unrecorded", { name: d.start_brief.of.label })
+                      : t("settings.lead.opened.briefOf", { name: d.start_brief.of.label, version: d.start_brief.version })}
               </Typography>
-              {d.start_recap_text !== "" && <Box component="pre" dir="auto" sx={textBox} data-testid={`lead-opened-${id}-start-recap`}>{d.start_recap_text}</Box>}
+              {d.start_brief_text !== "" && <Box component="pre" dir="auto" sx={textBox} data-testid={`lead-opened-${id}-start-brief`}>{d.start_brief_text}</Box>}
             </Stack>
             <Stack sx={{ gap: 0.75, alignItems: "flex-start" }}>
               <Typography variant="subtitle2" component="h4">{t("settings.lead.opened.recap")}</Typography>

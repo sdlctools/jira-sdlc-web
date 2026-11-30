@@ -634,7 +634,9 @@ class Run(models.Model):
                 ("limit_stopped", "stopped: usage limit"),
                 # JSW-51: a QA run's marker (core.qa.MARKER_RE).
                 ("qa_passed", "QA passed"), ("qa_failed", "QA failed"), ("qa_incomplete", "QA incomplete"),
-                ("qa_not_needed", "QA not needed")]
+                ("qa_not_needed", "QA not needed"),
+                # JSW-59: a late handover run whose final message is over the brief's budget (not stored).
+                ("brief_too_long", "brief over its budget")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")
@@ -1269,14 +1271,19 @@ class AgentSession(models.Model):
     instructions = models.ForeignKey(
         "LeadInstructions", on_delete=models.PROTECT, null=True, blank=True, related_name="leads",
         help_text="a lead conversation: the standing instructions' version its start line carried; null = none")
-    recap_of = models.ForeignKey(
-        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="recapped_by",
-        help_text="a lead conversation: the predecessor whose recap its start line carried (the live lead when the "
-                  "code was made, else the latest ended one); null = none")
-    start_recap = models.TextField(blank=True, help_text="a lead conversation: the recap its start line carried")
-    start_recap_cut = models.CharField(
-        max_length=500, blank=True, help_text="what was cut from that recap to fit the line; blank = nothing")
-
+    # JSW-59: the brief it started with, in place of the recap the line carried before (start_recap, dropped: a recap
+    # is read on demand, ``jsw recap --session``).
+    brief_of = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="briefed",
+        help_text="a lead conversation: the predecessor whose brief its start line carried (the live lead when the "
+                  "code was made, else the latest that started); null = none")
+    start_brief = models.ForeignKey(
+        "LeadHandover", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+        help_text="a lead conversation: the brief version its start line carried (the predecessor's latest then); "
+                  "null = none")
+    without_brief = models.BooleanField(
+        default=False, help_text="a lead conversation: the user chose to start it without its predecessor's brief, "
+                                 "which had none")
     class Meta:
         ordering = ["-created", "-pk"]
 
