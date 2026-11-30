@@ -142,19 +142,28 @@ export default function TeamsTab() {
         {teams.teams.length === 0 && (
           <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="teams-empty">{t("settings.teams.empty")}</Typography>
         )}
-        {teams.teams.map((team) => (
-          <TeamCard
-            // A save re-reads the list: the card starts again from what the server says.
-            key={`${team.id}:${team.updated}`}
-            team={team}
-            teams={teams}
-            usable={usable}
-            staff={staff}
-            onRename={() => open({ kind: "rename", team, name: team.name })}
-            onDefault={(on) => void setDefault(team, on)}
-            onSaved={reload}
-          />
-        ))}
+        {teams.teams.length > 0 && (
+          // Two columns from `lg` on, so several tables fit a screen; one below, where a column would squeeze the table
+          // under its seats' width. `minmax(0, 1fr)` keeps a long name from widening its column.
+          <Box
+            data-testid="teams-grid"
+            sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(2, minmax(0, 1fr))" }, alignItems: "start" }}
+          >
+            {teams.teams.map((team) => (
+              <TeamCard
+                // A save re-reads the list: the card starts again from what the server says.
+                key={`${team.id}:${team.updated}`}
+                team={team}
+                teams={teams}
+                usable={usable}
+                staff={staff}
+                onRename={() => open({ kind: "rename", team, name: team.name })}
+                onDefault={(on) => void setDefault(team, on)}
+                onSaved={reload}
+              />
+            ))}
+          </Box>
+        )}
         <SettingsSection title={t("settings.teams.builtinTitle")} description={t("settings.teams.builtinIntro")} testId="teams-builtin">
           <KeyValueList
             testId="teams-builtin-roles"

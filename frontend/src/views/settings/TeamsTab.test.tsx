@@ -71,6 +71,10 @@ describe("Settings → Teams (JSW-61)", () => {
     vi.mocked(teamsApi.updateTeam).mockResolvedValue({ ...TEAMS.teams[1], default: true });
     renderApp("/settings/teams");
     expect(await screen.findByTestId("teams-no-default")).toHaveTextContent("Pick one of the teams below as this station's default.");
+    // The cards sit in a grid (two columns on wide screens); the notice stays above it, full width.
+    const grid = screen.getByTestId("teams-grid");
+    expect(within(grid).getAllByRole("region")).toHaveLength(2);
+    expect(within(grid).queryByTestId("teams-no-default")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Make beta this station's default" }));
     expect(teamsApi.updateTeam).toHaveBeenCalledWith(8, { default: true });
     expect(await screen.findByTestId("teams-default-saved")).toHaveTextContent("beta is this station's default team.");
