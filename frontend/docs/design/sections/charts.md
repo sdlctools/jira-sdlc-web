@@ -55,3 +55,16 @@ Gallery: `/dev/design/charts`.
   `formatValue?`, `testId`; the part is `-row-<id>`.
 - **Accessibility** — a list named by `label`; every figure is text, the bars are decoration (`aria-hidden`).
 - **Variations** — shares in series colours (a Hebrew name among them); plain; empty.
+
+## MeterChip
+
+- **Purpose** — a share of a whole in a chip: its text ("275K / 1M") and a small bar as long as the share, neutral
+  under `warnAt`, `warning` from it, `error` from `highAt` (the chip's border follows); an unknown whole (`max`
+  null) draws no bar and makes up no share, the text says so. `meterTone(share, warnAt, highAt)` is its rule.
+- **Props** — `value`, `max` (null = unknown), `text`, `label` (required: its accessible name), `description?` (the
+  exact numbers: its tooltip and spoken value), `warnAt`, `highAt` (shares, 0–1), `caption?` (a visible name before the text, in the page's direction), `testId`; the bar's fill is
+  `-fill`, the root's `data-tone` its tone.
+- **Accessibility** — a `meter` named by `label` (`aria-valuenow`, `aria-valuemax`, `aria-valuetext`); the text is
+  always in view, so the colour is never the only signal; without a whole, the label is read before the text, out
+  of sight. Numbers `dir="ltr"`. Not a control.
+- **Variations** — under the warning, from it, from the high mark; an unknown whole (Hebrew words); with a caption.

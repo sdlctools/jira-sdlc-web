@@ -23,6 +23,7 @@ beforeEach(() => {
   vi.mocked(pricesApi.getPrices).mockResolvedValue({
     models: [], window_k_usd: null, resume_short_max_tokens: 200_000, resume_long_max_tokens: 100_000,
     resume_defaults: { short: 200_000, long: 100_000 }, window_updated_by: "", window_updated: null,
+    context_warn_pct: 70, context_high_pct: 85, context_defaults: { warn: 70, high: 85 },
   });
 });
 

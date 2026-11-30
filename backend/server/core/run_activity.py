@@ -11,12 +11,21 @@ keeps on the row what the stream last showed (``Run.activity``):
 | ``tool`` | the main session's last tool call, short: its name and its ``input.description`` ("Bash: Run the suite"), else its name |
 | ``turns`` | the main session's requests so far (an assistant message, once per message id) |
 | ``context`` | the last request's whole prompt (``run_costs.context``); null before any request |
+| ``model`` | the last request's model, as the stream names it ("" before any request) |
+| ``window`` | that model's context window from its row on Settings → Prices (``run_costs.model_window``); null = unknown |
+| ``share`` | ``context`` / ``window`` (0–1); null when either is unknown, never a made-up percentage |
 | ``cost_usd`` | this run's own tokens at the run model's prices (``run_costs.tokens_cost``); null without prices, never 0 |
 
 Parsed as ``run_costs.read_usage`` does: assistant events only, a sub-agent's lines (``parent_tool_use_id``) left out.
 Only a tool's name and its description leave the stream: no transcript text is copied onto the row or into events.
 An update that changed something emits ``run.activity`` (``setup_run.activity``), hidden from the outbox's readers
 unless they ask (``include=activity``, ``core.events``): it is a heartbeat, one per beat per live run at most.
+
+**Context warnings** (JSW-58): when a beat's ``share`` first reaches ``CostSetting.context_warn_pct`` (70 by default),
+then ``context_high_pct`` (85), it emits ``run.context_high`` (``setup_run.context_high``) ``{key, level, threshold,
+context, window, share}``, ``level`` ``warn`` or ``high``: once per level per run (a beat that jumps past both warns
+``high`` only). The level warned is kept on the row (``Run.context_warned``) and raised by a conditional update, so a
+restarted heartbeat (a new ``Tail``) never warns twice. Never hidden: ``jsw wait RUN`` wakes on it.
 
 **Quiet** (``quiet_min``): a running run whose stream showed no line for ``JSW_RUN_QUIET_MIN`` minutes, and isn't
 waiting on a card (``asks.run_waiting``: waiting on you is not quiet). It reads ``last_line_at`` (else ``started``),
@@ -47,6 +56,7 @@ from .models import Run
 log = logging.getLogger(__name__)
 
 TOOL_MAX = 200  # a tool's short form, at most
+LEVELS = ("warn", "high")  # the context warnings, in order (JSW-58)
 READ_MAX = 8 * 1024 * 1024  # one beat reads at most this much of the stream (a huge tool result waits for the next)
 
 
@@ -111,7 +121,7 @@ class Tail:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 self.tool = tool_line(block)
 
-    def activity(self, prices: dict | None = None) -> dict:
+    def activity(self, prices: dict | None = None, windows: dict | None = None) -> dict:
         """What the stream showed so far (the module's table)."""
         requests = [m for m in self.messages.values() if "usage" in m]
         totals: dict[str, dict] = {}
@@ -119,11 +129,17 @@ class Tail:
             into = totals.setdefault(m["model"] or self.model or "unknown", dict.fromkeys(run_costs.FIELDS, 0))
             for k in run_costs.FIELDS:
                 into[k] += m["usage"][k]
+        context = run_costs.context(requests[-1]["usage"]) if requests else None
+        model = requests[-1]["model"] if requests else ""
+        window = run_costs.model_window(model, windows) if model else None
         return {
             "at": self.at.isoformat() if self.at else None,
             "tool": self.tool,
             "turns": len(requests),
-            "context": run_costs.context(requests[-1]["usage"]) if requests else None,
+            "context": context,
+            "model": model,
+            "window": window,
+            "share": run_costs.share(context, window),
             "cost_usd": run_costs.tokens_cost({"totals": totals}, prices) if totals else None,
         }
 
@@ -142,11 +158,40 @@ class Tail:
                 if not Run.objects.filter(pk=run.pk, status="running").update(activity=shown, last_line_at=self.at):
                     return False
                 emit(event(run, "activity"), run, shown)
+                warn_context(run, shown)
             self.shown = shown
             return True
         except Exception:  # noqa: BLE001 - the heartbeat is what keeps the run alive
             log.exception("run %s: reading its activity failed", run.pk)
             return False
+
+
+def context_level(share: float | None, levels: dict) -> str:
+    """The warning ``share`` has reached: ``high``, ``warn`` or ``""``."""
+    if share is None:
+        return ""
+    if share * 100 >= levels["high"]:
+        return "high"
+    return "warn" if share * 100 >= levels["warn"] else ""
+
+
+def warn_context(run: Run, shown: dict) -> str:
+    """Emit ``run.context_high`` when ``shown`` reached a level this run hasn't been warned of (the module's rule), in
+    the caller's transaction; the level emitted, else ``""``."""
+    from .setup_runs import event
+
+    levels = run_costs.context_levels()
+    level = context_level(shown.get("share"), levels)
+    if not level:
+        return ""
+    below = ("",) if level == "warn" else ("", "warn")
+    if not Run.objects.filter(pk=run.pk, context_warned__in=below).update(context_warned=level):
+        return ""  # warned of it already (this beat's Tail or an earlier one)
+    run.context_warned = level
+    emit(event(run, "context_high"), run, {
+        "key": run.issue_key, "level": level, "threshold": levels[level], "context": shown.get("context"),
+        "window": shown.get("window"), "share": shown.get("share")})
+    return level
 
 
 def quiet_min(run: Run, *, waiting: bool | None = None, now: datetime | None = None) -> int | None:

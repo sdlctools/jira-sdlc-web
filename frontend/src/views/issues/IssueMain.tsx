@@ -40,6 +40,8 @@ import QaRunPanel from "../projects/QaRunPanel";
 import ReviewerRunPanel from "../projects/ReviewerRunPanel";
 import { isLive } from "../projects/useSetupRun";
 import ConversationsTable from "../shared/ConversationsTable";
+import RunNumbers from "../shared/RunNumbers";
+import { fromSetupRun } from "../shared/runNumbers";
 import { browseUrl } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
@@ -466,6 +468,7 @@ function RunsTab({ runs, noInstance, render, testId }: RunsTabProps) {
  * they started; the newest also "latest"), what it was where it says (a revision of an earlier run, a landing's own
  * review), its state and when. The latest and a live one are open; the latest's panel is the one that acts (its test id
  * `<testId>-run`); the others' `<testId>-row-<id>-panel`, read only. A row's transcript is read only once it opens.
+ * Under its plate, open or closed, its numbers (JSW-58, `RunNumbers`: `<row>-numbers`).
  */
 function RunRows({ runs, render, testId }: { runs: SetupRun[]; render: (run: SetupRun, own: boolean, testId: string) => ReactNode; testId: string }) {
   return (
@@ -513,6 +516,7 @@ function RunRow({ run, order, total, own, render, panelTestId, testId }: RunRowP
         </>
       }
       preview={<span dir="ltr">{new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(at))}</span>}
+      figures={<RunNumbers run={fromSetupRun(run)} testId={`${testId}-numbers`} />}
       tone={own ? "info" : "neutral"}
       expanded={open}
       onChange={setOpen}

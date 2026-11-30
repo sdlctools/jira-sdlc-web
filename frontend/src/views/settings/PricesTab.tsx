@@ -17,19 +17,21 @@ import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
 import { useLoad } from "../shared/useLoad";
 
-/** A row as the form holds it: every number as typed. */
-type Row = { key: number; model: string } & Record<PriceField, string>;
+/** A row as the form holds it: every number as typed; `window` "" = unknown (JSW-58). */
+type Row = { key: number; model: string; window: string } & Record<PriceField, string>;
 
 const toRow = (m: ModelPrice, key: number): Row => ({
-  key, model: m.model, ...(Object.fromEntries(PRICE_FIELDS.map((f) => [f, String(m[f])])) as Record<PriceField, string>),
+  key, model: m.model, window: m.context_window == null ? "" : String(m.context_window),
+  ...(Object.fromEntries(PRICE_FIELDS.map((f) => [f, String(m[f])])) as Record<PriceField, string>),
 });
 
 /**
  * **Settings → Prices** (`/settings/prices`, JSW-38): each model's API prices per million tokens, which price what a
  * run's tokens cost and what a follow-up would (resume or fresh), all labelled API-equivalent; a model without a row
  * has no estimate. K, the dollars per 1% of a subscription's 5-hour window: set, each estimate also reads as a share of
- * the window. And the follow-up badge's two session sizes (a short fix's, the default's too, and a long fix's). Staff
- * save the whole table; anyone reads it.
+ * the window. And the follow-up badge's two session sizes (a short fix's, the default's too, and a long fix's). JSW-58:
+ * each model's context window (empty: unknown), and the two context warnings' thresholds a live run's meter and its
+ * `run.context_high` read. Staff save the whole table; anyone reads it.
  */
 export default function PricesTab() {
   const { t } = useTranslation();
@@ -49,6 +51,8 @@ function PricesForm({ initial }: { initial: Prices }) {
   // The follow-up badge's session sizes (§7), beside K: today's sessions reach 340–480K, so 200K may say Fresh always.
   const [short, setShort] = useState(String(initial.resume_short_max_tokens));
   const [long, setLong] = useState(String(initial.resume_long_max_tokens));
+  const [warn, setWarn] = useState(String(initial.context_warn_pct));
+  const [high, setHigh] = useState(String(initial.context_high_pct));
   const grouped = (n: number) => new Intl.NumberFormat(i18n.language).format(n);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
@@ -62,12 +66,20 @@ function PricesForm({ initial }: { initial: Prices }) {
       // The server checks every number; a field it can't read is sent as typed, so its refusal names it.
       const num = (v: string) => (v.trim() !== "" && !Number.isNaN(Number(v)) ? Number(v) : v) as number;
       const saved = await savePrices(
-        rows.map((r) => ({ model: r.model.trim(), ...(Object.fromEntries(PRICE_FIELDS.map((f) => [f, num(r[f])])) as Record<PriceField, number>) })),
-        { window_k_usd: k.trim() === "" ? null : num(k), resume_short_max_tokens: num(short), resume_long_max_tokens: num(long) },
+        rows.map((r) => ({
+          model: r.model.trim(), context_window: r.window.trim() === "" ? null : num(r.window),
+          ...(Object.fromEntries(PRICE_FIELDS.map((f) => [f, num(r[f])])) as Record<PriceField, number>),
+        })),
+        {
+          window_k_usd: k.trim() === "" ? null : num(k), resume_short_max_tokens: num(short), resume_long_max_tokens: num(long),
+          context_warn_pct: num(warn), context_high_pct: num(high),
+        },
       );
       setRows(saved.models.map(toRow));
       setShort(String(saved.resume_short_max_tokens));
       setLong(String(saved.resume_long_max_tokens));
+      setWarn(String(saved.context_warn_pct));
+      setHigh(String(saved.context_high_pct));
       setNextKey(saved.models.length);
       snackbar.show({ message: t("settings.prices.saved"), severity: "success", testId: "prices-saved" });
     } catch (cause) {
@@ -87,11 +99,20 @@ function PricesForm({ initial }: { initial: Prices }) {
           {rows.length === 0 && <Typography variant="body2" sx={{ color: "text.secondary" }}>{t("settings.prices.empty")}</Typography>}
           {rows.map((row) => (
             <Paper key={row.key} variant="outlined" sx={{ p: 1.5 }} role="group" aria-label={row.model || t("settings.prices.newModel")} data-testid={`prices-row-${row.key}`}>
-              <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: { xs: "1fr 1fr", md: "2fr repeat(5, 1fr) auto" }, alignItems: "start" }}>
+              <Box sx={{ display: "grid", gap: 1, gridTemplateColumns: { xs: "1fr 1fr", md: "2fr repeat(6, 1fr) auto" }, alignItems: "start" }}>
                 <TextInputField label={t("settings.prices.fields.model")} value={row.model} onChange={(v) => set(row.key, "model", v)} dir="ltr" monospace disabled={off} testId={`prices-row-${row.key}-model`} />
                 {PRICE_FIELDS.map((f) => (
                   <TextInputField key={f} label={t(`settings.prices.fields.${f}`)} value={row[f]} onChange={(v) => set(row.key, f, v)} type="number" dir="ltr" disabled={off} testId={`prices-row-${row.key}-${f}`} />
                 ))}
+                <TextInputField
+                  label={t("settings.prices.fields.context_window")}
+                  value={row.window}
+                  onChange={(v) => set(row.key, "window", v)}
+                  type="number"
+                  dir="ltr"
+                  disabled={off}
+                  testId={`prices-row-${row.key}-context_window`}
+                />
                 {staff && (
                   <IconAction
                     label={t("settings.prices.remove", { model: row.model })}
@@ -107,6 +128,7 @@ function PricesForm({ initial }: { initial: Prices }) {
             </Paper>
           ))}
         </Stack>
+        <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid="prices-window-help">{t("settings.prices.windowHelp")}</Typography>
         {staff && (
           <Box>
             <Button
@@ -114,7 +136,7 @@ function PricesForm({ initial }: { initial: Prices }) {
               startIcon={<AddRoundedIcon />}
               disabled={busy}
               onClick={() => {
-                setRows((all) => [...all, { key: nextKey, model: "", input: "", cache_read: "", cache_write_5m: "", cache_write_1h: "", output: "" }]);
+                setRows((all) => [...all, { key: nextKey, model: "", window: "", input: "", cache_read: "", cache_write_5m: "", cache_write_1h: "", output: "" }]);
                 setNextKey((n) => n + 1);
               }}
               data-testid="prices-add"
@@ -149,6 +171,32 @@ function PricesForm({ initial }: { initial: Prices }) {
               dir="ltr"
               disabled={off}
               testId="prices-resume-long"
+            />
+          </Box>
+        </Box>
+        <Box component="section" aria-labelledby="prices-context-title" data-testid="prices-context">
+          <Typography variant="subtitle2" component="h3" id="prices-context-title">{t("settings.prices.context")}</Typography>
+          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>{t("settings.prices.contextIntro")}</Typography>
+          <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, maxWidth: 720, alignItems: "start" }}>
+            <TextInputField
+              label={t("settings.prices.contextWarn")}
+              helperText={t("settings.prices.contextWarnHelp", { n: initial.context_defaults.warn })}
+              value={warn}
+              onChange={setWarn}
+              type="number"
+              dir="ltr"
+              disabled={off}
+              testId="prices-context-warn"
+            />
+            <TextInputField
+              label={t("settings.prices.contextHigh")}
+              helperText={t("settings.prices.contextHighHelp", { n: initial.context_defaults.high })}
+              value={high}
+              onChange={setHigh}
+              type="number"
+              dir="ltr"
+              disabled={off}
+              testId="prices-context-high"
             />
           </Box>
         </Box>

@@ -49,8 +49,8 @@ def run_payload(copy: StationRun, brief: dict | None = None, now=None) -> dict:
         "profile": copy.profile, "model": copy.model, "effort": copy.effort,
         "cost_usd": copy.cost_usd, "own_cost_usd": copy.own_cost_usd, "pr_url": copy.pr_url, "prs": copy.prs,
         "report": copy.report, "error": copy.error, "asks": copy.asks, "waiting": copy.waiting,
-        "activity": copy.activity or {}, "limit": copy.limit, "created": copy.created or copy.copied_at,
-        "started": copy.started, "finished": copy.finished, "last_line_at": copy.last_line_at,
+        "activity": copy.activity or {}, "limit": copy.limit, "summary": copy.summary,
+        "created": copy.created or copy.copied_at, "started": copy.started, "finished": copy.finished, "last_line_at": copy.last_line_at,
         "copied_at": copy.copied_at, "link": link_of(copy, station), "read_only": True,
     }
 

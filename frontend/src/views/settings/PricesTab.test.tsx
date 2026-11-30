@@ -21,11 +21,12 @@ const signIn = (staff: boolean) =>
 
 const PRICES: Prices = {
   models: [
-    { model: "claude-opus-5-5", input: 4, cache_read: 0.2, cache_write_5m: 5, cache_write_1h: 8, output: 20 },
+    { model: "claude-opus-5-5", input: 4, cache_read: 0.2, cache_write_5m: 5, cache_write_1h: 8, output: 20, context_window: 1_000_000 },
     { model: "claude-sonnet-5-5", input: 2, cache_read: 0.1, cache_write_5m: 2.5, cache_write_1h: 4, output: 10 },
   ],
   window_k_usd: null, resume_short_max_tokens: 200_000, resume_long_max_tokens: 100_000,
   resume_defaults: { short: 200_000, long: 100_000 }, window_updated_by: "", window_updated: null,
+  context_warn_pct: 70, context_high_pct: 85, context_defaults: { warn: 70, high: 85 },
 };
 
 beforeEach(() => {
@@ -41,6 +42,8 @@ describe("Settings → Prices", () => {
     const opus = await screen.findByRole("group", { name: "claude-opus-5-5" });
     expect(within(opus).getByRole("spinbutton", { name: "Cache write 1 h $/MTok" })).toHaveValue(8);
     expect(within(opus).getByRole("spinbutton", { name: "Output $/MTok" })).toBeDisabled();
+    expect(within(opus).getByRole("spinbutton", { name: "Context window (tokens)" })).toHaveValue(1_000_000);
+    expect(screen.getByRole("spinbutton", { name: "Warn at (% of the window)" })).toHaveValue(70);
     expect(screen.getByTestId("prices-read-only")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save the prices" })).not.toBeInTheDocument();
     await expectNoAxeViolations(screen.getByTestId("prices"));
@@ -63,7 +66,11 @@ describe("Settings → Prices", () => {
       ["Cache write 1 h $/MTok", "16"], ["Output $/MTok", "40"]] as const) {
       await user.type(within(added).getByRole("spinbutton", { name }), value);
     }
+    await user.type(within(added).getByRole("spinbutton", { name: "Context window (tokens)" }), "200000");
     await user.type(screen.getByRole("spinbutton", { name: /^K: dollars per 1%/ }), "0.1");
+    const warn = screen.getByRole("spinbutton", { name: "Warn at (% of the window)" });
+    await user.clear(warn);
+    await user.type(warn, "60");
     const resumeShort = screen.getByRole("spinbutton", { name: "Resume up to, a short fix (tokens)" });
     expect(resumeShort).toHaveValue(200_000);
     await user.clear(resumeShort);
@@ -72,8 +79,8 @@ describe("Settings → Prices", () => {
     expect(await screen.findByTestId("prices-saved")).toBeInTheDocument();
     expect(pricesApi.savePrices).toHaveBeenLastCalledWith([
       PRICES.models[0],
-      { model: "claude-fable-5-2", input: 8, cache_read: 0.2, cache_write_5m: 10, cache_write_1h: 16, output: 40 },
-    ], { window_k_usd: 0.1, resume_short_max_tokens: 500_000, resume_long_max_tokens: 100_000 });
+      { model: "claude-fable-5-2", input: 8, cache_read: 0.2, cache_write_5m: 10, cache_write_1h: 16, output: 40, context_window: 200_000 },
+    ], { window_k_usd: 0.1, resume_short_max_tokens: 500_000, resume_long_max_tokens: 100_000, context_warn_pct: 60, context_high_pct: 85 });
     expect(screen.getByRole("spinbutton", { name: "Resume up to, a long fix (tokens)" })).toHaveValue(100_000);
   });
 });
