@@ -12,14 +12,16 @@ import { getProfiles, type WorkerProfile } from "../../api/profiles";
 import { fieldErrors, type FieldErrors } from "../../api/setup";
 import { createTeam, getTeams, TEAM_ROLES, updateTeam, type Team, type TeamRole, type Teams } from "../../api/teams";
 import { FormDialog } from "../../design-system/components/dialogs";
-import { InlineAlert, StateBadge, useSnackbar } from "../../design-system/components/feedback";
+import { SeatTable } from "../../design-system/components/charts";
+import { InlineAlert, useSnackbar } from "../../design-system/components/feedback";
 import { CheckboxField, SelectField, SettingsSection, TextInputField } from "../../design-system/components/forms";
 import { KeyValueList } from "../../design-system/components/lists";
+import { AnchoredMenu } from "../../design-system/components/menus";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
 import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import { profileLabel } from "../projects/profileLabel";
-import { builtinText } from "../shared/teamText";
+import { builtinText, modelMark } from "../shared/teamText";
 import { useLoad } from "../shared/useLoad";
 
 /** A role's pick in a form: a profile's id, `""` for the built-in default. */
@@ -221,7 +223,11 @@ type CardProps = {
   onSaved: () => void;
 };
 
-/** One team: its name, whether it is the default, and its four roles (staff change them; only the roles changed are sent). */
+/**
+ * One team: its name, and its table (`SeatTable`): a seat per role with its profile's avatar, an empty seat for a role
+ * left to the built-in default, the default team marked on the table. Staff choose a seat's profile from a menu that
+ * hangs from the seat (click, or Enter), then save; only the roles changed are sent.
+ */
 function TeamCard({ team, teams, usable, staff, onRename, onDefault, onSaved }: CardProps) {
   const { t } = useTranslation();
   const snackbar = useSnackbar();
@@ -232,8 +238,28 @@ function TeamCard({ team, teams, usable, staff, onRename, onDefault, onSaved }: 
   const [errors, setErrors] = useState<FieldErrors>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [menu, setMenu] = useState<{ role: TeamRole; anchor: HTMLElement } | null>(null);
   const changed = TEAM_ROLES.filter((role) => picks[role] !== saved[role]);
   useUnsavedWorkGuard(changed.length > 0);
+  // A profile the team holds stays a choice even once retired; a new pick is never a retired one.
+  const choices = (role: TeamRole) => {
+    const held = team.roles[role];
+    return [...usable, ...(held !== null && held.retired && !usable.some((p) => p.id === held.id) ? [held] : [])];
+  };
+  const picked = (role: TeamRole) => (picks[role] === "" ? null : choices(role).find((p) => String(p.id) === picks[role]) ?? null);
+  const seats = TEAM_ROLES.map((role) => {
+    const profile = picked(role);
+    const roleName = t(`teams.roles.${role}`);
+    const builtin = builtinText(teams.builtin[role]);
+    return {
+      id: role,
+      role: roleName,
+      occupant: profile === null ? null : { name: profile.name, ...modelMark(profile.model) },
+      emptyLabel: t("settings.teams.seatEmpty"),
+      label: t("settings.teams.seatPick", { role: roleName, profile: profile?.name ?? t("settings.teams.seatBuiltin", { profile: builtin }) }),
+      hint: `${t(`settings.teams.roleHelp.${role}`)}${profile === null ? ` (${t("settings.teams.seatBuiltin", { profile: builtin })})` : ""}`,
+    };
+  });
 
   const save = async () => {
     setBusy(true);
@@ -256,7 +282,6 @@ function TeamCard({ team, teams, usable, staff, onRename, onDefault, onSaved }: 
       <Stack sx={{ gap: 1.5 }}>
         <Stack direction="row" sx={{ alignItems: "center", gap: 1, flexWrap: "wrap" }}>
           <Typography id={headingId} variant="subtitle1" component="h2" dir="ltr" sx={{ fontWeight: 600 }}>{team.name}</Typography>
-          {team.default && <StateBadge state="done" label={t("settings.teams.default")} size="small" testId={`${testId}-default`} />}
           <Box sx={{ flexGrow: 1 }} />
           {staff && (
             <>
@@ -277,7 +302,41 @@ function TeamCard({ team, teams, usable, staff, onRename, onDefault, onSaved }: 
         {error !== null && errors.roles === undefined && (
           <InlineAlert severity="error" title={t("settings.teams.refused")} testId={`${testId}-refused`}><span dir="auto">{error}</span></InlineAlert>
         )}
-        <RolePicks picks={picks} onChange={setPicks} teams={teams} usable={usable} current={team} disabled={!staff || busy} error={errors.roles} testId={testId} />
+        {errors.roles !== undefined && (
+          <InlineAlert severity="error" title={t("settings.teams.refused")} testId={`${testId}-roles-refused`}><span dir="auto">{errors.roles}</span></InlineAlert>
+        )}
+        <SeatTable
+          title={team.name}
+          label={t("settings.teams.tableLabel", { name: team.name })}
+          badge={team.default ? t("settings.teams.default") : undefined}
+          seats={seats}
+          onSeatSelect={staff ? (role, anchor) => setMenu({ role: role as TeamRole, anchor }) : undefined}
+          expandedSeat={menu?.role ?? null}
+          disabled={busy}
+          testId={`${testId}-table`}
+        />
+        <AnchoredMenu
+          anchorEl={menu?.anchor ?? null}
+          onClose={() => setMenu(null)}
+          entries={menu === null ? [] : [
+            {
+              id: "builtin",
+              label: t("settings.teams.builtinRole", { profile: builtinText(teams.builtin[menu.role]) }),
+              selected: picks[menu.role] === "",
+              onClick: () => setPicks((p) => ({ ...p, [menu.role]: "" })),
+            },
+            ...choices(menu.role).map((p) => ({
+              id: String(p.id),
+              label: <span dir="ltr">{profileLabel(p)}</span>,
+              selected: picks[menu.role] === String(p.id),
+              onClick: () => setPicks((prev) => ({ ...prev, [menu.role]: String(p.id) })),
+            })),
+          ]}
+          testId={`${testId}-seat-menu`}
+        />
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+          {staff ? `${t("settings.teams.seatHint")} ${t("settings.teams.help.roles")}` : t("settings.teams.help.roles")}
+        </Typography>
         {staff && (
           <Box>
             <Button variant="contained" size="small" onClick={() => void save()} disabled={busy || changed.length === 0} aria-busy={busy || undefined} data-testid={`${testId}-save`}>
@@ -295,16 +354,14 @@ type PicksProps = {
   onChange: (picks: Picks) => void;
   teams: Teams;
   usable: WorkerProfile[];
-  /** The team as saved: a profile it holds stays a choice even once retired. */
-  current?: Team;
   disabled: boolean;
   /** The server's refusal of the roles (`fields.roles`). */
   error: string | undefined;
   testId: string;
 };
 
-/** The four roles' pickers: a profile not retired, or the built-in default (its model and effort named). */
-function RolePicks({ picks, onChange, teams, usable, current, disabled, error, testId }: PicksProps) {
+/** The four roles' pickers in the new-team dialog: a profile not retired, or the built-in default (its model and effort named). */
+function RolePicks({ picks, onChange, teams, usable, disabled, error, testId }: PicksProps) {
   const { t } = useTranslation();
   return (
     <Stack sx={{ gap: 1 }}>
@@ -313,8 +370,7 @@ function RolePicks({ picks, onChange, teams, usable, current, disabled, error, t
       )}
       <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
         {TEAM_ROLES.map((role) => {
-          const held = current?.roles[role] ?? null;
-          const options = [...usable, ...(held !== null && held.retired ? [held] : [])].map((p) => ({ value: String(p.id), label: profileLabel(p) }));
+          const options = usable.map((p) => ({ value: String(p.id), label: profileLabel(p) }));
           return (
             <SelectField
               key={role}

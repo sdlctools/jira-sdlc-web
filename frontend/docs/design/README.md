@@ -39,7 +39,7 @@ Each section is a folder with an `index.ts` that is its **whole public surface**
 | Menus | `AnchoredMenu`, `ContextMenu` | [menus.md](./sections/menus.md) |
 | Lists | `RecordRow`, `FolderRow`, `PickerList`, `KeyValueList`, `StatusTimeline` | [lists.md](./sections/lists.md) |
 | Cards | `CardGrid`, `RecordCard`, `FolderCard`, `IconCard` | [cards.md](./sections/cards.md) |
-| Charts | `SeriesChart`, `Sparkline`, `StackedChart`, `ShareBars`, `MeterChip` | [charts.md](./sections/charts.md) |
+| Charts | `SeriesChart`, `Sparkline`, `StackedChart`, `ShareBars`, `MeterChip`, `SeatTable` | [charts.md](./sections/charts.md) |
 | **Patterns:** Tables | `DataTable` — toolbar, filters, sortable/pickable columns, row actions, row links, groups, paging | [patterns/tables.md](./sections/patterns/tables.md) |
 | **Patterns:** Trees | `TreeView` (a WAI-ARIA tree with the keyboard), `TreePicker` (a tree hung from a button) | [patterns/trees.md](./sections/patterns/trees.md) |
 | **Patterns:** Forms | `UploadPanel` — a file picked or dropped, read, its problems shown | [patterns/forms.md](./sections/patterns/forms.md) |

@@ -68,3 +68,23 @@ Gallery: `/dev/design/charts`.
   always in view, so the colour is never the only signal; without a whole, the label is read before the text, out
   of sight. Numbers `dir="ltr"`. Not a control.
 - **Variations** — under the warning, from it, from the high mark; an unknown whole (Hebrew words); with a caption.
+
+## SeatTable
+
+- **Purpose** — a group drawn as a round table with a seat per member: a filled seat shows its occupant's avatar (a
+  short `mark` in a ring of its series colour, so occupants of the same kind share a colour) with the name and the
+  seat's role under it; an empty seat is a dashed ring with what it falls back to (`emptyLabel`). Any number of seats,
+  spread evenly from the top, clockwise (mirrored under RTL); a seat above the table has its words above its avatar.
+  The table and the chairs are an SVG, the seats HTML over it.
+- **Props** — `title` (on the table, as written), `label` (required: the group's name), `seats`
+  (`[{id, role, occupant: {name, mark, slot} | null, emptyLabel, label, hint?}]`; `label` is the seat's name as a
+  button), `badge?` (a mark under the title: the default one), `onSeatSelect?(id, anchor)` (absent: read only),
+  `expandedSeat?` (the seat whose menu is open), `disabled?`, `size?` (the square's side at most, default 360),
+  `testId`; the parts are `-title`, `-badge`, `-table`, `-seat-<id>` (`-avatar` with `data-filled`, `-name`,
+  `-empty`, `-role`).
+- **Accessibility** — a `group` named by `label`, its seats a list; with `onSeatSelect` each seat is a button named by
+  its `label` (`aria-haspopup="menu"`, `aria-expanded`), operated by click, Enter or Space, with the focus ring; the
+  avatar is decoration (`aria-hidden`), the name and role are text, so colour is never the only signal; `hint` is a
+  tooltip read with the seat.
+- **Variations** — seats to pick (with an `AnchoredMenu`), read only, every seat empty, six seats and a long name, a
+  Hebrew title, disabled.

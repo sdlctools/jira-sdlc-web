@@ -37,15 +37,22 @@ describe("Settings → Teams (JSW-61)", () => {
     renderApp("/settings/teams");
     expect(await screen.findByRole("tab", { name: "Teams", selected: true })).toBeInTheDocument();
     const acme = await screen.findByRole("region", { name: "acme" });
-    expect(within(acme).getByTestId("team-acme-default")).toHaveTextContent("Default");
-    expect(within(acme).getByRole("combobox", { name: "Executor" })).toHaveTextContent("opus-high · claude-opus-5-5, high");
-    expect(within(acme).getByRole("combobox", { name: "Reviewer" })).toHaveTextContent("sonnet-high · claude-sonnet-5-5, high");
-    expect(within(acme).getByRole("combobox", { name: "QA" })).toHaveTextContent("Built-in (sonnet)");
-    expect(within(acme).getByTestId("team-acme-executor")).toBeDisabled();
+    // Each team is a table with a seat per role: a filled seat its profile's avatar and name, an empty one dashed.
+    const table = within(acme).getByRole("group", { name: "acme's seats: a seat per role" });
+    expect(within(table).getByTestId("team-acme-table-badge")).toHaveTextContent("Default");
+    expect(within(table).getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getByTestId("team-acme-table-seat-executor-name")).toHaveTextContent("opus-high");
+    expect(screen.getByTestId("team-acme-table-seat-executor-avatar")).toHaveTextContent("Op");
+    expect(screen.getByTestId("team-acme-table-seat-reviewer-avatar")).toHaveTextContent("So");
+    expect(screen.getByTestId("team-acme-table-seat-qa-avatar")).toHaveAttribute("data-filled", "false");
+    expect(screen.getByTestId("team-acme-table-seat-qa-empty")).toHaveTextContent("built-in default");
+    expect(screen.getByTestId("team-acme-table-seat-qa-role")).toHaveTextContent("QA");
+    expect(within(acme).queryByRole("button", { name: /Choose its profile/ })).toBeNull(); // read only
     const beta = screen.getByRole("region", { name: "beta" });
-    expect(within(beta).queryByTestId("team-beta-default")).toBeNull();
-    expect(within(beta).getByRole("combobox", { name: "Assigner" })).toHaveTextContent("fable-medium · claude-fable-5-2, medium");
-    expect(within(beta).getByRole("combobox", { name: "Executor" })).toHaveTextContent("Built-in (opus, high)");
+    expect(within(beta).queryByTestId("team-beta-table-badge")).toBeNull();
+    expect(screen.getByTestId("team-beta-table-seat-assigner-name")).toHaveTextContent("fable-medium");
+    expect(screen.getByTestId("team-beta-table-seat-assigner-avatar")).toHaveTextContent("Fa");
+    expect(screen.getByTestId("team-beta-table-seat-executor-avatar")).toHaveAttribute("data-filled", "false");
     const builtin = screen.getByTestId("teams-builtin-roles");
     expect(within(builtin).getByTestId("teams-builtin-roles-assigner")).toHaveTextContent("opus, high");
     expect(within(builtin).getByTestId("teams-builtin-roles-reviewer")).toHaveTextContent("sonnet, high");
@@ -130,10 +137,36 @@ describe("Settings → Teams (JSW-61)", () => {
     const acme = await screen.findByRole("region", { name: "acme" });
     const save = within(acme).getByRole("button", { name: "Save the roles" });
     expect(save).toBeDisabled();
-    await user.click(within(acme).getByRole("combobox", { name: "Reviewer" }));
-    await user.click(await screen.findByRole("option", { name: "Built-in (sonnet, high)" }));
+    const reviewer = within(acme).getByRole("button", { name: "Reviewer: sonnet-high. Choose its profile" });
+    await user.click(reviewer);
+    expect(reviewer).toHaveAttribute("aria-expanded", "true");
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "sonnet-high · claude-sonnet-5-5, high" })).toHaveClass("Mui-selected");
+    expect(within(menu).queryByRole("menuitem", { name: /haiku-old/ })).toBeNull(); // retired: not a choice
+    await user.click(within(menu).getByRole("menuitem", { name: "Built-in (sonnet, high)" }));
+    expect(screen.getByTestId("team-acme-table-seat-reviewer-avatar")).toHaveAttribute("data-filled", "false");
     await user.click(save);
     expect(teamsApi.updateTeam).toHaveBeenLastCalledWith(7, { roles: { reviewer: null } });
     expect(await screen.findByText("acme is saved.")).toBeInTheDocument();
+  });
+
+  it("fills an empty seat from the keyboard: focus the seat, Enter, pick a profile", async () => {
+    signIn(true);
+    vi.mocked(teamsApi.updateTeam).mockResolvedValue(TEAMS.teams[1]);
+    renderApp("/settings/teams");
+    const user = userEvent.setup();
+    const beta = await screen.findByRole("region", { name: "beta" });
+    const executor = within(beta).getByRole("button", { name: "Executor: built-in default (opus, high). Choose its profile" });
+    executor.focus();
+    await user.keyboard("{Enter}");
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "Built-in (opus, high)" })).toHaveClass("Mui-selected");
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}"); // past the built-in, to the second profile: fable-medium
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.getByTestId("team-beta-table-seat-executor-name")).toHaveTextContent("fable-medium");
+    expect(screen.getByTestId("team-beta-table-seat-executor-avatar")).toHaveTextContent("Fa");
+    await user.click(within(beta).getByRole("button", { name: "Save the roles" }));
+    expect(teamsApi.updateTeam).toHaveBeenLastCalledWith(8, { roles: { executor: 3 } });
+    await expectNoAxeViolations(beta);
   });
 });
