@@ -139,6 +139,12 @@ def _brief(text) -> str:
     return text
 
 
+def late_text(report: str | None) -> str:
+    """A late handover run's final message as its brief would be: NUL characters dropped (no shell argument, and so no
+    start line, can carry one, and no reader sees one: never a reason to lose a brief the run was paid for), trimmed."""
+    return (report or "").replace("\x00", "").strip()
+
+
 def over_budget(text: str) -> str:
     """Why ``text`` can't be a brief for its size, or ``""``: it is over ``BRIEF_MAX``."""
     if len(text) <= BRIEF_MAX:
@@ -345,17 +351,17 @@ def queue_handover_run(session: AgentSession, *, by: str) -> Run:
 
 def handover_run_ended(run: Run) -> None:
     """A handover run's end: its final message, when it ended done with one under the budget, is its lead's brief
-    (``late``), recorded as the app's, saying who asked. Over the budget it isn't stored, never clipped: the run's
-    outcome is ``brief_too_long`` (``setup_runs``), and its payload says why (``handover_run_payload``)."""
-    if run.kind != "handover" or run.lead_id is None or run.status != "done" or not (run.report or "").strip():
-        return
-    if over_budget(run.report.strip()):
+    (``late``), recorded as the app's, saying who asked: ``late_text`` (a NUL character dropped). Over the budget it
+    isn't stored, never clipped: the run's outcome is ``brief_too_long`` (``setup_runs``), and its payload says why
+    (``handover_run_payload``)."""
+    text = late_text(run.report)
+    if run.kind != "handover" or run.lead_id is None or run.status != "done" or not text or over_budget(text):
         return
     with transaction.atomic():
         session = AgentSession.objects.select_for_update().get(pk=run.lead_id)
         if latest_handover(session) is not None:  # the lead wrote its own meanwhile: that one stands
             return
-        _store(session, _brief(run.report), how="late", by=f"run {run.pk}, asked by {run.requested_by}",
+        _store(session, _brief(text), how="late", by=f"run {run.pk}, asked by {run.requested_by}",
                run=run)
 
 
@@ -368,5 +374,5 @@ def handover_run_payload(run: Run | None) -> dict | None:
             "finished": run.finished, "cost_usd": own_cost(run), "error": run.error, "session_id": run.session_id,
             "project": run.project.slug,
             # Why its final message wasn't stored as the brief (JSW-59: over the budget), or "".
-            "refused": over_budget((run.report or "").strip()) if run.outcome == "brief_too_long" else ""}
+            "refused": over_budget(late_text(run.report)) if run.outcome == "brief_too_long" else ""}
 

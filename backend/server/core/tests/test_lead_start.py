@@ -11,7 +11,7 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import agents, conversation_profile, lead_start, recap
+from core import agents, conversation_profile, lead_start
 from core.models import (AgentSession, Conversation, Event, JiraIssue, JiraStatusChange, LeadHandover, LeadInstructions,
                          ModelPrice, Run)
 from core.setup_runs import run_setup
@@ -388,6 +388,20 @@ def test_a_late_handovers_final_message_over_the_budget_is_not_stored_and_its_ru
     assert row["handover_run"]["refused"].startswith("the brief is 8,5")
     assert staff.get(LEAD).json()["predecessor"]["handover_run"]["refused"].endswith("(jsw recap has the facts)")
     assert staff.post(LEAD, {}, format="json").status_code == 409  # the gate still holds
+
+
+@pytest.mark.django_db
+def test_a_late_handovers_final_message_with_a_nul_is_stored_without_it(project):  # noqa: F811
+    """Review of run 253: a NUL in a late handover's final message would make the brief's check raise at the run's
+    end; it is dropped instead (no start line can carry one), and the brief stored."""
+    _, old = lead_for("conv-1")
+    run = Run.objects.create(project=project, kind="handover", lead=old, status="done", requested_by="s",
+                             report="placeholder")
+    run.report = "The brief:\x00 the user wants blue.\x00"  # in memory only: Postgres keeps no NUL in a text column
+    lead_start.handover_run_ended(run)
+    brief = old.handovers.get()
+    assert (brief.text, brief.how, brief.run_id) == ("The brief: the user wants blue.", "late", run.pk)
+    assert lead_start.late_text("\x00\x00 ") == ""  # nothing but NULs: no brief, outcome not_written
 
 
 @pytest.mark.django_db

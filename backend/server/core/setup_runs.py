@@ -674,10 +674,10 @@ def _run_claimed(run: Run, token: str) -> dict:
     elif run.kind == "handover":
         # Its final message is the brief (JSW-56): stored on its lead after the row is saved, unless it is over the
         # brief's budget (JSW-59): then it isn't stored, never clipped, and its outcome says so.
-        from .lead_start import over_budget
+        from .lead_start import late_text, over_budget
 
-        marker, pr_url = "", ""
-        outcome = "brief_too_long" if over_budget(text.strip()) else "written" if text.strip() else "not_written"
+        marker, pr_url, brief = "", "", late_text(text)
+        outcome = "brief_too_long" if over_budget(brief) else "written" if brief else "not_written"
     elif run.kind == "assigner":
         # Its report's first line is the marker; of the issues it names, after_run keeps the ones it made.
         marker, outcome, pr_url = assignment_of(text), "", ""
