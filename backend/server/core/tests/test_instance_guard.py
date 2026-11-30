@@ -426,6 +426,11 @@ ALLOWED = {
     # JSW-61: this station's teams, rows in the instance's own database, read by the runs it queues.
     ("post", "TeamsView.post"): "a new team: a row in the instance's own database",
     ("patch", "TeamView.patch"): "a team's edit, or the station's default: rows in the instance's own database",
+    # JSW-63: the job kinds, rows in the instance's own database; a job of one is guarded where it starts.
+    ("post", "JobKindsView.post"): "adds a job kind: a row in the instance's own database",
+    ("post", "JobKindCheckView.post"): "reads one skill's SKILL.md to say what it holds; writes nothing",
+    ("patch", "JobKindView.patch"): "edits a job kind: a row in the instance's own database",
+    ("delete", "JobKindView.delete"): "removes a job kind: a row in the instance's own database (its jobs keep theirs)",
     ("post", "ProjectViewSet.grants"): "a grant: a row in the instance's own database; what it starts is guarded itself",
     ("post", "ProjectViewSet.grant_clear"): "clears a grant: a row in the instance's own database",
     # JSW-38: a project's allowed tools and the prices: rows in the instance's own database, read by the runs it queues.
@@ -556,7 +561,7 @@ GUARDED = {
     ("post", "ProjectViewSet.issue_approve"): ("projects/demo/issues/DEM-2/review/approve/", {}),
     ("post", "ProjectViewSet.backlog_request_plan"): ("projects/demo/backlog/requests/{backlog_request}/plan/", {}),
     # A project's jobs (JSW-62): their runs work in the project's checkout.
-    ("post", "ProjectJobsView.post"): ("projects/demo/jobs/", {"skill": "architecture-review"}),
+    ("post", "ProjectJobsView.post"): ("projects/demo/jobs/", {"prompt": "Review it."}),
     ("post", "JobProposeView.post"): ("jobs/{job}/plan/", {"nodes": [{"title": "A", "brief": "b"}]}),
     ("post", "JobRunPlanView.post"): ("jobs/{job}/plan/run/", {}),
     ("post", "JobReviseView.post"): ("jobs/{job}/plan/revise/", {"note": "again"}),
