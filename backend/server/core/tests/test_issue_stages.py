@@ -312,7 +312,7 @@ def test_members_land_in_three_stages(members):
     _gate(instance, "land", 32)
     stages = _stages()
     assert stages["member_prs"]["state"] == "done" and stages["member_prs"]["landing"] == landing.pk
-    assert [p["number"] for p in stages["member_prs"]["prs"]] == [314] and stages["member_prs"]["at"] == _at(31).isoformat()
+    assert [p["number"] for p in stages["member_prs"]["prs"]] == [314] and stages["member_prs"]["at"] == _at(31)  # parsed: every stage time is a datetime
     assert stages["landing_review"]["state"] == "now" and stages["landing_review"]["action"] == "merge"
     assert stages["landing_review"]["tone"] == "failed"
     assert stages["landing_pr"]["state"] == "next"
@@ -393,3 +393,72 @@ def test_a_stations_waiting_run_says_answer_there(project):
     stages = _stages()
     assert stages["executor"]["state"] == "now" and stages["executor"]["station"] == "pc2"
     assert stages["executor"]["action"] == "station" and stages["executor"]["run"]["id"] == 12
+
+
+# --- after the review (run 239) ----------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_resolved_conflict_then_a_merging_landing_reads_through_the_api(members):
+    """A landing step's time is an ISO string on the row: parsed, it places the resolution among the stages instead of
+    failing the whole read (TypeError comparing it with a datetime)."""
+    _built_and_approved(members, pr=MEMBER_PR)
+    instance = _instance(members)
+    res = Resolution.objects.create(project=members, instance=instance, issue_key=KEY, worktree_path=f"/w/{KEY}",
+                                    status="approved", by="hand", started_by="admin", finished=_at(28))
+    Resolution.objects.filter(pk=res.pk).update(created=_at(25))
+    landing = _landing(members, 30, merged=[MEMBER_PR],
+                       steps=[{"step": "merge", "ok": True, "detail": "o/web#314 merged into development",
+                               "at": _at(31).isoformat()}])
+    _gate(instance, "land", 32)
+
+    response = APIClient().get(f"/api/v1/issues/{KEY}/work/")
+    assert response.status_code == 200
+    stages = response.json()["stages"]
+    assert [s["id"] for s in stages][4:7] == ["reviewer", "resolution", "member_prs"]  # where it paused the flow
+    by_id = {s["id"]: s for s in stages}
+    assert by_id["resolution"]["state"] == "done"
+    assert by_id["member_prs"]["state"] == "done" and by_id["member_prs"]["landing"] == landing.pk
+    assert by_id["member_prs"]["at"].startswith(_at(31).isoformat()[:19])
+
+
+@pytest.mark.django_db
+def test_a_step_time_that_cant_be_read_falls_back_to_the_landing_never_guessed(project):
+    _built_and_approved(project)
+    instance = _instance(project)
+    landing = _landing(project, 30, merged=[PR], steps=[{"step": "merge", "ok": True, "detail": "o/app#4 merged",
+                                                         "at": "not a time"}])
+    _gate(instance, "merged", 33)
+    stage = _stages()["pr_merged"]
+    assert stage["state"] == "done" and stage["landing"] == landing.pk and stage["at"] == _at(32)  # its finish
+
+
+@pytest.mark.django_db
+def test_an_issue_merged_with_no_reviewer_run_recorded_isnt_asked_to_start_one(project):
+    """Merged outside the app with no reviewer run the app knows of: the reviewer is not recorded, never "start the
+    reviewer" on merged work; Jira's Done is what is left to do."""
+    JiraIssue.objects.create(project=project, key=KEY, summary="Merged by hand", status="In Review")
+    _run(project, "assigner", at=0)
+    _approve(project, 2)
+    _run(project, "executor", at=10, pr_url=PR)
+    instance = _instance(project)
+    _gate(instance, "merged", 20)
+    Instance.objects.filter(pk=instance.pk).update(merged_outside_at=_at(20))
+
+    stages = _stages()
+    assert (stages["reviewer"]["state"], stages["reviewer"]["reason"], stages["reviewer"]["action"]) == \
+        ("unknown", "not_recorded", "")
+    assert stages["pr_merged"]["state"] == "done" and stages["pr_merged"]["reason"] == "outside"
+    assert (stages["done"]["state"], stages["done"]["action"]) == ("now", "done")
+
+
+@pytest.mark.django_db
+def test_qa_on_with_nothing_recorded_on_merged_work_is_not_recorded_either(project):
+    grants.set_grant(project, scope="qa", level="project", allow=True, value="reported", by="s")
+    JiraIssue.objects.create(project=project, key=KEY, summary="Merged by hand", status="In Review")
+    _run(project, "executor", at=10, pr_url=PR, qa={"state": "queued", "plan": "docs/qa/APP-7.md"})
+    instance = _instance(project)
+    _gate(instance, "merged", 20)
+    stages = _stages()
+    assert (stages["qa"]["state"], stages["qa"]["reason"]) == ("unknown", "not_recorded")
+    assert stages["done"]["state"] == "now"

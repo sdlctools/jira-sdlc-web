@@ -37,6 +37,9 @@ when it is going. The ``now`` stage is the first one not done (a live one, and a
 
 from __future__ import annotations
 
+from datetime import datetime
+from datetime import timezone as dt_timezone
+
 from . import timeline
 from .landing import paused as landing_paused
 from .models import Instance, Project, RunAsk
@@ -151,7 +154,7 @@ def _executor(builds: list[dict], reviews: list[dict], asks: dict[int, int], lat
             "first_at": _first_done(builds, lambda e: e["detail"]["status"] == "done")}
 
 
-def _qa(runs: list[dict], qa: dict, executor: dict, asks: dict[int, int]) -> dict:
+def _qa(runs: list[dict], qa: dict, executor: dict, asks: dict[int, int], past: bool) -> dict:
     stage = _stage("qa", count=len(runs))
     hub = [e for e in runs if e["station"] == timeline.HUB]
     if runs and runs[-1]["detail"]["status"] in LIVE:
@@ -173,18 +176,20 @@ def _qa(runs: list[dict], qa: dict, executor: dict, asks: dict[int, int]) -> dic
     if current in QA_SKIPS:
         return {**stage, "state": "skipped", "reason": f"qa_{current}", "who": None,
                 "note": said.get("reason") or said.get("station") or ""}
-    if executor["state"] != "done":
-        return {**stage, "state": "skipped", "reason": "qa_off"} if mode == "off" else {**stage, "state": "pending"}
     if mode == "off":
         return {**stage, "state": "skipped", "reason": "qa_off"}
-    if current == "queued":
+    if not runs and past:  # the PRs merged with no QA run the app knows of: never still to come
+        return {**stage, "state": "unknown", "reason": "not_recorded"}
+    if executor["state"] != "done" or current == "queued":
         return {**stage, "state": "pending"}
     return {**stage, "state": "unknown", "reason": "not_recorded"}
 
 
-def _reviewer(reviews: list[dict], builds: list[dict], qa: dict, asks: dict[int, int]) -> dict:
+def _reviewer(reviews: list[dict], builds: list[dict], qa: dict, asks: dict[int, int], past: bool) -> dict:
     stage = _stage("reviewer", count=len(reviews))
     if not reviews:
+        if past:  # the PRs merged with no reviewer run the app knows of: reviewed outside it, never "start" it
+            return {**stage, "state": "unknown", "reason": "not_recorded"}
         return {**stage, "state": "pending", "action": "start", "note": qa.get("hold") or ""}
     latest = reviews[-1]
     if latest["detail"]["status"] in LIVE:
@@ -201,15 +206,28 @@ def _reviewer(reviews: list[dict], builds: list[dict], qa: dict, asks: dict[int,
     return _failed(stage, latest)
 
 
-def _merge_time(landing: dict, prs: list[dict]):
+def _step_time(value) -> datetime | None:
+    """A landing step's ``at``: ``core.landing`` stores it as an ISO string. Every stage time is an aware datetime (the
+    resolution stage's place compares them), so it is parsed; a time it can't place is None, never guessed."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else None
+    try:
+        at = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return at.astimezone(dt_timezone.utc) if at.tzinfo is not None else None
+
+
+def _merge_time(landing: dict, prs: list[dict]) -> datetime | None:
     """When a landing merged ``prs``: its last ok ``merge`` step naming one of them (``<slug>#<n>``), else its last ok
     merge step, else when it finished."""
     d = landing["detail"]
-    merges = [s for s in d["steps"] if s["step"] == "merge" and s["ok"] and s.get("at")]
-    named = [s for s in merges if any(f"{p['slug']}#{p['number']}" in s["detail"] for p in prs)]
+    merges = [(s, _step_time(s.get("at"))) for s in d["steps"] if s["step"] == "merge" and s["ok"]]
+    merges = [(s, at) for s, at in merges if at is not None]
+    named = [(s, at) for s, at in merges if any(f"{p['slug']}#{p['number']}" in s["detail"] for p in prs)]
     for found in (named, merges):
         if found:
-            return found[-1]["at"]
+            return found[-1][1]
     return d["finished"] or landing["at"]
 
 
@@ -329,13 +347,16 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
     outside = instance.merged_outside_at if instance is not None and phase == "merged" else None
 
     later = bool(builds or reviews or landings or phase)
-    executor = _executor(builds, reviews, asks, bool(reviews or landings or phase in PAST_REVIEW))
-    reviewer = _reviewer(reviews, builds, qa, asks)
+    # The gate past review: the PRs merged, so a stage before the merge with no run the app recorded happened outside
+    # it (or not at all); it is not recorded, never still to come.
+    past = phase in PAST_REVIEW
+    executor = _executor(builds, reviews, asks, bool(reviews or landings or past))
+    reviewer = _reviewer(reviews, builds, qa, asks, past)
     found = [
         _planned(roles.get("plan", []), asks),
         _approved([e for e in every if e["kind"] == "approved"], later),
         executor,
-        _qa(roles.get("qa", []), qa, executor, asks),
+        _qa(roles.get("qa", []), qa, executor, asks, past),
         reviewer,
     ]
     member_urls = {p["url"] for p in executor["prs"]}
