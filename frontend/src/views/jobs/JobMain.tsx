@@ -31,7 +31,8 @@ import { useJobRuns } from "./useJobRuns";
 const LIVE = ["planning", "plan_ready", "running", "reporting"];
 
 /**
- * **A job's page** (JSW-62, `/projects/:slug/jobs/:jobId`): its state and what waits on whom (the plan card while the
+ * **A job's page** (JSW-62, `/projects/:slug/jobs/:jobId`): what it runs (its kind's skill, or JSW-63 a prompt job's
+ * instruction, shown in full), its state and what waits on whom (the plan card while the
  * plan waits for the user, a stop and its Retry, a pause until the usage limit's reset, a terminal job's Take over),
  * the plan as proposed and as it ran with each node's state, cost and time, the conversation grid (every run of the
  * job, live, its cards answerable in place, each opening into its full transcript) and the report.
@@ -128,7 +129,9 @@ export default function JobMain() {
     <Stack sx={{ gap: 3 }}>
       <ScreenHeader
         title={job.title}
-        subtitle={<Box component="span" dir="ltr" sx={{ fontFamily: "monospace" }}>{`/${job.skill} ${job.args}`.trim()}</Box>}
+        subtitle={job.type === "prompt" ? t("jobs.promptJob") : (
+          <Box component="span" dir="ltr" sx={{ fontFamily: "monospace" }}>{`${job.skill.startsWith("/") ? "" : "/"}${job.skill} ${job.args}`.trim()}</Box>
+        )}
         actions={
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
             <StateBadge state={JOB_STATE[job.state]} label={t(`jobs.states.${job.state}`)} testId="job-state" />
@@ -159,6 +162,7 @@ export default function JobMain() {
       <KeyValueList
         testId="job-summary"
         rows={[
+          ...(job.type === "skill" ? [{ id: "kind", label: t("jobs.summary.kind"), value: job.kind?.title ?? t("jobs.kindRemoved"), dir: "auto" as const }] : []),
           { id: "drive", label: t("jobs.summary.drive"), value: t(`jobs.drives.${job.drive}`) },
           { id: "team", label: t("jobs.summary.team"), value: job.team?.name ?? t("jobs.builtinTeam"), dir: "ltr" },
           { id: "by", label: t("jobs.summary.by"), value: job.by, dir: "auto" },
@@ -168,6 +172,13 @@ export default function JobMain() {
           ...(job.session_id ? [{ id: "session", label: t("jobs.summary.session"), value: job.session_id, dir: "ltr" as const }] : []),
         ]}
       />
+
+      {job.prompt !== "" && (
+        <Stack component="section" aria-labelledby="job-prompt-heading" sx={{ gap: 1 }}>
+          <Typography id="job-prompt-heading" variant="h6" component="h2">{t("jobs.promptHeading")}</Typography>
+          <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }} data-testid="job-prompt">{job.prompt}</Typography>
+        </Stack>
+      )}
 
       <Stack component="section" aria-labelledby="job-plan-heading" sx={{ gap: 1.5 }}>
         <Typography id="job-plan-heading" variant="h6" component="h2">{t("jobs.planHeading")}</Typography>

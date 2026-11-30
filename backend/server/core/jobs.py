@@ -1,7 +1,9 @@
-"""Jobs (JSW-62, slice 1): work for the system itself (an architecture review, an investigation, an audit) as a
-project's job: a skill, a manager and its agents, all app runs.
+"""Jobs (JSW-62, slice 1; JSW-63, slice 2): work for the system itself (an architecture review, an investigation, an
+audit) as a project's job: a skill or a prompt, a manager and its agents, all app runs.
 
-**A job** (``models.Job``) runs a skill (``skill``, ``args``) for a project. Its **manager** holds the skill's judgment,
+**A job** (``models.Job``) runs a skill (``skill``, ``args``) for a project. It starts from a **kind** (JSW-63,
+``core.job_kinds``: a skill added on purpose, its card's defaults filled in and changeable), or from a **prompt** (an
+instruction written at the start, kept with the job: an inline skill; the same steps, plan card, agents and report). Its **manager** holds the skill's judgment,
 in steps; its **agents** do the work, one per node of the plan. The app holds the mechanics: the state, the plan, the
 agents in the station's slots, the record, the step mover. Every state change emits ``job.<what>``.
 
@@ -14,7 +16,7 @@ agents in the station's slots, the record, the step mover. Every state change em
 | ``report`` | a ``manager`` run (``report``) | verifies, writes the report in the project's notes folder, hands it: ``jsw job report JOB FILE`` (``hand_report``) → ``done`` |
 
 **Who drives** (``Job.drive``, chosen at the start): ``fresh``, the app queues a fresh manager run per step (each
-starts with the skill's invocation); ``continue``, the app resumes one manager conversation step by step (the first
+starts with the skill's invocation, or the prompt: ``manager_note``); ``continue``, the app resumes one manager conversation step by step (the first
 step's session, ``Job.session_id``); ``terminal``, the user's own conversation runs the skill (``jsw job start --drive
 terminal``): it proposes, shows the plan in its chat and runs it (``jsw job plan --run``) once the user agrees, starts
 the agents and reports, through its own jsw session (``Job.driver``), while the app runs the agents and keeps the same
@@ -41,8 +43,8 @@ session and good only for its job's verbs, gone when the run ends (``run_for_tok
 (``AGENT_TOOLS``; ``AGENT_DISALLOWED`` disallowed; any other call, a Bash command beyond what Claude Code itself reads
 as read-only included, is a permission card). Neither takes the project's main-checkout lock nor a checkout slot: they
 run beside the project's other runs, in the station's skill-run slots (``pipeline/dagster.yaml``). Their profiles: the
-job's team (``Job.team``, else the station's default), the manager seat for the manager, each agent the seat for its
-node's role (``core.teams``).
+job's team (``Job.team``, else the station's default), the kind's manager seat (``Job.manager_seat``) for the manager,
+each agent the seat for its node's role (the kind's ``agent_role`` when the plan names none; ``core.teams``).
 
 **The report** (``hand_report``): a file in the project's notes folder (``NOTES_DIR``, ``backlog/`` until the file
 store), linked from the job; the app keeps a copy under its data root (``jobs/<id>/report.md``) for the job page.
@@ -77,6 +79,9 @@ NOTES_DIR = "backlog"  # a project's notes folder, until the file store (idea 9)
 SKILL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,99}$")
 NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 TITLE_MAX, ARGS_MAX, BRIEF_MAX, NOTE_MAX, NODES_MAX, SIZE_MAX = 200, 4000, 16000, 4000, 40, 40
+PROMPT_MAX = 32000
+SKILL_GONE = ("skill: a job starts from a kind or a prompt since JSW-63: add the skill as a kind (Jobs → Kinds) and "
+              "start it with kind (jsw job start --kind NAME), or write a prompt (--prompt-file F)")
 REPORT_MAX = 2_000_000
 AGENT_TOOLS = ("Read", "Grep", "Glob")
 AGENT_DISALLOWED = ("Edit", "Write", "NotebookEdit")
@@ -99,7 +104,7 @@ this run: its token is good for this job's verbs only, and only while this run r
 """
 STEP_TEXT = {
     "plan": """Plan the work and propose it. Write the plan to a file as a JSON list of nodes, each \
-{{"id", "title", "size", "brief", "role"}}: role is the team seat its agent takes (reviewer by default), and brief is \
+{{"id", "title", "size", "brief", "role"}}: role is the team seat its agent takes ({role} by default), and brief is \
 everything that agent needs, since it sees nothing else. Then run `bash {jsw} job plan {id} --propose FILE` and end. \
 The user shapes the plan on the app's plan card (merge, drop and add nodes, or revise it with a note), and the app \
 starts the next step. Start no agents and no sub-agents in this step.""",
@@ -118,6 +123,18 @@ REVISE_TEXT = """The user asked to revise the plan:
 {revise_notes}
 
 Propose the revised plan the same way: `bash {jsw} job plan {id} --propose FILE`, then end."""
+# A prompt job's instruction, and a kind added by a path its run can't invoke by name (JSW-63): each in the place of the
+# skill's invocation, on a manager's first prompt.
+PROMPT_TEXT = """Your instruction for this job, written by {by} when it started (it is this job's skill: follow it in \
+every step, within the step's own instructions below):
+
+{prompt}
+
+"""
+FOLLOW_TEXT = """This job runs the skill at {path}: read its SKILL.md first and follow it (as if invoked{args}), within \
+the step's own instructions below.
+
+"""
 AGENT_PROMPT = """You are an agent of job {id} of the jira-sdlc web app (project {project}): node {node}, {title}.
 You work read-only in this checkout. Read, search and run read-only commands; never edit, write, commit or push (any \
 other command reaches the user as a permission card). Do what your brief asks and nothing else, then end with your \
@@ -300,17 +317,29 @@ def nodes_payload(job: Job, runs: list[Run]) -> list[dict]:
     return out
 
 
+def _agents(job: Job, runs: list[Run]) -> dict:
+    """The plan's agents (as run, else as proposed): ``{total, live, done}``, each node by its latest agent run."""
+    plan = job.plan or job.plan_proposed or []
+    latest = _latest([r for r in runs if r.kind == "agent"])
+    states = [latest[("agent", n.get("id"))].status for n in plan if ("agent", n.get("id")) in latest]
+    return {"total": len(plan), "live": sum(1 for s in states if s in RUN_LIVE), "done": states.count("done")}
+
+
 def payload(job: Job, *, runs: list[Run] | None = None) -> dict:
     """A job as the list shows it."""
     runs = list(job.runs.order_by("pk")) if runs is None else runs
     times = [s for s in (_seconds(r) for r in runs) if s is not None]
+    agents = _agents(job, runs)
     return {
         "id": job.pk, "project": job.project.slug, "title": job.title, "skill": job.skill, "args": job.args,
+        "type": "prompt" if job.prompt else "skill",
+        "kind": {"id": job.kind_id, "name": job.kind.name, "title": job.kind.title} if job.kind_id else None,
+        "manager_seat": job.manager_seat, "agent_role": job.agent_role,
         "drive": job.drive, "state": job.state, "team": {"id": job.team_id, "name": job.team.name} if job.team_id else None,
         "by": job.by, "driver": job.driver.label if job.driver_id else None, "session_id": job.session_id,
         "created": job.created, "updated": job.updated, "finished": job.finished,
         "nodes": len(job.plan or job.plan_proposed or []), "runs": len(runs),
-        "live_runs": sum(1 for r in runs if r.status in RUN_LIVE),
+        "live_runs": sum(1 for r in runs if r.status in RUN_LIVE), "agents": agents,
         "cost_usd": _cost(runs), "seconds": sum(times) if times else None,
         "stop_reason": job.stop_reason, "paused": paused(job, runs),
         "report": job.report_path or None,
@@ -331,7 +360,7 @@ def detail(job: Job) -> dict:
         "run_details": [_run_brief(r) for r in runs],
         "report_path": job.report_path, "report_at": job.report_at, "report_text": report_text(job),
         "stopped_from": job.stopped_from, "stop_run": job.stop_run_id, "error": job.error,
-        "cwd": job.cwd, "notes_dir": NOTES_DIR,
+        "cwd": job.cwd, "notes_dir": NOTES_DIR, "prompt": job.prompt,
         "can_take_over": take_over_refusal(job) == "",
     }
 
@@ -347,14 +376,14 @@ def report_text(job: Job) -> str | None:
 
 def across(states: list[str]) -> dict:
     """Every project's jobs in ``states`` (all, when none is named), newest first: the Waiting list's plan cards."""
-    rows = Job.objects.select_related("team", "driver", "project").order_by("-created", "-pk")
+    rows = Job.objects.select_related("team", "driver", "project", "kind").order_by("-created", "-pk")
     if states:
         rows = rows.filter(state__in=states)
     return {"jobs": [{**payload(j), "project_name": j.project.name} for j in rows[:200]]}
 
 
 def listing(project: Project) -> dict:
-    jobs = list(project.jobs.select_related("team", "driver", "project").order_by("-created", "-pk")[:200])
+    jobs = list(project.jobs.select_related("team", "driver", "project", "kind").order_by("-created", "-pk")[:200])
     return {"jobs": [payload(j) for j in jobs]}
 
 
@@ -375,22 +404,52 @@ def _text(value, field: str, limit: int, *, required: bool = False) -> str:
 
 
 def start_job(project: Project, data, *, by: str, actor=None) -> Job:
-    """A new job: ``{skill, args?, title?, drive?, team?, cwd?}``. ``fresh`` and ``continue`` start the plan step at
-    once; ``terminal`` is the caller's conversation's (an agent session bound to one), which drives it."""
+    """A new job: ``{kind | prompt, args?, title?, drive?, team?, cwd?}``. A kind (its name or id) fills in what the
+    body leaves out (its arguments, who drives, its team; a key present, even empty, is the caller's); its skill is
+    checked for this project and resolved to how its run invokes it (``job_kinds.check``). A prompt is the job's
+    instruction (``PROMPT_TEXT``). ``fresh`` and ``continue`` start the plan step at once; ``terminal`` is the caller's
+    conversation's (an agent session bound to one), which drives it."""
+    from . import job_kinds
     from .teams import TeamRefused, pick
 
     if not isinstance(data, dict):
         raise JobRefused("body must be an object")
-    skill = _text(data.get("skill"), "skill", 100, required=True).lstrip("/")
-    if not SKILL_RE.match(skill):
-        raise JobRefused("skill: a skill's name as it is invoked (architecture-review, or plugin:skill)")
-    args = _text(data.get("args"), "args", ARGS_MAX)
-    title = _text(data.get("title"), "title", TITLE_MAX) or skill
-    drive = data.get("drive") or "fresh"
+    if "skill" in data:
+        raise JobRefused(SKILL_GONE)
+    has_kind, has_prompt = data.get("kind") not in (None, ""), data.get("prompt") not in (None, "")
+    if has_kind == has_prompt:
+        raise JobRefused("a job starts from a kind (its name or id) or a prompt: name one of the two")
+    kind, prompt, skill, seats = None, "", "", {}
+    if has_kind:
+        try:
+            kind = job_kinds.find(data["kind"])
+            checked = job_kinds.check(kind.skill, project)
+        except job_kinds.KindRefused as exc:
+            raise JobRefused(str(exc), exc.status) from None
+        if not checked["found"]:
+            raise JobRefused(f"kind {kind.name}'s skill {kind.skill} isn't found for project {project.slug}: "
+                             f"{checked['problems'][0]}", 409)
+        skill = checked["invoke"].lstrip("/") or checked["path"]
+        seats = {"manager_seat": kind.manager_seat, "agent_role": kind.agent_role}
+        if "args" in data:
+            args = _text(data.get("args"), "args", ARGS_MAX)
+        else:
+            args = kind.args
+        title = _text(data.get("title"), "title", TITLE_MAX) or kind.title
+        drive = data.get("drive") or kind.drive
+        team_value = data["team"] if "team" in data else (kind.team_id or None)
+    else:
+        prompt = _text(data.get("prompt"), "prompt", PROMPT_MAX, required=True)
+        if _text(data.get("args"), "args", ARGS_MAX):
+            raise JobRefused("args are a skill's: a prompt job's instruction is its prompt")
+        args = ""
+        title = _text(data.get("title"), "title", TITLE_MAX) or _first_line(prompt)
+        drive = data.get("drive") or "fresh"
+        team_value = data.get("team")
     if drive not in DRIVES:
         raise JobRefused(f"drive must be one of {', '.join(DRIVES)}")
     try:
-        team = pick(data.get("team"))
+        team = pick(team_value)
     except TeamRefused as exc:
         raise JobRefused(str(exc)) from None
     driver, session_id, cwd = None, "", ""
@@ -408,12 +467,19 @@ def start_job(project: Project, data, *, by: str, actor=None) -> Job:
         if not os.path.isdir(project.repo_path):
             raise JobRefused(f"the main checkout is missing: {project.repo_path}")
     with transaction.atomic():
-        job = Job.objects.create(project=project, skill=skill, args=args, title=title, drive=drive, team=team, by=by[:40],
-                                 driver=driver, session_id=session_id, cwd=cwd)
-        emit("job.created", job, {"by": by, "skill": skill, "drive": drive, "title": title,
+        job = Job.objects.create(project=project, kind=kind, skill=skill, prompt=prompt, args=args, title=title,
+                                 drive=drive, team=team, by=by[:40], driver=driver, session_id=session_id, cwd=cwd,
+                                 **seats)
+        emit("job.created", job, {"by": by, "kind": kind.name if kind else None, "skill": skill,
+                                  "prompt": bool(prompt), "drive": drive, "title": title,
                                   "team": team.name if team else None, "driver": driver.label if driver else None})
     advance(job)
     return job
+
+
+def _first_line(text: str) -> str:
+    line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    return line if len(line) <= 80 else line[:79].rstrip() + "…"
 
 
 # --- the plan ----------------------------------------------------------------------------------------------------------
@@ -431,14 +497,14 @@ def _size(value):
     raise JobRefused(f"size: a number or a text of at most {SIZE_MAX} characters")
 
 
-def _role(value) -> str:
-    role = value or DEFAULT_ROLE
+def _role(value, default: str = DEFAULT_ROLE) -> str:
+    role = value or default
     if role not in AGENT_ROLES:
         raise JobRefused(f"role must be one of {', '.join(AGENT_ROLES)} (a team seat; the manager's is its own)")
     return role
 
 
-def _node(raw, index: int, taken: set[str]) -> dict:
+def _node(raw, index: int, taken: set[str], role: str = DEFAULT_ROLE) -> dict:
     if not isinstance(raw, dict):
         raise JobRefused(f"node {index + 1}: an object {{id, title, size, brief, role}}")
     unknown = set(raw) - {"id", "title", "size", "brief", "role"}
@@ -454,16 +520,16 @@ def _node(raw, index: int, taken: set[str]) -> dict:
     return {"id": node_id, "title": _text(raw.get("title"), f"node {node_id}'s title", TITLE_MAX, required=True),
             "size": _size(raw.get("size")), "brief": _text(raw.get("brief"), f"node {node_id}'s brief", BRIEF_MAX,
                                                              required=True),
-            "role": _role(raw.get("role"))}
+            "role": _role(raw.get("role"), role)}
 
 
-def _nodes(value) -> list[dict]:
+def _nodes(value, role: str = DEFAULT_ROLE) -> list[dict]:
     if not isinstance(value, list) or not value:
         raise JobRefused("nodes: a non-empty list of {id, title, size, brief, role}")
     if len(value) > NODES_MAX:
         raise JobRefused(f"a plan has at most {NODES_MAX} nodes")
     taken: set[str] = set()
-    return [_node(raw, i, taken) for i, raw in enumerate(value)]
+    return [_node(raw, i, taken, role) for i, raw in enumerate(value)]
 
 
 def _lock(job: Job) -> Job:
@@ -482,7 +548,7 @@ def _set_state(job: Job, state: str, event: str, payload: dict, **fields) -> Non
 
 def propose(job: Job, nodes, *, by: str) -> Job:
     """The manager's plan (``jsw job plan JOB --propose FILE``): the plan card waits for the user."""
-    plan = _nodes(nodes)
+    plan = _nodes(nodes, job.agent_role)
     with transaction.atomic():
         job = _lock(job)
         if job.state != "planning":
@@ -502,7 +568,7 @@ def _merged(nodes: list[dict], title: str) -> dict:
             "brief": brief[:BRIEF_MAX], "role": nodes[0]["role"], "merged": [n["id"] for n in nodes]}
 
 
-def apply_edits(proposed: list[dict], edits) -> tuple[list[dict], list[dict]]:
+def apply_edits(proposed: list[dict], edits, role: str = DEFAULT_ROLE) -> tuple[list[dict], list[dict]]:
     """``(plan as run, the edits as recorded)``: the user's ``merge``, ``drop``, ``add`` and ``edit`` applied in order
     to the proposed plan, each checked. ``merge {nodes: [ids], title?}`` keeps the first's id; ``add {title, brief,
     role?, size?}`` gets ``a1``, ``a2``…; ``edit {node, title?, brief?, role?, size?}``."""
@@ -548,7 +614,7 @@ def apply_edits(proposed: list[dict], edits) -> tuple[list[dict], list[dict]]:
             node = {"id": node_id, "title": _text(edit.get("title"), f"edit {i + 1}'s title", TITLE_MAX, required=True),
                     "size": _size(edit.get("size")),
                     "brief": _text(edit.get("brief"), f"edit {i + 1}'s brief", BRIEF_MAX, required=True),
-                    "role": _role(edit.get("role")), "added": True}
+                    "role": _role(edit.get("role"), role), "added": True}
             plan.append(node)
             recorded.append({"op": "add", "node": node_id, "title": node["title"], "role": node["role"]})
         else:
@@ -580,7 +646,7 @@ def run_plan(job: Job, edits, *, by: str) -> Job:
         job = _lock(job)
         if job.state != "plan_ready":
             raise JobRefused(f"job {job.pk} is {job.state}: Run is the plan card's, once a plan is proposed", 409)
-        plan, recorded = apply_edits(job.plan_proposed, edits)
+        plan, recorded = apply_edits(job.plan_proposed, edits, job.agent_role)
         now = timezone.now()
         _set_state(job, "running", "plan_run", {"by": by, "nodes": len(plan), "edits": recorded},
                    plan=plan, plan_edits=[{**e, "by": by, "at": now.isoformat()} for e in recorded],
@@ -625,7 +691,7 @@ def start_agent(job: Job, node_id, *, by: str, brief=None) -> Run:
         if brief is not None and brief != node["brief"]:
             node["brief"] = brief
             job.save(update_fields=["plan", "updated"])
-        run = queue_job_run(job, "agent", node_id, by=by, note=node["brief"], role=node.get("role") or DEFAULT_ROLE)
+        run = queue_job_run(job, "agent", node_id, by=by, note=node["brief"], role=node.get("role") or job.agent_role)
     return run
 
 
@@ -752,9 +818,10 @@ def retry(job: Job, *, by: str) -> Job:
 
 
 def manager_note(job: Job, step: str, *, first: bool) -> str:
-    """A manager step's prompt: the skill's invocation (a fresh run per step, or the conversation's first), the job's
-    frame and the step's text. Recorded on the run as its note."""
-    fmt = {"id": job.pk, "jsw": jsw_path(), "notes": NOTES_DIR}
+    """A manager step's prompt: the skill's invocation (a fresh run per step, or the conversation's first; a prompt
+    job's instruction, or a followed skill's path, in its place), the job's frame and the step's text. Recorded on the
+    run as its note."""
+    fmt = {"id": job.pk, "jsw": jsw_path(), "notes": NOTES_DIR, "role": job.agent_role}
     text = STEP_TEXT[step].format(**fmt)
     if step == "plan" and job.plan_notes:
         notes = "\n".join(f"- {n['note']} ({n['by']})" for n in job.plan_notes)
@@ -762,8 +829,15 @@ def manager_note(job: Job, step: str, *, first: bool) -> str:
         text = text + "\n\n" + revise if first else revise
     frame = JOB_FRAME.format(id=job.pk, project=job.project.slug, title=f": {job.title}" if job.title else "",
                              step=step, jsw=jsw_path())
-    invoke = f"/{job.skill} {job.args}".strip() + "\n\n" if first else ""
-    return f"{invoke}{frame}{text}"
+    return f"{_invocation(job) if first else ''}{frame}{text}"
+
+
+def _invocation(job: Job) -> str:
+    if job.prompt:
+        return PROMPT_TEXT.format(by=job.by, prompt=job.prompt)
+    if os.path.isabs(job.skill):
+        return FOLLOW_TEXT.format(path=job.skill, args=f" with: {job.args}" if job.args else "")
+    return f"/{job.skill} {job.args}".strip() + "\n\n"
 
 
 def agent_prompt(run: Run) -> str:
@@ -801,7 +875,7 @@ def queue_job_run(job: Job, kind: str, node: str, *, by: str, note: str = "", ro
     if revises is None and kind == "manager" and not note:
         first = job.drive == "fresh" or not job.session_id
         note = manager_note(job, node, first=first)
-    seat = "manager" if kind == "manager" else (role or DEFAULT_ROLE)
+    seat = job.manager_seat if kind == "manager" else (role or job.agent_role)
     chosen, model, effort, team = profiles.resolve(project, kind, revises=revises, role=seat, team=job.team)
     allowed = (_agent_tools(project) if kind == "agent" else
                tool_rules.allowed_for(project, "", revises))

@@ -20,6 +20,8 @@ def fresh_cache():
 def scratch_config_home(tmp_path, monkeypatch):
     """Credential profiles (JSW-37) live under $XDG_CONFIG_HOME: no test reads or writes the machine's real ones."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    # Job kinds (JSW-63) look for skills under ~/.claude: a scratch one, never the machine's.
+    monkeypatch.setenv("JSW_CLAUDE_DIR", str(tmp_path / "claude-home"))
     yield
 
 

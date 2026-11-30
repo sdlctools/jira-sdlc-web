@@ -1,10 +1,15 @@
-"""Jobs' API (JSW-62, ``core.jobs``): what the Jobs tab, the job page and ``jsw job`` call.
+"""Jobs' API (JSW-62, ``core.jobs``; JSW-63, the kinds, ``core.job_kinds``): what the Jobs section, a project's Jobs
+tab, the job page and ``jsw job`` call.
 
 | endpoint | who | what |
 | -- | -- | -- |
 | ``GET projects/<slug>/jobs/`` | anyone | ``{jobs}``: the project's jobs, newest first |
-| ``POST projects/<slug>/jobs/`` ``{skill, args?, title?, drive?, team?, cwd?}`` | staff, an agent with ``run`` (``terminal``: an agent session bound to its conversation, which drives it) | a new job: 201 |
-| ``GET jobs/?state=plan_ready`` | anyone | ``{jobs}``: every project's jobs in those states (a comma list; the Waiting list's plan cards) |
+| ``POST projects/<slug>/jobs/`` ``{kind | prompt, args?, title?, drive?, team?, cwd?}`` | staff, an agent with ``run`` (``terminal``: an agent session bound to its conversation, which drives it) | a new job: 201. ``kind``: a kind's name or id, its defaults for what the body leaves out; ``prompt``: the instruction. ``skill`` is refused (JSW-63) |
+| ``GET jobs/?state=plan_ready`` | anyone | ``{jobs}``: every project's jobs in those states (a comma list; none: every job), with ``project_name``: the Jobs section, Active, the Waiting list's plan cards |
+| ``GET jobs/kinds/`` | anyone | ``{kinds, seats, agent_roles, drives, contract}``: every kind with its card and its skill's check, read now |
+| ``POST jobs/kinds/`` ``{skill, name?, title?, purpose?, manager_seat?, agent_role?, team?, drive?, args?}`` | staff, an agent with ``settings`` | add a kind: 201; its skill must be found (its name, title and purpose default to its frontmatter's) |
+| ``POST jobs/kinds/check/`` ``{skill, project?}`` | anyone signed in | the check of one reference, nothing written (Add kind's preview) |
+| ``GET``, ``PATCH``, ``DELETE jobs/kinds/<id>/`` | anyone; staff, an agent with ``settings`` | a kind; edit it; remove it (204: its jobs stay, their ``kind`` nulled) |
 | ``GET jobs/<id>/`` | anyone | the job in full (``core.jobs.detail``) |
 | ``POST jobs/<id>/plan/`` ``{nodes}`` | the job's plan step (its manager run's token), a terminal job's driver, staff | propose the plan → ``plan_ready`` |
 | ``POST jobs/<id>/plan/run/`` ``{edits?}`` | staff, the lead; a terminal job's driver | the plan card's Run: the plan as run, with the edits → ``running`` |
@@ -22,10 +27,10 @@ from django.shortcuts import get_object_or_404
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import jobs
+from . import job_kinds, jobs
 from .actors import AUTH, actor_allows, actor_name, actor_of, signed_in
 from .auth_views import CsrfErrorMixin, object_body_response
-from .models import Job, Project
+from .models import Job, JobKind, Project
 
 
 def _refused(exc: Exception) -> Response:
@@ -33,7 +38,7 @@ def _refused(exc: Exception) -> Response:
 
 
 def _job(job_id) -> Job:
-    return get_object_or_404(Job.objects.select_related("project", "team", "driver"), pk=job_id)
+    return get_object_or_404(Job.objects.select_related("project", "team", "driver", "kind"), pk=job_id)
 
 
 class ProjectJobsView(CsrfErrorMixin, APIView):
@@ -157,3 +162,61 @@ class JobTakeOverView(_JobAction):
 
     def act(self, job, data, by):
         return jobs.detail(jobs.take_over(job, by=by))
+
+
+# --- the kinds (JSW-63) ---------------------------------------------------------------------------------------------------
+
+
+class JobKindsView(CsrfErrorMixin, APIView):
+    authentication_classes = AUTH
+
+    def get(self, request):
+        return Response(job_kinds.listing())
+
+    def post(self, request):
+        if (denied := actor_allows(request, "settings") or object_body_response(request)) is not None:
+            return denied
+        try:
+            kind = job_kinds.create_kind(request.data, by=actor_name(request))
+        except job_kinds.KindRefused as exc:
+            return _refused(exc)
+        return Response(job_kinds.payload(kind), status=201)
+
+
+class JobKindCheckView(CsrfErrorMixin, APIView):
+    """One reference checked, nothing written: what Add kind shows before it adds."""
+
+    authentication_classes = AUTH
+
+    def post(self, request):
+        if (denied := signed_in(request) or object_body_response(request)) is not None:
+            return denied
+        slug = request.data.get("project")
+        project = get_object_or_404(Project, slug=slug) if isinstance(slug, str) and slug else None
+        try:
+            return Response(job_kinds.check(request.data.get("skill"), project))
+        except job_kinds.KindRefused as exc:
+            return _refused(exc)
+
+
+class JobKindView(CsrfErrorMixin, APIView):
+    authentication_classes = AUTH
+
+    def get(self, request, kind_id):
+        return Response(job_kinds.payload(get_object_or_404(JobKind.objects.select_related("team"), pk=kind_id)))
+
+    def patch(self, request, kind_id):
+        if (denied := actor_allows(request, "settings") or object_body_response(request)) is not None:
+            return denied
+        kind = get_object_or_404(JobKind, pk=kind_id)
+        try:
+            kind = job_kinds.update_kind(kind, request.data, by=actor_name(request))
+        except job_kinds.KindRefused as exc:
+            return _refused(exc)
+        return Response(job_kinds.payload(JobKind.objects.select_related("team").get(pk=kind.pk)))
+
+    def delete(self, request, kind_id):
+        if (denied := actor_allows(request, "settings")) is not None:
+            return denied
+        job_kinds.remove_kind(get_object_or_404(JobKind, pk=kind_id), by=actor_name(request))
+        return Response(status=204)

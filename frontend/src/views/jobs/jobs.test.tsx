@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import type { JobDetail, JobRun, PlanNode } from "../../api/jobs";
+import type { JobDetail, JobKind, JobKinds, JobRun, PlanNode, SkillCheck } from "../../api/jobs";
 import { expectNoAxeViolations } from "../../test/axe";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { renderApp } from "../../test/renderApp";
@@ -13,7 +13,8 @@ vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: 
 vi.mock("../../api/jobs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/jobs")>()),
   listJobs: vi.fn(), startJob: vi.fn(), getJob: vi.fn(), runPlan: vi.fn(), revisePlan: vi.fn(), cancelJob: vi.fn(),
-  retryJob: vi.fn(), takeOverJob: vi.fn(),
+  retryJob: vi.fn(), takeOverJob: vi.fn(), listJobsIn: vi.fn(), listKinds: vi.fn(), addKind: vi.fn(), editKind: vi.fn(),
+  removeKind: vi.fn(), checkSkill: vi.fn(),
 }));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
@@ -45,6 +46,8 @@ const run = (id: number, over: Partial<JobRun>): JobRun => ({
 
 const job = (over: Partial<JobDetail> = {}): JobDetail => ({
   id: 4, project: "jsw", title: "Review 02", skill: "architecture-review", args: "--since 2026-11-01", drive: "fresh",
+  type: "skill", kind: { id: 1, name: "architecture-review", title: "Architecture review" }, manager_seat: "manager",
+  agent_role: "reviewer", agents: { total: 3, live: 0, done: 0 }, prompt: "",
   state: "plan_ready", team: null, by: "admin", driver: null, session_id: "", created: "2026-11-30T10:00:00Z",
   updated: "2026-11-30T10:00:00Z", finished: null, nodes: 3, runs: 1, live_runs: 0, cost_usd: 1.2, seconds: 300,
   stop_reason: "", paused: null, report: null, plan_proposed: PROPOSED, plan: [], plan_edits: [], plan_notes: [],
@@ -53,9 +56,27 @@ const job = (over: Partial<JobDetail> = {}): JobDetail => ({
   run_details: [run(10, { kind: "manager", job_node: "plan", role: "manager", own_cost_usd: 1.2 })], ...over,
 });
 
+const CHECK: SkillCheck = {
+  skill: "architecture-review", found: true, where: "user", path: "/home/u/.claude/skills/architecture-review", looked: [],
+  name: "architecture-review", description: "Runs a read-only review.", contract: true, invoke: "/architecture-review", problems: [],
+};
+
+const KIND: JobKind = {
+  id: 1, name: "architecture-review", title: "Architecture review", purpose: "Review the last weeks' work.",
+  skill: "architecture-review", manager_seat: "manager", agent_role: "reviewer",
+  defaults: { team: { id: 8, name: "beta" }, drive: "continue", args: "--since 2026-11-01" }, by: "admin",
+  created: "2026-11-30T09:00:00Z", updated: "2026-11-30T09:00:00Z", jobs: 2, check: CHECK,
+};
+
+const KINDS: JobKinds = {
+  kinds: [KIND], seats: ["assigner", "executor", "reviewer", "qa", "manager"], agent_roles: ["reviewer", "executor", "assigner", "qa"],
+  drives: ["fresh", "continue"], contract: { key: "jsw-job", version: "1" },
+};
+
 const setUp = (staff = true) => {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, own: null });
   vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS);
+  vi.mocked(jobsApi.listKinds).mockResolvedValue(KINDS);
   vi.mocked(setupApi.getRunStream).mockImplementation((_slug, id) => Promise.resolve({
     entries: [{ kind: "text", text: `Run ${id} reads the code.` }, { kind: "tool", id: "t1", name: "Read", summary: "core/jobs.py" }],
     offset: 100, lines: 2, status: "done", run: run(id, {}), asks: [],
@@ -240,7 +261,7 @@ describe("a job's page", () => {
 });
 
 describe("the Jobs tab", () => {
-  it("lists the project's jobs, and New job starts one the app drives", async () => {
+  it("lists the project's jobs, and New job starts one from a kind, its defaults filled in", async () => {
     setUp();
     vi.mocked(workspaceApi.getProject).mockResolvedValue({ slug: "jsw", name: "jira-sdlc", repo_path: "/src/jsw", jira_key: "JSW" } as never);
     vi.mocked(workspaceApi.listProjects).mockResolvedValue([{ slug: "jsw" }] as never);
@@ -250,12 +271,94 @@ describe("the Jobs tab", () => {
     const { router } = renderApp("/projects/jsw/jobs");
     expect(await screen.findByRole("link", { name: "Review 02" })).toHaveAttribute("href", "/projects/jsw/jobs/4");
     expect(screen.getByTestId("jobs-4-state")).toHaveTextContent("Running");
+    expect(screen.getByRole("cell", { name: "Architecture review" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "New job…" }));
     const dialog = await screen.findByRole("dialog", { name: "New job" });
-    await userEvent.type(within(dialog).getByRole("textbox", { name: "Skill" }), "architecture-review");
-    await userEvent.type(within(dialog).getByRole("textbox", { name: "Arguments" }), "--since 2026-11-01");
+    expect(within(dialog).queryByRole("textbox", { name: "Skill" })).not.toBeInTheDocument();  // the free-text field went
+    expect(within(dialog).queryByRole("combobox", { name: "Project" })).not.toBeInTheDocument();  // this project's
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Kind" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Architecture review" }));
+    expect(within(dialog).getByRole("textbox", { name: "Arguments" })).toHaveValue("--since 2026-11-01");
     await userEvent.click(within(dialog).getByRole("button", { name: "Start the job" }));
-    await waitFor(() => expect(jobsApi.startJob).toHaveBeenCalledWith("jsw", { skill: "architecture-review", args: "--since 2026-11-01", title: "", drive: "fresh", team: null }));
+    await waitFor(() => expect(jobsApi.startJob).toHaveBeenCalledWith("jsw", { kind: 1, args: "--since 2026-11-01", title: "", drive: "continue", team: 8 }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects/jsw/jobs/5"));
+  });
+});
+
+describe("the Jobs section", () => {
+  it("groups every project's jobs by state, and New job picks the project, then a prompt", async () => {
+    setUp();
+    vi.mocked(workspaceApi.listProjects).mockResolvedValue([{ slug: "jsw", name: "jira-sdlc" }, { slug: "web", name: "web" }] as never);
+    vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [
+      { ...job({ id: 4, state: "running", agents: { total: 9, live: 3, done: 2 } }), project_name: "jira-sdlc" },
+      { ...job({ id: 6, state: "plan_ready", title: "Audit" }), project_name: "jira-sdlc" },
+      { ...job({ id: 7, state: "stopped", title: "Spike", type: "prompt", kind: null, skill: "" }), project_name: "web" },
+    ] });
+    vi.mocked(jobsApi.startJob).mockResolvedValue(job({ id: 8, project: "web", state: "planning" }));
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job({ id: 8, project: "web", state: "planning", run_details: [] }));
+    const { router } = renderApp("/jobs");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/jobs/list"));
+    expect(await screen.findByRole("heading", { level: 2, name: "Active (1)" })).toBeInTheDocument();
+    expect(screen.getByTestId("jobs-all-active-4-state")).toHaveTextContent("Running 3 of 9 agents");
+    expect(within(screen.getByTestId("jobs-all-waiting")).getByRole("link", { name: "Audit" })).toHaveAttribute("href", "/projects/jsw/jobs/6");
+    expect(within(screen.getByTestId("jobs-all-failed")).getByText("Prompt")).toBeInTheDocument();
+    expect(jobsApi.listJobsIn).toHaveBeenCalledWith([]);
+    await expectNoAxeViolations(screen.getByTestId("jobs-all-active"));
+    await userEvent.click(screen.getByRole("button", { name: "New job…" }));
+    const dialog = await screen.findByRole("dialog", { name: "New job" });
+    const start = within(dialog).getByRole("button", { name: "Start the job" });
+    expect(start).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Project" }));
+    await userEvent.click(await screen.findByRole("option", { name: "web" }));
+    await userEvent.click(within(dialog).getByRole("radio", { name: "A prompt" }));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Find why the sync stalls.");
+    await userEvent.click(start);
+    await waitFor(() => expect(jobsApi.startJob).toHaveBeenCalledWith("web", { prompt: "Find why the sync stalls.", title: "", drive: "fresh", team: null }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects/web/jobs/8"));
+  });
+
+  it("shows each kind's card, adds a kind after checking its skill, and removes one", async () => {
+    setUp();
+    vi.mocked(jobsApi.checkSkill).mockResolvedValue({ ...CHECK, skill: "audit", name: "audit", contract: false, invoke: "/audit", path: "/home/u/.claude/skills/audit" });
+    vi.mocked(jobsApi.addKind).mockResolvedValue({ ...KIND, id: 2, name: "audit" });
+    vi.mocked(jobsApi.removeKind).mockResolvedValue(undefined);
+    renderApp("/jobs/kinds");
+    const card = await screen.findByRole("region", { name: "Architecture review" });
+    expect(within(card).getByText("Review the last weeks' work.")).toBeInTheDocument();
+    expect(within(card).getByText("/architecture-review")).toBeInTheDocument();
+    expect(within(card).getByText("Declares the jsw job contract.")).toBeInTheDocument();
+    expect(within(card).getByText("manager: Manager · agents: Reviewer")).toBeInTheDocument();
+    await expectNoAxeViolations(card);
+    await userEvent.click(screen.getByRole("button", { name: "Add kind…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a job kind" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Skill" }), "audit");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
+    expect(await within(dialog).findByTestId("kinds-dialog-checked")).toHaveTextContent("Doesn't declare the jsw job contract");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add it" }));
+    await waitFor(() => expect(jobsApi.addKind).toHaveBeenCalledWith({
+      skill: "audit", name: undefined, title: undefined, purpose: undefined, manager_seat: "manager", agent_role: "reviewer",
+      team: null, drive: "fresh", args: "" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Remove architecture-review" }));
+    const confirm = await screen.findByRole("dialog", { name: "Remove architecture-review?" });
+    expect(confirm).toHaveTextContent("Its 2 job(s) stay readable");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(jobsApi.removeKind).toHaveBeenCalledWith(1));
+  });
+
+  it("a kind whose skill went missing says so on its card and in New job", async () => {
+    setUp();
+    vi.mocked(jobsApi.listKinds).mockResolvedValue({ ...KINDS, kinds: [{ ...KIND, check: { ...CHECK, found: false, problems: ["no SKILL.md at /gone"] } }] });
+    renderApp("/jobs/kinds");
+    expect(await screen.findByTestId("kinds-architecture-review-missing")).toHaveTextContent("no SKILL.md at /gone");
+  });
+});
+
+describe("a prompt job's page", () => {
+  it("shows its instruction in full in the skill's place", async () => {
+    setUp(false);
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job({ type: "prompt", kind: null, skill: "", args: "", prompt: "Find why the sync stalls.\nRead the logs." }));
+    renderApp("/projects/jsw/jobs/4");
+    expect(await screen.findByTestId("job-prompt")).toHaveTextContent("Find why the sync stalls. Read the logs.");
+    expect(screen.getByText("A prompt job: its instruction is below.")).toBeInTheDocument();
   });
 });

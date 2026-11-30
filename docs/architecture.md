@@ -495,7 +495,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   (`jsw job report`, a file in the project's notes folder, `backlog/` until the file store; the app keeps a copy under
   its data root). The skill learns the job's state from `jsw job show`, never from markers the app parses.
 - **Who drives**, chosen at the start: `fresh` (a fresh manager run per step, each started with the skill's
-  invocation), `continue` (one manager conversation, the first step's session, resumed step by step), or `terminal`
+  invocation, or a prompt job's instruction: slice 2), `continue` (one manager conversation, the first step's session, resumed step by step), or `terminal`
   (the user's own conversation runs the skill and drives the same job through its jsw session; the app runs the agents
   and keeps the record; **Take over**, once that conversation has gone quiet, resumes its session headless, where it
   ran, as `continue`).
@@ -513,7 +513,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   `Grep`, `Glob`; `Edit`, `Write`, `NotebookEdit` disallowed; a Bash command beyond what Claude Code itself reads as
   read-only is a permission card), its prompt its node's brief. A manager runs with the fixed tools and the project's
   rules. Profiles: the job's team (else the station's default), the **manager seat** for the manager (a team's fifth
-  role; built-in opus/high), each agent its node's role's seat.
+  role; built-in opus/high; a kind may name another seat), each agent its node's role's seat.
 - **The run token.** A manager run gets `JSW_TOKEN` (with `JSW_URL`, `JSW_JOB`, `JSW_PROJECT`): its hash on the run,
   good only while it runs, only from its own session (`X-Jsw-Conversation`, which a headless run sets from its
   `--session-id`), and only for its own job's verb of its step (`core.jobs.refusal`); every scope in `core.actors`
@@ -525,7 +525,36 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   its cards answerable in place, opening into the full transcript), the runs followed on the tab's one events stream
   (`events/stream?runs=…`, JSW-42); meant for the issue view's conversations next. The Waiting screen lists the plans
   that wait for the user.
-- Later (idea 18): workspace jobs, schedules, structured findings, typing to a running agent, the file store.
+
+### Jobs, slice 2 (JSW-63): kinds, prompt jobs, the Jobs section
+
+- **A job kind** (`JobKind`, `core/job_kinds.py`) is a skill **added on purpose** and its card: the app never scans the
+  machine for skills. The user adds one by its reference (Jobs → Kinds): a bare name as Claude Code invokes it (the
+  job's project's `.claude/skills/<name>`, then `~/.claude/skills/<name>`), `plugin:skill` (`jira-sdlc` is the app's
+  own plugin, `JSW_PLUGIN_ROOT`, which every run loads; another, an installed plugin from
+  `~/.claude/plugins/installed_plugins.json`), or a folder's path. The app checks that one skill, at the add and on
+  every read: it exists, its frontmatter (`name`, `description`), and whether it declares the **jsw job contract**
+  (`metadata: {jsw-job: "1"}`, documented for skill authors in the plugin's `jira-api-reference.md` §14). The
+  declaration is information on the card, not a gate: the step texts tell every manager the verbs. The card keeps a
+  title and purpose, the **manager's seat** and the **role its agents take** when the plan names none (team seats),
+  and the defaults New job fills in (team, who drives, arguments). The skill stays where it is. Kinds are the app's,
+  across projects, like its teams; removing one nulls its jobs' `kind`, and each job keeps what it ran.
+- **A job starts from a kind or a prompt** (`POST projects/<slug>/jobs/` `{kind | prompt, …}`; `skill` is refused).
+  A kind's skill is checked again for the job's project at the start (not found: refused, 409) and resolved to how its
+  run invokes it (`Job.skill`): `/<name>`, or, for a kind added by a path whose frontmatter name doesn't find the same
+  folder, the folder itself, whose `SKILL.md` the manager is told to read and follow (`FOLLOW_TEXT`). A **prompt job**
+  keeps its instruction with the job (`Job.prompt`), written in the invocation's place on the manager's first prompt
+  (`PROMPT_TEXT`): the same steps, plan card, agents and report, shown in full on the job page.
+- **The Jobs section** (`/jobs`, the sidebar's Jobs): **Jobs**, every project's jobs grouped by state (active,
+  waiting on you, done, failed), New job picking the project then a kind (its defaults filled in, changeable) or a
+  prompt; **Kinds**, the cards, Add kind (with a Check of the reference first), edit, remove. A project's Jobs tab is
+  that project's view of the same list, with the same New job. **Active** lists the jobs in flight first (planning,
+  plan waiting, running, reporting, stopped), a row each: project, title, where it is ("Running 3 of 9 agents",
+  "Paused, resumes at 20:10", "Plan waits for you", from the row's `agents` and `paused`), cost so far.
+- **jsw**: `jsw job kinds`, `jsw job start --kind NAME | --prompt-file F` (only what is given is sent: the kind's
+  defaults fill the rest on the server).
+- Later (idea 18): command and connector jobs, workspace jobs, schedules, structured findings, typing to a running
+  agent, the file store.
 
 ## 7. Instances
 

@@ -2,15 +2,17 @@
 the run token, the step mover's resumes and stops, a terminal job and its take-over, the report."""
 
 import json
+import os
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from django.contrib.auth.models import User
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import agents, jobs, liveness, setup_runs
-from core.models import Event, Job, Run, Team, WorkerProfile
+from core import agents, job_kinds, jobs, liveness, setup_runs
+from core.models import Event, Job, JobKind, Run, Team, WorkerProfile
 from core.teams import create_team
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
 
@@ -19,8 +21,31 @@ PLAN = [{"id": "backend", "title": "Backend", "size": 1200, "brief": "Review cor
         {"id": "plugin", "title": "Plugin", "size": "small", "brief": "Review the jsw script."}]
 
 
+def skill_at(folder: Path, name: str = "architecture-review", *, contract: bool = True,
+             description: str = "Runs a read-only review.") -> Path:
+    """A skill's folder with its SKILL.md: the frontmatter as the Agent Skills format writes it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    meta = 'metadata:\n  jsw-job: "1"\n' if contract else ""
+    (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {description}\n{meta}---\n\n# {name}\n")
+    return folder
+
+
+def user_skill(name: str = "architecture-review", **more) -> Path:
+    return skill_at(Path(os.environ["JSW_CLAUDE_DIR"]) / "skills" / name, name, **more)
+
+
+def kind_of(name: str = "architecture-review", **more) -> JobKind:
+    """The kind ``name``: a user skill of that name, added (once)."""
+    found = JobKind.objects.filter(name=name).first()
+    if found is not None:
+        return found
+    user_skill(name)
+    return job_kinds.create_kind({"skill": name, **more}, by="s")
+
+
 def job_of(project, drive="fresh", **more):  # noqa: F811
-    return jobs.start_job(project, {"skill": "architecture-review", "args": "--since 2026-11-01", "drive": drive,
+    kind_of()
+    return jobs.start_job(project, {"kind": "architecture-review", "args": "--since 2026-11-01", "drive": drive,
                                     **more}, by="s")
 
 
@@ -73,7 +98,7 @@ def test_a_web_job_starts_its_plan_step_as_a_manager_run_on_the_manager_seat(pro
     assert (plan.model, plan.effort, plan.team) == ("opus", "high", "built-in")  # the built-in manager seat
     assert plan.note.startswith("/architecture-review --since 2026-11-01\n\n")
     assert f"job show {job.pk}" in plan.note and f"job plan {job.pk} --propose FILE" in plan.note
-    assert [e.type for e in Event.objects.order_by("id")] == ["job.created", "run.queued"]
+    assert [e.type for e in Event.objects.order_by("id")] == ["job_kind.created", "job.created", "run.queued"]
     assert Event.objects.get(type="run.queued").payload.items() >= {"job": job.pk, "node": "plan", "kind": "manager"}.items()
     # The job's team's manager seat, when the job names one.
     team = create_team({"name": "t", "roles": {"manager": WorkerProfile.objects.get(name="fable-high").pk}}, by="s")
@@ -82,14 +107,18 @@ def test_a_web_job_starts_its_plan_step_as_a_manager_run_on_the_manager_seat(pro
 
 
 @pytest.mark.django_db
-def test_a_job_is_refused_a_bad_skill_drive_or_a_terminal_start_from_the_app(project, staff):  # noqa: F811
-    for body, why in (({"skill": ""}, "skill is required"), ({"skill": "a b"}, "skill:"),
-                      ({"skill": "x", "drive": "nope"}, "drive must be"), ({"skill": "x", "drive": "terminal"},
-                                                                          "driven by the conversation")):
+def test_a_job_is_refused_a_bad_kind_drive_or_a_terminal_start_from_the_app(project, staff):  # noqa: F811
+    kind_of()
+    for body, why in (({}, "a kind (its name or id) or a prompt"), ({"kind": "nope"}, "no job kind nope"),
+                      ({"kind": "architecture-review", "prompt": "x"}, "name one of the two"),
+                      ({"skill": "architecture-review"}, "add the skill as a kind"),
+                      ({"prompt": "x", "args": "y"}, "args are a skill's"),
+                      ({"kind": "architecture-review", "drive": "nope"}, "drive must be"),
+                      ({"prompt": "x", "drive": "terminal"}, "driven by the conversation")):
         answer = staff.post("/api/v1/projects/app/jobs/", body, format="json")
         assert answer.status_code == 400 and why in answer.json()["error"], body
-    assert APIClient().post("/api/v1/projects/app/jobs/", {"skill": "x"}, format="json").status_code in (401, 403)
-    made = staff.post("/api/v1/projects/app/jobs/", {"skill": "architecture-review"}, format="json")
+    assert APIClient().post("/api/v1/projects/app/jobs/", {"prompt": "x"}, format="json").status_code in (401, 403)
+    made = staff.post("/api/v1/projects/app/jobs/", {"kind": "architecture-review"}, format="json")
     assert made.status_code == 201 and made.json()["state"] == "planning"
     assert APIClient().get("/api/v1/projects/app/jobs/").json()["jobs"][0]["skill"] == "architecture-review"
     jobs.propose(Job.objects.get(), PLAN, by="m")
@@ -397,7 +426,8 @@ def terminal_driver(conversation="conv-1"):
 @pytest.mark.django_db
 def test_a_terminal_job_is_the_same_job_driven_by_its_conversation(project, staff, tmp_path):  # noqa: F811
     session, api = terminal_driver()
-    made = api.post("/api/v1/projects/app/jobs/", {"skill": "architecture-review", "drive": "terminal",
+    kind_of()
+    made = api.post("/api/v1/projects/app/jobs/", {"kind": "architecture-review", "drive": "terminal",
                                                     "cwd": str(tmp_path / "app")}, format="json")
     assert made.status_code == 201, made.json()
     job = Job.objects.get(pk=made.json()["id"])
@@ -423,7 +453,8 @@ def test_a_terminal_job_is_the_same_job_driven_by_its_conversation(project, staf
 @pytest.mark.django_db
 def test_a_terminal_jobs_report_ends_it(project, tmp_path):  # noqa: F811
     session, api = terminal_driver()
-    job = jobs.start_job(project, {"skill": "x", "drive": "terminal"}, by="s", actor=type("A", (), {"session": session})())
+    job = jobs.start_job(project, {"prompt": "Review it.", "drive": "terminal"}, by="s",
+                         actor=type("A", (), {"session": session})())
     jobs.propose(job, PLAN[:1], by="t")
     jobs.run_plan(job, [], by="t")
     jobs.start_agent(job, "backend", by="t")

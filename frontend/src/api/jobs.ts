@@ -1,10 +1,12 @@
 /**
  * Jobs (JSW-62, `backend/server/core/jobs.py` and `job_views.py`): a project's job, a skill run by a manager in steps
- * and its agents, all app runs. Shapes as the server's (`jobs.payload`, `jobs.detail`).
+ * and its agents, all app runs. JSW-63: a job starts from a **kind** (a skill added on purpose, its card's defaults;
+ * `core/job_kinds.py`) or a **prompt** (its instruction kept with the job). Shapes as the server's (`jobs.payload`,
+ * `jobs.detail`, `job_kinds.payload`).
  */
 import { apiRequest } from "./client";
 import type { SetupRun } from "./setup";
-import type { TeamRef } from "./teams";
+import type { TeamRef, TeamRole } from "./teams";
 
 export const JOB_DRIVES = ["fresh", "continue", "terminal"] as const;
 export type JobDrive = (typeof JOB_DRIVES)[number];
@@ -42,8 +44,14 @@ export type Job = {
   id: number;
   project: string;
   title: string;
+  /** What it runs: a skill's name as invoked, a skill folder's path its manager follows, or "" for a prompt job. */
   skill: string;
   args: string;
+  type: "skill" | "prompt";
+  /** The kind it was started from; null for a prompt job, or once that kind was removed. */
+  kind: { id: number; name: string; title: string } | null;
+  manager_seat: string;
+  agent_role: AgentRole;
   drive: JobDrive;
   state: JobState;
   team: TeamRef | null;
@@ -57,6 +65,8 @@ export type Job = {
   nodes: number;
   runs: number;
   live_runs: number;
+  /** The plan's agents, each node by its latest agent run. */
+  agents: { total: number; live: number; done: number };
   /** Its runs' own costs added up; null when none was measured. */
   cost_usd: number | null;
   seconds: number | null;
@@ -84,10 +94,17 @@ export type JobDetail = Job & {
   error: string;
   cwd: string;
   notes_dir: string;
+  /** A prompt job's instruction; "" for a skill's. */
+  prompt: string;
   can_take_over: boolean;
 };
 
-export type NewJob = { skill: string; args: string; title: string; drive: Exclude<JobDrive, "terminal">; team: number | null };
+/** A job the app drives, from a kind (its id: what the form left as the kind's default is sent as it shows) or a
+ * prompt. */
+export type NewJob =
+  | { kind: number; args: string; title: string; drive: AppDrive; team: number | null }
+  | { prompt: string; title: string; drive: AppDrive; team: number | null };
+export type AppDrive = Exclude<JobDrive, "terminal">;
 
 const send = (body: unknown = {}): RequestInit => ({
   method: "POST",
@@ -98,7 +115,7 @@ const send = (body: unknown = {}): RequestInit => ({
 export const listJobs = (slug: string) => apiRequest<{ jobs: Job[] }>(`/projects/${encodeURIComponent(slug)}/jobs/`);
 
 export const startJob = (slug: string, job: NewJob) =>
-  apiRequest<JobDetail>(`/projects/${encodeURIComponent(slug)}/jobs/`, send({ ...job, team: job.team ?? undefined }));
+  apiRequest<JobDetail>(`/projects/${encodeURIComponent(slug)}/jobs/`, send(job));
 
 export const getJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/`);
 
@@ -112,6 +129,75 @@ export const cancelJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/canc
 export const retryJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/retry/`, send());
 export const takeOverJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/take-over/`, send());
 
-/** Every project's jobs in these states (the Waiting list's plan cards: `plan_ready`). */
+/** A job as every project's list gives it. */
+export type ProjectJob = Job & { project_name: string };
+
+/** Every project's jobs in these states (the Waiting list's plan cards: `plan_ready`; Active's live ones); none named:
+ * every job (the Jobs section), newest first. */
 export const listJobsIn = (states: JobState[]) =>
-  apiRequest<{ jobs: (Job & { project_name: string })[] }>(`/jobs/?state=${states.join(",")}`);
+  apiRequest<{ jobs: ProjectJob[] }>(states.length === 0 ? "/jobs/" : `/jobs/?state=${states.join(",")}`);
+
+// --- the kinds (JSW-63) -----------------------------------------------------------------------------------------------
+
+/** One skill's check, read now: where it was found, its frontmatter, whether it declares the jsw job contract, and how
+ * its run invokes it (`""`: its manager follows its SKILL.md). */
+export type SkillCheck = {
+  skill: string;
+  found: boolean;
+  where: string;
+  path: string | null;
+  looked: string[];
+  name: string;
+  description: string;
+  contract: boolean;
+  invoke: string;
+  problems: string[];
+};
+
+export type JobKind = {
+  id: number;
+  name: string;
+  title: string;
+  purpose: string;
+  /** The skill's reference: a name as invoked, `plugin:skill`, or a folder's path. */
+  skill: string;
+  manager_seat: TeamRole;
+  agent_role: AgentRole;
+  defaults: { team: TeamRef | null; drive: AppDrive; args: string };
+  by: string;
+  created: string;
+  updated: string;
+  /** How many jobs were started from it. */
+  jobs: number;
+  check: SkillCheck;
+};
+
+export type JobKinds = {
+  kinds: JobKind[];
+  seats: TeamRole[];
+  agent_roles: AgentRole[];
+  drives: AppDrive[];
+  /** The frontmatter declaration of the jsw job contract: `metadata: {<key>: "<version>"}`. */
+  contract: { key: string; version: string };
+};
+
+/** A kind's card as a write sends it: on an edit, the fields named only. */
+export type KindFields = {
+  skill?: string;
+  name?: string;
+  title?: string;
+  purpose?: string;
+  manager_seat?: TeamRole;
+  agent_role?: AgentRole;
+  team?: number | null;
+  drive?: AppDrive;
+  args?: string;
+};
+
+export const listKinds = () => apiRequest<JobKinds>("/jobs/kinds/");
+export const addKind = (fields: KindFields) => apiRequest<JobKind>("/jobs/kinds/", send(fields));
+export const editKind = (id: number, fields: KindFields) =>
+  apiRequest<JobKind>(`/jobs/kinds/${id}/`, { ...send(fields), method: "PATCH" });
+export const removeKind = (id: number) => apiRequest<void>(`/jobs/kinds/${id}/`, { method: "DELETE" });
+/** One reference checked, nothing written (Add kind's preview). */
+export const checkSkill = (skill: string) => apiRequest<SkillCheck>("/jobs/kinds/check/", send({ skill }));

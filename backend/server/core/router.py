@@ -8,8 +8,9 @@ from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
 from .credential_views import CredentialProfilesView, CredentialProfileView
-from .job_views import (JobAgentsView, JobCancelView, JobProposeView, JobReportView, JobRetryView, JobReviseView,
-                        JobRunPlanView, JobsView, JobTakeOverView, JobView, ProjectJobsView)
+from .job_views import (JobAgentsView, JobCancelView, JobKindCheckView, JobKindsView, JobKindView, JobProposeView,
+                        JobReportView, JobRetryView, JobReviseView, JobRunPlanView, JobsView, JobTakeOverView, JobView,
+                        ProjectJobsView)
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
@@ -72,6 +73,10 @@ urlpatterns = [
     # JSW-62: a project's jobs, and a job's verbs (core.jobs).
     path("projects/<str:slug>/jobs/", ProjectJobsView.as_view(), name="project-jobs"),
     path("jobs/", JobsView.as_view(), name="jobs"),
+    # JSW-63: the job kinds (core.job_kinds).
+    path("jobs/kinds/", JobKindsView.as_view(), name="job-kinds"),
+    path("jobs/kinds/check/", JobKindCheckView.as_view(), name="job-kind-check"),
+    path("jobs/kinds/<int:kind_id>/", JobKindView.as_view(), name="job-kind"),
     path("jobs/<int:job_id>/", JobView.as_view(), name="job"),
     path("jobs/<int:job_id>/plan/", JobProposeView.as_view(), name="job-propose"),
     path("jobs/<int:job_id>/plan/run/", JobRunPlanView.as_view(), name="job-plan-run"),

@@ -1,4 +1,5 @@
 import type { SvgIconComponent } from "@mui/icons-material";
+import AccountTreeRoundedIcon from "@mui/icons-material/AccountTreeRounded";
 import FolderRoundedIcon from "@mui/icons-material/FolderRounded";
 import PendingActionsRoundedIcon from "@mui/icons-material/PendingActionsRounded";
 import LanRoundedIcon from "@mui/icons-material/LanRounded";
@@ -39,6 +40,8 @@ export const navItems = (): readonly NavItem[] => [
   // The open questions on ideas, across every project (JSW-53).
   { to: "/waiting", labelKey: "nav.waiting", icon: QuestionAnswerRoundedIcon, folder: "workspace", count: "waiting" },
   { to: "/issues", labelKey: "nav.issues", icon: ViewListRoundedIcon, folder: "workspace" },
+  // Every project's jobs and the job kinds (JSW-63).
+  { to: "/jobs", labelKey: "nav.jobs", icon: AccountTreeRoundedIcon, folder: "workspace" },
   { to: "/projects", labelKey: "nav.projects", icon: FolderRoundedIcon, folder: "workspace" },
   { to: "/resources", labelKey: "nav.resources", icon: LanRoundedIcon, folder: "workspace" },
   { to: "/about", labelKey: "nav.about", icon: InfoRoundedIcon, folder: "about" },

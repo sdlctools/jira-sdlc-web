@@ -765,9 +765,49 @@ class Run(models.Model):
         return f"{self.project.slug} run {self.pk} {self.kind} {self.status}"
 
 
+class JobKind(models.Model):
+    """A job kind (JSW-63, ``core.job_kinds``): a skill added on purpose, and its card. The app never scans the machine
+    for skills: a kind is added by the skill's reference (``skill``: the name Claude Code invokes it by,
+    ``architecture-review`` or ``plugin:skill``, or its folder's absolute path), checked then and on every read (it
+    exists, its frontmatter, whether it declares the ``jsw job`` contract). The skill stays where it is; the card
+    points at it and keeps what the app needs to start a job of it: a title and purpose, the manager's seat and the
+    role its agents play (team seats, ``core.teams``), and the defaults New job fills in (team, who drives, arguments).
+    The app's, across projects, like its teams. Removing one leaves its past jobs readable (``Job.kind`` is nulled; a
+    job keeps what it ran)."""
+
+    DRIVES = [("fresh", "the app: a fresh manager run per step"),
+              ("continue", "the app: one manager conversation, resumed step by step")]
+
+    name = models.CharField(max_length=40, unique=True, help_text="what jsw job start --kind names: architecture-review")
+    title = models.CharField(max_length=200)
+    purpose = models.TextField(blank=True)
+    skill = models.CharField(max_length=500, help_text="the skill's reference: a name as invoked, plugin:skill, or a "
+                                                       "folder's absolute path")
+    manager_seat = models.CharField(max_length=20, default="manager", help_text="the team seat its manager runs take")
+    agent_role = models.CharField(max_length=20, default="reviewer",
+                                  help_text="the team seat its agents take when the plan names none")
+    team = models.ForeignKey(Team, on_delete=models.SET_NULL, null=True, blank=True, related_name="job_kinds",
+                             help_text="the default team; null = the station's default then")
+    drive = models.CharField(max_length=10, choices=DRIVES, default="fresh", help_text="the default: who drives")
+    args = models.TextField(blank=True, help_text="the default arguments")
+    by = models.CharField(max_length=40, help_text="who added it")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
 class Job(models.Model):
     """Work for the system itself (JSW-62, ``core.jobs``): an architecture review, an investigation, an audit. A
-    project's job runs a skill (``skill`` and its ``args``); its **manager** holds the skill's judgment in steps (plan,
+    project's job runs a skill (``skill`` and its ``args``) or, JSW-63, a prompt (``prompt``: an instruction written at
+    the start, an inline skill kept with the job). ``kind`` is the job kind it was started from (null for a prompt job,
+    or once that kind is removed); ``skill`` is what it runs, as the start resolved it: a name invoked as ``/<skill>``,
+    or a skill folder's absolute path its manager is told to follow (a kind added by path whose name isn't invocable).
+    ``manager_seat`` and ``agent_role`` are the team seats its runs take (the kind's). Its **manager** holds the skill's judgment in steps (plan,
     start the agents, report), each a ``manager`` run; its **agents** are ``agent`` runs, one per node of the plan as
     run. The row is the job's whole state: which step it is in, the plan as proposed and as run, the user's edits, the
     report; the step mover (``core.jobs.advance``) reads it, never a process's memory, so a job resumes after a restart.
@@ -790,8 +830,16 @@ class Job(models.Model):
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="jobs")
     title = models.CharField(max_length=200, blank=True)
-    skill = models.CharField(max_length=100, help_text="the skill it runs, as it is invoked: architecture-review")
+    kind = models.ForeignKey(JobKind, on_delete=models.SET_NULL, null=True, blank=True, related_name="jobs",
+                             help_text="the kind it was started from (JSW-63); null: a prompt job, or a removed kind")
+    skill = models.CharField(max_length=500, blank=True,
+                             help_text="the skill it runs: a name as invoked (architecture-review), or a skill folder's "
+                                       "absolute path to follow; blank for a prompt job")
+    prompt = models.TextField(blank=True, help_text="a prompt job's instruction (JSW-63), kept with the job")
     args = models.TextField(blank=True, help_text="the skill's arguments")
+    manager_seat = models.CharField(max_length=20, default="manager", help_text="the team seat its manager runs take")
+    agent_role = models.CharField(max_length=20, default="reviewer",
+                                  help_text="the team seat its agents take when the plan names none")
     drive = models.CharField(max_length=10, choices=DRIVES)
     state = models.CharField(max_length=20, choices=STATES, default="planning")
     team = models.ForeignKey(Team, on_delete=models.PROTECT, null=True, blank=True, related_name="jobs",
@@ -833,7 +881,7 @@ class Job(models.Model):
         indexes = [models.Index(fields=["state"])]
 
     def __str__(self):
-        return f"{self.project.slug} job {self.pk} {self.skill} {self.state}"
+        return f"{self.project.slug} job {self.pk} {self.skill or 'prompt'} {self.state}"
 
 
 class Landing(models.Model):
