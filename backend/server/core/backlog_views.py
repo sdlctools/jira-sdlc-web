@@ -71,9 +71,17 @@ def _may_triage(request) -> bool:
 
 
 def _user(request):
-    """The user row an item records as its adder: the staff user's, none for an agent (its ``by`` names it)."""
+    """The user row an item records as its adder: the signed-in user's, none for an agent or a job's run (its ``by``
+    names it)."""
     actor = actor_of(request)
-    return None if actor.agent else request.user
+    return None if actor.agent or actor.kind == "run" else request.user
+
+
+def _run_refused(request) -> Response | None:
+    """A job's manager run's token (JSW-62) is good only for its own job's verbs: an item's add or edit, which ask no
+    scope, refuse it here with the actor model's reason (``core.actors``), as every scope does."""
+    actor = actor_of(request)
+    return Response({"error": refusal(actor, "read")}, status=403) if actor.kind == "run" else None
 
 
 def _body(request) -> dict:
@@ -123,6 +131,8 @@ class ProjectBacklogActions:
                 return Response(backlog.list_items(project, request.query_params))
             if not request.user.is_authenticated:
                 return Response({"error": "sign in to add an item"}, status=403)
+            if (refused := _run_refused(request)) is not None:
+                return refused
             data = request.data if isinstance(request.data, dict) else None
             actor = actor_of(request)
             if actor.agent and data is not None and "source" not in data:
@@ -138,6 +148,8 @@ class ProjectBacklogActions:
     def backlog_item(self, request, slug=None, item_id=None):
         item = self._item(item_id)
         if request.method == "PATCH":
+            if (refused := _run_refused(request)) is not None:
+                return refused
             try:
                 item = backlog.edit(item, request.data if isinstance(request.data, dict) else None,
                                     by=actor_name(request), user=_user(request),

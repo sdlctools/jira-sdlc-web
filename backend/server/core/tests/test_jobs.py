@@ -148,6 +148,22 @@ def test_the_job_token_is_bound_to_its_session_its_job_its_step_and_its_run(proj
     assert gone.status_code == 401 and "ended with it" in gone.json()["error"]
 
 
+@pytest.mark.django_db
+def test_a_manager_runs_token_is_refused_the_backlogs_item_writes_cleanly(project, staff):  # noqa: F811
+    """An item's add and edit ask no scope: the run's token is refused there too, a 403 with the reason, never a 500
+    (JSW-62 review: ``backlog.add`` was handed the ``RunUser`` as its user row)."""
+    from core.models import BacklogItem
+
+    job = job_of(project)
+    token = running_token(step(job, "plan"))
+    added = as_run(token).post(f"/api/v1/projects/{project.slug}/backlog/items/", {"title": "A finding"}, format="json")
+    assert added.status_code == 403 and "good only for its own job's verbs" in added.json()["error"]
+    assert not BacklogItem.objects.exists()
+    item = staff.post(f"/api/v1/projects/{project.slug}/backlog/items/", {"title": "Staff's"}, format="json").json()
+    edited = as_run(token).patch(f"/api/v1/projects/{project.slug}/backlog/items/{item['id']}/", {"title": "x"}, format="json")
+    assert edited.status_code == 403 and "good only for its own job's verbs" in edited.json()["error"]
+
+
 # --- the plan card ---------------------------------------------------------------------------------------------------
 
 
