@@ -85,7 +85,8 @@ window_source, share, totals}` (`totals` each model's `input`, `cache_read`, `ca
 `output`; `window` the one Claude Code reported at its end, `window_source` `reported`, else its model's row on
 Settings → Prices, `model`, else null and `""`; null while it runs, or when its stream held no request),
 `context_levels` (`{warn, high}`, percent of the window, Settings → Prices), `context_warned` (`""`, `warn` or `high`:
-the `run.context_high` it was sent) and `station` (this station's name). A station's copy (JSW-46) keeps its `summary`.
+the `run.context_high` it was sent), `station` (this station's name) and `prs` (the PRs its report lists, as
+`runs/<id>/` has them). A station's copy (JSW-46) keeps its `summary`.
 
 ## The types
 

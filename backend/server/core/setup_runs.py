@@ -899,6 +899,7 @@ def payload(run: Run | None) -> dict | None:
         # level it was warned of, and the station it runs on.
         "summary": run_costs.summary(run), "context_levels": run_costs.context_levels(),
         "context_warned": run.context_warned, "station": station_name(),
+        "prs": run.prs,  # the PRs its report lists (JSW-42), for its row's links
     }
 
 

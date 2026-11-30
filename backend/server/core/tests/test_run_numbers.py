@@ -188,6 +188,9 @@ def test_an_ended_runs_payload_summarises_its_usage_and_a_live_ones_doesnt(proje
     unread = Run.objects.create(project=project, kind="executor", status="failed", finished=datetime(2026, 11, 30, tzinfo=tz.utc))
     assert payload(unread)["summary"] is None
     assert set(setup_runs.detail(ended)) >= {"summary", "usage", "prs"}
+    Run.objects.filter(pk=ended.pk).update(prs=[{"url": "https://github.com/o/r/pull/7", "slug": "o/r", "number": 7}])
+    ended.refresh_from_db()
+    assert payload(ended)["prs"] == [{"url": "https://github.com/o/r/pull/7", "slug": "o/r", "number": 7}]
 
 
 @pytest.mark.django_db
