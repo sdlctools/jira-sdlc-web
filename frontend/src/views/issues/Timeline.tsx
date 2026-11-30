@@ -9,7 +9,8 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
 import type { AppEvent } from "../../api/events";
-import { getIssueTimeline, type TimelineEntry, type TimelinePage, type TimelineRun, type TimelineWho } from "../../api/timeline";
+import { whoText } from "./whoText";
+import { getIssueTimeline, type TimelineEntry, type TimelinePage, type TimelineRun } from "../../api/timeline";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { StatusTimeline, type StatusTimelineItem, type StatusTimelineState } from "../../design-system/components/lists";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
@@ -28,13 +29,6 @@ function useFormats() {
     when: (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)),
     usd: (n: number) => new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(n),
   };
-}
-
-function whoText(who: TimelineWho | null, t: TFunction): string {
-  if (who === null) return "";
-  if (who.kind === "unknown") return t("timeline.who.unknown");
-  if (who.kind === "app") return who.name === "" ? t("timeline.who.app") : t("timeline.who.appPart", { name: who.name });
-  return who.name;
 }
 
 function runState(run: TimelineRun): StatusTimelineState {

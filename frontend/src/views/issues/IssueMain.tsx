@@ -47,6 +47,7 @@ import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
+import IssueStages from "./IssueStages";
 import QaStateLine from "./QaState";
 import StationRuns from "../shared/StationRuns";
 import { stationWaiting } from "../shared/stationWaiting";
@@ -67,7 +68,7 @@ const asInstance = (i: IssueInstance): Instance => ({ ...i, behind: i.behind ?? 
  * runs are found by its key, with or without an instance, so a wiped worktree's runs, transcripts and PRs stay
  * readable. Tabs: its Jira fields and history, its description (the review screen's, JSW-17), the assigner run that
  * created it, its executor, QA (JSW-51) and reviewer runs, its instance's stack, its landing, its timeline (every recorded step,
- * JSW-48) and its synced conversations. Every
+ * JSW-48) and its synced conversations. Under its title, on every tab, its stages (JSW-57): done, now, still to come. Every
  * write goes through the project's own endpoints; without an instance the actions that need one are off, and say why.
  * A wiped or gone instance (JSW-26) is listed after the live one, its Stack tab its record, read only.
  * The issue's events make it read again; while something is going and the event stream is down, it asks every few
@@ -154,6 +155,8 @@ export default function IssueMain() {
           </Stack>
         }
       />
+      {/* Its stages, on every tab (JSW-57): part of the same read, so they refresh with the rest. */}
+      <IssueStages work={work} when={when} testId="issue-stages" />
       {/* An instance acts only on its own worktree's issue (JSW-29): this one's actions show disabled. */}
       <InstanceCopyHint reason={work.read_only} testId="issue-copy-hint" />
       <PanelTabs

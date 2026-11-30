@@ -22,6 +22,9 @@ away (JSW-25).
 (``station_runs``, read only, each with its station's badge), and Active adds a row per station issue (``station`` is
 its badge; the hub's own rows say ``station: null``), shown while a copied run is live and for a day after the latest
 ended, unless the issue is Done here. An open card on a station's run is ``waiting_on: "station"``: answered there.
+
+**Its stages** (JSW-57, ``core.issue_stages``): the issue view's strip, ``stages``, derived on each read from the same
+records: done, now (and what the user does), still to come, skipped (and why), unknown.
 """
 
 import re
@@ -119,7 +122,7 @@ def _station_only(key: str, station_runs: list[dict]) -> dict | None:
     return {"key": key, "project": project, "issue": None, "done_status": "", "done": False, "subtasks": [],
             "instances": [], "shown": None, "runs": {"assigner": [], **{k: [] for k in WORKTREE_KINDS}},
             "landings": [], "conversations": [], "where": {"branch": "", "worktree": ""}, "prs": [],
-            "cost": {"usd": None, "measured": 0, "runs": 0}, "read_only": "", "station_runs": station_runs,
+            "cost": {"usd": None, "measured": 0, "runs": 0}, "read_only": "", "station_runs": station_runs, "stages": [],
             "live": "", "waiting_on": "", "running": False}
 
 
@@ -150,6 +153,9 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     prs = list(dict.fromkeys([*worktree_runs.exclude(pr_url="").order_by("created").values_list("pr_url", flat=True),
                               *(url for landing in reversed(landings) for url in landing.merged or [])]))
     context = {"full_ids": {shown.pk} if shown is not None else set(), "_done_status": done_of}
+    qa = qa_state(project, key, shown)
+    from .issue_stages import stages  # it reads core.timeline, which reads this module
+
     return {
         "key": key,
         "project": {"slug": project.slug, "name": project.name, "jira_key": project.jira_key, "jira_url": project.jira_url},
@@ -172,7 +178,9 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         # Why this app doesn't act on the issue ("" = it does): on an instance, every issue but its own worktree's (JSW-29).
         "read_only": instance_guard.issue_refusal(project, key),
         # JSW-51: its QA (the setting, the latest QA run, what the executor said, the reviewer's hold under "required").
-        "qa": qa_state(project, key, shown),
+        "qa": qa,
+        # JSW-57: the stage strip under the title, derived on each read (core.issue_stages): done, now, still to come.
+        "stages": stages(project, key, instances=instances, done=done, qa=qa),
         # Every station's copied runs of the issue (JSW-46), newest first: read only, acted on at their station.
         "station_runs": station_runs,
         **live_state(project, key, [i.pk for i in instances], done),

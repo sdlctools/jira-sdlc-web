@@ -53,7 +53,8 @@ const DOT_ICON: Record<StatusTimelineState, ReactNode> = {
   waiting: null,
 };
 
-function StageDot({ state }: { state: StatusTimelineState }) {
+/** A stage's dot, coloured and marked by its state: shared with the horizontal stepper (`navigation/StageStepper`). */
+export function StatusTimelineDot({ state }: { state: StatusTimelineState }) {
   const waiting = state === "waiting";
   return (
     <Box
@@ -96,7 +97,7 @@ function StatusTimeline({ items, stateLabels, ariaLabel, orientation = "vertical
         <Box component="li" key={item.id} data-testid={`${testId}-${item.id}`} data-state={item.state} sx={{ display: "flex", gap: 1.5, minHeight: 48 }}>
           <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
             <Box sx={{ py: 0.75, display: "flex" }}>
-              <StageDot state={item.state} />
+              <StatusTimelineDot state={item.state} />
             </Box>
             {i < items.length - 1 && (
               <Box aria-hidden data-testid={`${testId}-${item.id}-connector`} sx={{ flex: 1, width: 2, minHeight: 8, bgcolor: "divider" }} />
@@ -139,7 +140,7 @@ function HorizontalTimeline({ items, stateLabels, ariaLabel, testId }: Omit<Stat
         >
           <Box sx={{ display: "flex", alignItems: "center", width: "100%", mb: 0.75 }}>
             {line(i > 0 && items[i - 1].state === "done", i === 0)}
-            <StageDot state={item.state} />
+            <StatusTimelineDot state={item.state} />
             {line(item.state === "done", i === items.length - 1)}
           </Box>
           <Typography variant="body2" component="p" sx={{ fontWeight: item.state === "running" ? 700 : 600, px: 0.5, lineHeight: 1.3 }}>
