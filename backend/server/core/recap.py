@@ -19,9 +19,8 @@ For a session that is a lead, a ``handover`` field: its brief (``models.LeadHand
 how), or ``missing`` with its reason in words ("lead-4 ended without a handover"); with a brief, every fact after it is
 marked ``after_handover`` and counted. Read scope: anyone the front door lets in may ask for any window.
 
-``markdown`` renders it; ``for_line`` renders a lead's predecessor's recap for the next lead's start line, under
-``LINE_MAX`` bytes (Linux refuses a single argument over 128 KiB), cutting the transcript's turns first, then the
-facts, never the handover, and saying what it cut.
+``markdown`` renders it. It is read on demand only (JSW-59): ``jsw recap``, the Lead view's page, a late handover's
+input; a lead's start line carries its predecessor's brief, never a recap (``core.lead_start``).
 """
 
 from __future__ import annotations
@@ -48,8 +47,6 @@ TURNS_MAX = 12
 REPORT_MAX = 1_500
 TURN_MAX = 2_000
 COMPACTION_MAX = 8_000
-# A single argument's limit is 128 KiB (MAX_ARG_STRLEN); the line carries the instructions as another one.
-LINE_MAX = 64_000
 LIVE = ("queued", "running")
 
 
@@ -518,7 +515,7 @@ def markdown(r: dict, *, turns: int | None = None, events: int | None = None, ru
              report: int | None = REPORT_MAX, commits: int | None = None, jira: int | None = None,
              compaction: int | None = COMPACTION_MAX) -> str:
     """The recap as Markdown: the handover first, then the facts, the transcript last. Each list can be cut to its
-    newest N (``for_line`` does, to fit the line)."""
+    newest N."""
     w = r["window"]
     s = w["session"]
     out = []
@@ -612,36 +609,3 @@ def markdown(r: dict, *, turns: int | None = None, events: int | None = None, ru
         out.append("## Not read")
         out.append("\n".join(f"- {g}" for g in r["gaps"]))
     return "\n\n".join(out).strip() + "\n"
-
-
-# Tighter each step: the transcript's turns cut first, then the facts; the handover never.
-CUTS = (
-    ({}, ""),
-    ({"turns": 6}, "the conversation's turns but the last 6"),
-    ({"turns": 3, "compaction": 3_000}, "the turns but the last 3, the compaction summary clipped"),
-    ({"turns": 0, "compaction": 1_000}, "every turn, the compaction summary clipped"),
-    ({"turns": 0, "compaction": 0, "events": 100, "report": 400}, "every turn, the compaction summary, the events but "
-                                                                    "the last 100, the run reports clipped"),
-    ({"turns": 0, "compaction": 0, "events": 30, "report": 0, "runs": 40, "commits": 10, "jira": 40},
-     "every turn, the compaction summary, the run reports, the events but the last 30, the runs but the last 40"),
-    ({"turns": 0, "compaction": 0, "events": 0, "report": 0, "runs": 10, "commits": 0, "jira": 10},
-     "every turn, every event, the commits' lines, the runs but the last 10"),
-)
-
-
-def for_line(session: AgentSession, limit: int = LINE_MAX) -> tuple[str, str]:
-    """``(markdown, what was cut)``: ``session``'s recap for the next lead's start line, under ``limit`` bytes."""
-    r = recap({"session": str(session.pk)})
-    whole = f"jsw recap --session {session.pk}"
-    for cut, said in CUTS:
-        text = markdown(r, **cut)
-        if said:
-            text += f"\n_Cut to fit the start line: {said}. The whole recap: `{whole}`._\n"
-        if len(text.encode("utf-8")) <= limit:
-            return text, said
-    # The handover alone is over the limit: it is clipped, and that is said too.
-    said = "everything but the handover, and the handover clipped"
-    text = markdown(r, turns=0, events=0, runs=0, report=0, commits=0, jira=0, compaction=0)
-    tail = f"\n…\n_Cut to fit the start line: {said}. The whole recap: `{whole}`._\n"
-    raw = text.encode("utf-8")[: limit - len(tail.encode("utf-8"))]
-    return raw.decode("utf-8", errors="ignore") + tail, said

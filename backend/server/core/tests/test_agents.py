@@ -42,8 +42,9 @@ def client(token: str, conversation: str = "") -> APIClient:
 
 
 def lead_for(conversation: str = "conv-1", label: str = "") -> tuple[APIClient, AgentSession]:
-    """A lead conversation made and bound to ``conversation``: its client (it sends the id on every call) and row."""
-    session, code = agents.create_lead({"label": label}, user=admin())
+    """A lead conversation made and bound to ``conversation``: its client (it sends the id on every call) and row. Made
+    past the gate (JSW-59): a predecessor with no brief is started without one."""
+    session, code = agents.create_lead({"label": label, "without_brief": True}, user=admin())
     session, token = agents.exchange(code, conversation)
     return client(token, conversation), session
 
@@ -277,7 +278,7 @@ def test_a_lead_conversation_is_made_in_the_lead_view_and_bound_to_its_conversat
     assert r.status_code == 201, r.json()
     code, made = r.json()["code"], r.json()["session"]
     assert r.json()["command"] == lead_start.line_for(AgentSession.objects.get(), code)
-    assert r.json()["command"].endswith(f"'/jira-sdlc:lead {code}'")  # no predecessor: no recap on the line
+    assert r.json()["command"].endswith(f"'/jira-sdlc:lead {code}'")  # no predecessor: nothing after the code
     assert (made["role"], made["state"], made["expires_at"], made["scopes"]) == (
         "lead", "waiting", None, list(agents.LEAD_SCOPES))
     assert tuple(agents.LEAD_SCOPES) == SCOPES
@@ -337,7 +338,7 @@ def test_binding_a_new_lead_hands_over_and_a_code_never_exchanged_ends_nothing(s
     first, old = lead_for("conv-1")
     away(True, ["merge"])
     # A new lead conversation's code, while it isn't exchanged, ends nobody.
-    r = staff.post(LEAD, {}, format="json")
+    r = staff.post(LEAD, {"without_brief": True}, format="json")
     code = r.json()["code"]
     assert first.get(ME).status_code == 200 and agents.live_lead().pk == old.pk
     assert staff.get(LEAD).json()["lead"]["id"] == old.pk
@@ -421,7 +422,7 @@ def test_the_lead_and_the_user_plan_together_with_no_seat_to_take(project, staff
     manager, _ = token_for(label="mgr")
     r = client(manager).post(f"/api/v1/projects/app/backlog/items/{item}/reopen/", format="json")
     assert (r.status_code, r.json()) == (403, {"error": "mgr has no plan scope"})
-    other, code = agents.create_lead({}, user=admin())
+    other, code = agents.create_lead({"without_brief": True}, user=admin())
     other.exchanged_at, other.conversation_id = timezone.now(), "conv-7"   # live, yet never bound through the seat
     assert refusal(Actor("agent", None, other), "plan") == (
         "lead-2 isn't the lead: the lead conversation is lead-1 (conversation conv-1)")

@@ -15,12 +15,19 @@ on this station only, and its final message is stored as the brief (``handover_r
 is estimated first (``handover_estimate``): the transcript's context written to the cache once, at its model's 1-hour
 write price.
 
-**The start line** (``start_line``): ``claude --plugin-dir <plugin> --append-system-prompt '<instructions>'
-'/jira-sdlc:lead <code>`` + newline + ``<the predecessor's recap>'``, every argument shell-quoted here (single quotes,
+**The brief's budget** (``BRIEF_MAX``, JSW-59): a brief over it is refused when it is written (``_brief``: 400, the
+budget and its size said), so ``/jira-sdlc:handover``, which states the budget, writes it to fit; a late handover run's
+final message over it isn't stored (its outcome ``brief_too_long``, the reason on its run's payload), never clipped.
+
+**The start line** (``start_line``, JSW-59): ``claude --plugin-dir <plugin> --append-system-prompt '<instructions>'
+'/jira-sdlc:lead <code>`` + newline + ``<the predecessor's brief>'``, every argument shell-quoted here (single quotes,
 each ``'`` as ``'\\''``), so the user sees exactly what goes into the session and the shell hands each one over byte for
-byte. The predecessor (``predecessor``) is the live lead when the code is made, else the latest ended one; none → no
-recap, and the line says nothing of it. The recap is ``core.recap.for_line``'s, capped; the lead keeps what it got
-(``start_recap``, ``recap_of``) and reads it again from the app after its login.
+byte. The brief goes after the command, as the skill's arguments, never in the system prompt; no recap rides the line
+(``jsw recap`` reads one on demand). The predecessor (``predecessor``) is the live lead when the code is made, else the
+latest that started; none → nothing follows the code. **The gate** (``starting_with``): while the predecessor has no
+brief, no code is made unless the user chose to start without it (``{"without_brief": true}``), and then the line says
+so in one line, with where its facts are. The lead keeps what it started with (``brief_of``, ``start_brief``,
+``without_brief``); ``whoami`` says when that brief was rewritten since (``brief_state``).
 """
 
 from __future__ import annotations
@@ -36,7 +43,9 @@ from .models import AgentSession, Conversation, LeadHandover, LeadInstructions, 
 LEAD_SKILL = "/jira-sdlc:lead"
 HANDOVER_SKILL = "/jira-sdlc:handover"
 INSTRUCTIONS_MAX = 32_000
-BRIEF_MAX = 32_000
+# The brief's budget, in characters (JSW-59): it rides every new lead's first message, so a lead pays it at its start
+# and reads it from the cache on every turn after. A typical brief is ~1.5k tokens; the largest good one was ~6 KB.
+BRIEF_MAX = 8_000
 
 
 class LeadRefused(ValueError):
@@ -123,9 +132,25 @@ def _brief(text) -> str:
     if not isinstance(text, str) or not text.strip():
         raise LeadRefused('body must be {"text": "<the brief>"}, not empty')
     text = text.replace("\r\n", "\n").strip()
-    if len(text) > BRIEF_MAX:
-        raise LeadRefused(f"the brief is longer than {BRIEF_MAX} characters: it is a brief, the recap holds the facts")
+    if (why := over_budget(text)):
+        raise LeadRefused(why)
+    if "\x00" in text:
+        raise LeadRefused("the brief can't hold a NUL character: no shell argument can")
     return text
+
+
+def late_text(report: str | None) -> str:
+    """A late handover run's final message as its brief would be: NUL characters dropped (no shell argument, and so no
+    start line, can carry one, and no reader sees one: never a reason to lose a brief the run was paid for), trimmed."""
+    return (report or "").replace("\x00", "").strip()
+
+
+def over_budget(text: str) -> str:
+    """Why ``text`` can't be a brief for its size, or ``""``: it is over ``BRIEF_MAX``."""
+    if len(text) <= BRIEF_MAX:
+        return ""
+    return (f"the brief is {len(text):,} characters, over its budget of {BRIEF_MAX:,}: it rides the next lead's start "
+            "line, so keep what only the conversation holds and point at the rest (jsw recap has the facts)")
 
 
 def write_handover(session: AgentSession | None, data, *, by: str) -> LeadHandover:
@@ -152,7 +177,7 @@ def write_handover(session: AgentSession | None, data, *, by: str) -> LeadHandov
 
 
 def predecessor(now=None) -> AgentSession | None:
-    """Whose recap a new lead starts with: the live lead, else the latest that started (ended since)."""
+    """Whose brief a new lead starts with: the live lead, else the latest that started (ended since)."""
     from .agents import live_lead
 
     lead = live_lead(now)
@@ -162,29 +187,84 @@ def predecessor(now=None) -> AgentSession | None:
             .order_by("-exchanged_at", "-pk").first())
 
 
-def start_line(code: str, *, instructions: LeadInstructions | None, recap: str = "") -> str:
-    """The whole line, every argument quoted for a POSIX shell."""
+def without_line(before: AgentSession) -> str:
+    """What the line says in place of a brief the user chose to start without."""
+    return (f"The user chose to start without {before.label}'s handover brief: it has none. Its facts: "
+            f"`jsw recap --session {before.pk}`.")
+
+
+def brief_text(brief: LeadHandover) -> str:
+    """A brief as the line carries it: a header naming whose and which version, then its text."""
+    return f"Handover brief of {brief.session.label} (v{brief.version}, {brief.get_how_display()}):\n\n{brief.text}"
+
+
+def start_line(code: str, *, instructions: LeadInstructions | None, after: str = "") -> str:
+    """The whole line, every argument quoted for a POSIX shell; ``after`` what follows the code on its own lines (the
+    brief, or the line saying it was started without one)."""
     from django.conf import settings
 
     parts = ["claude", "--plugin-dir", sh_quote(str(settings.JSW_PLUGIN_ROOT))]
     if instructions is not None and instructions.text.strip():
         parts += ["--append-system-prompt", sh_quote(instructions.text)]
-    first = f"{LEAD_SKILL} {code}" + (f"\n{recap.rstrip()}" if recap.strip() else "")
+    first = f"{LEAD_SKILL} {code}" + (f"\n{after.rstrip()}" if after.strip() else "")
     parts.append(sh_quote(first))
     return " ".join(parts)
 
 
-def starting_with() -> dict:
-    """What a new lead starts with, kept on its row as its code is made (``AgentSession`` fields): the instructions'
-    current version and its predecessor's recap, capped for the line."""
+def starting_with(data: dict) -> dict:
+    """What a new lead starts with, kept on its row as its code is made (``AgentSession`` fields), inside the caller's
+    transaction: the instructions' current version, its predecessor and that one's latest brief. **The gate**: a
+    predecessor with no brief refuses the code (409) unless ``data`` says ``without_brief: true``; with a brief there
+    is nothing to choose, and the brief goes on the line."""
+    without = data.get("without_brief", False)
+    if not isinstance(without, bool):
+        raise LeadRefused("without_brief is true or false")
     before = predecessor()
-    text, cut = recaps.for_line(before) if before is not None else ("", "")
-    return {"instructions": current_instructions(), "recap_of": before, "start_recap": text,
-            "start_recap_cut": cut[:500]}
+    brief = latest_handover(before) if before is not None else None
+    if before is not None and brief is None and not without:
+        how = ("run /jira-sdlc:handover in it" if before.revoked_at is None else
+               "it has ended: make it from its conversation (a late handover)")
+        raise LeadRefused(f"{before.label} has no handover brief yet: {how}, or start without it "
+                          '({"without_brief": true})', 409)
+    return {"instructions": current_instructions(), "brief_of": before, "start_brief": brief,
+            "without_brief": before is not None and brief is None}
 
 
 def line_for(session: AgentSession, code: str) -> str:
-    return start_line(code, instructions=session.instructions, recap=session.start_recap)
+    """The line ``session`` was made with: the brief it started with, read from its version (the latest when the code
+    was made), or the line saying it started without one."""
+    after = (brief_text(session.start_brief) if session.start_brief_id else
+             without_line(session.brief_of) if session.without_brief and session.brief_of_id else "")
+    return start_line(code, instructions=session.instructions, after=after)
+
+
+def brief_state(session: AgentSession) -> dict:
+    """What ``whoami`` says of the brief a lead started with: ``{of, started, current, moved, without}``; ``moved``:
+    its predecessor's brief was (re)written after the line was built, so the lead reads it again (``jsw lead brief``)."""
+    before = session.brief_of
+    latest = latest_handover(before) if before is not None else None
+    started = session.start_brief.version if session.start_brief_id else None
+    current = latest.version if latest is not None else None
+    return {"of": {"id": before.pk, "label": before.label} if before is not None else None, "started": started,
+            "current": current, "moved": current != started, "without": session.without_brief}
+
+
+def brief_payload(lead: AgentSession, version=None) -> dict:
+    """``GET agent/lead/<id>/brief/``: a lead's brief (its latest, or ``version``) and its versions, never the recap.
+    ``LeadRefused`` 404 when it has none (or not that version)."""
+    rows = list(lead.handovers.order_by("-version"))
+    if version not in (None, ""):
+        try:
+            version = int(version)
+        except (TypeError, ValueError):
+            raise LeadRefused("version is a number") from None
+    row = next((h for h in rows if version in (None, "") or h.version == version), None)
+    if row is None:
+        raise LeadRefused(f"{lead.label} has no handover brief" + (f" v{version}" if version not in (None, "") else ""),
+                          404)
+    return {"lead": {"id": lead.pk, "label": lead.label}, **handover_payload(row), "chars": len(row.text),
+            "budget": BRIEF_MAX, "versions": [{"version": h.version, "how": h.how, "by": h.by, "at": h.created,
+                                               "chars": len(h.text)} for h in rows]}
 
 
 # --- the late handover ---------------------------------------------------------------------------------------------
@@ -270,15 +350,18 @@ def queue_handover_run(session: AgentSession, *, by: str) -> Run:
 
 
 def handover_run_ended(run: Run) -> None:
-    """A handover run's end: its final message, when it ended done with one, is its lead's brief (``late``), recorded
-    as the app's, saying who asked."""
-    if run.kind != "handover" or run.lead_id is None or run.status != "done" or not (run.report or "").strip():
+    """A handover run's end: its final message, when it ended done with one under the budget, is its lead's brief
+    (``late``), recorded as the app's, saying who asked: ``late_text`` (a NUL character dropped). Over the budget it
+    isn't stored, never clipped: the run's outcome is ``brief_too_long`` (``setup_runs``), and its payload says why
+    (``handover_run_payload``)."""
+    text = late_text(run.report)
+    if run.kind != "handover" or run.lead_id is None or run.status != "done" or not text or over_budget(text):
         return
     with transaction.atomic():
         session = AgentSession.objects.select_for_update().get(pk=run.lead_id)
         if latest_handover(session) is not None:  # the lead wrote its own meanwhile: that one stands
             return
-        _store(session, _brief(run.report[:BRIEF_MAX]), how="late", by=f"run {run.pk}, asked by {run.requested_by}",
+        _store(session, _brief(text), how="late", by=f"run {run.pk}, asked by {run.requested_by}",
                run=run)
 
 
@@ -289,5 +372,7 @@ def handover_run_payload(run: Run | None) -> dict | None:
         return None
     return {"id": run.pk, "status": run.status, "outcome": run.outcome, "by": run.requested_by, "created": run.created,
             "finished": run.finished, "cost_usd": own_cost(run), "error": run.error, "session_id": run.session_id,
-            "project": run.project.slug}
+            "project": run.project.slug,
+            # Why its final message wasn't stored as the brief (JSW-59: over the budget), or "".
+            "refused": over_budget(late_text(run.report)) if run.outcome == "brief_too_long" else ""}
 

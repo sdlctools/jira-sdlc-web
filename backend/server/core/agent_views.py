@@ -8,12 +8,13 @@
 | ``POST agent/exchange/`` ``{code}``, the header ``X-Jsw-Conversation: <id>`` | anyone | trade a start code for the bearer token: 201 ``{token, session}``, the session bound to that conversation (to none without the header; a lead's code needs it, and its exchange hands the lead over); 403 when the code is used, expired or unknown |
 | ``GET agent/me/`` | anyone | who the request is, as ``core.actors`` sees it: ``{kind, name, session?}``; a lead's ``session.away`` is its away grant as it stands now (``on``, ``until``, ``ended``, ``boxes``, ``in_force``) |
 | ``GET agent/lead/`` | staff | the Lead view: the live lead conversation, the ones waiting for their code, the past ones, away mode's boxes |
-| ``POST agent/lead/`` ``{label?}`` | staff | a new lead conversation: 201 with the session, its ``code`` and the ``command`` to start it with, shown once. It ends nobody until its code is exchanged |
+| ``POST agent/lead/`` ``{label?, without_brief?}`` | staff | a new lead conversation: 201 with the session, its ``code`` and the ``command`` to start it with (the predecessor's latest brief after the code), shown once. It ends nobody until its code is exchanged. 409 while the predecessor has no brief, unless ``without_brief`` is true (JSW-59) |
 | ``PUT agent/lead/away/`` ``{on?, boxes?, until?}`` | staff | set the live lead's away grant; 409 with no live lead |
-| ``GET agent/lead/<id>/`` | staff | one lead: its row, every version of its brief, the recap its start line carried (JSW-56) |
+| ``GET agent/lead/<id>/`` | staff | one lead: its row, every version of its brief, the brief its start line carried (JSW-59) |
+| ``GET agent/lead/<id>/brief/`` ``?version=N`` | anyone (read) | its brief alone, the latest or that version: ``{lead, version, text, how, by, at, run, chars, budget, versions}`` (``jsw lead brief``); 404 when it has none |
 | ``GET agent/lead/instructions/`` | anyone | the standing instructions: ``{version, text, by, at, versions}`` (``jsw lead instructions``) |
 | ``PUT agent/lead/instructions/`` ``{text}`` | staff | a new version of them; 409 when the text is the current one |
-| ``PUT agent/lead/handover/`` ``{text}`` | the live lead | its own handover brief, a new version (``jsw lead handover``); anybody else 403 |
+| ``PUT agent/lead/handover/`` ``{text}`` | the live lead | its own handover brief, a new version (``jsw lead handover``); anybody else 403; 400 over the budget (``lead_start.BRIEF_MAX``, 8,000 characters) |
 | ``GET agent/lead/<id>/handover-run/`` | staff | what a late handover would cost: ``{available, reason, context, model, cost_usd, …}`` |
 | ``POST agent/lead/<id>/handover-run/`` | staff | queue it: a ``handover`` run forking that lead's conversation (201 with the run); 409 when it has a brief, one is under way, or its transcript isn't here |
 | ``GET recap/`` ``?since&until&session&conversation&issue&project&as=markdown`` | anyone (read) | the recap of a window, scripted (``core.recap``): JSON, or ``{markdown}`` |
@@ -151,13 +152,14 @@ def _lead_refused(exc: lead_start.LeadRefused) -> Response:
 
 
 def _lead_or_404(session_id: int) -> AgentSession:
-    return get_object_or_404(AgentSession.objects.select_related("user", "recap_of", "instructions"), pk=session_id,
+    return get_object_or_404(AgentSession.objects.select_related("user", "brief_of", "start_brief", "start_brief__session",
+                                                                 "instructions"), pk=session_id,
                              role="lead")
 
 
 @extend_schema_view(get=JSON)
 class LeadDetailView(APIView):
-    """One lead conversation (JSW-56): its briefs and the recap it started with."""
+    """One lead conversation (JSW-56): its briefs and the brief it started with (JSW-59)."""
 
     authentication_classes = AUTH
 
@@ -165,6 +167,20 @@ class LeadDetailView(APIView):
         if (refused := actor_allows(request, "settings")) is not None:
             return refused
         return Response(agents.lead_detail(_lead_or_404(session_id)))
+
+
+@extend_schema_view(get=JSON)
+class LeadBriefView(APIView):
+    """A lead's handover brief alone (JSW-59, ``jsw lead brief``): read scope, anyone (the next lead, after its brief
+    moved or a compaction); ``?version=N`` an older one. Never the recap: that is ``GET recap/``."""
+
+    authentication_classes = AUTH
+
+    def get(self, request, session_id):
+        try:
+            return Response(lead_start.brief_payload(_lead_or_404(session_id), request.query_params.get("version")))
+        except lead_start.LeadRefused as exc:
+            return _lead_refused(exc)
 
 
 @extend_schema_view(get=JSON, put=JSON)
