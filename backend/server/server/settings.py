@@ -138,10 +138,6 @@ _WORKSPACE_PLUGIN = REPO_DIR.parent / "jira-sdlc-plugin" / "plugins" / "jira-sdl
 JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
     "JSW_PLUGIN_ROOT",
     str(_WORKSPACE_PLUGIN) if _WORKSPACE_PLUGIN.is_dir() else "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
-# The lead's standing instructions (interim, until the Lead view holds them: backlog item 71): a file the Lead view's
-# start line adds to the conversation's system prompt when it exists. In the workspace, its docs/lead-instructions.md.
-JSW_LEAD_INSTRUCTIONS = Path(os.path.expanduser(os.environ.get(
-    "JSW_LEAD_INSTRUCTIONS", str(REPO_DIR.parent / "docs" / "lead-instructions.md"))))
 JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
 # The Claude Code CLI setup runs launch (core/setup_runs.py), headless: `claude -p`.
 JSW_CLAUDE_BIN = os.environ.get("JSW_CLAUDE_BIN", "claude")

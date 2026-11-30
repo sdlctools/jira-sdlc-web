@@ -464,6 +464,11 @@ ALLOWED = {
     ("post", "AgentExchangeView.post"): "trades a start code for a token: a row in the instance's own database",
     ("post", "LeadView.post"): "makes a lead conversation (JSW-55): a row in the instance's own database",
     ("put", "LeadAwayView.put"): "sets the lead's away grant (JSW-55): a row in the instance's own database",
+    ("put", "LeadInstructionsView.put"): "a new version of the lead's instructions (JSW-56): a row in the instance's own "
+                                         "database",
+    ("put", "LeadHandoverView.put"): "the lead's handover brief (JSW-56): a row in the instance's own database",
+    ("post", "LeadHandoverRunView.post"): "queues a handover run (JSW-56): setup_runs._queue_handover refuses a "
+                                          "checkout that isn't the instance's own (instance_guard.path_refusal)",
     # The hub's stations (JSW-45): on an instance its own registry, the token files in its home's stations/
     # (core.stations.stations_dir), never the main app's; the calls to a station are reads with its own token.
     ("post", "StationsView.post"): "adds a station: a row in the instance's own database, a token file in its home",

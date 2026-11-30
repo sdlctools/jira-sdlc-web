@@ -43,6 +43,10 @@ session's ``qa/`` folder) to its note; its marker gives ``outcome``, and its end
 reviewer run's does. A reviewer run under "QA required" waits for it (``qa.review_refusal``), and its note gains
 ``qa-report=`` when a QA report covers the head it reviews (``qa.report_line``).
 
+**A handover run** (JSW-56, ``core.lead_start``): ``/jira-sdlc:handover mode=late`` in a fork of an ended lead's
+conversation (``--resume <its id> --fork-session --session-id <ours>``), where that conversation ran, holding no checkout
+and waiting for none; it reads only (``HANDOVER_TOOLS``), and its final message is stored as that lead's brief.
+
 **The end**: the result event's text ends with the skill's marker line, which gives ``outcome``
 and the PR's URL. ``done`` = the process ended on its own with a result; ``failed`` = an exit
 code, a timeout or no result, or anything that went wrong after the claim; ``cancelled`` = the
@@ -82,7 +86,7 @@ from .resolutions import is_resolver, resolver_marker
 
 COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor",
             "assigner": "/jira-sdlc:jira-task-assigner", "reviewer": "/jira-sdlc:jira-task-reviewer",
-            "qa": "/jira-sdlc:jira-task-qa"}
+            "qa": "/jira-sdlc:jira-task-qa", "handover": "/jira-sdlc:handover"}
 # The Setup tab's steps; the executor's runs belong to an issue's worktree (slice 6a).
 SETUP_KINDS = ("survey", "stack")
 # The kinds that work in the main checkout (pull the base branch, cut worktrees): one at a time per project.
@@ -92,7 +96,12 @@ WORKTREE_KINDS = ("executor", "reviewer", "qa")
 # Of those, the ones whose order decides what an approval covers: a QA run after it (it never pushes) changes nothing.
 CHANGE_KINDS = ("executor", "reviewer")
 TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120),
-            "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60), "qa": timedelta(minutes=45)}
+            "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60), "qa": timedelta(minutes=45),
+            "handover": timedelta(minutes=20)}
+# A handover run (JSW-56, ``core.lead_start``): an ended lead's conversation forked where it ran, holding no checkout.
+# It writes nothing and runs nothing: it reads, and its final message is the brief.
+HANDOVER_TOOLS = ["Read", "Grep", "Glob"]
+HANDOVER_DISALLOWED = ["Bash", "Edit", "Write", "NotebookEdit"]
 ALLOWED_TOOLS = list(tool_rules.FIXED)  # every run's; a project adds rules after them (JSW-38)
 HEARTBEAT_S = liveness.HEARTBEAT_S
 LIVE = liveness.LIVE
@@ -189,7 +198,7 @@ def note_held(run_ids: list[int]) -> int:
 
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
               instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
-              for_landing: bool = False) -> Run:
+              for_landing: bool = False, lead=None, checkout: str = "", model: str = "") -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else the project's default for its role,
@@ -197,9 +206,13 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     resolution's review (JSW-33), the one review the pause lets start; with ``revises``, the resolution whose resolver or
     review run that was, which this run takes over (a resume after the usage limit, JSW-47). ``not_before``: a queued
     row not started before then; ``limit_resume``: the run resumes one stopped on the usage limit (JSW-47).
-    ``for_landing``: a reviewer run a landing queues for its landing PR, which "QA required" doesn't hold (JSW-51)."""
+    ``for_landing``: a reviewer run a landing queues for its landing PR, which "QA required" doesn't hold (JSW-51).
+    A ``handover`` run (JSW-56, ``core.lead_start.queue_handover_run``): ``lead`` the lead whose conversation it forks,
+    ``checkout`` where that conversation ran, ``model`` its model; it holds no checkout and waits for none."""
     if kind not in COMMANDS:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
+    if kind == "handover":
+        return _queue_handover(project, by=by, lead=lead, checkout=checkout, model=model)
     in_worktree = kind in WORKTREE_KINDS
     # An instance runs a skill only in its own worktree (or a checkout under its home), never the assigner (JSW-29).
     if kind == "assigner":
@@ -278,6 +291,27 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
                                          "key": run.issue_key, "profile": chosen.name if chosen else None,
                                          **({"not_before": not_before.isoformat()} if not_before else {}),
                                          **({"resume": True} if limit_resume else {})})
+    return run
+
+
+def _queue_handover(project: Project, *, by: str, lead, checkout: str, model: str) -> Run:
+    if lead is None or not lead.conversation_id:
+        raise RunRefused("a handover run forks a lead conversation, and none is named")
+    instance_guard.check(instance_guard.path_refusal(checkout, "conversation's checkout"))
+    if not checkout or not os.path.isdir(checkout):
+        raise RunRefused(f"the lead conversation ran in {checkout or 'an unknown folder'}, which isn't on this station")
+    with transaction.atomic():
+        # The lead's row is the lock (JSW-56): two clicks at once queue one run, the second is refused here.
+        from .models import AgentSession
+
+        AgentSession.objects.select_for_update().filter(pk=lead.pk).first()
+        if (busy := lead.handover_runs.filter(status__in=LIVE).first()) is not None:
+            raise RunRefused(f"a handover run for {lead.label} is {busy.status} already (run {busy.pk})")
+        run = Run.objects.create(
+            project=project, kind="handover", requested_by=by[:40], checkout_path=checkout, lead=lead, model=model,
+            allowed_tools=[{"rule": rule, "source": "fixed", "id": None} for rule in HANDOVER_TOOLS])
+        emit(event(run, "queued"), run, {"kind": "handover", "by": by, "revises": None, "key": "", "profile": None,
+                                         "lead": lead.label, "conversation": lead.conversation_id})
     return run
 
 
@@ -398,8 +432,11 @@ PERMIT_TOOL = "mcp__jsw__permit"
 
 
 def command(run: Run, mcp_config: Path) -> list[str]:
-    # A revision resumes its run's session under the same id; a new run gets the id we chose.
-    session = ["--resume", run.session_id] if run.revises_id else ["--session-id", run.session_id]
+    # A revision resumes its run's session under the same id; a new run gets the id we chose; a handover run forks its
+    # lead's conversation into a new one, under the id we chose (JSW-56), so the old one stays as it was.
+    session = (["--resume", run.lead.conversation_id, "--fork-session", "--session-id", run.session_id]
+               if run.kind == "handover" else
+               ["--resume", run.session_id] if run.revises_id else ["--session-id", run.session_id])
     return [
         settings.JSW_CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose",
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
@@ -407,7 +444,8 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         "--permission-mode", "default",
         # A QA run: Claude in Chrome (JSW-51), and never an edit.
         *(["--chrome"] if run.kind == "qa" else []),
-        "--disallowedTools", "NotebookEdit", *(["Edit"] if run.kind == "qa" else []),
+        "--disallowedTools", *(HANDOVER_DISALLOWED if run.kind == "handover" else
+                               ["NotebookEdit", *(["Edit"] if run.kind == "qa" else [])]),
         "--mcp-config", str(mcp_config), "--strict-mcp-config",
         "--permission-prompt-tool", PERMIT_TOOL,
         # Its worker profile's, as recorded when it was queued (JSW-20); none = the CLI's default.
@@ -443,6 +481,8 @@ def prompt(run: Run) -> str:
             return QA_PROMPT.format(note=run.note)
         return REVISION_PROMPT.format(note=run.note, ending=REVISION_ENDING[run.kind])
     text = COMMANDS[run.kind]
+    if run.kind == "handover":  # late: no jsw write (the fork is no lead), its final message is the brief (JSW-56)
+        return f"{text} mode=late\n"
     if run.kind == "qa":  # where its evidence goes: its own run's folder (JSW-51)
         from .qa import evidence_dir
 
@@ -631,6 +671,9 @@ def _run_claimed(run: Run, token: str) -> dict:
         # message may come after it, when the human answered its offer to move the issue to Done).
         marker, outcome, pr_url = review_verdict(run, text)
         heads = reviewed_heads(run)  # what its verdict covers: each repo's branch tip as it ended (JSW-33)
+    elif run.kind == "handover":
+        # Its final message is the brief (JSW-56): stored on its lead after the row is saved.
+        marker, outcome, pr_url = "", "written" if text.strip() else "not_written", ""
     elif run.kind == "assigner":
         # Its report's first line is the marker; of the issues it names, after_run keeps the ones it made.
         marker, outcome, pr_url = assignment_of(text), "", ""
@@ -677,6 +720,10 @@ def _run_claimed(run: Run, token: str) -> dict:
                 "resets_at": run.limit_resets_at.isoformat() if run.limit_resets_at else None})
     if run.kind in (*WORKTREE_KINDS, "assigner"):
         after_run(run)
+    elif run.kind == "handover":
+        from .lead_start import handover_run_ended
+
+        handover_run_ended(run)
     return {"run": run.pk, "status": run.status, "outcome": run.outcome, "marker": run.marker}
 
 

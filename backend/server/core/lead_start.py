@@ -1,0 +1,293 @@
+"""How a lead conversation starts and hands over (JSW-56): the standing instructions, the handover brief, the start line.
+
+**The standing instructions** (``LeadInstructions``): the user's working rules for the lead, a text in Settings → Lead,
+versioned (``save_instructions``: each save a new version, who and when; staff only). The start line carries the
+current one in ``--append-system-prompt``, so it survives a compaction or a ``/clear``; each lead records the version
+it started with (``AgentSession.instructions``), and ``whoami`` says when it moved since (``instructions_state``), for
+the lead to read it again (``jsw lead instructions``). Routes stay in ``docs/agent-operations.md``: the text points at
+it.
+
+**The handover brief** (``LeadHandover``): what only the whole conversation holds, written into the app by the
+outgoing lead (``/jira-sdlc:handover`` → ``jsw lead handover``, ``write_handover``: the live lead's own token only),
+versioned. A lead that ended without one can still get it later (``queue_handover_run``): a ``handover`` run forks its
+conversation headless (``claude --resume <id> --fork-session -p "/jira-sdlc:handover"``) where that conversation ran,
+on this station only, and its final message is stored as the brief (``handover_run_ended``, ``how`` ``late``). Its cost
+is estimated first (``handover_estimate``): the transcript's context written to the cache once, at its model's 1-hour
+write price.
+
+**The start line** (``start_line``): ``claude --plugin-dir <plugin> --append-system-prompt '<instructions>'
+'/jira-sdlc:lead <code>`` + newline + ``<the predecessor's recap>'``, every argument shell-quoted here (single quotes,
+each ``'`` as ``'\\''``), so the user sees exactly what goes into the session and the shell hands each one over byte for
+byte. The predecessor (``predecessor``) is the live lead when the code is made, else the latest ended one; none → no
+recap, and the line says nothing of it. The recap is ``core.recap.for_line``'s, capped; the lead keeps what it got
+(``start_recap``, ``recap_of``) and reads it again from the app after its login.
+"""
+
+from __future__ import annotations
+
+from django.db import transaction
+from django.db.models import Max
+
+from . import recap as recaps
+from .events import emit
+from .models import AgentSession, Conversation, LeadHandover, LeadInstructions, Run
+
+# The skills' names are the contract (the workspace's AGENTS.md): the line runs the first, a handover run the second.
+LEAD_SKILL = "/jira-sdlc:lead"
+HANDOVER_SKILL = "/jira-sdlc:handover"
+INSTRUCTIONS_MAX = 32_000
+BRIEF_MAX = 32_000
+
+
+class LeadRefused(ValueError):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def sh_quote(text: str) -> str:
+    """``text`` as one shell word: single quotes, each ``'`` as ``'\\''``, newlines and everything else kept."""
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+# --- the standing instructions -------------------------------------------------------------------------------------
+
+
+def current_instructions() -> LeadInstructions | None:
+    return LeadInstructions.objects.order_by("-version").first()
+
+
+def instructions_payload(row: LeadInstructions | None, *, history: bool = False) -> dict:
+    out = {"version": row.version if row else None, "text": row.text if row else "", "by": row.by if row else "",
+           "at": row.created if row else None}
+    if history:
+        out["versions"] = [{"version": v.version, "by": v.by, "at": v.created, "chars": len(v.text)}
+                           for v in LeadInstructions.objects.order_by("-version")[:50]]
+    return out
+
+
+def save_instructions(data, *, by: str) -> LeadInstructions:
+    """A new version of the instructions (``{text}``); the caller checked it is the user. The same text again is no new
+    version (409)."""
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str):
+        raise LeadRefused('body must be {"text": "<the instructions>"}')
+    text = text.replace("\r\n", "\n").strip("\n")
+    if len(text) > INSTRUCTIONS_MAX:
+        raise LeadRefused(f"the instructions are longer than {INSTRUCTIONS_MAX} characters: the start line carries them")
+    if "\x00" in text:
+        raise LeadRefused("the instructions can't hold a NUL character: no shell argument can")
+    with transaction.atomic():
+        LeadInstructions.objects.select_for_update().order_by("-version").first()
+        latest = current_instructions()
+        if latest is not None and latest.text == text:
+            raise LeadRefused(f"that is version {latest.version} already", 409)
+        row = LeadInstructions.objects.create(version=(latest.version if latest else 0) + 1, text=text, by=by[:60])
+        emit("agent.lead_instructions_changed", row, {"version": row.version, "by": by, "chars": len(text),
+                                                       "previous": latest.version if latest else None})
+    return row
+
+
+def instructions_state(session: AgentSession) -> dict:
+    """What ``whoami`` says a lead started with and what is current: ``{started, current, moved}``."""
+    latest = current_instructions()
+    started = session.instructions.version if session.instructions_id else None
+    current = latest.version if latest else None
+    return {"started": started, "current": current, "moved": current != started}
+
+
+# --- the handover brief --------------------------------------------------------------------------------------------
+
+
+def latest_handover(session: AgentSession) -> LeadHandover | None:
+    return session.handovers.order_by("-version").first()
+
+
+def handover_payload(row: LeadHandover | None) -> dict | None:
+    if row is None:
+        return None
+    return {"version": row.version, "text": row.text, "how": row.how, "by": row.by, "at": row.created,
+            "run": row.run_id}
+
+
+def _store(session: AgentSession, text: str, *, how: str, by: str, run: Run | None = None) -> LeadHandover:
+    """A new version of ``session``'s brief, and its event; inside the caller's transaction."""
+    version = (session.handovers.aggregate(m=Max("version"))["m"] or 0) + 1
+    row = LeadHandover.objects.create(session=session, version=version, text=text, how=how, by=by[:60], run=run)
+    emit("agent.handover_written", session, {"label": session.label, "version": version, "how": how, "by": by,
+                                             "chars": len(text), "run": run.pk if run else None})
+    return row
+
+
+def _brief(text) -> str:
+    if not isinstance(text, str) or not text.strip():
+        raise LeadRefused('body must be {"text": "<the brief>"}, not empty')
+    text = text.replace("\r\n", "\n").strip()
+    if len(text) > BRIEF_MAX:
+        raise LeadRefused(f"the brief is longer than {BRIEF_MAX} characters: it is a brief, the recap holds the facts")
+    return text
+
+
+def write_handover(session: AgentSession | None, data, *, by: str) -> LeadHandover:
+    """The live lead writes its own brief (``{text}``). ``session``: the caller's agent session; anybody else, the user
+    included, is refused: a brief is what that conversation holds."""
+    from .agents import live_lead
+
+    if session is None:
+        raise LeadRefused("a handover is written by the live lead conversation (/jira-sdlc:handover in it), not by the "
+                          "user's session: for a lead that ended without one, the Lead view makes it from its "
+                          "conversation", 403)
+    if session.role != "lead":
+        raise LeadRefused(f"{session.label} is a {session.role}: a handover is the lead conversation's", 403)
+    text = _brief(data.get("text") if isinstance(data, dict) else None)
+    with transaction.atomic():
+        lead = live_lead()
+        if lead is None or lead.pk != session.pk:
+            raise LeadRefused(f"{session.label} isn't the live lead conversation: only the live lead writes its handover",
+                              403)
+        return _store(session, text, how="lead", by=by)
+
+
+# --- the start line ------------------------------------------------------------------------------------------------
+
+
+def predecessor(now=None) -> AgentSession | None:
+    """Whose recap a new lead starts with: the live lead, else the latest that started (ended since)."""
+    from .agents import live_lead
+
+    lead = live_lead(now)
+    if lead is not None:
+        return lead
+    return (AgentSession.objects.select_related("user").filter(role="lead", exchanged_at__isnull=False)
+            .order_by("-exchanged_at", "-pk").first())
+
+
+def start_line(code: str, *, instructions: LeadInstructions | None, recap: str = "") -> str:
+    """The whole line, every argument quoted for a POSIX shell."""
+    from django.conf import settings
+
+    parts = ["claude", "--plugin-dir", sh_quote(str(settings.JSW_PLUGIN_ROOT))]
+    if instructions is not None and instructions.text.strip():
+        parts += ["--append-system-prompt", sh_quote(instructions.text)]
+    first = f"{LEAD_SKILL} {code}" + (f"\n{recap.rstrip()}" if recap.strip() else "")
+    parts.append(sh_quote(first))
+    return " ".join(parts)
+
+
+def starting_with() -> dict:
+    """What a new lead starts with, kept on its row as its code is made (``AgentSession`` fields): the instructions'
+    current version and its predecessor's recap, capped for the line."""
+    before = predecessor()
+    text, cut = recaps.for_line(before) if before is not None else ("", "")
+    return {"instructions": current_instructions(), "recap_of": before, "start_recap": text,
+            "start_recap_cut": cut[:500]}
+
+
+def line_for(session: AgentSession, code: str) -> str:
+    return start_line(code, instructions=session.instructions, recap=session.start_recap)
+
+
+# --- the late handover ---------------------------------------------------------------------------------------------
+
+
+def _conversation_of(session: AgentSession) -> tuple[Conversation | None, str]:
+    """``(its conversation's synced row, why it can't be resumed here)``."""
+    if not session.conversation_id:
+        return None, f"{session.label} never bound a conversation"
+    row = (Conversation.objects.select_related("project").filter(session_id=session.conversation_id)
+           .order_by("first_ts", "pk").first())
+    if row is None:
+        return None, (f"{session.label}'s conversation {session.conversation_id} isn't synced on this station: its "
+                      "handover can be made only where its transcript is (a hub can't start a run on a station yet)")
+    if recaps.transcript_path(session.conversation_id) is None:
+        return row, f"{session.label}'s transcript isn't on this station any more"
+    return row, ""
+
+
+def handover_estimate(session: AgentSession) -> dict:
+    """What a late handover would cost (``{available, reason, context, model, model_from, cost_usd, project, cwd}``):
+    the whole context written to the cache once (a cold resume), at the run's model's 1-hour write price, plus a
+    brief's output. The model is the conversation's own: the one it used, or, when it used several, the model of its
+    last turn (``model_from`` says which, in words). ``cost_usd`` null when unmeasured or unpriced."""
+    from .run_costs import price_of
+
+    row, reason = _conversation_of(session)
+    out = {"available": not reason, "reason": reason, "context": None, "model": "", "model_from": "", "cost_usd": None,
+           "project": row.project.slug if row else None, "cwd": ""}
+    if row is None:
+        return out
+    rows = list(Conversation.objects.filter(session_id=session.conversation_id))
+    path = recaps.transcript_path(session.conversation_id)
+    records = recaps.read_records(path) if path else []
+    out["model"], out["model_from"] = _model_of(rows, records)
+    out["context"] = max((r.last_turn_tokens for r in rows if r.last_turn_tokens), default=None)
+    price = price_of(out["model"]) if out["model"] else None
+    if price is not None and out["context"]:
+        out["cost_usd"] = round(out["context"] * float(price["cache_write_1h"]) / 1e6
+                                + 3_000 * float(price["output"]) / 1e6, 4)
+    out["cwd"] = recaps.cwd_of(records)
+    if not reason and not out["cwd"]:
+        out["available"], out["reason"] = False, f"{session.label}'s transcript doesn't say where it ran"
+    return out
+
+
+def _model_of(rows: list[Conversation], records: list[dict]) -> tuple[str, str]:
+    """``(model, where it came from)``: the one model the conversation used, else its last turn's of the several, else
+    none (the CLI's default)."""
+    used = sorted({m for r in rows for m in (r.models_used or [])})
+    if len(used) == 1:
+        return used[0], "the one model the conversation used"
+    last = next((str(rec["message"]["model"]) for rec in reversed(records)
+                 if rec.get("type") == "assistant" and not rec.get("isSidechain")
+                 and isinstance(rec.get("message"), dict) and rec["message"].get("model")
+                 and rec["message"]["model"] != "<synthetic>"), "")
+    if last:
+        return last, (f"the model of its last turn: it used {len(used)} ({', '.join(used)})" if len(used) > 1 else
+                      "the model of its last turn")
+    return "", "unknown: the transcript names no model, so the run takes the CLI's default"
+
+
+def queue_handover_run(session: AgentSession, *, by: str) -> Run:
+    """A ``handover`` run for a lead with no brief (``LeadRefused`` otherwise): it forks the lead's conversation where it
+    ran. The user's (the caller checked). A live lead is asked too: the fork leaves the conversation as it is."""
+    from .setup_runs import RunRefused, queue_run
+
+    if session.role != "lead":
+        raise LeadRefused(f"{session.label} isn't a lead conversation", 404)
+    if latest_handover(session) is not None:
+        raise LeadRefused(f"{session.label} has a handover already", 409)
+    if session.handover_runs.filter(status__in=recaps.LIVE).exists():
+        raise LeadRefused(f"a handover run for {session.label} is under way already", 409)
+    estimate = handover_estimate(session)
+    if not estimate["available"]:
+        raise LeadRefused(estimate["reason"], 409)
+    row, _ = _conversation_of(session)
+    try:
+        return queue_run(row.project, "handover", by=by, lead=session, checkout=estimate["cwd"],
+                         model=estimate["model"])
+    except RunRefused as exc:
+        raise LeadRefused(str(exc), 409) from None
+
+
+def handover_run_ended(run: Run) -> None:
+    """A handover run's end: its final message, when it ended done with one, is its lead's brief (``late``), recorded
+    as the app's, saying who asked."""
+    if run.kind != "handover" or run.lead_id is None or run.status != "done" or not (run.report or "").strip():
+        return
+    with transaction.atomic():
+        session = AgentSession.objects.select_for_update().get(pk=run.lead_id)
+        if latest_handover(session) is not None:  # the lead wrote its own meanwhile: that one stands
+            return
+        _store(session, _brief(run.report[:BRIEF_MAX]), how="late", by=f"run {run.pk}, asked by {run.requested_by}",
+               run=run)
+
+
+def handover_run_payload(run: Run | None) -> dict | None:
+    from .run_costs import own_cost
+
+    if run is None:
+        return None
+    return {"id": run.pk, "status": run.status, "outcome": run.outcome, "by": run.requested_by, "created": run.created,
+            "finished": run.finished, "cost_usd": own_cost(run), "error": run.error, "session_id": run.session_id,
+            "project": run.project.slug}
+

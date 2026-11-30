@@ -10,6 +10,13 @@
 | ``GET agent/lead/`` | staff | the Lead view: the live lead conversation, the ones waiting for their code, the past ones, away mode's boxes |
 | ``POST agent/lead/`` ``{label?}`` | staff | a new lead conversation: 201 with the session, its ``code`` and the ``command`` to start it with, shown once. It ends nobody until its code is exchanged |
 | ``PUT agent/lead/away/`` ``{on?, boxes?, until?}`` | staff | set the live lead's away grant; 409 with no live lead |
+| ``GET agent/lead/<id>/`` | staff | one lead: its row, every version of its brief, the recap its start line carried (JSW-56) |
+| ``GET agent/lead/instructions/`` | anyone | the standing instructions: ``{version, text, by, at, versions}`` (``jsw lead instructions``) |
+| ``PUT agent/lead/instructions/`` ``{text}`` | staff | a new version of them; 409 when the text is the current one |
+| ``PUT agent/lead/handover/`` ``{text}`` | the live lead | its own handover brief, a new version (``jsw lead handover``); anybody else 403 |
+| ``GET agent/lead/<id>/handover-run/`` | staff | what a late handover would cost: ``{available, reason, context, model, cost_usd, …}`` |
+| ``POST agent/lead/<id>/handover-run/`` | staff | queue it: a ``handover`` run forking that lead's conversation (201 with the run); 409 when it has a brief, one is under way, or its transcript isn't here |
+| ``GET recap/`` ``?since&until&session&conversation&issue&project&as=markdown`` | anyone (read) | the recap of a window, scripted (``core.recap``): JSON, or ``{markdown}`` |
 
 A refusal is ``{"error": reason}``. Neither a code nor a token is ever in a list, an event or a log line: each is in
 one answer only, the one that made it. A token sent from a conversation its session isn't bound to is a 401 on every
@@ -23,7 +30,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from . import agents
+from . import agents, lead_start, recap
 from .actors import AUTH, actor_allows, actor_name, actor_of
 from .auth_views import CsrfErrorMixin
 from .models import AgentSession
@@ -120,7 +127,7 @@ class LeadView(CsrfErrorMixin, APIView):
         except agents.AgentRefused as exc:
             return _refused(exc)
         return Response({"session": agents.payload(session), "code": code,
-                         "command": agents.lead_command(code)}, status=201)
+                         "command": lead_start.line_for(session, code)}, status=201)
 
 
 @extend_schema_view(put=JSON)
@@ -137,3 +144,101 @@ class LeadAwayView(CsrfErrorMixin, APIView):
         except agents.AgentRefused as exc:
             return _refused(exc)
         return Response(agents.lead_payload())
+
+
+def _lead_refused(exc: lead_start.LeadRefused) -> Response:
+    return Response({"error": str(exc)}, status=exc.status)
+
+
+def _lead_or_404(session_id: int) -> AgentSession:
+    return get_object_or_404(AgentSession.objects.select_related("user", "recap_of", "instructions"), pk=session_id,
+                             role="lead")
+
+
+@extend_schema_view(get=JSON)
+class LeadDetailView(APIView):
+    """One lead conversation (JSW-56): its briefs and the recap it started with."""
+
+    authentication_classes = AUTH
+
+    def get(self, request, session_id):
+        if (refused := actor_allows(request, "settings")) is not None:
+            return refused
+        return Response(agents.lead_detail(_lead_or_404(session_id)))
+
+
+@extend_schema_view(get=JSON, put=JSON)
+class LeadInstructionsView(CsrfErrorMixin, APIView):
+    """The standing instructions (JSW-56): anyone reads them (the lead, after its version moved); the user saves."""
+
+    authentication_classes = AUTH
+
+    def get(self, request):
+        return Response(lead_start.instructions_payload(lead_start.current_instructions(), history=True))
+
+    def put(self, request):
+        if (refused := actor_allows(request, "settings")) is not None:
+            return refused
+        try:
+            row = lead_start.save_instructions(request.data, by=actor_name(request))
+        except lead_start.LeadRefused as exc:
+            return _lead_refused(exc)
+        return Response(lead_start.instructions_payload(row, history=True))
+
+
+@extend_schema_view(put=JSON)
+class LeadHandoverView(CsrfErrorMixin, APIView):
+    """The live lead writes its handover brief (JSW-56, ``/jira-sdlc:handover``): its token only."""
+
+    authentication_classes = AUTH
+
+    def put(self, request):
+        actor = actor_of(request)
+        if actor.kind == "none":
+            return Response({"error": "a handover is written by the live lead conversation, with its token"}, status=403)
+        try:
+            row = lead_start.write_handover(actor.session, request.data, by=actor.name)
+        except lead_start.LeadRefused as exc:
+            return _lead_refused(exc)
+        return Response({"session": actor.session.label, "handover": lead_start.handover_payload(row)})
+
+
+@extend_schema_view(get=JSON, post=JSON)
+class LeadHandoverRunView(CsrfErrorMixin, APIView):
+    """A late handover (JSW-56): what it would cost, and the run that makes it from the lead's conversation."""
+
+    authentication_classes = AUTH
+
+    def get(self, request, session_id):
+        if (refused := actor_allows(request, "settings")) is not None:
+            return refused
+        return Response(lead_start.handover_estimate(_lead_or_404(session_id)))
+
+    def post(self, request, session_id):
+        if (refused := actor_allows(request, "settings")) is not None:
+            return refused
+        try:
+            run = lead_start.queue_handover_run(_lead_or_404(session_id), by=actor_name(request))
+        except lead_start.LeadRefused as exc:
+            return _lead_refused(exc)
+        return Response({"run": lead_start.handover_run_payload(run)}, status=201)
+
+
+@extend_schema_view(get=JSON)
+class RecapView(APIView):
+    """The recap of a window (JSW-56, ``core.recap``): scripted from the app's records, read scope."""
+
+    authentication_classes = AUTH
+
+    def get(self, request):
+        params = request.query_params
+        try:
+            found = recap.recap(params)
+        except recap.RecapRefused as exc:
+            return Response({"error": str(exc)}, status=exc.status)
+        # ``as``, not ``format``: DRF reads ``format`` as its renderer's name.
+        if params.get("as") == "markdown":
+            return Response({"markdown": recap.markdown(found)})
+        if params.get("as") not in (None, "", "json"):
+            return Response({"error": "as is json or markdown"}, status=400)
+        return Response(recap.as_json(found))

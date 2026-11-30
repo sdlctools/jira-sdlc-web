@@ -3,14 +3,12 @@
 
 from datetime import timedelta
 
-import shlex
-
 import pytest
 from django.contrib.auth.models import User
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import agents, asks, grants
+from core import agents, asks, grants, lead_start
 from core.actors import GRANTED, SCOPES, USER_ONLY, Actor, refusal
 from core.models import AgentSession, Event, Run
 from core.tests.test_asks import QUESTION
@@ -273,35 +271,13 @@ def test_a_question_card_on_a_run_without_an_issue_is_planning_or_the_users(proj
 # --- the lead conversation (JSW-55) ---------------------------------------------------------------------------------
 
 
-def test_the_start_line_names_the_apps_plugin_and_the_instructions_file_and_survives_a_shell(settings, tmp_path):
-    """Items 70/71: the installed plugin can predate the lead skill, so the line names the app's checkout; the
-    standing instructions, when the file exists, go to the system prompt. Paths with spaces and quotes stay one
-    argument each when a real shell parses the line."""
-    import subprocess
-
-    plugin = tmp_path / "it's a plugin"
-    plugin.mkdir()
-    settings.JSW_PLUGIN_ROOT = plugin
-    settings.JSW_LEAD_INSTRUCTIONS = tmp_path / "missing.md"
-    assert agents.lead_command("K7Q") == f"claude --plugin-dir {shlex.quote(str(plugin))} \"/jira-sdlc:lead K7Q\""
-    assert agents.lead_command().endswith('"/jira-sdlc:lead {code}"')
-    rules = tmp_path / "lead rules.md"
-    rules.write_text("- jsw first; a gap's \"Until then\" route, said out loud.\n- $HOME stays `literal`.\n")
-    settings.JSW_LEAD_INSTRUCTIONS = rules
-    line = agents.lead_command("K7Q")
-    # The shell runs `claude`; a stand-in prints each argument it gets, NUL-separated.
-    out = subprocess.run(["bash", "-c", "claude() { printf '%s\\0' \"$@\"; }; " + line],
-                         capture_output=True, text=True, check=True).stdout.split("\0")[:-1]
-    assert out == ["--plugin-dir", str(plugin), "--append-system-prompt", rules.read_text().rstrip("\n"),
-                   "/jira-sdlc:lead K7Q"]
-
-
 @pytest.mark.django_db
 def test_a_lead_conversation_is_made_in_the_lead_view_and_bound_to_its_conversation(staff):  # noqa: F811
     r = staff.post(LEAD, {}, format="json")
     assert r.status_code == 201, r.json()
     code, made = r.json()["code"], r.json()["session"]
-    assert r.json()["command"] == agents.lead_command(code) and r.json()["command"].endswith(f'"/jira-sdlc:lead {code}"')
+    assert r.json()["command"] == lead_start.line_for(AgentSession.objects.get(), code)
+    assert r.json()["command"].endswith(f"'/jira-sdlc:lead {code}'")  # no predecessor: no recap on the line
     assert (made["role"], made["state"], made["expires_at"], made["scopes"]) == (
         "lead", "waiting", None, list(agents.LEAD_SCOPES))
     assert tuple(agents.LEAD_SCOPES) == SCOPES
