@@ -63,7 +63,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .events import emit
-from .models import AgentSession, Job, Project, Run, Team
+from .models import Job, Project, Run
 
 log = logging.getLogger(__name__)
 
@@ -377,7 +377,6 @@ def _text(value, field: str, limit: int, *, required: bool = False) -> str:
 def start_job(project: Project, data, *, by: str, actor=None) -> Job:
     """A new job: ``{skill, args?, title?, drive?, team?, cwd?}``. ``fresh`` and ``continue`` start the plan step at
     once; ``terminal`` is the caller's conversation's (an agent session bound to one), which drives it."""
-    from . import instance_guard
     from .teams import TeamRefused, pick
 
     if not isinstance(data, dict):
