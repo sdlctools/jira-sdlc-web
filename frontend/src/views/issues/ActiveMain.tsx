@@ -5,7 +5,8 @@ import Box from "@mui/material/Box";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
-import { eventHub } from "../../api/events";
+import { eventHub, isActivity } from "../../api/events";
+import { listJobsIn, type ProjectJob } from "../../api/jobs";
 import type { RunActivity } from "../../api/setup";
 import type { ActiveIssue, ActiveIssues } from "../../api/types";
 import { getActiveIssues } from "../../api/workspace";
@@ -25,6 +26,8 @@ import { MergeConflictBadges } from "../shared/MergeConflicts";
 import { StationChip } from "../shared/StationRuns";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
+import { ACTIVE_JOB_STATES, jobPath } from "../jobs/jobFormat";
+import JobProgress from "../jobs/JobProgress";
 
 const GROUPS = ["waiting", "running", "rest", "quiet"] as const;
 type GroupId = (typeof GROUPS)[number];
@@ -42,7 +45,9 @@ export const ACTIVE_POLL_MS = INSTANCES_POLL_MS;
  * last tool call, "quiet for N min"), a run stopped on the usage limit says so and when it resets, and a resume waiting
  * for the reset when it starts. Another station's issue (JSW-46) is a row of its own with its station's badge (stale
  * when that station's copies may be behind), its card "answer on pc2", and its run's end with its cost; it opens the
- * issue's view here, which links to the station's own page.
+ * issue's view here, which links to the station's own page. **Jobs** (JSW-63) come first, a row each while one runs,
+ * waits for its plan's Run, pauses for the usage limit or stopped: its project, its title, where it is and its cost so
+ * far, opening its page.
  */
 export default function ActiveMain() {
   const { t } = useTranslation();
@@ -69,13 +74,21 @@ export default function ActiveMain() {
   // Any project's work in flight moving says when to read again (JSW-42); a poll only while the stream is down.
   useEventRefresh(ofFamilies([...INSTANCE_FAMILIES, "station."]), () => void getActiveIssues().then(setLatest, () => undefined),
     { active: live, fallbackMs: ACTIVE_POLL_MS });
+  // The jobs in flight (JSW-63): read again on any job's event, or a job's run's.
+  const [jobsVersion, setJobsVersion] = useState(0);
+  const jobs = useLoad(() => listJobsIn(ACTIVE_JOB_STATES), `active-jobs:${jobsVersion}`);
+  const [keptJobs, setKeptJobs] = useState<ProjectJob[]>([]);
+  if (jobs.data !== undefined && jobs.data.jobs !== keptJobs) setKeptJobs(jobs.data.jobs);
+  useEventRefresh((event) => ofFamilies(["job."])(event) || (!isActivity(event) && event.subject_type === "Run" && event.payload.job !== undefined),
+    () => setJobsVersion((v) => v + 1), { active: live, fallbackMs: ACTIVE_POLL_MS });
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
       <ScreenHeader title={t("pages.active")} subtitle={t("active.intro")} />
       {data === null && loaded.error !== undefined && <InlineAlert severity="error" testId="active-error">{t("active.error")}</InlineAlert>}
       {data === null && loaded.error === undefined && <LoadingLine testId="active-loading">{t("active.loading")}</LoadingLine>}
-      {data !== null && data.rows.length === 0 && <EmptyState testId="active-empty">{t("active.empty")}</EmptyState>}
+      {keptJobs.length > 0 && <JobsGroup rows={keptJobs} />}
+      {data !== null && data.rows.length === 0 && keptJobs.length === 0 && <EmptyState testId="active-empty">{t("active.empty")}</EmptyState>}
       {data !== null &&
         GROUPS.map((group) => {
           const rows = data.rows.filter((r) => r.group === group);
@@ -83,6 +96,34 @@ export default function ActiveMain() {
           return group === "quiet" ? <QuietGroup key={group} rows={rows} /> : <Group key={group} group={group} rows={rows} activity={activity} />;
         })}
     </Box>
+  );
+}
+
+/** The jobs in flight (JSW-63), a row each, opening the job's page. */
+function JobsGroup({ rows }: { rows: ProjectJob[] }) {
+  const { t } = useTranslation();
+  const columns: DataTableColumn<ProjectJob, "project" | "title" | "state" | "cost">[] = [
+    { id: "project", header: t("active.columns.project"), dir: "auto", render: (j) => j.project_name },
+    { id: "title", header: t("active.jobColumns.title"), dir: "auto", render: (j) => j.title },
+    { id: "state", header: t("active.jobColumns.state"), render: (j) => <JobProgress job={j} testId={`active-jobs-state-${j.id}`} /> },
+    { id: "cost", header: t("active.jobColumns.cost"), dir: "ltr", render: (j) => (j.cost_usd === null ? "—" : `$${j.cost_usd.toFixed(2)}`) },
+  ];
+  return (
+    <Stack component="section" aria-labelledby="active-jobs-title" sx={{ gap: 1 }} data-testid="active-jobs">
+      <Typography variant="h6" component="h2" id="active-jobs-title">{t("active.groups.jobs")}</Typography>
+      <DataTable<ProjectJob, "project" | "title" | "state" | "cost">
+        columns={columns}
+        rows={rows}
+        rowId={(j) => String(j.id)}
+        rowLink={(j) => ({ component: RouterLink, to: jobPath(j.project, j.id) })}
+        linkTestId={(j) => `active-jobs-link-${j.id}`}
+        emptyLabel={t("active.empty")}
+        density="dense"
+        stickyHeader={false}
+        ariaLabel={t("active.groups.jobs")}
+        testId="active-jobs-table"
+      />
+    </Stack>
   );
 }
 

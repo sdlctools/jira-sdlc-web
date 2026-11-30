@@ -87,6 +87,22 @@ export function secondsOf(run: Pick<SetupRun, "started" | "finished">, now: numb
   return Math.max(0, Math.round((end - new Date(run.started).getTime()) / 1000));
 }
 
+/** The Jobs section's groups (JSW-63), in this order: what moves, what waits on you, what ended well, what didn't. */
+export const JOB_GROUPS = ["active", "waiting", "done", "failed"] as const;
+export type JobGroup = (typeof JOB_GROUPS)[number];
+export const JOB_GROUP: Record<JobState, JobGroup> = {
+  planning: "active",
+  running: "active",
+  reporting: "active",
+  plan_ready: "waiting",
+  done: "done",
+  stopped: "failed",
+  cancelled: "failed",
+};
+
+/** The states Active shows a job in: live, or stopped (it waits for whoever drives). */
+export const ACTIVE_JOB_STATES: JobState[] = ["planning", "plan_ready", "running", "reporting", "stopped"];
+
 /** How often a live job is read again, only while the tab's stream is down. */
 export const JOB_POLL_MS = 3000;
 

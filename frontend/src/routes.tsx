@@ -14,6 +14,7 @@ import ResourcesMain from "./views/resources/ResourcesMain";
 import ProjectMain from "./views/projects/ProjectMain";
 import ConversationMain from "./views/projects/ConversationMain";
 import JobMain from "./views/jobs/JobMain";
+import JobsMain from "./views/jobs/JobsMain";
 import IssueReviewMain from "./views/projects/IssueReviewMain";
 import LoginMain from "./views/auth/LoginMain";
 
@@ -60,6 +61,9 @@ export const appRoutes: RouteObject[] = [
       // The open questions on ideas, across every project, answerable in place (JSW-53).
       { path: "/waiting", element: <WaitingMain />, handle: { title: "pages.waiting" } },
       { path: "/issues", element: <IssuesMain />, handle: { title: "pages.issues" } },
+      // Every project's jobs and the job kinds (JSW-63); its tab is a segment, the first when absent.
+      { path: "/jobs", element: <JobsMain />, handle: { title: "pages.jobs" } },
+      { path: "/jobs/:tab", element: <JobsMain />, handle: { title: "pages.jobs" } },
       // An issue's own view (JSW-23); its tab is a segment, the first when absent.
       { path: "/issues/:key", element: <IssueMain />, handle: { title: "pages.issue" } },
       { path: "/issues/:key/:tab", element: <IssueMain />, handle: { title: "pages.issue" } },
