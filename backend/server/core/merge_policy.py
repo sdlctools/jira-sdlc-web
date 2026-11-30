@@ -25,10 +25,14 @@ an issue's overriding it either way) says whether it may, and under what conditi
 Then it queues the landing the Merge button does (``landing.queue_landing``), which checks everything again under its
 lock, with what was checked as its ``policy``. Before each merge the landing reads the setting again under its row's
 lock (``setting_refusal``): one changed to "You merge" since, or to "approved and green" for a landing checked without
-CI, stops it unmerged. The landing's event and a comment on each PR it merges name the agent
-and the checks (``merged by manager-2 for admin under agents when approved and green: APPROVED at cd09f85, 3 checks
-green``). The landing merges with ``JSW_LANDING`` set for its ``gh.sh pr merge`` only: the plugin's gh.sh refuses a
-merge without it, so a run's own ``gh pr merge`` is refused (mistakes, not a hostile agent: the threat model).
+CI, stops it unmerged. With member repos the workspace's landing PR opens during the landing, after this check: under
+``approved-green`` the landing reads its CI before merging it (``landing.landing_ci``, JSW-60), waiting while it runs up
+to ``JSW_LANDING_CI_WAIT_S``, and stops unmerged on a failing check, none, one still running past that, or a read
+error, worded as ``ci_refusal``; the landing PR's comment counts its checks too. The landing's event and a comment on
+each PR it merges name the agent and the checks (``merged by manager-2 for admin under agents when approved and green:
+APPROVED at cd09f85, 3 checks green``). The landing merges with ``JSW_LANDING`` set for its ``gh.sh pr merge`` only:
+the plugin's gh.sh refuses a merge without it, so a run's own ``gh pr merge`` is refused (mistakes, not a hostile
+agent: the threat model).
 
 A staff session's merge stays the Merge button's: this endpoint queues it the same way, under no setting (QA required
 doesn't hold it either).
@@ -95,25 +99,57 @@ def _base_refusal(project: Project, key: str, rows: list[dict]) -> str:
     return ""
 
 
+def ci_refusal(row: dict, checks: dict, *, waited_s: int | None = None) -> str:
+    """Why CI isn't green on ``row``'s head (``landing._checks``' answer for it; "" when it is): a read error, no
+    checks, a failing one, one still running. ``waited_s``: the landing waited that long for the running ones (its
+    landing PR's checks, JSW-60)."""
+    pr, head = f"{row['slug']}#{row['number']}", str(row.get("head") or "")[:7]
+    if checks["error"]:
+        return f"{pr}'s checks can't be read, so they aren't known green: {checks['error']}"
+    if not checks["total"]:
+        return (f"{pr} has no checks on {head}: under \"when approved and checks are green\" a PR needs green CI "
+                "(\"when approved\" is the setting for a project without CI)")
+    if checks["failing"]:
+        return f"{pr} has failing checks on {head}: {', '.join(f['name'] for f in checks['failing'][:5])}"
+    if pending := checks["counts"]["pending"]:
+        names = ", ".join(checks.get("pending", [])[:5])
+        said = f"{pr} has {pending} check(s) still running on {head}" + (f" ({names})" if names else "")
+        if waited_s is not None:
+            said += f" after {duration(waited_s)} (the landing's bound, JSW_LANDING_CI_WAIT_S)"
+        return f"{said}: ask again once they end"
+    return ""
+
+
+def duration(seconds: int) -> str:
+    """A bound as a refusal says it: whole minutes, else seconds."""
+    return f"{seconds // 60} min" if seconds >= 60 else f"{seconds} s"
+
+
 def _ci(project: Project, rows: list[dict]) -> tuple[str, int]:
     """Why CI isn't green on each row's head ("" when it is), and how many checks passed."""
     green = 0
     for row in rows:
-        pr = f"{row['slug']}#{row['number']}"
         checks = landing._checks(project, row["slug"], row["head"])
-        if checks["error"]:
-            return f"{pr}'s checks can't be read, so they aren't known green: {checks['error']}", 0
-        counts = checks["counts"]
-        if not checks["total"]:
-            return (f"{pr} has no checks on {row['head'][:7]}: under \"when approved and checks are green\" a PR needs "
-                    "green CI (\"when approved\" is the setting for a project without CI)"), 0
-        if checks["failing"]:
-            names = ", ".join(f["name"] for f in checks["failing"][:5])
-            return f"{pr} has failing checks on {row['head'][:7]}: {names}", 0
-        if counts["pending"]:
-            return f"{pr} has {counts['pending']} check(s) still running on {row['head'][:7]}: ask again once they end", 0
-        green += counts["pass"]
+        if reason := ci_refusal(row, checks):
+            return reason, 0
+        green += checks["counts"]["pass"]
     return "", green
+
+
+def summary(policy: dict, *, landing_green: int | None = None) -> str:
+    """What a merge by policy's record says (its PR comments, ``policy["summary"]``): who asked, under which setting,
+    what was checked. ``landing_green``: the landing PR's green checks, read by the landing before it merges it
+    (JSW-60), counted with the rest."""
+    heads = policy.get("heads") or sorted({pr["head"][:7] for pr in policy.get("prs", []) if pr.get("head")})
+    checked = f"APPROVED at {', '.join(f'`{sha}`' for sha in heads) or 'its reviewed head'}"
+    if policy["policy"] == "approved-green":
+        green = (policy.get("checks_green") or 0) + (landing_green or 0)
+        checked += f", {green} check{'' if green == 1 else 's'} green"
+        if landing_green is not None:
+            checked += f" ({landing_green} on the landing PR)"
+    if policy.get("qa") == "required":
+        checked += ", QA cleared"
+    return f"merged by {policy['by']} under {grants.MERGE_LABELS[policy['policy']]}: {checked}"
 
 
 def check(instance: Instance, *, by: str) -> dict:
@@ -161,17 +197,12 @@ def check(instance: Instance, *, by: str) -> dict:
         raise MergeRefused(f"not merged: {reason}")
     heads = sorted({row["head"][:7] for row in rows if row["head"]}) or sorted(
         sha[:7] for sha in (review.heads or {}).values())
-    checked = f"APPROVED at {', '.join(f'`{sha}`' for sha in heads) or 'its reviewed head'}"
-    if policy == "approved-green":
-        checked += f", {green} check{'' if green == 1 else 's'} green"
-    if qa_setting == "required":
-        checked += ", QA cleared"
-    summary = f"merged by {by} under {grants.MERGE_LABELS[policy]}: {checked}"
-    return {"by": by, "policy": policy, "grant": grant.pk if grant else None,
-            "from": grant.level if grant else "", "review_run": review.pk, "phase": phase,
-            "prs": [{"slug": row["slug"], "number": row["number"], "base": row["base"], "head": row["head"]}
-                    for row in rows],
-            "checks_green": green if policy == "approved-green" else None, "qa": qa_setting, "summary": summary}
+    policy_of = {"by": by, "policy": policy, "grant": grant.pk if grant else None,
+                 "from": grant.level if grant else "", "review_run": review.pk, "phase": phase,
+                 "prs": [{"slug": row["slug"], "number": row["number"], "base": row["base"], "head": row["head"]}
+                         for row in rows],
+                 "heads": heads, "checks_green": green if policy == "approved-green" else None, "qa": qa_setting}
+    return {**policy_of, "summary": summary(policy_of)}
 
 
 def setting_refusal(landing_id: int) -> str:

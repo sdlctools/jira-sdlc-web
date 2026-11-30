@@ -129,9 +129,9 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 | `instance_op.queued` | InstanceOp | `action` (`start` / `stop` / `teardown` / `wipe`), `key`, `n`, `by` |
 | `instance_op.started` | InstanceOp | `action` |
 | `instance_op.finished` | InstanceOp | `action`, `status`, `error`; `left` (what a wipe left behind); `lost: true` when liveness finished it, `copied: true` from a copied database |
-| `landing.queued` | Landing | `key`, `by`; `after` (the landings ahead of it) or `resumes` (the paused landing it carries on); `policy` for an agent's merge by policy (JSW-44): `by`, `policy` (`approved-green` / `approved`), `grant`, `from` (`project` / `issue`), `review_run`, `phase`, `prs` (`slug`, `number`, `base`, `head`), `checks_green`, `summary` (what its PR comments say) |
+| `landing.queued` | Landing | `key`, `by`; `after` (the landings ahead of it) or `resumes` (the paused landing it carries on); `policy` for an agent's merge by policy (JSW-44): `by`, `policy` (`approved-green` / `approved`), `grant`, `from` (`project` / `issue`), `review_run`, `phase`, `prs` (`slug`, `number`, `base`, `head`), `heads` (the short shas the summary names), `checks_green`, `qa`, `summary` (what its PR comments say) |
 | `landing.started` | Landing | `key` |
-| `landing.step` | Landing | `key`, `step` (`merge`, `review`, `gate`, `tip`, `conflicts`, `paused`; `comment`, a merge by policy's record on the PR), `ok` |
+| `landing.step` | Landing | `key`, `step` (`merge`, `review`, `gate`, `tip`, `conflicts`, `paused`; `comment`, a merge by policy's record on the PR; `ci`, its landing PR's checks under "approved and green", JSW-60), `ok` |
 | `landing.paused` | Landing | `key`, `status`, `error` (why), `merged` |
 | `landing.resumed` | Landing | `key`, `by` (the new landing's id), `resolution` |
 | `landing.finished` | Landing | `key`, `status`, `error`, `merged` (the PRs it merged); `lost: true` when liveness finished it |

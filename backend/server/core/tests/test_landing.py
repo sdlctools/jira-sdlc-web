@@ -486,12 +486,12 @@ def test_the_check_before_a_merge_shows_red_checks_sensitive_paths_and_the_size(
     # No runs at all is an empty list, not an error.
     (gh / f"runs-{head}.json").unlink()
     assert merge_check(one)["prs"][0]["checks"] == {"error": "", "counts": dict.fromkeys(landings.CHECK_BUCKETS, 0),
-                                                    "failing": [], "total": 0}
+                                                    "failing": [], "pending": [], "total": 0}
     # A refusal (the PAT without Actions: read) is an error, never "0 checks".
     (gh / "actions-error").write_text("gh: Resource not accessible by personal access token (HTTP 403)\n")
     assert merge_check(one)["prs"][0]["checks"] == {
         "error": "CI: actions runs: gh: Resource not accessible by personal access token (HTTP 403)",
-        "counts": None, "failing": [], "total": None}
+        "counts": None, "failing": [], "pending": [], "total": None}
 
 
 @pytest.mark.django_db
@@ -504,7 +504,7 @@ def test_the_checks_are_an_error_when_a_runs_jobs_or_the_head_commit_cant_be_rea
     assert merge_check(one)["prs"][0]["checks"]["error"] == "CI: actions jobs of CI: not JSON"
     (gh / "view-o_app-11.json").write_text(json.dumps({"files": [], "changedFiles": 0}))  # no headRefOid
     assert merge_check(one)["prs"][0]["checks"] == {"error": "CI: the PR's head commit is unknown", "counts": None,
-                                                    "failing": [], "total": None}
+                                                    "failing": [], "pending": [], "total": None}
 
 
 def _commit_on_development(project):

@@ -20,7 +20,7 @@ round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts o
 | phase | the landing |
 | -- | -- |
 | ``review`` | merges every OPEN PR of the set (the issue's PR, or each member's), ``gh.sh pr merge N -R <slug> --merge``: a merge commit, as the reviewer's landing expects |
-| ``land``, ``review-landing`` | (member repos) runs the reviewer again in the worktree and waits for it: it lands the member PRs and reviews the landing PR. APPROVED → the landing PR is merged the same way; anything else stops the landing with the verdict |
+| ``land``, ``review-landing`` | (member repos) runs the reviewer again in the worktree and waits for it: it lands the member PRs and reviews the landing PR. APPROVED → the landing PR is merged the same way (a merge by policy under "approved and green" first waits for its CI, ``landing_ci``, JSW-60); anything else stops the landing with the verdict |
 | ``merged`` | done: the set has landed |
 | ``conflict`` | pauses, merging nothing more: the issue is paused (JSW-32), the base moved under it. The row is ``paused``, not ``failed`` (JSW-33): once the conflict's resolution review approves, a new landing carries it on (``core.resolutions.resume``) |
 | ``none``, ``stop`` | stops, with gate's reason |
@@ -156,7 +156,11 @@ def _said(code, out: str, err: str) -> str:
 
 
 def parse_gate(out: str) -> dict:
-    """``repos.sh gate``'s output: its ``key=value`` lines, and the PR rows after its header."""
+    """``repos.sh gate``'s output: its ``key=value`` lines, and the PR rows after its header.
+
+    The plugin's contract: ``contract: repos-gate`` in repos.sh, its cases in
+    ``skills/_shared/contracts/repos-gate.txt`` (``core/tests/test_contracts.py``).
+    """
     gate: dict = {"rows": []}
     lines = out.splitlines()
     for i, line in enumerate(lines):
@@ -463,7 +467,11 @@ def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> N
     ``JSW_LANDING`` is set for this one subprocess (JSW-44): the plugin's ``gh.sh`` refuses ``pr merge`` without it, so
     only the landing queue merges. A merge by policy (``landing.policy``) merges only while the merge setting still
     allows it (read again under the row's lock), never into the production branch, and says on the PR who asked and
-    what was checked."""
+    what was checked.
+
+    The plugin's contract: ``contract: gh-merge`` in gh.sh, its cases in
+    ``skills/_shared/contracts/gh-merge.txt`` (``core/tests/test_contracts.py``).
+    """
     slug, n = row["slug"], row["number"]
     if landing.policy:
         from .merge_policy import production_branch, setting_refusal
@@ -537,6 +545,46 @@ def review(landing: Landing, progress: _Progress, beat) -> Run:
     return run
 
 
+def landing_ci(landing: Landing, row: dict, head: str, progress: _Progress, beat) -> int:
+    """Under "when approved and checks are green" (JSW-60): the landing PR's CI on ``head`` (the tip its approval ended
+    on; else the PR's head on GitHub), read as ``merge_policy`` reads each PR's when the merge is asked for. Waits while
+    checks are still running, re-reading every ``JSW_LANDING_CI_POLL_S`` up to ``JSW_LANDING_CI_WAIT_S``; a failing
+    check, none at all, one still running past the bound, or checks that can't be read stop the landing unmerged
+    (:class:`LandingError`, worded as ``merge_policy.ci_refusal``). The green count goes into the policy's record, so
+    the landing PR's comment counts its checks too."""
+    from . import merge_policy
+
+    project, slug, n = landing.project, row["slug"], row["number"]
+    head = head or _view(project, slug, n)["head"]
+    wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
+    deadline, waiting = time.monotonic() + wait_s, False
+    while True:
+        checks = _checks(project, slug, head)
+        pending = (checks["counts"] or {}).get("pending", 0)
+        if checks["error"] or not checks["total"] or checks["failing"] or not pending or time.monotonic() >= deadline:
+            break
+        if not waiting:
+            progress.step("ci", f"{slug}#{n}: {pending} check(s) still running on {head[:7]}, waiting up to "
+                                f"{merge_policy.duration(wait_s)}")
+            waiting = True
+        until = min(time.monotonic() + poll_s, deadline)
+        while (left := until - time.monotonic()) > 0:  # beats meanwhile: liveness loses a row quiet for 45 s
+            if not beat():
+                raise LandingError("the landing ended elsewhere while it waited for the landing PR's checks")
+            time.sleep(min(WAIT_POLL_S, left))
+    why = merge_policy.ci_refusal({**row, "head": head}, checks, waited_s=wait_s if pending else None)
+    if why:
+        progress.step("ci", why, ok=False)
+        raise LandingError(f"not merged: {why}")
+    green = checks["counts"]["pass"]
+    progress.step("ci", f"{slug}#{n}: {green} check(s) green on {head[:7]}")
+    policy = {**landing.policy, "landing_pr": {"slug": slug, "number": n, "head": head, "checks_green": green}}
+    policy["summary"] = merge_policy.summary(policy, landing_green=green)
+    Landing.objects.filter(pk=landing.pk).update(policy=policy)
+    landing.policy = policy  # what ``merge`` says on the landing PR
+    return green
+
+
 def land(landing: Landing, progress: _Progress, beat) -> dict:
     """The rounds of the module's table; the last gate read (phase ``merged``)."""
     # Asked for a while ago, maybe: what held then must hold now (a new verdict, a run in the worktree).
@@ -573,6 +621,9 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
                 if heads and row["repo"] not in heads:
                     raise LandingError(f"not merged: reviewer run {approval.pk} kept no tip for {row['slug']}#"
                                        f"{row['number']}, so its approval doesn't cover it: re-run the reviewer")
+                if phase == "review-landing" and landing.policy.get("policy") == "approved-green":
+                    # The landing PR opened during this landing: no CI of it was read when the merge was asked for.
+                    landing_ci(landing, row, heads.get(row["repo"], ""), progress, beat)
                 merge(landing, row, progress, heads.get(row["repo"], ""))
         elif phase in ("land", "review-landing"):
             if reviewed:
@@ -585,7 +636,11 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
 
 
 def base_tips(landing: Landing, gate: dict, progress: _Progress) -> list[dict]:
-    """Each merged PR's base tip, as GitHub has it now."""
+    """Each merged PR's base tip, as GitHub has it now.
+
+    The plugin's contract: ``contract: gh`` in gh.sh, its cases in ``skills/_shared/contracts/gh.txt``
+    (``core/tests/test_contracts.py``).
+    """
     tips = []
     for row in gate["rows"]:
         if row["state"] != "MERGED" or not row["base"] or row["base"] == "-":
@@ -677,7 +732,11 @@ def _bucket(status: str, conclusion: str) -> str:
 def _ci_rows(project, slug: str, sha: str) -> tuple[list[dict] | None, str]:
     """The PR head's CI from the Actions API (JSW-28): per workflow its latest run, then that run's jobs, each a
     ``gh pr checks``-shaped row. The PAT can't read check runs (a fine-grained PAT has no Checks permission), so
-    ``gh pr checks`` is refused. A run without jobs (a workflow that failed to start) is a row of its own."""
+    ``gh pr checks`` is refused. A run without jobs (a workflow that failed to start) is a row of its own.
+
+    The plugin's contract: ``contract: gh`` in gh.sh, its cases in ``skills/_shared/contracts/gh.txt``
+    (``core/tests/test_contracts.py``).
+    """
     runs, why = _api_json(project, f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100")
     if runs is None:
         return None, f"actions runs: {why}"
@@ -704,22 +763,30 @@ def _ci_rows(project, slug: str, sha: str) -> tuple[list[dict] | None, str]:
 
 def _checks(project, slug: str, sha: str) -> dict:
     if not SHA_RE.match(sha or ""):
-        return {"error": "CI: the PR's head commit is unknown", "counts": None, "failing": [], "total": None}
+        return {"error": "CI: the PR's head commit is unknown", "counts": None, "failing": [], "pending": [],
+                "total": None}
     listed, why = _ci_rows(project, slug, sha)
     if listed is None:
-        return {"error": f"CI: {why}", "counts": None, "failing": [], "total": None}
+        return {"error": f"CI: {why}", "counts": None, "failing": [], "pending": [], "total": None}
     counts = {bucket: 0 for bucket in CHECK_BUCKETS}
-    failing = []
+    failing, pending = [], []
     for check in listed:
         bucket = check["bucket"]
         counts[bucket] += 1
         if bucket in ("fail", "cancel"):
             failing.append({"name": str(check.get("name") or ""), "workflow": str(check.get("workflow") or ""),
                             "link": str(check.get("link") or "")})
-    return {"error": "", "counts": counts, "failing": failing, "total": sum(counts.values())}
+        elif bucket == "pending":  # by name: what a landing waiting on them says (JSW-60)
+            pending.append(str(check.get("name") or ""))
+    return {"error": "", "counts": counts, "failing": failing, "pending": pending, "total": sum(counts.values())}
 
 
 def _view(project, slug: str, n: int) -> dict:
+    """``gh.sh pr view``'s JSON for the merge check: the size, the sensitive paths, the head whose CI is read.
+
+    The plugin's contract: ``contract: gh`` in gh.sh, its cases in ``skills/_shared/contracts/gh.txt``
+    (``core/tests/test_contracts.py``).
+    """
     code, out, err = gh(project, "pr", "view", str(n), "-R", slug, "--json",
                         "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid")
     try:
