@@ -38,8 +38,13 @@ get wrong.
 ## The plugin this app runs
 
 This repository is a member of the **jira-sdlc workspace** (`sdlctools/jira-sdlc`), beside
-the plugin member `jira-sdlc-plugin/`; the workspace's `AGENTS.md` lists the scripts this
-app runs and parses (its contract with the plugin), which change together.
+the plugin member `jira-sdlc-plugin/`. What this app parses of the plugin's scripts and skills
+is the plugin's **contract files**, `skills/_shared/contracts/*.txt` (one per interface, error and
+exit-code forms included; the source carries a `contract: <name>` line, and each parser's docstring
+names its file). `core/tests/test_contracts.py` reads every case through its parser, at the plugin
+commit CI pins (`JSW_PLUGIN_REF` in `.github/workflows/ci.yml`, bumped in the PR that needs a newer
+plugin) and at the commit the workspace's landing PR records. A change to one changes both members,
+in one issue.
 
 The app runs the plugin's own scripts (`jira.sh`, `statuscheck.sh`, the `.env` templates)
 from the plugin **checkout** at `JSW_PLUGIN_ROOT`: by default the sibling member

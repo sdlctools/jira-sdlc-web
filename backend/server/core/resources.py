@@ -100,7 +100,11 @@ def instance_ports(values: dict, n: int) -> list[int] | None:
 
 
 def run_check(path: str, others: list[str], cwd: str) -> dict:
-    """``stack-resources.sh check <path>`` against ``others``: ``{exit_code, rows}`` or ``{exit_code, error}``."""
+    """``stack-resources.sh check <path>`` against ``others``: ``{exit_code, rows}`` or ``{exit_code, error}``.
+
+    The plugin's contract: ``contract: stack-resources`` in stack-resources.sh, its cases in
+    ``skills/_shared/contracts/stack-resources.txt`` (``core/tests/test_contracts.py``).
+    """
     script = Path(settings.JSW_INSTANCE_SH).parent / "stack-resources.sh"
     env_others = ":".join(o for o in others if os.path.realpath(o) != os.path.realpath(path))
     code, out, err = _run(["env", f"JST_STACK_CONFS={env_others}", "bash", str(script), "check", path], cwd,

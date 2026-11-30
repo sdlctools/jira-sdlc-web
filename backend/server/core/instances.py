@@ -113,7 +113,11 @@ def _run(argv: list[str], cwd: str, timeout: int) -> tuple[int | None, str, str]
 
 
 def instance_sh(cwd: str, *args: str) -> tuple[int | None, dict[str, str], str]:
-    """``instance.sh <args>``: its exit code, its ``key=value`` lines, its stderr."""
+    """``instance.sh <args>``: its exit code, its ``key=value`` lines, its stderr.
+
+    The plugin's contract: ``contract: instance`` in instance.sh, its cases in
+    ``skills/_shared/contracts/instance.txt`` (``core/tests/test_contracts.py``).
+    """
     code, out, err = _run(["bash", str(settings.JSW_INSTANCE_SH), *args], cwd, SCRIPT_TIMEOUT_S)
     values = {}
     for line in out.splitlines():

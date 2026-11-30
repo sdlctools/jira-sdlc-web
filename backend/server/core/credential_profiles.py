@@ -283,7 +283,11 @@ def _emit(name: str, keys: list[str], by: str, kind: str) -> None:
 
 @sensitive_variables("data", "values", "text")
 def create_profile(data, *, by: str) -> dict:
-    """A new profile with all seven keys and its owners; refused when the name exists."""
+    """A new profile with all seven keys and its owners; refused when the name exists.
+
+    The plugin's contract: ``contract: credential-profile`` in _jst_config.sh, its reader, its cases in
+    ``skills/_shared/contracts/credential-profile.txt`` (``core/tests/test_contracts.py``).
+    """
     _guard()
     name = checked_name((data or {}).get("name") if isinstance(data, dict) else None)
     path = profile_path(name)

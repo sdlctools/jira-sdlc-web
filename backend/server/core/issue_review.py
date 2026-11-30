@@ -69,7 +69,11 @@ def _check(project: Project, key: str) -> None:
 
 
 def _jira(project: Project, role: str, *args: str) -> str:
-    """``jira.sh --role <role> <args…>``'s stdout; its failure, with its reason, as a ``ReviewError``."""
+    """``jira.sh --role <role> <args…>``'s stdout; its failure, with its reason, as a ``ReviewError``.
+
+    The plugin's contract: ``contract: jira`` in jira.sh, its cases in ``skills/_shared/contracts/jira.txt``
+    (``core/tests/test_contracts.py``).
+    """
     try:
         out = run_jira(project, role, *args)
     except JiraError as exc:

@@ -143,7 +143,11 @@ def _bare(line: str) -> str:
 
 
 def plan_line(text: str) -> tuple[str, str]:
-    """``("plan", path)``, ``("none", reason)`` or ``("", "")`` from an executor's report: its last such line."""
+    """``("plan", path)``, ``("none", reason)`` or ``("", "")`` from an executor's report: its last such line.
+
+    The plugin's contract: ``contract: qa-plan-line`` in jira-task-executor/SKILL.md, its cases in
+    ``skills/_shared/contracts/qa-plan-line.txt`` (``core/tests/test_contracts.py``).
+    """
     for raw in reversed((text or "").splitlines()):
         line = _bare(raw)
         if m := PLAN_RE.match(line):
@@ -253,7 +257,11 @@ def plan_repo(plan: str, heads: dict) -> str:
 
 
 def marker_of(text: str) -> tuple[str, str]:
-    """``(marker line, outcome)`` from a QA run's final text: its last non-empty line; empty when it isn't a marker."""
+    """``(marker line, outcome)`` from a QA run's final text: its last non-empty line; empty when it isn't a marker.
+
+    The plugin's contract: ``contract: qa-markers`` in jira-task-qa/SKILL.md and _shared/qa-plan.md, its
+    cases in ``skills/_shared/contracts/qa-markers.txt`` (``core/tests/test_contracts.py``).
+    """
     for raw in reversed([ln.strip() for ln in (text or "").splitlines() if ln.strip()]):
         line = raw.strip("`*").strip()
         m = MARKER_RE.match(line)
@@ -373,7 +381,11 @@ def merge_refusal(instance: Instance, review: Run | None) -> str:
 
 
 def report_line(instance: Instance) -> str:
-    """``qa-report=<path>`` for a reviewer run's note when a QA report covers the worktree's current heads, else ""."""
+    """``qa-report=<path>`` for a reviewer run's note when a QA report covers the worktree's current heads, else "".
+
+    The plugin's contract: ``contract: reviewer-verdict`` in jira-task-reviewer/SKILL.md, its cases in
+    ``skills/_shared/contracts/reviewer-verdict.txt`` (``core/tests/test_contracts.py``).
+    """
     from .landing import branch_heads
 
     heads = branch_heads(instance.worktree_path, instance.branch) if instance.branch else {}

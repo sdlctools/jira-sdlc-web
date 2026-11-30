@@ -98,7 +98,11 @@ def plugin_sha() -> str:
 
 
 def parse_output(stdout: str) -> dict:
-    """statuscheck's report: its title, its rows in order, each FAIL row's remedy."""
+    """statuscheck's report: its title, its rows in order, each FAIL row's remedy.
+
+    The plugin's contract: ``contract: statuscheck`` in statuscheck.sh, its cases in
+    ``skills/_shared/contracts/statuscheck.txt`` (``core/tests/test_contracts.py``).
+    """
     title, rows, remedies = "", [], {}
     for line in stdout.splitlines():
         line = line.rstrip()
@@ -204,6 +208,9 @@ def credential_source(results: dict) -> dict | None:
     ``{"source": "project"}``, ``{"source": "profile", "profile", "path", "via", "owners"}``, or
     ``{"source": "error", "profile"?, "detail", "remedy"}`` (the row FAILed: a partial set, a missing or open profile,
     an owner mismatch, no credentials).
+
+    The plugin's contract: ``contract: statuscheck`` in statuscheck.sh, its cases in
+    ``skills/_shared/contracts/statuscheck.txt`` (``core/tests/test_contracts.py``).
     """
     for role in ROLES:
         rows = (results.get(role) or {}).get("rows") or []

@@ -521,7 +521,11 @@ def _heartbeat(run_id: int) -> bool:
 
 
 def marker_of(text: str) -> tuple[str, str, str]:
-    """``(marker line, outcome, PR url)`` from the skill's final text; empty when it has none."""
+    """``(marker line, outcome, PR url)`` from the skill's final text; empty when it has none.
+
+    The plugin's contract: ``contract: setup-markers`` in jst-survey/SKILL.md and jst-stack/SKILL.md, its
+    cases in ``skills/_shared/contracts/setup-markers.txt`` (``core/tests/test_contracts.py``).
+    """
     for line in reversed([ln.strip() for ln in (text or "").splitlines() if ln.strip()]):
         m = MARKER_RE.match(line)
         if m:
@@ -746,7 +750,11 @@ def review_verdict(run: Run, final_text: str) -> tuple[str, str, str]:
     """``(verdict line, outcome, PR url)`` of a reviewer run: the last verdict line it wrote, the PR the
     report around it links; empty when it gave none. The reviewer writes its report to a file (a Bash
     heredoc, or Write) and posts that file, while its chat may only paraphrase it, so what it wrote
-    counts as well as what it said: its texts, its Bash commands' and Write's content, its result."""
+    counts as well as what it said: its texts, its Bash commands' and Write's content, its result.
+
+    The plugin's contract: ``contract: reviewer-verdict`` in jira-task-reviewer/SKILL.md, its cases in
+    ``skills/_shared/contracts/reviewer-verdict.txt`` (``core/tests/test_contracts.py``).
+    """
     texts: list[str] = []
     try:
         with open(run_dir(run) / "stream.jsonl", encoding="utf-8", errors="replace") as f:

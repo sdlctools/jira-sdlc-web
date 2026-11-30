@@ -76,7 +76,11 @@ def is_resolver(run: Run) -> bool:
 
 
 def resolver_marker(text: str) -> tuple[str, str]:
-    """``(marker line, outcome)`` from the resolver's final text: its last non-empty line; empty when it has none."""
+    """``(marker line, outcome)`` from the resolver's final text: its last non-empty line; empty when it has none.
+
+    The plugin's contract: ``contract: resolve-markers`` in _shared/resolve-conflicts.md, its cases in
+    ``skills/_shared/contracts/resolve-markers.txt`` (``core/tests/test_contracts.py``).
+    """
     for line in reversed([ln.strip() for ln in (text or "").splitlines() if ln.strip()]):
         line = line.strip("`")  # a line the model fenced as code
         found = MARKER_RE.match(line)

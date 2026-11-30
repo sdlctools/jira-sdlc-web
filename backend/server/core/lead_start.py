@@ -200,7 +200,11 @@ def brief_text(brief: LeadHandover) -> str:
 
 def start_line(code: str, *, instructions: LeadInstructions | None, after: str = "") -> str:
     """The whole line, every argument quoted for a POSIX shell; ``after`` what follows the code on its own lines (the
-    brief, or the line saying it was started without one)."""
+    brief, or the line saying it was started without one).
+
+    The plugin's contract: ``contract: lead-start`` in lead/SKILL.md and handover/SKILL.md, its cases in
+    ``skills/_shared/contracts/lead-start.txt`` (``core/tests/test_contracts.py``).
+    """
     from django.conf import settings
 
     parts = ["claude", "--plugin-dir", sh_quote(str(settings.JSW_PLUGIN_ROOT))]
