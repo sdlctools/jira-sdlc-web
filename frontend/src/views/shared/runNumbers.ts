@@ -20,6 +20,8 @@ export type NumbersRun = {
   profile: string;
   model: string;
   effort: string;
+  /** The team it took its profile from (JSW-61): a name, `"built-in"`, or `""` for none to show. */
+  team: string;
   /** Its live activity, when the stream showed a request or a line (`turns` present); null otherwise. */
   activity: RunActivity | null;
   last_line_at: string | null;
@@ -43,7 +45,7 @@ const prsOf = (prs: { url: string }[] | undefined, prUrl: string) => [...new Set
 export function fromSetupRun(run: SetupRun): NumbersRun {
   return {
     status: run.status, waiting: run.waiting, outcome: run.outcome, started: run.started, finished: run.finished,
-    not_before: run.not_before ?? null, profile: run.profile?.name ?? "", model: run.model, effort: run.effort,
+    not_before: run.not_before ?? null, profile: run.profile?.name ?? "", model: run.model, effort: run.effort, team: run.team ?? "",
     activity: activityOf(run.activity), last_line_at: run.last_line_at ?? null, quiet_after_min: run.quiet_after_min,
     summary: run.summary ?? null, levels: run.context_levels ?? CONTEXT_LEVELS_DEFAULT,
     own_cost_usd: run.own_cost_usd, session_cost_usd: run.session_cost_usd, revision: run.revises !== null,
@@ -56,7 +58,7 @@ export function fromStationRun(run: StationRun): NumbersRun {
   const own = run.own_cost_usd;
   return {
     status: run.status, waiting: run.waiting, outcome: run.outcome, started: run.started, finished: run.finished,
-    not_before: null, profile: run.profile, model: run.model, effort: run.effort,
+    not_before: null, profile: run.profile, model: run.model, effort: run.effort, team: run.team ?? "",
     activity: activityOf(run.activity), last_line_at: run.last_line_at, quiet_after_min: undefined,
     summary: run.summary ?? null, levels: CONTEXT_LEVELS_DEFAULT,
     own_cost_usd: own, session_cost_usd: run.cost_usd,

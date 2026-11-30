@@ -1,61 +1,55 @@
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { Link as RouterLink } from "react-router";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
 import { refusalText } from "../../api/client";
-import { getProfiles, type WorkerProfile } from "../../api/profiles";
 import { getQaSetting, setQaSetting } from "../../api/qa";
 import type { QaSetting } from "../../api/types";
 import { InlineAlert, useSnackbar } from "../../design-system/components/feedback";
-import { SelectField, SettingsSection, SwitchField } from "../../design-system/components/forms";
+import { SettingsSection, SwitchField } from "../../design-system/components/forms";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
-import { profileLabel } from "../projects/profileLabel";
 import SignInHint from "../shared/SignInHint";
 import { useLoad } from "../shared/useLoad";
 
 /**
  * **Settings → QA** (`/settings/qa`, JSW-51): whether this station runs QA, that is has Chrome with Claude in Chrome
- * signed in (off by default: a QA run is refused here, and an executor's end says "QA: no browser on <station>"), and
- * the profile its QA runs get when the project sets none for the `qa` role (none: the default model, Sonnet). One QA
- * run at a time per station. Staff change it; anyone reads it.
+ * signed in (off by default: a QA run is refused here, and an executor's end says "QA: no browser on <station>"). Its QA
+ * runs take the `qa` role's profile from their team (Settings → Teams, JSW-61). One QA run at a time per station.
+ * Staff change it; anyone reads it.
  */
 export default function QaTab() {
   const { t } = useTranslation();
-  const loaded = useLoad(() => Promise.all([getQaSetting(), getProfiles()]), "qa-setting");
+  const loaded = useLoad(() => getQaSetting(), "qa-setting");
   if (loaded.loading) return <LoadingLine testId="qa-setting-loading">{t("settings.qa.loading")}</LoadingLine>;
   if (loaded.data === undefined) return <InlineAlert severity="error" testId="qa-setting-error">{t("settings.qa.error")}</InlineAlert>;
-  const [setting, { profiles }] = loaded.data;
-  return <QaForm initial={setting} profiles={profiles} />;
+  return <QaForm initial={loaded.data} />;
 }
 
-function QaForm({ initial, profiles }: { initial: QaSetting; profiles: WorkerProfile[] }) {
+function QaForm({ initial }: { initial: QaSetting }) {
   const { t, i18n } = useTranslation();
   const staff = useIsStaff();
   const snackbar = useSnackbar();
   const [saved, setSaved] = useState(initial);
   const [enabled, setEnabled] = useState(initial.enabled);
-  const [profile, setProfile] = useState(initial.profile === null ? "" : String(initial.profile.id));
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  const before = saved.profile === null ? "" : String(saved.profile.id);
-  const dirty = enabled !== saved.enabled || profile !== before;
+  const dirty = enabled !== saved.enabled;
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
-  // A retired profile stays shown while it is the one set: its runs get the default until another is picked.
-  const options = profiles.filter((p) => !p.retired || p.id === saved.profile?.id).map((p) => ({ value: String(p.id), label: profileLabel(p) }));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     setRefused(null);
     try {
-      const next = await setQaSetting({ enabled, profile: profile === "" ? null : Number(profile) });
+      const next = await setQaSetting({ enabled });
       setSaved(next);
       setEnabled(next.enabled);
-      setProfile(next.profile === null ? "" : String(next.profile.id));
       snackbar.show({ message: t("settings.qa.saved"), severity: "success", testId: "qa-setting-saved" });
     } catch (cause) {
       setRefused(refusalText(cause));
@@ -81,18 +75,10 @@ function QaForm({ initial, profiles }: { initial: QaSetting; profiles: WorkerPro
               disabled={off}
               testId="qa-setting-enabled"
             />
-            <SelectField
-              label={t("settings.qa.profile")}
-              value={profile}
-              onChange={setProfile}
-              emptyOption={t("settings.qa.profileNone", { model: saved.default_model || "sonnet" })}
-              options={options}
-              helperText={t("settings.qa.profileHelp")}
-              disabled={off}
-              optionDir="ltr"
-              fullWidth
-              testId="qa-setting-profile"
-            />
+            <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="qa-setting-team-hint">
+              {t("settings.qa.teamHint")}{" "}
+              <Link component={RouterLink} to="/settings/teams">{t("nav.settingsTeams")}</Link>
+            </Typography>
             {saved.updated !== null && saved.updated_by !== "" && (
               <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid="qa-setting-updated">
                 {t("settings.qa.updated", { by: saved.updated_by, when: when(saved.updated) })}

@@ -16,6 +16,7 @@ import { runBadge } from "../projects/runActivityState";
 import RunNumbers from "./RunNumbers";
 import { fromStationRun } from "./runNumbers";
 import { stationWaiting } from "./stationWaiting";
+import { runTeamText } from "./teamText";
 
 /** A station's badge (JSW-46): its name, and "stale" when its copies may be behind. */
 export function StationChip({ station, testId }: { station: Pick<StationBadge, "name" | "stale">; testId: string }) {
@@ -62,6 +63,7 @@ function StationRunRow({ run, first, testId }: { run: StationRun; first: boolean
     : runBadge({ status: run.status, waiting: run.waiting, outcome: run.outcome as SetupRun["outcome"] }, t);
   const when = (v: string | null) => (v ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)) : "—");
   const usd = (v: number | null) => (v === null ? t("issue.station.unmeasured") : new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(v));
+  const team = runTeamText(run.team, t);
   const prs = [...new Set([...run.prs.map((p) => p.url), ...(run.pr_url ? [run.pr_url] : [])])];
   return (
     <ExpandableRow
@@ -90,6 +92,7 @@ function StationRunRow({ run, first, testId }: { run: StationRun; first: boolean
               { id: "cost", label: t("issue.station.fields.cost"), value: <span data-testid={`${testId}-cost`}>{usd(run.cost_usd)}</span> },
               { id: "own", label: t("issue.station.fields.ownCost"), value: usd(run.own_cost_usd) },
               { id: "profile", label: t("issue.station.fields.profile"), value: [run.profile, run.model, run.effort].filter(Boolean).join(" · ") || "—", dir: "ltr" },
+              ...(team === null ? [] : [{ id: "team", label: t("issue.station.fields.team"), value: <span data-testid={`${testId}-team`}>{team}</span>, dir: "ltr" as const }]),
               { id: "started", label: t("issue.station.fields.started"), value: when(run.started), dir: "ltr" },
               { id: "finished", label: t("issue.station.fields.finished"), value: when(run.finished), dir: "ltr" },
               {

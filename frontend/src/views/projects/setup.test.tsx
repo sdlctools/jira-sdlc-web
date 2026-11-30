@@ -11,8 +11,11 @@ vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: 
 vi.mock("../../api/workspace", () => ({ getProject: vi.fn(), listProjects: vi.fn() }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
-  getProjectProfiles: vi.fn(),
-  setProjectProfiles: vi.fn(),
+  getProfiles: vi.fn(),
+}));
+vi.mock("../../api/teams", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/teams")>()),
+  getTeams: vi.fn(),
 }));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
@@ -57,11 +60,12 @@ import * as credentialApi from "../../api/credentialProfiles";
 import * as grantsApi from "../../api/grants";
 import * as profilesApi from "../../api/profiles";
 import * as setupApi from "../../api/setup";
+import * as teamsApi from "../../api/teams";
 import type { RunAsk, RunStream, Secrets, Setup, SetupAction, SetupRun, StatusCheck } from "../../api/setup";
 import type { Project } from "../../api/types";
 import * as workspace from "../../api/workspace";
 import { grant, grantsPayload, mergeGrant } from "../../test/mergeConflicts";
-import { PROJECT_PROFILES } from "../../test/profiles";
+import { PROFILES, TEAMS, TEAMS_NO_DEFAULT } from "../../test/profiles";
 import { CHECK_POLL_MS } from "./SetupChecklist";
 import { ACTION_POLL_MS } from "./useSetupAction";
 import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
@@ -130,7 +134,8 @@ function arrange(session = STAFF, setup: Setup = SETUP) {
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(setupApi.getSetup).mockResolvedValue(setup);
-  vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
+  vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
+  vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS);
   vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload());
 }
 
@@ -1037,43 +1042,27 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
   });
 });
 
-describe("the project's worker profiles per role (JSW-20)", () => {
-  it("shows each role's default, and saves only the roles staff changed", async () => {
+describe("Setup → Workers: the station's default team (JSW-61)", () => {
+  it("names the station's default team, read only, with a link to Settings → Teams", async () => {
     arrange();
-    const next = { ...PROJECT_PROFILES, defaults: { ...PROJECT_PROFILES.defaults, assigner: PROJECT_PROFILES.profiles[1], reviewer: null } };
-    vi.mocked(profilesApi.setProjectProfiles).mockResolvedValue(next);
     renderApp("/projects/demo/setup/workers");
-    const user = userEvent.setup();
-    const section = await screen.findByTestId("setup-profiles");
-    expect(within(section).getByRole("combobox", { name: "Executor" })).toHaveTextContent("opus-high · claude-opus-5-5, high");
-    expect(within(section).getByRole("combobox", { name: "Landing" })).toHaveTextContent("None: the CLI's default model");
-    expect(within(section).getByText("Kept for the landing queue: no run uses it yet.")).toBeInTheDocument();
-    expect(within(section).getByRole("link", { name: "Manage the profiles" })).toHaveAttribute("href", "/settings/profiles");
-    const save = within(section).getByRole("button", { name: "Save the defaults" });
-    expect(save).toBeDisabled(); // nothing changed yet
-
-    await user.click(within(section).getByRole("combobox", { name: "Assigner" }));
-    expect(screen.queryByRole("option", { name: /haiku-old/ })).not.toBeInTheDocument(); // retired
-    await user.click(await screen.findByRole("option", { name: "fable-medium · claude-fable-5-2, medium" }));
-    await user.click(within(section).getByRole("combobox", { name: "Reviewer" }));
-    await user.click(await screen.findByRole("option", { name: "None: the CLI's default model" }));
-    await user.click(save);
-    expect(profilesApi.setProjectProfiles).toHaveBeenCalledWith("demo", { assigner: 3, reviewer: null });
-    expect(await screen.findByTestId("setup-profiles-saved")).toHaveTextContent("The defaults are saved.");
-    await waitFor(() => expect(save).toBeDisabled());
+    const section = await screen.findByTestId("setup-workers-team");
+    expect(await within(section).findByTestId("setup-workers-team-name")).toHaveTextContent("acme");
+    expect(within(section).getByTestId("setup-workers-team-line")).toHaveTextContent("this station's default team: acme.");
+    expect(within(section).getByRole("link", { name: "Manage the teams (Settings → Teams)" })).toHaveAttribute("href", "/settings/teams");
+    // Nothing to edit here any more: a project sets no profile of its own.
+    expect(within(section).queryByRole("combobox")).toBeNull();
+    expect(within(section).queryByRole("button")).toBeNull();
     await expectNoAxeViolations(section);
   });
 
-  it("is read only without a staff session, and says when a default is retired", async () => {
+  it("says the built-in default applies when the station has no default team", async () => {
     arrange(ANON);
-    const retired = PROJECT_PROFILES.profiles[4];
-    vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue({ ...PROJECT_PROFILES, defaults: { ...PROJECT_PROFILES.defaults, manager: retired } });
+    vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS_NO_DEFAULT);
     renderApp("/projects/demo/setup/workers");
-    const section = await screen.findByTestId("setup-profiles");
-    expect(within(section).queryByRole("button", { name: "Save the defaults" })).not.toBeInTheDocument();
-    expect(within(section).getByTestId("setup-profiles-executor")).toBeDisabled();
-    expect(within(section).getByRole("combobox", { name: "Manager" })).toHaveTextContent("haiku-old · claude-haiku-4-5 (retired)");
-    expect(within(section).getByText(/This profile is retired/)).toBeInTheDocument();
+    const line = await screen.findByTestId("setup-workers-team-line");
+    expect(line).toHaveTextContent("This station has no default team: a request without one gets the built-in default.");
+    expect(screen.queryByTestId("setup-workers-team-name")).toBeNull();
   });
 });
 
@@ -1177,7 +1166,7 @@ describe("the Setup tab's sections (JSW-49)", () => {
   it.each([
     ["config", "setup-team"],
     ["stack", "setup-trial"],
-    ["workers", "setup-profiles"],
+    ["workers", "setup-workers-team"],
     ["merging", "setup-merge-policy"],
   ])("opens %s at its own URL, as a reload of it does, the project's Setup tab selected", async (section, inside) => {
     arrange();

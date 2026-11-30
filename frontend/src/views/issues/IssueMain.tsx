@@ -41,6 +41,7 @@ import ReviewerRunPanel from "../projects/ReviewerRunPanel";
 import { isLive } from "../projects/useSetupRun";
 import ConversationsTable from "../shared/ConversationsTable";
 import RunNumbers from "../shared/RunNumbers";
+import RequestTeam from "../shared/RequestTeam";
 import { fromSetupRun } from "../shared/runNumbers";
 import { browseUrl } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
@@ -318,12 +319,15 @@ export default function IssueMain() {
   );
 }
 
-/** The issue's Jira fields and status history, where its work lives, its pull requests and what its runs cost. */
+/** The issue's Jira fields and status history, where its work lives, its pull requests, what its runs cost, and the
+ * backlog request it was planned from with its team (JSW-61). */
 function OverviewTab({ work, when }: { work: IssueWork; when: When }) {
   const { t } = useTranslation();
   const issue = work.issue;
   const date = (v: string) => (v === "" || Number.isNaN(Date.parse(v)) ? v || "—" : when(v));
   const cost = work.cost;
+  // The backlog request it was planned from, and its team (JSW-61).
+  const request = work.request;
   const costText =
     cost.runs === 0 ? t("issue.costNoRuns")
       : cost.usd === null ? t("issue.costUnmeasured")
@@ -401,6 +405,18 @@ function OverviewTab({ work, when }: { work: IssueWork; when: When }) {
               ),
             },
             { id: "cost", label: t("issue.fields.cost"), value: costText },
+            ...(request == null ? [] : [
+              {
+                id: "request",
+                label: t("issue.fields.request"),
+                value: (
+                  <RouterLink to={`/projects/${request.project}/backlog?request=${request.id}`} data-testid="issue-request-link">
+                    <span dir="auto">{request.title}</span>
+                  </RouterLink>
+                ),
+              },
+              { id: "team", label: t("issue.fields.team"), value: <RequestTeam team={request.team} changes={request.team_changes} testId="issue-request-team" /> },
+            ]),
             ...(work.qa !== undefined ? [{ id: "qa", label: t("issue.fields.qa"), value: <QaStateLine qa={work.qa} testId="issue-overview-qa" /> }] : []),
           ]}
         />

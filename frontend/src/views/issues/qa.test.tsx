@@ -9,7 +9,7 @@ import type { IssueInstance, IssueQa, IssueWork, QaEvidence } from "../../api/ty
 import AppThemeWithLang from "../../theme/AppThemeWithLang";
 import { expectNoAxeViolations } from "../../test/axe";
 import { grant, grantsPayload, NO_MERGE } from "../../test/mergeConflicts";
-import { PROJECT_PROFILES } from "../../test/profiles";
+import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
 import { RUN_DEFAULTS } from "../../test/runs";
 import QaPolicyPanel from "../shared/QaPolicyPanel";
@@ -34,7 +34,7 @@ vi.mock("../../api/grants", async (importOriginal) => ({
 }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
-  getProjectProfiles: vi.fn(),
+  getProfiles: vi.fn(),
 }));
 vi.mock("../../api/qa", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/qa")>()),
@@ -100,7 +100,7 @@ const signIn = (staff: boolean) =>
 const setUp = (work: IssueWork, staff = true) => {
   signIn(staff);
   vi.mocked(workspace.getIssueWork).mockResolvedValue(work);
-  vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
+  vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
   vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload());
   vi.mocked(qaApi.getQaEvidence).mockResolvedValue(EVIDENCE);
   vi.mocked(qaApi.getQaText).mockResolvedValue("TypeError: settings is undefined\n    at save (app.js:12)");

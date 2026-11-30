@@ -14,10 +14,10 @@ import QaPolicyPanel from "../shared/QaPolicyPanel";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
 import { useLoad } from "../shared/useLoad";
-import RoleProfilesForm from "./RoleProfilesForm";
 import SecretsForm from "./SecretsForm";
 import SetupChecklist from "./SetupChecklist";
 import SetupRunsPanel from "./SetupRunsPanel";
+import StationTeamLine from "./StationTeamLine";
 import { SETUP_SECTIONS, sectionBadges, setupPath, trialReady, type SectionBadge, type SetupSection } from "./setupSections";
 import TeamConfigForm from "./TeamConfigForm";
 import WorkflowTrialPanel from "./WorkflowTrialPanel";
@@ -27,7 +27,7 @@ import WorkflowTrialPanel from "./WorkflowTrialPanel";
  * `/projects/:slug/setup/:section` (JSW-49): the checklist, which is the plugin's statuscheck; the config and
  * credentials, the two `.jst/` files it checks — the team config (written directly, as `jst-install` does, the base
  * branch in it) and the secrets (write-only); the stack — the workflow trial, then the survey and stack skills run
- * headless (docs/onboarding.md §6.1); the workers — the worker profile each role's runs get by default (JSW-20) and the
+ * headless (docs/onboarding.md §6.1); the workers — the station's default team its runs' profiles come from (JSW-61) and the
  * tools they may use (JSW-38); merging — the project's grant for the merge-conflict question (JSW-33) and its merge
  * setting (JSW-44). Reading needs no session; every write needs a staff one.
  */
@@ -156,8 +156,8 @@ function SetupBody({ slug, section, setup, staff, profilesStaff, onReload }: Bod
         )}
       </Box>
       <Box {...panel("workers")}>
-        {/* What every run of the project runs with, unless one is picked for it (JSW-20). */}
-        <RoleProfilesForm slug={slug} staff={profilesStaff} />
+        {/* What its runs run with: their request's team, else the station's default team (JSW-61), read only here. */}
+        <StationTeamLine testId="setup-workers-team" />
         {/* The tools its runs may use without asking, beyond the fixed ones (JSW-38): the app's own rows, as the grants. */}
         <ToolRulesPanel slug={slug} staff={profilesStaff} testId="setup-tool-rules" />
       </Box>

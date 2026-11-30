@@ -10,7 +10,7 @@ import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
-import type { ProfileRole } from "../../api/profiles";
+import type { TeamRole } from "../../api/teams";
 import type { SetupRun } from "../../api/setup";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
@@ -55,8 +55,8 @@ type Props = {
   initial: SetupRun | null;
   source: RunSource;
   texts: SkillRunTexts;
-  /** The skill's role: its project default profile applies unless staff pick another for the run (JSW-20). */
-  role: ProfileRole;
+  /** The skill's role: its team's profile for it applies unless staff pick another for the run (JSW-20, JSW-61). */
+  role: TeamRole;
   /** A staff user is signed in: without one the actions are shown disabled, with a sign-in hint (JSW-25). */
   staff: boolean;
   /** The run is history here (an earlier run on the issue view, or no worktree to run in): no action is offered. */

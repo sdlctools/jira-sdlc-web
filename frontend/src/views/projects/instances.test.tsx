@@ -37,7 +37,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
 }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
-  getProjectProfiles: vi.fn(),
+  getProfiles: vi.fn(),
 }));
 vi.mock("../../api/qa", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/qa")>()),
@@ -56,7 +56,7 @@ import * as setupApi from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { baseRow, grant, mergeConflicts, NO_MERGE, resolution } from "../../test/mergeConflicts";
-import { PROFILES, PROJECT_PROFILES } from "../../test/profiles";
+import { PROFILES } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream, openStreams, setTabHidden } from "../../test/eventSource";
 import { INSTANCES_POLL_MS } from "./InstancesTab";
 import { REFRESH_NOTE } from "./landingState";
@@ -122,7 +122,7 @@ const setUp = (staff: boolean, data: Instances = INSTANCES) => {
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(workspace.getInstances).mockResolvedValue(data);
-  vi.mocked(profilesApi.getProjectProfiles).mockResolvedValue(PROJECT_PROFILES);
+  vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
 };
 
 // The module mocks keep their calls across tests unless cleared.
@@ -356,8 +356,8 @@ describe("the Instances tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Run the executor…" }));
     const dialog = await screen.findByRole("dialog", { name: "Run the executor on CTA-1?" });
     await userEvent.type(within(dialog).getByRole("textbox"), "keep the old API");
-    // The project's default for the executor applies: no profile is sent.
-    expect(await within(dialog).findByRole("combobox", { name: "Worker profile" })).toHaveTextContent("The project's default: opus-high");
+    // Its team's profile for the executor applies (JSW-61): no profile is sent.
+    expect(await within(dialog).findByRole("combobox", { name: "Worker profile" })).toHaveTextContent("Its team's profile");
     await userEvent.click(within(dialog).getByRole("button", { name: "Run it" }));
     expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, "keep the old API", "executor", null);
     expect(await screen.findByTestId("instance-CTA-1-run-status")).toHaveTextContent("Queued");
@@ -887,9 +887,9 @@ describe("the Instances tab", () => {
     });
   });
 
-  it("shows each run's worker profile and its cost, and old runs on the default model (JSW-20)", async () => {
-    const executed = executorRun({ profile: PROFILES[2], model: "claude-opus-5-5", effort: "high", cost_usd: 1.2 });
-    const reviewed = executorRun({ id: 10, kind: "reviewer", profile: PROFILES[3], model: "claude-sonnet-5-5", effort: "high", cost_usd: 0.31 });
+  it("shows each run's worker profile, the team it took it from, and its cost, and old runs on the default model (JSW-20, JSW-61)", async () => {
+    const executed = executorRun({ profile: PROFILES[2], model: "claude-opus-5-5", effort: "high", cost_usd: 1.2, team: "acme" });
+    const reviewed = executorRun({ id: 10, kind: "reviewer", profile: null, model: "sonnet", effort: "high", cost_usd: 0.31, team: "built-in" });
     const old = executorRun({ id: 11, cost_usd: null });
     setUp(false, { ...INSTANCES, instances: [instance({ last_run: executed, last_review: reviewed }), instance({ id: 2, issue_key: "CTA-2", last_run: old })] });
     vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => {
@@ -900,9 +900,12 @@ describe("the Instances tab", () => {
     await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
     expect(await screen.findByTestId("instance-CTA-1-run-profile")).toHaveTextContent("opus-high · claude-opus-5-5, high");
     expect(screen.getByTestId("instance-CTA-1-run-meta")).toHaveTextContent("$1.20 API-equivalent");
-    expect(screen.getByTestId("instance-CTA-1-review-profile")).toHaveTextContent("sonnet-high · claude-sonnet-5-5, high");
+    expect(screen.getByTestId("instance-CTA-1-run-profile-team")).toHaveTextContent("team acme");
+    expect(screen.getByTestId("instance-CTA-1-review-profile")).toHaveTextContent("· sonnet, high");
+    expect(screen.getByTestId("instance-CTA-1-review-profile-team")).toHaveTextContent("team built-in");
     await userEvent.click(screen.getByTestId("instance-CTA-2-summary"));
     expect(await screen.findByTestId("instance-CTA-2-run-profile")).toHaveTextContent("default model");
+    expect(screen.queryByTestId("instance-CTA-2-run-profile-team")).toBeNull(); // a run from before teams
     expect(screen.getByTestId("instance-CTA-2-run-meta")).not.toHaveTextContent("API-equivalent"); // no cost read
     await expectNoAxeViolations(screen.getByTestId("instances"));
   });
@@ -917,11 +920,11 @@ describe("the Instances tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Run the reviewer…" }));
     const dialog = await screen.findByRole("dialog", { name: "Review CTA-1's pull request?" });
     const picker = within(dialog).getByRole("combobox", { name: "Worker profile" });
-    await waitFor(() => expect(picker).toHaveTextContent("The project's default: sonnet-high · claude-sonnet-5-5, high"));
+    await waitFor(() => expect(picker).toHaveTextContent("Its team's profile"));
     await userEvent.click(picker);
     const options = await screen.findAllByRole("option");
     expect(options.map((o) => o.textContent)).toEqual([
-      "The project's default: sonnet-high · claude-sonnet-5-5, high", "fable-high · claude-fable-5-2, high",
+      "Its team's profile", "fable-high · claude-fable-5-2, high",
       "fable-medium · claude-fable-5-2, medium", "opus-high · claude-opus-5-5, high", "sonnet-high · claude-sonnet-5-5, high",
     ]); // haiku-old is retired
     await userEvent.click(screen.getByRole("option", { name: "fable-high · claude-fable-5-2, high" }));

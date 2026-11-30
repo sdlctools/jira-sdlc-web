@@ -8,8 +8,8 @@ import type { QaEvidence, QaSetting } from "./types";
 
 export const getQaSetting = () => apiRequest<QaSetting>("/qa-setting/");
 
-/** Set what is given (staff): on or off, and the profile (its id; null: none, `default_model`). 400/403 say why not. */
-export const setQaSetting = (fields: { enabled?: boolean; profile?: number | null }) =>
+/** Turn QA on or off on this station (staff). 400/403 say why not. */
+export const setQaSetting = (fields: { enabled: boolean }) =>
   apiRequest<QaSetting>("/qa-setting/", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields) });
 
 /** A QA run's evidence; 404 for a run that isn't a QA run. */

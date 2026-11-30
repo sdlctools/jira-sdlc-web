@@ -3,38 +3,38 @@ import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 
-import { getProjectProfiles, type ProfileRole, type WorkerProfile } from "../../api/profiles";
+import { getProfiles, type WorkerProfile } from "../../api/profiles";
 import type { SetupRun } from "../../api/setup";
+import type { TeamRole } from "../../api/teams";
 import { SelectField } from "../../design-system/components/forms";
+import { runTeamText } from "../shared/teamText";
 import { useLoad } from "../shared/useLoad";
 import { profileLabel } from "./profileLabel";
 
 type FieldProps = {
   slug: string;
-  /** The run's role, whose project default applies when none is picked; null for a run without one (survey, stack). */
-  role: ProfileRole | null;
+  /** The run's role, whose profile its team gives when none is picked; null for a run without one (survey, stack). */
+  role: TeamRole | null;
   value: number | null;
   onChange: (profile: number | null) => void;
   testId: string;
 };
 
 /**
- * **The worker profile for one run** (JSW-20), in a run's start dialog: the project's default for the run's role (or
- * the CLI's default model, without one), or another of the profiles not retired. Read when the dialog opens.
+ * **The worker profile for one run** (JSW-20), in a run's start dialog: none picked, a run of a role takes its role's
+ * profile from its team (its request's, else the station's default, else the built-in default: JSW-61), a run without
+ * a role the CLI's default model; or one of the profiles not retired, for this run only. Read when the dialog opens.
  */
 export default function RunProfileField({ slug, role, value, onChange, testId }: FieldProps) {
   const { t } = useTranslation();
-  const loaded = useLoad(() => getProjectProfiles(slug), `profiles:${slug}`);
-  const fallback = role === null ? null : (loaded.data?.defaults[role] ?? null);
+  const loaded = useLoad(() => getProfiles(), `profiles:${slug}`);
   const usable = (loaded.data?.profiles ?? []).filter((p) => !p.retired);
   return (
     <SelectField
       label={t("setup.runs.profile.label")}
       value={value === null ? "" : String(value)}
       onChange={(next) => onChange(next === "" ? null : Number(next))}
-      emptyOption={fallback !== null && !fallback.retired
-        ? t("setup.runs.profile.projectDefault", { profile: profileLabel(fallback) })
-        : role === "qa" ? t("setup.runs.profile.qaDefault") : t("setup.runs.profile.cliDefault")}
+      emptyOption={role === null ? t("setup.runs.profile.cliDefault") : t("setup.runs.profile.team")}
       options={usable.map((p) => ({ value: String(p.id), label: profileLabel(p) }))}
       helperText={loaded.error !== undefined ? t("setup.runs.profile.loadError") : t("setup.runs.profile.help")}
       optionDir="ltr"
@@ -44,14 +44,25 @@ export default function RunProfileField({ slug, role, value, onChange, testId }:
   );
 }
 
-/** What a run ran with, in its meta line: its profile and model, or "default model" (a run from before profiles). */
+/** What a run ran with, in its meta line: its profile and model, or "default model" (a run from before profiles); then
+ * the team it took them from (JSW-61), when one applied: its name, or the built-in default. */
 export function RunProfileText({ run, testId }: { run: SetupRun; testId: string }) {
   const { t } = useTranslation();
-  if (run.model === "") return <span data-testid={testId}>{t("setup.runs.profile.none")}</span>;
+  const team = runTeamText(run.team, t);
   return (
-    <Box component="span" dir="ltr" data-testid={testId}>
-      {profileLabel({ name: run.profile?.name ?? "", model: run.model, effort: run.effort as WorkerProfile["effort"] })}
-    </Box>
+    <>
+      {run.model === "" ? <span data-testid={testId}>{t("setup.runs.profile.none")}</span> : (
+        <Box component="span" dir="ltr" data-testid={testId}>
+          {profileLabel({ name: run.profile?.name ?? "", model: run.model, effort: run.effort as WorkerProfile["effort"] })}
+        </Box>
+      )}
+      {team !== null && (
+        <>
+          {" · "}
+          <span data-testid={`${testId}-team`}>{t("setup.runs.team", { team })}</span>
+        </>
+      )}
+    </>
   );
 }
 

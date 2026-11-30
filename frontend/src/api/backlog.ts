@@ -4,6 +4,7 @@
  */
 import { apiRequest } from "./client";
 import type { SetupRun } from "./setup";
+import type { TeamChange, TeamRef } from "./teams";
 
 export const ITEM_STATUSES = ["new", "triaged", "in_request", "planned", "merged", "rejected"] as const;
 export type BacklogItemStatus = (typeof ITEM_STATUSES)[number];
@@ -73,6 +74,10 @@ export type BacklogRequest = {
   issues: PlannedIssue[];
   error: string;
   by: string;
+  /** Its team (JSW-61), picked at Plan it; null: its runs use the station's default team, else the built-in default. */
+  team: TeamRef | null;
+  /** Oldest first. */
+  team_changes: TeamChange[];
   created: string;
   updated: string;
 };
@@ -116,8 +121,13 @@ export const makeBacklogRequest = (slug: string, items: number[], title: string)
 export const getBacklogRequest = (slug: string, id: number) => apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/`));
 export const editBacklogRequest = (slug: string, id: number, fields: Partial<{ title: string; text: string; items: number[] }>) =>
   apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/`), send("PATCH", fields));
-export const planBacklogRequest = (slug: string, id: number, profile: number | null = null) =>
-  apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/plan/`), send("POST", { profile }));
+/** Queue the assigner (the `plan` right): `team` a team's id (null: the station's default team, if any); `profile` the
+ * assigner run's own override (null: its team's). */
+export const planBacklogRequest = (slug: string, id: number, choice: { team?: number | null; profile?: number | null } = {}) =>
+  apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/plan/`), send("POST", { team: choice.team ?? null, profile: choice.profile ?? null }));
+/** Another team for a `planning` or `planned` request (409 otherwise): its runs not queued yet take it. */
+export const setBacklogRequestTeam = (slug: string, id: number, team: number) =>
+  apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/team/`), send("POST", { team }));
 export const discardBacklogRequest = (slug: string, id: number) =>
   apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/discard/`), send("POST"));
 export const stopBacklogRequest = (slug: string, id: number) =>

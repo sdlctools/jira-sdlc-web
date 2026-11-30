@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import { ApiError } from "../../api/client";
 import type { QaSetting } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
-import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -14,23 +13,17 @@ vi.mock("../../api/qa", async (importOriginal) => ({
   getQaSetting: vi.fn(),
   setQaSetting: vi.fn(),
 }));
-vi.mock("../../api/profiles", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/profiles")>()),
-  getProfiles: vi.fn(),
-}));
 import * as authApi from "../../api/auth";
-import * as profilesApi from "../../api/profiles";
 import * as qaApi from "../../api/qa";
 
 const signIn = (staff: boolean) =>
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
 
-const SETTING: QaSetting = { enabled: false, profile: null, station: "hub", default_model: "sonnet", updated_by: "", updated: null };
+const SETTING: QaSetting = { enabled: false, station: "hub", updated_by: "", updated: null };
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(qaApi.getQaSetting).mockResolvedValue(SETTING);
-  vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
 });
 
 describe("Settings → QA (JSW-51)", () => {
@@ -44,7 +37,9 @@ describe("Settings → QA (JSW-51)", () => {
     expect(toggle).not.toBeChecked();
     expect(toggle).toBeDisabled();
     expect(within(form).getByText(/Chrome with Claude in Chrome signed in, on this machine. One QA run at a time./)).toBeInTheDocument();
-    expect(within(form).getByRole("combobox", { name: "QA profile" })).toHaveTextContent("None (sonnet)");
+    // Its runs' profile is their team's (JSW-61): no picker here, a link to the teams.
+    expect(within(form).queryByRole("combobox")).toBeNull();
+    expect(within(form).getByRole("link", { name: "Teams" })).toHaveAttribute("href", "/settings/teams");
     expect(within(form).queryByRole("button", { name: "Save" })).toBeNull();
     expect(within(form).getByTestId("qa-setting-sign-in-hint")).toBeInTheDocument();
     await expectNoAxeViolations(form);
@@ -60,7 +55,7 @@ describe("Settings → QA (JSW-51)", () => {
     expect(save).toBeDisabled();
     await userEvent.click(within(form).getByRole("switch", { name: "This station runs QA" }));
     await userEvent.click(save);
-    expect(qaApi.setQaSetting).toHaveBeenLastCalledWith({ enabled: true, profile: null });
+    expect(qaApi.setQaSetting).toHaveBeenLastCalledWith({ enabled: true });
     expect(await within(form).findByTestId("qa-setting-refused")).toHaveTextContent("no such profile: 77");
     await userEvent.click(save);
     expect(await screen.findByText("QA setting saved.")).toBeInTheDocument();
