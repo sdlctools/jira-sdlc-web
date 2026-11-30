@@ -383,6 +383,69 @@ export type IssueWork = {
   read_only: string;
   /** Every station's copied runs of the issue (JSW-46), newest first; read only. */
   station_runs: StationRun[];
+  /** Its stages, in order (JSW-57, `core/issue_stages.py`): derived on each read; absent from a server before it. */
+  stages?: IssueStage[];
+};
+
+/** A stage of an issue's flow (JSW-57): `pr_merged` stands for the three member stages in a single-repo project. */
+export type IssueStageId =
+  | "planned" | "approved" | "executor" | "qa" | "reviewer"
+  | "member_prs" | "landing_review" | "landing_pr" | "pr_merged" | "resolution" | "done";
+
+/** What the now stage asks of the user: approve the issue, answer card `ask`, answer on another station, start or
+ * resume the role's run, review the changes requested (the executor's revision), merge, resolve the merge conflict,
+ * look at QA's failures, move the issue to Done in Jira. */
+export type IssueStageAction = "" | "approve" | "answer" | "station" | "start" | "resume" | "revise" | "merge" | "resolve" | "qa" | "done";
+
+/** Why a stage is skipped or unknown, or how a done one was done: `qa_<Run.qa state>`, `qa_off`, `not_recorded` (the
+ * app has no record of it), `outside` (merged outside the app). */
+export type IssueStageReason =
+  | "" | "qa_none" | "qa_off" | "qa_no_browser" | "qa_no_plan" | "qa_refused" | "not_recorded" | "outside";
+
+/** A stage's latest run, as the timeline reads it (`role` as the Timeline tab's). */
+export type IssueStageRun = {
+  id: number;
+  kind: RunKind;
+  role: "plan" | "build" | "resolve" | "qa" | "review" | "landing_review" | "resolution_review";
+  status: SetupRun["status"];
+  outcome: string;
+  marker: string;
+  /** `hub`, or the station that ran it (its read-only copy; `id` is its id there). */
+  station: string;
+  /** A station's run: the issue on its own UI ("" without its address). */
+  link: string;
+  /** Its own cost; null when unmeasured. */
+  cost_usd: number | null;
+  created: string;
+  finished: string | null;
+  limit_resume: boolean;
+  not_before: string | null;
+};
+
+export type IssueStage = {
+  id: IssueStageId;
+  state: "done" | "now" | "next" | "skipped" | "unknown";
+  /** `warning`: done, with something to look at (QA failed while only reported); `failed`: the now stage's latest try failed. */
+  tone: "" | "warning" | "failed";
+  /** Done: when; now: since when. */
+  at: string | null;
+  /** Who did it, as the timeline records it; null when nothing records it (Jira, a merge outside the app). */
+  who: { name: string; kind: "user" | "agent" | "app" | "unknown" } | null;
+  /** How many runs (a resolution: how many resolutions) it had: repeated ones don't add a stage. */
+  count: number;
+  run: IssueStageRun | null;
+  landing: number | null;
+  prs: { url: string; slug: string; number: number }[];
+  /** The now stage, while something of it is going: its run's status, the landing, the user's merge screen. */
+  doing: "" | "queued" | "running" | "landing" | "screen";
+  action: IssueStageAction;
+  /** `answer`: the card it waits on. */
+  ask: number | null;
+  /** Another station's run (JSW-46). */
+  station: string | null;
+  reason: IssueStageReason;
+  /** What the records said: a failure's first line, the verdict asking for changes, the pause's reason, QA's reason. */
+  note: string;
 };
 
 /**

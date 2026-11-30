@@ -164,6 +164,46 @@ describe("the issue view", () => {
     await expectNoAxeViolations(overview);
   });
 
+  it("shows its stages under the title and above the tabs, on every tab (JSW-57)", async () => {
+    const stages: IssueWork["stages"] = [
+      { id: "planned", state: "done", tone: "", at: "2026-11-24T08:00:00Z", who: { name: "s", kind: "user" }, count: 1, run: null,
+        landing: null, prs: [], doing: "", action: "", ask: null, station: null, reason: "", note: "" },
+      { id: "pr_merged", state: "now", tone: "", at: null, who: null, count: 0, run: null, landing: null,
+        prs: [{ url: "https://github.com/sdlctools/jira-sdlc-web/pull/22", slug: "sdlctools/jira-sdlc-web", number: 22 }],
+        doing: "", action: "merge", ask: null, station: null, reason: "", note: "" },
+    ];
+    setUp(false, { ...WIPED, stages });
+    renderApp("/issues/JSW-18/conversations");
+    const strip = await screen.findByRole("list", { name: "The issue's stages" });
+    const tabs = screen.getByRole("tablist", { name: "The issue's work" });
+    const title = screen.getByRole("heading", { level: 1, name: "JSW-18" });
+    // In the page's order: the title, then the strip, then the tabs.
+    expect(title.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(strip.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(strip).getByRole("link", { name: "Merge #22" })).toHaveAttribute("href", "/issues/JSW-18/landing");
+  });
+
+  it("moves its stages on the issue's events, as the rest of the view (JSW-57)", async () => {
+    installEventSource();
+    const base = { tone: "" as const, at: null, who: null, count: 0, run: null, landing: null, prs: [], doing: "" as const, ask: null,
+      station: null, reason: "" as const, note: "" };
+    setUp(false, { ...WIPED, done: false, stages: [
+      { ...base, id: "executor", state: "now", doing: "running", action: "" },
+      { ...base, id: "reviewer", state: "next", action: "" },
+    ] });
+    renderApp("/issues/JSW-18");
+    await waitFor(() => expect(screen.getByTestId("issue-stages-executor")).toHaveAttribute("aria-current", "step"));
+    const stream = openEventStream();
+    vi.mocked(workspace.getIssueWork).mockResolvedValue({ ...WIPED, done: false, stages: [
+      { ...base, id: "executor", state: "done", action: "", count: 1 },
+      { ...base, id: "reviewer", state: "now", action: "start" },
+    ] });
+    stream.send(appEvent({ type: "run.finished", issue_key: "JSW-18", project_slug: "jsw", subject_type: "Run" }));
+    await waitFor(() => expect(screen.getByTestId("issue-stages-reviewer")).toHaveAttribute("aria-current", "step"));
+    expect(screen.getByTestId("issue-stages-executor")).toHaveAttribute("data-state", "done");
+    expect(within(screen.getByTestId("issue-stages-reviewer")).getByRole("link", { name: "Start the reviewer" })).toHaveAttribute("href", "/issues/JSW-18/reviewer");
+  });
+
   it("redirects an unknown tab to the overview, and says when nothing names the key", async () => {
     setUp(false, WIPED);
     const { router } = renderApp("/issues/JSW-18/nope");
