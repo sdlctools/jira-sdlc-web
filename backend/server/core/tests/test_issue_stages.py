@@ -462,3 +462,100 @@ def test_qa_on_with_nothing_recorded_on_merged_work_is_not_recorded_either(proje
     stages = _stages()
     assert (stages["qa"]["state"], stages["qa"]["reason"]) == ("unknown", "not_recorded")
     assert stages["done"]["state"] == "now"
+
+
+# --- after the re-review (run 246) ------------------------------------------------------------------------------
+
+
+def _api_stages():
+    response = APIClient().get(f"/api/v1/issues/{KEY}/work/")
+    assert response.status_code == 200
+    return {s["id"]: s for s in response.json()["stages"]}
+
+
+def _asking(stages):
+    return {sid: s["action"] for sid, s in stages.items() if s["action"]}
+
+
+@pytest.mark.django_db
+def test_changes_requested_then_merged_asks_for_no_revision(project):
+    """The reviewer asked for changes, then the work merged (outside the app): no "Review the changes requested", no
+    stage still to come before it; the reviewer is done with its last run (its outcome in its summary), Done is now."""
+    JiraIssue.objects.create(project=project, key=KEY, summary="Merged anyway", status="In Review")
+    _run(project, "assigner", at=0)
+    _approve(project, 2)
+    build = _run(project, "executor", at=10, pr_url=PR)
+    review = _run(project, "reviewer", at=20, outcome="changes_requested", marker="CHANGES REQUESTED — a test")
+    instance = _instance(project)
+    _gate(instance, "merged", 30)
+    Instance.objects.filter(pk=instance.pk).update(merged_outside_at=_at(30))
+
+    stages = _api_stages()
+    assert (stages["executor"]["state"], stages["executor"]["run"]["id"]) == ("done", build.pk)
+    assert (stages["reviewer"]["state"], stages["reviewer"]["run"]["id"]) == ("done", review.pk)
+    assert stages["reviewer"]["run"]["outcome"] == "changes_requested"
+    assert stages["pr_merged"]["state"] == "done"
+    assert _asking(stages) == {"done": "done"} and stages["done"]["state"] == "now"
+    assert [s for s, v in stages.items() if v["state"] == "next"] == []
+
+
+@pytest.mark.django_db
+def test_a_revision_merged_without_a_new_review_asks_for_no_reviewer(project):
+    """The executor ran again after the review asked for changes, then the user's Merge in the app landed it with no
+    new review: no "Start the reviewer"; the reviewer is done with the review it had, Done is now."""
+    JiraIssue.objects.create(project=project, key=KEY, summary="Revised, then merged", status="In Review")
+    _run(project, "assigner", at=0)
+    _approve(project, 2)
+    _run(project, "executor", at=10, pr_url=PR)
+    review = _run(project, "reviewer", at=20, outcome="changes_requested", marker="CHANGES REQUESTED — a test")
+    revision = _run(project, "executor", at=30, pr_url=PR)
+    instance = _instance(project)
+    landing = _landing(project, 40, merged=[PR], steps=[{"step": "merge", "ok": True, "detail": "o/app#4 merged",
+                                                         "at": _at(41).isoformat()}])
+    _gate(instance, "merged", 43)
+
+    stages = _api_stages()
+    assert (stages["executor"]["state"], stages["executor"]["run"]["id"], stages["executor"]["count"]) == \
+        ("done", revision.pk, 2)
+    assert (stages["reviewer"]["state"], stages["reviewer"]["run"]["id"]) == ("done", review.pk)
+    assert stages["pr_merged"]["state"] == "done" and stages["pr_merged"]["landing"] == landing.pk
+    assert _asking(stages) == {"done": "done"} and stages["done"]["state"] == "now"
+
+
+@pytest.mark.django_db
+def test_member_prs_merged_after_changes_requested_leave_only_the_landing_to_ask(members):
+    """With members, ``land``: the member PRs merged after a review asked for changes. The stages before the merge ask
+    for nothing; the landing's own stages are where the flow is."""
+    JiraIssue.objects.create(project=members, key=KEY, summary="Members merged", status="In Review")
+    _run(members, "assigner", at=0)
+    _approve(members, 2)
+    _run(members, "executor", at=10, pr_url=MEMBER_PR)
+    _run(members, "reviewer", at=20, outcome="changes_requested", marker="CHANGES REQUESTED — a test")
+    instance = _instance(members)
+    _gate(instance, "land", 30)
+
+    stages = _api_stages()
+    assert [stages[s]["state"] for s in ("executor", "reviewer", "member_prs")] == ["done", "done", "done"]
+    assert stages["landing_review"]["state"] == "now"
+    assert set(_asking(stages)) <= {"landing_review"} and stages["done"]["state"] == "next"
+
+
+@pytest.mark.django_db
+def test_a_failed_executor_and_a_required_qa_failure_ask_nothing_once_merged(project):
+    grants.set_grant(project, scope="qa", level="project", allow=True, value="required", by="s")
+    QaSetting.objects.update_or_create(pk=1, defaults={"enabled": True})
+    JiraIssue.objects.create(project=project, key=KEY, summary="Merged by hand", status="In Review")
+    _run(project, "assigner", at=0)
+    _approve(project, 2)
+    build = _run(project, "executor", at=10, pr_url=PR, qa={"state": "queued", "plan": "docs/qa/APP-7.md"})
+    qa = _run(project, "qa", at=12, requested_by=f"run {build.pk}", outcome="qa_failed", marker="QA FAILED 1/4: x")
+    _run(project, "reviewer", at=20, outcome="approved", marker="APPROVED — ok")
+    failed = _run(project, "executor", at=30, status="failed", error="boom")
+    instance = _instance(project)
+    _gate(instance, "merged", 40)
+    Instance.objects.filter(pk=instance.pk).update(merged_outside_at=_at(40))
+
+    stages = _api_stages()
+    assert (stages["executor"]["state"], stages["executor"]["run"]["id"]) == ("done", failed.pk)
+    assert stages["qa"]["state"] == "done" and stages["qa"]["run"]["id"] == qa.pk
+    assert _asking(stages) == {"done": "done"} and stages["done"]["state"] == "now"

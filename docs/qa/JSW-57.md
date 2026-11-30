@@ -118,17 +118,32 @@ run(ced, "executor", d, 10, requested_by="ui-check", pr_url="https://github.com/
 Instance.objects.create(project=ced, kind="issue", worktree_path=f"/tmp/qa-{T}-d", branch=f"feature/{d}-qa", issue_key=d,
                         n=None, state="no_stack", checked_at=now, gate_phase="merged", gate_read_at=at(20),
                         merged_outside_at=at(20))
-print(f"A={a} B={b} C={c} D={d} LANDING={landing.pk}")
+
+# E (after the re-review, run 246): a single-repo issue whose review asked for changes, revised, then merged outside the
+# app with no new review.
+e = f"CED-9{T[-3:]}5"
+JiraIssue.objects.filter(key=e).delete()
+JiraIssue.objects.create(project=ced, key=e, summary=f"QA {T}: revised, then merged", status="In Review")
+run(ced, "assigner", e, 0, requested_by="ui-check")
+approve(ced, e, 2)
+run(ced, "executor", e, 10, requested_by="ui-check", pr_url="https://github.com/o/cedit/pull/9")
+run(ced, "reviewer", e, 20, requested_by="ui-check", outcome="changes_requested", marker="CHANGES REQUESTED — a test")
+run(ced, "executor", e, 30, requested_by="ui-check", pr_url="https://github.com/o/cedit/pull/9")
+Instance.objects.create(project=ced, kind="issue", worktree_path=f"/tmp/qa-{T}-e", branch=f"feature/{e}-qa", issue_key=e,
+                        n=None, state="no_stack", checked_at=now, gate_phase="merged", gate_read_at=at(40),
+                        merged_outside_at=at(40))
+print(f"A={a} B={b} C={c} D={d} E={e} LANDING={landing.pk}")
 PY
 QA_T=$(date +%H%M%S) "$PWD/../../venv/bin/python" manage.py shell < /tmp/jsw57-setup.py 2>/dev/null | tail -1
 ```
 
-1. It prints `A=JSW-9<nnn>1 B=CED-9<nnn>2 C=JSW-9<nnn>3 D=CED-9<nnn>4 LANDING=<n>`. Keep them: the steps write `<A>`,
-   `<B>`, `<C>`, `<D>` and `<LANDING>`. `<A>` is a workspace issue (with members): planned, approved, built twice,
+1. It prints `A=JSW-9<nnn>1 B=CED-9<nnn>2 C=JSW-9<nnn>3 D=CED-9<nnn>4 E=CED-9<nnn>5 LANDING=<n>`. Keep them: the
+   steps write `<A>`, `<B>`, `<C>`, `<D>`, `<E>` and `<LANDING>`. `<A>` is a workspace issue (with members): planned, approved, built twice,
    reviewed twice (changes asked, then approved), its member PR #314 merged by landing `<LANDING>`, which then failed;
    its landing PR #50 approved and not merged. `<B>` is a single-repo issue whose reviewer asked for changes. `<C>` is a
    workspace issue reviewed, paused by a merge conflict resolved by hand, then landed by the app (#315 and #51 merged).
-   `<D>` is a single-repo issue whose PR #8 was merged outside the app, with no reviewer run recorded.
+   `<D>` is a single-repo issue whose PR #8 was merged outside the app, with no reviewer run recorded. `<E>` is a single-repo issue
+   whose reviewer asked for changes, revised by a second executor run, then merged outside the app with no new review.
 2. Sign in as the Login above. The header shows the user's name, `ui-check`.
 
 ## Steps
@@ -149,6 +164,7 @@ QA_T=$(date +%H%M%S) "$PWD/../../venv/bin/python" manage.py shell < /tmp/jsw57-s
 | 12 | open http://i191.localhost:23572/dev/design/navigation/StageStepper (the design gallery: Base → Navigation → StageStepper) | the breadcrumb reads "Base / Navigation / StageStepper"; five demos: "Under way: done, now running, still to come", "The reader's turn: an action on the current stage", "Failed, and unknown", "Stages that open a summary", "Many stages wrap on a narrow frame"; in the fourth, clicking "Fetch" shows "Opened: Fetch" under it | screenshot | `jira-sdlc-web/frontend/src/design-system/components/navigation/StageStepper/StageStepper.gallery.tsx` |
 | 13 | resize the window back to its full width and open http://i191.localhost:23572/issues/`<C>` | the page loads (no error message in place of the issue): ten stages, in this order: "Planned", "Approved", "Executor", "QA", "Reviewer", "Merge conflict", "Member PRs merged", "Landing reviewer", "Landing PR merged", "Done". "Merge conflict": "Done". "Member PRs merged": "Done", "#315". "Landing PR merged": "Done", "#51". "Done": "Needs you" and a button "Move it to Done in Jira" | screenshot, console, network | `jira-sdlc-web/backend/server/core/issue_stages.py`, `jira-sdlc-web/frontend/src/views/issues/IssueStages.tsx` |
 | 14 | open http://i191.localhost:23572/issues/`<D>` | seven stages. "Executor": "Done", "#8". "QA": "Skipped", "QA is off". "Reviewer": "Not recorded", "The app has no record of it", and no "Start the reviewer" button anywhere in the strip. "PR merged": "Done", "Merged outside the app". "Done": "Needs you" and a button "Move it to Done in Jira" | screenshot | `jira-sdlc-web/backend/server/core/issue_stages.py`, `jira-sdlc-web/frontend/src/views/issues/stageText.ts` |
+| 15 | open http://i191.localhost:23572/issues/`<E>`, then click the word "Reviewer" in the strip | seven stages. "Executor": "Done", "ui-check · 2 runs · #9". "QA": "Skipped". "Reviewer": "Done", "ui-check". "PR merged": "Done", "Merged outside the app". "Done": "Needs you" and a button "Move it to Done in Jira", the only button in the strip (no "Review the changes requested", no "Start the reviewer"). The dialog titled "Reviewer" shows "Its last line" "CHANGES REQUESTED — a test" | screenshot | `jira-sdlc-web/backend/server/core/issue_stages.py`, `jira-sdlc-web/frontend/src/views/issues/IssueStages.tsx` |
 
 ## Coverage
 
@@ -167,5 +183,5 @@ and `design-system/components/navigation/StageStepper/StageStepper.test.tsx`.
 | Clicking a done stage opens that run's summary without leaving the page: outcome, its report, its PRs, its cost, and a link to the role's tab; also the landing's steps for the landing stages. | 5, 6, 7; a station's run: none: covered by `test_issue_stages.py` `test_a_stations_waiting_run_says_answer_there` (the stage) |
 | The strip updates with the page: part of the same issue-work read and refreshes on the issue's events. | none: covered by `issue.test.tsx` "moves its stages on the issue's events, as the rest of the view" and `test_issue_stages.py` `test_the_stages_are_part_of_the_issue_work_read` |
 | Tests: backend unit tests for each path; frontend tests for the strip's states, the now stage's action text, the skipped reasons and the summary opening; the new component's gallery demos. `pytest -q`, `yarn test:run`, `yarn lint`, `yarn build` pass. | 12 (the gallery); the rest none: the commands, in the executor's run report |
-| Derived, not a new lifecycle: no new model, no migration, no stored stage; where the flow is comes from `repos.sh gate`'s phase as last read; unmeasured is not zero, nothing is guessed. | 14 (a reviewer the app never ran on merged work: not recorded); the rest none: the reviewer's reading of `core/issue_stages.py`; `test_issue_stages.py` `test_a_gate_read_before_the_latest_executor_run_is_about_earlier_work`, `test_done_in_jira_leaves_what_the_app_never_recorded_unknown`, `test_merged_outside_the_app_is_done_by_nobody_recorded` |
+| Derived, not a new lifecycle: no new model, no migration, no stored stage; where the flow is comes from `repos.sh gate`'s phase as last read; unmeasured is not zero, nothing is guessed. | 14 (a reviewer the app never ran on merged work: not recorded), 15 (a review that asked for changes, then a revision, merged: done, nothing asked); the rest none: the reviewer's reading of `core/issue_stages.py`; `test_issue_stages.py` `test_a_gate_read_before_the_latest_executor_run_is_about_earlier_work`, `test_done_in_jira_leaves_what_the_app_never_recorded_unknown`, `test_merged_outside_the_app_is_done_by_nobody_recorded` |
 | A horizontal stepper as a base component (its folder, tests, gallery demos and doc), domain-free, the domain stages mapped in views/issues/. | 12; the rest none: `conventions.test.ts` (folder, tests, gallery, doc heading), `StageStepper.test.tsx` |

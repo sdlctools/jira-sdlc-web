@@ -27,6 +27,9 @@ The stages, in order (``id``):
 | ``resolution`` | a merge-conflict pause: the conflict, its resolver, its review (JSW-32/33) | its review approved; shown only once there was one, at the point where it paused the flow |
 | ``done`` | Jira's status is the project's Done | the Jira read model says so |
 
+Past review (the gate reads ``land``, ``review-landing`` or ``merged``), ``executor``, ``qa`` and ``reviewer`` ask for
+nothing: each is done with its last run (whatever it said), or not recorded without one.
+
 Each stage's ``state``: ``done``; ``now`` (something of it is going, ``doing``, or the user acts: ``action``); ``next``
 (still to come); ``skipped`` (``reason`` says why); ``unknown`` (the app recorded nothing, but later work shows it
 happened outside the app: never filled in). ``tone`` is ``warning`` (done, with something to look at: QA failed while
@@ -109,6 +112,13 @@ def _first_done(entries: list[dict], ok) -> object:
     return min(done) if done else None
 
 
+def _behind(stage: dict, latest: dict, entries: list[dict]) -> dict:
+    """Past review (the gate reads the PRs merged): a stage before the merge asks for nothing more, whatever its last
+    run said (changes requested, a failure, a review left stale by a later executor run). It shows what the app
+    recorded of it, its last run, as done; that run's own outcome is in its summary."""
+    return {**_finished(stage, latest), "state": "done", "first_at": _first_done(entries, lambda e: True)}
+
+
 # --- the stages ------------------------------------------------------------------------------------------------------
 
 
@@ -132,7 +142,7 @@ def _approved(events: list[dict], later: bool) -> dict:
     return {**stage, "state": "pending", "action": "approve"}
 
 
-def _executor(builds: list[dict], reviews: list[dict], asks: dict[int, int], later: bool) -> dict:
+def _executor(builds: list[dict], reviews: list[dict], asks: dict[int, int], later: bool, past: bool) -> dict:
     stage = _stage("executor", count=len(builds), prs=_run_prs(builds))
     if not builds:
         if later:
@@ -141,6 +151,8 @@ def _executor(builds: list[dict], reviews: list[dict], asks: dict[int, int], lat
     latest = builds[-1]
     if latest["detail"]["status"] in LIVE:
         return _live(stage, latest, asks)
+    if past:  # the work merged: no revision, no new start
+        return _behind(stage, latest, builds)
     review = reviews[-1] if reviews else None
     if review is not None and review["at"] > latest["at"] and review["detail"]["outcome"] == "changes_requested":
         # The reviewer asked for changes: the executor's revision is next.
@@ -165,11 +177,11 @@ def _qa(runs: list[dict], qa: dict, executor: dict, asks: dict[int, int], past: 
         latest = hub[-1]
         outcome = latest["detail"]["outcome"]
         if latest["detail"]["status"] != "done" or not outcome:
-            return _failed(stage, latest)
+            return _behind(stage, latest, hub) if past else _failed(stage, latest)
         stage = {**_finished(stage, latest), "state": "done",
                  "first_at": _first_done(hub, lambda e: e["detail"]["outcome"] in QA_DONE)}
         if outcome not in QA_DONE:  # failed or incomplete: the reviewer waits for it only when QA is required
-            if mode == "required":
+            if mode == "required" and not past:
                 return {**stage, "state": "failed", "action": "qa", "note": latest["detail"]["marker"]}
             return {**stage, "tone": "warning", "note": latest["detail"]["marker"]}
         return stage
@@ -178,8 +190,8 @@ def _qa(runs: list[dict], qa: dict, executor: dict, asks: dict[int, int], past: 
                 "note": said.get("reason") or said.get("station") or ""}
     if mode == "off":
         return {**stage, "state": "skipped", "reason": "qa_off"}
-    if not runs and past:  # the PRs merged with no QA run the app knows of: never still to come
-        return {**stage, "state": "unknown", "reason": "not_recorded"}
+    if past:  # the PRs merged: never still to come
+        return _behind(stage, runs[-1], runs) if runs else {**stage, "state": "unknown", "reason": "not_recorded"}
     if executor["state"] != "done" or current == "queued":
         return {**stage, "state": "pending"}
     return {**stage, "state": "unknown", "reason": "not_recorded"}
@@ -195,6 +207,8 @@ def _reviewer(reviews: list[dict], builds: list[dict], qa: dict, asks: dict[int,
     if latest["detail"]["status"] in LIVE:
         return _live(stage, latest, asks)
     stale = bool(builds) and builds[-1]["at"] > latest["at"]
+    if past and (stale or latest["detail"]["outcome"] != "approved"):  # the work merged: no new start, no revision
+        return _behind(stage, latest, reviews)
     if stale:  # the executor ran since: its work needs the reviewer again
         return {**_finished(stage, latest), "state": "pending", "action": "start", "who": None,
                 "note": qa.get("hold") or ""}
@@ -350,7 +364,7 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
     # The gate past review: the PRs merged, so a stage before the merge with no run the app recorded happened outside
     # it (or not at all); it is not recorded, never still to come.
     past = phase in PAST_REVIEW
-    executor = _executor(builds, reviews, asks, bool(reviews or landings or past))
+    executor = _executor(builds, reviews, asks, bool(reviews or landings or past), past)
     reviewer = _reviewer(reviews, builds, qa, asks, past)
     found = [
         _planned(roles.get("plan", []), asks),
