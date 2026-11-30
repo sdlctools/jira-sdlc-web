@@ -130,9 +130,10 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
 | `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32), the gate's `sensitive=` with a `conflict` (`gate_sensitive`, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
-| `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51) | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
+| `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51); a job's run (JSW-62, kinds `manager` / `agent`): `job`, `job_node` (a manager's step, an agent's node), `role` (the seat it took), `job_token_hash` (a manager's `JSW_TOKEN`), `lost_resume` | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile` | `name`, `model`, `effort`, `note`, `retired` | workspace-level worker profiles (JSW-20, §6 *Profiles*) |
-| `Team` | `name`, a profile per role (`assigner`, `executor`, `reviewer`, `qa`; null: the built-in default), `is_default` (at most one) | this station's teams (JSW-61, §6 *Teams*), Settings → Teams; a `BacklogRequest`'s `team`, a `Run`'s `team` (its name then, or `built-in`) |
+| `Team` | `name`, a profile per role (`assigner`, `executor`, `reviewer`, `qa`, and `manager`, JSW-62: a job's manager runs' seat; null: the built-in default), `is_default` (at most one) | this station's teams (JSW-61, §6 *Teams*), Settings → Teams; a `BacklogRequest`'s `team`, a `Run`'s `team` (its name then, or `built-in`) |
+| `Job` | `project`, `title`, `skill`, `args`, `drive` (`fresh` / `continue` / `terminal`), `state` (`planning` → `plan_ready` → `running` → `reporting` → `done`; `stopped`, `cancelled`), `team`, `by`, `driver` and `session_id`, `cwd` (a terminal job's conversation), `plan_proposed`, `plan` (as run), `plan_edits`, `plan_notes`, `plan_run_by` / `plan_run_at`, `report_path` / `report_copy` / `report_at`, `stop_reason` / `stopped_from` / `stop_run` | work for the system itself (JSW-62, §6 *Jobs*): a skill, its manager's steps and its agents, all `Run`s; the row is the job's whole state, which the step mover reads |
 | `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes`, `policy` (an agent's merge by policy: who, the setting, what was checked; JSW-44) | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
 | `QaSetting` | one row: `enabled` (this station runs QA: Chrome with Claude in Chrome), `updated_by` | this station's QA (JSW-51, §6 *QA*), Settings → QA; its QA runs' profile is a team's (JSW-61) |
@@ -478,6 +479,53 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   project). The UI reads again on the issue's or project's events and patches a live run's `run.activity` beats in
   (asking for them while one runs): its last activity, context, cost so far, "quiet for N min" and "waiting on you".
   Jira's steps arrive with the next read (its sync's heartbeats aren't on the stream). No new event type.
+
+### Jobs (JSW-62, slice 1)
+
+Work for the system itself (an architecture review, an investigation, an audit) as a **project's job**
+(`core/jobs.py`, idea 18): a skill, a **manager** that holds the skill's judgment in steps, and **agents** that do
+the work; every one an app run, with its row, heartbeats, liveness, cards, activity and cost.
+
+- **Steps, not lifecycles.** The `Job` row is the job's state; each action on it is a run: the manager's **plan** step
+  (`kind` `manager`, `job_node` `plan`) proposes the plan (`jsw job plan --propose`: nodes `{id, title, size, brief,
+  role}`); the user shapes it on the **plan card** (merge, drop, add, a node's seat; nothing runs before **Run**, which
+  records the plan as run and the edits that made it; or **Revise with a note**, the plan step again); the **start**
+  step starts each node's agent (`jsw job agent start`, never sub-agents of its own); the **agents** (`kind` `agent`,
+  `job_node` the node) run read-only; once every one ended, the **report** step verifies and hands the report
+  (`jsw job report`, a file in the project's notes folder, `backlog/` until the file store; the app keeps a copy under
+  its data root). The skill learns the job's state from `jsw job show`, never from markers the app parses.
+- **Who drives**, chosen at the start: `fresh` (a fresh manager run per step, each started with the skill's
+  invocation), `continue` (one manager conversation, the first step's session, resumed step by step), or `terminal`
+  (the user's own conversation runs the skill and drives the same job through its jsw session; the app runs the agents
+  and keeps the record; **Take over**, once that conversation has gone quiet, resumes its session headless, where it
+  ran, as `continue`).
+- **The step mover** (`jobs.advance`): reads the row and its runs and queues what is due, under the job's row lock;
+  called when a job's run ends (`setup_runs` → `jobs.run_ended`), on each write, and on the liveness sweep's minute
+  (`core.liveness.sweep`), so a job moves on after a restart. **Resumable by itself**: a node's run stopped on the
+  usage limit (JSW-47) resumes its session at the window's reset (`not_before`; the job shows "paused" until then), and
+  a run queued while any run of the station is stopped with its reset ahead waits for it instead of starting into the
+  limit; a run the app lost (liveness) resumes its session once (`lost_resume`); the work's own failures (a failed or
+  cancelled run, a plan step with no plan, a node left without an agent, a report step with no report) **stop** the
+  job (`job.stopped`, which wakes whoever drives: `jsw job wait`, the job page), and **Retry** queues that step or
+  node again. A single run's resume after the limit (item 23) can reuse `_resume`.
+- **Runs without a checkout.** A job's runs hold no project lock and no `jsw/checkout` slot, only the station's
+  skill-run slots: several agents read the project's main checkout side by side. An agent is read-only (`Read`,
+  `Grep`, `Glob`; `Edit`, `Write`, `NotebookEdit` disallowed; a Bash command beyond what Claude Code itself reads as
+  read-only is a permission card), its prompt its node's brief. A manager runs with the fixed tools and the project's
+  rules. Profiles: the job's team (else the station's default), the **manager seat** for the manager (a team's fifth
+  role; built-in opus/high), each agent its node's role's seat.
+- **The run token.** A manager run gets `JSW_TOKEN` (with `JSW_URL`, `JSW_JOB`, `JSW_PROJECT`): its hash on the run,
+  good only while it runs, only from its own session (`X-Jsw-Conversation`, which a headless run sets from its
+  `--session-id`), and only for its own job's verb of its step (`core.jobs.refusal`); every scope in `core.actors`
+  refuses it.
+- **The job page** (`/projects/<slug>/jobs/<id>`, the project's **Jobs** tab lists them): the state and what waits on
+  whom (the plan card; a stop and Retry; a pause; a terminal job's Take over), the plan as proposed and as run with
+  each node's state, cost and time, the **conversation grid** and the report. The grid is a block
+  (`blocks/conversations/ConversationGrid`): a tile per run (name, seat, state, tokens, cost, time, its last lines,
+  its cards answerable in place, opening into the full transcript), the runs followed on the tab's one events stream
+  (`events/stream?runs=…`, JSW-42); meant for the issue view's conversations next. The Waiting screen lists the plans
+  that wait for the user.
+- Later (idea 18): workspace jobs, schedules, structured findings, typing to a running agent, the file store.
 
 ## 7. Instances
 
