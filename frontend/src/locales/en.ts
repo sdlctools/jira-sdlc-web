@@ -1894,6 +1894,7 @@ const en = {
         estimateError: "What it would cost could not be read.",
         loading: "Reading what it would cost…",
         cost: "About {{cost}}: its {{context}} tokens of context written to the cache once ({{model}}), and the brief.",
+        modelFrom: "Its model:",
         make: "Make the handover",
         makeCost: "Make the handover ({{cost}})",
         skip: "Skip: start with the recap alone",

@@ -310,6 +310,39 @@ def test_a_late_handover_forks_the_leads_conversation_and_stores_its_final_messa
 
 
 @pytest.mark.django_db
+def test_a_late_handover_of_a_conversation_that_used_several_models_takes_its_last_turns_and_runs_once(  # noqa: F811
+        project, staff, tmp_path, monkeypatch):  # noqa: F811
+    """Review of run 232: a conversation with more than one model still gets an estimate and a model (its last turn's,
+    said in the estimate), and a second run for the same lead is refused under the lead's lock while one is queued."""
+    from core.setup_runs import RunRefused, queue_run
+
+    monkeypatch.setenv("JSW_CLAUDE_PROJECTS_DIR", str(tmp_path / "claude-projects"))
+    _, old = lead_for("conv-1")
+    file = transcript(tmp_path / "claude-projects" / "-app", "conv-1", [("user", "go"), ("assistant", "ok")],
+                      cwd=project.repo_path, model="claude-opus-5-5")
+    with open(file, "a") as f:  # a later turn on another model: the last one counts
+        f.write(json.dumps({"type": "assistant", "uuid": "z", "sessionId": "conv-1", "timestamp": "2026-11-29T11:00:00Z",
+                            "message": {"id": "msgz", "model": "claude-fable-5-2", "role": "assistant",
+                                        "content": [{"type": "text", "text": "later"}], "usage": {}}}) + "\n")
+    Conversation.objects.create(project=project, provider="claude-code", session_id="conv-1", source_path=str(file),
+                                models_used=["claude-opus-5-5", "claude-fable-5-2"], last_turn_tokens=100_000,
+                                first_ts="2026-11-29T10:00")
+    ModelPrice.objects.update_or_create(model="claude-fable-5-2", defaults={
+        "input": 15, "cache_read": 1.5, "cache_write_5m": 18.75, "cache_write_1h": 30, "output": 75})
+    agents.exchange(agents.create_lead({}, user=admin())[1], "conv-2")
+    estimate = staff.get(f"{LEAD}{old.pk}/handover-run/").json()
+    assert estimate["model"] == "claude-fable-5-2"
+    assert estimate["model_from"] == "the model of its last turn: it used 2 (claude-fable-5-2, claude-opus-5-5)"
+    assert estimate["cost_usd"] == pytest.approx(100_000 * 30 / 1e6 + 3_000 * 75 / 1e6)
+    r = staff.post(f"{LEAD}{old.pk}/handover-run/", format="json")
+    assert r.status_code == 201 and Run.objects.get(pk=r.json()["run"]["id"]).model == "claude-fable-5-2"
+    # The second click, past lead_start's own check (as a concurrent one would be): refused under the lead's lock.
+    with pytest.raises(RunRefused, match=f"a handover run for {old.label} is queued already"):
+        queue_run(project, "handover", by="s", lead=old, checkout=project.repo_path, model="claude-fable-5-2")
+    assert Run.objects.filter(kind="handover", lead=old).count() == 1
+
+
+@pytest.mark.django_db
 def test_a_late_handover_is_offered_only_where_the_transcript_is(project, staff, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("JSW_CLAUDE_PROJECTS_DIR", str(tmp_path / "claude-projects"))
     _, old = lead_for("conv-far")

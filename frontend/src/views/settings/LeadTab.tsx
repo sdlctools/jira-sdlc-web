@@ -348,6 +348,7 @@ function HandoverAsk({ before, busy, error, usd, onMake, onSkip, onClose }: Hand
         {e !== undefined && (e.available ? (
           <Typography variant="body2" data-testid="lead-ask-cost">
             {t("settings.lead.ask.cost", { cost: usd(e.cost_usd), context: tokens(e.context), model: e.model || "—" })}
+            {e.model_from !== "" && <>{" "}{t("settings.lead.ask.modelFrom")} <span dir="auto" data-testid="lead-ask-model-from">{e.model_from}</span></>}
           </Typography>
         ) : (
           <InlineAlert severity="warning" testId="lead-ask-unavailable"><span dir="auto">{e.reason}</span></InlineAlert>

@@ -301,6 +301,12 @@ def _queue_handover(project: Project, *, by: str, lead, checkout: str, model: st
     if not checkout or not os.path.isdir(checkout):
         raise RunRefused(f"the lead conversation ran in {checkout or 'an unknown folder'}, which isn't on this station")
     with transaction.atomic():
+        # The lead's row is the lock (JSW-56): two clicks at once queue one run, the second is refused here.
+        from .models import AgentSession
+
+        AgentSession.objects.select_for_update().filter(pk=lead.pk).first()
+        if (busy := lead.handover_runs.filter(status__in=LIVE).first()) is not None:
+            raise RunRefused(f"a handover run for {lead.label} is {busy.status} already (run {busy.pk})")
         run = Run.objects.create(
             project=project, kind="handover", requested_by=by[:40], checkout_path=checkout, lead=lead, model=model,
             allowed_tools=[{"rule": rule, "source": "fixed", "id": None} for rule in HANDOVER_TOOLS])

@@ -60,7 +60,9 @@ export type LeadView = {
 export type LeadDetail = LeadConversation & { handovers: Handover[]; start_recap_text: string };
 
 export type HandoverEstimate = {
-  available: boolean; reason: string; context: number | null; model: string; cost_usd: number | null;
+  available: boolean; reason: string; context: number | null; model: string;
+  /** Where the model came from, in words: the one it used, or its last turn's of several (the server's English). */
+  model_from: string; cost_usd: number | null;
   project: string | null; cwd: string;
 };
 

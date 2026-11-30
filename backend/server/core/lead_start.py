@@ -205,29 +205,46 @@ def _conversation_of(session: AgentSession) -> tuple[Conversation | None, str]:
 
 
 def handover_estimate(session: AgentSession) -> dict:
-    """What a late handover would cost (``{available, reason, context, model, cost_usd, project, cwd}``): the whole
-    context written to the cache once (a cold resume), at the conversation's model's 1-hour write price, plus a brief's
-    output. ``cost_usd`` null when unmeasured or unpriced."""
+    """What a late handover would cost (``{available, reason, context, model, model_from, cost_usd, project, cwd}``):
+    the whole context written to the cache once (a cold resume), at the run's model's 1-hour write price, plus a
+    brief's output. The model is the conversation's own: the one it used, or, when it used several, the model of its
+    last turn (``model_from`` says which, in words). ``cost_usd`` null when unmeasured or unpriced."""
     from .run_costs import price_of
 
     row, reason = _conversation_of(session)
-    out = {"available": not reason, "reason": reason, "context": None, "model": "", "cost_usd": None,
+    out = {"available": not reason, "reason": reason, "context": None, "model": "", "model_from": "", "cost_usd": None,
            "project": row.project.slug if row else None, "cwd": ""}
     if row is None:
         return out
     rows = list(Conversation.objects.filter(session_id=session.conversation_id))
-    models_used = sorted({m for r in rows for m in (r.models_used or [])})
-    out["model"] = models_used[-1] if len(models_used) == 1 else ""
+    path = recaps.transcript_path(session.conversation_id)
+    records = recaps.read_records(path) if path else []
+    out["model"], out["model_from"] = _model_of(rows, records)
     out["context"] = max((r.last_turn_tokens for r in rows if r.last_turn_tokens), default=None)
     price = price_of(out["model"]) if out["model"] else None
     if price is not None and out["context"]:
         out["cost_usd"] = round(out["context"] * float(price["cache_write_1h"]) / 1e6
                                 + 3_000 * float(price["output"]) / 1e6, 4)
-    path = recaps.transcript_path(session.conversation_id)
-    out["cwd"] = recaps.cwd_of(recaps.read_records(path)) if path else ""
+    out["cwd"] = recaps.cwd_of(records)
     if not reason and not out["cwd"]:
         out["available"], out["reason"] = False, f"{session.label}'s transcript doesn't say where it ran"
     return out
+
+
+def _model_of(rows: list[Conversation], records: list[dict]) -> tuple[str, str]:
+    """``(model, where it came from)``: the one model the conversation used, else its last turn's of the several, else
+    none (the CLI's default)."""
+    used = sorted({m for r in rows for m in (r.models_used or [])})
+    if len(used) == 1:
+        return used[0], "the one model the conversation used"
+    last = next((str(rec["message"]["model"]) for rec in reversed(records)
+                 if rec.get("type") == "assistant" and not rec.get("isSidechain")
+                 and isinstance(rec.get("message"), dict) and rec["message"].get("model")
+                 and rec["message"]["model"] != "<synthetic>"), "")
+    if last:
+        return last, (f"the model of its last turn: it used {len(used)} ({', '.join(used)})" if len(used) > 1 else
+                      "the model of its last turn")
+    return "", "unknown: the transcript names no model, so the run takes the CLI's default"
 
 
 def queue_handover_run(session: AgentSession, *, by: str) -> Run:

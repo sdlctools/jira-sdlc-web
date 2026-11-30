@@ -56,6 +56,13 @@ const view = (over: Partial<LeadView> = {}): LeadView => ({
 
 const BRIEF = { version: 1, text: "The user wants blue.\nNext: the header.", how: "lead" as const, by: "lead-1 for s", at: "2026-11-29T10:00:30Z", run: null };
 
+/** "New lead conversation" once the view has loaded: it is disabled until then, and a click on it is refused. */
+const newLead = async () => {
+  const button = await screen.findByTestId("lead-new");
+  await waitFor(() => expect(button).toBeEnabled());
+  return button;
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getLeadView).mockResolvedValue(view());
@@ -106,7 +113,7 @@ describe("Settings → Lead", () => {
       session: lead({ id: 6, label: "lead-3", name: "lead-3 for s", state: "waiting", holds_seat: false }),
       code: "the-code", command: line });
     renderApp("/settings/lead");
-    await userEvent.click(await screen.findByTestId("lead-new"));  // its predecessor has a handover: no question
+    await userEvent.click(await newLead());  // its predecessor has a handover: no question
     const shown = await screen.findByTestId("lead-code");
     expect(shown).toHaveTextContent("Start lead-3 for s");
     expect(screen.getByTestId("lead-code-command")).toHaveValue(line);  // shown wrapped, as written, copied exact
@@ -203,23 +210,24 @@ describe("Settings → Lead", () => {
     vi.mocked(api.getLeadView).mockResolvedValue(view({ lead: null, past: [past],
       predecessor: { id: 4, label: "lead-1", live: false, handover: false, handover_run: null } }));
     vi.mocked(api.getHandoverEstimate).mockResolvedValue({ available: true, reason: "", context: 340000, model: "claude-opus-5-5",
-      cost_usd: 3.48, project: "jsw", cwd: "/w" });
+      model_from: "the model of its last turn: it used 2 (claude-fable-5-2, claude-opus-5-5)", cost_usd: 3.48, project: "jsw", cwd: "/w" });
     vi.mocked(api.queueHandoverRun).mockResolvedValue({ run: { id: 31, status: "queued", outcome: "", by: "s", created: "2026-11-29T11:00:00Z",
       finished: null, cost_usd: null, error: "", session_id: "", project: "jsw" } });
     vi.mocked(api.createLeadConversation).mockResolvedValue({ session: lead({ id: 6, label: "lead-3", name: "lead-3 for s", state: "waiting" }),
       code: "c", command: "claude '/jira-sdlc:lead c'" });
     const user = userEvent.setup();
     renderApp("/settings/lead");
-    await user.click(await screen.findByTestId("lead-new"));
+    await user.click(await newLead());
     const dialog = await screen.findByRole("dialog", { name: "lead-1 has no handover" });
     expect(await within(dialog).findByTestId("lead-ask-cost")).toHaveTextContent("About $3.48: its 340,000 tokens of context");
+    expect(within(dialog).getByTestId("lead-ask-model-from")).toHaveTextContent("the model of its last turn: it used 2");
     await expectNoAxeViolations(dialog);
     await user.click(within(dialog).getByRole("button", { name: "Make the handover ($3.48)" }));
     expect(api.queueHandoverRun).toHaveBeenCalledWith(4);
     expect(await screen.findByTestId("lead-handover-queued")).toHaveTextContent("lead-1's handover is being made (run 31)");
     expect(api.createLeadConversation).not.toHaveBeenCalled();
     // Skip: the new lead now, with the recap alone.
-    await user.click(screen.getByTestId("lead-new"));
+    await user.click(await newLead());
     await user.click(await screen.findByRole("button", { name: "Skip: start with the recap alone" }));
     expect(api.createLeadConversation).toHaveBeenCalled();
     expect(await screen.findByTestId("lead-code")).toBeInTheDocument();
@@ -229,9 +237,9 @@ describe("Settings → Lead", () => {
     signIn(true);
     vi.mocked(api.getLeadView).mockResolvedValue(view({ predecessor: { id: 4, label: "lead-1", live: false, handover: false, handover_run: null } }));
     vi.mocked(api.getHandoverEstimate).mockResolvedValue({ available: false, reason: "lead-1's conversation x isn't synced on this station",
-      context: null, model: "", cost_usd: null, project: null, cwd: "" });
+      context: null, model: "", model_from: "", cost_usd: null, project: null, cwd: "" });
     renderApp("/settings/lead");
-    await userEvent.click(await screen.findByTestId("lead-new"));
+    await userEvent.click(await newLead());
     expect(await screen.findByTestId("lead-ask-unavailable")).toHaveTextContent("isn't synced on this station");
     expect(screen.getByTestId("lead-ask-make")).toBeDisabled();
     expect(screen.getByTestId("lead-ask-skip")).toBeEnabled();

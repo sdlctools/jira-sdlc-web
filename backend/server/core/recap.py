@@ -36,7 +36,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from . import events as outbox
-from .models import AgentSession, Commit, Conversation, Event, JiraStatusChange, Landing, Project, Run, RunAsk
+from .models import AgentSession, Commit, Conversation, Event, JiraStatusChange, Landing, Project, Run
 from .safe_git import safe_git
 
 DEFAULT_WINDOW = timedelta(hours=24)
