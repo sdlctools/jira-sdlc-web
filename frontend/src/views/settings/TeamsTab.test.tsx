@@ -40,7 +40,7 @@ describe("Settings → Teams (JSW-61)", () => {
     // Each team is a table with a seat per role: a filled seat its profile's avatar and name, an empty one dashed.
     const table = within(acme).getByRole("group", { name: "acme's seats: a seat per role" });
     expect(within(table).getByTestId("team-acme-table-badge")).toHaveTextContent("Default");
-    expect(within(table).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(table).getAllByRole("listitem")).toHaveLength(5);
     expect(screen.getByTestId("team-acme-table-seat-executor-name")).toHaveTextContent("opus-high");
     expect(screen.getByTestId("team-acme-table-seat-executor-avatar")).toHaveTextContent("Op");
     expect(screen.getByTestId("team-acme-table-seat-reviewer-avatar")).toHaveTextContent("So");
@@ -117,7 +117,7 @@ describe("Settings → Teams (JSW-61)", () => {
     await user.click(within(dialog).getByRole("checkbox", { name: "Make it this station's default" }));
     await user.click(submit);
     expect(teamsApi.createTeam).toHaveBeenLastCalledWith({
-      name: "gamma", roles: { assigner: null, executor: 4, reviewer: null, qa: null }, default: true,
+      name: "gamma", roles: { assigner: null, executor: 4, reviewer: null, qa: null, manager: null }, default: true,
     });
     expect(await screen.findByTestId("teams-saved")).toHaveTextContent("gamma is created.");
     await waitFor(() => expect(teamsApi.getTeams).toHaveBeenCalledTimes(2));

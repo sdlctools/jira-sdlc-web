@@ -6,6 +6,8 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
 import { answerIdeaQuestion, listWaitingQuestions, type WaitingQuestion } from "../../api/ideas";
+import { listJobsIn } from "../../api/jobs";
+import { jobPath } from "../jobs/jobFormat";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
@@ -33,7 +35,7 @@ const byIdea = (questions: WaitingQuestion[]): Group[] => {
 /**
  * **Waiting on you** (JSW-53, `/waiting`): every open question on an idea, across every project, newest idea first,
  * each answerable here (an answer keeps the user's words, who and when). Live: any `idea.*` event reads it again, as it
- * does the sidebar's count.
+ * does the sidebar's count. Above them, the jobs whose plan card waits for the user (JSW-62), each linking to it.
  */
 export default function WaitingMain() {
   const { t } = useTranslation();
@@ -44,12 +46,29 @@ export default function WaitingMain() {
   if (loaded.data !== undefined && kept !== loaded.data.questions) setKept(loaded.data.questions);
   const reload = () => setVersion((v) => v + 1);
   useEventRefresh(ofFamilies(["idea."]), reload, { active: false, fallbackMs: 60_000 });
+  const [jobsVersion, setJobsVersion] = useState(0);
+  const plans = useLoad(() => listJobsIn(["plan_ready"]), `waiting-jobs:${jobsVersion}`);
+  useEventRefresh(ofFamilies(["job."]), () => setJobsVersion((v) => v + 1), { active: false, fallbackMs: 60_000 });
   const questions = loaded.data?.questions ?? kept;
 
   return (
     <Stack sx={{ gap: 2 }}>
       <ScreenHeader title={t("pages.waiting")} subtitle={t("waiting.intro")} />
       <SignInHint text={t("waiting.signIn")} testId="waiting-sign-in-hint" />
+      {(plans.data?.jobs.length ?? 0) > 0 && (
+        <Stack component="section" aria-labelledby="waiting-plans" sx={{ gap: 1 }} data-testid="waiting-plans">
+          <Typography variant="h6" component="h2" id="waiting-plans">{t("jobs.waiting.heading")}</Typography>
+          {plans.data!.jobs.map((job) => (
+            <Stack key={job.id} direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+              <Link component={RouterLink} to={jobPath(job.project, job.id)} aria-label={t("jobs.waiting.open", { title: job.title })} data-testid={`waiting-plan-${job.id}`}>
+                <span dir="auto">{job.title}</span>
+              </Link>
+              <StateBadge state="waiting" label={t("jobs.states.plan_ready")} size="small" testId={`waiting-plan-${job.id}-state`} />
+              <Typography variant="body2" dir="auto" sx={{ color: "text.secondary" }}>{job.project_name}</Typography>
+            </Stack>
+          ))}
+        </Stack>
+      )}
       {loaded.error !== undefined && <InlineAlert severity="error" testId="waiting-error">{t("waiting.error")}</InlineAlert>}
       {questions === null
         ? loaded.error === undefined && <LoadingLine testId="waiting-loading">{t("waiting.loading")}</LoadingLine>

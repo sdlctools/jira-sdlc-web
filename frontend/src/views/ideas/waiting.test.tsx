@@ -14,7 +14,12 @@ vi.mock("../../api/ideas", async (importOriginal) => ({
   answerIdeaQuestion: vi.fn(),
   listWaitingQuestions: vi.fn(),
 }));
+vi.mock("../../api/jobs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/jobs")>()),
+  listJobsIn: vi.fn(),
+}));
 import * as authApi from "../../api/auth";
+import * as jobsApi from "../../api/jobs";
 import * as ideasApi from "../../api/ideas";
 import { NAV_COUNT_POLL_MS } from "../main/navCounts";
 import { SIDEBAR_STORAGE_KEY } from "../main/sidebarState";
@@ -33,11 +38,26 @@ const QUESTIONS = [
 const setUp = (staff: boolean) => {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, own: null });
   vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: QUESTIONS, count: 3 });
+  vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [] });
 };
 
 beforeEach(() => vi.clearAllMocks());
 
 describe("Waiting on you", () => {
+  it("lists the jobs whose plan card waits for the user, each linking to its page (JSW-62)", async () => {
+    setUp(true);
+    vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [{
+      id: 4, project: "jsw", project_name: "jira-sdlc", title: "Review 02", skill: "architecture-review", args: "", drive: "fresh",
+      state: "plan_ready", team: null, by: "admin", driver: null, session_id: "", created: "2026-11-30T10:00:00Z",
+      updated: "2026-11-30T10:00:00Z", finished: null, nodes: 3, runs: 1, live_runs: 0, cost_usd: 1.2, seconds: 300,
+      stop_reason: "", paused: null, report: null,
+    }] });
+    renderApp("/waiting");
+    const plans = await screen.findByTestId("waiting-plans");
+    expect(within(plans).getByRole("link", { name: "Open the plan of Review 02" })).toHaveAttribute("href", "/projects/jsw/jobs/4");
+    expect(jobsApi.listJobsIn).toHaveBeenCalledWith(["plan_ready"]);
+  });
+
   it("lists every project's open questions by idea, each idea linking to its panel, and counts them in the sidebar", async () => {
     setUp(false);
     renderApp("/waiting");
