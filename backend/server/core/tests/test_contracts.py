@@ -18,7 +18,7 @@ import pytest
 from django.conf import settings
 
 from core import (conflicts, credential_profiles, events, instance_ops, instances, issue_review, jira_sync, jst_config,
-                  landing, lead_start, merge_screen, qa, resolutions, resources, setup_runs, statuscheck, version)
+                  landing, lead_start, merge_screen, qa, resolutions, resources, setup_runs, statuscheck, stories, version)
 from core.models import Run
 
 CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
@@ -113,10 +113,25 @@ STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile
                "credentials-owner-mismatch": "error", "credentials-open-profile": "error",
                "credentials-team-file": "error"}
 GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "api-error"}
+# repos-plan (JSW-72): the story's state, then each feature's, in the order plan prints them; error= cases by exit code.
+PLAN = {
+    "no-branch": ("collecting", [("XX-41", "ready"), ("XX-42", "blocked"), ("XX-43", "ready"), ("XX-44", "blocked")]),
+    "collecting": ("collecting", [("XX-41", "merged"), ("XX-42", "ready"), ("XX-43", "approved"), ("XX-44", "blocked")]),
+    "unknown": ("collecting", [("XX-41", "merged"), ("XX-42", "ready"), ("XX-43", "unknown"), ("XX-44", "blocked")]),
+    "qa": ("qa", [("XX-41", "merged"), ("XX-42", "merged"), ("XX-43", "merged"), ("XX-44", "merged")]),
+    "landing": ("landing", [("XX-41", "merged"), ("XX-42", "merged"), ("XX-43", "merged"), ("XX-44", "merged")]),
+    "merged": ("merged", [("XX-41", "merged"), ("XX-42", "merged"), ("XX-43", "merged"), ("XX-44", "merged")]),
+    "cycle": ("collecting", [("XX-51", "blocked"), ("XX-52", "blocked")]),
+    "members-land": ("collecting", [("XX-61", "approved"), ("XX-62", "blocked")]),
+    "feature": ("error", 1), "jira-error": ("error", 4),
+}
+LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
+         "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 EXPECTED = {
     "repos-gate": set(GATE), "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
-    "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "instance": set(INSTANCE),
+    "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "repos-plan": set(PLAN),
+    "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake"},
@@ -193,6 +208,38 @@ def test_repos_remove_check(name):
     case = cases("repos-remove-check")[name]
     assert instance_ops.unsafe_rows(case.stdout) == REMOVE[name]
     assert (case.code == 0) == (name == "safe") and f"safe={'yes' if name == 'safe' else 'no'}" in case.lines
+
+
+@pytest.mark.parametrize("name", PLAN)
+def test_repos_plan(name):
+    case = cases("repos-plan")[name]
+    plan = stories.parse_plan(case.stdout)
+    want = PLAN[name]
+    if want[0] == "error":
+        assert case.code == want[1] and plan["error"] and not plan["features"] and not plan["state"]
+        return
+    state, features = want
+    assert case.code == (4 if name == "unknown" else 0)
+    assert plan["error"] == "" and plan["story"] == case.lines[0][len("story="):]
+    assert plan["state"] == state and plan["state"] in stories.STORY_STATES
+    assert [(f["key"], f["state"]) for f in plan["features"]] == features
+    assert all(f["state"] in stories.FEATURE_STATES and f["reason"] for f in plan["features"])
+    assert (plan["branch"] == "") == (name in ("no-branch", "cycle"))  # branch=- reads as none
+    if name == "collecting":
+        assert plan["features"][3]["reason"] == "by XX-42 XX-43"  # the unmerged features it depends on
+        assert plan["reason"] == "1 of 4 features merged"
+
+
+@pytest.mark.parametrize("name", LINKS)
+def test_jira_links(name):
+    case = cases("jira-links")[name]
+    want = LINKS[name]
+    if isinstance(want, dict):
+        assert case.code == 0 and stories.parse_links(case.stdout) == want
+    elif want == "":
+        assert case.code == 0 and case.stdout == ""  # a write prints nothing
+    else:
+        assert case.code == want and case.stderr.startswith("jira: ")
 
 
 def test_repos_resolutions_are_the_reviewers():
