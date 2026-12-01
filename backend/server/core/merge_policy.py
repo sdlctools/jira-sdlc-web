@@ -45,7 +45,7 @@ import os
 from django.db import transaction
 
 from . import grants, instance_guard, jst_config, landing, qa
-from .models import Instance, JiraIssue, Landing, Project
+from .models import Instance, Landing, Project
 from .statuscheck import base_branch
 
 PHASES = ("review", "land", "review-landing")
@@ -80,8 +80,11 @@ def find_instance(project: Project, key: str, instance_id: int | None = None) ->
 
 def _allowed_bases(project: Project, key: str) -> set[str]:
     bases = {base_branch(project) or "development"}
-    parent = JiraIssue.objects.filter(project=project, key=key).values_list("parent_key", flat=True).first()
-    if parent:  # a sub-task's base is its parent's branch (the plugin's naming, jira-api-reference §12)
+    from .stories import parent_of
+
+    # A sub-task's base is its parent's branch (the plugin's naming, jira-api-reference §12); an Epic parent is the
+    # issue's epic, never its base (JSW-75).
+    if parent := parent_of(project, key):
         bases.update(name for name in project.branches.values_list("name", flat=True)
                      if name.startswith((f"feature/{parent}-", f"hotfix/{parent}-")))
     return bases

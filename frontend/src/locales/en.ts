@@ -189,7 +189,7 @@ const en = {
     title: "Story {{key}}",
     loading: "Loading the story…",
     error: "The story couldn't be read.",
-    notFound: "{{key}} isn't a story here (a Jira Story with no parent, as the Jira sync last read it).",
+    notFound: "{{key}} isn't a story here (a Jira Story with sub-tasks, as the Jira sync last read it).",
     issuePage: "Its worktree, runs and QA",
     signIn: "Sign in to start features, change the order or land the story.",
     refused: "Not done",
