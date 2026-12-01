@@ -24,3 +24,14 @@ export const TILES: ConversationTile[] = [
     note: "Paused: the 5-hour window, resumes at 18:00", lines: [],
   },
 ];
+
+/** A reviewer that waits on the user: a permission it asked for, its first line, and its cards' region's id. */
+export const WAITING_TILE: ConversationTile = {
+  id: 104, name: "Frontend", role: "Reviewer", state: "waiting", stateLabel: "Waiting for you", figures: ["41,000 tokens", "$0.12"],
+  lines: [
+    { id: "1", kind: "text", text: "Running the frontend's tests." },
+    { id: "2", kind: "tool", text: "Bash: yarn test:run" },
+  ],
+  attention: { label: "Waits on an ask", line: "Bash: Run the frontend's tests" },
+  cardsId: "frontend-asks",
+};
