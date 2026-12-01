@@ -588,6 +588,11 @@ rule lives in `stories.is_story` / `stories_among` only. Everything about its pr
 says each feature's state and the story's, `repos.sh cut` cuts what is due; the app runs them and keeps what `plan`
 said (`core/stories.py`).
 
+**The target design** of stories, and of every issue's lifecycle with them, is the plugin's normative document,
+`jira-sdlc-plugin/plugins/jira-sdlc/skills/_shared/stories-spec.md` (the epic JSW-80 builds it in the order of its
+§17), with its planned contract files beside the live ones. This section describes the app as built today and repeats
+none of it: each step of the build changes it here.
+
 - **The page** draws the features as a graph (`DagGraph`, left to right, each feature in the column after the deepest
   it depends on), each with its state, its latest run and, once ready, **Start**; the story's state (`collecting`,
   `qa`, `landing`, `merged`); its own worktree, QA and **Land into development**; and the request's text beside it.

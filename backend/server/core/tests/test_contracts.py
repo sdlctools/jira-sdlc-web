@@ -5,7 +5,9 @@ workspace landing PR records), through the parser that reads it.
 The plugin's ``scripts/check-contracts.sh`` checks that its scripts still print each case, and its skills still name
 each marker; these check that the app still reads them as it should. A contract file or a case this module doesn't
 know fails: a new format is read here, in the same issue, before it lands (``test_every_contract_is_read_here``).
-The format of the files is the folder's ``README.md``.
+The format of the files is the folder's ``README.md``. A planned contract (``# planned:``, JSW-85) is designed in the
+plugin but not built: it is loaded here and read by nothing until the issue that builds it drops the mark
+(``test_planned_contracts_are_not_read_yet``).
 """
 
 import json
@@ -22,7 +24,7 @@ from core import (conflicts, credential_profiles, epics, events, instance_ops, i
 from core.models import Run
 
 CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
-HEADER_KEYS = ("contract", "kind", "source", "parser", "checked-by", "literal", "shape", "what")
+HEADER_KEYS = ("contract", "kind", "planned", "source", "parser", "checked-by", "literal", "shape", "what")
 
 
 @dataclass
@@ -150,14 +152,29 @@ EXPECTED = {
 }
 
 
+def planned() -> set[str]:
+    """The contract files marked planned: designed in the plugin, not built, so not read here yet."""
+    return {p.stem for p in CONTRACTS.glob("*.txt") if "planned" in load(p.stem)[0]}
+
+
 def test_every_contract_is_read_here():
     """Every contract file, and every case in it, has its reading below: a new one fails until it does."""
     assert CONTRACTS.is_dir(), f"no contracts at {CONTRACTS}: JSW_PLUGIN_ROOT predates JSW-60"
-    assert {p.stem for p in CONTRACTS.glob("*.txt")} == set(EXPECTED)
+    assert {p.stem for p in CONTRACTS.glob("*.txt")} - planned() == set(EXPECTED)
     for name, want in EXPECTED.items():
         header, found = load(name)
         assert header["contract"] == [name]
         assert set(found) == want, f"{name}: the cases changed: {sorted(set(found) ^ want)}"
+
+
+def test_planned_contracts_are_not_read_yet():
+    """A planned contract loads as any file (its header, its cases, a script case's exit code), and nothing here reads
+    it: the issue that builds it drops ``planned:`` and adds its reading to EXPECTED, together."""
+    for name in planned():
+        header, found = load(name)
+        assert header["contract"] == [name] and header["kind"][0] in {"script", "marker", "file", "record"}
+        assert header["planned"][0] and found, f"{name}: a planned contract names its step and has cases"
+        assert name not in EXPECTED, f"{name}: still planned in the plugin, but read here"
 
 
 # --- the scripts ------------------------------------------------------------------------------------------------
