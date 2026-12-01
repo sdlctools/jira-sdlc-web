@@ -11,7 +11,6 @@ import type { TeamRef, TeamRole } from "./teams";
 export const JOB_DRIVES = ["fresh", "continue", "terminal"] as const;
 export type JobDrive = (typeof JOB_DRIVES)[number];
 export type JobState = "planning" | "plan_ready" | "running" | "reporting" | "done" | "stopped" | "cancelled";
-export const LIVE_JOB_STATES: readonly JobState[] = ["planning", "plan_ready", "running", "reporting"];
 /** An agent's seat: any team role but the manager's. */
 export const AGENT_ROLES = ["reviewer", "executor", "assigner", "qa"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];

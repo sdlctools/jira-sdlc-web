@@ -11,9 +11,7 @@ import { renderApp } from "../../test/renderApp";
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
-  getInstanceRuns: vi.fn(),
   requestExecutorRun: vi.fn(),
-  getAssignerRuns: vi.fn(),
   requestAssignerRun: vi.fn(),
   getRunStream: vi.fn(),
   cancelRun: vi.fn(),
@@ -53,14 +51,14 @@ import * as profilesApi from "../../api/profiles";
 import * as qaApi from "../../api/qa";
 import * as reviewApi from "../../api/review";
 import * as setupApi from "../../api/setup";
-import type { SetupRun } from "../../api/setup";
+import type { RunAsk, SetupRun } from "../../api/setup";
 import * as workspace from "../../api/workspace";
 import { baseRow, grant, mergeConflicts, NO_MERGE, resolution } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream, openStreams, setTabHidden } from "../../test/eventSource";
-import { INSTANCES_POLL_MS } from "./InstancesTab";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { REFRESH_NOTE } from "./landingState";
-import { RUN_DEFAULTS } from "../../test/runs";
+import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
 
 const PROJECT = {
   id: 1, slug: "cta", name: "Chess trainer", repo_path: "/p/cta", jira_key: "CTA", jira_url: "", statuses: [], kind: "single",
@@ -184,7 +182,7 @@ describe("the Instances tab", () => {
 
     vi.mocked(workspace.getInstances).mockResolvedValue({ ...INSTANCES, synced_at: "2026-11-26T09:00:00Z" });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS);
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
     });
     await waitFor(() => expect(screen.queryByTestId("instances-refreshing")).not.toBeInTheDocument());
     expect(button).toBeEnabled();
@@ -200,7 +198,7 @@ describe("the Instances tab", () => {
     const stream = openEventStream();
     const reads = vi.mocked(workspace.getInstances).mock.calls.length;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS * 10);  // an op is going, yet nothing is asked
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS * 10);  // an op is going, yet nothing is asked
     });
     expect(workspace.getInstances).toHaveBeenCalledTimes(reads);
     // Another project's event, and a family the tab doesn't show, are not read for.
@@ -219,7 +217,7 @@ describe("the Instances tab", () => {
     stream.send(appEvent({ type: "instance_op.queued", project_slug: "cta" }));
     await waitFor(() => expect(workspace.getInstances).toHaveBeenCalledTimes(reads + 2));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS);
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
     });
     expect(vi.mocked(workspace.getInstances).mock.calls.length).toBeGreaterThan(reads + 2);
   });
@@ -237,7 +235,7 @@ describe("the Instances tab", () => {
     expect(stream.closed).toBe(true);
     const reads = vi.mocked(workspace.getInstances).mock.calls.length;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS * 20);  // an op is going: down, it would poll; hidden, not
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS * 20);  // an op is going: down, it would poll; hidden, not
     });
     expect(workspace.getInstances).toHaveBeenCalledTimes(reads);
     expect(openStreams()).toHaveLength(0);
@@ -264,7 +262,7 @@ describe("the Instances tab", () => {
     const up = instance({ urls: { web: "http://127.0.0.1:20460/chess-trainer-app/" }, last_op: op({}) });
     vi.mocked(workspace.getInstances).mockResolvedValue({ ...INSTANCES, instances: [up] });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(INSTANCES_POLL_MS);
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
     });
     await waitFor(() => expect(screen.queryByTestId("instance-CTA-1-op-live")).not.toBeInTheDocument());
     expect(screen.getByRole("link", { name: "http://127.0.0.1:20460/chess-trainer-app/" })).toHaveAttribute("rel", "noreferrer");
@@ -496,6 +494,47 @@ describe("the Instances tab", () => {
     await expectNoAxeViolations(panel);
   });
 
+  it("shows a row's new QA, executor and reviewer runs in the open row, with their transcript, cards and Stop (JSW-67)", async () => {
+    installEventSource();
+    const passed = executorRun({ id: 40, kind: "qa", outcome: "qa_passed", marker: "QA PASSED 3/3" });
+    const ran = executorRun({ id: 30 });
+    setUp(true, { ...INSTANCES, instances: [instance({ last_qa: passed, last_run: ran })] });
+    const qa = executorRun({ id: 41, kind: "qa", status: "running", finished: null, waiting: 1 });
+    const fix = executorRun({ id: 31, status: "running", finished: null });
+    const review = executorRun({ id: 50, kind: "reviewer", status: "running", finished: null });
+    const card: RunAsk = {
+      id: 5, kind: "question", status: "pending", tool_use_id: "toolu_q", tool_name: "AskUserQuestion", input: {}, answers: [],
+      reply: "", note: "", decided_by: "", decided_at: null, expires_at: "2026-11-26T10:00:00Z", created: "2026-11-26T09:00:00Z",
+      ...ASK_DEFAULTS,
+      questions: [{ id: "q1", header: "Login", question: "Which account logs in?", multi: false, options: [{ label: "staff", description: "" }] }],
+    };
+    const runs: Record<number, SetupRun> = { 40: passed, 30: ran, 41: qa, 31: fix, 50: review };
+    vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => ({
+      entries: [{ kind: "text", text: `Run ${id} at work.` }], offset: 10, status: runs[id].status, run: runs[id], asks: id === 41 ? [card] : [],
+    }));
+    vi.mocked(qaApi.getQaEvidence).mockResolvedValue({ run: 40, folder: "/h/runs/40/qa", files: [], report: null, outcome: "qa_passed", marker: "QA PASSED 3/3" });
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+    const qaPanel = await screen.findByTestId("instance-CTA-1-qa");
+    expect(within(qaPanel).getByTestId("instance-CTA-1-qa-outcome")).toHaveTextContent("QA passed");
+    const stream = openEventStream();
+    // Runs started elsewhere (the issue's view, jsw, a landing): the row reads again on their events, and its panels follow.
+    vi.mocked(workspace.getInstances).mockResolvedValue({ ...INSTANCES, instances: [instance({ last_qa: qa, last_run: fix, last_review: review })] });
+    stream.send(appEvent({ type: "run.queued", project_slug: "cta", subject_type: "Run", subject_id: 41 }));
+    // The panel is the new run's (a remount: query it again).
+    await waitFor(() => expect(within(screen.getByTestId("instance-CTA-1-qa")).getByText("Run 41 at work.")).toBeInTheDocument());
+    const now = screen.getByTestId("instance-CTA-1-qa");
+    expect(within(now).getByText("Which account logs in?")).toBeInTheDocument();
+    expect(within(now).getByTestId("instance-CTA-1-qa-cancel")).toBeInTheDocument();
+    expect(within(now).queryByTestId("instance-CTA-1-qa-outcome")).not.toBeInTheDocument();
+    await waitFor(() => expect(within(screen.getByTestId("instance-CTA-1-run")).getByText("Run 31 at work.")).toBeInTheDocument());
+    const executor = screen.getByTestId("instance-CTA-1-run");
+    expect(within(executor).getByTestId("instance-CTA-1-run-cancel")).toBeInTheDocument();
+    await waitFor(() => expect(within(screen.getByTestId("instance-CTA-1-review")).getByText("Run 50 at work.")).toBeInTheDocument());
+    const reviewer = screen.getByTestId("instance-CTA-1-review");
+    expect(within(reviewer).getByTestId("instance-CTA-1-review-cancel")).toBeInTheDocument();
+  });
+
   describe("merging through the landing queue (JSW-21)", () => {
     const approved = executorRun({ id: 40, kind: "reviewer", outcome: "approved", marker: "APPROVED — ready to merge" });
     const landing = (over: Partial<Landing>): Landing => ({
@@ -516,7 +555,6 @@ describe("the Instances tab", () => {
 
     it("shows what the gate will check before a merge, and queues the landing once confirmed", async () => {
       setUp(true, withRow({ last_review: approved, landing_refusal: "" }));
-      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
       vi.mocked(workspace.getMergeCheck).mockResolvedValue(CHECK);
       vi.mocked(workspace.requestLanding).mockResolvedValue(landing({}));
       renderApp("/projects/cta/instances");
@@ -540,7 +578,6 @@ describe("the Instances tab", () => {
       const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-27T16:00:00Z", merged: true };
       // The row as the server gives it before the gate was read: approved, Merge offered.
       setUp(true, withRow({ last_review: approved, landing_refusal: "" }));
-      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
       vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
       vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "merged", reason: "PR merged", prs: [],
         refusal: "already merged: repos.sh gate reads merged (PR merged)" });
@@ -563,7 +600,6 @@ describe("the Instances tab", () => {
 
     it("says why Merge waits, without a verdict to merge on", async () => {
       setUp(true);
-      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
       renderApp("/projects/cta/instances");
       await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
       expect(await screen.findByTestId("instance-CTA-1-merge-not-approved")).toHaveTextContent("APPROVED");
@@ -577,7 +613,6 @@ describe("the Instances tab", () => {
       renderApp("/projects/cta/instances");
       expect(await screen.findByTestId("instance-CTA-1-landing-live")).toHaveTextContent("Landing queued");
       expect(screen.getByTestId("instance-CTA-1-merge-landing-line")).toHaveTextContent("Lands after CTA-9");
-      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
       await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
       await userEvent.click(await screen.findByRole("button", { name: "Cancel the landing" }));
       expect(workspace.cancelLanding).toHaveBeenCalledWith("cta", 5);
@@ -602,7 +637,6 @@ describe("the Instances tab", () => {
       expect(await screen.findByTestId("instance-CTA-1-behind-badge")).toHaveTextContent("Behind its base");
       const alert = screen.getByTestId("instance-CTA-1-merge-behind");
       expect(alert).toHaveTextContent("doesn't contain development since CTA-9 landed: abcdef0");
-      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
       await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
       await userEvent.click(await within(alert).findByRole("button", { name: "Refresh it with an executor run" }));
       expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, REFRESH_NOTE);
@@ -658,7 +692,6 @@ describe("the Instances tab", () => {
       });
       setUp(true, withRow({ last_review: approved, gate, merge, landing_refusal: `paused by a merge conflict: ${gate.reason}` }));
       vi.mocked(workspace.refreshConflicts).mockResolvedValue({ merge: NO_MERGE, gate: { phase: "review", reason: "PR open", read_at: "2026-11-26T09:05:00Z" } });
-      vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
       vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
       vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "conflict", reason: gate.reason, refusal: `paused by a merge conflict: ${gate.reason}` });
       renderApp("/projects/cta/instances");
@@ -698,7 +731,6 @@ describe("the Instances tab", () => {
       /** The row open, its card shown: the paused alert. */
       const openCard = async (staff: boolean, merge: ReturnType<typeof mergeConflicts>, over: Partial<Instance> = {}) => {
         setUp(staff, withRow({ gate, merge, landing_refusal: `paused by a merge conflict: ${reason}`, ...over }));
-        vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
         renderApp("/projects/cta/instances");
         await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
         return screen.findByTestId("instance-CTA-1-merge-conflicts-paused");
@@ -842,7 +874,6 @@ describe("the Instances tab", () => {
       it("notes the approved resolution once the pause lifted", async () => {
         const approvedRes = resolution({ status: "approved", review_run: { id: 70, status: "done", outcome: "approved", marker: "APPROVED", error: "" } });
         setUp(true, withRow({ merge: mergeConflicts({ resolution: approvedRes }) }));
-        vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
         renderApp("/projects/cta/instances");
         await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
         expect(await screen.findByTestId("instance-CTA-1-merge-conflicts-approved")).toHaveTextContent(
@@ -856,7 +887,6 @@ describe("the Instances tab", () => {
           steps: [{ step: "paused", ok: false, detail: "conflicts with origin/development", at: "" }] });
         setUp(true, withRow({ last_review: approved, last_landing: paused, gate, merge: asking() }));
         vi.mocked(workspace.cancelLanding).mockResolvedValue(landing({ status: "cancelled" }));
-        vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
         vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
         renderApp("/projects/cta/instances");
         expect(await screen.findByTestId("instance-CTA-1-landing-live")).toHaveTextContent("Landing paused");
@@ -947,7 +977,6 @@ describe("the Instances tab", () => {
     // The list sends kept rows light; a row's record is read for it when it is opened.
     setUp(true, { ...INSTANCES, kept: [summary(gone, null), summary(wiped, wipe.left)] });
     vi.mocked(workspace.getInstance).mockImplementation(async (_slug, id) => (id === 20 ? wiped : gone));
-    vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: wiped.last_run, history: [] });
     vi.mocked(workspace.getInstanceOpLog).mockImplementation(async (_slug, _id, opId) =>
       opId === 30 ? { text: "$ repos.sh remove-check\nsafe=yes\nwiped", truncated: false }
         : { text: "", truncated: false, error: "its log was removed with the instance home", removed: true });
@@ -1056,7 +1085,6 @@ describe("on an instance (JSW-29)", () => {
   const asInstance = () => {
     setUp(true, DATA);
     vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: "121", own: "/w/worktree-CTA-1" });
-    vi.mocked(setupApi.getInstanceRuns).mockResolvedValue({ latest: null, history: [] });
   };
 
   it("says it is an instance, and shows another worktree's actions disabled with the hint, not hidden", async () => {

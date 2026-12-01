@@ -11,7 +11,6 @@ import { renderApp } from "../../test/renderApp";
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
-  getInstanceRuns: vi.fn(),
   requestExecutorRun: vi.fn(),
   getRunStream: vi.fn(),
   reviseRun: vi.fn(),
@@ -51,7 +50,7 @@ import * as workspace from "../../api/workspace";
 import { baseRow, grant, grantsPayload, mergeConflicts, mergeGrant, NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream, openStreams } from "../../test/eventSource";
-import { ISSUE_POLL_MS } from "./IssueMain";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { RUN_DEFAULTS } from "../../test/runs";
 
 const run = (over: Partial<SetupRun>): SetupRun => ({
@@ -585,7 +584,7 @@ describe("the issue view", () => {
     await waitFor(() => expect(screen.getByTestId("issue-live")).toHaveTextContent("Running"));
     const calls = vi.mocked(workspace.getIssueWork).mock.calls.length;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(ISSUE_POLL_MS);
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
     });
     expect(vi.mocked(workspace.getIssueWork).mock.calls.length).toBeGreaterThan(calls);
   });
@@ -602,7 +601,7 @@ describe("the issue view", () => {
     const stream = openEventStream();
     await waitFor(() => expect(workspace.getIssueWork).toHaveBeenCalledTimes(2));  // the stream came up: read once
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(ISSUE_POLL_MS * 10);
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS * 10);
     });
     expect(workspace.getIssueWork).toHaveBeenCalledTimes(2);
     stream.send(appEvent({ type: "run.finished", issue_key: "JSW-21", project_slug: "jsw" }));  // another issue's
@@ -612,6 +611,26 @@ describe("the issue view", () => {
     stream.send(appEvent({ type: "run.finished", issue_key: "JSW-20", project_slug: "jsw", subject_type: "Run" }));
     await waitFor(() => expect(workspace.getIssueWork).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(screen.queryByText("Running")).not.toBeInTheDocument());
+  });
+
+  it("reads nothing again on a run's activity, or on a pull of a station none of its runs is from (JSW-67)", async () => {
+    installEventSource();
+    vi.mocked(workspace.getIssueWork).mockClear();
+    const theirs = stationRun({});
+    setUp(true, { ...LIVE, live: "running", running: true, station_runs: [theirs] });
+    renderApp("/issues/JSW-20");
+    await waitFor(() => expect(screen.getByTestId("issue-live")).toHaveTextContent("Running"));
+    const stream = openEventStream();
+    await waitFor(() => expect(workspace.getIssueWork).toHaveBeenCalledTimes(2));  // the stream came up: read once
+    // A run's heartbeat of this issue: its panel patches it in, the issue isn't read again.
+    stream.send(appEvent({ type: "run.activity", issue_key: "JSW-20", project_slug: "jsw", subject_type: "Run", subject_id: 8, payload: { tool: "Bash", turns: 3 } }));
+    // Another station's pull: none of this issue's runs is from it.
+    stream.send(appEvent({ type: "station.pull_state", subject_type: "Station", payload: { name: "pc9", state: "stale" } }));
+    await act(async () => undefined);
+    expect(workspace.getIssueWork).toHaveBeenCalledTimes(2);
+    // The station one of its runs is from goes stale: its badge says so, so the issue is read again.
+    stream.send(appEvent({ type: "station.pull_state", subject_type: "Station", payload: { name: theirs.station.name, state: "stale" } }));
+    await waitFor(() => expect(workspace.getIssueWork).toHaveBeenCalledTimes(3));
   });
 
   it("shows the description as the review screen does", async () => {
@@ -786,7 +805,7 @@ describe("the Active page", () => {
     const stream = openEventStream();
     await waitFor(() => expect(workspace.getActiveIssues).toHaveBeenCalledTimes(2));  // the stream came up: read once
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(ISSUE_POLL_MS * 10);
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS * 10);
     });
     expect(workspace.getActiveIssues).toHaveBeenCalledTimes(2);
     stream.send(appEvent({ type: "backlog_item.added", project_slug: "jsw" }));  // not work in flight

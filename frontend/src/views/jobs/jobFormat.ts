@@ -100,11 +100,11 @@ export const JOB_GROUP: Record<JobState, JobGroup> = {
   cancelled: "failed",
 };
 
+/** A job that moves on its own or waits for its plan's Run: planning, its plan ready, running or reporting. */
+export const isJobLive = (state: JobState) => JOB_GROUP[state] === "active" || JOB_GROUP[state] === "waiting";
+
 /** The states Active shows a job in: live, or stopped (it waits for whoever drives). */
 export const ACTIVE_JOB_STATES: JobState[] = ["planning", "plan_ready", "running", "reporting", "stopped"];
-
-/** How often a live job is read again, only while the tab's stream is down. */
-export const JOB_POLL_MS = 3000;
 
 /** A job's page. */
 export const jobPath = (slug: string, id: number) => `/projects/${slug}/jobs/${id}`;

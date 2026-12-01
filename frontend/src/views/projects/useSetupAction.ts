@@ -2,10 +2,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { refusalText } from "../../api/client";
 import { getActions, requestAction, type SetupAction, type SetupActionKind } from "../../api/setup";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
-
-/** How often a queued or running action is asked again, only while the event stream is down. */
-export const ACTION_POLL_MS = 3000;
 
 /**
  * **One kind of setup action, followed**: the latest one, `start()` to queue it (after the
@@ -32,7 +30,7 @@ export function useSetupAction(slug: string, kind: SetupActionKind, initial: Set
         onFinished?.(next);
       }
     }, () => undefined);
-  useEventRefresh(ofFamilies(["setup_action."], slug), () => void read(), { active: live, fallbackMs: ACTION_POLL_MS });
+  useEventRefresh(ofFamilies(["setup_action."], slug), () => void read(), { active: live, fallbackMs: LIVE_POLL_MS });
 
   const start = async () => {
     setBusy(true);

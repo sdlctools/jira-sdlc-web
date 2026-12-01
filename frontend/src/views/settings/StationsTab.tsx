@@ -62,7 +62,7 @@ export default function StationsTab() {
   const when = (v: string | null) => (v ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)) : "—");
 
   // A check (the schedule's or another tab's), an add, a re-pair or a removal: read the list again.
-  useEventRefresh(ofFamilies(["station."]), () => void refresh(), { active: false, fallbackMs: 60_000 });
+  useEventRefresh(ofFamilies(["station."]), () => void refresh());
 
   const act = async (what: string, work: () => Promise<void>) => {
     setBusy(what);

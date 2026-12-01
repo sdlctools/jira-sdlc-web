@@ -20,11 +20,9 @@ import {
 } from "../../api/setup";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
 import { ExpandableRow, type ExpandableRowTone } from "../../design-system/components/lists";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { rowTarget, setupPath } from "./setupSections";
-
-/** How often a queued or running check is asked again, only while the event stream is down. */
-export const CHECK_POLL_MS = 3000;
 
 const ROW_STATE: Record<CheckRowStatus, StateBadgeState> = { OK: "done", FAIL: "failed", WARN: "waiting", INFO: "idle" };
 const SECTION_STATE: Record<SectionState, StateBadgeState> = { ok: "done", fail: "failed", warn: "waiting", unchecked: "idle", info: "idle" };
@@ -56,7 +54,7 @@ export default function SetupChecklist({ slug, initial, staff, canRun, onChange 
 
   // The check's events say when to read it again (JSW-42); a poll only while the stream is down.
   useEventRefresh(ofFamilies(["statuscheck."], slug), () => void getCheck(slug).then(setCheck, () => undefined),
-    { active: live, fallbackMs: CHECK_POLL_MS });
+    { active: live, fallbackMs: LIVE_POLL_MS });
 
   const run = async () => {
     setBusy(true);

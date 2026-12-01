@@ -10,6 +10,7 @@ import Typography from "@mui/material/Typography";
 import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
 
 import { ApiError } from "../../api/client";
+import { isActivity } from "../../api/events";
 import type { SetupRun } from "../../api/setup";
 import type { Instance, IssueInstance, IssueWork, Landing } from "../../api/types";
 import { getIssueWork } from "../../api/workspace";
@@ -23,7 +24,6 @@ import { useIsStaff } from "../auth/AuthProvider";
 import { usePageTitle } from "../main/pageTitle";
 import AssignerPanel from "../projects/AssignerPanel";
 import ExecutorRunPanel from "../projects/ExecutorRunPanel";
-import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
 import InstanceStack from "../projects/InstanceStack";
 import { isKept, type When } from "../projects/instanceState";
 import KeptInstance from "../projects/KeptInstance";
@@ -46,6 +46,7 @@ import { fromSetupRun } from "../shared/runNumbers";
 import { browseUrl } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
 import IssueStages from "./IssueStages";
@@ -56,10 +57,6 @@ import { IssueTimelineTab } from "./Timeline";
 
 const TABS = ["overview", "description", "assigner", "executor", "qa", "reviewer", "stack", "landing", "timeline", "conversations"] as const;
 type Tab = (typeof TABS)[number];
-
-/** How often the view asks again while something of the issue is going (as the Instances tab), only while the event
- * stream is down. */
-export const ISSUE_POLL_MS = INSTANCES_POLL_MS;
 
 /** The instance the Stack and Landing tabs show: the read gave it the fields that read git. */
 const asInstance = (i: IssueInstance): Instance => ({ ...i, behind: i.behind ?? [], landing_refusal: i.landing_refusal ?? "" });
@@ -93,13 +90,16 @@ export default function IssueMain() {
   const polling = work !== undefined && (work.running || work.waiting_on === "ask");
 
   // The issue's events (and its project's instance reads) say when to read again (JSW-42); a poll only while the stream
-  // is down and something of the issue is going.
+  // is down and something of the issue is going. Never a run's activity: its panel patches that beat in (JSW-67). A
+  // station's pull changing state only when one of the issue's runs is that station's (its badge says stale).
   const slugOfWork = work?.project.slug;
+  const stations = new Set((work?.station_runs ?? []).map((r) => r.station.name));
   useEventRefresh(
-    (event) => event.issue_key === key || event.type === "station.pull_state"
-      || (event.type === "instances.refreshed" && event.project_slug === slugOfWork),
+    (event) => !isActivity(event) && (event.issue_key === key
+      || (event.type === "station.pull_state" && stations.has(String(event.payload.name)))
+      || (event.type === "instances.refreshed" && event.project_slug === slugOfWork)),
     () => void read(picked),
-    { active: polling, fallbackMs: ISSUE_POLL_MS },
+    { active: polling, fallbackMs: LIVE_POLL_MS },
   );
 
   if (tab !== undefined && !(TABS as readonly string[]).includes(tab)) return <Navigate to={`/issues/${key}`} replace />;

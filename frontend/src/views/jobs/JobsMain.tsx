@@ -67,7 +67,7 @@ function EveryJob() {
   const loaded = useLoad(() => listJobsIn([]), `jobs-all:${version}`);
   const [kept, setKept] = useState<ProjectJob[] | null>(null);
   if (loaded.data !== undefined && kept !== loaded.data.jobs) setKept(loaded.data.jobs);
-  useEventRefresh(ofFamilies(["job."]), () => setVersion((v) => v + 1), { active: false, fallbackMs: 60_000 });
+  useEventRefresh(ofFamilies(["job."]), () => setVersion((v) => v + 1));
   const [creating, setCreating] = useState(false);
   const rows = loaded.data?.jobs ?? kept;
 

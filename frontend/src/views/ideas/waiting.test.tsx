@@ -21,7 +21,7 @@ vi.mock("../../api/jobs", async (importOriginal) => ({
 import * as authApi from "../../api/auth";
 import * as jobsApi from "../../api/jobs";
 import * as ideasApi from "../../api/ideas";
-import { NAV_COUNT_POLL_MS } from "../main/navCounts";
+import { NAV_COUNT_POLL_MS } from "../shared/pollPeriods";
 import { SIDEBAR_STORAGE_KEY } from "../main/sidebarState";
 
 const waiting = (id: number, over: Partial<WaitingQuestion> = {}): WaitingQuestion => ({

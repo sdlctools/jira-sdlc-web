@@ -34,7 +34,7 @@ export default function JobsTab({ slug }: { slug: string }) {
   const loaded = useLoad(() => listJobs(slug), `jobs:${slug}:${version}`);
   const [kept, setKept] = useState<Job[] | null>(null);
   if (loaded.data !== undefined && kept !== loaded.data.jobs) setKept(loaded.data.jobs);
-  useEventRefresh(ofFamilies(["job."], slug), () => setVersion((v) => v + 1), { active: false, fallbackMs: 60_000 });
+  useEventRefresh(ofFamilies(["job."], slug), () => setVersion((v) => v + 1));
   const [sort, setSort] = useState<DataTableSort<Column>>({ column: "created", direction: "desc" });
   const [creating, setCreating] = useState(false);
   const rows = loaded.data?.jobs ?? kept ?? [];

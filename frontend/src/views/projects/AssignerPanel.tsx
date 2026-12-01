@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 
-import { getAssignerRuns, requestAssignerRun, type SetupRun } from "../../api/setup";
+import { requestAssignerRun, type SetupRun } from "../../api/setup";
 import { MarkdownText } from "../../design-system/patterns/content";
 import { useInstance } from "../auth/AuthProvider";
 import SkillRunPanel from "./SkillRunPanel";
@@ -45,7 +45,6 @@ export default function AssignerPanel({
       initial={initial}
       source={{
         start: (request, profile) => requestAssignerRun(slug, request, profile),
-        latest: () => getAssignerRuns(slug).then((runs) => runs.latest),
       }}
       texts={{
         title: t("instances.assigner.title"),

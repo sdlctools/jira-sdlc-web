@@ -15,7 +15,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
 import * as authApi from "../../api/auth";
 import * as workspace from "../../api/workspace";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
-import { RESOURCES_POLL_MS } from "./ResourcesMain";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 
 const project = (over: Partial<ProjectResources>): ProjectResources => ({
   slug: "cta", name: "Chess Trainer App", jira_key: "CTA", conf: "/p/cta/stack.d/resources.conf", checked_at: "2026-11-26T09:00:00Z",
@@ -80,7 +80,7 @@ describe("the Resources screen", () => {
     expect(await screen.findByRole("button", { name: "Checking…" })).toBeDisabled();
     vi.mocked(workspace.getResources).mockResolvedValue({ ...DATA, projects: [project({})] });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(RESOURCES_POLL_MS);
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
     });
     await waitFor(() => expect(screen.queryByTestId("resources-clash-scratch")).not.toBeInTheDocument());
   });
@@ -96,7 +96,7 @@ describe("the Resources screen", () => {
     expect(await screen.findByRole("button", { name: "Checking…" })).toBeDisabled();
     const reads = vi.mocked(workspace.getResources).mock.calls.length;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(RESOURCES_POLL_MS * 5);
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS * 5);
     });
     expect(workspace.getResources).toHaveBeenCalledTimes(reads);
     stream.send(appEvent({ type: "instances.refreshed", project_slug: "cta" }));
@@ -106,5 +106,29 @@ describe("the Resources screen", () => {
     stream.send(appEvent({ type: "instances.refreshed", project_slug: "scratch" }));
     expect(await screen.findByRole("button", { name: "Check them now" })).toBeEnabled();
     await waitFor(() => expect(screen.queryByTestId("resources-clash-scratch")).not.toBeInTheDocument());
+  });
+
+  it("reads once when the stream comes back while a read is awaited: what was missed meanwhile (JSW-67)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    installEventSource();
+    setUp(true);
+    vi.mocked(workspace.refreshResources).mockResolvedValue({ ...DATA, asked: ["cta"] });
+    renderApp("/resources");
+    const stream = openEventStream();
+    await userEvent.click(await screen.findByRole("button", { name: "Check them now" }));
+    expect(await screen.findByRole("button", { name: "Checking…" })).toBeDisabled();
+    stream.fail();
+    const reads = vi.mocked(workspace.getResources).mock.calls.length;
+    stream.open();
+    await act(async () => undefined);
+    expect(workspace.getResources).toHaveBeenCalledTimes(reads + 1);
+    // Not awaiting any read: a reconnect reads nothing.
+    stream.send(appEvent({ type: "instances.refreshed", project_slug: "cta" }));
+    expect(await screen.findByRole("button", { name: "Check them now" })).toBeEnabled();
+    const done = vi.mocked(workspace.getResources).mock.calls.length;
+    stream.fail();
+    stream.open();
+    await act(async () => undefined);
+    expect(workspace.getResources).toHaveBeenCalledTimes(done);
   });
 });

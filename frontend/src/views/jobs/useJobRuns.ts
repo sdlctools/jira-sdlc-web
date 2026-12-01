@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { eventHub, isActivity, type AppEvent } from "../../api/events";
 import { answerAsk, getRun, getRunStream, type AskDecision, type RunAsk, type RunEntry } from "../../api/setup";
 import type { JobRun } from "../../api/jobs";
+import { JOB_RUNS_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 
 /** How many of a run's entries the page keeps: the tile shows the last few, the transcript the rest. */
@@ -112,7 +113,7 @@ export function useJobRuns(slug: string, runs: readonly JobRun[]) {
       const which = events.length === 0 ? runs.filter(isLiveRun).map((r) => r.id) : events.map((e) => Number(e.payload.run));
       for (const id of new Set(which)) void readAsks(id);
     },
-    { active: runs.some(isLiveRun), fallbackMs: 5000 },
+    { active: runs.some(isLiveRun), fallbackMs: JOB_RUNS_POLL_MS },
   );
 
   const answer = async (runId: number, ask: RunAsk, decision: AskDecision) => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { listWaitingQuestions } from "../../api/ideas";
 import { listJobsIn } from "../../api/jobs";
+import { NAV_COUNT_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 
 /** The counts a sidebar entry can show beside its name (`NavItem.count`). */
@@ -9,9 +10,6 @@ export const NAV_COUNTS = ["waiting"] as const;
 export type NavCountId = (typeof NAV_COUNTS)[number];
 /** Each count; null while unread or when it couldn't be read (unmeasured is not zero: nothing is shown). */
 export type NavCounts = Record<NavCountId, number | null>;
-
-/** How often the count is read while the event stream is down (never while it is up, or the tab hidden). */
-export const NAV_COUNT_POLL_MS = 60_000;
 
 /**
  * **The sidebar's counts** (JSW-53): `waiting`, what waits on the user across every project (Waiting on you): the open

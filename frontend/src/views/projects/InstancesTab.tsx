@@ -9,6 +9,7 @@ import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 
 import { refusalText } from "../../api/client";
 import { getIssueReview } from "../../api/review";
+import type { SetupRun } from "../../api/setup";
 import type { Instance, Instances, KeptInstanceSummary } from "../../api/types";
 import { getInstance, getInstances, refreshInstances } from "../../api/workspace";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
@@ -25,11 +26,9 @@ import { MergeConflictBadges } from "../shared/MergeConflicts";
 import { LANDING_BADGE, landingLive, landingPending } from "./landingState";
 import QaRunPanel from "./QaRunPanel";
 import ReviewerRunPanel from "./ReviewerRunPanel";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { useLoad } from "../shared/useLoad";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
-
-/** How often the tab asks again while a read or an op is still going, only while the event stream is down. */
-export const INSTANCES_POLL_MS = 3000;
 
 /**
  * **A project's instances** (onboarding slices 5a, 5b): each issue worktree's instance of the project's `./stack`, its
@@ -62,7 +61,7 @@ export default function InstancesTab({ slug }: { slug: string }) {
   const reload = () => getInstances(slug).then((next) => setLatest({ slug, data: next }), () => undefined);
 
   // The project's events say when to read again (JSW-42); while the stream is down and something is going, a poll.
-  useEventRefresh(ofFamilies(INSTANCE_FAMILIES, slug), () => void reload(), { active: live, fallbackMs: INSTANCES_POLL_MS });
+  useEventRefresh(ofFamilies(INSTANCE_FAMILIES, slug), () => void reload(), { active: live, fallbackMs: LIVE_POLL_MS });
 
   const refresh = async () => {
     setBusy(true);
@@ -206,9 +205,9 @@ function KeptRecord({ slug, id, staff, when, testId }: { slug: string; id: numbe
   return (
     <KeptInstance slug={slug} instance={instance} when={when} issueLink testId={`${testId}-record`}>
       {/* Its runs and its landing, the same panels as a live row's, read only: nothing runs in a worktree that is gone. */}
-      <ExecutorRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-run`} />
-      <QaRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_qa ?? null} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-qa`} />
-      <ReviewerRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_review} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-review`} />
+      <ExecutorRunPanel key={runKey(instance.last_run)} slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-run`} />
+      <QaRunPanel key={runKey(instance.last_qa ?? null)} slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_qa ?? null} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-qa`} />
+      <ReviewerRunPanel key={runKey(instance.last_review)} slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_review} staff={staff} readOnly onChanged={() => undefined} testId={`${testId}-review`} />
       {instance.last_landing !== null && (
         <Box data-testid={`${testId}-landing`}>
           <Typography variant="subtitle2" component="h4">{t("instances.kept.landing")}</Typography>
@@ -218,6 +217,10 @@ function KeptRecord({ slug, id, staff, when, testId }: { slug: string; id: numbe
     </KeptInstance>
   );
 }
+
+/** A run panel's key: the run it shows. A row's run that changes (a run started from the issue's view, by `jsw` or by a
+ * landing) remounts the panel on the new one, its transcript, cards and Stop (JSW-67), as the issue view's panels do. */
+const runKey = (run: SetupRun | null) => run?.id ?? "none";
 
 type RowProps = { slug: string; instance: Instance; staff: boolean; reviewable: boolean; when: When; onChanged: () => void };
 
@@ -301,13 +304,13 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
         beforeReport={
           <>
             {open && (
-              <ExecutorRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />
+              <ExecutorRunPanel key={runKey(instance.last_run)} slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />
             )}
             {open && (
-              <QaRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={qa} staff={staff} onChanged={onChanged} testId={`${testId}-qa`} />
+              <QaRunPanel key={runKey(qa)} slug={slug} issueKey={instance.issue_key} instance={instance} latest={qa} staff={staff} onChanged={onChanged} testId={`${testId}-qa`} />
             )}
             {open && (
-              <ReviewerRunPanel slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_review} staff={staff} onChanged={onChanged} testId={`${testId}-review`} />
+              <ReviewerRunPanel key={runKey(instance.last_review)} slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_review} staff={staff} onChanged={onChanged} testId={`${testId}-review`} />
             )}
             <MergePanel
               slug={slug}

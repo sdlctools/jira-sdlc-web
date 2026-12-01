@@ -17,7 +17,6 @@ import QaPolicyPanel from "../shared/QaPolicyPanel";
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
-  getInstanceRuns: vi.fn(),
   requestExecutorRun: vi.fn(),
   getRunStream: vi.fn(),
 }));

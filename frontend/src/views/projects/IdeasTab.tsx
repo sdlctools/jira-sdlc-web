@@ -49,7 +49,7 @@ export default function IdeasTab({ slug }: { slug: string }) {
   const open = (id: number | null) => setParams(id === null ? {} : { idea: String(id) });
   const setFilter = (field: keyof IdeaFilters, value: string) => setFilters((before) => ({ ...before, [field]: value }));
   const filtered = Object.values(filters).some((v) => v !== undefined && v !== "");
-  useEventRefresh(ofFamilies(["idea."], slug), reload, { active: false, fallbackMs: 60_000 });
+  useEventRefresh(ofFamilies(["idea."], slug), reload);
 
   const columns: DataTableColumn<Idea, IdeaColumn>[] = [
     { id: "title", header: t("ideas.fields.title"), dir: "auto", render: (idea) => <Box component="span" sx={{ overflowWrap: "anywhere" }}>{idea.title}</Box> },
