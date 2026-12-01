@@ -70,8 +70,8 @@ def _calls(home: Path) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
 
-def _issue(project, key, *, type="Task", status="To Do", category="new", parent="", summary=""):
-    return JiraIssue.objects.create(project=project, key=key, type=type, status=status, status_category=category,
+def _issue(proj, key, *, type="Task", status="To Do", category="new", parent="", summary=""):
+    return JiraIssue.objects.create(project=proj, key=key, type=type, status=status, status_category=category,
                                     parent_key=parent, summary=summary or key)
 
 
@@ -103,36 +103,36 @@ def test_the_jira_sync_keeps_each_issues_status_category(project):  # noqa: F811
 
 @pytest.mark.django_db
 def test_the_page_has_every_kind_with_its_progress_and_the_epics_done_and_left(epic, staff):  # noqa: F811
-    project = epic
-    _issue(project, "APP-1", parent=EPIC, status="Done", category="done")
-    _issue(project, "APP-2", parent=EPIC, status="In Progress", category="indeterminate")
-    _issue(project, "APP-3", parent=EPIC, category="")  # not read since its category came in
-    _issue(project, "APP-4", type="Story", parent=EPIC, status="In Progress", category="indeterminate")
-    _issue(project, "APP-5", type="Sub-task", parent="APP-4", status="Done", category="done")
-    _issue(project, "APP-6", type="Sub-task", parent="APP-4")
-    Story.objects.create(project=project, issue_key="APP-4", plan={"state": "collecting", "features": [
+    proj = epic
+    _issue(proj, "APP-1", parent=EPIC, status="Done", category="done")
+    _issue(proj, "APP-2", parent=EPIC, status="In Progress", category="indeterminate")
+    _issue(proj, "APP-3", parent=EPIC, category="")  # not read since its category came in
+    _issue(proj, "APP-4", type="Story", parent=EPIC, status="In Progress", category="indeterminate")
+    _issue(proj, "APP-5", type="Sub-task", parent="APP-4", status="Done", category="done")
+    _issue(proj, "APP-6", type="Sub-task", parent="APP-4")
+    Story.objects.create(project=proj, issue_key="APP-4", plan={"state": "collecting", "features": [
         {"key": "APP-5", "state": "merged"}, {"key": "APP-6", "state": "ready"}]})
-    _issue(project, "APP-9", parent=OTHER_EPIC)  # another epic's
+    _issue(proj, "APP-9", parent=OTHER_EPIC)  # another epic's
     # Ideas: promoted (done), parked (left), dropped (done); questions open (left) and answered (done).
-    shaped = ideas.add(project, {"title": "Shaped"}, by="s")
-    parked = ideas.set_status(ideas.add(project, {"title": "Parked"}, by="s"), "parked", by="s")
-    dropped = ideas.set_status(ideas.add(project, {"title": "Dropped"}, by="s"), "dropped", by="s", reason="no")
+    shaped = ideas.add(proj, {"title": "Shaped"}, by="s")
+    parked = ideas.set_status(ideas.add(proj, {"title": "Parked"}, by="s"), "parked", by="s")
+    dropped = ideas.set_status(ideas.add(proj, {"title": "Dropped"}, by="s"), "dropped", by="s", reason="no")
     q1 = ideas.add_question(shaped, text="Which board?", by="s")
     ideas.add_question(shaped, text="Who answers?", by="s")
     ideas.answer(q1, answer="The analysis board", by="s")
     ideas.withdraw(ideas.add_question(parked, text="Gone", by="s"), by="s")
     # Items: rejected (done), planned with its issue done (done), planned with one left (left), new (left).
-    rejected = backlog.reject(backlog.add(project, {"title": "Rejected"}, by="s"), reason="dup", by="s")
-    done_item = backlog.add(project, {"title": "Planned, done"}, by="s")
+    rejected = backlog.reject(backlog.add(proj, {"title": "Rejected"}, by="s"), reason="dup", by="s")
+    done_item = backlog.add(proj, {"title": "Planned, done"}, by="s")
     BacklogItem.objects.filter(pk=done_item.pk).update(status="planned", issue_keys=["APP-1"])
-    left_item = backlog.add(project, {"title": "Planned, left"}, by="s")
+    left_item = backlog.add(proj, {"title": "Planned, left"}, by="s")
     BacklogItem.objects.filter(pk=left_item.pk).update(status="planned", issue_keys=["APP-1", "APP-2"])
-    new_item = backlog.add(project, {"title": "New"}, by="s")
+    new_item = backlog.add(proj, {"title": "New"}, by="s")
     # A request: draft (left); a job: cancelled (done), running (left).
-    req = backlog.make_request(project, [backlog.triage(backlog.add(project, {"title": "T"}, by="s"), by="s").pk],
+    req = backlog.make_request(proj, [backlog.triage(backlog.add(proj, {"title": "T"}, by="s"), by="s").pk],
                                title="Request", by="s")
-    cancelled = Job.objects.create(project=project, title="Review 02", drive="fresh", state="cancelled", by="s")
-    running = Job.objects.create(project=project, title="Audit", drive="fresh", state="running", by="s")
+    cancelled = Job.objects.create(project=proj, title="Review 02", drive="fresh", state="cancelled", by="s")
+    running = Job.objects.create(project=proj, title="Audit", drive="fresh", state="running", by="s")
     for kind, target in [("idea", shaped.pk), ("idea", parked.pk), ("idea", dropped.pk), ("item", rejected.pk),
                          ("item", done_item.pk), ("item", left_item.pk), ("item", new_item.pk),
                          ("request", req.pk), ("job", cancelled.pk), ("job", running.pk),
@@ -176,10 +176,10 @@ def test_the_page_has_every_kind_with_its_progress_and_the_epics_done_and_left(e
 
 @pytest.mark.django_db
 def test_a_request_is_done_planned_with_its_issues_done_or_failed_or_discarded(epic):
-    project = epic
-    _issue(project, "APP-1", status="Done", category="done")
-    _issue(project, "APP-2", category="")
-    req = backlog.BacklogRequest.objects.create(project=project, title="R", by="s", status="planned",
+    proj = epic
+    _issue(proj, "APP-1", status="Done", category="done")
+    _issue(proj, "APP-2", category="")
+    req = backlog.BacklogRequest.objects.create(project=proj, title="R", by="s", status="planned",
                                                 issue_keys=["APP-1"])
     assert epics.request_progress(req, {"APP-1": "done"}) == "done"
     req.issue_keys = ["APP-1", "APP-2"]
