@@ -4,6 +4,7 @@ import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import FastForwardRoundedIcon from "@mui/icons-material/FastForwardRounded";
 
 import type { RunActivity, SetupRun } from "../../api/setup";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
@@ -75,14 +76,16 @@ type LimitProps = {
   /** Resume is offered (the run is its step's latest, the panel acts on it). */
   canResume: boolean;
   disabled: boolean;
-  onResume: () => void;
+  /** `now`: Resume now (JSW-65), else after the reset. */
+  onResume: (now: boolean) => void;
   testId: string;
 };
 
 /**
  * **A run stopped on the usage limit** (JSW-47): never shown as a crash. It says which window stopped it and when it
  * resets, and offers "Resume after the reset" (a revision of the same session with a standard note, queued not before
- * the reset; "Resume now" once it has passed).
+ * the reset; "Resume now" once it has passed). Before the reset "Resume now" stands beside it too (JSW-65): the user's
+ * word that the window is open (another plan, say), so the resume and every run waiting for the window go now.
  */
 export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: LimitProps) {
   const { t, when } = useFormats();
@@ -98,11 +101,14 @@ export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: L
       title={limitLabel(run, when, t)}
       testId={testId}
       action={canResume ? (
-        <Box component="span" title={t("setup.runs.limit.resumeHelp")}>
-          <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={onResume} disabled={disabled} sx={{ whiteSpace: "nowrap" }} data-testid={`${testId}-resume`}>
-            {passed ? t("setup.runs.limit.resumeNow") : t("setup.runs.limit.resume")}
-          </Button>
-        </Box>
+        <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
+          <Box component="span" title={t("setup.runs.limit.resumeHelp")}>
+            <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={() => onResume(false)} disabled={disabled} sx={{ whiteSpace: "nowrap" }} data-testid={`${testId}-resume`}>
+              {passed ? t("setup.runs.limit.resumeNow") : t("setup.runs.limit.resume")}
+            </Button>
+          </Box>
+          {!passed && <ResumeNowButton disabled={disabled} onClick={() => onResume(true)} testId={`${testId}-resume-now`} />}
+        </Stack>
       ) : undefined}
     >
       {passed && resets !== null
@@ -112,15 +118,42 @@ export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: L
   );
 }
 
-/** A queued resume waiting for the reset (JSW-47): when it starts. Cancel (the panel's) keeps it from starting. */
-export function RunScheduled({ run, testId }: { run: SetupRun; testId: string }) {
+/** "Resume now" (JSW-65): the user's word that the usage window is open; its help says what else goes with it. */
+export function ResumeNowButton({ disabled, onClick, testId }: { disabled: boolean; onClick: () => void; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <Box component="span" title={t("setup.runs.limit.resumeNowHelp")}>
+      <Button size="small" color="inherit" startIcon={<FastForwardRoundedIcon />} onClick={onClick} disabled={disabled} sx={{ whiteSpace: "nowrap" }} data-testid={testId}>
+        {t("setup.runs.limit.resumeNow")}
+      </Button>
+    </Box>
+  );
+}
+
+type ScheduledProps = {
+  run: SetupRun;
+  /** Resume now on a held resume (JSW-65): offered when given. */
+  onResumeNow?: () => void;
+  disabled?: boolean;
+  testId: string;
+};
+
+/**
+ * A queued resume waiting for the reset (JSW-47): when it starts. Cancel (the panel's) keeps it from starting; "Resume
+ * now" (JSW-65) releases it at once, as the user's word that the window is open.
+ */
+export function RunScheduled({ run, onResumeNow, disabled = false, testId }: ScheduledProps) {
   const { t, when } = useFormats();
   const now = useNow(QUIET_TICK_MS);
   const at = scheduledFor(run, now);
   if (at === null && !run.limit_resume) return null;
+  const held = at !== null && run.limit_resume && run.revises !== null && onResumeNow !== undefined;
   return (
-    <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={testId}>
-      {at !== null ? t("setup.runs.limit.scheduled", { when: when(at) }) : t("setup.runs.limit.resumes")}
-    </Typography>
+    <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+      <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={testId}>
+        {at !== null ? t("setup.runs.limit.scheduled", { when: when(at) }) : t("setup.runs.limit.resumes")}
+      </Typography>
+      {held && <ResumeNowButton disabled={disabled} onClick={onResumeNow} testId={`${testId}-resume-now`} />}
+    </Stack>
   );
 }

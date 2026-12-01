@@ -207,12 +207,17 @@ export default function SkillRunPanel({
             <RunCostLine run={run} testId={`${testId}-cost`} />
           </Typography>
           <RunActivityLine run={run} testId={`${testId}-activity`} />
-          <RunScheduled run={run} testId={`${testId}-scheduled`} />
+          <RunScheduled
+            run={run}
+            onResumeNow={readOnly ? undefined : () => void resume(true, run.revises ?? undefined).then(onChanged)}
+            disabled={off}
+            testId={`${testId}-scheduled`}
+          />
           <RunLimitNotice
             run={run}
             canResume={!readOnly && !live && run.resumable === true}
             disabled={off}
-            onResume={() => void resume().then(onChanged)}
+            onResume={(now) => void resume(now).then(onChanged)}
             testId={`${testId}-limit`}
           />
           {run.revises !== null && (

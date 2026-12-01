@@ -202,13 +202,16 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
     }
   };
 
-  /** Resume after the reset (JSW-47): a run stopped on the usage limit, resumed at once or once its window resets. */
-  const resume = async () => {
+  /**
+   * Resume after the reset (JSW-47): a run stopped on the usage limit, resumed at once or once its window resets.
+   * `now` (JSW-65): Resume now; `of` the stopped run (a held resume's `revises`: it is released, not queued twice).
+   */
+  const resume = async (now = false, of?: number) => {
     if (run === null) return;
     setBusy(true);
     setError(null);
     try {
-      setRun(await resumeRun(slug, run.id));
+      setRun(await resumeRun(slug, of ?? run.id, now));
     } catch (cause) {
       setError(refusalText(cause));
     } finally {

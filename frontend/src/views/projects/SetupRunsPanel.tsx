@@ -147,8 +147,8 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
             <RunCostLine run={run} testId={`${id}-cost`} />
           </Typography>
           <RunActivityLine run={run} testId={`${id}-activity`} />
-          <RunScheduled run={run} testId={`${id}-scheduled`} />
-          <RunLimitNotice run={run} canResume={!live && run.resumable === true} disabled={!staff || busy} onResume={() => void resume()} testId={`${id}-limit`} />
+          <RunScheduled run={run} onResumeNow={staff ? () => void resume(true, run.revises ?? undefined) : undefined} disabled={busy} testId={`${id}-scheduled`} />
+          <RunLimitNotice run={run} canResume={!live && run.resumable === true} disabled={!staff || busy} onResume={(now) => void resume(now)} testId={`${id}-limit`} />
           {run.revises !== null && (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${id}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
           )}

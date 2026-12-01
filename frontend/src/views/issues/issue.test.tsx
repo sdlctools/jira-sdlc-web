@@ -257,7 +257,30 @@ describe("the issue view", () => {
     expect(within(tab).getByTestId("issue-executor-row-11-status")).toHaveTextContent("Stopped: usage limit");
     expect(within(tab).queryByTestId("issue-executor-run-error")).not.toBeInTheDocument();
     await userEvent.click(within(notice).getByRole("button", { name: "Resume after the reset" }));  // before the reset
-    expect(setupApi.resumeRun).toHaveBeenCalledWith("jsw", 11);
+    expect(setupApi.resumeRun).toHaveBeenCalledWith("jsw", 11, false);
+  });
+
+  it("offers Resume now beside Resume after the reset, and on the resume waiting for it (JSW-65)", async () => {
+    const resets = new Date(Date.now() + 5 * 3600_000).toISOString();
+    const stopped = run({ id: 11, issue_key: "JSW-20", instance: 4, status: "failed", exit_code: 1, outcome: "limit_stopped", revisable: true,
+      resumable: true, error: "stopped on the usage limit (five_hour), resets …", limit: { window: "five_hour", resets_at: resets } });
+    setUp(true, { ...LIVE, runs: { ...LIVE.runs, executor: [stopped] } });
+    const held = run({ id: 12, issue_key: "JSW-20", instance: 4, status: "queued", finished: null, started: null, revises: 11,
+      limit_resume: true, not_before: resets });
+    vi.mocked(setupApi.resumeRun).mockResolvedValue(held);
+    renderApp("/issues/JSW-20/executor");
+    const tab = await screen.findByTestId("issue-executor");
+    const notice = await within(tab).findByTestId("issue-executor-run-limit");
+    const now = within(notice).getByRole("button", { name: "Resume now" });
+    expect(now.parentElement).toHaveAttribute("title", expect.stringContaining("your word that the usage window is open"));
+    await userEvent.click(now);
+    expect(setupApi.resumeRun).toHaveBeenCalledWith("jsw", 11, true);
+    // The resume waits for the reset: Resume now on it releases it (the stopped run's resume, now).
+    const scheduled = await within(tab).findByTestId("issue-executor-run-scheduled");
+    expect(scheduled).toHaveTextContent("Resumes after the reset: starts at");
+    vi.mocked(setupApi.resumeRun).mockClear();
+    await userEvent.click(within(tab).getByTestId("issue-executor-run-scheduled-resume-now"));
+    expect(setupApi.resumeRun).toHaveBeenCalledWith("jsw", 11, true);
   });
 
   it("shows a wiped issue's executor runs and transcripts read only, and says why runs aren't offered", async () => {

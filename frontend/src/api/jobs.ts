@@ -128,6 +128,8 @@ export const revisePlan = (id: number, note: string) => apiRequest<JobDetail>(`/
 export const cancelJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/cancel/`, send());
 export const retryJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/retry/`, send());
 export const takeOverJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/take-over/`, send());
+/** Resume now on a job paused on the usage limit (JSW-65): its held nodes go now, the user's word that the window is open. */
+export const resumeJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/resume/`, send({ now: true }));
 
 /** A job as every project's list gives it. */
 export type ProjectJob = Job & { project_name: string };
