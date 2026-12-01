@@ -1088,7 +1088,8 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
     expect(screen.queryByTestId("setup-run-stack-outcome")).not.toBeInTheDocument();
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(resumed, []));
     await userEvent.click(within(notice).getByRole("button", { name: "Resume now" }));  // its reset has passed
-    expect(setupApi.resumeRun).toHaveBeenCalledWith("demo", 41);
+    expect(setupApi.resumeRun).toHaveBeenCalledWith("demo", 41, false);
+    expect(within(notice).queryByTestId("setup-run-stack-limit-resume-now")).toBeNull();  // one button once the reset passed
     expect(await screen.findByTestId("setup-run-stack-scheduled")).toHaveTextContent("Resumes the run that stopped on the usage limit.");
   });
 

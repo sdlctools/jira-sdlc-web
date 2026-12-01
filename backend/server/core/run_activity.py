@@ -31,10 +31,15 @@ restarted heartbeat (a new ``Tail``) never warns twice. Never hidden: ``jsw wait
 waiting on a card (``asks.run_waiting``: waiting on you is not quiet). It reads ``last_line_at`` (else ``started``),
 never ``heartbeat_at``: ``core.liveness`` owns "lost" (no beat), and a quiet run still beats: it is alive.
 
-**A usage-limit stop** (``limit_stop``): the run's result is a 429 (``api_error_status``, or ``api_error_type``
-``rate_limit_error``) after a ``rate_limit_event`` whose ``rate_limit_info.status`` is ``rejected`` (an
-``allowed_warning`` doesn't count). The window is its ``rateLimitType``, the reset its ``resetsAt`` (epoch seconds),
-never the result's text.
+**A usage-limit stop** (``limit_stop``, JSW-65): a result of the run's last turn is the API's usage-limit refusal (a
+429: ``api_error_status``, or ``api_error_type`` ``rate_limit_error``, with ``is_error``; or the CLI's "You've hit your
+… limit" as its text), after a ``rate_limit_event`` whose ``rate_limit_info.status`` is ``rejected`` (an
+``allowed_warning`` doesn't count, and a later event that isn't rejected means the run got past it). The last turn is
+every result after the last turn the user or the app started (a ``user`` event with text of its own: never a
+``tool_result``, a sub-agent's line or a task notification), so a result that comes after the 429 (a background task's
+notice, ``origin.kind`` ``task-notification``, which ``claude -p`` answers with a turn of its own) doesn't hide it: the
+refusal counts wherever it is in that turn, whatever the last result says. The window is the last rejected event's
+``rateLimitType``, the reset its ``resetsAt`` (epoch seconds), never a result's text.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 
@@ -220,33 +226,61 @@ def _rejected(event: dict) -> dict | None:
     return info if info.get("status") == "rejected" else None
 
 
-def is_429(final: dict | None) -> bool:
-    """The run's result is the API's usage-limit refusal."""
-    if not isinstance(final, dict) or not final.get("is_error"):
+LIMIT_TEXT = re.compile(r"^\s*you(?:'ve| have) hit your\b.*\blimit\b", re.IGNORECASE)
+
+
+def is_429(result: dict | None) -> bool:
+    """``result`` is the API's usage-limit refusal: a 429 (its status or its error type), or the CLI's "You've hit your
+    … limit" as its text."""
+    if not isinstance(result, dict):
         return False
-    return final.get("api_error_status") == 429 or final.get("api_error_type") == "rate_limit_error"
+    if result.get("is_error") and (result.get("api_error_status") == 429
+                                   or result.get("api_error_type") == "rate_limit_error"):
+        return True
+    return bool(LIMIT_TEXT.match(str(result.get("result") or "")))
 
 
-def limit_stop(stream: Path, final: dict | None) -> dict | None:
+def _user_turn(event: dict) -> bool:
+    """A turn the user or the app started: a main-session ``user`` event with text of its own (never a tool's result,
+    a sub-agent's line or a task notification)."""
+    if event.get("parent_tool_use_id"):
+        return False
+    content = (event.get("message") or {}).get("content") if isinstance(event.get("message"), dict) else None
+    if isinstance(content, str):
+        return "<task-notification>" not in content
+    if not isinstance(content, list):
+        return False
+    kinds = {b.get("type") for b in content if isinstance(b, dict)}
+    texts = " ".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return "text" in kinds and "tool_result" not in kinds and "<task-notification>" not in texts
+
+
+def limit_stop(stream: Path) -> dict | None:
     """``{window, resets_at}`` when the run stopped on the usage limit (the module's rule), else None. ``resets_at``
     is an aware datetime, or None when the event gave no ``resetsAt``."""
-    if not is_429(final):
-        return None
     last = None
+    turn: list[dict] = []  # the results since the last turn the user or the app started
     try:
         with open(stream, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if "rate_limit_event" not in line:
+                if '"rate_limit_event"' not in line and '"result"' not in line and '"user"' not in line:
                     continue
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(event, dict) and event.get("type") == "rate_limit_event":
+                if not isinstance(event, dict):
+                    continue
+                kind = event.get("type")
+                if kind == "rate_limit_event":
                     last = _rejected(event)  # the last one counts: an earlier rejection the run got past doesn't
+                elif kind == "result":
+                    turn.append(event)
+                elif kind == "user" and _user_turn(event):
+                    turn = []
     except OSError:
         return None
-    if last is None:
+    if last is None or not any(is_429(result) for result in turn):
         return None
     resets = last.get("resetsAt")
     try:

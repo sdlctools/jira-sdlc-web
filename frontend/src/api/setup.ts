@@ -443,8 +443,13 @@ export const reviseRun = (slug: string, id: number, note: string) =>
 export const answerAsk = (slug: string, runId: number, askId: number, decision: AskDecision) =>
   apiRequest<RunAsk>(at(slug, `runs/${runId}/asks/${askId}/answer/`), send("POST", decision));
 
-/** Resume after the reset (JSW-47): at once when the window has reset, else queued not before it. */
-export const resumeRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/resume/`), send("POST", {}));
+/**
+ * Resume after the reset (JSW-47): at once when the window has reset, else queued not before it. `now` (JSW-65): Resume
+ * now, the user's word that the usage window is open: at once, a resume already queued is released, and every run
+ * waiting for the window goes too.
+ */
+export const resumeRun = (slug: string, id: number, now = false) =>
+  apiRequest<SetupRun>(at(slug, `runs/${id}/resume/`), send("POST", { now }));
 
 export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/cancel/`), send("POST"));
 

@@ -13,7 +13,7 @@ vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: 
 vi.mock("../../api/jobs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/jobs")>()),
   listJobs: vi.fn(), startJob: vi.fn(), getJob: vi.fn(), runPlan: vi.fn(), revisePlan: vi.fn(), cancelJob: vi.fn(),
-  retryJob: vi.fn(), takeOverJob: vi.fn(), listJobsIn: vi.fn(), listKinds: vi.fn(), addKind: vi.fn(), editKind: vi.fn(),
+  retryJob: vi.fn(), takeOverJob: vi.fn(), resumeJob: vi.fn(), listJobsIn: vi.fn(), listKinds: vi.fn(), addKind: vi.fn(), editKind: vi.fn(),
   removeKind: vi.fn(), checkSkill: vi.fn(),
 }));
 vi.mock("../../api/setup", async (importOriginal) => ({
@@ -201,6 +201,21 @@ describe("a job's page", () => {
     await waitFor(() => expect(jobsApi.retryJob).toHaveBeenCalledWith(4));
   });
 
+  it("a paused job offers Resume now (JSW-65)", async () => {
+    setUp();
+    const paused = job({ state: "running", plan: PROPOSED.slice(0, 2), paused: { window: "five_hour", resumes_at: "2026-12-01T00:50:00Z" },
+      run_details: [] });
+    vi.mocked(jobsApi.getJob).mockResolvedValue(paused);
+    vi.mocked(jobsApi.resumeJob).mockResolvedValue(job({ state: "running", plan: PROPOSED.slice(0, 2), paused: null, run_details: [] }));
+    renderApp("/projects/jsw/jobs/4");
+    const alert = await screen.findByTestId("job-paused");
+    expect(alert).toHaveTextContent("Paused: the 5-hour usage window.");
+    await userEvent.click(within(alert).getByRole("button", { name: "Resume now" }));
+    await waitFor(() => expect(jobsApi.resumeJob).toHaveBeenCalledWith(4));
+    expect(await screen.findByText("Job 4 resumes now.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId("job-paused")).toBeNull());
+  });
+
   it("reads a run's transcript once it ended, though the page never saw it running", async () => {
     installEventSource();
     setUp();
@@ -300,6 +315,7 @@ describe("the Jobs section", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/jobs/list"));
     expect(await screen.findByRole("heading", { level: 2, name: "Active (1)" })).toBeInTheDocument();
     expect(screen.getByTestId("jobs-all-active-4-state")).toHaveTextContent("Running 3 of 9 agents");
+    expect(screen.queryByTestId("jobs-all-active-4-state-resume-now")).toBeNull();  // not paused: nothing to resume
     expect(within(screen.getByTestId("jobs-all-waiting")).getByRole("link", { name: "Audit" })).toHaveAttribute("href", "/projects/jsw/jobs/6");
     expect(within(screen.getByTestId("jobs-all-failed")).getByText("Prompt")).toBeInTheDocument();
     expect(jobsApi.listJobsIn).toHaveBeenCalledWith([]);
@@ -350,6 +366,22 @@ describe("the Jobs section", () => {
     vi.mocked(jobsApi.listKinds).mockResolvedValue({ ...KINDS, kinds: [{ ...KIND, check: { ...CHECK, found: false, problems: ["no SKILL.md at /gone"] } }] });
     renderApp("/jobs/kinds");
     expect(await screen.findByTestId("kinds-architecture-review-missing")).toHaveTextContent("no SKILL.md at /gone");
+  });
+});
+
+describe("a paused job's row (JSW-65)", () => {
+  it("offers Resume now where paused shows", async () => {
+    setUp();
+    vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [
+      { ...job({ id: 5, state: "running", paused: { window: "five_hour", resumes_at: "2026-12-01T00:50:00Z" } }), project_name: "jira-sdlc" },
+    ] });
+    vi.mocked(jobsApi.resumeJob).mockResolvedValue(job({ id: 5, state: "running" }));
+    renderApp("/jobs/list");
+    const state = await screen.findByTestId("jobs-all-active-5-state");
+    expect(state).toHaveTextContent("Paused, resumes at");
+    await userEvent.click(screen.getByTestId("jobs-all-active-5-state-resume-now"));
+    await waitFor(() => expect(jobsApi.resumeJob).toHaveBeenCalledWith(5));
+    expect(await screen.findByText("Job 5 resumes now.")).toBeInTheDocument();
   });
 });
 

@@ -30,7 +30,7 @@ step once. **A node that stops for a mechanical reason resumes by itself** (idea
 
 | a node's latest run | then |
 | -- | -- |
-| stopped on the usage limit (``outcome`` ``limit_stopped``, JSW-47) | its session resumes at the window's reset (``setup_runs.queue_resume``, ``not_before``); the job shows "paused" until then |
+| stopped on the usage limit (``outcome`` ``limit_stopped``, JSW-47; found wherever the refusal is in its last turn, JSW-65) | its session resumes at the window's reset (``not_before``, while ``limit_hold`` holds); the job shows "paused" until then, and **Resume now** (``resume_job``, ``resume_run``) resumes it at once |
 | lost (``core.liveness``: a restart, a dead worker) | its session resumes once (``lost_resume``; one lost while queued is queued again once); lost again → stopped |
 | failed, cancelled, a step that ended without its output (no plan proposed, a node with no agent, no report) | **stopped** (``stop_reason``, ``stop_run``): ``job.stopped`` wakes whoever drives; **Retry** (``retry``) queues that run's step or node again |
 
@@ -40,10 +40,19 @@ its reset ahead, is still the latest evidence: no run started after that stop an
 or any other run). Once newer evidence shows the window reopened, the liveness sweep releases every queued run still
 waiting for it (``release_window_waits``, ``run.released``), a limit resume's own wait included (JSW-64).
 
+**Resume now** (JSW-65, a run's or a paused job's: ``resume_run``, ``resume_job``; staff, or an agent with ``run``, the
+lead's scheduling choice): the user's word that the window is open (another plan, say), recorded with its time and who
+said it (``window_open``: a ``WindowWord``, ``limit.window_open``). ``limit_hold`` takes it as newer evidence than every
+limit stop that ended before it, so every queued run of the station waiting for the window is released at once
+(``run.released`` with ``by`` and ``why``), and a limit-stopped run's session resumes with no wait (a revision, never a
+fresh run; a resume already queued is released, not queued twice). If the window is in fact still closed, the runs
+stop on the limit again: that stop is newer than the word, so the hold comes back by itself.
+
 **Runs** (``queue_job_run``): a manager run works in the project's main checkout (a taken-over terminal job's, where
 that conversation ran), with the fixed tools and the project's rules, and a token (``JSW_TOKEN``) bound to its own
 session and good only for its job's verbs, gone when the run ends (``run_for_token``); an agent run is read-only
-(``AGENT_TOOLS``; ``AGENT_DISALLOWED`` disallowed; any other call, a Bash command beyond what Claude Code itself reads
+(``AGENT_TOOLS``; ``AGENT_DISALLOWED`` disallowed: the writing tools, and ``Agent`` and ``Task``, since a node is one
+agent and fan-out is the plan's, JSW-65; any other call, a Bash command beyond what Claude Code itself reads
 as read-only included, is a permission card). Neither takes the project's main-checkout lock nor a checkout slot: they
 run beside the project's other runs, in the station's skill-run slots (``pipeline/dagster.yaml``). Their profiles: the
 job's team (``Job.team``, else the station's default), the kind's manager seat (``Job.manager_seat``) for the manager,
@@ -87,7 +96,8 @@ SKILL_GONE = ("skill: a job starts from a kind or a prompt since JSW-63: add the
               "start it with kind (jsw job start --kind NAME), or write a prompt (--prompt-file F)")
 REPORT_MAX = 2_000_000
 AGENT_TOOLS = ("Read", "Grep", "Glob")
-AGENT_DISALLOWED = ("Edit", "Write", "NotebookEdit")
+# An agent is one node of the plan: it writes nothing and starts no sub-agent of its own (JSW-65); fan-out is the plan's.
+AGENT_DISALLOWED = ("Edit", "Write", "NotebookEdit", "Agent", "Task")
 AGENT_ROLES = ("reviewer", "executor", "assigner", "qa")  # an agent's seat: any role but the manager's
 DEFAULT_ROLE = "reviewer"
 TIMEOUTS = {"manager": timedelta(minutes=90), "agent": timedelta(minutes=60)}
@@ -140,8 +150,9 @@ the step's own instructions below.
 """
 AGENT_PROMPT = """You are an agent of job {id} of the jira-sdlc web app (project {project}): node {node}, {title}.
 You work read-only in this checkout. Read, search and run read-only commands; never edit, write, commit or push (any \
-other command reaches the user as a permission card). Do what your brief asks and nothing else, then end with your \
-output as your final message, which the job's manager reads.
+other command reaches the user as a permission card), and start no sub-agents: you are one node of the job's plan. \
+Do what your brief asks and nothing else, then end with your output as your final message, which the job's manager \
+reads.
 
 Your brief:
 
@@ -218,7 +229,8 @@ def refusal(actor, job: Job, verb: str) -> str:
     - the skill's verbs (``propose``, ``agent``, ``report``): the job's own manager run, in its step; a terminal job's
       driver; staff.
     - the plan card (``run_plan``, ``revise``): staff, or the lead conversation (``plan``); a terminal job's driver.
-    - ``cancel``, ``retry``: staff, an agent with the ``run`` scope; a terminal job's driver.
+    - ``cancel``, ``retry``, ``resume`` (Resume now, a scheduling choice, JSW-65): staff, an agent with the ``run``
+      scope (the lead under its run scope); a terminal job's driver.
     - ``take_over``: the user's (staff)."""
     from . import actors
 
@@ -270,28 +282,35 @@ def guard(project: Project) -> None:
 
 
 def limit_hold(now=None):
-    """``(resets_at, window)`` while the usage window is closed now; None when it is open (JSW-47, JSW-64).
+    """``(resets_at, window)`` while the usage window is closed now; None when it is open (JSW-47, JSW-64, JSW-65).
 
     A limit stop is the latest evidence about the window only until newer evidence exists: it holds while its reset is
     ahead and no run of the station started after it ended (its ``finished``) and itself ended without a limit stop (a
-    resume of it, or any other run). A later limit stop is newer evidence, judged the same way. The latest reset of
-    the stops that still hold is the hold. Every reader (``queue_job_run``, ``paused``, ``release_window_waits``)
-    takes it as is."""
+    resume of it, or any other run), and the user hasn't said since that the window is open (a ``WindowWord``: "Resume
+    now", ``resume_now``). A later limit stop is newer evidence, judged the same way, so a stop after the word brings
+    the hold back. The latest reset of the stops that still hold is the hold. Every reader (``queue_job_run``,
+    ``paused``, ``release_window_waits``) takes it as is."""
     from django.db.models import Exists, OuterRef
+
+    from .models import WindowWord
 
     now = now or timezone.now()
     reopened = (Run.objects.filter(started__isnull=False, started__gt=OuterRef("finished"), finished__isnull=False)
                 .exclude(outcome="limit_stopped"))
-    return (Run.objects.filter(outcome="limit_stopped", limit_resets_at__gt=now)
-            .filter(~Exists(reopened))
-            .order_by("-limit_resets_at").values_list("limit_resets_at", "limit_window").first())
+    stops = Run.objects.filter(outcome="limit_stopped", limit_resets_at__gt=now).filter(~Exists(reopened))
+    word = WindowWord.objects.order_by("-at").values_list("at", flat=True).first()
+    if word is not None:
+        stops = stops.filter(finished__gt=word)
+    return stops.order_by("-limit_resets_at").values_list("limit_resets_at", "limit_window").first()
 
 
-def release_window_waits(project: Project, now=None) -> list[int]:
+def release_window_waits(project: Project, now=None, *, by: str = "liveness", why: str = "",
+                         word: bool = False) -> list[int]:
     """The project's queued runs waiting for the usage window (``not_before`` ahead: stamped from ``limit_hold``, or
     a limit resume's own reset) released once ``limit_hold`` holds nothing (JSW-64): ``not_before`` set to now, so the
     sensor requests them on its next tick and liveness counts their queued time from the release, with
-    ``run.released``. Called on the liveness sweep's minute. The ids released."""
+    ``run.released`` (``by``, ``why``). Called on the liveness sweep's minute, and by "Resume now" (JSW-65) once the
+    user's word opened the window. The ids released."""
     from . import instance_guard
     from .setup_runs import event
 
@@ -301,6 +320,7 @@ def release_window_waits(project: Project, now=None) -> list[int]:
     waiting = list(project.runs.filter(status="queued", not_before__gt=now).values_list("pk", flat=True))
     if not waiting or limit_hold(now) is not None:
         return []
+    why = why or "a later run proved the usage window reopened"
     released = []
     for pk in waiting:
         with transaction.atomic():
@@ -311,9 +331,101 @@ def release_window_waits(project: Project, now=None) -> list[int]:
             run.not_before = now
             run.save(update_fields=["not_before"])
             emit(event(run, "released"), run, {"key": run.issue_key, "job": run.job_id, "was": was.isoformat(),
-                                               "not_before": now.isoformat(), "resume": run.limit_resume})
+                                               "not_before": now.isoformat(), "resume": run.limit_resume,
+                                               "by": by, "why": why, **({"now": True} if word else {})})
         released.append(pk)
     return released
+
+
+def window_open(*, by: str, run: Run | None = None, job: Job | None = None, now=None) -> list[int]:
+    """The user's word that the usage window is open (JSW-65): recorded (``WindowWord``, ``limit.window_open``), then
+    every queued run of the station still waiting for the window released (``release_window_waits``). If the window
+    is in fact still closed, the runs stop on the limit again, and that stop, newer than the word, brings the hold
+    back. The ids released."""
+    from .models import WindowWord
+
+    now = now or timezone.now()
+    with transaction.atomic():
+        word = WindowWord.objects.create(at=now, by=by[:40], run=run, job=job)
+        emit("limit.window_open", word, {"by": by, "run": run.pk if run else None, "job": job.pk if job else None,
+                                         "at": now.isoformat()})
+    why = f"{by} said the usage window is open (Resume now)"
+    released = []
+    for project in Project.objects.all():
+        released += release_window_waits(project, now, by=by, why=why, word=True)
+    return released
+
+
+def queued_resume(run: Run) -> Run | None:
+    """The limit resume of ``run`` queued now (a revision of its session waiting to start), if any."""
+    return run.revisions.filter(status="queued", limit_resume=True).order_by("-pk").first()
+
+
+def resume_run(job: Job, run: Run, *, by: str, now: bool) -> Run:
+    """"Resume now" or "Resume after the reset" on a job's run that stopped on the usage limit (JSW-65): a revision of
+    its session (``RESUME_NOTE``, ``limit_resume``), never a fresh run. Its resume already queued: ``now`` releases it
+    (``window_open``), else it is refused. ``now`` also records the user's word that the window is open."""
+    from .setup_runs import RESUME_NOTE, resumable
+    from datetime import timezone as dt_timezone
+
+    if run.outcome != "limit_stopped":
+        raise JobRefused(f"run {run.pk} didn't stop on the usage limit: Retry the job instead", 409)
+    if not resumable(run):
+        raise JobRefused(run.reply_closed or f"run {run.pk} is {run.status}: only a run that ended with a session can be "
+                         "resumed", 409)
+    if job.state not in LIVE_STATES:
+        raise JobRefused(f"job {job.pk} is {job.state}: its runs resume while it runs", 409)
+    latest = job.runs.filter(kind=run.kind, job_node=run.job_node).order_by("-pk").first()
+    held = queued_resume(run)
+    if latest is not None and latest.pk != run.pk and latest != held:
+        raise JobRefused(f"run {run.pk} isn't {_what(run).split(' (')[0]}'s latest run: run {latest.pk} is", 409)
+    if held is not None:
+        if not now:
+            raise JobRefused(f"run {run.pk}'s resume (run {held.pk}) is already queued for the reset; --now resumes now",
+                             409)
+        window_open(by=by, run=run, job=job)
+        held.refresh_from_db()
+        return held
+    if now:
+        window_open(by=by, run=run, job=job)
+    at = (run.finished or timezone.now()).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    reset = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > timezone.now() else None
+    with transaction.atomic():
+        job = _lock(job)
+        if queued_resume(run) is not None:  # the step mover queued it meanwhile
+            raise JobRefused(f"run {run.pk}'s resume is already queued", 409)
+        return queue_job_run(job, run.kind, run.job_node, by=by, note=RESUME_NOTE.format(at=at), revises=run,
+                             not_before=None if now else reset, limit_resume=True, role=run.role, now=now)
+
+
+def resume_job(job: Job, *, by: str) -> Job:
+    """"Resume now" on a paused job (JSW-65): the user's word that the window is open (``window_open``), which releases
+    every held node (a limit resume queued for the reset, a node queued behind the hold); a node whose latest run
+    stopped on the limit with no resume queued yet is resumed in its session now."""
+    from .setup_runs import resumable
+
+    runs = list(job.runs.order_by("pk"))
+    stopped = [r for r in _latest(runs).values()
+               if r.outcome == "limit_stopped" and resumable(r) and queued_resume(r) is None]
+    if job.state not in LIVE_STATES or (paused(job, runs) is None and not stopped):
+        raise JobRefused(f"job {job.pk} isn't paused on the usage limit: nothing to resume", 409)
+    window_open(by=by, job=job)
+    with transaction.atomic():
+        job = _lock(job)
+        for run in stopped:
+            if queued_resume(run) is None:
+                from datetime import timezone as dt_timezone
+
+                from .setup_runs import RESUME_NOTE
+
+                at = (run.finished or timezone.now()).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+                queue_job_run(job, run.kind, run.job_node, by=by, note=RESUME_NOTE.format(at=at), revises=run,
+                              limit_resume=True, role=run.role, now=True)
+        emit("job.resumed", job, {"by": by, "now": True, "state": job.state,
+                                  "resumed": [r.pk for r in stopped]})
+    advance(job)
+    return job
 
 
 def paused(job: Job, runs: list[Run], now=None) -> dict | None:
@@ -892,18 +1004,20 @@ def _agent_tools(project: Project) -> list[dict]:
     from . import tool_rules
 
     entries = [{"rule": tool, "source": "fixed", "id": None} for tool in AGENT_TOOLS]
-    # The project's own rules (a WebFetch domain, a Skill), never a Bash or a writing tool's.
+    # The project's own rules (a WebFetch domain, a Skill), never a Bash, a writing tool's or a sub-agent's.
     for rule in tool_rules.in_force(project, ""):
-        if not rule.rule.startswith(("Bash", *AGENT_DISALLOWED)):
+        if rule.rule.split("(", 1)[0].strip() not in ("Bash", *AGENT_DISALLOWED):
             entries.append({"rule": rule.rule, "source": rule.level, "id": rule.pk})
     return entries
 
 
 def queue_job_run(job: Job, kind: str, node: str, *, by: str, note: str = "", role: str = "", revises: Run | None = None,
-                  not_before=None, limit_resume: bool = False, lost_resume: bool = False, retry: bool = False) -> Run:
+                  not_before=None, limit_resume: bool = False, lost_resume: bool = False, retry: bool = False,
+                  now: bool = False) -> Run:
     """A job's run, queued: a manager step (``kind`` manager, ``node`` its step) or a node's agent. It takes no
     checkout lock. A resume (``revises``) keeps its run's profile and session; a new one waits for a usage limit's
-    reset still ahead (``limit_hold``). Called inside the job's lock."""
+    reset still ahead (``limit_hold``). ``now``: queued by "Resume now" (JSW-65), its event says so. Called inside the
+    job's lock."""
     from . import profiles, tool_rules
     from .setup_runs import event
 
@@ -931,7 +1045,8 @@ def queue_job_run(job: Job, kind: str, node: str, *, by: str, note: str = "", ro
                                      **({"not_before": not_before.isoformat()} if not_before else {}),
                                      **({"resume": True} if limit_resume else {}),
                                      **({"lost_resume": True} if lost_resume else {}),
-                                     **({"retry": True} if retry else {})})
+                                     **({"retry": True} if retry else {}),
+                                     **({"now": True} if now else {})})
     return run
 
 
@@ -962,7 +1077,9 @@ def _resume(job: Job, run: Run, now) -> str:
     if run.outcome == "limit_stopped":
         if not resumable(run):
             return f"{_what(run)} stopped on the usage limit and can't be resumed: {run.reply_closed or 'no session'}"
-        not_before = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > now else None
+        # Not before the reset, while the window is closed: the user's word (JSW-65) or a later run may have opened it.
+        ahead = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > now else None
+        not_before = ahead if ahead and limit_hold(now) is not None else None
         from .setup_runs import RESUME_NOTE
         from datetime import timezone as dt_timezone
 

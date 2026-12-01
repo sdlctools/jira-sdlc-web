@@ -7,7 +7,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
 import { ApiError, refusalText } from "../../api/client";
-import { cancelJob, getJob, retryJob, revisePlan, runPlan, takeOverJob, type JobDetail, type JobRun, type NodeRuns } from "../../api/jobs";
+import { cancelJob, getJob, resumeJob, retryJob, revisePlan, runPlan, takeOverJob, type JobDetail, type JobRun, type NodeRuns } from "../../api/jobs";
 import { ConversationGrid, type ConversationTile } from "../../blocks/conversations";
 import { BaseDialog, ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, useSnackbar } from "../../design-system/components/feedback";
@@ -19,6 +19,7 @@ import { compactNumber, duration } from "../../lib/workspace/format";
 import { useIsStaff } from "../auth/AuthProvider";
 import { usePageTitle } from "../main/pageTitle";
 import RunAsks from "../projects/AskCards";
+import { ResumeNowButton } from "../projects/RunActivity";
 import ScreenHeader from "../shared/ScreenHeader";
 import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
@@ -149,7 +150,8 @@ export default function JobMain() {
         </InlineAlert>
       )}
       {job.paused !== null && (
-        <InlineAlert severity="warning" testId="job-paused">
+        <InlineAlert severity="warning" testId="job-paused"
+          action={staff ? <ResumeNowButton disabled={busy} onClick={() => void act(() => resumeJob(id), t("jobs.resumedNow", { id }))} testId="job-resume-now" /> : undefined}>
           {t("jobs.paused", { window: t(`jobs.windows.${job.paused.window}`, { defaultValue: job.paused.window }), at: clock(job.paused.resumes_at) })}
         </InlineAlert>
       )}

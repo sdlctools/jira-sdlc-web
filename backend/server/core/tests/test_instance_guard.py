@@ -570,6 +570,7 @@ GUARDED = {
     ("post", "JobCancelView.post"): ("jobs/{job}/cancel/", {}),
     ("post", "JobRetryView.post"): ("jobs/{job}/retry/", {}),
     ("post", "JobTakeOverView.post"): ("jobs/{job}/take-over/", {}),
+    ("post", "JobResumeView.post"): ("jobs/{job}/resume/", {}),
 }
 
 
