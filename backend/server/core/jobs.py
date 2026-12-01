@@ -36,8 +36,8 @@ step once. **A node that stops for a mechanical reason resumes by itself** (idea
 
 **Nodes not started yet wait instead of starting into the limit**: a job run queued while the usage window is closed
 (``limit_hold``) is queued not before its reset. The window is closed while a run of the station stopped on the limit,
-its reset ahead, is still the latest evidence: no run started after that stop and ended without one (a resume of it,
-or any other run). Once newer evidence shows the window reopened, the liveness sweep releases every queued run still
+its reset ahead, is still the latest evidence: no run started after that stop, made a request (its usage has turns,
+JSW-69) and ended without one (a resume of it, or any other run). Once newer evidence shows the window reopened, the liveness sweep releases every queued run still
 waiting for it (``release_window_waits``, ``run.released``), a limit resume's own wait included (JSW-64).
 
 **Resume now** (JSW-65, a run's or a paused job's: ``resume_run``, ``resume_job``; staff, or an agent with ``run``, the
@@ -289,13 +289,24 @@ def limit_hold(now=None):
     resume of it, or any other run), and the user hasn't said since that the window is open (a ``WindowWord``: "Resume
     now", ``resume_now``). A later limit stop is newer evidence, judged the same way, so a stop after the word brings
     the hold back. The latest reset of the stops that still hold is the hold. Every reader (``queue_job_run``,
-    ``paused``, ``release_window_waits``) takes it as is."""
-    from django.db.models import Exists, OuterRef
+    ``paused``, ``release_window_waits``) takes it as is.
+
+    **Only a run that made a request is evidence** (JSW-69): its ``usage`` (read from its stream at its end,
+    ``run_costs.read_usage``) has ``turns`` above 0. A run that never reached the API (failed at its claim, cancelled
+    before a request, found lost by liveness: its usage empty, ``{"unread": …}``, or no turns) says nothing about the
+    window, though its claim stamped ``started``."""
+    from django.db.models import Exists, IntegerField, OuterRef
+    from django.db.models.fields.json import KeyTextTransform
+    from django.db.models.functions import Cast
 
     from .models import WindowWord
 
     now = now or timezone.now()
-    reopened = (Run.objects.filter(started__isnull=False, started__gt=OuterRef("finished"), finished__isnull=False)
+    # The key's text cast to a number: a missing key and a JSON null are both SQL NULL, never > 0. ``usage__turns__gt``
+    # isn't: on SQLite it compares a JSON null as the text 'null', which sorts above every number.
+    turns = Cast(KeyTextTransform("turns", "usage"), IntegerField())
+    reopened = (Run.objects.alias(turns=turns)
+                .filter(started__isnull=False, started__gt=OuterRef("finished"), finished__isnull=False, turns__gt=0)
                 .exclude(outcome="limit_stopped"))
     stops = Run.objects.filter(outcome="limit_stopped", limit_resets_at__gt=now).filter(~Exists(reopened))
     word = WindowWord.objects.order_by("-at").values_list("at", flat=True).first()
