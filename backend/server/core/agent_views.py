@@ -101,10 +101,8 @@ class AgentMeView(APIView):
     authentication_classes = AUTH
 
     def get(self, request):
+        # A read (JSW-68): a grant past its end shows as ended (``agents.away``); the liveness job records it.
         actor = actor_of(request)
-        if actor.agent:
-            agents.expire_away()  # an away mode past its end is said as ended, with its event, before it is shown
-            actor.session.refresh_from_db()
         return Response({"kind": actor.kind, "name": actor.name,
                          "session": agents.payload(actor.session) if actor.agent else None})
 

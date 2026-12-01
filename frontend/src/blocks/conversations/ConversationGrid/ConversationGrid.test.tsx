@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { expectNoAxeViolations } from "../../../test/axe";
 import ConversationGrid from "./ConversationGrid";
-import { TILES } from "./fixtures";
+import { TILES, WAITING_TILE } from "./fixtures";
 
 const props = {
   openLabel: (tile: { name: string }) => `Open ${tile.name}'s transcript`,
@@ -49,5 +49,25 @@ describe("ConversationGrid", () => {
     expect(within(screen.getByTestId("g-102")).getByRole("button", { name: "Allow" })).toBeInTheDocument();
     rerender(<ConversationGrid tiles={[]} onOpen={() => undefined} {...props} testId="g" />);
     expect(screen.getByTestId("g-empty")).toHaveTextContent("No conversation yet");
+  });
+
+  it("marks a tile that waits on the user: its edge, its mark, the ask's first line, its cards' region by id", async () => {
+    const tiles = [TILES[1], { ...WAITING_TILE, cards: <button type="button">Allow</button> }];
+    render(<ConversationGrid tiles={tiles} onOpen={() => undefined} {...props} testId="g" />);
+    const waiting = screen.getByTestId("g-104");
+    expect(waiting).toHaveAttribute("data-attention", "true");
+    expect(waiting).toHaveStyle({ borderInlineStartWidth: "4px", borderInlineStartStyle: "solid" });
+    expect(within(waiting).getByRole("img", { name: "Waits on an ask" })).toBeInTheDocument();
+    expect(screen.getByTestId("g-104-attention-line")).toHaveTextContent("Bash: Run the frontend's tests");
+    const cards = screen.getByTestId("g-104-cards");
+    expect(cards).toHaveAttribute("id", "frontend-asks");
+    expect(cards).toHaveAttribute("tabindex", "-1");
+    expect(within(cards).getByRole("button", { name: "Allow" })).toBeInTheDocument();
+    cards.focus();
+    expect(cards).toHaveFocus();
+    // A tile that waits on nothing is not marked.
+    expect(screen.getByTestId("g-102")).not.toHaveAttribute("data-attention");
+    expect(screen.queryByTestId("g-102-attention")).toBeNull();
+    await expectNoAxeViolations(screen.getByRole("list"));
   });
 });

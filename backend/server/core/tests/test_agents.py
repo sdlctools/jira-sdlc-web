@@ -492,6 +492,76 @@ def test_away_mode_ends_by_itself_at_its_until(staff):  # noqa: F811
 
 
 @pytest.mark.django_db
+def test_whoami_and_the_lead_view_show_a_grant_past_its_until_as_ended_and_the_liveness_job_records_it(staff):  # noqa: F811
+    """JSW-68 (review 02, J-13): a GET only reads. Both show the grant ended without writing; the liveness job (each
+    minute) switches it off, with its event."""
+    import sys
+    from pathlib import Path
+
+    from dagster import build_op_context
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # the repository root, where pipeline/ is
+    from pipeline.sync import sweep_liveness_all
+
+    lead, session = lead_for()
+    away(True, ["merge"], (timezone.now() + timedelta(hours=1)).isoformat())
+    AgentSession.objects.filter(pk=session.pk).update(away_until=timezone.now() - timedelta(minutes=1))
+    mine = lead.get(ME).json()["session"]["away"]
+    shown = staff.get(LEAD).json()["lead"]["away"]
+    for grant in (mine, shown):
+        assert (grant["on"], grant["ended"], grant["in_force"]) == (False, True, [])
+    assert AgentSession.objects.get(pk=session.pk).away_on is True  # nothing written by either read
+    assert not Event.objects.filter(type="agent.away_expired").exists()
+    sweep_liveness_all(build_op_context())
+    assert AgentSession.objects.get(pk=session.pk).away_on is False
+    expired = Event.objects.get(type="agent.away_expired")
+    assert (expired.subject_id, expired.payload["boxes"]) == (session.pk, ["merge"])
+    assert lead.get(ME).json()["session"]["away"]["ended"] is True
+
+
+def _lead_view_queries(staff, n: int) -> int:  # noqa: F811
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from core.models import LeadHandover
+
+    for i in range(n):
+        _, session = lead_for(f"conv-{i}")  # each one hands over to the next: a predecessor, with its brief
+        for version in (1, 2):
+            LeadHandover.objects.create(session=session, version=version, text=f"brief {i}.{version}", how="lead",
+                                        by=session.label)
+    with CaptureQueriesContext(connection) as seen:
+        assert staff.get(LEAD).status_code == 200
+    return len(seen.captured_queries)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("n", [2, 6])
+def test_the_lead_views_queries_dont_grow_with_its_leads(staff, n):  # noqa: F811
+    """JSW-68: measured (review 02 left them unmeasured). Each lead's brief, its predecessor's and the current
+    instructions were read per row (3 queries a lead); now prefetched or read once."""
+    assert _lead_view_queries(staff, n) == 14
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("n", [2, 6])
+def test_the_agents_pages_queries_dont_grow_with_its_leads(staff, n):  # noqa: F811
+    """JSW-68: Settings → Agents shows each lead's start state too; it read it per lead (6 queries a lead)."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from core.models import LeadHandover
+
+    for i in range(n):
+        _, session = lead_for(f"conv-{i}")
+        LeadHandover.objects.create(session=session, version=1, text=f"brief {i}", how="lead", by=session.label)
+        token_for(label=f"m{i}")
+    with CaptureQueriesContext(connection) as seen:
+        assert staff.get("/api/v1/agent/sessions/").status_code == 200
+    assert len(seen.captured_queries) == 7
+
+
+@pytest.mark.django_db
 def test_each_away_box_gates_its_action_and_names_itself(project):  # noqa: F811
     _, session = lead_for()
     lead = lambda: Actor("agent", None, AgentSession.objects.get(pk=session.pk))  # noqa: E731

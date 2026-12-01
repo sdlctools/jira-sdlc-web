@@ -326,7 +326,7 @@ def test_a_report_with_no_kept_keys_fails_the_request(project, fake_claude, monk
 
 
 @pytest.mark.django_db
-def test_a_run_that_ended_while_the_app_was_down_moves_its_request_once(project, staff):  # noqa: F811
+def test_a_run_that_ended_while_the_app_was_down_moves_its_request_once(project):  # noqa: F811
     items = triaged(project)
     req = backlog.plan(backlog.make_request(project, [i.pk for i in items], title="R", by="s"), by="s")
     # The run ended and nothing told the backlog (the app was down): found on the sweep.
@@ -339,12 +339,26 @@ def test_a_run_that_ended_while_the_app_was_down_moves_its_request_once(project,
     assert (req.status, req.issue_keys) == ("planned", ["APP-40"])
     assert Event.objects.filter(type="backlog_request.planned").count() == 1
     assert Event.objects.filter(type="backlog_item.planned").count() == 3
-    # And on a read.
-    req2 = backlog.plan(backlog.make_request(project, [backlog.triage(backlog.add(project, {"title": "D"}, by="s"),
-                                                                       by="s").pk], title="R2", by="s"), by="s")
-    Run.objects.filter(pk=req2.run_id).update(status="failed", finished=timezone.now(), error="lost: no heartbeat")
-    assert staff.get(f"{REQUESTS}{req2.pk}/").json()["status"] == "failed"
-    assert staff.get(f"{REQUESTS}{req2.pk}/").json()["error"] == "lost: no heartbeat"
+
+
+@pytest.mark.django_db
+def test_reads_leave_a_planning_request_whose_run_ended_unseen_and_the_sweep_moves_it(project, staff):  # noqa: F811
+    """JSW-68 (review 02, S-8): a GET only reads. The page's lists, a request's detail and the command's reads show it
+    planning; the liveness sweep moves it within its minute."""
+    items = triaged(project, 1)
+    req = backlog.plan(backlog.make_request(project, [i.pk for i in items], title="R", by="s"), by="s")
+    Run.objects.filter(pk=req.run_id).update(status="failed", finished=timezone.now(), error="lost: no heartbeat")
+    assert staff.get(ITEMS).json()["items"][0]["status"] == "in_request"
+    assert staff.get(REQUESTS).json()["requests"][0]["status"] == "planning"
+    assert staff.get(f"{REQUESTS}{req.pk}/").json()["status"] == "planning"
+    assert cmd("list", "--project", "app")["counts"]["in_request"] == 1
+    assert cmd("request", "show", str(req.pk))["status"] == "planning"
+    assert BacklogRequest.objects.get(pk=req.pk).status == "planning"
+    assert not Event.objects.filter(type="backlog_request.failed").exists()
+    liveness.sweep(project)
+    shown = staff.get(f"{REQUESTS}{req.pk}/").json()
+    assert (shown["status"], shown["error"]) == ("failed", "lost: no heartbeat")
+    assert staff.get(ITEMS).json()["items"][0]["status"] == "triaged"
     assert Event.objects.filter(type="backlog_request.failed").count() == 1
 
 

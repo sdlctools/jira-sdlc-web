@@ -8,5 +8,6 @@ export * from "./InlineAlert";
 export * from "./FeedbackStrip";
 export * from "./StatusText";
 export * from "./StateBadge";
+export * from "./AttentionMark";
 export * from "./DurationText";
 export * from "./ToastStack";

@@ -26,6 +26,13 @@ holds it, so nothing here expires it; a new landing carries it on (``core.resolu
 this module finished as lost is resumed there, once. Before that it releases the project's queued runs that wait for
 the usage window once a later run proved it reopened (``core.jobs.release_window_waits``, JSW-64).
 
+**What moves on each minute** (JSW-68: a read endpoint only reads; state moves in the worker, this sweep or a
+sensor). After the lost rows, the sweep expires the project's asks past their time that their worker didn't (it stopped
+stepping; ``asks.expire_due_in``), drops an instances refresh asked for and never run (``refresh_lost``: the queued
+rows' rule, with ``instances.refresh_lost``), and moves on the resolutions (``core.resolutions.advance``), the
+planning backlog requests (``core.backlog.advance``) and the jobs. The ``liveness`` job also ends away grants past
+their end first (``core.agents.expire_away``). None of these runs on a page's GET.
+
 **Who calls it.** The queue functions (``queue_run``, ``queue_op``, ``queue_check``,
 ``queue_action``, ``queue_landing``) expire their own scope before deciding what is busy, and the ``liveness`` job
 (``pipeline/sync.py``, every minute) sweeps every project, so dead work is cleaned up without
@@ -273,11 +280,35 @@ def fail_copied_live() -> dict[str, int]:
     return done
 
 
+def refresh_lost(project: Project, now=None) -> str:
+    """Why the instances refresh ``project`` asked for counts as lost ("" while it doesn't, or none waits): the queued
+    row's rule, Dagster never ran it within ``QUEUED_LOST_AFTER`` (the sensor launches one per request)."""
+    asked = project.instances_requested_at
+    if asked is None or (project.instances_synced_at is not None and project.instances_synced_at >= asked):
+        return ""
+    return queued_lost(asked, None, now or timezone.now())
+
+
+def _give_up_refresh(project: Project) -> str:
+    """A lost refresh request is dropped, with its event (``instances.refresh_lost``): a new one may be asked."""
+    with transaction.atomic():
+        row = Project.objects.select_for_update().get(pk=project.pk)
+        if not (reason := refresh_lost(row)):
+            return ""
+        asked = row.instances_requested_at
+        row.instances_requested_at = None
+        row.save(update_fields=["instances_requested_at"])
+        emit("instances.refresh_lost", row, {"asked": asked.isoformat(), "error": reason})
+    project.instances_requested_at = None
+    return reason
+
+
 def sweep(project: Project) -> dict:
-    """Every lost row of ``project``'s five lifecycles finished (the ``liveness`` job, per project).
+    """Every lost row of ``project``'s five lifecycles finished (the ``liveness`` job, per project), then what moves on
+    each minute (JSW-68: here, never on a read).
 
     A lost op may have left its instance other than the row says (a start that got halfway): the
-    project's instances are read again."""
+    project's instances are read again. A refresh asked for and never run is dropped (``refresh_lost``)."""
     from .instances import request_refresh
 
     found = {
@@ -286,13 +317,18 @@ def sweep(project: Project) -> dict:
         "checks": expire(project.status_checks.all()),
         "actions": expire(project.setup_actions.all()),
         "landings": expire(project.landings.all()),
+        # An ask past its time whose worker didn't expire it (it stopped stepping): its run still told within the minute.
+        "asks": asks.expire_due_in(project),
     }
+    if _give_up_refresh(project):
+        found["refresh"] = [project.pk]
     if found["ops"]:
         request_refresh(project, by="liveness")
-    if found["runs"]:  # a lost resolver or resolution review fails its resolution (JSW-33)
-        from .resolutions import advance
+    # A resolution's review that couldn't start yet is queued, and one whose run was lost (now, or unseen) fails
+    # (JSW-33). Each minute, whether or not this sweep found a lost run (JSW-68: the instance sync no longer does it).
+    from .resolutions import advance
 
-        advance(project)
+    advance(project)
     # A planning backlog request whose assigner run ended unseen (lost now, or while the app was down) moves (JSW-35).
     from .backlog import advance as backlog_advance
 

@@ -284,8 +284,32 @@ def test_anyone_reads_the_instances_only_staff_asks_for_a_refresh(project, staff
 
 
 @pytest.mark.django_db
-def test_a_refresh_nobody_ran_is_given_up_after_a_while(project):
-    project.instances_requested_at = timezone.now() - instances.REFRESH_STALE_AFTER - timedelta(seconds=1)
-    project.save()
-    assert instances.refreshing(project) is False
+def test_a_refresh_nobody_ran_is_given_up_by_the_liveness_sweep(project):
+    """JSW-68: when a refresh request is lost is liveness's rule (the queued rows'), not a timeout of the read's own."""
+    from core import liveness
+
+    asked = timezone.now() - liveness.QUEUED_LOST_AFTER + timedelta(seconds=30)
+    Project.objects.filter(pk=project.pk).update(instances_requested_at=asked)
+    project.refresh_from_db()
+    assert "refresh" not in liveness.sweep(project)  # not lost yet
+    Project.objects.filter(pk=project.pk).update(instances_requested_at=asked - timedelta(minutes=1))
+    project.refresh_from_db()
+    assert instances.refreshing(project) is True  # reading never gives it up
+    assert instances.request_refresh(project, by="s") is False
+    assert liveness.sweep(project)["refresh"] == [project.pk]
+    project.refresh_from_db()
+    assert project.instances_requested_at is None and instances.refreshing(project) is False
+    lost = Event.objects.get(type="instances.refresh_lost")
+    assert lost.payload["error"].startswith("never started within 10 min")
+    assert "refresh" not in liveness.sweep(project)  # once
     assert instances.request_refresh(project, by="s") is True
+
+
+@pytest.mark.django_db
+def test_the_instance_sync_moves_no_resolution_on(project, monkeypatch):
+    """JSW-68 (I-13): ``resolutions.advance`` is the liveness sweep's, each minute; the sync only reads and records."""
+    def boom(_project):
+        raise AssertionError("the instance sync advanced the resolutions")
+
+    monkeypatch.setattr("core.resolutions.advance", boom)
+    sync_project_instances(project)

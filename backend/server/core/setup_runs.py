@@ -706,7 +706,7 @@ def _run_claimed(run: Run, token: str) -> dict:
             result = worker_proc.run_in_group(
                 command(run, mcp_config), timeout_s=TIMEOUTS[run.kind].total_seconds(),
                 heartbeat=beat, heartbeat_s=HEARTBEAT_S, on_start=on_start,
-                paused=lambda: asks.run_waiting(run.pk),
+                paused=lambda: asks.paused(run.pk),  # its due asks expire here, never on a read (JSW-68)
                 cwd=run.checkout_path or run.project.repo_path, env=_env(run, getattr(run, "job_token", "")),
                 stdin=stdin, stdout=out, stderr=err,
             )

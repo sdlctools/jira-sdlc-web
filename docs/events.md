@@ -156,6 +156,7 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | -- | -- | -- |
 | `instances.refresh_requested` | Project | `by` |
 | `instances.refreshed` | Project | `instances` (how many were read), `changed` (how many rows changed state): the refresh asked for is done, its resources check too |
+| `instances.refresh_lost` | Project | `asked` (when it was asked for), `error` (why): the refresh asked for never ran, so the liveness sweep dropped it (the queued rows' rule, JSW-68); a new one may be asked for |
 | `instance.state` | Instance | `key`, `n`, `from`, `to` (its state before and after: `running`, `stopped`, …; `from` null for a new row) |
 | `instance.gone` | Instance | `key`, `n`, `path`; `wiped_by` when a wipe retired it |
 | `instance.merged_outside` | Instance | `key`, `reason` (the gate's): the gate started reading `merged` and no landing of the app merged it, by hand on GitHub or a session's own `gh` (JSW-44) |

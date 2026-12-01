@@ -10,7 +10,13 @@ trimmed to Claude and to one answerer, the human.
 
 An ask expires at ``expires_at`` (``JSW_ASK_TIMEOUT_S``, 60 min) or when its run ends; the run is
 then told to take its recommendation and say it assumed it, which is what the plugin's skills do
-when no answer can come. While one waits, the run's clock is paused (``run_waiting``).
+when no answer can come. While one waits, the run's clock is paused (``paused``).
+
+**Where an ask expires** (JSW-68): only in the worker and the liveness sweep, never on a read. The run's worker
+expires its due asks on each heartbeat step (``paused``, ``worker_proc.run_in_group``) and all of them when the run ends
+(``expire_for_run``, also a cancel and a lost run); the sweep (``liveness.sweep``, each minute) expires any left due,
+for a worker that stopped stepping. Every GET (the run's pages and stream, the permit server's poll) reads: a pending
+ask past ``expires_at`` shows as pending until one of those writes it, within about ten seconds.
 """
 
 from __future__ import annotations
@@ -205,8 +211,7 @@ def file_ask(run: Run, data) -> RunAsk:
 
 
 def ask_for_permit(ask: RunAsk) -> dict:
-    """What permit_mcp reads: the status and, once decided, what to hand back."""
-    expire_due(ask.setup_run_id)
+    """What permit_mcp reads: the status and, once decided, what to hand back. A read: the worker expires a due ask."""
     ask.refresh_from_db()
     return {"id": ask.pk, "status": ask.status, "expires_at": ask.expires_at, "questions": ask.questions,
             "answers": ask.answers, "reply": ask.reply, "message": ask.message}
@@ -317,12 +322,22 @@ def _expire(asks, why: str) -> int:
     return n
 
 
-def expire_due(run_id: int) -> int:
-    """The run's pending asks past ``expires_at`` → ``expired``."""
+def _expire_due(**scope) -> list[int]:
     with transaction.atomic():
-        due = RunAsk.objects.select_for_update().filter(setup_run_id=run_id, status="pending",
-                                                         expires_at__lte=timezone.now())
-        return _expire(list(due), "timeout")
+        due = list(RunAsk.objects.select_for_update().filter(status="pending", expires_at__lte=timezone.now(), **scope))
+        _expire(due, "timeout")
+    return [ask.pk for ask in due]
+
+
+def expire_due(run_id: int) -> int:
+    """The run's pending asks past ``expires_at`` → ``expired``: the worker's step (``paused``)."""
+    return len(_expire_due(setup_run_id=run_id))
+
+
+def expire_due_in(project) -> list[int]:
+    """Every pending ask of ``project`` past ``expires_at`` → ``expired`` (the liveness sweep, each minute): for a
+    worker that stopped stepping. Their ids."""
+    return _expire_due(setup_run__project=project)
 
 
 def expire_for_run(run_id: int, why: str) -> int:
@@ -332,9 +347,16 @@ def expire_for_run(run_id: int, why: str) -> int:
 
 
 def run_waiting(run_id: int) -> bool:
-    """A pending ask: the run waits for the human, and its clock is paused."""
-    expire_due(run_id)
+    """A pending ask: the run waits for the human (a read; one past its time stays pending until the worker or the
+    sweep expires it)."""
     return RunAsk.objects.filter(setup_run_id=run_id, status="pending").exists()
+
+
+def paused(run_id: int) -> bool:
+    """The worker's step (``worker_proc.run_in_group``'s ``paused``, every heartbeat): the run's due asks expire, then
+    whether one still waits, which pauses the run's clock."""
+    expire_due(run_id)
+    return run_waiting(run_id)
 
 
 # --- reading -------------------------------------------------------------------------------------
@@ -375,5 +397,5 @@ def payload(ask: RunAsk) -> dict:
 
 
 def run_asks(run_id: int) -> list[dict]:
-    expire_due(run_id)
+    """The run's asks as they stand (a read: never expires one)."""
     return [payload(a) for a in RunAsk.objects.filter(setup_run_id=run_id)]

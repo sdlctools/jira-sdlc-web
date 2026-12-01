@@ -31,7 +31,7 @@ Each section is a folder with an `index.ts` that is its **whole public surface**
 | Tables | `TableFrame`, `SortHeaderCell`, `PickHeaderCell`, `PickCell`, `RowActionsCell`, `TablePager`, `EmptyTableRow`, `LoadingTableRow`, `NumberCell`, `DateCell`, `LabelChip`, `useTableUrlState` (+ `sortRows`) | [tables.md](./sections/tables.md) |
 | Forms | `TextInputField`, `SearchField`, `SelectField`, `CheckboxField`, `SwitchField`, `RadioGroupField`, `SliderField`, `ColorField`, `CopyField`, `DateRangeFields`, `FileInputButton`, `FieldLabel`, `SideToggle`, `SettingsFrame` (+ `useDraft`), `SettingsSection` | [forms.md](./sections/forms.md) |
 | Autocompletes | `SelectAutocomplete`, `SuggestAutocomplete`, `ChipsAutocomplete` | [autocompletes.md](./sections/autocompletes.md) |
-| Feedback | `InlineAlert`, `FeedbackStrip`, `StatusText`, `StateBadge`, `DurationText`, `SnackbarProvider` (+ `useSnackbar`) | [feedback.md](./sections/feedback.md) |
+| Feedback | `InlineAlert`, `FeedbackStrip`, `StatusText`, `StateBadge`, `AttentionMark`, `DurationText`, `SnackbarProvider` (+ `useSnackbar`) | [feedback.md](./sections/feedback.md) |
 | States | `EmptyState`, `MissState`, `LoadingLine`, `LoadingSpinnerLine`, `ProgressLine`, `ProgressChip` | [states.md](./sections/states.md) |
 | Toolbars | `IconAction`, `ToggleIconAction`, `HintButton`, `ActionBar`, `SelectionBar`, `ListScreenHeader`, `ViewToggle` | [toolbars.md](./sections/toolbars.md) |
 | Navigation | `NavDrawer`, `Breadcrumbs`, `BackButton`, `ExpandToggle` | [navigation.md](./sections/navigation.md) |

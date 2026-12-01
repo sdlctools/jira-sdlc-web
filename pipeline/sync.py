@@ -11,7 +11,7 @@ fails at the end if any project failed, so the Dagster UI shows it.
 | ``sync_jira_full`` | 03:30 daily | every issue; drops what Jira no longer has |
 | ``sync_conversations`` | every 15 min | new or grown Claude Code transcripts (``core.conversation_sync``), then the Muse Code store (``core.muse_sync``) |
 | ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``); beside it, the hub's stations checked (``core.stations.check_all``, JSW-45) |
-| ``liveness`` | every minute, skipped while one is still in progress | the lost runs, ops, checks and actions finished (``core.liveness.sweep``): work that died is cleaned up without anything new being queued |
+| ``liveness`` | every minute, skipped while one is still in progress | away grants past their end switched off (``core.agents.expire_away``); then per project the lost runs, ops, checks and actions finished (``core.liveness.sweep``): work that died is cleaned up without anything new being queued, and what only moves on each minute moves (asks past their time, a lost refresh request, resolutions, backlog requests, jobs; JSW-68: never on a read) |
 
 The liveness sweep is one of a kind like the syncs (``pipeline/dagster.yaml``), outside the skill
 runs' cap; its schedule skips a tick while a sweep is queued or running, so sweeps never pile up.
