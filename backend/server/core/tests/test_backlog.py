@@ -477,10 +477,11 @@ def test_a_text_over_the_assigners_limit_is_refused_when_planned_too(project):  
 
 ITEM_KEYS = ["id", "project", "title", "what", "why", "urgency", "impact", "source", "by", "added_by_user", "run",
              "refs", "status", "merged_into", "request", "issue_keys", "issues", "reject_reason", "idea", "created",
-             "updated"]
+             "updated", "epic"]
 ITEM_DETAIL_KEYS = [*ITEM_KEYS, "merged_into_item", "merged_items", "requests", "history"]
 REQUEST_KEYS = ["id", "project", "title", "text", "text_max", "status", "items", "run", "current_run",
-                "waiting_for_reply", "issue_keys", "issues", "error", "by", "created", "updated", "team", "team_changes"]
+                "waiting_for_reply", "issue_keys", "issues", "error", "by", "created", "updated", "team", "team_changes",
+                "epic"]
 
 
 @pytest.mark.django_db

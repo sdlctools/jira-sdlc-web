@@ -36,7 +36,7 @@ const QUESTIONS = [
 ];
 
 const PLAN = {
-  id: 4, project: "jsw", project_name: "jira-sdlc", title: "Review 02", skill: "architecture-review", args: "", drive: "fresh" as const,
+  id: 4, epic: null, project: "jsw", project_name: "jira-sdlc", title: "Review 02", skill: "architecture-review", args: "", drive: "fresh" as const,
   state: "plan_ready" as const, team: null, by: "admin", driver: null, session_id: "", created: "2026-11-30T10:00:00Z",
   updated: "2026-11-30T10:00:00Z", finished: null, nodes: 3, runs: 1, live_runs: 0, cost_usd: 1.2, seconds: 300,
   stop_reason: "", paused: null, report: null, type: "skill" as const, kind: null, manager_seat: "manager",

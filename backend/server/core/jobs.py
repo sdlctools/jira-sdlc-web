@@ -76,6 +76,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from . import epics
 from .events import emit
 from .models import Job, Project, Run
 
@@ -507,6 +508,7 @@ def payload(job: Job, *, runs: list[Run] | None = None) -> dict:
         "cost_usd": _cost(runs), "seconds": sum(times) if times else None,
         "stop_reason": job.stop_reason, "paused": paused(job, runs),
         "report": job.report_path or None,
+        "epic": epics.brief_of(job.project_id, "job", job.pk),  # JSW-76
     }
 
 

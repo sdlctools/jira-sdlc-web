@@ -3,6 +3,7 @@
  * explored in a Markdown body, with open questions as rows; it is promoted into backlog items, parked or dropped.
  * Shapes as the server's payloads (the issue's contract: a row, a detail, a question).
  */
+import type { EpicRef } from "./epics";
 import { apiRequest } from "./client";
 import type { BacklogItemStatus, Impact, Source, Urgency } from "./backlog";
 
@@ -30,6 +31,8 @@ export type Idea = {
   items: number;
   created: string;
   updated: string;
+  /** The epic it is on (JSW-76), or null. */
+  epic: EpicRef | null;
 };
 
 export type IdeaQuestion = {

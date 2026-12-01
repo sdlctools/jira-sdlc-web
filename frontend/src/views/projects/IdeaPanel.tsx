@@ -22,6 +22,7 @@ import { InspectorPanel } from "../../design-system/patterns/panels";
 import IdeaQuestionCard from "../shared/IdeaQuestionCard";
 import { IDEA_STATE } from "../shared/ideaFormat";
 import SignInHint from "../shared/SignInHint";
+import EpicField from "../shared/EpicField";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
 import { ITEM_STATE } from "./backlogFormat";
@@ -132,6 +133,7 @@ export default function IdeaPanel({ slug, id, staff, onChanged, onOpenIdea, onCl
         {button(t("ideas.actions.promote"), () => setDialog("promote"), "promote", idea.status !== "dropped")}
       </Stack>
       <SignInHint text={t("ideas.signIn")} testId={`${testId}-sign-in-hint`} />
+      <EpicField slug={slug} kind="idea" id={idea.id} epic={idea.epic} staff={staff} onChanged={changed} testId={`${testId}-epic`} />
       {idea.status === "dropped" && (
         <InlineAlert severity="warning" title={t("ideas.droppedTitle")} testId={`${testId}-dropped`}>
           <span dir="auto">{idea.drop_reason}</span>

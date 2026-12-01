@@ -25,6 +25,7 @@ import { useInstance } from "../auth/AuthProvider";
 import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import RequestTeam from "../shared/RequestTeam";
 import SignInHint from "../shared/SignInHint";
+import EpicField from "../shared/EpicField";
 import { REQUEST_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
@@ -271,6 +272,8 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
                   </InlineAlert>
                 )}
                 <SignInHint text={t("backlog.signIn")} testId={`${testId}-sign-in-hint`} />
+                <EpicField slug={slug} kind="request" id={req.id} epic={req.epic} staff={staff}
+                  onChanged={() => { setVersion((v) => v + 1); onChanged(); }} testId={`${testId}-epic`} />
                 {isDraft ? editor : ended}
               </Stack>
             ),

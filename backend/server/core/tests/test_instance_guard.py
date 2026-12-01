@@ -445,6 +445,8 @@ ALLOWED = {
     ("post", "RunAsksView.post"): "a running run's permit server files its ask (token-authenticated): a refused run never runs",
     ("any", "health"): "a function view answering ok to any method, with no database access",
     ("any", "version"): "the API and events versions (jsw's handshake, JSW-43), to any method, with no database access",
+    # An epic's links (JSW-76): rows in the instance's own database; a new epic, written to Jira, is guarded.
+    ("post", "EpicLinksView.post"): "links or unlinks a thing on an epic: a row in the instance's own database",
     # The backlog (JSW-35): rows in the instance's own database; its one way out, Plan it, is guarded.
     ("post", "ProjectViewSet.backlog_items"): "adds a backlog item: a row in the instance's own database",
     ("patch", "ProjectViewSet.backlog_item"): "edits a backlog item: a row in the instance's own database",
@@ -565,6 +567,8 @@ GUARDED = {
         "summary": "New", "base": {"summary": "Old", "description": ""}}),
     ("post", "ProjectViewSet.issue_approve"): ("projects/demo/issues/DEM-2/review/approve/", {}),
     ("post", "ProjectViewSet.backlog_request_plan"): ("projects/demo/backlog/requests/{backlog_request}/plan/", {}),
+    # A new epic (JSW-76) is made in the project's Jira.
+    ("post", "ProjectEpicsView.post"): ("projects/demo/epics/", {"summary": "Teams"}),
     # A project's jobs (JSW-62): their runs work in the project's checkout.
     ("post", "ProjectJobsView.post"): ("projects/demo/jobs/", {"prompt": "Review it."}),
     ("post", "JobProposeView.post"): ("jobs/{job}/plan/", {"nodes": [{"title": "A", "brief": "b"}]}),

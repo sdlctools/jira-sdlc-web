@@ -9,7 +9,6 @@ on ``feature/<KEY>-cut`` (refused, exit 1, when ``cut-refuse-<KEY>`` holds the r
 """
 
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -19,7 +18,7 @@ from core import agents, grants, landing as landings, liveness, stories
 from core.git_sync import sync_project_git
 from core.instances import sync_project_instances
 from core.jira_sync import blocks_links
-from core.landing import LandingRefused, queue_landing, run_landing
+from core.landing import queue_landing, run_landing
 from core.models import Event, Instance, JiraIssue, Landing, QaSetting, Run, Story, StoryAction
 from core.tests.test_agents import away, client, lead_for, token_for
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
@@ -114,7 +113,7 @@ def _jira_calls(gh):  # noqa: F811
     return [json.loads(ln) for ln in log.read_text().splitlines()] if log.exists() else []
 
 
-def _run_queued(project):
+def _run_queued(project):  # noqa: F811
     """Run every queued story step, in order (Dagster's part)."""
     for pk in StoryAction.objects.filter(project=project, status="queued").order_by("pk").values_list("pk", flat=True):
         stories.run_action(pk)
@@ -135,7 +134,7 @@ def test_the_jira_sync_keeps_each_issues_blocks_links_both_ways_and_no_other_kin
 
 
 @pytest.mark.django_db
-def test_a_story_is_a_jira_story_with_no_parent_and_its_features_are_its_sub_tasks(story):
+def test_a_story_is_a_jira_story_and_its_features_are_its_sub_tasks(story):
     assert stories.is_story(story, STORY) and not stories.is_story(story, A)
     assert stories.story_of(story, B) == STORY and stories.story_of(story, STORY) == ""
     JiraIssue.objects.create(project=story, key="DEM-20", type="Task")
@@ -143,6 +142,64 @@ def test_a_story_is_a_jira_story_with_no_parent_and_its_features_are_its_sub_tas
     assert not stories.is_story(story, "DEM-20") and stories.story_of(story, "DEM-21") == ""
     assert {f.key for f in stories.features(story, STORY)} == {A, B, C}
     assert stories.stories_among(story) == {STORY} and stories.stories_among(story.pk, [A, STORY]) == {STORY}
+
+
+EPIC = "DEM-40"
+
+
+@pytest.fixture
+def epic(story):
+    """DEM-40, an Epic holding a Task (DEM-41), a lone Story (DEM-42) and the story DEM-10 with its features."""
+    JiraIssue.objects.create(project=story, key=EPIC, summary="The topic", type="Epic")
+    JiraIssue.objects.create(project=story, key="DEM-41", type="Task", parent_key=EPIC)
+    JiraIssue.objects.create(project=story, key="DEM-42", type="Story", parent_key=EPIC)
+    JiraIssue.objects.filter(key=STORY).update(parent_key=EPIC)
+    return story
+
+
+@pytest.mark.django_db
+def test_an_epic_parent_is_never_a_story_and_a_story_under_an_epic_is_still_one(epic):
+    """JSW-75: an Epic parent is the issue's epic, never its story. A Task under an Epic is single-issue work, as is a
+    Story with no sub-tasks; a Story with sub-tasks under an Epic is a story, its features its own."""
+    assert not stories.is_story(epic, EPIC)  # it has children, but an Epic isn't a Story
+    assert stories.story_of(epic, "DEM-41") == "" and stories.story_of(epic, "DEM-42") == ""
+    assert stories.story_of(epic, STORY) == ""  # the story's epic isn't its story
+    assert stories.parent_of(epic, STORY) == "" and stories.parent_of(epic, "DEM-41") == ""
+    assert stories.parent_of(epic, A) == STORY
+    assert stories.is_story(epic, STORY) and stories.story_of(epic, A) == STORY
+    assert not stories.is_story(epic, "DEM-42")  # no sub-tasks: an ordinary issue
+    assert stories.stories_among(epic) == {STORY}
+    assert {f.key for f in stories.features(epic, STORY)} == {A, B, C}
+    # A Story-typed issue under a Story is no story of its own (Jira never types a sub-task Story).
+    JiraIssue.objects.create(project=epic, key="DEM-43", type="Story", parent_key=STORY)
+    JiraIssue.objects.create(project=epic, key="DEM-44", type="Subtask", parent_key="DEM-43")
+    assert stories.stories_among(epic) == {STORY}
+
+
+@pytest.mark.django_db
+def test_an_epic_parent_is_no_merge_base_and_no_request_of_its_issues(epic):
+    """Merge by policy and the teams read an issue's story, never its epic (JSW-75)."""
+    from core.merge_policy import _allowed_bases
+    from core.models import BacklogRequest, Branch
+    from core.teams import request_of
+
+    for name in ("feature/DEM-10-story", "feature/DEM-40-the-topic"):
+        Branch.objects.create(project=epic, name=name)
+    assert _allowed_bases(epic, "DEM-41") == {"development"}
+    assert _allowed_bases(epic, STORY) == {"development"}
+    assert _allowed_bases(epic, A) == {"development", "feature/DEM-10-story"}
+    # An older multistep parent (a Task's sub-task) is still the sub-task's base and its request.
+    JiraIssue.objects.create(project=epic, key="DEM-45", type="Task", parent_key=EPIC)
+    JiraIssue.objects.create(project=epic, key="DEM-46", type="Subtask", parent_key="DEM-45")
+    Branch.objects.create(project=epic, name="feature/DEM-45-multistep")
+    assert _allowed_bases(epic, "DEM-46") == {"development", "feature/DEM-45-multistep"}
+    epics = BacklogRequest.objects.create(project=epic, title="R", by="s", status="planned", issue_keys=[EPIC])
+    stories_request = BacklogRequest.objects.create(project=epic, title="S", by="s", status="planned",
+                                                    issue_keys=[STORY])
+    assert request_of(epic, "DEM-41") is None and request_of(epic, EPIC) == epics
+    assert request_of(epic, A) == stories_request
+    multistep = BacklogRequest.objects.create(project=epic, title="M", by="s", status="planned", issue_keys=["DEM-45"])
+    assert request_of(epic, "DEM-46") == multistep
 
 
 SOLO = "DEM-30"
@@ -429,7 +486,7 @@ def test_the_story_page_reads_the_kept_plan_and_never_runs_the_plugin(story, rep
 # --- landing -------------------------------------------------------------------------------------------------------
 
 
-def _worktree(project, key):
+def _worktree(project, key):  # noqa: F811
     """``key``'s own worktree (cut by hand here) and instance."""
     from core.tests.test_instances import _git
 
@@ -440,7 +497,7 @@ def _worktree(project, key):
     return Instance.objects.get(project=project, issue_key=key)
 
 
-def _story_worktree(project):
+def _story_worktree(project):  # noqa: F811
     """The story's own worktree (its cut, by hand here) and instance."""
     return _worktree(project, STORY)
 
@@ -458,6 +515,19 @@ def test_a_story_lands_from_its_own_worktree_an_old_multistep_parent_still_doesn
     JiraIssue.objects.filter(key=STORY).update(type="Task")
     own.refresh_from_db()
     assert "has sub-tasks but isn't a story" in landings.refusal(own)
+
+
+@pytest.mark.django_db
+def test_a_story_under_an_epic_lands_from_its_own_worktree(epic, repos):
+    """JSW-75: the epic parent changes nothing about the story's landing; a Task under the epic lands as any issue."""
+    own = _story_worktree(epic)
+    _prs(repos, STORY, _pr(".", 21))
+    _approve(own)
+    assert landings.refusal(own) == ""
+    task = _worktree(epic, "DEM-41")
+    _approve(task)
+    _prs(repos, "DEM-41", _pr(".", 22))
+    assert landings.refusal(task) == ""
 
 
 @pytest.mark.django_db

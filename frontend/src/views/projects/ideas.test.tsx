@@ -35,7 +35,7 @@ import * as workspace from "../../api/workspace";
 
 const PROJECT = { id: 1, slug: "cta", name: "Chess trainer", jira_key: "CTA", jira_url: "", repo_path: "/r", counts: {} } as unknown as Project;
 const idea = (id: number, over: Partial<Idea> = {}): Idea => ({
-  id, project: "cta", title: `Idea ${id}`, status: "seed", source: "human", by: "admin", open_questions: 0, questions: 0, items: 0,
+  id, epic: null, project: "cta", title: `Idea ${id}`, status: "seed", source: "human", by: "admin", open_questions: 0, questions: 0, items: 0,
   created: `2026-11-2${id}T10:00:00Z`, updated: "2026-11-28T10:00:00Z", ...over,
 });
 const IDEAS = [

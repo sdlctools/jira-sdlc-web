@@ -25,6 +25,7 @@ import RunAsks from "../projects/AskCards";
 import { ResumeNowButton } from "../projects/RunActivity";
 import ScreenHeader from "../shared/ScreenHeader";
 import SignInHint from "../shared/SignInHint";
+import EpicField from "../shared/EpicField";
 import TranscriptView from "../shared/TranscriptView";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
@@ -206,6 +207,7 @@ export default function JobMain() {
         }
       />
       <SignInHint text={t("jobs.signIn")} testId="job-sign-in-hint" />
+      <EpicField slug={slug} kind="job" id={job.id} epic={job.epic} staff={staff} onChanged={() => void load()} testId="job-epic" />
       {job.state === "stopped" && (
         <InlineAlert severity="error" title={t("jobs.stoppedTitle")} testId="job-stopped"
           action={staff ? <Button color="inherit" disabled={busy} onClick={() => act(() => retryJob(id), t("jobs.retried", { id }))} data-testid="job-retry">{t("jobs.actions.retry")}</Button> : undefined}>
