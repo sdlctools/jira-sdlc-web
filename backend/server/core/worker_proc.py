@@ -14,6 +14,7 @@ Every function that changes process state states its preconditions and
 refuses everything else (see each docstring).
 """
 
+import logging
 import os
 import signal
 import subprocess
@@ -23,6 +24,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+log = logging.getLogger(__name__)
 
 PID_FILE = "worker.pid"
 BEAT_S = 10.0  # communicate's heartbeat interval (core.liveness.HEARTBEAT_S)
@@ -103,6 +106,23 @@ def kill_group(pid: int, *, grace_s: float = 10.0) -> bool:
     return True
 
 
+def _carrying_on(callback: Callable | None, answer):
+    """``callback``, except that an ``Exception`` it raises is logged and ``answer`` returned instead
+    (:func:`run_in_group`'s callbacks never stop the group by raising); ``None`` stays ``None``."""
+    if callback is None:
+        return None
+
+    def call(*args):
+        try:
+            return callback(*args)
+        except Exception:  # noqa: BLE001 - logged; the process carries on
+            log.exception("run_in_group: %s raised; the process carries on",
+                          getattr(callback, "__name__", "a callback"))
+            return answer
+
+    return call
+
+
 def run_in_group(
     command,
     *,
@@ -136,12 +156,23 @@ def run_in_group(
     by that step's length, so time spent paused (a worker waiting on a
     permission answer) doesn't count toward ``timeout_s``. Heartbeats go on
     while paused.
+
+    **A callback that raises never stops the group** (JSW-70, R-1): the exception
+    (an ``Exception``; a ``BaseException`` such as ``KeyboardInterrupt`` still kills
+    the group and propagates) is logged and the process carries on, as if
+    ``on_start`` had returned, ``paused()`` were falsy and ``heartbeat()`` truthy. A
+    heartbeat that couldn't be written (the database restarting) is not a request
+    to stop: whether the row is lost is ``core.liveness``'s decision, and only a
+    falsy ``heartbeat()`` (the row no longer runs) stops the group.
     """
     if timeout_s is None or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
         raise ValueError(f"timeout_s must be a positive number, not {timeout_s!r}")
     if heartbeat_s is None or not isinstance(heartbeat_s, (int, float)) or heartbeat_s <= 0:
         raise ValueError(f"heartbeat_s must be a positive number, not {heartbeat_s!r}")
     proc = subprocess.Popen(command, start_new_session=True, **popen_kwargs)
+    on_start = _carrying_on(on_start, None)
+    paused = _carrying_on(paused, False)
+    heartbeat = _carrying_on(heartbeat, True)
     try:
         if on_start is not None:
             on_start(proc.pid)

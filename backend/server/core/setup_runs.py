@@ -701,6 +701,15 @@ def _run_claimed(run: Run, token: str) -> dict:
             tail.update(run)
         return wanted
 
+    def ending() -> None:
+        """The end phase's beat, between its reads of the stream (JSW-70, R-6): its process is gone, so without one
+        liveness would count a slow end as a dead run after ``PROCESS_GONE_AFTER``. Nothing is left to stop, so its
+        answer is ignored, and a beat that can't be written is logged (the final transaction finds what liveness did)."""
+        try:
+            _heartbeat(run.pk)
+        except Exception:  # noqa: BLE001 - liveness decides whether the row is lost
+            log.exception("run %s: its end phase couldn't beat", run.pk)
+
     try:
         with open(folder / "prompt.md", "rb") as stdin, open(stream, "wb") as out, open(stderr, "wb") as err:
             result = worker_proc.run_in_group(
@@ -715,9 +724,11 @@ def _run_claimed(run: Run, token: str) -> dict:
         exit_code, why, result = None, f"could not start {settings.JSW_CLAUDE_BIN}: {exc}", None
     finally:
         mcp_config.unlink(missing_ok=True)
+    ending()
     asks.expire_for_run(run.pk, "run ended")
 
     final = final_result(stream)
+    ending()
     text = (final or {}).get("result") or ""
     keys: list[str] = []
     heads: dict = {}
@@ -760,14 +771,19 @@ def _run_claimed(run: Run, token: str) -> dict:
         keys = issue_keys_in(text, run.project.jira_key) if marker else []
     else:
         marker, outcome, pr_url = marker_of(text)
+    ending()
     usage = run_costs.read_usage(stream, timezone.now())
     if reported := run_costs.reported_window(final, usage.get("model") or run.model):  # its window, as reported (JSW-58)
         usage["context_window"] = reported
+    ending()
     uses = tool_rules.rule_uses(run, stream)  # each project or issue rule's matched calls, for the panel (JSW-38)
+    ending()
     # JSW-47; a refusal anywhere in the last turn, whatever its last result says (JSW-65)
     limit = run_activity.limit_stop(stream) if exit_code is not None else None
+    ending()
     tail.read()  # what arrived since the last beat: the row's last activity is the run's last
     last = tail.activity()
+    ending()
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in ("running", "cancelled") or run.finished is not None:
@@ -922,46 +938,57 @@ def keep_made(run: Run) -> list[str]:
     return kept
 
 
+def _best_effort(run: Run, what: str, step, *args) -> None:
+    """``after_run``'s steps: one that raises, whatever it raises, is logged, and the next one runs (JSW-70, FU-2)."""
+    try:
+        step(*args)
+    except Exception:  # noqa: BLE001 - best effort: the run's outcome is kept, and so are the steps after this one
+        log.exception("after run %s: %s failed", run.pk, what)
+
+
 def after_run(run: Run) -> None:
-    """What an executor or assigner run changed, read back (best effort: a failure here keeps the
-    run's outcome): issues and their status from Jira, branches and worktrees from git, and the
-    instances (an executor's hook started one; an assigner's worktrees are new ones)."""
-    from .git_sync import GitError, sync_project_git
-    from .instances import InstanceSyncError, sync_project_instances
-    from .jira_sync import JiraError, sync_project_jira
+    """What an executor or assigner run changed, read back, then what its end moves on. Best effort, step by step: a
+    step that raises anything (a sync's own error, git's ``TimeoutExpired``, a database error) is logged and the rest
+    still run (JSW-70, FU-2), so the QA run is queued and the resolution or backlog request moves on whatever the read
+    back met; the run's outcome is kept. Read back: issues and their status from Jira, branches and worktrees from git,
+    and the instances (an executor's hook started one; an assigner's worktrees are new ones)."""
+    from .git_sync import sync_project_git
+    from .instances import sync_project_instances
+    from .jira_sync import sync_project_jira
 
     project = run.project
-    for sync, errors in ((sync_project_jira, (JiraError,)), (sync_project_git, (GitError,)),
-                         (sync_project_instances, (InstanceSyncError, OSError))):
-        try:
-            sync(project)
-            project.refresh_from_db()
-        except errors:
-            pass
+
+    def read_back(sync) -> None:
+        sync(project)
+        project.refresh_from_db()
+
+    for sync in (sync_project_jira, sync_project_git, sync_project_instances):
+        _best_effort(run, getattr(sync, "__name__", "a sync"), read_back, sync)
     # Now that Jira's issues are read back, an assigner run keeps only the ones it created.
     if run.kind == "assigner":
-        keep_made(run)
-    # The hook started the instance, not the app: its URLs are the hook's last line, in the transcript.
-    urls = hook_urls(run) if run.kind == "executor" else {}
+        _best_effort(run, "keep_made", keep_made, run)
+    if run.kind == "executor":
+        _best_effort(run, "hook_urls", _show_hook_urls, run)
+        from .qa import executor_ended  # its report's QA plan queues the QA run (JSW-51)
+
+        _best_effort(run, "qa.executor_ended", executor_ended, run)
+    if run.kind in WORKTREE_KINDS:  # a resolver's or a resolution review's end moves its resolution (JSW-33)
+        from .resolutions import run_ended
+
+        _best_effort(run, "resolutions.run_ended", run_ended, run)
+    elif run.kind == "assigner":  # with its kept keys: the backlog request it plans moves on (JSW-35)
+        from .backlog import run_ended
+
+        _best_effort(run, "backlog.run_ended", run_ended, run)
+
+
+def _show_hook_urls(run: Run) -> None:
+    """The hook started the instance, not the app: its URLs are the hook's last line, in the transcript."""
+    urls = hook_urls(run)
     if urls and run.instance_id:
         from .models import Instance
 
         Instance.objects.filter(pk=run.instance_id, state="running").update(urls=urls)
-    if run.kind == "executor":  # its report's QA plan queues the QA run (JSW-51)
-        from .qa import executor_ended
-
-        try:
-            executor_ended(run)
-        except Exception:  # noqa: BLE001 - best effort: the run's outcome is kept
-            log.exception("QA after executor run %s", run.pk)
-    if run.kind in WORKTREE_KINDS:  # a resolver's or a resolution review's end moves its resolution (JSW-33)
-        from .resolutions import run_ended
-
-        run_ended(run)
-    elif run.kind == "assigner":  # with its kept keys: the backlog request it plans moves on (JSW-35)
-        from .backlog import run_ended
-
-        run_ended(run)
 
 
 def hook_urls(run: Run) -> dict:
