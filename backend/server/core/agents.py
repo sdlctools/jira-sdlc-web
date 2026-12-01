@@ -55,7 +55,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .events import emit
-from .models import AgentSession, Conversation, LeadSeat
+from .models import AgentSession, Conversation, LeadHandover, LeadSeat
 
 CODE_TTL = timedelta(minutes=10)
 DEFAULT_HOURS = 12
@@ -356,6 +356,9 @@ def session_for_token(token: str, *, call: str = "", conversation: str = "") -> 
                 "no conversation (no X-Jsw-Conversation: an older jsw, or a shell outside Claude Code)")
         raise TokenRefused(f"{session.label} is bound to conversation {session.conversation_id}: this call comes "
                            f"from {here}, which doesn't act as it")
+    # Written on a GET too, and kept so (JSW-68): it is the call's own record, not a state moved by who looks. Nothing
+    # changes status on it and it emits no event; it records that this session called, which a job's take-over reads
+    # (``jobs.TAKE_OVER_QUIET``: a driver quiet that long may be taken over) and the Agents page shows.
     AgentSession.objects.filter(pk=session.pk).update(last_call_at=now, last_call=call[:200])
     session.last_call_at, session.last_call = now, call[:200]
     return session
@@ -484,8 +487,8 @@ def set_away(data, *, by: str) -> AgentSession:
 
 def expire_away(now=None) -> int:
     """Switch off every away mode whose end has passed, with its event (``agent.away_expired``); how many. The boxes
-    were inert from that moment anyway (``away``): this only records it, from the liveness job (each minute) and the
-    Lead view's and whoami's reads."""
+    were inert from that moment anyway (``away``): this only records it, from the liveness job (each minute) and before
+    a change (``set_away``); never on a read (JSW-68), which shows the grant ended without writing."""
     now = now or timezone.now()
     due = AgentSession.objects.filter(away_on=True, away_until__isnull=False, away_until__lte=now)
     if not due.exists():
@@ -518,8 +521,9 @@ def _summary(session: AgentSession) -> dict:
             "for": session.user.get_username()}
 
 
-def payload(session: AgentSession, now=None, lead: AgentSession | None | bool = False) -> dict:
-    """One session as the pages and ``agent/me`` show it; ``lead`` the live lead, when the caller read it already.
+def payload(session: AgentSession, now=None, lead: AgentSession | None | bool = False, start: dict | None = None) -> dict:
+    """One session as the pages and ``agent/me`` show it; ``lead`` the live lead, and ``start`` a lead's ``lead`` part
+    (``_lead_start``), when the caller read them already (a list reads them once, not per row).
     ``away`` is a lead's away grant (null for the others); ``holds_seat``: it is the live lead conversation. A lead's
     ``lead`` (JSW-56): the instructions it started with and the current ones (``moved``: read them again), whether it
     wrote its handover, and the brief it started with (``brief``, JSW-59: whose, which version, whether it was
@@ -534,24 +538,37 @@ def payload(session: AgentSession, now=None, lead: AgentSession | None | bool = 
             "last_call_at": session.last_call_at, "last_call": session.last_call,
             "holds_seat": lead is not None and lead.pk == session.pk,
             "away": away(session, now) if session.role == "lead" else None,
-            "lead": _lead_start(session) if session.role == "lead" else None}
+            "lead": (start or _lead_start(session)) if session.role == "lead" else None}
 
 
-def _lead_start(session: AgentSession) -> dict:
+def _lead_start(session: AgentSession, *, current=..., own=..., before=...) -> dict:
+    """A lead's start state; ``current`` (the instructions), ``own`` (its latest brief) and ``before`` (its
+    predecessor's latest brief) given when the caller read them already: each one left out is read here."""
     from . import lead_start
 
-    own = lead_start.latest_handover(session)
-    return {"instructions": lead_start.instructions_state(session),
+    own = lead_start.latest_handover(session) if own is ... else own
+    return {"instructions": lead_start.instructions_state(session, current),
             "handover": None if own is None else {"version": own.version, "how": own.how, "at": own.created},
-            "brief": lead_start.brief_state(session)}
+            "brief": lead_start.brief_state(session, before)}
+
+
+def _newest(handovers) -> LeadHandover | None:
+    return max(handovers, key=lambda h: h.version, default=None)
 
 
 def sessions_payload() -> dict:
     """Settings → Agents: the newest 50 sessions (each with its ``state``: live, waiting for its code, ended)."""
+    from . import lead_start
+
     now = timezone.now()
-    rows = list(AgentSession.objects.select_related("user").order_by("-created", "-pk")[:50])
+    rows = list(AgentSession.objects.select_related("user", "instructions", "brief_of", "start_brief")
+                .prefetch_related("handovers", "brief_of__handovers").order_by("-created", "-pk")[:50])
     lead = live_lead(now)
-    return {"sessions": [payload(s, now, lead) for s in rows],
+    current = lead_start.current_instructions()  # once, not per lead (JSW-68)
+    return {"sessions": [payload(s, now, lead, _lead_start(
+                s, current=current, own=_newest(s.handovers.all()),
+                before=_newest(s.brief_of.handovers.all()) if s.brief_of_id else None) if s.role == "lead" else None)
+                for s in rows],
             "default_hours": DEFAULT_HOURS, "code_minutes": int(CODE_TTL.total_seconds() // 60)}
 
 
@@ -578,7 +595,7 @@ def _conversations(ids) -> dict[str, dict]:
     return found
 
 
-def _lead_row(session: AgentSession, now, lead, conversations: dict) -> dict:
+def _lead_row(session: AgentSession, now, lead, conversations: dict, current) -> dict:
     """A lead's row (JSW-56 adds): the instructions' version it started with, its brief (``handover``: the latest, with
     how many versions) or null, its latest handover run, and the brief it started with (``start_brief``, JSW-59)."""
     from . import lead_start
@@ -589,7 +606,9 @@ def _lead_row(session: AgentSession, now, lead, conversations: dict) -> dict:
     runs = sorted(session.handover_runs.all(), key=lambda r: (-r.created.timestamp(), -r.pk))
     run = runs[0] if runs else None
     late = next((b for b in briefs if b.run_id), None)
-    return {**payload(session, now, lead),
+    start = _lead_start(session, current=current, own=briefs[0] if briefs else None,
+                        before=_newest(session.brief_of.handovers.all()) if session.brief_of_id else None)
+    return {**payload(session, now, lead, start),
             "previous": {"id": before.pk, "label": before.label} if before is not None else None,
             "next": {"id": after.pk, "label": after.label} if after is not None else None,
             "conversation": conversations.get(session.conversation_id),
@@ -611,7 +630,7 @@ def lead_detail(session: AgentSession) -> dict:
 
     now = timezone.now()
     conversations = _conversations([session.conversation_id])
-    return {**_lead_row(session, now, live_lead(now), conversations),
+    return {**_lead_row(session, now, live_lead(now), conversations, lead_start.current_instructions()),
             "handovers": [lead_start.handover_payload(h) for h in session.handovers.order_by("-version")],
             "start_brief_text": lead_start.handover_payload(session.start_brief)["text"] if session.start_brief_id else ""}
 
@@ -619,23 +638,24 @@ def lead_detail(session: AgentSession) -> dict:
 def lead_payload() -> dict:
     """The Lead view: the live lead conversation (null: none), the ones waiting for their code to be exchanged, the
     past ones (newest first: started ``exchanged_at``, ended ``revoked_at``, how ``ended_how``, the lead before and
-    after, its conversation in the transcript read model, null until it is synced), and away mode's boxes."""
-    expire_away()
+    after, its conversation in the transcript read model, null until it is synced), and away mode's boxes. A read
+    (JSW-68): a grant past its end shows as ended (``away``), and the liveness job records it (``expire_away``)."""
     now = timezone.now()
     lead = live_lead(now)
     rows = list(AgentSession.objects.filter(role="lead").select_related("user", "previous", "instructions", "brief_of", "start_brief")
                 .prefetch_related("successors", "handovers", "handovers__run", "handover_runs",
-                                  "handover_runs__project", "handover_runs__revises")
+                                  "handover_runs__project", "handover_runs__revises", "brief_of__handovers")
                 .order_by("-created", "-pk")[:PAST_LEADS + 10])
     forks = [h.run.session_id for s in rows for h in s.handovers.all() if h.run_id and h.run]
     conversations = _conversations([s.conversation_id for s in rows] + forks)
-    shown = [_lead_row(s, now, lead, conversations) for s in rows]
+    from . import lead_start
+
+    current = lead_start.current_instructions()  # once, not per row (JSW-68: the list's queries are pinned)
+    shown = [_lead_row(s, now, lead, conversations, current) for s in rows]
     boxes = [{"box": box, "name": title, "what": what, "risky": box in AWAY_RISKY, "available": True}
              for box, (title, what) in AWAY_BOXES.items()]
     boxes += [{"box": box, "name": title, "what": what, "risky": False, "available": False}
               for box, (title, what) in AWAY_LATER.items()]
-    from . import lead_start
-
     before = lead_start.predecessor(now)
     return {"lead": next((row for row in shown if row["holds_seat"]), None),
             "waiting": [row for row in shown if row["state"] == "waiting"],

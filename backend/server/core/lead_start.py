@@ -97,9 +97,10 @@ def save_instructions(data, *, by: str) -> LeadInstructions:
     return row
 
 
-def instructions_state(session: AgentSession) -> dict:
-    """What ``whoami`` says a lead started with and what is current: ``{started, current, moved}``."""
-    latest = current_instructions()
+def instructions_state(session: AgentSession, latest: LeadInstructions | None = ...) -> dict:
+    """What ``whoami`` says a lead started with and what is current: ``{started, current, moved}``; ``latest``: the
+    current instructions, when the caller read them already (a list of leads reads them once)."""
+    latest = current_instructions() if latest is ... else latest
     started = session.instructions.version if session.instructions_id else None
     current = latest.version if latest else None
     return {"started": started, "current": current, "moved": current != started}
@@ -242,11 +243,13 @@ def line_for(session: AgentSession, code: str) -> str:
     return start_line(code, instructions=session.instructions, after=after)
 
 
-def brief_state(session: AgentSession) -> dict:
+def brief_state(session: AgentSession, latest: LeadHandover | None = ...) -> dict:
     """What ``whoami`` says of the brief a lead started with: ``{of, started, current, moved, without}``; ``moved``:
-    its predecessor's brief was (re)written after the line was built, so the lead reads it again (``jsw lead brief``)."""
+    its predecessor's brief was (re)written after the line was built, so the lead reads it again (``jsw lead brief``).
+    ``latest``: the predecessor's latest brief, when the caller read it already."""
     before = session.brief_of
-    latest = latest_handover(before) if before is not None else None
+    if latest is ...:
+        latest = latest_handover(before) if before is not None else None
     started = session.start_brief.version if session.start_brief_id else None
     current = latest.version if latest is not None else None
     return {"of": {"id": before.pk, "label": before.label} if before is not None else None, "started": started,

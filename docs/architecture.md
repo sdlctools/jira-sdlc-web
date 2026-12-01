@@ -145,7 +145,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `StationEvent`, `StationRun` | `station`, `origin_id` (unique together); an event's `type`, `subject_type`/`subject_id`, `issue_key`, `project_slug`, `payload`, `created`; a run's `kind`, `issue_key`(`s`), `status`, `outcome`, `profile`, `model`, `cost_usd` / `own_cost_usd`, `report`, `prs`, `asks`, `waiting`, its times, `copied_at`, `project` (this hub's, if any) | a station's work, copied read only (JSW-46): written by `core/station_sync.py` alone, never edited elsewhere |
 | `Grant` | `project`, `scope` (`resolve-conflicts`, `done`, `wipe`, `merge`, `qa`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `value` (`merge`'s policy, JSW-44; `qa`'s `reported` / `required`, JSW-51), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
 | `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`; `abandoned`, JSW-34), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error`, `screen` (the merge screen's session: heads before, each repo's base and files, when pushed; JSW-34) | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
-| `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep and every read for a run that ended unseen; a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
+| `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep for a run that ended unseen (never a read, JSW-68); a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
 | `Event` | as in ControlFreak, plus `issue_key` (JSW-42) | the UI's live feed and the agents' data channel: a contract, [events.md](events.md) (types, subjects, payloads, `EVENTS_VERSION`), read by cursor, long-poll or stream; the screens follow it instead of polling (one `EventSource` per tab, `api/events.ts`) |
@@ -242,6 +242,14 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`pipeline/dead_runs.py`, JSW-27), unless their worker still lives, so no one-at-a-time kind (the sweep itself)
   queues behind one for good. An instance's copied database has the main app's live work failed at its first start,
   "copied from the main database while live" (`liveness.fail_copied_live`, JSW-27), never found lost later.
+- **A read only reads** (JSW-68): a GET never moves state; it moves in the worker, the liveness sweep (each minute) or a
+  sensor, so it doesn't change by who happens to look, race the sweep, or hide where it moves. Where each moves: a run's
+  ask past its time expires on its worker's heartbeat step (`asks.paused`), else on the sweep (`asks.expire_due_in`);
+  a planning backlog request whose run ended unseen, the resolutions and the jobs move on the sweep; an away grant past
+  its end is switched off by the `liveness` job (`agents.expire_away`), and shown ended meanwhile (`agents.away`); an
+  instances refresh asked for and never run is dropped by the sweep by the queued rows' rule (`liveness.refresh_lost`,
+  `instances.refresh_lost`), not a timeout of its own. One write on every request stays: an agent token's `last_call`
+  (`agents.session_for_token`), the call's own record, not a state; a job's take-over reads it (`jobs.TAKE_OVER_QUIET`).
 - **Profiles** (JSW-20, `core/profiles.py`): a run is given a worker profile (a name for a model and an effort), never a
   model name. Profiles are workspace level (`WorkerProfile`, Settings → Worker profiles; seeded `opus-high`,
   `sonnet-high`, `fable-medium`, `fable-high`), never deleted, only retired (never while a team holds one). `queue_run`
@@ -376,7 +384,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   a landing that met the conflict was left `paused` (not `failed`; liveness never expires it, no Dagster run holds
   it), and a new landing that `resumes` it is queued (Dagster runs each landing once), while a Merge not pressed yet
   simply comes back. A review that couldn't start (the worktree busy) and a resolution whose run was lost are moved on
-  by `resolutions.advance` (after every worktree run, in the instance sync and the liveness sweep).
+  by `resolutions.advance` (after every worktree run, and on the liveness sweep's minute; JSW-68: no longer in the instance
+  sync).
 - **The three-way merge screen** (JSW-34, `core/merge_screen.py`, `/projects/<slug>/instances/<id>/merge`):
   "Resolve it myself" on the card. **Start the merge** merges the base in the issue's worktree the executor's way,
   only in the repos whose conflict rows name a base conflict: `repos.sh sync` for members (it commits the clean ones
@@ -785,7 +794,7 @@ name per instance is needed: cookies are scoped by host, not by port.
 | `sync_jira` | every 15 min (:05) | issues updated since the last sync, less a day of overlap, with their status changelogs (`core/jira_sync.py`) |
 | `sync_jira_full` | 03:30 daily | every issue; an issue Jira no longer returns is deleted |
 | `sync_conversations` | every 15 min (:10) | new or grown Claude Code transcripts, profiled and hard-linked under `data/` (`core/conversation_sync.py`); then the Muse Code store (`core/muse_sync.py`) |
-| `liveness` | every minute, skipped while one is in progress | the lost runs, ops, checks and setup actions finished (`core/liveness.py`, JSW-19) |
+| `liveness` | every minute, skipped while one is in progress | the lost runs, ops, checks and setup actions finished (`core/liveness.py`, JSW-19); then what moves only there (JSW-68): asks past their time, a lost refresh request, resolutions, backlog requests, jobs, away grants past their end |
 
 All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind at a time.
 

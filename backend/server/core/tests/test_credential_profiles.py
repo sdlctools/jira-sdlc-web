@@ -277,3 +277,28 @@ def test_the_plugins_gh_sh_runs_on_a_profile_the_app_wrote(staff, config_home, t
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
     out = subprocess.run(["bash", str(gh_sh), "api", "user"], cwd=repo, env=env, capture_output=True, text=True)
     assert out.stdout.strip() == "profile-token", out.stderr
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("profiles", [1, 4])
+def test_the_listings_queries_dont_grow_with_its_profiles_or_projects(staff, config_home, template, tmp_path, profiles):
+    """JSW-68: measured (review 02 left it unmeasured). Each profile read every project's latest check (a query per
+    profile and project); the listing reads them once."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    for i in range(profiles):
+        staff.post("/api/v1/credential-profiles/", {"name": f"p{i}", **_group(f"t{i}"), "PROFILE_GITHUB_OWNERS": "acme"},
+                   format="json")
+    for i in range(3):
+        project = Project.objects.create(slug=f"app{i}", name=f"App {i}", repo_path=str(tmp_path / f"none-{i}"))
+        row = "profile p0 (~/.config/jira-sdlc/profiles/p0.env) · via the machine default · owners match (acme)"
+        for _ in range(2):  # an older check and the latest: the latest is read
+            StatusCheck.objects.create(project=project, status="done", results={"executor": {"rows": [
+                {"name": "credentials", "status": "OK", "detail": row, "remedy": ""}]}})
+    with CaptureQueriesContext(connection) as seen:
+        listing = staff.get("/api/v1/credential-profiles/")
+    assert listing.status_code == 200
+    assert [p["slug"] for p in listing.json()["profiles"][0]["projects"]] == ["app0", "app1", "app2"]
+    assert all(p["projects"] == [] for p in listing.json()["profiles"][1:])
+    assert len(seen.captured_queries) == 4
