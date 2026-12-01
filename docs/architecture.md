@@ -582,8 +582,11 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
 
 A request the assigner plans as a story (the plugin's JSW-72: a Jira Story whose features are its sub-tasks, ordered
 by "depends on", Jira's Blocks links) gets a page, `/stories/<KEY>`, linked from the request and from the story's issue
-view. Everything about its process is the plugin's: `repos.sh plan` says each feature's state and the story's,
-`repos.sh cut` cuts what is due; the app runs them and keeps what `plan` said (`core/stories.py`).
+view. A story has at least one sub-task in the read model: a Jira Story without any (the single-issue Stories planned
+before JSW-72) is an ordinary issue, held by QA as a Task is, never read with `plan` and landed by a plain merge. The
+rule lives in `stories.is_story` / `stories_among` only. Everything about its process is the plugin's: `repos.sh plan`
+says each feature's state and the story's, `repos.sh cut` cuts what is due; the app runs them and keeps what `plan`
+said (`core/stories.py`).
 
 - **The page** draws the features as a graph (`DagGraph`, left to right, each feature in the column after the deepest
   it depends on), each with its state, its latest run and, once ready, **Start**; the story's state (`collecting`,

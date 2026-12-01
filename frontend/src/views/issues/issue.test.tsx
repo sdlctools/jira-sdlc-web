@@ -91,6 +91,7 @@ const WIPED: IssueWork = {
   done_status: "Done",
   done: true,
   subtasks: [{ key: "JSW-31", summary: "A follow-up", status: "To Do" }],
+  story: false,
   instances: [],
   shown: null,
   runs: {
@@ -161,6 +162,18 @@ describe("the issue view", () => {
     expect(within(overview).getByRole("link", { name: "sdlctools/jira-sdlc-web/pull/22" })).toBeInTheDocument();
     expect(within(overview).getByTestId("issue-cost")).toHaveTextContent("$2.40 (API-equivalent) over 2 of its 3 executor and reviewer runs");
     await expectNoAxeViolations(overview);
+  });
+
+  it("links a story to its page only when the server says it is one, never from its Jira type (JSW-73)", async () => {
+    // A single-issue Jira Story (no features): an ordinary issue, no story page.
+    setUp(false, { ...WIPED, subtasks: [], story: false });
+    const { unmount } = renderApp("/issues/JSW-18");
+    expect(await screen.findByTestId("issue-overview")).toBeInTheDocument();
+    expect(screen.queryByTestId("issue-story-link")).toBeNull();
+    unmount();
+    setUp(false, { ...WIPED, story: true });
+    renderApp("/issues/JSW-18");
+    expect(await screen.findByTestId("issue-story-link")).toHaveAttribute("href", "/stories/JSW-18");
   });
 
   it("names the backlog request it was planned from, its team and the team's changes, and each run's team (JSW-61)", async () => {

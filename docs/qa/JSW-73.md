@@ -11,7 +11,8 @@
 
 1. From the worktree root, make a scratch project `qa-story` in the instance's own database: a story `QAS-1` with three
    features (`QAS-2` merged, `QAS-3` ready, depending on `QAS-2`, `QAS-4` blocked, depending on `QAS-3`), its plan as
-   if `repos.sh plan` had read it, and the backlog request it was planned from. The project has no Jira key and its
+   if `repos.sh plan` had read it, and the backlog request it was planned from; and `QAS-5`, a single-issue Story (no
+   sub-tasks), which is no story. The project has no Jira key and its
    checkout no `.jst/`, so nothing here reaches Jira or GitHub:
 
    ```bash
@@ -27,7 +28,8 @@
            ('QAS-1', 'Stories on one page', 'Story', '', [], []),
            ('QAS-2', 'The model', 'Subtask', 'QAS-1', ['QAS-3'], []),
            ('QAS-3', 'The page', 'Subtask', 'QAS-1', ['QAS-4'], ['QAS-2']),
-           ('QAS-4', 'התיעוד', 'Subtask', 'QAS-1', [], ['QAS-3'])):
+           ('QAS-4', 'התיעוד', 'Subtask', 'QAS-1', [], ['QAS-3']),
+           ('QAS-5', 'One piece of work', 'Story', '', [], [])):
        JiraIssue.objects.update_or_create(key=key, defaults={'project': p, 'summary': summary, 'type': kind, 'status': 'In Progress',
                                                              'parent_key': parent, 'blocks': blocks, 'blocked_by': blocked_by})
    Story.objects.update_or_create(project=p, issue_key='QAS-1', defaults={'plan_exit': 0, 'plan_error': '', 'plan_read_at': timezone.now(),
@@ -64,18 +66,19 @@
 | 12 | open `http://i<N>.localhost:<frontend port>/projects/qa-story/backlog?request=<R>` (R from Setup) | the request's panel lists "Planned as QAS-1" with an "Open the story page" link; clicking it opens `/stories/QAS-1` | screenshot | `jira-sdlc-web/frontend/src/views/projects/BacklogItemPanel.tsx`, `jira-sdlc-web/backend/server/core/backlog.py` |
 | 13 | open `http://i<N>.localhost:<frontend port>/he/stories/QAS-1` | the heading reads "סיפור QAS-1"; the page is right to left, the graph still left to right (QAS-2 at the left, QAS-4 at the right), the badge on QAS-4 reads "חסום" | screenshot | `jira-sdlc-web/frontend/src/locales/he.ts`, `jira-sdlc-web/frontend/src/design-system/patterns/graphs/DagGraph/` |
 | 14 | open `http://i<N>.localhost:<frontend port>/settings/lead` | in the away mode boxes, "Land a story into development" is a checkbox that is not disabled (it can be ticked once away mode is on) | screenshot | `jira-sdlc-web/backend/server/core/agents.py`, `jira-sdlc-web/frontend/src/views/settings/LeadTab.tsx` |
-| 15 | open `http://i<N>.localhost:<api port>/api/v1/stories/QAS-2/` | a 404 whose `error` reads "QAS-2 isn't a story here (a Jira Story with no parent, as the Jira sync last read it)" | response | `jira-sdlc-web/backend/server/core/story_views.py` |
+| 15 | open `http://i<N>.localhost:<api port>/api/v1/stories/QAS-2/` | a 404 whose `error` reads "QAS-2 isn't a story here (a Jira Story with no parent and with sub-tasks, as the Jira sync last read it)" | response | `jira-sdlc-web/backend/server/core/story_views.py` |
+| 16 | open `http://i<N>.localhost:<api port>/api/v1/stories/QAS-5/`, then `http://i<N>.localhost:<frontend port>/issues/QAS-5` | the API: a 404 whose `error` reads "QAS-5 isn't a story here (a Jira Story with no parent and with sub-tasks, as the Jira sync last read it)"; the issue page: no "Its story page" button in its header | response, screenshot | `jira-sdlc-web/backend/server/core/stories.py`, `jira-sdlc-web/frontend/src/views/issues/IssueMain.tsx` |
 
 ## Coverage
 
 | Done when | Steps |
 | -- | -- |
 | 1. The Jira sync reads each issue's "blocks" links into the read model; the story's state and each feature's state come from the plugin's repos.sh plan (its contract), never a lifecycle kept in Django. | 1, 2; the sync and the plan read: none: covered by `core/tests/test_stories.py` (`test_the_jira_sync_keeps_each_issues_blocks_links…`, `test_the_plan_is_the_plugins_kept…`, `test_the_story_page_reads_the_kept_plan_and_never_runs_the_plugin`) and `test_contracts.py` (repos-plan, jira-links) |
-| 2. The story page: the request planned as a story becomes its page; the DAG as SVG with each feature's state (blocked by which, ready, in progress, in review, approved, merged) and its runs; the story's state (collecting, qa, landing, merged). | 1, 2, 9, 10, 11, 12, 13 |
+| 2. The story page: the request planned as a story becomes its page; the DAG as SVG with each feature's state (blocked by which, ready, in progress, in review, approved, merged) and its runs; the story's state (collecting, qa, landing, merged). | 1, 2, 9, 10, 11, 12, 13, 16 (a single-issue Story has no page) |
 | 3. Editing the DAG: add or remove a "depends on" edge on the page; it writes the Jira link through jira.sh and refuses a cycle and an edge onto a feature already started; an event per change, with its actor. | 3, 4, 5; the Jira write and its event: none: covered by `test_an_edge_is_written_to_jira_then_the_read_model…` and `test_editing_edges_is_the_users_or_the_leads…` |
 | 4. Features queued when their blockers merge: when plan says a feature is ready, the app cuts its branch and worktree from the latest story branch (the plugin's scripted step) and queues its executor run (by the project's policy, or a Start button), in the feature's own instance. | 2 (Start shown on the ready feature), 6, 7; the cut and the run: none: covered by `test_start_cuts_a_ready_feature…`, `test_the_start_features_grant_starts_each_ready_feature_once` |
 | 5. Landing features into the story branch from the app: the landing queue accepts a feature PR whose base is the story branch (members, then the workspace pointer on the story branch), with the existing conflict handling; core/landing.py's sub-task refusal is lifted for stories. | none: covered by `test_a_story_lands_from_its_own_worktree…`, `test_a_features_landing_into_the_story_branch_leaves_development_worktrees_not_behind`, and the landing suite (`test_landing.py`, `test_merge_policy.py`) |
-| 6. The story's QA: when every feature has merged, the story's worktree and instance are made on the story branch and its QA runs there (the project's QA setting, as for an issue). | 8; the cut and the QA chain: none: covered by `test_a_story_in_qa_gets_its_worktree_and_its_qa_runs_one_feature_plan_after_another` |
+| 6. The story's QA: when every feature has merged, the story's worktree and instance are made on the story branch and its QA runs there (the project's QA setting, as for an issue). | 8; the cut and the QA chain: none: covered by `test_a_story_in_qa_gets_its_worktree_and_its_qa_runs_one_feature_plan_after_another`; a single-issue Story held by QA as a Task: `test_a_single_issue_story_is_an_ordinary_issue_never_a_story` |
 | 7. "Land into development" on the story page: the user's button, like Merge; an agent (jsw merge or a new verb) lands it only under an explicit grant (merge by policy, or away), refused otherwise with the reason. It lands the story's member PRs and then the workspace landing PR, through the landing queue. | 8, 14; the agent's grant and the landing: none: covered by `test_landing_a_story_is_the_land_story_scope_the_leads_own_away_box`, `test_a_story_lands_from_its_own_worktree…` |
 | 8. jsw and docs: jsw shows a story (issue KEY or a story verb) and its plan; docs/agent-operations.md rows for editing edges and landing a story; jira-api-reference §14 updated for any new endpoint. | 15; the verb: none: covered by the plugin's `jsw.test.sh` (section 10b); the docs: read in review |
 | 9. Backend tests (SQLite and Postgres), frontend tests, lint and build pass; the design system's rules (frontend/CLAUDE.md) hold. | none: covered by `pytest` (SQLite and Postgres 17), `yarn test:run` (the conventions tests included), `yarn lint`, `yarn build` |

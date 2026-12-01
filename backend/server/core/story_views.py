@@ -30,8 +30,7 @@ def _project(key: str, *, writes: bool = True):
     if writes and project is not None:
         instance_guard.check(instance_guard.project_refusal(project))
     if project is None or not stories.is_story(project, key):
-        return None, Response({"error": f"{key} isn't a story here (a Jira Story with no parent, as the Jira sync "
-                                        "last read it)"}, status=404)
+        return None, Response({"error": stories.not_a_story(key)}, status=404)
     return project, None
 
 

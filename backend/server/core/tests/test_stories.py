@@ -142,6 +142,53 @@ def test_a_story_is_a_jira_story_with_no_parent_and_its_features_are_its_sub_tas
     JiraIssue.objects.create(project=story, key="DEM-21", type="Subtask", parent_key="DEM-20")
     assert not stories.is_story(story, "DEM-20") and stories.story_of(story, "DEM-21") == ""
     assert {f.key for f in stories.features(story, STORY)} == {A, B, C}
+    assert stories.stories_among(story) == {STORY} and stories.stories_among(story.pk, [A, STORY]) == {STORY}
+
+
+SOLO = "DEM-30"
+
+
+@pytest.mark.django_db
+def test_a_single_issue_story_is_an_ordinary_issue_never_a_story(story, repos, staff):  # noqa: F811
+    """A Jira Story with no sub-tasks (JSW-52…65 were planned so) is single-issue work: the QA gate holds it as it holds
+    a Task, the sync reads no plan of it, nothing links it to a story page, and landing it is a plain merge."""
+    from rest_framework.test import APIClient
+
+    from core import backlog, qa
+    from core.issue_work import issue_work
+
+    JiraIssue.objects.create(project=story, key=SOLO, summary="Alone", type="Story", status="In Review")
+    assert not stories.is_story(story, SOLO) and stories.story_issue(story, SOLO) is None
+    assert stories.stories_among(story) == {STORY}
+    # No story sync: the instances' sync reads the real story's plan only.
+    _plan(repos, COLLECTING)
+    assert stories.read_live_plans(story) == {"read": [STORY], "failed": []}
+    assert f"plan {SOLO}" not in (repos / "repos-log").read_text()
+    # No story link, no story page.
+    assert [i["story"] for i in backlog.issues(story.pk, [STORY, SOLO])] == [True, False]
+    assert issue_work(SOLO)["story"] is False and issue_work(STORY)["story"] is True
+    assert APIClient().get(f"/api/v1/stories/{SOLO}/").status_code == 404
+    # Held by QA as a Task is: its executor's plan named, no QA run yet.
+    instance = _worktree(story, SOLO)
+    Run.objects.create(project=story, kind="executor", status="done", issue_key=SOLO, instance=instance,
+                       checkout_path=instance.worktree_path, qa={"state": "plan", "plan": f"docs/qa/{SOLO}.md"},
+                       finished=timezone.now())
+    heads = {".": "c" * 40}
+    assert stories.story_clearance(instance, heads) is None
+    held = qa.clearance(instance, heads)
+    assert held != ""
+    assert qa.note_for(instance).startswith(f"plan=docs/qa/{SOLO}.md")
+    JiraIssue.objects.filter(key=SOLO).update(type="Task")
+    assert qa.clearance(instance, heads) == held
+    JiraIssue.objects.filter(key=SOLO).update(type="Story")
+    # Landing it is the merge scope, not land-story's: the lead's Merge box is enough.
+    _approve(instance)
+    _prs(repos, SOLO, _pr(".", 31))
+    lead, _ = lead_for()
+    away(boxes=("merge",))
+    grants.set_grant(story, scope="merge", level="project", allow=True, value="approved", by="s")
+    r = lead.post(f"/api/v1/issues/{SOLO}/merge/", {}, format="json")
+    assert r.status_code == 201, r.json()
 
 
 # --- the plan ------------------------------------------------------------------------------------------------------
@@ -382,15 +429,20 @@ def test_the_story_page_reads_the_kept_plan_and_never_runs_the_plugin(story, rep
 # --- landing -------------------------------------------------------------------------------------------------------
 
 
-def _story_worktree(project):
-    """The story's own worktree (its cut, by hand here) and instance."""
+def _worktree(project, key):
+    """``key``'s own worktree (cut by hand here) and instance."""
     from core.tests.test_instances import _git
 
-    worktree = Path(project.repo_path).parent / "wts" / f"worktree-{STORY}"
-    _git(Path(project.repo_path), "worktree", "add", "-q", str(worktree), "-b", f"feature/{STORY}-story")
+    worktree = Path(project.repo_path).parent / "wts" / f"worktree-{key}"
+    _git(Path(project.repo_path), "worktree", "add", "-q", str(worktree), "-b", f"feature/{key}-story")
     sync_project_git(project)
     sync_project_instances(project)
-    return Instance.objects.get(project=project, issue_key=STORY)
+    return Instance.objects.get(project=project, issue_key=key)
+
+
+def _story_worktree(project):
+    """The story's own worktree (its cut, by hand here) and instance."""
+    return _worktree(project, STORY)
 
 
 @pytest.mark.django_db

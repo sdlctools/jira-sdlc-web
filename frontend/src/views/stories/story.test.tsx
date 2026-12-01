@@ -94,6 +94,30 @@ describe("StoryMain", () => {
     expect(await screen.findByTestId("story-refused")).toHaveTextContent("closes a cycle");
   });
 
+  it("keeps the picked edge when adding it was refused, and clears it once added", async () => {
+    signIn(true);
+    vi.mocked(api.getStory).mockResolvedValue(story());
+    vi.mocked(api.editStoryEdge).mockRejectedValueOnce(new ApiError(409, "that closes a cycle", { error: "JSW-11 can't depend on JSW-13: that closes a cycle" }));
+    const user = userEvent.setup();
+    renderApp("/stories/JSW-10");
+    const pick = async (name: string, key: string) => {
+      await user.click(await screen.findByRole("combobox", { name }));
+      await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: new RegExp(`^${key} `) }));
+    };
+    await pick("Feature", "JSW-11");
+    await pick("Depends on", "JSW-13");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByTestId("story-refused")).toHaveTextContent("closes a cycle");
+    expect(api.editStoryEdge).toHaveBeenCalledWith("JSW-10", "JSW-11", "JSW-13", "add");
+    expect(screen.getByRole("combobox", { name: "Feature" })).toHaveTextContent("JSW-11");
+    expect(screen.getByRole("combobox", { name: "Depends on" })).toHaveTextContent("JSW-13");
+    // Added: both cleared for the next edge.
+    vi.mocked(api.editStoryEdge).mockResolvedValueOnce({ story: story() });
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Feature" })).not.toHaveTextContent("JSW-11"));
+    expect(screen.getByRole("combobox", { name: "Depends on" })).not.toHaveTextContent("JSW-13");
+  });
+
   it("sets who starts a ready feature as the story's grant", async () => {
     signIn(true);
     vi.mocked(api.getStory).mockResolvedValue(story());

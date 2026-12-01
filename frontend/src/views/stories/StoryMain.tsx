@@ -87,7 +87,9 @@ export default function StoryMain() {
   const act = (call: () => Promise<unknown>) => {
     setBusy(true);
     setRefused(null);
-    return call().then(() => read(), (cause: unknown) => setRefused(refusalText(cause))).finally(() => setBusy(false));
+    // Resolves to whether the call went through: a refused one shows its reason and keeps what the user picked.
+    return call().then(async () => { await read(); return true; }, (cause: unknown) => { setRefused(refusalText(cause)); return false; })
+      .finally(() => setBusy(false));
   };
   const merged = new Set(story.features.filter((f) => f.state === "merged").map((f) => f.key));
   const stateWord = (f: StoryFeature) => (f.state === "" ? t("story.notRead") : t(`story.feature.${f.state}`));
@@ -199,7 +201,7 @@ export default function StoryMain() {
   );
 }
 
-type SectionProps = { story: Story; staff: boolean; busy: boolean; act: (call: () => Promise<unknown>) => Promise<void> };
+type SectionProps = { story: Story; staff: boolean; busy: boolean; act: (call: () => Promise<unknown>) => Promise<boolean> };
 
 /** The order: each "depends on" edge, removable; a new one added. Written to Jira (the user's, or the lead's). */
 function OrderSection({ story, staff, busy, act }: SectionProps) {
@@ -240,7 +242,7 @@ function OrderSection({ story, staff, busy, act }: SectionProps) {
             <SelectField label={t("story.edgeDependsOn")} value={dependsOn} onChange={setDependsOn} options={options.filter((o) => o.value !== feature)} optionDir="auto" fullWidth testId="story-edge-depends-on" />
           </Box>
           <Button size="small" variant="outlined" disabled={busy || feature === "" || dependsOn === "" || feature === dependsOn}
-            onClick={() => void act(() => editStoryEdge(story.key, feature, dependsOn, "add")).then(() => { setFeature(""); setDependsOn(""); })}
+            onClick={() => void act(() => editStoryEdge(story.key, feature, dependsOn, "add")).then((done) => { if (done) { setFeature(""); setDependsOn(""); } })}
             data-testid="story-edge-add">
             {t("story.addEdge")}
           </Button>

@@ -642,13 +642,16 @@ def stop(req: BacklogRequest, *, by: str) -> BacklogRequest:
 
 def issues(project_id: int, keys: list[str]) -> list[dict]:
     """The planned issues as the Jira read model has them now (derived on read, never stored on the item); ``story``:
-    the issue is a story (JSW-73: a Jira Story with no parent), whose page is ``/stories/<KEY>``."""
+    the issue is a story (JSW-73, ``stories.is_story``), whose page is ``/stories/<KEY>``."""
+    from .stories import stories_among
+
     if not keys:
         return []
     found = {i.key: i for i in JiraIssue.objects.filter(project_id=project_id, key__in=keys)}
+    story_keys = stories_among(project_id, keys)  # an id is a project to the ORM's filter
     return [{"key": key, "summary": found[key].summary if key in found else "",
              "status": found[key].status if key in found else "", "known": key in found,
-             "story": key in found and not found[key].parent_key and found[key].type.casefold() == "story"}
+             "story": key in story_keys}
             for key in keys]
 
 

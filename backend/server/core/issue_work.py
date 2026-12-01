@@ -170,6 +170,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     context = {"full_ids": {shown.pk} if shown is not None else set(), "_done_status": done_of}
     qa = qa_state(project, key, shown)
     from .issue_stages import stages  # it reads core.timeline, which reads this module
+    from .stories import is_story
 
     return {
         "key": key,
@@ -180,6 +181,8 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         "done": done,
         "subtasks": list(JiraIssue.objects.filter(project=project, parent_key=key).order_by("key")
                          .values("key", "summary", "status")),
+        # JSW-73: it is a story (``stories.is_story``), whose page is /stories/<KEY>.
+        "story": is_story(project, key),
         "instances": InstanceSerializer(instances, many=True, context=context).data,
         "shown": shown.pk if shown is not None else None,
         "runs": {"assigner": [payload(r) for r in assigner], **{k: [payload(r) for r in v] for k, v in by_kind.items()}},

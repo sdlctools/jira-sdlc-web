@@ -1,7 +1,8 @@
 """Stories (JSW-72, JSW-73): a story's page, its edges edited here, its features started as they become ready, its QA
 and its landing.
 
-A story is a Jira ``Story`` (no parent) whose features are its Sub-tasks, ordered by Jira's "Blocks" links ("B depends
+A story is a Jira ``Story`` (no parent) whose features are its Sub-tasks (at least one: a Story with none is ordinary
+single-issue work, ``stories_among``), ordered by Jira's "Blocks" links ("B depends
 on A": A blocks B; the plugin's ``_shared/stories.md``). **The plugin computes everything about it** in ``repos.sh
 plan`` (readiness, each feature's state, the story's: ``parse_plan``), and cuts what is due with ``repos.sh cut``; the
 app reads the one and runs the other, never the graph's process itself (AGENTS.md: the plugin holds the process logic).
@@ -138,16 +139,33 @@ def repos(project: Project, *args: str, timeout: int) -> tuple[int | None, str, 
 # --- what the read model knows ---------------------------------------------------------------------------------------
 
 
-def story_issue(project: Project, key: str) -> JiraIssue | None:
-    """``key``'s issue when it is a story: a Jira Story with no parent (the plugin's rule)."""
-    issue = JiraIssue.objects.filter(project=project, key=key).first()
-    if issue is None or issue.parent_key or issue.type.casefold() != STORY_TYPE:
-        return None
-    return issue
+def stories_among(project: Project | int, keys=None) -> set[str]:
+    """The stories among ``keys`` (every issue of the project when None): a Jira Story with no parent that has at least
+    one sub-task (a feature) in the read model. The one place this rule lives: everything asks ``is_story`` or this.
+
+    A Story with no sub-tasks is an ordinary single-issue piece of work (JSW-52…65 were planned so), never a story:
+    the QA gate holds it like a Task, it has no plan to read and no story page."""
+    typed = JiraIssue.objects.filter(project=project, parent_key="", type__iexact=STORY_TYPE)
+    if keys is not None:
+        typed = typed.filter(key__in=list(keys))
+    candidates = set(typed.values_list("key", flat=True))
+    if not candidates:
+        return set()
+    return set(JiraIssue.objects.filter(project=project, parent_key__in=candidates)
+               .values_list("parent_key", flat=True).distinct())
 
 
 def is_story(project: Project, key: str) -> bool:
-    return story_issue(project, key) is not None
+    return key in stories_among(project, [key])
+
+
+def not_a_story(key: str) -> str:
+    return f"{key} isn't a story here (a Jira Story with no parent and with sub-tasks, as the Jira sync last read it)"
+
+
+def story_issue(project: Project, key: str) -> JiraIssue | None:
+    """``key``'s issue when it is a story (``is_story``)."""
+    return JiraIssue.objects.filter(project=project, key=key).first() if is_story(project, key) else None
 
 
 def story_of(project: Project, key: str) -> str:
@@ -216,8 +234,7 @@ def read_live_plans(project: Project) -> dict:
     """Every story of the project not merged yet, its plan read again (the instances' sync, every 15 minutes): how the
     app learns a PR opened, a verdict, a merge done by hand."""
     read, failed = [], []
-    keys = set(JiraIssue.objects.filter(project=project, parent_key="", type__iexact=STORY_TYPE)
-               .values_list("key", flat=True))
+    keys = stories_among(project)
     done = set(Story.objects.filter(project=project, plan__state="merged").values_list("issue_key", flat=True))
     for key in sorted(keys - done):
         story = read_plan(project, key, by="sync")
@@ -268,8 +285,7 @@ def queue_action(project: Project, key: str, kind: str, target: str = "", *, by:
     """A step on story ``key`` asked for (Read again, Start), or :class:`StoryRefused`."""
     instance_guard.check(instance_guard.project_refusal(project))  # a cut pushes from the main checkout (JSW-29)
     if not is_story(project, key):
-        raise StoryRefused(f"{key} isn't a story here (a Jira Story with no parent, as the Jira sync last read it)",
-                           status=404)
+        raise StoryRefused(not_a_story(key), status=404)
     target = target or key
     if kind == "read":
         return _queue(project, key, "read", key, by=by)
@@ -703,4 +719,5 @@ def _request(project: Project, key: str) -> dict | None:
 
 def stories_of(project: Project, keys: list[str]) -> list[str]:
     """The stories among ``keys`` (a planned request's issues)."""
-    return [k for k in keys if is_story(project, k)]
+    found = stories_among(project, keys)
+    return [k for k in keys if k in found]
