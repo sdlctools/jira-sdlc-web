@@ -206,14 +206,48 @@ def test_an_ask_expires_in_time_and_with_its_run(project):
     run, token = _running(project)
     old = asks.file_ask(run, {"tool_name": "AskUserQuestion", "input": QUESTION})
     RunAsk.objects.filter(pk=old.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
-    assert not asks.run_waiting(run.pk)
+    assert not asks.paused(run.pk)  # the worker's step
     old.refresh_from_db()
     assert (old.status, old.decided_by) == ("expired", "timeout") and "assumed" in old.message
     live = asks.file_ask(run, {"tool_name": "WebFetch", "input": {}})
-    assert asks.run_waiting(run.pk)
+    assert asks.paused(run.pk) and asks.run_waiting(run.pk)
     cancel_run(run, by="s")
     live.refresh_from_db()
     assert (live.status, live.decided_by) == ("expired", "run cancelled")
+
+
+@pytest.mark.django_db
+def test_reads_leave_a_due_ask_pending_and_the_worker_or_the_sweep_expires_it(project, staff):
+    """JSW-68 (review 02, R-12): a GET only reads. An ask past ``expires_at`` stays pending whoever looks (the run's
+    pages, their stream, the permit server's poll); the worker's step expires it, and the liveness sweep for a worker
+    that stopped stepping."""
+    from core import liveness
+
+    run, token = _running(project)
+    Run.objects.filter(pk=run.pk).update(started=timezone.now(), heartbeat_at=timezone.now())
+    ask = asks.file_ask(run, {"tool_name": "AskUserQuestion", "input": QUESTION})
+    RunAsk.objects.filter(pk=ask.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+    for url in (f"/api/v1/runs/{run.pk}/", f"/api/v1/projects/app/setup/runs/{run.pk}/stream/"):  # detail, follow
+        r = staff.get(url)
+        assert r.status_code == 200, url
+        assert [a["status"] for a in r.json()["asks"]] == ["pending"], url
+    polled = APIClient().get(f"/api/v1/setup-runs/{run.pk}/asks/{ask.pk}/", HTTP_X_JSW_RUN_TOKEN=token)
+    assert polled.json()["status"] == "pending"
+    assert asks.run_waiting(run.pk)  # the pure read: waiting on a card
+    ask.refresh_from_db()
+    assert ask.status == "pending" and not Event.objects.filter(type="ask.answered").exists()
+    # The worker's step (``run_in_group``'s ``paused``, every heartbeat) expires it.
+    assert asks.paused(run.pk) is False
+    ask.refresh_from_db()
+    assert (ask.status, ask.decided_by) == ("expired", "timeout")
+    # A worker that stopped stepping: the sweep expires it within its minute, the run itself still beating.
+    other = asks.file_ask(run, {"tool_name": "WebFetch", "input": {}})
+    RunAsk.objects.filter(pk=other.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+    assert liveness.sweep(project).get("asks") == [other.pk]
+    other.refresh_from_db()
+    assert (other.status, other.decided_by) == ("expired", "timeout")
+    assert Run.objects.get(pk=run.pk).status == "running"
+    assert Event.objects.filter(type="ask.answered", payload__status="expired").count() == 2
 
 
 # --- end to end -----------------------------------------------------------------------------------

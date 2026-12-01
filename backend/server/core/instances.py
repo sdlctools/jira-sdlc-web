@@ -36,7 +36,11 @@ worktrees (before its transaction) leaves its row as the wipe made it, and no se
 After the rows, the sync reads ``repos.sh gate`` for the approved instances not known merged (``read_approved_gates``,
 JSW-27), so an issue merged by hand on GitHub shows merged without anyone opening its merge row. Then it checks every
 live issue worktree for merge conflicts (``core.conflicts.check_project``, JSW-32), each against its base and the
-others, reading the gate again where one conflicts with its base or is already paused.
+others, reading the gate again where one conflicts with its base or is already paused. Those two stay here (JSW-68):
+each reads external state (GitHub, the members' git) and records what it found, as the instance read does, at the
+sync's pace; a minute's sweep would call GitHub sixty times as often. What only moves the app's own rows on is the
+liveness sweep's, each minute: a resolution's review waiting to start (``resolutions.advance``), and a refresh request
+never run (``liveness.refresh_lost``).
 """
 
 from __future__ import annotations
@@ -45,7 +49,6 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
-from datetime import timedelta
 from pathlib import Path
 
 from django.conf import settings
@@ -63,8 +66,6 @@ DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 STATUS_TIMEOUT_S = 60
 SCRIPT_TIMEOUT_S = 30
 STATUS_TEXT_MAX = 4000
-# A refresh asked this long ago and still not done is taken as lost (Dagster down): ask again.
-REFRESH_STALE_AFTER = timedelta(minutes=10)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -323,10 +324,6 @@ def sync_project_instances(project: Project) -> dict:
     from .resources import sync_project_resources  # its check compares against every project's conf
 
     merge = check_project(project)
-    from .resolutions import advance
-
-    merge["resolutions"] = advance(project)  # a resolution's review that couldn't start yet, a lost run's (JSW-33)
-
     resources = sync_project_resources(project)
     if answered:
         with transaction.atomic():
@@ -375,8 +372,7 @@ def request_refresh(project: Project, *, by: str) -> bool:
 
 
 def refreshing(project: Project) -> bool:
-    """A refresh was asked for, hasn't been done since, and isn't lost."""
+    """A refresh was asked for and hasn't been done since. One never run is liveness's to give up
+    (``liveness.refresh_lost``, JSW-68): it drops the request, and a new one may be asked."""
     asked = project.instances_requested_at
-    if asked is None or (project.instances_synced_at is not None and project.instances_synced_at >= asked):
-        return False
-    return timezone.now() - asked < REFRESH_STALE_AFTER
+    return asked is not None and (project.instances_synced_at is None or project.instances_synced_at < asked)

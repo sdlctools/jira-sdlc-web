@@ -155,30 +155,46 @@ def credential_source_of(project: Project) -> dict | None:
     return credential_source(check.results) if check is not None else None
 
 
-def projects_using(name: str) -> list[dict]:
-    """The projects whose last check ran on ``name``; else, unchecked, whose team file names it."""
-    out = []
-    for project in Project.objects.order_by("slug"):
-        source = credential_source_of(project)
+def profile_uses() -> list[tuple[Project, str | None, str]]:
+    """Each project, the profile it uses and how that was seen: ``check`` (its last check's ``credentials`` row; a
+    check that read no profile is ``None``), else ``team-file`` (its team file's ``JST_CREDENTIALS``). Every project's
+    latest check is read in one query (JSW-68: a listing reads this once, not per profile and project)."""
+    from django.db.models import OuterRef, Subquery
+
+    from .statuscheck import credential_source
+
+    latest = StatusCheck.objects.filter(project=OuterRef("pk"), status="done").order_by("-created").values("pk")[:1]
+    projects = list(Project.objects.order_by("slug").annotate(latest_check=Subquery(latest)))
+    checks = StatusCheck.objects.in_bulk([p.latest_check for p in projects if p.latest_check is not None])
+    uses = []
+    for project in projects:
+        check = checks.get(project.latest_check)
+        source = credential_source(check.results) if check is not None else None
         if source is not None and source.get("source") in ("project", "profile", "error"):
-            if source.get("profile") == name:
-                out.append({"slug": project.slug, "name": project.name, "seen": "check"})
+            uses.append((project, source.get("profile"), "check"))
             continue
         team = jst_config.read_team_config(project.repo_path) if os.path.isdir(project.repo_path) else None
-        if team and team.get("JST_CREDENTIALS") == name:
-            out.append({"slug": project.slug, "name": project.name, "seen": "team-file"})
-    return out
+        uses.append((project, (team or {}).get("JST_CREDENTIALS"), "team-file"))
+    return uses
 
 
-def payload(name: str) -> dict:
-    return {**_state(name), "projects": projects_using(name)}
+def projects_using(name: str, uses: list | None = None) -> list[dict]:
+    """The projects whose last check ran on ``name``; else, unchecked, whose team file names it. ``uses``:
+    ``profile_uses()``, when the caller read it already."""
+    uses = profile_uses() if uses is None else uses
+    return [{"slug": project.slug, "name": project.name, "seen": seen} for project, used, seen in uses if used == name]
+
+
+def payload(name: str, uses: list | None = None) -> dict:
+    return {**_state(name), "projects": projects_using(name, uses)}
 
 
 def listing() -> dict:
+    uses = profile_uses()
     return {
         "folder": _tilde(profiles_dir()),
         "default": default_name(),
-        "profiles": [payload(n) for n in names()],
+        "profiles": [payload(n, uses) for n in names()],
         "keys": list(jst_config.CREDENTIAL_KEYS),
         "read_only": instance_guard.path_refusal(str(profiles_dir()), "credential profiles folder"),
     }

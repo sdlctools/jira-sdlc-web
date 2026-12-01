@@ -415,6 +415,22 @@ def test_each_merge_is_pinned_to_the_reviewed_head(project, gh):  # noqa: F811
 
 
 @pytest.mark.django_db
+def test_the_sweep_queues_a_waiting_resolution_review_each_minute_without_an_instance_sync(project, gh, monkeypatch):  # noqa: F811
+    """JSW-68 (I-13): a review that couldn't start (the worktree was busy) is queued by the liveness sweep's minute, with
+    no lost run found and no instance sync."""
+    from core import liveness
+
+    monkeypatch.setattr("core.instances.sync_project_instances", lambda _p: pytest.fail("no instance sync is needed"))
+    one = _row(project, "DEM-1")
+    res = Resolution.objects.create(project=project, instance=one, issue_key=one.issue_key,
+                                    worktree_path=one.worktree_path, status="reviewing", by="hand")
+    found = liveness.sweep(project)
+    assert "runs" not in found
+    res.refresh_from_db()
+    assert res.review_run is not None and res.review_run.note.startswith(resolutions.REVIEW_LINE)
+
+
+@pytest.mark.django_db
 def test_a_review_ending_on_a_resolution_already_ended_resumes_nothing(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")
     res = Resolution.objects.create(project=project, instance=one, issue_key=one.issue_key,

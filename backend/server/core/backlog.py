@@ -18,9 +18,10 @@ text is prefilled from them (``prefill``) → the items are ``in_request``. A dr
 stays a draft.
 
 **A request's run ends** (``run_ended``, from ``setup_runs.after_run`` once its keys are filtered, from a cancel or a
-run that broke; ``advance``, from the liveness sweep and every read, for a run that ended where nothing told the
-backlog). The request follows its run's revision chain, the newest run that revises it: an assigner that asked a
-question ends ``done`` with no Assignment report, and the human's reply is a revision. So:
+run that broke; ``advance``, from the liveness sweep each minute, for a run that ended where nothing told the
+backlog). Reads only read (JSW-68): a list or a request's detail shows a request planning until one of those moves
+it. The request follows its run's revision chain, the newest run that revises it: an assigner that asked a question
+ends ``done`` with no Assignment report, and the human's reply is a revision. So:
 
 | its newest run | the request |
 | -- | -- |
@@ -31,7 +32,7 @@ question ends ``done`` with no Assignment report, and the human's reply is a rev
 | ``failed`` / ``cancelled`` | ``failed`` with its error (or "cancelled"); the items ``triaged`` |
 
 A run that ended with its report moves its request only once its keys are filtered to the issues it created
-(``Run.keys_kept_at``, set by ``setup_runs.keep_made`` in ``after_run``): a read between the run's end and ``after_run``
+(``Run.keys_kept_at``, set by ``setup_runs.keep_made`` in ``after_run``): the sweep between the run's end and ``after_run``
 leaves the request planning. A run whose ``after_run`` never ran has its keys filtered by ``advance`` after
 ``KEYS_GRACE``. Each request moves once, under its row's lock (``_move``). ``stop`` ends a planning request whose assigner waits for a
 reply nobody will give: ``failed``, its items ``triaged``, and the run's question closed (``Run.reply_closed``: no reply
@@ -716,8 +717,8 @@ def _multi(value) -> list[str]:
 
 def list_items(project: Project, filters: dict | None = None) -> dict:
     """The project's items, newest first, filtered (``status``, ``urgency``, ``impact``, ``source``: one value or
-    several, comma-separated; ``q``: text in the title, what, why or by), and the counts per status."""
-    advance(project)
+    several, comma-separated; ``q``: text in the title, what, why or by), and the counts per status. A read: the
+    liveness sweep moves a request whose run ended unseen (``advance``)."""
     filters = filters or {}
     qs = project.backlog_items.select_related("project", "user").order_by("-created", "-pk")
     for field in ("status", "urgency", "impact", "source"):
@@ -734,14 +735,11 @@ def list_items(project: Project, filters: dict | None = None) -> dict:
 
 
 def list_requests(project: Project) -> dict:
-    advance(project)
+    """The project's requests, newest first (a read: ``advance`` is the liveness sweep's)."""
     reqs = project.backlog_requests.select_related("project", "run", "team").order_by("-created", "-pk")
     return {"requests": [request_payload(req) for req in reqs]}
 
 
 def read_request(req: BacklogRequest) -> dict:
-    """A request in full; a planning one whose run ended unseen moves first."""
-    if req.status == "planning":
-        _catch_up(req.pk)
-        req.refresh_from_db()
+    """A request in full, as it stands (a read: one whose run ended unseen is moved by the liveness sweep)."""
     return request_payload(req, detail=True)
