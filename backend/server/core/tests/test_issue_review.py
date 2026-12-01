@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 
 from core.adf_markdown import to_adf
 from core.issue_review import approval_of
-from core.models import Event, Run
+from core.models import Event, JiraIssue, Run
 from core.setup_runs import queue_executor
 from core.tests.test_agents import away, client, lead_for, token_for
 from core.tests.test_executor_runs import instance  # noqa: F401 - fixture
@@ -215,6 +215,17 @@ def test_approving_posts_the_marker_comment_once_and_reads_it_back(project, jira
     again = staff.post(URL + "approve/")
     assert again.status_code == 200 and again.json()["approval"] == approval
     assert len([c for c in jira.calls() if c["args"][:3] == ["issue", "comment", "add"]]) == 1
+
+
+@pytest.mark.django_db
+def test_an_epic_is_never_approved(project, jira, assigned, staff):  # noqa: F811
+    """JSW-96: an Epic groups work and has no branch: approving one is refused before Jira is asked."""
+    JiraIssue.objects.create(project=project, key="APP-12", summary="A topic", type="Epic")
+    got = staff.post(URL + "approve/")
+    assert (got.status_code, got.json()["reason"]) == (409, "epic")
+    assert "APP-12 is an Epic" in got.json()["error"]
+    assert [c for c in jira.calls() if c["args"][:3] == ["issue", "comment", "add"]] == []
+    assert not Event.objects.filter(type="issue.approved").exists()
 
 
 @pytest.mark.django_db

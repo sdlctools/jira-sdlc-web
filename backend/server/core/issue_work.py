@@ -170,7 +170,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     context = {"full_ids": {shown.pk} if shown is not None else set(), "_done_status": done_of}
     qa = qa_state(project, key, shown)
     from .issue_stages import stages  # it reads core.timeline, which reads this module
-    from .stories import is_story
+    from .stories import is_story, kind_of
 
     return {
         "key": key,
@@ -183,6 +183,8 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
                          .values("key", "summary", "status")),
         # JSW-73: it is a story (``stories.is_story``), whose page is /stories/<KEY>.
         "story": is_story(project, key),
+        # JSW-96: its Jira parent's kind ("epic", "story", "issue"; "" without a parent), the page its link opens.
+        "parent_kind": kind_of(project, issue.parent_key) if issue is not None and issue.parent_key else "",
         "instances": InstanceSerializer(instances, many=True, context=context).data,
         "shown": shown.pk if shown is not None else None,
         "runs": {"assigner": [payload(r) for r in assigner], **{k: [payload(r) for r in v] for k, v in by_kind.items()}},
@@ -225,6 +227,7 @@ def active_issues() -> dict:
         found[(op.instance.project_id, op.instance.issue_key)] = op.instance.project
 
     issues = {i.key: i for i in JiraIssue.objects.filter(key__in={key for _, key in found})}
+    kinds = _kinds(issues.values())
     done_of: dict = {}
     rows = []
     for (project_id, key), project in found.items():
@@ -241,6 +244,7 @@ def active_issues() -> dict:
             "summary": issue.summary if issue is not None else "",
             "project": {"slug": project.slug, "name": project.name, "jira_key": project.jira_key},
             "status": status,
+            "kind": kinds.get(issue.pk, "issue") if issue is not None else "issue",  # JSW-96: the page it opens
             "stack": {"n": own[0].n, "state": own[0].state} if own else None,
             "merge": conflict_summary(own[0]) if own else None,  # JSW-32: the pause and the pairwise warnings
             "latest_run": (_latest_brief(latest, asking=state["waiting_on"] == "ask") if latest is not None else None),
@@ -261,6 +265,12 @@ def active_issues() -> dict:
             "live_runs": Run.objects.filter(status__in=LIVE).count()}
 
 
+def _kinds(issues) -> dict[int, str]:
+    from .stories import kinds_of  # it reads this module
+
+    return kinds_of(issues)
+
+
 def _station_rows(done_of: dict) -> list[dict]:
     """Each station's issues in flight (JSW-46): one row per (station, issue), its latest copied run, read only."""
     from django.utils import timezone
@@ -268,6 +278,7 @@ def _station_rows(done_of: dict) -> list[dict]:
     now = timezone.now()
     groups = {k: v for k, v in station_copies.active_groups(now).items() if station_copies.in_flight(v, now)}
     issues = {i.key: i for i in JiraIssue.objects.filter(key__in={key for _, key in groups})}
+    kinds = _kinds(issues.values())
     briefs: dict[int, dict] = {}
     rows = []
     for (station_id, key), copies in groups.items():
@@ -284,7 +295,8 @@ def _station_rows(done_of: dict) -> list[dict]:
             "summary": issue.summary if issue is not None else "",
             "project": ({"slug": project.slug, "name": project.name, "jira_key": project.jira_key} if project is not None
                         else {"slug": latest.project_slug, "name": latest.project_slug, "jira_key": key.rsplit("-", 1)[0]}),
-            "status": status, "stack": None, "merge": None,
+            "status": status, "kind": kinds.get(issue.pk, "issue") if issue is not None else "issue",
+            "stack": None, "merge": None,
             "latest_run": station_copies.latest_brief(latest),
             "read_only": f"{brief['name']}'s work: act on it there",
             "group": "waiting" if state["waiting_on"] else "running" if state["running"] else "rest",

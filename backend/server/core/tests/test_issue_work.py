@@ -135,6 +135,11 @@ def test_the_active_page_groups_what_waits_on_you_first_then_what_runs(project, 
     assert rows["APP-2"]["stack"] == {"n": 7, "state": "stopped"} and rows["APP-6"]["stack"] is None
     assert rows["APP-1"]["project"] == {"slug": "app", "name": "App", "jira_key": "APP"}
     assert body["live"] is True
+    # JSW-96: each row's kind, the page its link opens; APP-3 is a story once it is a Story with a sub-task.
+    assert {r["kind"] for r in body["rows"]} == {"issue"}
+    JiraIssue.objects.filter(key="APP-3").update(type="Story")
+    JiraIssue.objects.create(project=project, key="APP-30", type="Subtask", parent_key="APP-3")
+    assert {r["key"]: r["kind"] for r in _get("/api/v1/active/").json()["rows"]}["APP-3"] == "story"
     assert git_calls == []  # the list reads no git
 
     # Merged since the approval: no longer waiting.
