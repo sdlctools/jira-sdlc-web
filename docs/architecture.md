@@ -395,7 +395,9 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   shell-quoted: a binary, too-large or symlink file keeps ours or theirs, `git checkout --ours|--theirs` then `git add`;
   a file deleted on one side is kept, `git add`, or deleted, `git rm`; a member pointer takes ours's or theirs's,
   `git update-index --cacheinfo 160000 <sha> <path>`, its member's checkout untouched). git's own reading (unmerged or
-  not) is what counts: the screen's Refresh reads it again. **Save the merge and push** commits each
+  not) is what counts: the screen's Refresh reads it again. The screen itself follows its instance's events and its
+  issue's `resolution.*` (JSW-67): a session started, pushed or abandoned elsewhere shows here, the files' drafts kept.
+  **Save the merge and push** commits each
   repo's merge (members first; its message names the user and the screen, says per file what was kept (ours, theirs,
   or an edit) for the resolution review, and carries no `Conflict-Resolved:`
   trailer, so `repos.sh resolutions` reads it as `by=hand`), runs `sync` again while a member conflicted (the next
