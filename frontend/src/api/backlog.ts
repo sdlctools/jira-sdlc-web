@@ -2,6 +2,7 @@
  * The backlog (JSW-35, `backend/server/core/backlog.py` and `backlog_views.py`): findings and requests, triaged and
  * combined into requests for the assigner. Shapes as the server's payloads (`item_payload`, `request_payload`).
  */
+import type { EpicRef } from "./epics";
 import { apiRequest } from "./client";
 import type { SetupRun } from "./setup";
 import type { TeamChange, TeamRef } from "./teams";
@@ -44,6 +45,8 @@ export type BacklogItem = {
   reject_reason: string;
   created: string;
   updated: string;
+  /** The epic it is on (JSW-76), or null. */
+  epic: EpicRef | null;
 };
 
 export type ItemBrief = { id: number; title: string; status: BacklogItemStatus };
@@ -81,6 +84,8 @@ export type BacklogRequest = {
   team_changes: TeamChange[];
   created: string;
   updated: string;
+  /** The epic it is on (JSW-76): its assigner files what it creates under it. */
+  epic: EpicRef | null;
 };
 
 export type BacklogRequestDetail = BacklogRequest & { run_detail: SetupRun | null; history: BacklogEvent[] };

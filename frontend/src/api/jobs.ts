@@ -4,6 +4,7 @@
  * `core/job_kinds.py`) or a **prompt** (its instruction kept with the job). Shapes as the server's (`jobs.payload`,
  * `jobs.detail`, `job_kinds.payload`).
  */
+import type { EpicRef } from "./epics";
 import { apiRequest } from "./client";
 import type { SetupRun } from "./setup";
 import type { TeamRef, TeamRole } from "./teams";
@@ -73,6 +74,8 @@ export type Job = {
   /** A node waits for the usage limit's reset. */
   paused: { window: string; resumes_at: string } | null;
   report: string | null;
+  /** The epic it is on (JSW-76), or null. */
+  epic: EpicRef | null;
 };
 
 export type JobDetail = Job & {

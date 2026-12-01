@@ -37,6 +37,12 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
   getRunStream: vi.fn(),
 }));
+vi.mock("../../api/epics", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/epics")>()),
+  listEpics: vi.fn(),
+  linkToEpic: vi.fn(),
+  unlinkFromEpic: vi.fn(),
+}));
 vi.mock("../../api/workspace", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/workspace")>()),
   getProject: vi.fn(),
@@ -44,6 +50,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
 }));
 import * as authApi from "../../api/auth";
 import * as backlogApi from "../../api/backlog";
+import * as epicsApi from "../../api/epics";
 import * as setupApi from "../../api/setup";
 import * as stationsApi from "../../api/stations";
 import type { Station } from "../../api/stations";
@@ -52,7 +59,7 @@ import * as workspace from "../../api/workspace";
 
 const PROJECT = { id: 1, slug: "cta", name: "Chess trainer", jira_key: "CTA", jira_url: "", repo_path: "/r", counts: {} } as unknown as Project;
 const item = (id: number, over: Partial<BacklogItem> = {}): BacklogItem => ({
-  id, project: "cta", title: `Finding ${id}`, what: "", why: "", urgency: "soon", impact: "medium", source: "session",
+  id, epic: null, project: "cta", title: `Finding ${id}`, what: "", why: "", urgency: "soon", impact: "medium", source: "session",
   by: "session 4", added_by_user: "", run: null, refs: [], status: "triaged", merged_into: null, request: null,
   issue_keys: [], issues: [], reject_reason: "", created: `2026-11-2${id}T10:00:00Z`, updated: "2026-11-28T10:00:00Z", ...over,
 });
@@ -71,7 +78,7 @@ afterEach(() => {
 });
 
 const REQUEST: BacklogRequestDetail = {
-  id: 9, project: "cta", title: "Queue fixes", text: "## Lost runs block the queue", text_max: 8000, status: "draft",
+  id: 9, epic: null, project: "cta", title: "Queue fixes", text: "## Lost runs block the queue", text_max: 8000, status: "draft",
   items: [{ id: 1, title: "Lost runs block the queue", status: "in_request", position: 0 }, { id: 3, title: "Finding 3", status: "in_request", position: 1 }],
   run: null, current_run: null, waiting_for_reply: false, issue_keys: [], issues: [], error: "", by: "s", team: null, team_changes: [],
   created: "2026-11-28T11:00:00Z", updated: "2026-11-28T11:00:00Z", run_detail: null, history: [],
@@ -87,6 +94,7 @@ const setUp = (who: "staff" | "member" | "anonymous") => {
   vi.mocked(backlogApi.getBacklogItem).mockImplementation((_slug, id) => Promise.resolve(detail(ITEMS.find((i) => i.id === id)!)));
   vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue(REQUEST);
   vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS);
+  vi.mocked(epicsApi.listEpics).mockResolvedValue({ epics: [], count: 0 });
   vi.mocked(stationsApi.getStations).mockResolvedValue({ stations: STATIONS, kinds: [], version: { api: 1, events: 1 } });
 };
 
@@ -147,6 +155,28 @@ describe("a project's backlog", () => {
     await waitFor(() => expect(backlogApi.triageBacklogItem).toHaveBeenCalledWith("cta", 2));
     await userEvent.click(within(opened).getByRole("tab", { name: "History" }));
     expect(await within(opened).findByText("Added")).toBeInTheDocument();
+  });
+
+  it("shows the item's epic, and lets staff move it to another or take it off (JSW-76)", async () => {
+    setUp("staff");
+    const onEpic = item(1, { epic: { key: "CTA-70", summary: "Queue" } });
+    vi.mocked(backlogApi.getBacklogItem).mockResolvedValue(detail(onEpic));
+    vi.mocked(epicsApi.listEpics).mockResolvedValue({ count: 2, epics: [
+      { key: "CTA-70", summary: "Queue" }, { key: "CTA-80", summary: "צוותים" }] as never });
+    vi.mocked(epicsApi.linkToEpic).mockResolvedValue({} as never);
+    vi.mocked(epicsApi.unlinkFromEpic).mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    renderApp("/projects/cta/backlog?item=1");
+    const field = await screen.findByTestId("backlog-item-epic");
+    expect(within(field).getByTestId("backlog-item-epic-link")).toHaveAttribute("href", "/epics/CTA-70");
+    await user.click(await within(field).findByRole("combobox", { name: "Move it to another epic" }));
+    await user.click(await screen.findByRole("option", { name: "CTA-80 צוותים" }));
+    await user.click(within(field).getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(epicsApi.linkToEpic).toHaveBeenCalledWith("CTA-80", "item", 1));
+    // The panel reads the item again after the move: take the button from the field as it is then.
+    await waitFor(() => expect(within(screen.getByTestId("backlog-item-epic")).getByRole("button", { name: "Take it off CTA-70" })).toBeEnabled());
+    await user.click(within(screen.getByTestId("backlog-item-epic")).getByRole("button", { name: "Take it off CTA-70" }));
+    await waitFor(() => expect(epicsApi.unlinkFromEpic).toHaveBeenCalledWith("CTA-70", "item", 1));
   });
 
   it("shows a member their own new item as editable, and the triage actions off", async () => {

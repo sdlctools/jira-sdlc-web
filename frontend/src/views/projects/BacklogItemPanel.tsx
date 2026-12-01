@@ -21,6 +21,7 @@ import { LoadingLine } from "../../design-system/components/states";
 import { MarkdownText } from "../../design-system/patterns/content";
 import { InspectorPanel } from "../../design-system/patterns/panels";
 import SignInHint from "../shared/SignInHint";
+import EpicField from "../shared/EpicField";
 import { useLoad } from "../shared/useLoad";
 import BacklogHistory from "./BacklogHistory";
 import BacklogItemDialog from "./BacklogItemDialog";
@@ -142,6 +143,8 @@ export default function BacklogItemPanel({ slug, id, items, staff, username, onC
         {(item.status === "merged" || item.status === "rejected") && button(t("backlog.actions.reopen"), () => void act(() => reopenBacklogItem(slug, item.id)), "reopen")}
       </Stack>
       <SignInHint text={t("backlog.signIn")} testId={`${testId}-sign-in-hint`} />
+      <EpicField slug={slug} kind="item" id={item.id} epic={item.epic} staff={staff}
+        onChanged={() => { setVersion((v) => v + 1); onChanged(); }} testId={`${testId}-epic`} />
       {item.issues.length > 0 && <PlannedIssues issues={item.issues} testId={`${testId}-issues`} />}
       {item.status === "merged" && item.merged_into_item !== null && (
         <Typography variant="body2" data-testid={`${testId}-merged-into`}>{t("backlog.mergedInto")} {itemLink(item.merged_into_item)}</Typography>
