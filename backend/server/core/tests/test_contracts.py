@@ -107,7 +107,9 @@ INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "120"}, 
 STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
 JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
-        "forbidden": (403, "forbidden")}
+        "forbidden": (403, "forbidden"),
+        # An issue's epic set or cleared (JSW-75): a write, nothing on stdout; both at once a usage error.
+        "epic-set": "", "epic-clear": "", "epic-both": (502, "jira")}
 STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile", "credentials-default": "profile",
                "credentials-missing-profile": "error", "credentials-partial": "error",
                "credentials-owner-mismatch": "error", "credentials-open-profile": "error",

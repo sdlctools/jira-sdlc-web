@@ -1,8 +1,8 @@
 """Stories (JSW-72, JSW-73): a story's page, its edges edited here, its features started as they become ready, its QA
 and its landing.
 
-A story is a Jira ``Story`` (no parent) whose features are its Sub-tasks (at least one: a Story with none is ordinary
-single-issue work, ``stories_among``), ordered by Jira's "Blocks" links ("B depends
+A story is a Jira ``Story`` (under an Epic or not: an Epic parent is its epic, JSW-75) whose features are its Sub-tasks
+(at least one: a Story with none is ordinary single-issue work, ``stories_among``), ordered by Jira's "Blocks" links ("B depends
 on A": A blocks B; the plugin's ``_shared/stories.md``). **The plugin computes everything about it** in ``repos.sh
 plan`` (readiness, each feature's state, the story's: ``parse_plan``), and cuts what is due with ``repos.sh cut``; the
 app reads the one and runs the other, never the graph's process itself (AGENTS.md: the plugin holds the process logic).
@@ -57,6 +57,7 @@ from .models import Instance, JiraIssue, Project, Run, Story, StoryAction
 FEATURE_STATES = ("blocked", "ready", "in-progress", "in-review", "approved", "merged", "unknown")
 STORY_STATES = ("collecting", "qa", "landing", "merged", "unknown")
 STORY_TYPE = "story"
+EPIC_TYPE = "epic"
 # A feature a new dependency may still go onto: its branch isn't cut yet.
 NOT_STARTED = ("blocked", "ready")
 PLAN_TIMEOUT_S = 240
@@ -140,12 +141,18 @@ def repos(project: Project, *args: str, timeout: int) -> tuple[int | None, str, 
 
 
 def stories_among(project: Project | int, keys=None) -> set[str]:
-    """The stories among ``keys`` (every issue of the project when None): a Jira Story with no parent that has at least
-    one sub-task (a feature) in the read model. The one place this rule lives: everything asks ``is_story`` or this.
+    """The stories among ``keys`` (every issue of the project when None): a Jira Story that has at least one sub-task
+    (a feature) in the read model. The one place this rule lives: everything asks ``is_story``, ``story_of`` or this.
 
     A Story with no sub-tasks is an ordinary single-issue piece of work (JSW-52…65 were planned so), never a story:
-    the QA gate holds it like a Task, it has no plan to read and no story page."""
-    typed = JiraIssue.objects.filter(project=project, parent_key="", type__iexact=STORY_TYPE)
+    the QA gate holds it like a Task, it has no plan to read and no story page.
+
+    **An Epic parent is never a story** (JSW-75): a Story, Task or Bug filed under an Epic has the epic as its Jira
+    parent, which is its epic, never its story or its PR base. So a Story under an Epic is still a story, and a Task
+    under one is single-issue work (``story_of`` is "": an Epic isn't a Story). Only a Story's own parent rules it out,
+    a sub-task Jira would never type Story."""
+    every_story = JiraIssue.objects.filter(project=project, type__iexact=STORY_TYPE)
+    typed = every_story.exclude(parent_key__in=every_story.values("key"))
     if keys is not None:
         typed = typed.filter(key__in=list(keys))
     candidates = set(typed.values_list("key", flat=True))
@@ -160,7 +167,7 @@ def is_story(project: Project, key: str) -> bool:
 
 
 def not_a_story(key: str) -> str:
-    return f"{key} isn't a story here (a Jira Story with no parent and with sub-tasks, as the Jira sync last read it)"
+    return f"{key} isn't a story here (a Jira Story with sub-tasks, as the Jira sync last read it)"
 
 
 def story_issue(project: Project, key: str) -> JiraIssue | None:
@@ -168,9 +175,19 @@ def story_issue(project: Project, key: str) -> JiraIssue | None:
     return JiraIssue.objects.filter(project=project, key=key).first() if is_story(project, key) else None
 
 
-def story_of(project: Project, key: str) -> str:
-    """The story ``key`` is a feature of ("" when it isn't one)."""
+def parent_of(project: Project, key: str) -> str:
+    """``key``'s parent as a sub-task has one (its story's, or an older multistep parent's): "" when it has none, or
+    when the parent is an Epic, which is the issue's epic, never its story or its PR base (JSW-75). What an issue's
+    parent means anywhere in the app goes through here or ``story_of``, never ``parent_key`` read raw."""
     parent = JiraIssue.objects.filter(project=project, key=key).values_list("parent_key", flat=True).first()
+    if not parent or JiraIssue.objects.filter(project=project, key=parent, type__iexact=EPIC_TYPE).exists():
+        return ""
+    return parent
+
+
+def story_of(project: Project, key: str) -> str:
+    """The story ``key`` is a feature of ("" when it isn't one: no parent, an Epic's, ``stories_among``)."""
+    parent = parent_of(project, key)
     return parent if parent and is_story(project, parent) else ""
 
 

@@ -31,7 +31,7 @@ from __future__ import annotations
 from django.db import transaction
 
 from .events import emit
-from .models import BacklogRequest, JiraIssue, Project, Team, WorkerProfile
+from .models import BacklogRequest, Project, Team, WorkerProfile
 
 ROLES = Team.ROLES
 BUILTIN_NAME = "built-in"
@@ -246,12 +246,14 @@ def change_request_team(req: BacklogRequest, team: Team | None, *, by: str) -> B
 
 def request_of(project: Project, key: str) -> BacklogRequest | None:
     """The request (planning or planned) whose issues include ``key``, or its parent's: the newest such. Filtered here
-    rather than with ``issue_keys__contains``, which SQLite (the tests') lacks."""
+    rather than with ``issue_keys__contains``, which SQLite (the tests') lacks. An Epic parent doesn't count (JSW-75):
+    an epic holds the work of several requests."""
     if not key:
         return None
+    from .stories import parent_of
+
     keys = {key}
-    parent = JiraIssue.objects.filter(project=project, key=key).values_list("parent_key", flat=True).first()
-    if parent:
+    if parent := parent_of(project, key):
         keys.add(parent)
     for req in (project.backlog_requests.filter(status__in=LIVE_REQUEST).select_related("team", "run")
                 .order_by("-created", "-pk")):
