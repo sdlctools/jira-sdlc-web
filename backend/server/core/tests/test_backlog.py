@@ -435,8 +435,9 @@ def test_a_planned_item_shows_its_issues_jira_status_from_the_read_model(project
     setup_runs.run_setup(req.run.pk)
     JiraIssue.objects.create(project=project, key="APP-12", summary="Blunder filter", status="In Progress")
     shown = staff.get(f"{ITEMS}{items[0].pk}/").json()
-    assert shown["issues"][0] == {"key": "APP-12", "summary": "Blunder filter", "status": "In Progress", "known": True}
-    assert shown["issues"][1] == {"key": "APP-13", "summary": "", "status": "", "known": False}
+    assert shown["issues"][0] == {"key": "APP-12", "summary": "Blunder filter", "status": "In Progress", "known": True,
+                                  "story": False}
+    assert shown["issues"][1] == {"key": "APP-13", "summary": "", "status": "", "known": False, "story": False}
     JiraIssue.objects.filter(key="APP-12").update(status="Done")
     assert staff.get(f"{ITEMS}{items[0].pk}/").json()["issues"][0]["status"] == "Done"
     assert "Done" not in json.dumps(list(BacklogItem.objects.values()), default=str)  # nothing on the item stores it

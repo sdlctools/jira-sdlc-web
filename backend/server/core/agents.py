@@ -84,11 +84,13 @@ AWAY_BOXES = {
     "approve": ("Approve an issue", "approve an issue"),
     "answer": ("Answer question cards", "answer a run's question card as the lead"),
     "permission": ("Answer permission cards", "answer a permission card"),
+    # JSW-73: a story's one landing into its base (the ``land-story`` scope, ``core.stories``).
+    "land-story": ("Land a story", "land a story into development"),
 }
 # The riskiest: a permission card lets a run's tool call through.
 AWAY_RISKY = ("permission",)
 # Part of the list's design with nothing to gate yet: shown, never settable.
-AWAY_LATER = {"land-story": ("Land a story", "land a story into development (when stories exist)")}
+AWAY_LATER: dict[str, tuple[str, str]] = {}
 PAST_LEADS = 50
 
 

@@ -10,8 +10,11 @@ whether their branch is behind the new base, with a refresh by an executor run.
 run (JSW-25: its PRs were merged by hand on GitHub, or by an earlier landing), and only while the worktree's latest
 reviewer run is approved
 (``Run.outcome``) and no executor run came after it (it may have pushed code the reviewer didn't see),
-no skill run or wipe holds the worktree, no landing of the issue is live, and the issue has no sub-tasks
-(multistep landings aren't designed yet; the sub-tasks are read from the Jira read model, ``JiraIssue``).
+no skill run or wipe holds the worktree, no landing of the issue is live, and the issue has no sub-tasks unless it is a
+story (JSW-73: a Jira Story lands once, from its own worktree, its features having landed into its branch; another
+issue with sub-tasks, an old multistep parent, isn't landed from the app; the sub-tasks are read from the Jira read
+model, ``JiraIssue``). A story's feature lands as any issue: ``repos.sh gate`` reads its base, the story's branch, from
+its worktree's ``parentbranch``.
 ``land`` checks all of it again when the landing starts, so a refresh while it was queued is caught too.
 
 **Run** (``run_landing``, the ``landing`` job). What to merge is the plugin's decision, not ours: each
@@ -50,7 +53,8 @@ path (``SENSITIVE``: ``.jst/``, ``stack``, ``stack.d/``, ``.github/workflows/``,
 --json files``), and its size as GitHub shows it (additions, deletions, files), information only.
 
 **Behind its base** (``behind``): another worktree of the project whose branch (its root, or a member
-checked out on a branch) doesn't contain the latest landed tip of that repo, read locally with
+checked out on a branch) doesn't contain the latest landed tip of that repo on its own base (``base_of``: a story's
+feature's base is the story's branch, JSW-73), read locally with
 ``git merge-base --is-ancestor`` (an unknown commit is behind too: the branch never fetched it).
 
 **What runs, and with what.** ``gh.sh`` (the project's PAT per request, JST-331) and ``repos.sh`` run
@@ -298,7 +302,11 @@ def refusal(instance: Instance) -> str:
     if instance.ops.filter(action="wipe", status__in=LIVE).exists():
         return "a wipe of this worktree is under way"
     if JiraIssue.objects.filter(project=instance.project, parent_key=instance.issue_key).exists():
-        return f"{instance.issue_key} has sub-tasks: landing a multistep issue from the app isn't designed yet"
+        from .stories import is_story
+
+        if not is_story(instance.project, instance.issue_key):  # a story lands once, from its own worktree (JSW-73)
+            return (f"{instance.issue_key} has sub-tasks but isn't a story: landing a multistep issue from the app "
+                    "isn't designed (a story is a Jira Story whose features are its sub-tasks)")
     if reason := paused(instance):  # before the verdict: an approval doesn't make a conflicting branch mergeable
         return reason
     latest = latest_worktree_run(instance)
@@ -704,6 +712,13 @@ def run_landing(landing_id: int) -> dict:
         row.save()
         summary = {"key": row.issue_key, "status": row.status, "error": row.error, "merged": row.merged}
         emit("landing.paused" if held else "landing.finished", row, summary)
+    if row.merged:  # a feature landed into its story's branch, or the story into its base: the plan moved (JSW-73)
+        from .stories import moved
+
+        try:
+            moved(row.project, row.issue_key, by=f"landing {row.pk}")
+        except Exception:  # noqa: BLE001 - the landing has ended; the next sync reads the plan anyway
+            pass
     return {"landing": row.pk, **summary}
 
 
@@ -845,13 +860,31 @@ def merge_check(instance: Instance) -> dict:
 
 
 def latest_tips(project) -> dict[str, dict]:
-    """Per repo, the tip its latest landing left (``{repo: {sha, base, key}}``)."""
+    """Per repo and base, the tip its latest landing left (``{"<repo> <base>": {repo, sha, base, key}}``): a story's
+    features land into its branch (JSW-73), the rest into the base branch, and a worktree is behind only its own base's
+    tips (``_behind``)."""
     tips: dict[str, dict] = {}
     for key, landed in project.landings.filter(status="done").order_by("-finished").values_list("issue_key", "tips"):
         for tip in landed or []:
             if isinstance(tip, dict) and tip.get("repo") and SHA_RE.match(str(tip.get("sha") or "")):
-                tips.setdefault(tip["repo"], {**tip, "key": key})
+                tips.setdefault(f"{tip['repo']} {tip.get('base') or ''}", {**tip, "key": key})
     return tips
+
+
+ISSUE_BRANCH_RE = re.compile(r"^(feature|hotfix)/[A-Za-z][A-Za-z0-9]*-[0-9]+(-|$)")
+
+
+def base_of(instance: Instance) -> str:
+    """The worktree branch's base as the plugin recorded it (``branch.<b>.parentbranch``, the root's): a story's branch
+    for its feature (``repos.sh cut``), else the base branch, or "" when none is recorded."""
+    out = safe_git(instance.worktree_path, "config", f"branch.{instance.branch}.parentbranch")
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def same_base(tip_base: str, base: str) -> bool:
+    """A tip landed on ``tip_base`` counts for a worktree based on ``base``: the same branch, or (no base recorded) any
+    base that isn't an issue branch (a story's)."""
+    return tip_base == base if base else not ISSUE_BRANCH_RE.match(tip_base or "")
 
 
 def _own_repo(path: str) -> bool:
@@ -958,12 +991,12 @@ def _behind_key(instance: Instance, tips: dict[str, dict]) -> tuple | None:
     """What ``behind``'s answer depends on, read without git: the landed tips, the worktree's HEAD and each tip's
     member's, and ``checked_at`` (a Refresh, the instances' sync, moves it). None when a HEAD can't be read so."""
     heads = []
-    for repo in sorted(tips):
+    for repo in sorted({tip.get("repo", ".") for tip in tips.values()}):
         state = head_state(instance.worktree_path if repo == "." else os.path.join(instance.worktree_path, repo))
         if state is None:
             return None
         heads.append((repo, state))
-    landed = tuple(sorted((repo, tip["sha"], tip["key"], tip["base"]) for repo, tip in tips.items()))
+    landed = tuple(sorted((where, tip["sha"], tip["key"], tip["base"]) for where, tip in tips.items()))
     return instance.worktree_path, instance.issue_key, instance.checked_at, landed, tuple(heads)
 
 
@@ -994,8 +1027,10 @@ def behind(instance: Instance, tips: dict[str, dict] | None = None, landed: set[
 
 def _behind(instance: Instance, tips: dict[str, dict]) -> list[dict]:
     found = []
-    for repo, tip in tips.items():
-        if tip["key"] == instance.issue_key:
+    base = base_of(instance) if instance.branch else ""
+    for tip in tips.values():
+        repo = tip.get("repo", ".")
+        if tip["key"] == instance.issue_key or not same_base(tip.get("base", ""), base):
             continue
         path = instance.worktree_path if repo == "." else os.path.join(instance.worktree_path, repo)
         if repo != "." and not (os.path.isdir(path) and _own_repo(path)):

@@ -432,18 +432,24 @@ class ResourcesView(CsrfErrorMixin, APIView):
 
 
 class IssueMergeView(CsrfErrorMixin, APIView):
-    """Merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/`` ``{instance?}``."""
+    """Merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/`` ``{instance?}``. For a story
+    (JSW-73) it lands the story into its base from its own worktree: the "Land into development" button (a staff
+    session's landing), an agent's under the ``land-story`` scope and the project's setting."""
 
     authentication_classes = AUTH
 
     def post(self, request, key):
-        if (refused := actor_allows(request, "merge", key)) is not None:
+        from .stories import is_story
+
+        project = project_of(key)
+        # A story's landing into its base (JSW-73) is the land-story scope: the lead's own away box, not the merge one.
+        scope = "land-story" if project is not None and is_story(project, key) else "merge"
+        if (refused := actor_allows(request, scope, key)) is not None:
             return refused
         body = request.data if isinstance(request.data, dict) else {}
         raw = body.get("instance")
         if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
             return Response({"error": "instance must be an instance id"}, status=400)
-        project = project_of(key)
         if project is None:
             return Response({"error": f"nothing here names {key}"}, status=404)
         try:

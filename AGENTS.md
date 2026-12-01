@@ -85,8 +85,8 @@ human's **Plan it** on the tab. **The output is a contract** (sessions parse it;
 
 - an item (`add`, `show`, `edit`, `triage`, `merge`, `reject`, `reopen`): `id, project, title, what, why, urgency,
   impact, source, by, added_by_user, run, refs, status, merged_into, request, issue_keys, issues, reject_reason,
-  idea, created, updated, merged_into_item, merged_items, requests, history`; `issues` is `[{key, summary, status, known}]`,
-  the planned issues as the Jira read model has them now; `history` is `[{id, type, payload, created}]`, its events.
+  idea, created, updated, merged_into_item, merged_items, requests, history`; `issues` is `[{key, summary, status, known, story}]`,
+  the planned issues as the Jira read model has them now (`story`: a story, a parentless Jira Story with sub-tasks, its page `/stories/<KEY>`, JSW-73); `history` is `[{id, type, payload, created}]`, its events.
 - `list`: `{items: [the item's fields up to updated], counts: {new, triaged, in_request, planned, merged, rejected}}`.
 - a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run,
   waiting_for_reply, issue_keys, issues, error, by, created, updated, team, team_changes, run_detail, history`; `items`

@@ -17,6 +17,7 @@ scopes allow**, and an issue-scoped action only on its lane's issues (no lane = 
 | ``command`` | an instance's start, stop and teardown (not wipe) | yes |
 | ``plan`` | the backlog's triage and requests, the ideas' writes (JSW-52: add, edit, status, promote, ask and withdraw a question), an issue's review edits, the assigner and its question cards: **the lead conversation's only** | the review's |
 | ``merge`` | merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/``, under the project's setting; the Merge button's landing stays the user's | yes |
+| ``land-story`` (needs ``merge``) | land a story into its base (JSW-73, ``core.stories``): ``POST issues/<STORY>/merge/``, under the project's setting, as a merge by policy | yes |
 
 **The lead conversation shares the seat with the user** (JSW-55, ``core.agents``): the one live lead conversation
 plans (``plan``) with nothing to take, and the user is never refused while it is live. The seat's exclusivity only
@@ -37,6 +38,7 @@ One rule per box, each refusal naming the box:
 | box | the action asked here | without the box, the lead |
 | -- | -- | -- |
 | Merge by policy | ``merge`` (then the project's setting and ``core.merge_policy``'s conditions decide, as for any agent) | is refused, whatever the project's setting |
+| Land a story | ``land-story``: a story's landing into its base (JSW-73), then the setting and the conditions, as a merge | is refused, whatever the project's setting (the Merge box doesn't cover a story) |
 | Done | ``done`` | needs the user's ``done`` grant for the issue, as any agent |
 | Wipe | ``wipe`` | needs the user's ``wipe`` grant for the issue, as any agent |
 | Approve an issue | ``approve`` | is refused: the user's |
@@ -79,6 +81,9 @@ SCOPES = ("read", "run", "answer", "sync", "command", "plan", "merge")
 GRANTED = {"done": "", "wipe": "command"}
 # Recording the user's own words (``relayed: true``): the scope it needs.
 RELAYED = {"relay": "answer"}
+# An action that needs another scope (JSW-73): landing a story into its base needs ``merge``, and for the lead its own
+# away box (``land-story``), not the merge box.
+NEEDS = {**RELAYED, "land-story": "merge"}
 # The user's, whatever an agent's scopes: what each refusal says the agent can't do. ``approve`` and ``permission``
 # are the live lead's too, under its away box (``agents.AWAY_BOXES``); the rest are never grantable.
 USER_ONLY = {
@@ -261,7 +266,7 @@ def _lead_refusal(session: AgentSession) -> str:
 
 def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, str]:
     """``(why not, the away box that let it through)``: at most one of the two is set."""
-    if scope not in SCOPES and scope not in GRANTED and scope not in USER_ONLY and scope not in RELAYED:
+    if scope not in SCOPES and scope not in GRANTED and scope not in USER_ONLY and scope not in NEEDS:
         raise ValueError(f"unknown scope {scope}")
     if actor.kind == "none":
         return "staff session required", ""
@@ -303,14 +308,14 @@ def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, s
             title = agents.AWAY_BOXES[scope][0]
             return f"{needs}, or away mode's \"{title}\" box in force (the user's, in the Lead view)", ""
         return "", scope
-    needed = RELAYED.get(scope, scope)
+    needed = NEEDS.get(scope, scope)
     if needed not in session.scopes:
         return f"{session.label} has no {needed} scope", ""
     if scope == "plan":
         if not lead:
             return f"{session.label} is a {session.role}: plan is the lead conversation's", ""
         return _lead_refusal(session), ""
-    if lead and scope in agents.AWAY_BOXES:  # merge, and a question card answered as the lead
+    if lead and scope in agents.AWAY_BOXES:  # merge, land-story, and a question card answered as the lead
         if reason := _lead_refusal(session) or agents.away_refusal(session, scope):
             return reason, ""
         return "", scope

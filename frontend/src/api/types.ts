@@ -366,6 +366,8 @@ export type IssueWork = {
   done_status: string;
   done: boolean;
   subtasks: { key: string; summary: string; status: string }[];
+  /** JSW-73: the issue is a story (a parentless Jira Story with features), whose page is /stories/<KEY>. */
+  story: boolean;
   /** The live one first, then the wiped and gone ones (JSW-26), each newest first. */
   instances: IssueInstance[];
   /** The instance the Stack and Landing tabs show (the newest, or the one asked for); null without one. */

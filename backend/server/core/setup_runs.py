@@ -976,10 +976,16 @@ def after_run(run: Run) -> None:
         from .resolutions import run_ended
 
         _best_effort(run, "resolutions.run_ended", run_ended, run)
+        from .stories import run_ended as story_run_ended  # its story's plan moved; a story's QA goes on (JSW-73)
+
+        _best_effort(run, "stories.run_ended", story_run_ended, run)
     elif run.kind == "assigner":  # with its kept keys: the backlog request it plans moves on (JSW-35)
         from .backlog import run_ended
 
         _best_effort(run, "backlog.run_ended", run_ended, run)
+        from .stories import assigner_ended  # a story it made gets its plan read (JSW-73)
+
+        _best_effort(run, "stories.assigner_ended", assigner_ended, run)
 
 
 def _show_hook_urls(run: Run) -> None:

@@ -9,7 +9,7 @@ evidence, and holds the reviewer and an agent's merge on it when the project req
 | line | where | read here |
 | -- | -- | -- |
 | ``QA plan: <path from the worktree root>`` / ``QA: none, because <reason>`` | the executor's run report, a line of its own | ``plan_line`` |
-| ``plan=``, ``evidence=``, ``previous=``, ``since=`` | the QA run's note, one ``key=value`` a line | ``note_for``, ``setup_runs.prompt`` |
+| ``plan=``, ``issue=``, ``evidence=``, ``previous=``, ``since=`` | the QA run's note, one ``key=value`` a line (``issue=``: a story's QA run, the feature whose plan it follows, JSW-73) | ``note_for``, ``stories.qa_note``, ``setup_runs.prompt`` |
 | ``QA PASSED <n>/<n>``, ``QA FAILED <f>/<n>: …``, ``QA INCOMPLETE <d>/<n>: …``, ``QA NOT NEEDED: …`` | the QA run's last line | ``marker_of`` |
 | ``qa-report=<absolute path to report.md>`` | the reviewer run's note, when a report covers the head under review | ``report_line`` |
 
@@ -222,12 +222,25 @@ def latest_executor(instance: Instance) -> Run | None:
 def note_for(instance: Instance, *, plan: str = "") -> str:
     """A QA run's note (``evidence=`` is added to its prompt, from its own folder): ``plan=`` (else the latest
     executor's), and for a rerun ``previous=`` and ``since=``: the previous QA run's evidence and the head it checked."""
+    issue = ""
     if not plan:
-        latest = latest_executor(instance)
-        plan = (latest.qa or {}).get("plan", "") if latest is not None else ""
+        from .stories import is_story, next_qa
+
+        if is_story(instance.project, instance.issue_key):  # the story's next feature plan, and whose (JSW-73)
+            issue, plan = next_qa(instance, again=True) or ("", "")
+        else:
+            latest = latest_executor(instance)
+            plan = (latest.qa or {}).get("plan", "") if latest is not None else ""
     lines = [f"plan={plan}"] if plan else []
-    previous = (instance.own_runs().filter(kind="qa", status="done").exclude(heads={}).order_by("-created", "-pk")
-                .first())
+    if issue:
+        lines.append(f"issue={issue}")
+    done = instance.own_runs().filter(kind="qa", status="done").exclude(heads={}).order_by("-created", "-pk")
+    if issue:  # a story's: the previous run of the same feature's plan
+        from .stories import plan_of
+
+        previous = next((r for r in done[:50] if plan_of(r) == plan), None)
+    else:
+        previous = done.first()
     if previous is not None and (evidence_dir(previous) / REPORT).is_file():
         since = previous.heads.get(plan_repo(plan, previous.heads))
         if since:
@@ -307,6 +320,10 @@ def clearance(instance: Instance, heads: dict) -> str:
     ``qa_not_needed``, or the executor said ``QA: none`` for them."""
     from .setup_runs import LIVE
 
+    from .stories import story_clearance
+
+    if (story := story_clearance(instance, heads)) is not None:  # a story's worktree: each feature's plan (JSW-73)
+        return story
     if not heads:
         return "the branch's heads can't be read, so no QA result can be matched to them"
     runs = instance.own_runs().filter(kind="qa").order_by("-created", "-pk")

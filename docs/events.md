@@ -170,6 +170,12 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | `landing.resumed` | Landing | `key`, `by` (the new landing's id), `resolution` |
 | `landing.finished` | Landing | `key`, `status`, `error`, `merged` (the PRs it merged); `lost: true` when liveness finished it |
 | `landing.cancelled` | Landing | `key`, `by`; `resolution` when a merge by policy paused on a conflict isn't carried on (`by` is `resolution`) |
+| `story.plan` | Story | JSW-73: a read of `repos.sh plan` moved what it reads: `key` (the story), `state` (`collecting` / `qa` / `landing` / `merged` / `unknown`), `features` (`{key: state}`), `branch`, `exit`, `error` (why the read gave no plan, `""` when it did), `by` (what read it: `sync`, a step's asker, `run N`, `landing N`) |
+| `story.edge_added` | Story | `key` (the story), `feature`, `depends_on` (feature depends on depends_on: Jira's "Blocks" link, written by the app), `by` |
+| `story.edge_removed` | Story | `key`, `feature`, `depends_on`, `by` |
+| `story_action.queued` | StoryAction | `key` (the story), `kind` (`read` / `start` / `cut`), `target` (a start's feature, else the story), `by` |
+| `story_action.started` | StoryAction | `key`, `kind`, `target` |
+| `story_action.finished` | StoryAction | `key`, `kind`, `target`, `status`, `error`, `run` (a start's executor run, a cut's QA run, or null); `lost: true` when liveness finished it, `copied: true` from a copied database |
 | `resolution.started` | Resolution | `key`, `by`; `run`, `grant`, `sensitive` (the agent's), `screen: true` (the merge screen's), `again` (a review asked again) |
 | `resolution.pushed` | Resolution | `key`, `by`, `commits` (each repo's commit) |
 | `resolution.reviewing` | Resolution | `key`, `run` (the resolution review) |

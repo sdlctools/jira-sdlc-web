@@ -444,12 +444,11 @@ def test_only_staff_set_away_mode_and_each_switch_is_an_event(staff):  # noqa: F
     view = staff.get(LEAD).json()
     assert [(b["box"], b["available"], b["risky"]) for b in view["boxes"]] == [
         ("merge", True, False), ("done", True, False), ("wipe", True, False), ("approve", True, False),
-        ("answer", True, False), ("permission", True, True), ("land-story", False, False)]
+        ("answer", True, False), ("permission", True, True), ("land-story", True, False)]  # JSW-73: settable now
     assert view["lead"]["away"] == {"on": False, "until": None, "ended": False, "in_force": [], "set_by": "",
                                     "set_at": None, "boxes": dict.fromkeys(agents.AWAY_BOXES, False)}
     for body, reason in (({"on": "yes"}, "on must be"), ({"boxes": "merge"}, "boxes must be"),
                          ({"boxes": ["settings"]}, "unknown box settings"),
-                         ({"boxes": ["land-story"]}, "can't be granted yet"),
                          ({"on": True, "until": "soon"}, "ISO 8601"),
                          ({"on": True, "until": "2020-01-01T00:00:00Z"}, "in the past")):
         r = staff.put(AWAY, body, format="json")

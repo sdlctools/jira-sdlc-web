@@ -416,8 +416,8 @@ def test_an_issue_with_sub_tasks_isnt_merged_from_the_app(project, gh, staff):  
     one = _row(project, "DEM-1")
     _approve(one)  # the reviewer's M-ALL-APPROVED verdict starts APPROVED too
     JiraIssue.objects.create(project=project, key="DEM-9", type="Sub-task", parent_key="DEM-1")
-    with pytest.raises(LandingRefused, match="DEM-1 has sub-tasks: landing a multistep issue from the app isn't "
-                                             "designed yet"):
+    with pytest.raises(LandingRefused, match="DEM-1 has sub-tasks but isn't a story: landing a multistep issue from "
+                                             "the app isn't designed"):
         queue_landing(one, by="s")
     refused = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/landings/", {}, format="json")
     assert refused.status_code == 409 and "has sub-tasks" in refused.json()["error"]

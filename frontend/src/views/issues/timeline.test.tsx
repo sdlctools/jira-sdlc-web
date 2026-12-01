@@ -34,7 +34,7 @@ const PROJECT = {
 
 const WORK = {
   key: "JSW-44", read_only: "", project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "" },
-  issue: null, done_status: "Done", done: false, subtasks: [], instances: [], shown: null,
+  issue: null, done_status: "Done", done: false, subtasks: [], story: false, instances: [], shown: null,
   runs: { assigner: [], executor: [], reviewer: [] }, landings: [], conversations: [], where: { branch: "", worktree: "" },
   prs: [], cost: { usd: null, measured: 0, runs: 0 }, live: "", waiting_on: "", running: false, station_runs: [],
 } as IssueWork;

@@ -17,7 +17,8 @@ export type Source = (typeof SOURCES)[number];
 export type RequestStatus = "draft" | "planning" | "planned" | "failed" | "discarded";
 
 /** A planned issue as the Jira read model has it now (`known`: the sync has seen it). */
-export type PlannedIssue = { key: string; summary: string; status: string; known: boolean };
+/** `story` (JSW-73): a Jira Story, planned with its features: its page is `/stories/<key>`. */
+export type PlannedIssue = { key: string; summary: string; status: string; known: boolean; story?: boolean };
 
 export type BacklogEvent = { id: number; type: string; payload: Record<string, unknown>; created: string };
 

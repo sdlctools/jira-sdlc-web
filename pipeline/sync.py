@@ -10,7 +10,7 @@ fails at the end if any project failed, so the Dagster UI shows it.
 | ``sync_jira`` | every 15 min | issues updated since the last sync (``core.jira_sync``) |
 | ``sync_jira_full`` | 03:30 daily | every issue; drops what Jira no longer has |
 | ``sync_conversations`` | every 15 min | new or grown Claude Code transcripts (``core.conversation_sync``), then the Muse Code store (``core.muse_sync``) |
-| ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``); beside it, the hub's stations checked (``core.stations.check_all``, JSW-45) |
+| ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``), then each story's plan not merged yet (``core.stories.read_live_plans``, JSW-73); beside it, the hub's stations checked (``core.stations.check_all``, JSW-45) |
 | ``liveness`` | every minute, skipped while one is still in progress | away grants past their end switched off (``core.agents.expire_away``); then per project the lost runs, ops, checks and actions finished (``core.liveness.sweep``): work that died is cleaned up without anything new being queued, and what only moves on each minute moves (asks past their time, a lost refresh request, resolutions, backlog requests, jobs; JSW-68: never on a read) |
 
 The liveness sweep is one of a kind like the syncs (``pipeline/dagster.yaml``), outside the skill
@@ -90,6 +90,16 @@ def sync_instances_all(context: OpExecutionContext) -> dict:
 
 
 @op
+def read_stories_all(context: OpExecutionContext, _instances: dict) -> dict:
+    """After the instances: every story not merged yet gets its plan read again (JSW-73, ``core.stories``): a PR
+    opened, a verdict, a merge done by hand show on its page within the sync's period."""
+    django_env.setup()
+    from core.stories import read_live_plans
+
+    return _each_project(context, read_live_plans, (OSError,))
+
+
+@op
 def check_stations_all(context: OpExecutionContext) -> dict:
     """The hub's stations (JSW-45): each one's handshake, health, token expiry and live runs, recorded on its row."""
     django_env.setup()
@@ -132,7 +142,7 @@ def sync_conversations():
 
 @job(tags={"jsw/kind": "sync-instances"})
 def sync_instances():
-    sync_instances_all()
+    read_stories_all(sync_instances_all())
     check_stations_all()
 
 
