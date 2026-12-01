@@ -284,6 +284,11 @@ class JiraIssue(models.Model):
     assignee = models.CharField(max_length=200, blank=True)
     priority = models.CharField(max_length=60, blank=True)
     parent_key = models.CharField(max_length=40, blank=True)
+    # Jira's "Blocks" links (JSW-73): a story's "depends on" edges between its features. ``blocks``: the issues that
+    # depend on this one; ``blocked_by``: the ones it depends on. Sorted keys, as the sync (or an edge edited in the
+    # app) last read them.
+    blocks = models.JSONField(default=list, blank=True)
+    blocked_by = models.JSONField(default=list, blank=True)
     # As Jira wrote them.
     created = models.CharField(max_length=40, blank=True)
     updated = models.CharField(max_length=40, blank=True)
@@ -883,6 +888,66 @@ class Job(models.Model):
 
     def __str__(self):
         return f"{self.project.slug} job {self.pk} {self.skill or 'prompt'} {self.state}"
+
+
+class Story(models.Model):
+    """A story's plan as the plugin last computed it (JSW-73, ``core.stories``): ``repos.sh plan <KEY>``'s answer, parsed
+    (``stories.parse_plan``), kept where it is read anyway (a sync, a step, Read again), never on a page's GET (it calls
+    Jira and GitHub). A cache of the plugin's answer, as ``Instance.gate_*`` is of the gate's: no state of its own."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="stories")
+    issue_key = models.CharField(max_length=40, unique=True, help_text="the story's key")
+    plan = models.JSONField(default=dict, blank=True, help_text="parse_plan's answer: story, branch, features, state, …")
+    plan_exit = models.IntegerField(null=True, blank=True, help_text="repos.sh plan's exit code (4: a line is unknown)")
+    plan_error = models.TextField(blank=True, help_text="why the last read gave no plan ('' when it did)")
+    plan_read_at = models.DateTimeField(null=True, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["project", "issue_key"]
+
+    def __str__(self):
+        return self.issue_key
+
+
+class StoryAction(models.Model):
+    """One step on a story the app takes (JSW-73, ``core.stories``), run by Dagster (the ``story_action`` job):
+
+    - ``read``: ``repos.sh plan`` read again (Read again, an edge edited, a landing into the story's branch);
+    - ``start``: a ready feature's branch and worktree (``repos.sh cut <FEATURE>``), its instance read, and its executor
+      run queued there (``run``);
+    - ``cut``: the story's own worktree once every feature merged (``repos.sh cut <STORY>``), its instance read, and the
+      story's QA queued there when the project's QA setting is on.
+
+    ``issue_key`` is the story's, ``target`` the feature's (a start) or the story's. ``results`` says what happened,
+    step by step. Liveness's rule applies (JSW-19)."""
+
+    KINDS = [("read", "read the plan again"), ("start", "start a ready feature"), ("cut", "the story's worktree")]
+    STATUSES = StatusCheck.STATUSES
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="story_actions")
+    issue_key = models.CharField(max_length=40, help_text="the story's key")
+    kind = models.CharField(max_length=10, choices=KINDS)
+    target = models.CharField(max_length=40, help_text="a start's feature; the story's key otherwise")
+    status = models.CharField(max_length=20, choices=STATUSES, default="queued")
+    requested_by = models.CharField(max_length=40, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True, help_text="running: its last heartbeat (JSW-19)")
+    dagster_seen_at = models.DateTimeField(
+        null=True, blank=True, help_text="queued: when the sensor last found Dagster holding its run (JSW-19)")
+    results = models.JSONField(default=dict, blank=True)
+    run = models.ForeignKey("Run", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                            help_text="a start's executor run, a cut's QA run: what it queued")
+    error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["project", "-created", "-pk"]
+        indexes = [models.Index(fields=["status"]), models.Index(fields=["issue_key"])]
+
+    def __str__(self):
+        return f"{self.issue_key} {self.kind} {self.target} {self.status}"
 
 
 class Landing(models.Model):

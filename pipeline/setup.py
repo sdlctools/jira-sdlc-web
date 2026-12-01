@@ -12,6 +12,7 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 | ``instance_op`` | a queued ``InstanceOp`` | start, stop, tear down or wipe an instance (``core.instance_ops.run_op``): ``./stack <action> --instance N`` |
 | ``sync_instances_project`` | a refresh asked from the Instances tab (``Project.instances_requested_at``) | git, then the project's instances (``core.instances``) |
 | ``landing`` | a queued ``Landing`` | merge an approved issue's PR(s), then (member repos) the reviewer's landing PR (``core.landing.run_landing``): one per project at a time, in queue order |
+| ``story_action`` | a queued ``StoryAction`` (JSW-73) | a step on a story (``core.stories.run_action``): read its plan again, start a ready feature (``repos.sh cut``, its executor run), or cut the story's own worktree and queue its QA; one at a time on the station |
 | ``setup_run`` | a queued ``Run`` | a plugin skill run headless: ``jst-survey`` or ``jst-stack`` in the main checkout, ``jira-task-executor`` in an issue's worktree (``core.setup_runs.run_setup``): minutes to hours, and an ask holds it while the human answers (up to ``JSW_ASK_TIMEOUT_S``, an hour) |
 
 **Side by side** (``dagster.yaml``, JSW-18): skill runs and instance ops don't queue behind one
@@ -56,6 +57,7 @@ INSTANCE_OP_KEY = "instance-op-"
 STATUSCHECK_KEY = "statuscheck-"
 SETUP_ACTION_KEY = "setup-action-"
 LANDING_KEY = "landing-"
+STORY_ACTION_KEY = "story-action-"
 # A run Dagster holds whose op may not have claimed its row yet.
 HELD = [DagsterRunStatus.NOT_STARTED, DagsterRunStatus.QUEUED, DagsterRunStatus.STARTING, DagsterRunStatus.STARTED]
 
@@ -101,6 +103,16 @@ def sync_one_project(context: OpExecutionContext) -> dict:
 def run_setup_action(context: OpExecutionContext) -> dict:
     django_env.setup()
     from core.setup_actions import run_action
+
+    result = run_action(context.op_config["action_id"])
+    context.log.info(str(result))
+    return result
+
+
+@op(config_schema={"action_id": int})
+def run_story_action(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.stories import run_action
 
     result = run_action(context.op_config["action_id"])
     context.log.info(str(result))
@@ -216,6 +228,11 @@ def setup_action():
     run_setup_action()
 
 
+@job(tags={"jsw/kind": "story-action"})
+def story_action():
+    run_story_action()
+
+
 @job(tags={"jsw/kind": "statuscheck"})
 def statuscheck():
     run_statuscheck()
@@ -226,14 +243,15 @@ def sync_project():
     sync_one_project()
 
 
-@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run, sync_instances_project, instance_op, landing], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
+@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run, sync_instances_project, instance_op, landing,
+              story_action], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
 def setup_queue(context: SensorEvaluationContext):
     django_env.setup()
     from django.db import close_old_connections
     from django.db.models import F, Q
 
-    from core import instance_ops, landing as landings, liveness, setup_runs
-    from core.models import InstanceOp, Landing, Project, SetupAction, Run, StatusCheck
+    from core import instance_ops, landing as landings, liveness, setup_runs, stories
+    from core.models import InstanceOp, Landing, Project, SetupAction, Run, StatusCheck, StoryAction
 
     close_old_connections()
     try:
@@ -243,6 +261,7 @@ def setup_queue(context: SensorEvaluationContext):
         liveness.note_held(StatusCheck, held_ids(context.instance, "statuscheck", STATUSCHECK_KEY))
         liveness.note_held(SetupAction, held_ids(context.instance, "setup_action", SETUP_ACTION_KEY))
         landings.note_held(held_ids(context.instance, "landing", LANDING_KEY))
+        stories.note_held(held_ids(context.instance, "story_action", STORY_ACTION_KEY))
         for check_id in StatusCheck.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
             yield RunRequest(
                 run_key=f"{STATUSCHECK_KEY}{check_id}", job_name="statuscheck",
@@ -252,6 +271,11 @@ def setup_queue(context: SensorEvaluationContext):
             yield RunRequest(
                 run_key=f"{SETUP_ACTION_KEY}{action_id}", job_name="setup_action",
                 run_config={"ops": {"run_setup_action": {"config": {"action_id": action_id}}}},
+            )
+        for action_id in StoryAction.objects.filter(status="queued").order_by("id").values_list("id", flat=True):
+            yield RunRequest(
+                run_key=f"{STORY_ACTION_KEY}{action_id}", job_name="story_action",
+                run_config={"ops": {"run_story_action": {"config": {"action_id": action_id}}}},
             )
         # A resume after the usage limit's reset waits for it (JSW-47): never requested before its not-before time.
         from django.utils import timezone

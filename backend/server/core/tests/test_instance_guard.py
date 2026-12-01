@@ -529,6 +529,11 @@ GUARDED = {
     ("post", "ProjectViewSet.instance_runs"): ("projects/demo/instances/{other}/runs/", {"kind": "executor"}),
     ("post", "ProjectViewSet.instance_landings"): ("projects/demo/instances/{other}/landings/", {}),
     ("post", "IssueMergeView.post"): ("issues/DEM-2/merge/", {}),  # merge by policy (JSW-44): queues a landing
+    # A story's steps (JSW-73): a cut pushes from the project's checkout, an edge writes Jira.
+    ("post", "StoryReadView.post"): ("stories/DEM-2/read/", {}),
+    ("post", "StoryEdgesView.post"): ("stories/DEM-2/edges/", {"feature": "DEM-3", "depends_on": "DEM-1"}),
+    ("post", "StoryStartView.post"): ("stories/DEM-2/features/DEM-3/start/", {}),
+    ("post", "StoryCutView.post"): ("stories/DEM-2/cut/", {}),
     ("post", "ProjectViewSet.instance_conflicts_refresh"): ("projects/demo/instances/{other}/conflicts/refresh/", {}),
     ("post", "ProjectViewSet.instance_resolution"): ("projects/demo/instances/{other}/resolution/", {"action": "agent"}),
     ("post", "ProjectViewSet.instance_merge_screen"): ("projects/demo/instances/{other}/merge-screen/", {"action": "open"}),

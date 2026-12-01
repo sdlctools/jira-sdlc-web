@@ -1,7 +1,7 @@
-"""Liveness (JSW-19): one rule for work that died, for the five lifecycles Dagster runs.
+"""Liveness (JSW-19): one rule for work that died, for the six lifecycles Dagster runs.
 
-``Run`` (a skill run), ``InstanceOp``, ``StatusCheck``, ``SetupAction`` and ``Landing`` (JSW-21) are rows a Dagster run
-claims (``queued`` → ``running``) and finishes. When that run dies (the worker killed, Dagster
+``Run`` (a skill run), ``InstanceOp``, ``StatusCheck``, ``SetupAction``, ``Landing`` (JSW-21) and ``StoryAction``
+(JSW-73) are rows a Dagster run claims (``queued`` → ``running``) and finishes. When that run dies (the worker killed, Dagster
 restarted, the machine rebooted) the row would stay live for good: a run's ``claude -p`` lives on
 in its own process group, can still commit and push, keeps its asks pending and blocks the
 worktree; a lost op disables every button of its instance. This module notices, by one rule:
@@ -54,7 +54,7 @@ from django.utils import timezone
 
 from . import asks, worker_proc
 from .events import emit
-from .models import InstanceOp, Landing, Project, Run, SetupAction, StatusCheck
+from .models import InstanceOp, Landing, Project, Run, SetupAction, StatusCheck, StoryAction
 
 HEARTBEAT_S = 10
 QUEUED_LOST_AFTER = timedelta(minutes=10)
@@ -217,11 +217,13 @@ FINISH = {
     StatusCheck: _finish_simple(StatusCheck, "statuscheck.finished", lambda check: {}),
     SetupAction: _finish_simple(SetupAction, "setup_action.finished", lambda action: {"kind": action.kind}),
     Landing: _finish_simple(Landing, "landing.finished", lambda landing: {"key": landing.issue_key}),
+    StoryAction: _finish_simple(StoryAction, "story_action.finished",
+                                lambda action: {"key": action.issue_key, "kind": action.kind, "target": action.target}),
 }
 
 
 def expire(rows) -> dict[int, str]:
-    """Finish every lost row of ``rows`` (a queryset of one of the five models); ``{pk: reason}``.
+    """Finish every lost row of ``rows`` (a queryset of one of the six models); ``{pk: reason}``.
 
     Each row is locked and judged again before it is touched, so a queue function and the sweep
     racing on one row finish it once."""
@@ -245,7 +247,8 @@ COPIED_LIVE = "copied from the main database while live, not run in this instanc
 # still to be failed. Only a fresh copy has it (never the main database), and fail_copied_live drops it.
 COPIED_MARKER = "jsw_copied_live_todo"
 FINISHED_EVENT = {InstanceOp: "instance_op.finished", StatusCheck: "statuscheck.finished",
-                  SetupAction: "setup_action.finished", Landing: "landing.finished"}
+                  SetupAction: "setup_action.finished", Landing: "landing.finished",
+                  StoryAction: "story_action.finished"}
 
 
 class NotACopy(Exception):
@@ -273,7 +276,7 @@ def fail_copied_live() -> dict[str, int]:
             if COPIED_MARKER not in connection.introspection.table_names(cursor):
                 raise NotACopy("this database isn't an instance's fresh copy of the main one: nothing changed")
             cursor.execute(f'DROP TABLE "{COPIED_MARKER}"')  # first: a concurrent call waits on it, then fails
-        for model in (Run, InstanceOp, StatusCheck, SetupAction, Landing):
+        for model in (Run, InstanceOp, StatusCheck, SetupAction, Landing, StoryAction):
             rows = list(model.objects.select_for_update().filter(status__in=LIVE))
             for row in rows:
                 row.status, row.finished, row.error = "failed", now, COPIED_LIVE
@@ -319,7 +322,7 @@ def _give_up_refresh(project: Project) -> str:
 
 
 def sweep(project: Project) -> dict:
-    """Every lost row of ``project``'s five lifecycles finished (the ``liveness`` job, per project), then what moves on
+    """Every lost row of ``project``'s six lifecycles finished (the ``liveness`` job, per project), then what moves on
     each minute (JSW-68: here, never on a read).
 
     A lost op may have left its instance other than the row says (a start that got halfway): the
@@ -332,6 +335,7 @@ def sweep(project: Project) -> dict:
         "checks": expire(project.status_checks.all()),
         "actions": expire(project.setup_actions.all()),
         "landings": expire(project.landings.all()),
+        "story_actions": expire(project.story_actions.all()),  # JSW-73
         # An ask past its time whose worker didn't expire it (it stopped stepping): its run still told within the minute.
         "asks": asks.expire_due_in(project),
     }

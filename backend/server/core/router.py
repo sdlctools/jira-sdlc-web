@@ -16,6 +16,7 @@ from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
 from .station_views import StationCheckView, StationRepairView, StationsView, StationView
 from .stream_views import EventsStream, RunDetail, RunStream
+from .story_views import StoryCutView, StoryEdgesView, StoryReadView, StoryStartView, StoryView
 from .views import (
     ActiveView,
     CommitViewSet,
@@ -44,6 +45,11 @@ urlpatterns = [
     path("issues/<str:key>/work/", IssueWorkView.as_view(), name="issue-work"),
     path("issues/<str:key>/merge/", IssueMergeView.as_view(), name="issue-merge"),
     path("issues/<str:key>/timeline/", IssueTimelineView.as_view(), name="issue-timeline"),
+    path("stories/<str:key>/", StoryView.as_view(), name="story"),  # JSW-73
+    path("stories/<str:key>/read/", StoryReadView.as_view(), name="story-read"),
+    path("stories/<str:key>/edges/", StoryEdgesView.as_view(), name="story-edges"),
+    path("stories/<str:key>/cut/", StoryCutView.as_view(), name="story-cut"),
+    path("stories/<str:key>/features/<str:feature>/start/", StoryStartView.as_view(), name="story-start"),
     path("resources/", ResourcesView.as_view(), name="resources"),
     path("ideas/questions/", IdeaQuestionsView.as_view(), name="idea-questions"),  # JSW-52
     path("profiles/", ProfilesView.as_view(), name="profiles"),

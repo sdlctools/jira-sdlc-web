@@ -10,6 +10,7 @@ key), ``allow`` or deny, who set it and when, and an optional expiry.
 | ``done``, ``wipe`` | an agent may mark the issue Done, or wipe its instance (JSW-41, ``core.actors``): never standing | yes |
 | ``merge`` | merge by policy into the base (JSW-44, ``core.merge_policy``): an allow's ``value`` is when an agent may | yes |
 | ``qa`` | the project's QA (JSW-51, ``core.qa``): an allow's ``value`` is ``reported`` or ``required``; a deny, or none, is off | yes |
+| ``start-features`` | a story's ready features start without the Start button (JSW-73, ``core.stories.after_plan``): each plan read that finds one ``ready`` cuts it and queues its executor; set on the story (an issue grant) or the project | yes |
 | ``answer-recommended`` | A0's later scope (``backlog/agent-interface.md``) | not yet |
 
 **Merge by policy** (``merge``, JSW-44) is the one scope with a choice, the project's setting on the Setup tab beside the
@@ -38,8 +39,8 @@ from .events import emit
 from .models import Grant, Project
 
 # Every scope the model knows; only SETTABLE ones can be set today. A new scope is a new value here, never a migration.
-SCOPES = ("resolve-conflicts", "answer-recommended", "merge", "done", "wipe", "qa")
-SETTABLE = ("resolve-conflicts", "done", "wipe", "merge", "qa")
+SCOPES = ("resolve-conflicts", "answer-recommended", "merge", "done", "wipe", "qa", "start-features")
+SETTABLE = ("resolve-conflicts", "done", "wipe", "merge", "qa", "start-features")
 # What a ``merge`` allow allows (``Grant.value``); a deny, or no grant, is "you merge".
 MERGE_POLICIES = ("approved-green", "approved")
 # The scopes with a choice, and what an allow of each takes (``Grant.value``): QA's is JSW-51's (``core.qa.MODES``).

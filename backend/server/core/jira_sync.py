@@ -10,6 +10,10 @@ changelog`` per issue for its status transitions.
   (JQL dates are in the Jira user's time zone), upserted with their changelogs.
 - **Full**: every issue; an issue Jira no longer returns is deleted here too.
 
+Each issue's **"Blocks" links** (JSW-73) come with it (``issuelinks``): a story's "depends on" edges between its
+features, kept as ``blocks`` (the issues that depend on it) and ``blocked_by`` (the ones it depends on). Other link
+types are left out, as the plugin's ``jira.sh issue link list`` leaves them (``contracts/jira-links.txt``).
+
 Jira is read outside any transaction; the rows change in one.
 """
 
@@ -26,7 +30,8 @@ from . import worker_proc
 from .events import emit
 from .models import JiraIssue, JiraStatusChange, Project
 
-FIELDS = "summary,status,assignee,priority,issuetype,created,updated,parent"
+FIELDS = "summary,status,assignee,priority,issuetype,created,updated,parent,issuelinks"
+BLOCKS = "Blocks"
 PAGE_SIZE = 100
 TIMEOUT_S = 60
 OVERLAP = timedelta(days=1)
@@ -99,6 +104,20 @@ def _name(value) -> str:
     return (value or {}).get("name") or "" if isinstance(value, dict) else ""
 
 
+def blocks_links(fields: dict) -> tuple[list[str], list[str]]:
+    """``(blocks, blocked_by)`` from an issue's ``issuelinks``, each sorted: an outward "Blocks" link names an issue this
+    one blocks, an inward one an issue that blocks it (as ``jira.sh issue link list`` reads them)."""
+    blocks, blocked_by = set(), set()
+    for link in fields.get("issuelinks") or []:
+        if not isinstance(link, dict) or (link.get("type") or {}).get("name") != BLOCKS:
+            continue
+        if key := (link.get("outwardIssue") or {}).get("key"):
+            blocks.add(key)
+        if key := (link.get("inwardIssue") or {}).get("key"):
+            blocked_by.add(key)
+    return sorted(blocks), sorted(blocked_by)
+
+
 def sync_project_jira(project: Project, *, full: bool = False) -> dict:
     if not project.jira_key:
         raise JiraError("the project has no Jira key")
@@ -115,6 +134,7 @@ def sync_project_jira(project: Project, *, full: bool = False) -> dict:
         seen = set()
         for i in found:
             f = i.get("fields") or {}
+            blocks, blocked_by = blocks_links(f)
             issue, _ = JiraIssue.objects.update_or_create(
                 key=i["key"],
                 defaults={
@@ -125,6 +145,8 @@ def sync_project_jira(project: Project, *, full: bool = False) -> dict:
                     "assignee": (f.get("assignee") or {}).get("displayName") or "",
                     "priority": _name(f.get("priority")),
                     "parent_key": (f.get("parent") or {}).get("key") or "",
+                    "blocks": blocks,
+                    "blocked_by": blocked_by,
                     "created": f.get("created") or "",
                     "updated": f.get("updated") or "",
                 },

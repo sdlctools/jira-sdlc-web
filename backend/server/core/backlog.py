@@ -641,12 +641,15 @@ def stop(req: BacklogRequest, *, by: str) -> BacklogRequest:
 
 
 def issues(project_id: int, keys: list[str]) -> list[dict]:
-    """The planned issues as the Jira read model has them now (derived on read, never stored on the item)."""
+    """The planned issues as the Jira read model has them now (derived on read, never stored on the item); ``story``:
+    the issue is a story (JSW-73: a Jira Story with no parent), whose page is ``/stories/<KEY>``."""
     if not keys:
         return []
     found = {i.key: i for i in JiraIssue.objects.filter(project_id=project_id, key__in=keys)}
     return [{"key": key, "summary": found[key].summary if key in found else "",
-             "status": found[key].status if key in found else "", "known": key in found} for key in keys]
+             "status": found[key].status if key in found else "", "known": key in found,
+             "story": key in found and not found[key].parent_key and found[key].type.casefold() == "story"}
+            for key in keys]
 
 
 def history(subject) -> list[dict]:
