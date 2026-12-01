@@ -13,8 +13,9 @@ out here.
 **The grammar is the plugin's** (``statuscheck.sh``'s ``cfg``, ``jira.sh``'s ``_cfg``): a line
 ``NAME = value``, spaces optional around ``=``, the value everything after it with surrounding
 whitespace dropped, the **last** matching line winning; ``PROJECT_KEY`` is also spelled
-``PROJECT-KEY``. Values are never quoted here: ``gh.sh`` strips one pair of quotes, ``jira.sh``
-doesn't. A write changes the last matching line's value in place (keeping its spelling and its
+``PROJECT-KEY``. Values are never quoted here; the plugin's reader takes one matching pair of
+surrounding quotes off every value (JSW-71), as ``_unquoted`` does. A credential key in the team
+file is refused by the plugin, never used (JSW-71). A write changes the last matching line's value in place (keeping its spelling and its
 spacing), drops earlier duplicates, and appends a key the file doesn't have; every other line,
 comments included, stays as it was.
 
@@ -330,6 +331,44 @@ def local_template() -> str | None:
         return None
 
 
+def _commented_re(key: str) -> re.Pattern:
+    return re.compile(rf"^\s*#\s*(?:{_name_pattern(key)})\s*=\s*(.*?)\s*$")
+
+
+def template_placeholder(template: str, key: str) -> str | None:
+    """A key's placeholder in the template: its ``KEY=`` line, else its commented ``# KEY=`` line (JSW-71).
+
+    The template ships the credential group commented out, so a project made from it runs on its profile;
+    a local env still holding one of those placeholders (from an older template, or uncommented) reads
+    ``placeholder``, not ``set``.
+    """
+    value = get_value(template, key)
+    if value is not None:
+        return value
+    pattern, found = _commented_re(key), None
+    for line in template.splitlines():
+        m = pattern.match(line)
+        if m:
+            found = m.group(1)
+    return found
+
+
+def _uncommented(text: str, keys) -> str:
+    """``text`` with each key's last commented ``# KEY=`` line made a ``KEY=`` line, when no line sets it.
+
+    Only for a file just made from the template: a key written there takes the place its comments explain.
+    """
+    lines = text.splitlines()
+    for key in keys:
+        if get_value(text, key) is not None:
+            continue
+        pattern = _commented_re(key)
+        hits = [i for i, line in enumerate(lines) if pattern.match(line)]
+        if hits:
+            lines[hits[-1]] = f"{key}="
+    return "\n".join(lines) + "\n" if lines else ""
+
+
 def _git_ok(repo: str, *args: str) -> bool:
     return safe_git(repo, *args).returncode == 0
 
@@ -356,7 +395,7 @@ def local_env_state(repo: str) -> dict:
     group = 0
     for key in LOCAL_KEYS:
         value = get_value(text, key) if text is not None else None
-        placeholder = get_value(template, key)
+        placeholder = template_placeholder(template, key)
         if not value or not _unquoted(value):
             state = "unset"
         elif placeholder is not None and _unquoted(value) == _unquoted(placeholder):
@@ -435,8 +474,11 @@ def write_local_env(repo: str, updates: dict[str, str]) -> list[str]:
     if text is None:
         text = local_template() or ""
         if not any(k in CREDENTIAL_KEYS for k in updates):
-            # Not the credentials (a profile has them): the template's placeholders would make this file their source.
+            # Not the credentials (a profile has them): a template's placeholders would make this file their source.
+            # The plugin's ships them commented out (JSW-71); an older one set them.
             text = set_values(text, {k: None for k in CREDENTIAL_KEYS})
+        else:
+            text = _uncommented(text, updates)
     new_text = set_values(text, dict(updates))
     _write_atomic(path, new_text, 0o600)
     return sorted(updates)
