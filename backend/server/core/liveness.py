@@ -49,7 +49,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from . import asks, worker_proc
@@ -93,10 +93,25 @@ def note_held(model, pks: list[int]) -> int:
 
 def beat(model, pk: int):
     """The heartbeat of a running row: records it; False once the row is no longer running (it was
-    cancelled, or found lost)."""
+    cancelled, or found lost). A beat that can't be written raises: its worker carries on (JSW-70,
+    ``worker_proc.run_in_group``), and the next beat connects again (``reconnect_if_broken``)."""
     def beat_now() -> bool:
+        reconnect_if_broken()
         return model.objects.filter(pk=pk, status="running").update(heartbeat_at=timezone.now()) == 1
     return beat_now
+
+
+def reconnect_if_broken() -> None:
+    """A worker holds its database connection for as long as its row lives; after a database error (Postgres
+    restarted) Django leaves the connection broken until a request starts or ends, and a worker has no request. Here,
+    outside a transaction, one an error broke is closed, so the next query connects again (JSW-70, R-1); one the error
+    left usable is kept, as Django's own ``close_if_unusable_or_obsolete`` would."""
+    if not connection.errors_occurred or connection.in_atomic_block:
+        return
+    if connection.is_usable():
+        connection.errors_occurred = False
+    else:
+        connection.close()
 
 
 def _quiet(row, now):

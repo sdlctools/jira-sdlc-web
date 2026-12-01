@@ -243,6 +243,12 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`pipeline/dead_runs.py`, JSW-27), unless their worker still lives, so no one-at-a-time kind (the sweep itself)
   queues behind one for good. An instance's copied database has the main app's live work failed at its first start,
   "copied from the main database while live" (`liveness.fail_copied_live`, JSW-27), never found lost later.
+  The worker never decides "lost" on its own (JSW-70): a heartbeat, `on_start` or `paused` callback that raises (the
+  database restarting) is logged and the process carries on (`worker_proc.run_in_group`); only a falsy heartbeat (the
+  row no longer runs) stops it, and the next beat reconnects a connection the error broke (`liveness.reconnect_if_broken`).
+  A run's end phase beats between its reads of the stream, so a slow end isn't a gone process; its read back
+  (`setup_runs.after_run`) logs a step that raises anything and still runs the rest (QA queued, resolution or backlog
+  request moved on).
 - **A read only reads** (JSW-68): a GET never moves state; it moves in the worker, the liveness sweep (each minute) or a
   sensor, so it doesn't change by who happens to look, race the sweep, or hide where it moves. Where each moves: a run's
   ask past its time expires on its worker's heartbeat step (`asks.paused`), else on the sweep (`asks.expire_due_in`);

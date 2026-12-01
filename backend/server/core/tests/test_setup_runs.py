@@ -2,7 +2,8 @@
 
 A fake ``claude`` (a script on ``JSW_CLAUDE_BIN``) stands in for the CLI: it records its argv and
 stdin, prints a stream-json transcript and ends as told (``FAKE_CLAUDE`` = ``ok`` / ``hang`` /
-``fail`` / ``not_written``; ``FAKE_RESULT``: its final message's last lines, whatever the mode).
+``fail`` / ``not_written``; ``FAKE_RESULT``: its final message's last lines, whatever the mode; ``FAKE_SLEEP``: seconds
+it works before its result).
 """
 
 import json
@@ -52,6 +53,7 @@ if mode == "hang":
     time.sleep(120)
 if mode == "fail":
     print("boom", file=sys.stderr); sys.exit(3)
+time.sleep(float(os.environ.get("FAKE_SLEEP") or 0))  # a run that works a while: its worker beats meanwhile
 last = os.environ.get("FAKE_RESULT") or ("STACK DOC NOT WRITTEN: no confirmed .jst/STACK.md" if mode == "not_written"
         else "Builds on https://github.com/o/r/pull/3.\nPR: https://github.com/o/r/pull/9 (In Review)" if mode == "executor"
         else "Nothing to move to Done: the PR was rejected." if mode == "reviewer"
