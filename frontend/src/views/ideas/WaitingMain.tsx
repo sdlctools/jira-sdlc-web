@@ -46,10 +46,10 @@ export default function WaitingMain() {
   const [kept, setKept] = useState<WaitingQuestion[] | null>(null);
   if (loaded.data !== undefined && kept !== loaded.data.questions) setKept(loaded.data.questions);
   const reload = () => setVersion((v) => v + 1);
-  useEventRefresh(ofFamilies(["idea."]), reload, { active: false, fallbackMs: 60_000 });
+  useEventRefresh(ofFamilies(["idea."]), reload);
   const [jobsVersion, setJobsVersion] = useState(0);
   const plans = useLoad(() => listJobsIn(["plan_ready"]), `waiting-jobs:${jobsVersion}`);
-  useEventRefresh(ofFamilies(["job."]), () => setJobsVersion((v) => v + 1), { active: false, fallbackMs: 60_000 });
+  useEventRefresh(ofFamilies(["job."]), () => setJobsVersion((v) => v + 1));
   const questions = loaded.data?.questions ?? kept;
   const plansWaiting = (plans.data?.jobs.length ?? 0) > 0;
 

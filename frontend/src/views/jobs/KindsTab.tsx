@@ -58,7 +58,7 @@ export default function KindsTab() {
   const [kept, setKept] = useState<JobKinds | null>(null);
   if (loaded.data !== undefined && loaded.data !== kept) setKept(loaded.data);
   const data = loaded.data ?? kept;
-  useEventRefresh(ofFamilies(["job_kind."]), () => setVersion((v) => v + 1), { active: false, fallbackMs: 60_000 });
+  useEventRefresh(ofFamilies(["job_kind."]), () => setVersion((v) => v + 1));
   const teams = useLoad(() => getTeams(), "teams");
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [removing, setRemoving] = useState<JobKind | null>(null);

@@ -15,12 +15,8 @@ import { DataTable, type DataTableColumn } from "../../design-system/patterns/ta
 import { useIsStaff } from "../auth/AuthProvider";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
-import { useEventRefresh, useStreamState } from "../shared/useEventRefresh";
-
-/** After staff ask for a read, the page waits for each project's `instances.refreshed` (the reads run in Dagster), at
- * most this many periods; while the event stream is down it asks again each period instead. */
-export const RESOURCES_POLL_MS = 3000;
-export const RESOURCES_POLLS = 20;
+import { LIVE_POLL_MS, RESOURCES_WAIT_MS } from "../shared/pollPeriods";
+import { useEventRefresh } from "../shared/useEventRefresh";
 
 type Verdict = "ok" | "clash" | "error" | "none" | "unchecked";
 const VERDICT_BADGE: Record<Verdict, StateBadgeState> = { ok: "done", clash: "failed", error: "failed", none: "idle", unchecked: "idle" };
@@ -49,25 +45,21 @@ export default function ResourcesMain() {
   const loaded = useLoad(getResources, "resources");
   const [latest, setLatest] = useState<WorkspaceResources | null>(null);
   const data = latest ?? loaded.data ?? null;
-  const [polls, setPolls] = useState(0);
   // The projects whose read was asked for and hasn't said it is done (`instances.refreshed`).
   const [waiting, setWaiting] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  const stream = useStreamState();
-  // Checking until every project asked says its read is done, or the periods run out.
-  const checking = polls > 0 && waiting.length > 0;
+  // Checking until every project asked says its read is done, or the wait runs out (a read that never reports).
+  const checking = waiting.length > 0;
 
   useEffect(() => {
     if (!checking) return;
-    const timer = setTimeout(() => {
-      if (stream === "down") getResources().then(setLatest, () => undefined);  // the fallback poll: only while the stream is down
-      setPolls((left) => left - 1);
-    }, RESOURCES_POLL_MS);
+    const timer = setTimeout(() => setWaiting([]), RESOURCES_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [checking, polls, stream]);
+  }, [checking]);
 
-  // A project's read done, or its check's verdict changed: read the page again (JSW-42).
+  // A project's read done, or its check's verdict changed: read the page again (JSW-42). While a read is awaited and the
+  // stream is down, the fallback poll reads it instead (JSW-67: the one refresh, no loop of its own).
   useEventRefresh(
     (event) => event.type === "instances.refreshed" || event.type === "project.resources_checked",
     (events) => {
@@ -76,7 +68,7 @@ export default function ResourcesMain() {
       if (done.size === 0) return;
       setWaiting((before) => before.filter((slug) => !done.has(slug)));
     },
-    { active: false, fallbackMs: RESOURCES_POLL_MS },
+    { active: checking, fallbackMs: LIVE_POLL_MS },
   );
 
   const refresh = async () => {
@@ -86,7 +78,6 @@ export default function ResourcesMain() {
       const asked = await refreshResources();
       setLatest(asked);
       setWaiting(asked.asked);
-      setPolls(asked.asked.length > 0 ? RESOURCES_POLLS : 0);
     } catch (cause) {
       setRefused(refusalText(cause));
     } finally {

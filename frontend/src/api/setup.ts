@@ -417,8 +417,6 @@ export const getActions = (slug: string) => apiRequest<SetupActions>(at(slug, "s
 export const requestAction = (slug: string, kind: SetupActionKind) =>
   apiRequest<SetupAction>(at(slug, "setup/actions/"), send("POST", { kind }));
 
-export const getRuns = (slug: string) => apiRequest<SetupRuns>(at(slug, "setup/runs/"));
-
 /** A run's request body: `profile` only when one is picked for it (else the project's default for its role). */
 const withProfile = <T extends object>(body: T, profile: number | null) => (profile === null ? body : { ...body, profile });
 
@@ -453,20 +451,11 @@ export const resumeRun = (slug: string, id: number, now = false) =>
 
 export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/cancel/`), send("POST"));
 
-/** An instance's executor runs: the latest and its history (slice 6a). */
-export type InstanceRuns = { latest: SetupRun | null; history: SetupRun[] };
-
-export const getInstanceRuns = (slug: string, instanceId: number, kind: InstanceRunKind = "executor") =>
-  apiRequest<InstanceRuns>(at(slug, `instances/${instanceId}/runs/${kind === "executor" ? "" : `?kind=${kind}`}`));
-
 /** Run the executor (or the reviewer, or QA) in the instance's worktree (staff): the queued run, or a refusal saying why
  * not. */
 export const requestExecutorRun = (slug: string, instanceId: number, note: string, kind: InstanceRunKind = "executor",
   profile: number | null = null) =>
   apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", withProfile(kind === "executor" ? { note } : { note, kind }, profile)));
-
-/** The project's assigner runs: the latest and its history (slice 6b). */
-export const getAssignerRuns = (slug: string) => apiRequest<InstanceRuns>(at(slug, "assigner/"));
 
 /** Plan work with the assigner (staff): the queued run, or a refusal saying why not. */
 export const requestAssignerRun = (slug: string, request: string, profile: number | null = null) =>

@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, screen, within } from "@testing-library/react";
 
 import type { ProjectJob } from "../../api/jobs";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/workspace", async (importOriginal) => ({
@@ -27,6 +28,7 @@ beforeEach(() => {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: false, username: "", is_staff: false, instance: null, own: null });
   vi.mocked(workspaceApi.getActiveIssues).mockResolvedValue({ live: false, rows: [] });
 });
+afterEach(() => vi.useRealTimers());
 
 describe("Active's jobs (JSW-63)", () => {
   it("shows a row for each job in flight: its project, title, where it is, its cost so far, opening its page", async () => {
@@ -46,5 +48,28 @@ describe("Active's jobs (JSW-63)", () => {
     expect(within(jobs).getByTestId("active-jobs-link-4")).toHaveAttribute("href", "/projects/jsw/jobs/4");
     expect(screen.queryByTestId("active-empty")).not.toBeInTheDocument();
     await expectNoAxeViolations(jobs);
+  });
+
+  it("asks again for its jobs while one of them moves and the stream is down, with no issue live (JSW-67)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [row({})] });
+    renderApp("/active");
+    await screen.findByTestId("active-jobs");
+    const reads = vi.mocked(jobsApi.listJobsIn).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
+    });
+    expect(vi.mocked(jobsApi.listJobsIn).mock.calls.length).toBeGreaterThan(reads);
+    // Only a stopped job left: nothing moves, nothing is asked.
+    vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [row({ state: "stopped", live_runs: 0 })] });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
+    });
+    expect(await screen.findByTestId("active-jobs-state-4")).not.toHaveTextContent("Running");
+    const after = vi.mocked(jobsApi.listJobsIn).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LIVE_POLL_MS * 5);
+    });
+    expect(jobsApi.listJobsIn).toHaveBeenCalledTimes(after);
   });
 });

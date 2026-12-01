@@ -331,6 +331,17 @@ describe("a job's page", () => {
       await waitFor(() => expect(screen.getByTestId("job-node-frontend-ask-line")).toHaveTextContent("Bash: Run the frontend's tests"));
     });
 
+    it("the header counts the waiting runs beside a live job's Cancel (JSW-66 with JSW-67's isJobLive)", async () => {
+      setUp();
+      vi.mocked(jobsApi.getJob).mockResolvedValue(waitingJob(1));
+      vi.mocked(setupApi.getRunStream).mockImplementation((_slug, id) => Promise.resolve({
+        entries: [], offset: 0, lines: 0, status: "running", run: run(id, {}), asks: id === 12 ? [permission] : [],
+      }));
+      renderApp("/projects/jsw/jobs/4");
+      expect(await screen.findByTestId("job-runs-waiting")).toHaveTextContent("1 run waits on an ask");
+      expect(screen.getByTestId("job-cancel")).toBeInTheDocument();
+    });
+
     it("takes the mark away once the ask is answered", async () => {
       setUp();
       vi.mocked(jobsApi.getJob).mockResolvedValue(waitingJob(1));

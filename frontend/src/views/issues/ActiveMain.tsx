@@ -15,8 +15,8 @@ import { InlineAlert, StateBadge } from "../../design-system/components/feedback
 import { ExpandableRow } from "../../design-system/components/lists";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
 import { DataTable, type DataTableColumn } from "../../design-system/patterns/tables";
-import { INSTANCES_POLL_MS } from "../projects/InstancesTab";
 import { INSTANCE_FAMILIES } from "../projects/instanceState";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { STATE_BADGE } from "../projects/instanceState";
 import { QUIET_TICK_MS, scheduledFor } from "../projects/runActivityState";
@@ -26,15 +26,12 @@ import { MergeConflictBadges } from "../shared/MergeConflicts";
 import { StationChip } from "../shared/StationRuns";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
-import { ACTIVE_JOB_STATES, jobPath } from "../jobs/jobFormat";
+import { ACTIVE_JOB_STATES, isJobLive, jobPath } from "../jobs/jobFormat";
 import JobProgress from "../jobs/JobProgress";
 
 const GROUPS = ["waiting", "running", "rest", "quiet"] as const;
 type GroupId = (typeof GROUPS)[number];
 type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "merge" | "run";
-
-/** How often the page asks again while something is going (as the Instances tab), only while the event stream is down. */
-export const ACTIVE_POLL_MS = INSTANCES_POLL_MS;
 
 /**
  * `/active` — **the issues in flight, across every project** (JSW-23): those with an instance whose Jira status isn't
@@ -73,14 +70,15 @@ export default function ActiveMain() {
 
   // Any project's work in flight moving says when to read again (JSW-42); a poll only while the stream is down.
   useEventRefresh(ofFamilies([...INSTANCE_FAMILIES, "station."]), () => void getActiveIssues().then(setLatest, () => undefined),
-    { active: live, fallbackMs: ACTIVE_POLL_MS });
-  // The jobs in flight (JSW-63): read again on any job's event, or a job's run's.
+    { active: live, fallbackMs: LIVE_POLL_MS });
+  // The jobs in flight (JSW-63): read again on any job's event, or a job's run's; polled, while the stream is down, as
+  // long as one of them moves (its own state, not the issues': a job can run with no issue live, JSW-67).
   const [jobsVersion, setJobsVersion] = useState(0);
   const jobs = useLoad(() => listJobsIn(ACTIVE_JOB_STATES), `active-jobs:${jobsVersion}`);
   const [keptJobs, setKeptJobs] = useState<ProjectJob[]>([]);
   if (jobs.data !== undefined && jobs.data.jobs !== keptJobs) setKeptJobs(jobs.data.jobs);
   useEventRefresh((event) => ofFamilies(["job."])(event) || (!isActivity(event) && event.subject_type === "Run" && event.payload.job !== undefined),
-    () => setJobsVersion((v) => v + 1), { active: live, fallbackMs: ACTIVE_POLL_MS });
+    () => setJobsVersion((v) => v + 1), { active: keptJobs.some((j) => isJobLive(j.state)), fallbackMs: LIVE_POLL_MS });
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>

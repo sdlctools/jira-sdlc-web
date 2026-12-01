@@ -2,7 +2,6 @@
 import { apiRequest } from "./client";
 import type {
   ActiveIssues,
-  Branch,
   Commit,
   Conversation,
   ConversationTranscript,
@@ -39,8 +38,6 @@ export const getOverview = () => apiRequest<Overview>("/overview/");
 export const listProjects = () => apiRequest<Project[]>("/projects/");
 
 export const getProject = (slug: string) => apiRequest<Project>(`/projects/${encodeURIComponent(slug)}/`);
-
-export const listBranches = (slug: string) => apiRequest<Branch[]>(`/projects/${encodeURIComponent(slug)}/branches/`);
 
 export const listWorktrees = (slug: string) => apiRequest<Worktree[]>(`/projects/${encodeURIComponent(slug)}/worktrees/`);
 

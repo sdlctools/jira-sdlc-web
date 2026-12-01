@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
 
@@ -20,6 +20,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
 }));
 import * as authApi from "../../api/auth";
 import * as workspace from "../../api/workspace";
+import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { mergeConflicts, resolution } from "../../test/mergeConflicts";
 
 const PATH = "/projects/cta/instances/1/merge";
@@ -75,6 +76,31 @@ function setUp(staff = true, first: MergeScreen = state()) {
 }
 
 describe("the three-way merge screen (JSW-34)", () => {
+  it("follows its instance's and its issue's resolution events: a session abandoned elsewhere shows here (JSW-67)", async () => {
+    installEventSource();
+    setUp(true, open());
+    vi.mocked(workspace.getMergeScreen).mockClear();
+    renderApp(PATH);
+    expect(await screen.findByRole("navigation", { name: "Conflicted files" })).toBeInTheDocument();
+    const stream = openEventStream();
+    const reads = vi.mocked(workspace.getMergeScreen).mock.calls.length;
+    // Another instance's, another issue's resolution, and a run's heartbeat: nothing to read.
+    stream.send(appEvent({ type: "instance.state", project_slug: "cta", subject_type: "Instance", subject_id: 2, issue_key: "CTA-2" }));
+    stream.send(appEvent({ type: "resolution.finished", project_slug: "cta", subject_type: "Resolution", subject_id: 9, issue_key: "CTA-2" }));
+    stream.send(appEvent({ type: "run.activity", project_slug: "cta", subject_type: "Run", subject_id: 60, issue_key: "CTA-1" }));
+    await act(async () => undefined);
+    expect(workspace.getMergeScreen).toHaveBeenCalledTimes(reads);
+    // Its session abandoned in another tab: read again, and the screen says so.
+    const gone = resolution({ id: 7, status: "abandoned", by: "hand", screen: true, resolver_run: null, error: "abandoned by bo" });
+    vi.mocked(workspace.getMergeScreen).mockResolvedValue(state({ merge: mergeConflicts({ paused: true, conflict: true, resolution: gone }) }));
+    stream.send(appEvent({ type: "resolution.finished", project_slug: "cta", subject_type: "Resolution", subject_id: 7, issue_key: "CTA-1", payload: { status: "abandoned" } }));
+    expect(await screen.findByTestId("merge-screen-abandoned")).toHaveTextContent("abandoned by bo");
+    expect(workspace.getMergeScreen).toHaveBeenCalledTimes(reads + 1);
+    // Its instance's own event: read again too.
+    stream.send(appEvent({ type: "instance.state", project_slug: "cta", subject_type: "Instance", subject_id: 1, issue_key: "CTA-1" }));
+    await waitFor(() => expect(workspace.getMergeScreen).toHaveBeenCalledTimes(reads + 2));
+  });
+
   it("starts the merge, shows a file's three sides and its result, takes a hunk and saves the file", async () => {
     setUp();
     vi.mocked(workspace.mergeScreenAction).mockResolvedValue(open());

@@ -72,8 +72,7 @@ export default function IdeaPanel({ slug, id, staff, onChanged, onOpenIdea, onCl
     reload();
     onChanged();
   };
-  useEventRefresh((event) => event.type.startsWith("idea.") && event.subject_type === "Idea" && event.subject_id === id, reload,
-    { active: false, fallbackMs: 60_000 });
+  useEventRefresh((event) => event.type.startsWith("idea.") && event.subject_type === "Idea" && event.subject_id === id, reload);
 
   const act = (call: () => Promise<unknown>) => {
     setBusy(true);

@@ -31,7 +31,6 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   getJiraStatuses: vi.fn(),
   getActions: vi.fn(),
   requestAction: vi.fn(),
-  getRuns: vi.fn(),
   requestRun: vi.fn(),
   getRunStream: vi.fn(),
   getRun: vi.fn(),
@@ -66,11 +65,9 @@ import type { Project } from "../../api/types";
 import * as workspace from "../../api/workspace";
 import { grant, grantsPayload, mergeGrant } from "../../test/mergeConflicts";
 import { PROFILES, TEAMS, TEAMS_NO_DEFAULT } from "../../test/profiles";
-import { CHECK_POLL_MS } from "./SetupChecklist";
-import { ACTION_POLL_MS } from "./useSetupAction";
 import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
 import { appEvent, installEventSource, openEventStream, openStreams, setTabHidden } from "../../test/eventSource";
-import { RUN_POLL_MS } from "./useSetupRun";
+import { LIVE_POLL_MS, RUN_POLL_MS } from "../shared/pollPeriods";
 
 const STAFF: authApi.Session = { authenticated: true, username: "ada", is_staff: true, instance: null, own: null };
 const ANON = { authenticated: false, username: "", is_staff: false, instance: null, own: null };
@@ -196,7 +193,7 @@ describe("the Setup tab", () => {
     const stream = openEventStream();
     await waitFor(() => expect(setupApi.getCheck).toHaveBeenCalledTimes(1));  // the stream came up: read once
     await act(async () => {
-      vi.advanceTimersByTime(CHECK_POLL_MS * 10);
+      vi.advanceTimersByTime(LIVE_POLL_MS * 10);
     });
     expect(screen.getByTestId("setup-check-status")).toHaveTextContent("Queued");
     expect(setupApi.getCheck).toHaveBeenCalledTimes(1);  // then nothing polled
@@ -218,7 +215,7 @@ describe("the Setup tab", () => {
     expect(await screen.findByTestId("setup-check-status")).toHaveTextContent("Queued");
     expect(screen.getByTestId("setup-run-check")).toBeDisabled();
     await act(async () => {
-      vi.advanceTimersByTime(CHECK_POLL_MS);
+      vi.advanceTimersByTime(LIVE_POLL_MS);
     });
     await waitFor(() => expect(screen.getByTestId("setup-check-status")).toHaveTextContent("Checked"));
     expect(setupApi.getCheck).toHaveBeenCalledWith("demo");
@@ -588,7 +585,7 @@ describe("the base branch (jst-install 2b)", () => {
     await userEvent.click(within(confirm).getByRole("button", { name: "Go ahead" }));
     expect(setupApi.requestAction).toHaveBeenCalledWith("demo", "base_branch");
     await act(async () => {
-      vi.advanceTimersByTime(ACTION_POLL_MS);
+      vi.advanceTimersByTime(LIVE_POLL_MS);
     });
     await waitFor(() => expect(screen.getByTestId("setup-branch")).toHaveTextContent("development is ready, here and on origin"));
     expect(screen.getByTestId("setup-branch-step-push")).toHaveTextContent("Pushed");
@@ -612,7 +609,7 @@ describe("the base branch (jst-install 2b)", () => {
     const stream = openEventStream();
     await waitFor(() => expect(setupApi.getActions).toHaveBeenCalledTimes(1));  // the stream came up: read once
     await act(async () => {
-      vi.advanceTimersByTime(ACTION_POLL_MS * 10);
+      vi.advanceTimersByTime(LIVE_POLL_MS * 10);
     });
     expect(setupApi.getActions).toHaveBeenCalledTimes(1);  // then nothing polled
     vi.mocked(setupApi.getActions).mockResolvedValue({
@@ -834,6 +831,67 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(screen.queryByTestId("setup-run-stack-error")).not.toBeInTheDocument();
   });
 
+  it("follows a run of its step started elsewhere, on that run's setup_run.queued (JSW-67)", async () => {
+    installEventSource();
+    vi.mocked(setupApi.getRun).mockClear();
+    const ended = run({ id: 40, status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written" });
+    const started = run({ id: 42, waiting: 1 });
+    const stackRun = run({ id: 41, kind: "stack" });
+    arrange(STAFF, { ...SETUP, runs: { survey: ended, stack: null, history: [ended] } });
+    vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) =>
+      id === 42 ? stream(started, [{ kind: "text", text: "Started from a terminal." }], 100, [ask()])
+        : id === 41 ? stream(stackRun, [{ kind: "text", text: "The stack step's own run." }]) : stream(ended, []));
+    vi.mocked(setupApi.getRun).mockImplementation(async (id) => ({ ...(id === 42 ? started : stackRun), report: "", prs: [], usage: {}, asks: [] }));
+    renderApp("/projects/demo/setup/stack");
+    expect(await screen.findByTestId("setup-run-survey-status")).toHaveTextContent("Finished");
+    const tab = openEventStream();
+    // Another project's run, and an older one of this step, aren't followed.
+    tab.send(appEvent({ type: "setup_run.queued", subject_type: "Run", subject_id: 43, project_slug: "other", payload: { kind: "survey" } }));
+    tab.send(appEvent({ type: "setup_run.queued", subject_type: "Run", subject_id: 39, project_slug: "demo", payload: { kind: "survey" } }));
+    await act(async () => undefined);
+    expect(setupApi.getRun).not.toHaveBeenCalled();
+    // The other step's run goes to that step only.
+    tab.send(appEvent({ type: "setup_run.queued", subject_type: "Run", subject_id: 41, project_slug: "demo", payload: { kind: "stack" } }));
+    expect(await screen.findByText("The stack step's own run.")).toBeInTheDocument();
+    expect(screen.getByTestId("setup-run-stack-status")).toHaveTextContent("Running");
+    expect(screen.getByTestId("setup-run-survey-status")).toHaveTextContent("Finished");
+    // This step's new run: its transcript, its card and its Stop, without reloading the tab.
+    tab.send(appEvent({ type: "setup_run.queued", subject_type: "Run", subject_id: 42, project_slug: "demo", payload: { kind: "survey" } }));
+    expect(await screen.findByText("Started from a terminal.")).toBeInTheDocument();
+    expect(screen.getByTestId("setup-run-survey-status")).toHaveTextContent("Waiting for you");
+    expect(screen.getByRole("group", { name: "The run asks you" })).toBeInTheDocument();
+    expect(screen.getByTestId("setup-run-survey-cancel")).toBeInTheDocument();
+  });
+
+  it("drops a read answered after a newer one: a late poll doesn't bring an answered card back (JSW-67)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const asking = run({ kind: "stack", waiting: 1 });
+    const answered = run({ kind: "stack", waiting: 0 });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: asking, history: [asking] } });
+    let late: (value: RunStream) => void = () => undefined;
+    vi.mocked(setupApi.getRunStream)
+      .mockResolvedValueOnce(stream(asking, [], 100, [ask()]))
+      .mockImplementationOnce(() => new Promise<RunStream>((resolve) => { late = resolve; }))
+      .mockResolvedValue(stream(answered, [], 100, [ask({ status: "answered", decided_by: "human:bo" })]));
+    renderApp("/projects/demo/setup/stack");
+    expect(await screen.findByRole("group", { name: "The run asks you" })).toBeInTheDocument();
+    // The stream is down (jsdom): a poll leaves, and its answer is slow; the next poll's answer comes first.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RUN_POLL_MS);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RUN_POLL_MS);
+    });
+    await waitFor(() => expect(screen.queryByRole("group", { name: "The run asks you" })).not.toBeInTheDocument());
+    expect(screen.getByTestId("setup-run-stack-status")).toHaveTextContent("Running");
+    // The first poll answers now, with the card still pending: older than what is shown, so it is dropped.
+    await act(async () => {
+      late(stream(asking, [], 100, [ask()]));
+    });
+    expect(screen.queryByRole("group", { name: "The run asks you" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("setup-run-stack-status")).toHaveTextContent("Running");
+  });
+
   it("shows a skill that stopped without writing, and a refusal", async () => {
     const stopped = run({ kind: "stack", status: "done", finished: "2026-11-25T09:01:00Z", outcome: "not_written", marker: "STACK NOT WRITTEN: no confirmed .jst/STACK.md" });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: stopped, history: [stopped] } });
@@ -866,7 +924,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(screen.getByTestId("setup-run-stack-none")).toHaveTextContent("Not run from here yet.");
     await userEvent.click(screen.getByTestId("setup-run-check"));
     await act(async () => {
-      vi.advanceTimersByTime(CHECK_POLL_MS);
+      vi.advanceTimersByTime(LIVE_POLL_MS);
     });
     await waitFor(() => expect(screen.getByTestId("setup-run-stack-repo")).toHaveTextContent(".jst/bootstrap.sh sets up each worktree"));
   });
@@ -1255,7 +1313,7 @@ describe("the Setup tab's sections (JSW-49)", () => {
     expect(await screen.findByRole("tab", { name: "Config and credentials 1 failing check" })).toBeInTheDocument();
     await userEvent.click(screen.getByTestId("setup-run-check"));
     await act(async () => {
-      vi.advanceTimersByTime(CHECK_POLL_MS);
+      vi.advanceTimersByTime(LIVE_POLL_MS);
     });
     await waitFor(() => expect(screen.getByRole("tab", { name: "Config and credentials" })).toBeInTheDocument());
     expect(screen.getByRole("tab", { name: "Checklist" })).toBeInTheDocument();

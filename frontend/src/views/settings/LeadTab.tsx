@@ -21,6 +21,7 @@ import { CheckboxField, CopyField, SettingsSection, SwitchField, TextInputField 
 import { DataTable, type DataTableColumn } from "../../design-system/patterns/tables";
 import { useIsStaff } from "../auth/AuthProvider";
 import { useUnsavedWorkGuard } from "../main/unsavedWork";
+import { LEAD_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
 
@@ -78,7 +79,7 @@ export default function LeadTab() {
   const reload = () => void getLeadView().then((next) => setLatest({ version, view: next }), () => undefined);
   // The view changes when its code is exchanged in a terminal: follow the agents' events, and poll while one waits.
   // So does a brief being written while the gate waits for it (agent.handover_written; a late run's end, by the poll).
-  useEventRefresh(ofFamilies(["agent."]), reload, { active: staff && ((view?.waiting.length ?? 0) > 0 || awaiting), fallbackMs: 5_000 });
+  useEventRefresh(ofFamilies(["agent."]), reload, { active: staff && ((view?.waiting.length ?? 0) > 0 || awaiting), fallbackMs: LEAD_POLL_MS });
   const when = (v: string | null) => (v ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)) : "—");
   const usd = (v: number | null) => (v === null ? t("common.notMeasured") : new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(v));
 

@@ -4,10 +4,9 @@ import { useEffect, useState } from "react";
 import { eventHub, isActivity, type AppEvent } from "../../api/events";
 import type { RunActivity } from "../../api/setup";
 import type { TimelineEntry, TimelinePage } from "../../api/timeline";
+import { TIMELINE_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 
-/** While a run is going and the event stream is down, how often a timeline asks again. */
-export const TIMELINE_POLL_MS = 10_000;
 /** How many steps an issue's timeline reads at a time (newest first; "Show earlier steps" reads more). */
 export const ISSUE_TIMELINE_PAGE = 100;
 

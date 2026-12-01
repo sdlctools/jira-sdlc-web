@@ -26,13 +26,12 @@ import { ResumeNowButton } from "../projects/RunActivity";
 import ScreenHeader from "../shared/ScreenHeader";
 import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
+import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import { useNow } from "../shared/useNow";
-import { JOB_POLL_MS, JOB_STATE, aboutJob, askSummary, costOf, linesOnce, runState, secondsOf, tokensUsed } from "./jobFormat";
+import { JOB_STATE, aboutJob, askSummary, isJobLive, costOf, linesOnce, runState, secondsOf, tokensUsed } from "./jobFormat";
 import PlanCard from "./PlanCard";
 import { useJobRuns } from "./useJobRuns";
-
-const LIVE = ["planning", "plan_ready", "running", "reporting"];
 
 /** The id of a run's cards' region on its tile: the plan row's link leads there (JSW-66). */
 const asksRegionId = (runId: number) => `job-run-${runId}-asks-region`;
@@ -67,8 +66,8 @@ export default function JobMain() {
   }, [id]);
   const runs: JobRun[] = job?.run_details ?? [];
   const runIds = new Set(runs.map((r) => r.id));
-  const live = job !== null && LIVE.includes(job.state);
-  useEventRefresh(aboutJob(id, runIds), () => void load(), { active: live, fallbackMs: JOB_POLL_MS });
+  const live = job !== null && isJobLive(job.state);
+  useEventRefresh(aboutJob(id, runIds), () => void load(), { active: live, fallbackMs: LIVE_POLL_MS });
   const { logs, answer } = useJobRuns(slug, runs);
 
   if (job === null) {
@@ -200,7 +199,7 @@ export default function JobMain() {
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
             <StateBadge state={JOB_STATE[job.state]} label={t(`jobs.states.${job.state}`)} testId="job-state" />
             {runsWaiting > 0 && <StateBadge state="waiting" label={t("jobs.asks.runsWaiting", { count: runsWaiting })} testId="job-runs-waiting" />}
-            {staff && (LIVE.includes(job.state) || job.state === "stopped") ? (
+            {staff && (isJobLive(job.state) || job.state === "stopped") ? (
               <Button color="error" disabled={busy} onClick={() => setCancelling(true)} data-testid="job-cancel">{t("jobs.actions.cancel")}</Button>
             ) : null}
           </Stack>
@@ -219,7 +218,7 @@ export default function JobMain() {
           {t("jobs.paused", { window: t(`jobs.windows.${job.paused.window}`, { defaultValue: job.paused.window }), at: clock(job.paused.resumes_at) })}
         </InlineAlert>
       )}
-      {terminal && LIVE.includes(job.state) && (
+      {terminal && isJobLive(job.state) && (
         <InlineAlert severity="info" testId="job-terminal"
           action={staff && job.can_take_over ? <Button color="inherit" disabled={busy} onClick={() => act(() => takeOverJob(id), t("jobs.takenOver", { id }))} data-testid="job-take-over">{t("jobs.actions.takeOver")}</Button> : undefined}>
           {t("jobs.terminal", { driver: job.driver ?? "—" })} {job.can_take_over ? t("jobs.takeOverHelp") : ""}

@@ -10,6 +10,7 @@ import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
 import { useTheme } from "@mui/material/styles";
 
 import { ApiError, refusalText } from "../../api/client";
+import { isActivity, type AppEvent } from "../../api/events";
 import type { MergeScreen } from "../../api/types";
 import { getMergeScreen, mergeScreenAction, refreshConflicts } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
@@ -21,11 +22,20 @@ import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
 import ScreenHeader from "../shared/ScreenHeader";
 import SignInHint from "../shared/SignInHint";
+import { useEventRefresh } from "../shared/useEventRefresh";
 import MergeFilePanel from "./MergeFilePanel";
 
 type Action = "open" | "again" | "save" | "abandon" | "gate" | "refresh";
 type Picked = { repo: string; path: string };
 const fileKey = (f: Picked) => `${f.repo}:${f.path}`;
+
+/** An event of this screen's instance (`instance.*`, its row's) or of its issue's resolutions (`resolution.*`): the
+ * conflict the screen resolves moved (a resolution started, pushed, reviewed or abandoned elsewhere; the worktree read
+ * again). */
+const aboutMerge = (slug: string, instanceId: number, issueKey: string) => (event: AppEvent) =>
+  !isActivity(event) && (
+    (event.type.startsWith("instance.") && event.subject_type === "Instance" && event.subject_id === instanceId)
+    || (event.type.startsWith("resolution.") && issueKey !== "" && event.issue_key === issueKey && event.project_slug === slug));
 
 /**
  * `/projects/:slug/instances/:instanceId/merge` — **the three-way merge screen** (JSW-34): "Resolve it myself" on a
@@ -62,6 +72,12 @@ export default function MergeScreenMain() {
       live = false;
     };
   }, [slug, id]);
+
+  // Live (JSW-67): the human resolving here sees the pause move as it does elsewhere. The files' contents and the drafts
+  // stay as they are: only the screen's state is read again.
+  useEventRefresh(aboutMerge(slug, id, state?.issue_key ?? ""), () => {
+    getMergeScreen(slug, id).then(setState, () => undefined);
+  });
 
   const files = (state?.repos ?? []).flatMap((r) => r.files.map((f) => ({ repo: r.repo, ...f })));
   const shown = picked !== null && files.some((f) => fileKey(f) === fileKey(picked)) ? picked : files.find((f) => !f.resolved) ?? files[0] ?? null;

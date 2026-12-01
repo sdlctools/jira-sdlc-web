@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
-import { getInstanceRuns, requestExecutorRun } from "../../api/setup";
+import { requestExecutorRun } from "../../api/setup";
 import type { SetupRun } from "../../api/setup";
 import type { Instance } from "../../api/types";
 import { StateBadge } from "../../design-system/components/feedback";
@@ -43,7 +43,6 @@ export default function ExecutorRunPanel({ slug, issueKey, instance, latest, sta
       source={{
         start: (note, profile) =>
           instance === null ? Promise.reject(new Error("no instance")) : requestExecutorRun(slug, instance.id, note, "executor", profile),
-        latest: () => (instance === null ? Promise.resolve(latest) : getInstanceRuns(slug, instance.id).then((runs) => runs.latest)),
       }}
       texts={{
         title: t("instances.run.title"),

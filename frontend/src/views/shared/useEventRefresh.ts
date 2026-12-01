@@ -9,27 +9,34 @@ export function useStreamState(): StreamState {
   return useSyncExternalStore(hub.onStatus, () => hub.state, () => "down");
 }
 
-export type EventRefreshOptions = {
-  /** Something the screen shows is going (a run, an op, a check): the fallback poll runs only then. */
+/** The fallback poll, for a screen that shows something going. Without it the screen reads on events only. */
+export type EventRefreshPoll = {
+  /** Something the screen shows is going (a run, an op, a check): the poll runs only then. */
   active: boolean;
-  /** The fallback poll's period, only while the stream is down (never while the tab is hidden). */
+  /** Its period (`pollPeriods.ts`), only while the stream is down (never while the tab is hidden). */
   fallbackMs: number;
-  /** Poll even while the stream is up (a run panel whose lines it doesn't carry). */
+  /** Poll even while the stream is up. Its one user is `useRun`: the stream carries a live run's lines only once the
+   * panel follows them (`followRun`, after its first read, and only when that read said which line it ended on), so
+   * until then the transcript has no other source. */
   pollWhileUp?: boolean;
 };
 
 /**
  * **Read again what an event names** (JSW-42): `refetch` runs once for every burst of events `match` accepts (the tab's
  * one stream, `api/events.ts`), with the burst's events (`[]` for a poll), whenever the screen is mounted: it updates
- * live without polling. While the stream is down and `active`, `refetch` runs every `fallbackMs` instead; while the tab
- * is hidden, never (the stream is closed, and resumes from its last id once visible). When the stream comes back up,
- * `refetch` runs once more if `active` (what changed meanwhile). `match` and `refetch` may be fresh closures.
+ * live without polling. With `poll`, while the stream is down and `poll.active`, `refetch` runs every `poll.fallbackMs`
+ * instead; while the tab is hidden, never (the stream is closed, and resumes from its last id once visible). When the
+ * stream comes back up, `refetch` runs once more if `poll.active` (what changed meanwhile). Without `poll`, events
+ * only. `match` and `refetch` may be fresh closures.
  */
 export function useEventRefresh(
   match: (event: AppEvent) => boolean,
   refetch: (events: AppEvent[]) => void,
-  { active, fallbackMs, pollWhileUp = false }: EventRefreshOptions,
+  poll?: EventRefreshPoll,
 ) {
+  const active = poll?.active ?? false;
+  const fallbackMs = poll?.fallbackMs ?? 0;
+  const pollWhileUp = poll?.pollWhileUp ?? false;
   const state = useStreamState();
   const up = state === "up";
   const latest = useRef({ match, refetch });

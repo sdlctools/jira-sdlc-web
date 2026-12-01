@@ -25,6 +25,7 @@ import { useInstance } from "../auth/AuthProvider";
 import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import RequestTeam from "../shared/RequestTeam";
 import SignInHint from "../shared/SignInHint";
+import { REQUEST_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
 import AssignerPanel from "./AssignerPanel";
@@ -32,10 +33,6 @@ import BacklogHistory from "./BacklogHistory";
 import { PlannedIssues } from "./BacklogItemPanel";
 import { REQUEST_STATE } from "./backlogFormat";
 import { ChangeTeamDialog, PlanRequestDialog } from "./RequestTeamDialogs";
-
-/** How often a planning request is read again (its run's revisions, its move once the run ends), only while the event
- * stream is down. */
-export const REQUEST_POLL_MS = 5000;
 
 type Props = {
   slug: string;

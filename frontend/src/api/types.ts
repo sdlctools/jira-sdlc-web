@@ -42,8 +42,6 @@ export type Project = {
   counts: ProjectCounts;
 };
 
-export type Branch = { name: string };
-
 export type Worktree = { path: string; head: string; branch: string; locked: boolean; prunable: boolean };
 
 /** What was seen of an instance (slice 5a): `./stack status`'s exit code, then its home (`core/instances.py`). `wiped`
