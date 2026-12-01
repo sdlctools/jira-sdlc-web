@@ -460,6 +460,16 @@ describe("DataTable", () => {
       expect(firstCell("c")).not.toHaveStyle({ borderBottomWidth: "2px" });
     });
 
+    it("marks a row that waits on the reader with an edge at its inline start", () => {
+      mount({ rowAttention: (row) => row.id === "b" });
+      expect(screen.getByTestId("t-row-b")).toHaveAttribute("data-attention", "true");
+      expect(screen.getByTestId("t-row-a")).not.toHaveAttribute("data-attention");
+      const cells = (id: string) => within(screen.getByTestId(`t-row-${id}`)).getAllByRole("cell");
+      expect(cells("b")[0]).toHaveStyle({ borderInlineStartWidth: "4px", borderInlineStartStyle: "solid" });
+      expect(cells("b")[1]).not.toHaveStyle({ borderInlineStartWidth: "4px" });
+      expect(cells("a")[0]).not.toHaveStyle({ borderInlineStartWidth: "4px" });
+    });
+
     it("gives a cell the test id its column asks for", () => {
       render(
         <DataTable<Row, Column>

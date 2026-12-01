@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { RunEntry } from "../../api/setup";
-import { linesOf, linesOnce, runState } from "./jobFormat";
+import type { RunAsk, RunEntry } from "../../api/setup";
+import { ASK_DEFAULTS } from "../../test/runs";
+import { askSummary, linesOf, linesOnce, runState } from "./jobFormat";
 
 describe("linesOf", () => {
   it("draws a tile's lines: words, tool calls and results, never a lone bracket, the final result only when it failed", () => {
@@ -28,5 +29,26 @@ describe("linesOf", () => {
     expect(runState({ status: "running", waiting: 1 })).toBe("waiting");
     expect(runState({ status: "queued", waiting: 0 })).toBe("idle");
     expect(runState({ status: "failed", waiting: 0 })).toBe("failed");
+  });
+});
+
+describe("askSummary", () => {
+  const ask = (over: Partial<RunAsk>): RunAsk => ({
+    ...ASK_DEFAULTS, id: 1, kind: "permission", status: "pending", tool_use_id: "t1", tool_name: "Bash", input: {},
+    questions: [], answers: [], reply: "", note: "", decided_by: "", decided_at: null, expires_at: null, created: "2026-12-01T10:00:00Z", ...over,
+  });
+
+  it("says a question by its first question's text, else its header", () => {
+    const q = (question: string, header: string) => ({ id: "q", header, question, multi: false, options: [] });
+    expect(askSummary(ask({ kind: "question", tool_name: "AskUserQuestion", questions: [q("Which base?\nMore.", "Base"), q("Second?", "Two")] })))
+      .toEqual({ tool: null, text: "Which base?" });
+    expect(askSummary(ask({ kind: "question", questions: [q("", "Base")] }))).toEqual({ tool: null, text: "Base" });
+  });
+
+  it("says a permission by its tool and the call's description, else its command or file path", () => {
+    expect(askSummary(ask({ input: { command: "yarn test:run", description: "Run the tests" } }))).toEqual({ tool: "Bash", text: "Run the tests" });
+    expect(askSummary(ask({ input: { command: "yarn lint\nyarn build" } }))).toEqual({ tool: "Bash", text: "yarn lint" });
+    expect(askSummary(ask({ tool_name: "Write", input: { file_path: "/src/a.ts", content: "x" } }))).toEqual({ tool: "Write", text: "/src/a.ts" });
+    expect(askSummary(ask({ tool_name: "mcp__x__y", input: { n: 3 } }))).toEqual({ tool: "mcp__x__y", text: "" });
   });
 });

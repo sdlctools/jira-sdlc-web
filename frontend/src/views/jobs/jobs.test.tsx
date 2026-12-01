@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { JobDetail, JobKind, JobKinds, JobRun, PlanNode, SkillCheck } from "../../api/jobs";
+import type { RunAsk } from "../../api/setup";
 import { expectNoAxeViolations } from "../../test/axe";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { renderApp } from "../../test/renderApp";
@@ -264,6 +265,89 @@ describe("a job's page", () => {
     stream.send(appEvent({ type: "ask.answered", subject_type: "Ask", subject_id: 70, payload: { run: 12, status: "allowed" } }));
     await waitFor(() => expect(vi.mocked(jobsApi.getJob).mock.calls.length).toBeGreaterThan(reads));
     await act(async () => undefined);
+  });
+
+  describe("a run that waits on an ask (JSW-66)", () => {
+    const pendingAsk = (id: number, over: Partial<RunAsk>): RunAsk => ({
+      ...ASK_DEFAULTS, id, kind: "permission", status: "pending", tool_use_id: `t${id}`, tool_name: "Bash", input: {}, questions: [],
+      answers: [], reply: "", note: "", decided_by: "", decided_at: null, expires_at: null, created: "2026-11-30T10:02:00Z", ...over,
+    });
+    const question = pendingAsk(71, { kind: "question", tool_name: "AskUserQuestion",
+      questions: [{ id: "q1", header: "Scope", question: "Review the plugin too?", multi: false, options: [{ label: "Yes", description: "" }, { label: "No", description: "" }] }] });
+    const permission = pendingAsk(72, { input: { command: "yarn test:run", description: "Run the frontend's tests" } });
+    const waitingJob = (waiting: number) => job({
+      state: "running", plan: PROPOSED.slice(0, 2),
+      node_runs: [{ ...PROPOSED[0], runs: [11], run: 11, status: "running", outcome: "", cost_usd: null, seconds: null },
+                  { ...PROPOSED[1], runs: [12], run: 12, status: "running", outcome: "", cost_usd: null, seconds: null }],
+      run_details: [run(11, { job_node: "backend", status: "running", finished: null }),
+                    run(12, { job_node: "frontend", status: "running", finished: null, waiting })],
+    });
+
+    it("marks its plan row and its tile, with the ask's first line, a link to its cards, and the header's count", async () => {
+      setUp();
+      vi.mocked(jobsApi.getJob).mockResolvedValue(waitingJob(2));
+      vi.mocked(setupApi.getRunStream).mockImplementation((_slug, id) => Promise.resolve({
+        entries: [], offset: 0, lines: 0, status: "running", run: run(id, {}), asks: id === 12 ? [question, permission] : [],
+      }));
+      renderApp("/projects/jsw/jobs/4");
+      const row = await screen.findByTestId("job-nodes-row-frontend");
+      expect(screen.getByTestId("job-runs-waiting")).toHaveTextContent("1 run waits on an ask");
+      expect(row).toHaveAttribute("data-attention", "true");
+      expect(screen.getByTestId("job-nodes-row-backend")).not.toHaveAttribute("data-attention");
+      expect(within(row).getByRole("img", { name: "Waits on an ask" })).toBeInTheDocument();
+      expect(screen.getByTestId("job-node-frontend-state")).toHaveTextContent("Waiting for you");
+      expect(screen.getByTestId("job-node-backend-state")).toHaveTextContent("Running");
+      // The first ask's line, and how many more.
+      await waitFor(() => expect(screen.getByTestId("job-node-frontend-ask-line")).toHaveTextContent("Review the plugin too? +1 more"));
+      // Its tile: the same mark, the same line.
+      const tile = screen.getByTestId("job-grid-12");
+      expect(tile).toHaveAttribute("data-attention", "true");
+      expect(screen.getByTestId("job-grid-12-attention-line")).toHaveTextContent("Review the plugin too? +1 more");
+      expect(screen.getByTestId("job-grid-11")).not.toHaveAttribute("data-attention");
+      // The link leads to the tile's cards and moves the focus there.
+      const link = within(row).getByRole("link", { name: "Answer Frontend's ask" });
+      expect(link).toHaveAttribute("href", "#job-run-12-asks-region");
+      await userEvent.click(link);
+      const region = screen.getByTestId("job-grid-12-cards");
+      expect(region).toHaveAttribute("id", "job-run-12-asks-region");
+      expect(region).toHaveFocus();
+      expect(within(region).getByTestId("job-run-12-asks-71")).toBeInTheDocument();
+      await expectNoAxeViolations(screen.getByTestId("job-nodes"));
+    });
+
+    it("says a permission by its tool and description; before the run's log is read, the job's count marks it", async () => {
+      setUp();
+      vi.mocked(jobsApi.getJob).mockResolvedValue(waitingJob(1));
+      let release: (asks: RunAsk[]) => void = () => undefined;
+      vi.mocked(setupApi.getRunStream).mockImplementation((_slug, id) => (id === 12
+        ? new Promise((resolve) => { release = (asks) => resolve({ entries: [], offset: 0, lines: 0, status: "running", run: run(id, {}), asks }); })
+        : Promise.resolve({ entries: [], offset: 0, lines: 0, status: "running", run: run(id, {}), asks: [] })));
+      renderApp("/projects/jsw/jobs/4");
+      // Not read yet: marked from the job's count, no line yet.
+      expect(await screen.findByTestId("job-runs-waiting")).toHaveTextContent("1 run waits on an ask");
+      expect(screen.getByTestId("job-nodes-row-frontend")).toHaveAttribute("data-attention", "true");
+      expect(screen.queryByTestId("job-node-frontend-ask-line")).toBeNull();
+      await act(async () => release([permission]));
+      await waitFor(() => expect(screen.getByTestId("job-node-frontend-ask-line")).toHaveTextContent("Bash: Run the frontend's tests"));
+    });
+
+    it("takes the mark away once the ask is answered", async () => {
+      setUp();
+      vi.mocked(jobsApi.getJob).mockResolvedValue(waitingJob(1));
+      vi.mocked(setupApi.getRunStream).mockImplementation((_slug, id) => Promise.resolve({
+        entries: [], offset: 0, lines: 0, status: "running", run: run(id, {}), asks: id === 12 ? [permission] : [],
+      }));
+      vi.mocked(setupApi.answerAsk).mockResolvedValue({ ...permission, status: "allowed", decided_by: "human:admin" });
+      renderApp("/projects/jsw/jobs/4");
+      const cards = await screen.findByTestId("job-run-12-asks");
+      expect(screen.getByTestId("job-nodes-row-frontend")).toHaveAttribute("data-attention", "true");
+      await userEvent.click(within(cards).getByRole("button", { name: /^Allow/ }));
+      await waitFor(() => expect(screen.getByTestId("job-nodes-row-frontend")).not.toHaveAttribute("data-attention"));
+      expect(screen.queryByTestId("job-runs-waiting")).toBeNull();
+      expect(screen.queryByTestId("job-node-frontend-ask")).toBeNull();
+      expect(screen.getByTestId("job-grid-12")).not.toHaveAttribute("data-attention");
+      expect(screen.getByTestId("job-node-frontend-state")).toHaveTextContent("Running");
+    });
   });
 
   it("shows the report once handed", async () => {

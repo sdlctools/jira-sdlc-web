@@ -6,7 +6,7 @@ import { isActivity, type AppEvent } from "../../api/events";
 import type { ConversationLine } from "../../blocks/conversations";
 import type { StateBadgeState } from "../../design-system/components/feedback";
 import type { JobRun, JobState } from "../../api/jobs";
-import type { RunEntry, SetupRun } from "../../api/setup";
+import type { RunAsk, RunEntry, SetupRun } from "../../api/setup";
 import { tokensOf } from "../shared/runNumbers";
 
 export const JOB_STATE: Record<JobState, StateBadgeState> = {
@@ -31,6 +31,21 @@ const firstLine = (text: string) => {
   const lines = text.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   return lines.find((line) => /[\p{L}\p{N}]/u.test(line)) ?? lines[0] ?? "";
 };
+
+/**
+ * What an ask is about, in one line (JSW-66): a question's text (its first question's, else its header), or a
+ * permission's tool and what the call says it does (the input's description, else its command or file path). The
+ * screen words it: `tool` is null for a question, `text` "" when the call says nothing.
+ */
+export function askSummary(ask: RunAsk): { tool: string | null; text: string } {
+  if (ask.kind === "question") {
+    const first = ask.questions[0];
+    return { tool: null, text: firstLine(first?.question || first?.header || "") };
+  }
+  const said = (key: string) => (typeof ask.input[key] === "string" ? firstLine(ask.input[key]) : "");
+  const text = ["description", "command", "file_path", "notebook_path", "path", "url", "pattern"].map(said).find((v) => v !== "") ?? "";
+  return { tool: ask.tool_name, text };
+}
 
 /** A transcript's entries as the grid's one-line lines; a system line, thinking and notes are left out, and the run's
  * final result too unless it is an error (it repeats the last message). */

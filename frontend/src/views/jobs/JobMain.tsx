@@ -1,20 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
 import { ApiError, refusalText } from "../../api/client";
 import { cancelJob, getJob, resumeJob, retryJob, revisePlan, runPlan, takeOverJob, type JobDetail, type JobRun, type NodeRuns } from "../../api/jobs";
+import type { RunAsk } from "../../api/setup";
 import { ConversationGrid, type ConversationTile } from "../../blocks/conversations";
 import { BaseDialog, ConfirmDialog } from "../../design-system/components/dialogs";
-import { InlineAlert, StateBadge, useSnackbar } from "../../design-system/components/feedback";
+import { AttentionMark, InlineAlert, StateBadge, useSnackbar } from "../../design-system/components/feedback";
 import { KeyValueList } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { MarkdownText } from "../../design-system/patterns/content";
 import { DataTable, type DataTableColumn } from "../../design-system/patterns/tables";
+import { usePrefersReducedMotion } from "../../design-system/theme";
 import { compactNumber, duration } from "../../lib/workspace/format";
 import { useIsStaff } from "../auth/AuthProvider";
 import { usePageTitle } from "../main/pageTitle";
@@ -25,18 +28,23 @@ import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import { useNow } from "../shared/useNow";
-import { JOB_POLL_MS, JOB_STATE, aboutJob, costOf, linesOnce, runState, secondsOf, tokensUsed } from "./jobFormat";
+import { JOB_POLL_MS, JOB_STATE, aboutJob, askSummary, costOf, linesOnce, runState, secondsOf, tokensUsed } from "./jobFormat";
 import PlanCard from "./PlanCard";
 import { useJobRuns } from "./useJobRuns";
 
 const LIVE = ["planning", "plan_ready", "running", "reporting"];
+
+/** The id of a run's cards' region on its tile: the plan row's link leads there (JSW-66). */
+const asksRegionId = (runId: number) => `job-run-${runId}-asks-region`;
 
 /**
  * **A job's page** (JSW-62, `/projects/:slug/jobs/:jobId`): what it runs (its kind's skill, or JSW-63 a prompt job's
  * instruction, shown in full), its state and what waits on whom (the plan card while the
  * plan waits for the user, a stop and its Retry, a pause until the usage limit's reset, a terminal job's Take over),
  * the plan as proposed and as it ran with each node's state, cost and time, the conversation grid (every run of the
- * job, live, its cards answerable in place, each opening into its full transcript) and the report.
+ * job, live, its cards answerable in place, each opening into its full transcript) and the report. A run that waits on
+ * an ask (JSW-66) is marked on its plan row and its tile, the ask's first line beside it, the row's link leading to the
+ * tile's cards, and the header counts them.
  */
 export default function JobMain() {
   const { t, i18n } = useTranslation();
@@ -45,6 +53,7 @@ export default function JobMain() {
   const staff = useIsStaff();
   const snackbar = useSnackbar();
   const now = useNow(1000);
+  const reducedMotion = usePrefersReducedMotion();
   const [job, setJob] = useState<JobDetail | null>(null);
   const [error, setError] = useState<unknown>(undefined);
   const [opened, setOpened] = useState<number | null>(null);
@@ -86,15 +95,40 @@ export default function JobMain() {
   const nodeTitle = (node: string) => job.plan.find((n) => n.id === node)?.title ?? job.plan_proposed.find((n) => n.id === node)?.title ?? node;
   const runName = (run: JobRun) => (run.kind === "manager" ? t(`jobs.steps.${run.job_node}`, { defaultValue: run.job_node }) : nodeTitle(run.job_node));
 
+  // What each run waits on. Once its log is read, a run's cards are the log's (answered in place, read again on its
+  // `ask.*` events); the job's count is only what the page knew before. Only a running run waits on an ask.
+  const waits = new Map(runs.map((run) => {
+    const log = logs[run.id];
+    const pending = (log?.asks ?? []).filter((a) => a.status === "pending");
+    return [run.id, { pending, waiting: log === undefined ? run.waiting : pending.length }] as const;
+  }));
+  const waitingOn = (runId: number | null) => {
+    const run = runId === null ? undefined : runs.find((r) => r.id === runId);
+    return run?.status === "running" ? (waits.get(run.id)?.waiting ?? 0) : 0;
+  };
+  /** A run's pending asks in one line: the first's, and how many more. Empty while its log isn't read yet. */
+  const askLine = (pending: readonly RunAsk[]) => {
+    if (pending.length === 0) return undefined;
+    const { tool, text } = askSummary(pending[0]);
+    const first = tool === null ? text : text === "" ? tool : t("jobs.asks.permission", { tool, text });
+    return pending.length > 1 ? `${first} ${t("jobs.asks.more", { count: pending.length - 1 })}` : first;
+  };
+  const runsWaiting = runs.filter((run) => waitingOn(run.id) > 0).length;
+  /** The plan row's link: to the run's cards on its tile, the focus moved there (no separate run page). */
+  const openAsks = (runId: number) => (event: MouseEvent) => {
+    const target = document.getElementById(asksRegionId(runId)) ?? document.getElementById("job-conversations-heading");
+    if (target === null) return;
+    event.preventDefault();
+    target.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+    target.focus({ preventScroll: true });
+  };
+
   const tiles: ConversationTile[] = runs.map((run) => {
     const log = logs[run.id];
     const tokens = tokensUsed(run);
     const cost = costOf(run);
     const seconds = secondsOf(run, now);
-    const pending = (log?.asks ?? []).filter((a) => a.status === "pending");
-    // Once its log is read, a run's cards are the log's (answered in place, read again on its `ask.*` events); the job's
-    // count is only what the page knew before.
-    const waiting = log === undefined ? run.waiting : pending.length;
+    const { pending, waiting } = waits.get(run.id) ?? { pending: [], waiting: run.waiting };
     const waitsReset = run.status === "queued" && run.not_before && new Date(run.not_before).getTime() > now;
     return {
       id: run.id,
@@ -113,14 +147,43 @@ export default function JobMain() {
       cards: pending.length > 0 ? (
         <RunAsks asks={pending} staff={staff} onAnswer={(ask, decision) => answer(run.id, ask, decision)} testId={`job-run-${run.id}-asks`} />
       ) : undefined,
+      cardsId: asksRegionId(run.id),
+      attention: waitingOn(run.id) > 0 ? { label: t("jobs.asks.mark"), line: askLine(pending) } : undefined,
     };
   });
 
   const nodeColumns: DataTableColumn<NodeRuns, "node" | "role" | "size" | "status" | "cost" | "time">[] = [
-    { id: "node", header: t("jobs.nodeColumns.node"), dir: "auto", render: (n) => <span><strong>{n.title}</strong> <Box component="span" dir="ltr" sx={{ color: "text.secondary", fontFamily: "monospace" }}>{n.id}</Box></span> },
+    // The cell follows the page's direction (the row's edge and its ask line do); the node's name is data, `dir="auto"`.
+    { id: "node", header: t("jobs.nodeColumns.node"), wrap: true, render: (n) => {
+      const name = <span dir="auto"><strong>{n.title}</strong> <Box component="span" dir="ltr" sx={{ color: "text.secondary", fontFamily: "monospace" }}>{n.id}</Box></span>;
+      if (n.run === null || waitingOn(n.run) === 0) return name;
+      const line = askLine(waits.get(n.run)?.pending ?? []);
+      return (
+        <Stack sx={{ gap: 0.25, minWidth: 0 }}>
+          {name}
+          <Stack direction="row" sx={{ gap: 0.75, alignItems: "center", minWidth: 0 }} data-testid={`job-node-${n.id}-ask`}>
+            <AttentionMark label={t("jobs.asks.mark")} testId={`job-node-${n.id}-attention`} />
+            {line !== undefined && (
+              <Typography variant="body2" dir="auto" data-testid={`job-node-${n.id}-ask-line`}
+                sx={{ minWidth: 0, maxWidth: "48ch", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {line}
+              </Typography>
+            )}
+            <Link href={`#${asksRegionId(n.run)}`} onClick={openAsks(n.run)} aria-label={t("jobs.asks.openLabel", { node: n.title })}
+              variant="body2" sx={{ flexShrink: 0 }} data-testid={`job-node-${n.id}-open-ask`}>
+              {t("jobs.asks.open")}
+            </Link>
+          </Stack>
+        </Stack>
+      );
+    } },
     { id: "role", header: t("jobs.nodeColumns.role"), render: (n) => t(`teams.roles.${n.role}`) },
     { id: "size", header: t("jobs.nodeColumns.size"), dir: "ltr", render: (n) => (n.size === null ? "—" : String(n.size)) },
-    { id: "status", header: t("jobs.nodeColumns.status"), render: (n) => (n.status === "" ? "—" : <StateBadge state={runState({ status: n.status, waiting: 0 })} label={t(`jobs.runStatus.${n.status}`)} variant="text" testId={`job-node-${n.id}-state`} />) },
+    { id: "status", header: t("jobs.nodeColumns.status"), render: (n) => {
+      if (n.status === "") return "—";
+      const waiting = waitingOn(n.run);
+      return <StateBadge state={runState({ status: n.status, waiting })} label={n.status === "running" && waiting > 0 ? t("jobs.waitingForYou") : t(`jobs.runStatus.${n.status}`)} variant="text" testId={`job-node-${n.id}-state`} />;
+    } },
     { id: "cost", header: t("jobs.nodeColumns.cost"), dir: "ltr", render: (n) => (n.runs.length === 0 ? "—" : money(n.cost_usd)) },
     { id: "time", header: t("jobs.nodeColumns.time"), dir: "ltr", render: (n) => (n.seconds === null ? "—" : duration(n.seconds)) },
   ];
@@ -136,6 +199,7 @@ export default function JobMain() {
         actions={
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
             <StateBadge state={JOB_STATE[job.state]} label={t(`jobs.states.${job.state}`)} testId="job-state" />
+            {runsWaiting > 0 && <StateBadge state="waiting" label={t("jobs.asks.runsWaiting", { count: runsWaiting })} testId="job-runs-waiting" />}
             {staff && (LIVE.includes(job.state) || job.state === "stopped") ? (
               <Button color="error" disabled={busy} onClick={() => setCancelling(true)} data-testid="job-cancel">{t("jobs.actions.cancel")}</Button>
             ) : null}
@@ -203,6 +267,7 @@ export default function JobMain() {
               columns={nodeColumns}
               rows={job.node_runs}
               rowId={(n) => n.id}
+              rowAttention={(n) => waitingOn(n.run) > 0}
               density="dense"
               emptyLabel={t("jobs.noPlan")}
               ariaLabel={t("jobs.planAsRun")}
