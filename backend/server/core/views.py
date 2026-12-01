@@ -520,6 +520,17 @@ class JiraIssueViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.exclude(status__iexact="done")
         return qs
 
+    def paginate_queryset(self, queryset):
+        # Each issue's kind (JSW-96) in one read per project for the page, not one per row.
+        from .stories import kinds_of
+
+        page = super().paginate_queryset(queryset)
+        self._kinds = kinds_of(page if page is not None else queryset)
+        return page
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), "kinds": getattr(self, "_kinds", None)}
+
 
 class ConversationViewSet(viewsets.ReadOnlyModelViewSet):
     """Conversations, newest first. Filters: ``project``, ``issue``, ``skill``, ``provider``."""

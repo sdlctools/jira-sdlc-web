@@ -14,6 +14,7 @@ import { isActivity } from "../../api/events";
 import type { SetupRun } from "../../api/setup";
 import type { Instance, IssueInstance, IssueWork, Landing } from "../../api/types";
 import { getIssueWork } from "../../api/workspace";
+import { issuePath } from "../../lib/workspace/issuePath";
 import { IssueStatusChip, ProjectKeyChip } from "../../blocks/status";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { SelectField } from "../../design-system/components/forms";
@@ -108,6 +109,8 @@ export default function IssueMain() {
     const missing = loaded.error instanceof ApiError && loaded.error.status === 404;
     return <InlineAlert severity={missing ? "warning" : "error"} testId="issue-error">{missing ? t("issue.notFound", { key }) : t("issue.error")}</InlineAlert>;
   }
+  // An Epic is never a work issue (JSW-96): no stages, no Approve, no branch; its page is the epic's, whatever the tab.
+  if (work.issue?.kind === "epic") return <Navigate to={issuePath(key, "epic")} replace />;
 
   const current: Tab = (tab as Tab | undefined) ?? "overview";
   const when: When = (v) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
@@ -354,7 +357,7 @@ function OverviewTab({ work, when }: { work: IssueWork; when: When }) {
               {
                 id: "parent",
                 label: t("issue.fields.parent"),
-                value: issue.parent_key ? <RouterLink to={`/issues/${issue.parent_key}`}>{issue.parent_key}</RouterLink> : "—",
+                value: issue.parent_key ? <RouterLink to={issuePath(issue.parent_key, work.parent_kind)} data-testid="issue-parent">{issue.parent_key}</RouterLink> : "—",
                 dir: "ltr",
               },
               {

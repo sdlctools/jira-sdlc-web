@@ -222,13 +222,22 @@ class StatusChangeSerializer(serializers.ModelSerializer):
 class JiraIssueSerializer(serializers.ModelSerializer):
     project = serializers.SlugRelatedField(slug_field="slug", read_only=True)
     status_changes = StatusChangeSerializer(many=True, read_only=True)
+    # JSW-96: "epic", "story" or "issue" (``stories.kinds_of``): the page its links open. A list passes the page's
+    # kinds in ``context["kinds"]`` (one read per project); one issue reads its own.
+    kind = serializers.SerializerMethodField()
 
     class Meta:
         model = JiraIssue
         fields = [
             "key", "project", "summary", "type", "status", "assignee", "priority", "parent_key",
-            "created", "updated", "status_changes",
+            "created", "updated", "status_changes", "kind",
         ]
+
+    def get_kind(self, obj) -> str:
+        from .stories import kinds_of
+
+        kinds = self.context.get("kinds")
+        return kinds[obj.pk] if kinds is not None and obj.pk in kinds else kinds_of([obj])[obj.pk]
 
 
 class ConversationSerializer(serializers.ModelSerializer):

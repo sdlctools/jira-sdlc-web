@@ -8,15 +8,17 @@ import { listIssues, listProjects } from "../../api/workspace";
 import { IssuesTable, type IssueRow } from "../../blocks/tables";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { SearchField, SelectField, SwitchField } from "../../design-system/components/forms";
+import { issuePath } from "../../lib/workspace/issuePath";
 import { isDone } from "../../lib/workspace/jiraStatus";
 import { issueRows } from "../shared/issueRows";
+import { treeOf } from "./issueTree";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
 
-/** Each key opens the issue's own view (JSW-23); its Jira page is the icon beside it. */
-const issueView = (row: IssueRow) => ({ component: RouterLink, to: `/issues/${row.key}` });
+/** Each key opens its own page (JSW-96): an epic's, a story's, or the issue's view (JSW-23); its Jira page the icon beside it. */
+const issueView = (row: IssueRow) => ({ component: RouterLink, to: issuePath(row.key, row.kind) });
 
-/** `/issues` — every project's Jira issues in one table, filtered by project, words and done-ness. */
+/** `/issues` — every project's Jira issues as a tree (epics, stories, issues), filtered by project, words and done-ness. */
 export default function IssuesMain() {
   const { t } = useTranslation();
   const [project, setProject] = useState("");
@@ -25,20 +27,20 @@ export default function IssuesMain() {
   const loaded = useLoad(() => Promise.all([listIssues(), listProjects()]), "issues");
   const [issues, projects] = loaded.data ?? [undefined, []];
 
-  const rows = useMemo(() => {
-    if (issues === undefined) return [];
-    const words = search.trim().toLowerCase();
-    return issueRows(
-      issues.results.filter(
-        (i) =>
-          (project === "" || i.project === project) &&
-          (!hideDone || !isDone(i.status)) &&
-          (words === "" || i.key.toLowerCase().includes(words) || i.summary.toLowerCase().includes(words)),
-      ),
-      projects,
+  const words = search.trim().toLowerCase();
+  const tree = useMemo(() => {
+    if (issues === undefined) return undefined;
+    const found = treeOf(
+      issues.results,
+      (i) =>
+        (project === "" || i.project === project) &&
+        (!hideDone || !isDone(i.status)) &&
+        (words === "" || i.key.toLowerCase().includes(words) || i.summary.toLowerCase().includes(words)),
+      words !== "",
     );
-  }, [issues, projects, project, search, hideDone]);
-  const filtered = project !== "" || search.trim() !== "" || hideDone;
+    return { ...found, rows: issueRows(found.issues, projects) };
+  }, [issues, projects, project, words, hideDone]);
+  const filtered = project !== "" || words !== "" || hideDone;
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2, height: "100%", minHeight: 0 }}>
@@ -54,13 +56,21 @@ export default function IssuesMain() {
         />
         <SearchField label={t("issues.search")} value={search} onChange={setSearch} clearLabel={t("issues.clearSearch")} testId="issues-search" />
         <SwitchField label={t("issues.hideDone")} checked={hideDone} onChange={setHideDone} testId="issues-hide-done" />
-        {issues !== undefined && (
+        {issues !== undefined && tree !== undefined && (
           <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="issues-count">
-            {t("issues.count", { shown: rows.length, total: issues.count })}
+            {t(tree.parents > 0 ? "issues.countParents" : "issues.count", { shown: tree.matched, total: issues.count, parents: tree.parents })}
           </Typography>
         )}
       </Box>
-      <IssuesTable rows={rows} loading={loaded.loading} filtered={filtered} issueLink={issueView} ariaLabel={t("pages.issues")} testId="issues-table" />
+      <IssuesTable
+        rows={tree?.rows ?? []}
+        loading={loaded.loading}
+        filtered={filtered}
+        issueLink={issueView}
+        tree={{ open: tree?.open }}
+        ariaLabel={t("pages.issues")}
+        testId="issues-table"
+      />
     </Box>
   );
 }

@@ -82,7 +82,7 @@ const WIPED: IssueWork = {
   project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "coolapp-dev.atlassian.net" },
   issue: {
     key: "JSW-18", project: "jsw", summary: "Ops survive a Dagster restart", type: "Story", status: "Done", assignee: "Executor",
-    priority: "Medium", parent_key: "", created: "2026-11-24T10:00:00.000+0200", updated: "2026-11-25T10:00:00.000+0200",
+    priority: "Medium", parent_key: "", kind: "issue", created: "2026-11-24T10:00:00.000+0200", updated: "2026-11-25T10:00:00.000+0200",
     status_changes: [
       { at: "2026-11-24T10:00:00.000+0200", from_status: "", to_status: "To Do" },
       { at: "2026-11-24T11:00:00.000+0200", from_status: "To Do", to_status: "In Progress" },
@@ -92,6 +92,7 @@ const WIPED: IssueWork = {
   done: true,
   subtasks: [{ key: "JSW-31", summary: "A follow-up", status: "To Do" }],
   story: false,
+  parent_kind: "",
   instances: [],
   shown: null,
   runs: {
@@ -174,6 +175,23 @@ describe("the issue view", () => {
     setUp(false, { ...WIPED, story: true });
     renderApp("/issues/JSW-18");
     expect(await screen.findByTestId("issue-story-link")).toHaveAttribute("href", "/stories/JSW-18");
+  });
+
+  it("opens an Epic's page in its place, whatever the tab: no stages, no Approve (JSW-96)", async () => {
+    setUp(false, { ...WIPED, issue: { ...WIPED.issue!, type: "Epic", kind: "epic" } });
+    const { router } = renderApp("/issues/JSW-18/executor");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/epics/JSW-18"));
+    expect(screen.queryByTestId("issue-stages")).toBeNull();
+  });
+
+  it("links the parent to its own page by its kind (JSW-96)", async () => {
+    setUp(false, { ...WIPED, issue: { ...WIPED.issue!, parent_key: "JSW-84" }, parent_kind: "epic" });
+    const { unmount } = renderApp("/issues/JSW-18");
+    expect(await screen.findByTestId("issue-parent")).toHaveAttribute("href", "/epics/JSW-84");
+    unmount();
+    setUp(false, { ...WIPED, issue: { ...WIPED.issue!, parent_key: "JSW-70" }, parent_kind: "story" });
+    renderApp("/issues/JSW-18");
+    expect(await screen.findByTestId("issue-parent")).toHaveAttribute("href", "/stories/JSW-70");
   });
 
   it("names the backlog request it was planned from, its team and the team's changes, and each run's team (JSW-61)", async () => {
@@ -661,7 +679,7 @@ describe("the issue view", () => {
 const active = (over: Partial<ActiveIssue>): ActiveIssue => ({
   key: "JSW-20", summary: "Worker profiles", project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW" }, status: "In Review",
   stack: { n: 58, state: "running" }, latest_run: { kind: "executor", status: "done", created: "2026-11-26T08:00:00Z" },
-  group: "rest", live: "", waiting_on: "", running: false, read_only: "", merge: null, station: null, ...over,
+  group: "rest", live: "", waiting_on: "", running: false, read_only: "", merge: null, station: null, kind: "issue", ...over,
 });
 
 
@@ -715,6 +733,14 @@ describe("another station's runs (JSW-46)", () => {
 });
 
 describe("the Active page", () => {
+  it("opens a story's row on its story page, an issue's on its view (JSW-96)", async () => {
+    signIn(false);
+    vi.mocked(workspace.getActiveIssues).mockResolvedValue({ live: false, rows: [active({ key: "JSW-70", kind: "story" }), active({ key: "JSW-71" })] });
+    renderApp("/active");
+    expect(await screen.findByTestId("active-rest-link-JSW-70")).toHaveAttribute("href", "/stories/JSW-70");
+    expect(screen.getByTestId("active-rest-link-JSW-71")).toHaveAttribute("href", "/issues/JSW-71");
+  });
+
   it("says what a running run is doing, live, a limit stop and its reset, and a resume's wait (JSW-47)", async () => {
     signIn(false);
     installEventSource();
@@ -898,5 +924,52 @@ describe("the issues list", () => {
     renderApp("/issues");
     expect(await screen.findByRole("link", { name: "JSW-18" })).toHaveAttribute("href", "/issues/JSW-18");
     expect(screen.getByRole("link", { name: "Open JSW-18 in Jira" })).toHaveAttribute("href", "https://coolapp-dev.atlassian.net/browse/JSW-18");
+  });
+
+  it("is a tree of epics, stories and issues, each opening its own page, the filters keeping a match's parents (JSW-96)", async () => {
+    signIn(false);
+    const project = { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "" } as Project;
+    const base = { ...WIPED.issue!, project: "jsw", status: "To Do", status_changes: [] };
+    vi.mocked(workspace.listProjects).mockResolvedValue([project]);
+    vi.mocked(workspace.listIssues).mockResolvedValue({
+      count: 5, next: null, previous: null,
+      results: [
+        { ...base, key: "JSW-84", summary: "Jobs", type: "Epic", kind: "epic" },
+        { ...base, key: "JSW-62", summary: "Job runs", type: "Task", kind: "issue", parent_key: "JSW-84" },
+        { ...base, key: "JSW-70", summary: "Job pages", type: "Story", kind: "story", parent_key: "JSW-84" },
+        { ...base, key: "JSW-71", summary: "The tree view", type: "Subtask", kind: "issue", parent_key: "JSW-70" },
+        { ...base, key: "JSW-90", summary: "On its own", type: "Bug", kind: "issue", status: "Done" },
+      ],
+    });
+    const user = userEvent.setup();
+    renderApp("/issues");
+    const table = await screen.findByRole("table", { name: "Issues" });
+    // Top level only, closed: the epic and the issue with no epic, each with its type's icon.
+    expect(within(table).getAllByRole("row").slice(1).map((r) => r.getAttribute("data-testid"))).toEqual(
+      expect.arrayContaining(["issues-table-row-JSW-84", "issues-table-row-JSW-90"]));
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(screen.getByTestId("issues-table-type-JSW-84")).toHaveAttribute("data-look", "epic");
+    expect(screen.getByRole("link", { name: "JSW-84" })).toHaveAttribute("href", "/epics/JSW-84");
+    expect(screen.getByRole("link", { name: "JSW-90" })).toHaveAttribute("href", "/issues/JSW-90");
+    expect(screen.getByTestId("issues-count")).toHaveTextContent("5 of 5 issues");
+    // The epic opens to its issue and its story; the story to its feature.
+    await user.click(screen.getByRole("button", { name: "Show what JSW-84 holds" }));
+    expect(screen.getByRole("link", { name: "JSW-70" })).toHaveAttribute("href", "/stories/JSW-70");
+    expect(screen.getByRole("link", { name: "JSW-62" })).toHaveAttribute("href", "/issues/JSW-62");
+    expect(screen.queryByRole("link", { name: "JSW-71" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show what JSW-70 holds" }));
+    expect(screen.getByRole("link", { name: "JSW-71" })).toHaveAttribute("href", "/issues/JSW-71");
+    expect(screen.getByRole("button", { name: "Hide what JSW-84 holds" })).toHaveAttribute("aria-expanded", "true");
+    await expectNoAxeViolations(table);
+    // A search keeps its match's story and epic above it, open, and the count says which rows only frame it.
+    await user.type(screen.getByRole("searchbox", { name: "Search issues" }), "tree view");
+    await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(4));
+    expect(screen.getByRole("link", { name: "JSW-71" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "JSW-62" })).toBeNull();
+    expect(screen.getByTestId("issues-count")).toHaveTextContent("1 of 5 issues, and 2 more as a match's epic or story");
+    await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
+    await user.click(screen.getByRole("switch", { name: "Hide done" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "JSW-90" })).toBeNull());
+    expect(screen.getByTestId("issues-count")).toHaveTextContent("4 of 5 issues");
   });
 });

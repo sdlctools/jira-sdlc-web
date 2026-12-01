@@ -166,6 +166,25 @@ def is_story(project: Project, key: str) -> bool:
     return key in stories_among(project, [key])
 
 
+def kinds_of(issues) -> dict[int, str]:
+    """Each issue's kind, by its row's pk: ``"epic"`` (a Jira Epic, its page ``/epics/<KEY>``), ``"story"``
+    (``stories_among``, ``/stories/<KEY>``) or ``"issue"`` (``/issues/<KEY>``), the page every link to it opens
+    (JSW-96). One ``stories_among`` read per project among ``issues``."""
+    issues = list(issues)
+    keys: dict[int, list[str]] = {}
+    for issue in issues:
+        keys.setdefault(issue.project_id, []).append(issue.key)
+    stories = {(pid, key) for pid, among in keys.items() for key in stories_among(pid, among)}
+    return {issue.pk: ("epic" if issue.type.lower() == EPIC_TYPE else
+                       "story" if (issue.project_id, issue.key) in stories else "issue") for issue in issues}
+
+
+def kind_of(project: Project, key: str) -> str:
+    """``key``'s kind as ``kinds_of`` gives it; ``"issue"`` for a key the read model hasn't seen."""
+    issue = JiraIssue.objects.filter(project=project, key=key).first()
+    return kinds_of([issue])[issue.pk] if issue is not None else "issue"
+
+
 def not_a_story(key: str) -> str:
     return f"{key} isn't a story here (a Jira Story with sub-tasks, as the Jira sync last read it)"
 

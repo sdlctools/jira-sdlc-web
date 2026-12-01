@@ -31,7 +31,7 @@ from django.db import transaction
 from . import adf_markdown, instance_guard
 from .events import emit
 from .jira_sync import JiraError, run_jira
-from .models import Project
+from .models import JiraIssue, Project
 
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[0-9]+$")
 APPROVAL_MARKER = "Issue approved"
@@ -231,8 +231,12 @@ def save_edits(project: Project, key: str, body: dict, *, by: str) -> dict:
 
 
 def approve(project: Project, key: str, *, by: str) -> tuple[dict, bool]:
-    """Post the approval comment, unless the issue has one already: ``(issue, posted)``."""
+    """Post the approval comment, unless the issue has one already: ``(issue, posted)``. Never an Epic's (JSW-96):
+    it groups work, with no branch for an executor to take up."""
     _check(project, key)
+    if JiraIssue.objects.filter(project=project, key=key, type__iexact="epic").exists():
+        raise ReviewError(f"{key} is an Epic: it groups work and has no branch, so there is nothing to approve",
+                          status=409, reason="epic")
     instance_guard.check(instance_guard.issue_refusal(project, key))  # JSW-29
     current = _read(project, key)
     if current["approval"] is not None:

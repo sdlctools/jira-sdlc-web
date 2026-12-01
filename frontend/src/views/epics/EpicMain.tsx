@@ -21,6 +21,7 @@ import { SelectField, TextInputField } from "../../design-system/components/form
 import { LoadingLine } from "../../design-system/components/states";
 import { IconAction } from "../../design-system/components/toolbars";
 import { MarkdownText } from "../../design-system/patterns/content";
+import { issuePath } from "../../lib/workspace/issuePath";
 import { useIsStaff } from "../auth/AuthProvider";
 import { usePageTitle } from "../main/pageTitle";
 import ScreenHeader from "../shared/ScreenHeader";
@@ -79,7 +80,7 @@ export default function EpicMain() {
   const issues: Row[] = epic.issues.map((i) => ({
     id: i.key,
     progress: i.progress,
-    name: <Link component={RouterLink} to={i.story ? `/stories/${i.key}` : `/issues/${i.key}`} data-testid={`epic-issue-${i.key}-link`}>
+    name: <Link component={RouterLink} to={issuePath(i.key, i.story ? "story" : "issue")} data-testid={`epic-issue-${i.key}-link`}>
       <Box component="span" dir="ltr">{i.key}</Box> <Box component="span" dir="auto">{i.summary}</Box>
     </Link>,
     detail: (
@@ -95,7 +96,7 @@ export default function EpicMain() {
             {(i.features ?? []).map((f) => (
               <li key={f.key}>
                 <Typography variant="body2">
-                  <Link component={RouterLink} to={`/issues/${f.key}`} dir="ltr">{f.key}</Link> <Box component="span" dir="auto">{f.summary}</Box>
+                  <Link component={RouterLink} to={issuePath(f.key, "issue")} dir="ltr">{f.key}</Link> <Box component="span" dir="auto">{f.summary}</Box>
                   {" · "}{f.state !== "" ? t(`story.feature.${f.state}`, { defaultValue: f.state }) : f.status}
                 </Typography>
               </li>

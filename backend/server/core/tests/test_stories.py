@@ -177,6 +177,24 @@ def test_an_epic_parent_is_never_a_story_and_a_story_under_an_epic_is_still_one(
 
 
 @pytest.mark.django_db
+def test_each_issues_kind_is_the_page_its_links_open(epic, staff):  # noqa: F811
+    """JSW-96: an Epic's kind is "epic", a story's (``stories_among``) "story", anything else "issue": a lone Story,
+    a Task under the Epic, a feature. The issues list carries it on every row, from one read per project."""
+    by_key = {i.key: i for i in JiraIssue.objects.filter(project=epic)}
+    kinds = stories.kinds_of(by_key.values())
+    assert {key: kinds[i.pk] for key, i in by_key.items()} == {
+        EPIC: "epic", STORY: "story", "DEM-41": "issue", "DEM-42": "issue", A: "issue", B: "issue", C: "issue"}
+    assert stories.kind_of(epic, EPIC) == "epic" and stories.kind_of(epic, "DEM-99") == "issue"
+    rows = staff.get("/api/v1/issues/", {"project": epic.slug}).json()["results"]
+    assert {r["key"]: r["kind"] for r in rows}[STORY] == "story" and {r["key"]: r["kind"] for r in rows}[EPIC] == "epic"
+    assert staff.get(f"/api/v1/issues/{EPIC}/").json()["kind"] == "epic"
+    work = staff.get(f"/api/v1/issues/{STORY}/work/").json()
+    assert (work["issue"]["kind"], work["parent_kind"]) == ("story", "epic")
+    assert staff.get(f"/api/v1/issues/{A}/work/").json()["parent_kind"] == "story"
+    assert staff.get(f"/api/v1/issues/{EPIC}/work/").json()["parent_kind"] == ""
+
+
+@pytest.mark.django_db
 def test_an_epic_parent_is_no_merge_base_and_no_request_of_its_issues(epic):
     """Merge by policy and the teams read an issue's story, never its epic (JSW-75)."""
     from core.merge_policy import _allowed_bases

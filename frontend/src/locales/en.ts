@@ -124,13 +124,14 @@ const en = {
     empty: "No projects yet. Import the GitHub Web Viewer's history or register a project.",
   },
   issues: {
-    intro: "Every project's Jira issues, newest first.",
+    intro: "Every project's Jira issues, newest first: an epic holds its issues, a story its features.",
     project: "Project",
     allProjects: "All projects",
     search: "Search issues",
     clearSearch: "Clear the search",
     hideDone: "Hide done",
     count: "{{shown}} of {{total}} issues",
+    countParents: "{{shown}} of {{total}} issues, and {{parents}} more as a match's epic or story",
     columns: {
       key: "Key",
       project: "Project",
@@ -147,6 +148,8 @@ const en = {
     rowsPerPage: "Rows per page",
     displayed: "{{from}}–{{to}} of {{count}}",
     openInJira: "Open {{key}} in Jira",
+    openRow: "Show what {{key}} holds",
+    closeRow: "Hide what {{key}} holds",
   },
   /** A run's numbers on its row (JSW-58). */
   runNumbers: {

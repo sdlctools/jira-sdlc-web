@@ -51,7 +51,7 @@ const STAGES: IssueStage[] = [
 const work = (stages: IssueStage[], over: Partial<IssueWork> = {}): IssueWork => ({
   key: "JSW-54", read_only: "",
   project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "coolapp-dev.atlassian.net" },
-  issue: null, done_status: "Done", done: false, subtasks: [], story: false, instances: [], shown: null,
+  issue: null, done_status: "Done", done: false, subtasks: [], story: false, parent_kind: "", instances: [], shown: null,
   runs: { assigner: [], executor: [], reviewer: [] }, landings: [landing({})], conversations: [],
   where: { branch: "", worktree: "" }, prs: [], cost: { usd: null, measured: 0, runs: 0 }, live: "", waiting_on: "",
   running: false, station_runs: [], stages, ...over,

@@ -71,7 +71,7 @@ const FAILED = run({ outcome: "qa_failed", marker: "QA FAILED 1/3: the save butt
 const WORK: IssueWork = {
   key: "JSW-20", read_only: "",
   project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW", jira_url: "" },
-  issue: null, done_status: "Done", done: false, subtasks: [], story: false, instances: [INSTANCE], shown: 4,
+  issue: null, done_status: "Done", done: false, subtasks: [], story: false, parent_kind: "", instances: [INSTANCE], shown: 4,
   runs: { assigner: [], executor: [run({ id: 11, kind: "executor" })], reviewer: [], qa: [FAILED] },
   landings: [], conversations: [], where: { branch: "feature/JSW-20-profiles", worktree: "/w/worktree-JSW-20" }, prs: [],
   cost: { usd: null, measured: 0, runs: 1 }, live: "", waiting_on: "", running: false, station_runs: [],
