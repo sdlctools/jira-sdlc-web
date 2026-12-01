@@ -85,12 +85,17 @@ human's **Plan it** on the tab. **The output is a contract** (sessions parse it;
 
 - an item (`add`, `show`, `edit`, `triage`, `merge`, `reject`, `reopen`): `id, project, title, what, why, urgency,
   impact, source, by, added_by_user, run, refs, status, merged_into, request, issue_keys, issues, reject_reason,
-  idea, created, updated, merged_into_item, merged_items, requests, history`; `issues` is `[{key, summary, status, known, story}]`,
+  idea, created, updated, epic, merged_into_item, merged_items, requests, history`; `issues` is `[{key, summary, status, known, story}]`,
   the planned issues as the Jira read model has them now (`story`: a story, a Jira Story with sub-tasks, under an Epic or not (JSW-75), its page `/stories/<KEY>`, JSW-73); `history` is `[{id, type, payload, created}]`, its events.
 - `list`: `{items: [the item's fields up to updated], counts: {new, triaged, in_request, planned, merged, rejected}}`.
 - a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run,
-  waiting_for_reply, issue_keys, issues, error, by, created, updated, team, team_changes, run_detail, history`; `items`
-  is `[{id, title, status, position}]`, `team` `{id, name}` or null (JSW-61), `team_changes` `[{by, at, from, to}]`.
+  waiting_for_reply, issue_keys, issues, error, by, created, updated, team, team_changes, epic, run_detail, history`;
+  `items` is `[{id, title, status, position}]`, `team` `{id, name}` or null (JSW-61), `team_changes`
+  `[{by, at, from, to}]`.
+- `epic`, on an item, a request, an idea and a job (JSW-76): the epic it is on, `{key, summary}`, or null. Epics are
+  `jsw epic …` (the plugin's `jsw.sh`; the API's `epics/<KEY>/`, `projects/<slug>/epics/`), not a `manage.py` command:
+  a request on an epic sends its assigner `Epic: <KEY>`, and an item promoted from an epic's idea, or a request made of
+  an epic's items, is on that epic.
 
 **Ideas** (JSW-52, `core/ideas.py`, the project's **Ideas** tab): a stage before the backlog, a "what if" explored,
 then promoted into items, or parked, or dropped. Its design is its `body`, in the database (every station and the lead
@@ -116,7 +121,7 @@ manage.py backlog idea question withdraw <id> <n> --by B [--reason R]
 `core/tests/test_ideas.py` `test_the_idea_commands_json_is_stable`:
 
 - an idea's row (`idea list`): `id, project, title, status, source, by, open_questions, questions, items, created,
-  updated`, the last three counts.
+  updated, epic`; `open_questions`, `questions` and `items` are counts.
 - an idea in full (`add`, `show`, `edit`, `status`, `promote`): the row's fields, but `questions` is the questions by
   number and `items` the backlog items promoted from it (`[{id, title, status}]`), and `words, body, drop_reason,
   added_by_user, refs, conversation, moment, links`; `conversation` is `{id, session_id, provider}` or null, `links`

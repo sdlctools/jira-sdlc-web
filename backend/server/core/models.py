@@ -281,6 +281,9 @@ class JiraIssue(models.Model):
     summary = models.TextField(blank=True)
     type = models.CharField(max_length=60, blank=True)
     status = models.CharField(max_length=80, blank=True)
+    # Jira's category of the status (JSW-76): ``new``, ``indeterminate`` or ``done``; "" before the sync read it. What
+    # "done" means for an epic's issues, whatever the project names its statuses.
+    status_category = models.CharField(max_length=20, blank=True)
     assignee = models.CharField(max_length=200, blank=True)
     priority = models.CharField(max_length=60, blank=True)
     parent_key = models.CharField(max_length=40, blank=True)
@@ -908,6 +911,33 @@ class Story(models.Model):
 
     def __str__(self):
         return self.issue_key
+
+
+class EpicLink(models.Model):
+    """One link from an epic to one of the app's own things (JSW-76, ``core.epics``). The epic is Jira's (an Epic of
+    the project, by its key): its issues and stories are its children in Jira, read from the read model, never stored
+    here. What Jira can't hold is linked here, one row per link, typed by ``kind``: an ``idea``, a backlog ``item``, a
+    backlog ``request``, a ``job`` (``target`` its id), or a ``ref`` (``target`` a doc path or a URL: design notes until
+    a Docs section exists). A new kind is a new value of ``kind``, never a new field. A thing of the app is on one epic
+    at most (linking it elsewhere moves it); a ref may be on several."""
+
+    KINDS = [("idea", "an idea"), ("item", "a backlog item"), ("request", "a backlog request"), ("job", "a job"),
+             ("ref", "a ref: a doc path or a URL")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="epic_links")
+    epic_key = models.CharField(max_length=40, help_text="the Jira Epic's key")
+    kind = models.CharField(max_length=10, choices=KINDS)
+    target = models.CharField(max_length=300, help_text="the thing's id, or a ref's path or URL")
+    by = models.CharField(max_length=100)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["project", "epic_key", "kind", "pk"]
+        constraints = [models.UniqueConstraint(fields=["project", "epic_key", "kind", "target"], name="epic_link_once")]
+        indexes = [models.Index(fields=["project", "kind", "target"])]
+
+    def __str__(self):
+        return f"{self.epic_key} {self.kind} {self.target}"
 
 
 class StoryAction(models.Model):

@@ -16,7 +16,7 @@ import * as jobsApi from "../../api/jobs";
 import * as workspaceApi from "../../api/workspace";
 
 const row = (over: Partial<ProjectJob>): ProjectJob => ({
-  id: 4, project: "jsw", project_name: "jira-sdlc", title: "Review 02", skill: "architecture-review", args: "", type: "skill",
+  id: 4, epic: null, project: "jsw", project_name: "jira-sdlc", title: "Review 02", skill: "architecture-review", args: "", type: "skill",
   kind: null, manager_seat: "manager", agent_role: "reviewer", drive: "fresh", state: "running", team: null, by: "admin",
   driver: null, session_id: "", created: "2026-11-30T10:00:00Z", updated: "2026-11-30T10:00:00Z", finished: null, nodes: 9,
   runs: 4, live_runs: 3, agents: { total: 9, live: 3, done: 0 }, cost_usd: 2.5, seconds: 600, stop_reason: "", paused: null,

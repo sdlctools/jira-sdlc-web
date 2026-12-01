@@ -46,7 +46,7 @@ const run = (id: number, over: Partial<JobRun>): JobRun => ({
 });
 
 const job = (over: Partial<JobDetail> = {}): JobDetail => ({
-  id: 4, project: "jsw", title: "Review 02", skill: "architecture-review", args: "--since 2026-11-01", drive: "fresh",
+  id: 4, epic: null, project: "jsw", title: "Review 02", skill: "architecture-review", args: "--since 2026-11-01", drive: "fresh",
   type: "skill", kind: { id: 1, name: "architecture-review", title: "Architecture review" }, manager_seat: "manager",
   agent_role: "reviewer", agents: { total: 3, live: 0, done: 0 }, prompt: "",
   state: "plan_ready", team: null, by: "admin", driver: null, session_id: "", created: "2026-11-30T10:00:00Z",

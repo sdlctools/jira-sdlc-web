@@ -14,6 +14,9 @@ Each issue's **"Blocks" links** (JSW-73) come with it (``issuelinks``): a story'
 features, kept as ``blocks`` (the issues that depend on it) and ``blocked_by`` (the ones it depends on). Other link
 types are left out, as the plugin's ``jira.sh issue link list`` leaves them (``contracts/jira-links.txt``).
 
+Each issue's **status category** (JSW-76) comes with its status: Jira's ``new``, ``indeterminate`` or ``done``, what an
+epic's done and left count by, whatever the project names its statuses.
+
 Jira is read outside any transaction; the rows change in one.
 """
 
@@ -118,6 +121,50 @@ def blocks_links(fields: dict) -> tuple[list[str], list[str]]:
     return sorted(blocks), sorted(blocked_by)
 
 
+def _category(status) -> str:
+    """Jira's category of a status (``new``, ``indeterminate``, ``done``): what "done" means whatever its name."""
+    return ((status or {}).get("statusCategory") or {}).get("key") or "" if isinstance(status, dict) else ""
+
+
+def upsert(project: Project, found: dict, history: list[dict]) -> JiraIssue:
+    """One issue as the search gave it (``FIELDS``), and its status changes, into the read model (in a transaction)."""
+    f = found.get("fields") or {}
+    blocks, blocked_by = blocks_links(f)
+    issue, _ = JiraIssue.objects.update_or_create(
+        key=found["key"],
+        defaults={
+            "project": project,
+            "summary": f.get("summary") or "",
+            "type": _name(f.get("issuetype")),
+            "status": _name(f.get("status")),
+            "status_category": _category(f.get("status")),
+            "assignee": (f.get("assignee") or {}).get("displayName") or "",
+            "priority": _name(f.get("priority")),
+            "parent_key": (f.get("parent") or {}).get("key") or "",
+            "blocks": blocks,
+            "blocked_by": blocked_by,
+            "created": f.get("created") or "",
+            "updated": f.get("updated") or "",
+        },
+    )
+    issue.status_changes.all().delete()
+    JiraStatusChange.objects.bulk_create(
+        JiraStatusChange(issue=issue, at=t["at"], from_status=t["from"], to_status=t["to"]) for t in history
+    )
+    return issue
+
+
+def read_one(project: Project, key: str) -> JiraIssue | None:
+    """One issue read now, as the sync reads it (an issue the app just created in Jira, JSW-76: an epic), so the page
+    that follows finds it before the next sync; None when Jira doesn't return it."""
+    found = search(project, f"key = {key}")
+    if not found:
+        return None
+    history = transitions(project, key)
+    with transaction.atomic():
+        return upsert(project, found[0], history)
+
+
 def sync_project_jira(project: Project, *, full: bool = False) -> dict:
     if not project.jira_key:
         raise JiraError("the project has no Jira key")
@@ -133,29 +180,7 @@ def sync_project_jira(project: Project, *, full: bool = False) -> dict:
     with transaction.atomic():
         seen = set()
         for i in found:
-            f = i.get("fields") or {}
-            blocks, blocked_by = blocks_links(f)
-            issue, _ = JiraIssue.objects.update_or_create(
-                key=i["key"],
-                defaults={
-                    "project": project,
-                    "summary": f.get("summary") or "",
-                    "type": _name(f.get("issuetype")),
-                    "status": _name(f.get("status")),
-                    "assignee": (f.get("assignee") or {}).get("displayName") or "",
-                    "priority": _name(f.get("priority")),
-                    "parent_key": (f.get("parent") or {}).get("key") or "",
-                    "blocks": blocks,
-                    "blocked_by": blocked_by,
-                    "created": f.get("created") or "",
-                    "updated": f.get("updated") or "",
-                },
-            )
-            issue.status_changes.all().delete()
-            JiraStatusChange.objects.bulk_create(
-                JiraStatusChange(issue=issue, at=t["at"], from_status=t["from"], to_status=t["to"])
-                for t in histories[i["key"]]
-            )
+            upsert(project, i, histories[i["key"]])
             seen.add(i["key"])
         removed = 0
         if full:

@@ -256,6 +256,19 @@ belongs to the idea's project.
 | `idea.question_answered` | Idea | `by`, `idea`, `question`, `relayed` (a session recorded the user's answer) |
 | `idea.question_withdrawn` | Idea | `by`, `idea`, `question`; `reason` when one was given |
 
+### Epics (JSW-76)
+
+The epic is a Jira Epic; its issues are its children in Jira (their changes are the Jira sync's). The app's own things
+linked to it are `EpicLink` rows: each link change is an event, its subject the link, `key` the epic (so `issue=<KEY>`
+follows an epic), `kind` (`idea`, `item`, `request`, `job`, `ref`) and `target` (the thing's id, or a ref's path or
+URL, as text).
+
+| type | subject | payload |
+| -- | -- | -- |
+| `epic.created` | Project | a new Epic made in the project's Jira from the app (as the assigner): `key`, `summary`, `by`, `read` (false when reading it back failed: the next Jira sync brings it) |
+| `epic.linked` | EpicLink | `key`, `kind`, `target`, `by`; `moved_from` (the epic it was on) when a thing moved here; `via` when the link flowed down (`idea:<id>`: an item promoted from the epic's idea; `items`: a request made of the epic's items) |
+| `epic.unlinked` | EpicLink | `key`, `kind`, `target`, `by` (the link's id is the subject's; the row is gone) |
+
 ### Agents' identity (JSW-41), the lead conversation and away mode (JSW-55)
 
 None carries a start code or a token. `conversation` is a Claude Code conversation's id (not a secret).

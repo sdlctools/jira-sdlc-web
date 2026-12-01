@@ -8,6 +8,7 @@ from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
 from .credential_views import CredentialProfilesView, CredentialProfileView
+from .epic_views import EpicJiraView, EpicLinksView, EpicView, ProjectEpicsView
 from .job_views import (JobAgentsView, JobCancelView, JobKindCheckView, JobKindsView, JobKindView, JobProposeView,
                         JobReportView, JobRetryView, JobReviseView, JobRunPlanView, JobsView, JobTakeOverView,
                         JobResumeView, JobView, ProjectJobsView)
@@ -50,6 +51,10 @@ urlpatterns = [
     path("stories/<str:key>/edges/", StoryEdgesView.as_view(), name="story-edges"),
     path("stories/<str:key>/cut/", StoryCutView.as_view(), name="story-cut"),
     path("stories/<str:key>/features/<str:feature>/start/", StoryStartView.as_view(), name="story-start"),
+    path("projects/<str:slug>/epics/", ProjectEpicsView.as_view(), name="project-epics"),  # JSW-76
+    path("epics/<str:key>/", EpicView.as_view(), name="epic"),
+    path("epics/<str:key>/jira/", EpicJiraView.as_view(), name="epic-jira"),
+    path("epics/<str:key>/links/", EpicLinksView.as_view(), name="epic-links"),
     path("resources/", ResourcesView.as_view(), name="resources"),
     path("ideas/questions/", IdeaQuestionsView.as_view(), name="idea-questions"),  # JSW-52
     path("profiles/", ProfilesView.as_view(), name="profiles"),

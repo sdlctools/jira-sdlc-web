@@ -607,7 +607,36 @@ said (`core/stories.py`).
 - **Landing the story** is the story instance's landing (`POST issues/<KEY>/merge/`): the user's button; an agent's
   under the `land-story` scope (its merge scope, the lead's own away box "Land a story", and the project's merge
   setting, as a merge by policy). An issue with sub-tasks that isn't a Story is still never landed from the app.
-- Later: the manager's sensor starting ready features up to a cap (ST7), epics (backlog item 146).
+- Later: the manager's sensor starting ready features up to a cap (ST7).
+
+### Epics (JSW-76)
+
+An epic holds a whole topic, so the user can see what is done and what is left without asking (request 35, backlog
+item 146). **The epic is Jira's**: an issue of the type Epic, its stories, tasks and bugs its children through Jira's
+`parent` (JSW-75: an Epic parent is never a story), read from the read model, never stored again. The app keeps only
+what Jira can't: **links** from an epic (by its key) to the app's own things, one `EpicLink` row per link, typed by kind:
+an idea, a backlog item, a request, a job (by id), or a ref (a doc path or a URL, design notes until Docs exists, idea
+21). A new kind (a doc, a decision: ideas 21 and 19) is a new value of the kind, never a new field. A thing is on one
+epic at most (a link elsewhere moves it); a ref may be on several (`core/epics.py`).
+
+- **Done and left** are derived on every read, never stored: an issue is done when its Jira status category is `done`
+  (the read model keeps the category beside the status, so a project's own status names don't matter; before the
+  sync read it, `unknown`); an idea when promoted or dropped (parked is left), and its open questions are decisions
+  left; an item when merged or rejected, or planned with every planned issue done; a request when failed or discarded,
+  or planned with its issues done; a job when done or cancelled. A ref has no state.
+- **The pages**: the project's **Epics** tab lists every Epic of the project with its done and left; `/epics/<KEY>`
+  shows the Jira epic (its description read live from Jira, as the issue review reads it), then each kind in one place,
+  each row with its state and a link to its own page (a story's features and state as its page has them). Links are
+  made and removed there, and from an idea's, an item's, a request's or a job's own page (`epic` on their payloads).
+- **A new epic** is made in Jira by the app (`jira.sh issue create --type Epic` as the assigner, the role that files
+  issues; contract `jira`, case `issue-create`), then read back into the read model at once: never a Django-only epic.
+  An instance makes none (JSW-29).
+- **Links flow down**: the items an epic's idea is promoted into are on the epic, a request made of items that share
+  one epic is on it, and a request on an epic sends its assigner `Epic: <KEY>` first, which files the issue or story it
+  creates under that epic (JSW-75), so the issues are the epic's children in Jira.
+- **Who**: reads are anyone's; links and a new epic are `plan` (a staff session, or the lead), as the backlog's. Every
+  link change is an event (`epic.linked`, `epic.unlinked`, `epic.created`; [events.md](events.md)). `jsw epic
+  list|show|add|link|unlink` is the session's verb.
 
 ## 7. Instances
 
@@ -930,3 +959,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-29 | An issue's stages are derived, never stored (JSW-57): computed on each read of the issue's work from what the app records (the timeline's entries, Run.qa, the gate's last phase, Jira's status), so no second lifecycle lives in Django; where the flow is in the landing comes from `repos.sh gate`'s phase, and a stage the app never recorded is `unknown`, never filled in |
 | 2026-11-30 | Teams, phase 1 (JSW-61, §6 *Teams*): a request's runs take their profiles from one team, chosen at Plan it and switched any time after (runs not yet queued take it). Teams are per station, since the subscription and models are; the built-in default is a model and an effort per role, not profile rows, so a station needs no seeded profiles; retiring a profile a team holds is refused (a gate, never a silent fallback). The per-project role defaults and the station's QA profile are gone, folded into one team per project by the migration (no station default marked: the user picks one); `landing` and `manager`, which no run read, dropped. Ticking another station at Plan it waits for N3 |
 | 2026-12-01 | Stories in the app (JSW-73, §6 *Stories*): the story's page reads the plugin's `repos.sh plan`, kept on a `Story` row as last read (in the background, never on a GET), and steps on it are `StoryAction` rows run by Dagster; the order is Jira's Blocks links, edited in the app through `jira.sh`; a story lands from its own worktree through the landing queue under its own scope (`land-story`) and away box, so the Merge box never covers a whole story |
+| 2026-12-01 | Epics in the app (JSW-76, §6 *Epics*): the epic is Jira's Epic and its children are Jira's; the app keeps only typed links from an epic's key to its own things (an idea, an item, a request, a job, a ref), one row per link, a new kind a new value, never a field; done and left derived on each read from Jira's status category and each thing's own state; a new epic is made in Jira by the app as the assigner, never a Django-only epic |
