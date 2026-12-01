@@ -7,6 +7,7 @@ import AboutMain from "./views/about/AboutMain";
 import OverviewMain from "./views/overview/OverviewMain";
 import IssuesMain from "./views/issues/IssuesMain";
 import IssueMain from "./views/issues/IssueMain";
+import StoryMain from "./views/stories/StoryMain";
 import ActiveMain from "./views/issues/ActiveMain";
 import WaitingMain from "./views/ideas/WaitingMain";
 import ProjectsMain from "./views/projects/ProjectsMain";
@@ -67,6 +68,8 @@ export const appRoutes: RouteObject[] = [
       // An issue's own view (JSW-23); its tab is a segment, the first when absent.
       { path: "/issues/:key", element: <IssueMain />, handle: { title: "pages.issue" } },
       { path: "/issues/:key/:tab", element: <IssueMain />, handle: { title: "pages.issue" } },
+      // JSW-73: a story's page (its features as a graph, its order edited there, its landing).
+      { path: "/stories/:key", element: <StoryMain />, handle: { title: "pages.story" } },
       { path: "/projects", element: <ProjectsMain />, handle: { title: "pages.projects" } },
       { path: "/resources", element: <ResourcesMain />, handle: { title: "pages.resources" } },
       // A project's own page; its tab is a segment (`/projects/:slug/:tab`), the first when absent.

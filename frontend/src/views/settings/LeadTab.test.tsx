@@ -49,7 +49,7 @@ const view = (over: Partial<LeadView> = {}): LeadView => ({
   lead: lead(), waiting: [], past: [past],
   boxes: [
     ...BOXES.map((box) => ({ box, name: box, what: box, risky: box === "permission", available: true })),
-    { box: "land-story", name: "Land a story", what: "land a story into development (when stories exist)", risky: false, available: false },
+    { box: "land-story", name: "Land a story", what: "land a story into development", risky: false, available: true },
   ],
   code_minutes: 10, instructions: { version: 2, text: "- jsw first", by: "s", at: "2026-11-29T09:00:00Z" },
   predecessor: { id: 5, label: "lead-2", live: true, handover: true, handover_run: null, brief_budget: 8000 }, ...over,
@@ -148,8 +148,8 @@ describe("Settings → Lead", () => {
     renderApp("/settings/lead");
     expect(await screen.findByTestId("lead-away-status")).toHaveTextContent("Off: the lead asks you.");
     for (const box of BOXES) expect(screen.getByTestId(`lead-away-box-${box}`)).not.toBeChecked();
-    // Designed, with nothing to grant yet: shown, never tickable.
-    expect(screen.getByTestId("lead-away-box-land-story")).toBeDisabled();
+    // JSW-73: a story's landing has its own box now, tickable like the others.
+    expect(screen.getByTestId("lead-away-box-land-story")).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Answer permission cards" })).toHaveAccessibleDescription(/The riskiest/);
     expect(screen.getByTestId("lead-away-until")).toBeDisabled();  // an end only while it is on
     expect(screen.getByTestId("lead-away-save")).toBeDisabled();

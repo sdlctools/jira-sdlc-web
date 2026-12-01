@@ -58,6 +58,11 @@ export function PlannedIssues({ issues, testId }: { issues: PlannedIssue[]; test
           {issue.known ? <IssueStatusChip status={issue.status} testId={`${testId}-${issue.key}-status`} />
             : <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("backlog.notSynced")}</Typography>}
           {issue.summary !== "" && <Typography variant="body2" dir="auto" sx={{ color: "text.secondary" }}>{issue.summary}</Typography>}
+          {issue.story === true && (
+            <Link component={RouterLink} to={`/stories/${issue.key}`} data-testid={`${testId}-${issue.key}-story`}>
+              {t("backlog.storyPage")}
+            </Link>
+          )}
         </Stack>
       ))}
     </Stack>

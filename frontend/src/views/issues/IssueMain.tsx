@@ -148,6 +148,11 @@ export default function IssueMain() {
             {workable !== null && workable.merge !== undefined && (
               <MergeConflictBadges merge={{ ...workable.merge, paused: false }} testId="issue-merge-conflicts" />
             )}
+            {work.issue !== null && work.issue.type.toLowerCase() === "story" && work.issue.parent_key === "" && (
+              <Button variant="outlined" component={RouterLink} to={`/stories/${key}`} data-testid="issue-story-link">
+                {t("issue.storyPage")}
+              </Button>
+            )}
             {jira !== undefined && (
               <Button variant="outlined" href={jira} target="_blank" rel="noreferrer" endIcon={<OpenInNewRoundedIcon />} data-testid="issue-jira">
                 {t("issue.openInJira")}
