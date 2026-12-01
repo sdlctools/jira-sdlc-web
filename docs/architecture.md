@@ -637,6 +637,12 @@ epic at most (a link elsewhere moves it); a ref may be on several (`core/epics.p
 - **Who**: reads are anyone's; links and a new epic are `plan` (a staff session, or the lead), as the backlog's. Every
   link change is an event (`epic.linked`, `epic.unlinked`, `epic.created`; [events.md](events.md)). `jsw epic
   list|show|add|link|unlink` is the session's verb.
+- **Every issue link opens its kind's page** (JSW-96): an Epic `/epics/<KEY>`, a story `/stories/<KEY>`, any other
+  issue `/issues/<KEY>`. The kind is the server's (`stories.kinds_of`: `kind` on the issues list, the active rows and
+  an issue's read, `parent_kind` on its work), and one frontend helper (`lib/workspace/issuePath.ts`) turns it into the
+  path. An Epic is never a work issue: `/issues/<KEY>` of one redirects to its page, and approving one is refused
+  (`issue_review.approve`, reason `epic`). The **Issues** list is a tree, as Jira's List view: each issue under its
+  epic or story, a filter keeping a match's epic and story above it.
 
 ## 7. Instances
 
@@ -960,3 +966,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-30 | Teams, phase 1 (JSW-61, §6 *Teams*): a request's runs take their profiles from one team, chosen at Plan it and switched any time after (runs not yet queued take it). Teams are per station, since the subscription and models are; the built-in default is a model and an effort per role, not profile rows, so a station needs no seeded profiles; retiring a profile a team holds is refused (a gate, never a silent fallback). The per-project role defaults and the station's QA profile are gone, folded into one team per project by the migration (no station default marked: the user picks one); `landing` and `manager`, which no run read, dropped. Ticking another station at Plan it waits for N3 |
 | 2026-12-01 | Stories in the app (JSW-73, §6 *Stories*): the story's page reads the plugin's `repos.sh plan`, kept on a `Story` row as last read (in the background, never on a GET), and steps on it are `StoryAction` rows run by Dagster; the order is Jira's Blocks links, edited in the app through `jira.sh`; a story lands from its own worktree through the landing queue under its own scope (`land-story`) and away box, so the Merge box never covers a whole story |
 | 2026-12-01 | Epics in the app (JSW-76, §6 *Epics*): the epic is Jira's Epic and its children are Jira's; the app keeps only typed links from an epic's key to its own things (an idea, an item, a request, a job, a ref), one row per link, a new kind a new value, never a field; done and left derived on each read from Jira's status category and each thing's own state; a new epic is made in Jira by the app as the assigner, never a Django-only epic |
+| 2026-12-01 | Which page an issue opens is decided once (JSW-96, §6 *Epics*): the server gives each issue its kind (epic, story, issue) from the one rule (`stories_among`), the frontend maps it to a path in one helper, and no screen re-derives it from Jira's type; an Epic's issue view redirects to its epic page and the API refuses to approve an Epic, a gate rather than a hidden button |
