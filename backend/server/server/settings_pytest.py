@@ -34,7 +34,7 @@ DATABASES = {"default": {
 }}
 
 # The fake claude of the run tests takes its instructions from these (core/tests/test_setup_runs.py).
-JSW_RUN_ENV_PASS = "FAKE_CLAUDE,FAKE_ARGS,FAKE_OUT,FAKE_QUESTION,FAKE_RESULT"
+JSW_RUN_ENV_PASS = "FAKE_CLAUDE,FAKE_ARGS,FAKE_OUT,FAKE_QUESTION,FAKE_RESULT,FAKE_SLEEP"
 
 # The main app, whatever the shell running the tests says (JSW-29): a test makes the app an instance by overriding
 # these (core/tests/test_instance_guard.py).

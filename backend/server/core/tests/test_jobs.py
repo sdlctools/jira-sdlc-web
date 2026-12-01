@@ -353,12 +353,15 @@ def test_an_agent_stopped_on_the_usage_limit_resumes_its_session_at_the_reset(pr
     assert setup_runs.prompt(resumed).startswith("You stopped on the usage limit")
 
 
-def ran(project, ago: timedelta, took: timedelta, resets=None, kind="executor"):  # noqa: F811
-    """A run of the station that started ``ago`` and ended ``took`` later: on the usage limit when ``resets``."""
+def ran(project, ago: timedelta, took: timedelta, resets=None, kind="executor", usage=None,  # noqa: F811
+        **fields):
+    """A run of the station that started ``ago`` and ended ``took`` later: on the usage limit when ``resets``. It made
+    requests (``usage`` with turns) unless ``usage`` says otherwise."""
     started = timezone.now() - ago
+    row = {"status": "failed" if resets else "done", "outcome": "limit_stopped" if resets else "written", **fields}
     return Run.objects.create(project=project, kind=kind, issue_key="APP-1", started=started, finished=started + took,
-                              status="failed" if resets else "done", outcome="limit_stopped" if resets else "written",
-                              limit_window="five_hour" if resets else "", limit_resets_at=resets)
+                              limit_window="five_hour" if resets else "", limit_resets_at=resets,
+                              usage={"model": "claude-test", "turns": 2} if usage is None else usage, **row)
 
 
 @pytest.mark.django_db
@@ -417,6 +420,32 @@ def test_runs_queued_under_a_hold_are_released_once_a_later_run_proves_the_windo
     job.refresh_from_db()
     assert jobs.payload(job)["paused"] is None
     assert liveness.sweep(project) == {}  # once; and liveness counts their queued time from the release
+
+
+@pytest.mark.django_db
+def test_only_a_later_run_that_made_a_request_proves_the_window_reopened(project):  # noqa: F811
+    """JSW-69: a run's claim stamps ``started``, so a run that never reached the API ended after the stop too; only
+    one whose usage has turns is evidence, else the sweep releases every wait straight into a 429."""
+    resets = timezone.now() + timedelta(hours=2)
+    minute = timedelta(minutes=1)
+    ran(project, timedelta(hours=4), minute, resets=resets)
+    waiting = Run.objects.create(project=project, kind="executor", issue_key="APP-2", status="queued",
+                                 not_before=resets)
+    # Cancelled before any request (its stream held none), failed at its claim, found lost by liveness (no usage).
+    ran(project, timedelta(hours=3), minute, usage={"unread": "no request in the stream"}, status="cancelled",
+        outcome="")
+    ran(project, timedelta(hours=2), timedelta(seconds=1), usage={}, outcome="", error="the claim failed")
+    ran(project, timedelta(hours=1), minute, usage={}, status="failed", outcome="", error="lost: no heartbeat")
+    ran(project, timedelta(minutes=50), minute, usage={"model": "claude-test", "turns": 0})
+    ran(project, timedelta(minutes=40), minute, usage={"turns": None})
+    assert jobs.limit_hold() == (resets, "five_hour")
+    assert jobs.release_window_waits(project) == []
+    waiting.refresh_from_db()
+    assert waiting.not_before == resets and not Event.objects.filter(type="run.released").exists()
+    # A later run that made a request and didn't stop on the limit: the window reopened, the wait goes.
+    ran(project, timedelta(minutes=30), minute, usage={"model": "claude-test", "turns": 1})
+    assert jobs.limit_hold() is None
+    assert jobs.release_window_waits(project) == [waiting.pk]
 
 
 # --- Resume now (JSW-65) ----------------------------------------------------------------------------------------------

@@ -193,7 +193,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   `outcome` `limit_stopped`, its window and reset kept, and `run.limit_stopped`: never shown as a crash. **Resume after
   the reset** queues a revision of the same session (`limit_resume`, a standard note): at once once the window reset,
   else with `not_before` the reset, which the sensor doesn't request earlier and liveness counts its queued time from
-  (the liveness sweep releases it sooner once a later run ended without a limit stop: the window reopened, JSW-64);
+  (the liveness sweep releases it sooner once a later run made a request and ended without a limit stop: the window
+  reopened, JSW-64, JSW-69);
   it holds the worktree while it waits, and Cancel cancels it. A limit stop is an interruption, not a verdict: a
   resolution's resolver or review that stopped stays `resolving`/`reviewing` and its resume becomes its run; a backlog
   request's assigner that stopped keeps it `planning`; a landing whose reviewer stopped fails with "resume it after the
@@ -242,6 +243,12 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`pipeline/dead_runs.py`, JSW-27), unless their worker still lives, so no one-at-a-time kind (the sweep itself)
   queues behind one for good. An instance's copied database has the main app's live work failed at its first start,
   "copied from the main database while live" (`liveness.fail_copied_live`, JSW-27), never found lost later.
+  The worker never decides "lost" on its own (JSW-70): a heartbeat, `on_start` or `paused` callback that raises (the
+  database restarting) is logged and the process carries on (`worker_proc.run_in_group`); only a falsy heartbeat (the
+  row no longer runs) stops it, and the next beat reconnects a connection the error broke (`liveness.reconnect_if_broken`).
+  A run's end phase beats between its reads of the stream, so a slow end isn't a gone process; its read back
+  (`setup_runs.after_run`) logs a step that raises anything and still runs the rest (QA queued, resolution or backlog
+  request moved on).
 - **A read only reads** (JSW-68): a GET never moves state; it moves in the worker, the liveness sweep (each minute) or a
   sensor, so it doesn't change by who happens to look, race the sweep, or hide where it moves. Where each moves: a run's
   ask past its time expires on its worker's heartbeat step (`asks.paused`), else on the sweep (`asks.expire_due_in`);
@@ -517,7 +524,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   usage limit (JSW-47) resumes its session at the window's reset (`not_before`; the job shows "paused" until then), and
   a run queued while the window is closed waits for its reset instead of starting into the limit (`limit_hold`: a limit
   stop with its reset ahead holds only while it is the latest evidence, until a run of the station that started after
-  it ends without a limit stop; the liveness sweep then releases every queued run still waiting for the window, a limit
+  it made a request (its usage has turns, JSW-69) and ended without a limit stop; the liveness sweep then releases every queued run still waiting for the window, a limit
   resume's own wait included, `run.released`, JSW-64); a run the app lost (liveness) resumes its session once (`lost_resume`); the work's own failures (a failed or
   cancelled run, a plan step with no plan, a node left without an agent, a report step with no report) **stop** the
   job (`job.stopped`, which wakes whoever drives: `jsw job wait`, the job page), and **Retry** queues that step or

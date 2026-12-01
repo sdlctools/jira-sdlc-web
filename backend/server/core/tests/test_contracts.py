@@ -110,7 +110,8 @@ JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-
         "forbidden": (403, "forbidden")}
 STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile", "credentials-default": "profile",
                "credentials-missing-profile": "error", "credentials-partial": "error",
-               "credentials-owner-mismatch": "error", "credentials-open-profile": "error"}
+               "credentials-owner-mismatch": "error", "credentials-open-profile": "error",
+               "credentials-team-file": "error"}
 GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "api-error"}
 # repos-plan (JSW-72): the story's state, then each feature's, in the order plan prints them; error= cases by exit code.
 PLAN = {
@@ -132,7 +133,8 @@ EXPECTED = {
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "repos-plan": set(PLAN),
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK), "gh": GH,
-    "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"keys"}, "jsw-api": {"handshake"},
+    "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
+    "jsw-api": {"handshake"},
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
     "reviewer-verdict": {"approved", "changes-requested", "heading", "hyphen", "note-resolution-review",
@@ -419,10 +421,17 @@ def test_credential_profile_as_the_app_writes_it(tmp_path, monkeypatch):
 def test_env_template_has_every_key_the_app_reads():
     template = jst_config.local_template()
     assert template, "the plugin's local env template is missing"
-    keys = cases("env-template")["keys"].lines
-    assert set(keys) <= set(jst_config.LOCAL_KEYS)
-    for key in keys:
+    found = cases("env-template")
+    keys = [k for c in found.values() for k in c.lines if k.strip()]
+    assert set(keys) == set(jst_config.LOCAL_KEYS)
+    for key in found["set"].lines:
         assert jst_config.get_value(template, key) is not None, key
+    # Commented out (JSW-71): no line sets the key, so a project made from it runs on its profile, and the app still
+    # reads its placeholder.
+    for key in found["commented"].lines:
+        assert jst_config.get_value(template, key) is None, key
+        assert jst_config.template_placeholder(template, key), key
+    assert set(jst_config.CREDENTIAL_KEYS) <= set(found["commented"].lines)
 
 
 def test_jsw_api_handshake():
