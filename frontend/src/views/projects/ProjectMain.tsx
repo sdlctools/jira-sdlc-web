@@ -15,6 +15,7 @@ import { LoadingLine } from "../../design-system/components/states";
 import { PanelTabs } from "../../design-system/components/tabs";
 import { DataTable, type DataTableColumn, type DataTableSort } from "../../design-system/patterns/tables";
 import { fullNumber, shortDate } from "../../lib/workspace/format";
+import { issuePath } from "../../lib/workspace/issuePath";
 import { projectSlots } from "../../lib/workspace/projectSlots";
 import { ApiError } from "../../api/client";
 import { usePageTitle } from "../main/pageTitle";
@@ -195,7 +196,7 @@ function IssuesTab({ project }: { project: Project }) {
   if (loaded.error !== undefined) return <InlineAlert severity="error" testId="project-issues-error">{t("issues.error")}</InlineAlert>;
   return (
     <IssuesTable rows={issueRows(loaded.data?.results ?? [], [project])} showProject={false} loading={loaded.loading}
-      issueLink={(row) => ({ component: RouterLink, to: `/issues/${row.key}` })} ariaLabel={t("project.tabs.issues")} testId="project-issues" />
+      issueLink={(row) => ({ component: RouterLink, to: issuePath(row.key, row.kind) })} ariaLabel={t("project.tabs.issues")} testId="project-issues" />
   );
 }
 

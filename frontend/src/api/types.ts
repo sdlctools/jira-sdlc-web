@@ -6,6 +6,7 @@
 import type { QaOutcome, RunActivity, RunKind, RunSummary, SetupRun } from "./setup";
 import type { RequestStatus } from "./backlog";
 import type { TeamChange, TeamRef } from "./teams";
+import type { IssueKind } from "../lib/workspace/issuePath";
 
 export type ProjectCounts = {
   commits: number;
@@ -368,6 +369,8 @@ export type IssueWork = {
   subtasks: { key: string; summary: string; status: string }[];
   /** JSW-73: the issue is a story (a Jira Story with features, under an Epic or not: JSW-75), whose page is /stories/<KEY>. */
   story: boolean;
+  /** JSW-96: its Jira parent's kind, the page its link opens; "" without a parent. */
+  parent_kind: IssueKind | "";
   /** The live one first, then the wiped and gone ones (JSW-26), each newest first. */
   instances: IssueInstance[];
   /** The instance the Stack and Landing tabs show (the newest, or the one asked for); null without one. */
@@ -537,6 +540,8 @@ export type ActiveIssue = {
   summary: string;
   project: { slug: string; name: string; jira_key: string };
   status: string;
+  /** JSW-96: the page its link opens. */
+  kind: IssueKind;
   stack: { n: number | null; state: InstanceState } | null;
   /** Its newest instance's merge conflicts (JSW-32); null without an instance. */
   merge: MergeConflicts | null;
@@ -686,6 +691,8 @@ export type Commit = { sha: string; author: string; date: string; subject: strin
 
 export type StatusChange = { at: string; from_status: string; to_status: string };
 
+export type { IssueKind };
+
 export type Issue = {
   key: string;
   project: string;
@@ -698,6 +705,8 @@ export type Issue = {
   created: string;
   updated: string;
   status_changes: StatusChange[];
+  /** JSW-96: the page its links open (`issuePath`): an Epic's `/epics`, a story's `/stories`, any other `/issues`. */
+  kind: IssueKind;
 };
 
 export type ToolCount = { name: string; calls: number; errors: number };

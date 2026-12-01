@@ -116,13 +116,14 @@ const he: typeof en = {
     empty: "אין עדיין פרויקטים. ייבאו את ההיסטוריה של GitHub Web Viewer או רשמו פרויקט.",
   },
   issues: {
-    intro: "משימות ה־Jira של כל הפרויקטים, החדשות קודם.",
+    intro: "משימות ה־Jira של כל הפרויקטים, החדשות קודם: אפיק מכיל את המשימות שלו, סיפור את הפיצ'רים שלו.",
     project: "פרויקט",
     allProjects: "כל הפרויקטים",
     search: "חיפוש משימות",
     clearSearch: "ניקוי החיפוש",
     hideDone: "הסתרת שהושלמו",
     count: "{{shown}} מתוך {{total}} משימות",
+    countParents: "{{shown}} מתוך {{total}} משימות, ועוד {{parents}} כאפיק או סיפור של משימה מתאימה",
     columns: {
       key: "מפתח",
       project: "פרויקט",
@@ -139,6 +140,8 @@ const he: typeof en = {
     rowsPerPage: "שורות לעמוד",
     displayed: "{{from}}–{{to}} מתוך {{count}}",
     openInJira: "פתיחת {{key}} ב-Jira",
+    openRow: "הצגת מה ש־{{key}} מכיל",
+    closeRow: "הסתרת מה ש־{{key}} מכיל",
   },
   runNumbers: {
     label: "המספרים של הריצה",

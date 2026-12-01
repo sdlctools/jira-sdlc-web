@@ -15,6 +15,7 @@ import { InlineAlert, StateBadge } from "../../design-system/components/feedback
 import { ExpandableRow } from "../../design-system/components/lists";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
 import { DataTable, type DataTableColumn } from "../../design-system/patterns/tables";
+import { issuePath } from "../../lib/workspace/issuePath";
 import { INSTANCE_FAMILIES } from "../projects/instanceState";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
@@ -254,7 +255,7 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
         columns={columns}
         rows={rows}
         rowId={(r) => `${r.station?.name ?? ""}:${r.project.slug}:${r.key}`}
-        rowLink={(r) => ({ component: RouterLink, to: `/issues/${r.key}` })}
+        rowLink={(r) => ({ component: RouterLink, to: issuePath(r.key, r.kind) })}
         linkTestId={(r) => `${testId}-link-${r.key}`}
         emptyLabel={t("active.empty")}
         density="dense"

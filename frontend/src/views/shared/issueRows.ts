@@ -25,6 +25,8 @@ export function issueRows(issues: readonly Issue[], projects: readonly Project[]
       updated: issue.updated,
       project: { slug: issue.project, key: project?.jira_key || issue.project, name: project?.name ?? issue.project, slot: slot(issue.project) },
       browseUrl: browseUrl(project, issue.key),
+      kind: issue.kind,
+      parentKey: issue.parent_key || undefined,
     };
   });
 }
