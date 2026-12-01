@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core import agents, job_kinds, jobs, liveness, setup_runs
-from core.models import Event, Job, JobKind, Project, Run, Team, WorkerProfile
+from core.models import Event, Job, JobKind, Project, Run, Team, WindowWord, WorkerProfile
 from core.teams import create_team
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
 
@@ -277,7 +277,9 @@ def test_agents_start_in_the_run_step_read_only_on_their_roles_seat(project, fak
     assert setup_runs.run_setup(run.pk)["status"] == "done"
     called = json.loads(fake_claude.read_text())
     argv = called["argv"]
-    assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == ["Edit", "Write", "NotebookEdit"]
+    # JSW-65: a node is one agent, never sub-agents of its own (the plan is the fan-out).
+    assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == [
+        "Edit", "Write", "NotebookEdit", "Agent", "Task"]
     assert argv[argv.index("--allowedTools") + 1:] == ["Read", "Grep", "Glob"]
     assert "JSW_TOKEN" not in called["env"] and called["cwd"] == project.repo_path
     assert "node backend, Backend" in called["stdin"] and called["stdin"].rstrip().endswith("Review core/.")
@@ -415,6 +417,129 @@ def test_runs_queued_under_a_hold_are_released_once_a_later_run_proves_the_windo
     job.refresh_from_db()
     assert jobs.payload(job)["paused"] is None
     assert liveness.sweep(project) == {}  # once; and liveness counts their queued time from the release
+
+
+# --- Resume now (JSW-65) ----------------------------------------------------------------------------------------------
+
+
+def stopped_on_limit(job: Job, node: str, resets) -> Run:
+    """``node``'s agent, ended on the usage limit, before the step mover queued its resume."""
+    run = agent(job, node)
+    Run.objects.filter(pk=run.pk).update(status="failed", outcome="limit_stopped", session_id=f"sess-{node}",
+                                         limit_window="five_hour", limit_resets_at=resets, started=timezone.now(),
+                                         finished=timezone.now())
+    run.refresh_from_db()
+    return run
+
+
+@pytest.mark.django_db
+def test_agents_never_get_the_sub_agent_tools_back_from_a_project_rule(project):  # noqa: F811
+    from core import tool_rules
+
+    for rule in ("Agent", "Task", "WebFetch(domain:example.com)"):
+        tool_rules.set_rule(project, rule=rule, level="project", by="s")
+    assert {"Agent", "Task"} <= set(jobs.AGENT_DISALLOWED)
+    kept = [e["rule"] for e in jobs._agent_tools(project)]
+    assert "WebFetch(domain:example.com)" in kept and not {"Agent", "Task"} & set(kept)
+    assert "start no sub-agents" in jobs.AGENT_PROMPT
+
+
+@pytest.mark.django_db
+def test_resume_now_on_a_limit_stopped_job_run_resumes_its_session_at_once(project):  # noqa: F811
+    job = proposed_and_run(project, [{"op": "drop", "node": "plugin"}])
+    jobs.start_agent(job, "backend", by="m")
+    resets = timezone.now() + timedelta(hours=2)
+    stopped = stopped_on_limit(job, "backend", resets)
+    assert jobs.limit_hold() == (resets, "five_hour")
+    resumed = setup_runs.queue_resume(stopped, by="lead-3 for admin", resume_now=True)
+    assert (resumed.status, resumed.revises_id, resumed.limit_resume, resumed.not_before, resumed.job_id) == (
+        "queued", stopped.pk, True, None, job.pk)
+    assert setup_runs.prompt(resumed).startswith("You stopped on the usage limit")
+    queued = Event.objects.get(type="run.queued", subject_id=resumed.pk).payload
+    assert (queued["by"], queued["now"], queued["resume"], queued["revises"]) == ("lead-3 for admin", True, True,
+                                                                               stopped.pk)
+    word = Event.objects.get(type="limit.window_open").payload
+    assert (word["by"], word["run"], word["job"]) == ("lead-3 for admin", stopped.pk, job.pk)
+    assert WindowWord.objects.get().by == "lead-3 for admin" and jobs.limit_hold() is None
+    # It is queued: a second press resumes nothing more, and without --now says so.
+    with pytest.raises(setup_runs.RunRefused, match="already queued"):
+        setup_runs.queue_resume(stopped, by="s")
+    assert setup_runs.queue_resume(stopped, by="s", resume_now=True).pk == resumed.pk
+    assert job.runs.filter(revises=stopped).count() == 1
+
+
+@pytest.mark.django_db
+def test_resume_now_releases_the_held_resume_and_nodes_and_a_later_stop_brings_the_hold_back(project):  # noqa: F811
+    job = proposed_and_run(project, [{"op": "drop", "node": "plugin"}])
+    jobs.start_agent(job, "backend", by="m")
+    resets = timezone.now() + timedelta(hours=2)
+    stopped = end(agent(job, "backend"), status="failed", outcome="limit_stopped", session_id="sess-a",
+                  limit_window="five_hour", limit_resets_at=resets)
+    held_resume = agent(job, "backend")
+    jobs.start_agent(job, "frontend", by="m")
+    held = agent(job, "frontend")  # not started yet: queued behind the hold
+    assert (held_resume.not_before, held.not_before) == (resets, resets)
+    # Without --now a job's run is resumed after the reset, as any run; its resume is queued already.
+    with pytest.raises(setup_runs.RunRefused, match="already queued for the reset; --now resumes now"):
+        setup_runs.queue_resume(stopped, by="s")
+    assert setup_runs.queue_resume(stopped, by="admin", resume_now=True).pk == held_resume.pk  # released, not a second
+    for run in (held_resume, held):
+        run.refresh_from_db()
+        assert run.status == "queued" and run.not_before <= timezone.now()
+    released = {e.subject_id: e.payload for e in Event.objects.filter(type="run.released")}
+    assert set(released) == {held_resume.pk, held.pk}
+    assert all(p["by"] == "admin" and p["now"] is True and "Resume now" in p["why"] for p in released.values())
+    assert jobs.limit_hold() is None and jobs.payload(job)["paused"] is None
+    # The window was still closed: a run stops on the limit after the word, and the hold is back by itself.
+    later = timezone.now() + timedelta(hours=1)
+    ran(project, timedelta(0), timedelta(seconds=5), resets=later)
+    assert jobs.limit_hold() == (later, "five_hour")
+    assert step(job_of(project), "plan").not_before == later  # a new job's run waits again
+
+
+@pytest.mark.django_db
+def test_resume_now_on_a_paused_job_resumes_every_held_node(project, staff):  # noqa: F811
+    job = proposed_and_run(project, [{"op": "drop", "node": "plugin"}])
+    jobs.start_agent(job, "backend", by="m")
+    assert staff.post(f"/api/v1/jobs/{job.pk}/resume/", {}, format="json").status_code == 409  # not paused
+    resets = timezone.now() + timedelta(hours=2)
+    end(agent(job, "backend"), status="failed", outcome="limit_stopped", session_id="sess-a",
+        limit_window="five_hour", limit_resets_at=resets)
+    jobs.start_agent(job, "frontend", by="m")
+    job.refresh_from_db()
+    assert jobs.payload(job)["paused"]["resumes_at"] == resets
+    answer = staff.post(f"/api/v1/jobs/{job.pk}/resume/", {}, format="json")
+    assert answer.status_code == 200, answer.json()
+    assert answer.json()["paused"] is None
+    assert all(r.not_before is None or r.not_before <= timezone.now() for r in job.runs.filter(status="queued"))
+    assert {r.job_node for r in job.runs.filter(status="queued", kind="agent")} == {"backend", "frontend"}
+    resumed = Event.objects.get(type="job.resumed").payload
+    assert (resumed["by"], resumed["now"]) == ("s", True)
+    assert Event.objects.get(type="limit.window_open").payload["job"] == job.pk
+    assert staff.post(f"/api/v1/jobs/{job.pk}/resume/", {"now": False}, format="json").status_code == 400
+
+
+@pytest.mark.django_db
+def test_the_lead_with_run_scope_may_resume_now_a_session_without_it_is_refused(project, staff):  # noqa: F811
+    from core.tests.test_agents import lead_for, token_for, client
+
+    job = proposed_and_run(project, [{"op": "drop", "node": "plugin"}])
+    jobs.start_agent(job, "backend", by="m")
+    stopped = stopped_on_limit(job, "backend", timezone.now() + timedelta(hours=2))
+    url = f"/api/v1/projects/app/runs/{stopped.pk}/resume/"
+    token, _ = token_for(scopes=("read", "answer"), label="no-run")
+    refused = client(token).post(url, {"now": True}, format="json")
+    assert refused.status_code == 403 and "run" in refused.json()["error"]
+    assert client(token).post(f"/api/v1/jobs/{job.pk}/resume/", {}, format="json").status_code == 403
+    assert staff.post(url, {"now": "yes"}, format="json").status_code == 400
+    lead, session = lead_for()
+    answer = lead.post(url, {"now": True}, format="json")
+    assert answer.status_code == 201, answer.json()
+    assert answer.json()["not_before"] is None and answer.json()["revises"] == stopped.pk
+    by = Event.objects.get(type="run.queued", subject_id=answer.json()["id"]).payload["by"]
+    assert by.startswith(session.label) and WindowWord.objects.get().by == by
+    # Staff always may (a second press releases nothing new: the resume is queued).
+    assert staff.post(url, {"now": True}, format="json").status_code == 201
 
 
 @pytest.mark.django_db

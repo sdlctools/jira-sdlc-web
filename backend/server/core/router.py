@@ -9,8 +9,8 @@ from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
 from .credential_views import CredentialProfilesView, CredentialProfileView
 from .job_views import (JobAgentsView, JobCancelView, JobKindCheckView, JobKindsView, JobKindView, JobProposeView,
-                        JobReportView, JobRetryView, JobReviseView, JobRunPlanView, JobsView, JobTakeOverView, JobView,
-                        ProjectJobsView)
+                        JobReportView, JobRetryView, JobReviseView, JobRunPlanView, JobsView, JobTakeOverView,
+                        JobResumeView, JobView, ProjectJobsView)
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
@@ -86,6 +86,7 @@ urlpatterns = [
     path("jobs/<int:job_id>/cancel/", JobCancelView.as_view(), name="job-cancel"),
     path("jobs/<int:job_id>/retry/", JobRetryView.as_view(), name="job-retry"),
     path("jobs/<int:job_id>/take-over/", JobTakeOverView.as_view(), name="job-take-over"),
+    path("jobs/<int:job_id>/resume/", JobResumeView.as_view(), name="job-resume"),
     # The hub's stations (JSW-45).
     path("stations/", StationsView.as_view(), name="stations"),
     path("stations/<int:station_id>/", StationView.as_view(), name="station"),

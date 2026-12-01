@@ -18,6 +18,7 @@ tab, the job page and ``jsw job`` call.
 | ``POST jobs/<id>/report/`` ``{path, text}`` | the job's report step, a terminal job's driver, staff | the report: linked, copied |
 | ``POST jobs/<id>/cancel/``, ``…/retry/`` | staff, an agent with ``run``; a terminal job's driver | cancel the job and its live runs; carry a stopped job on |
 | ``POST jobs/<id>/take-over/`` | staff | the app drives a terminal job on, once its conversation has gone quiet |
+| ``POST jobs/<id>/resume/`` | staff, an agent with ``run``; a terminal job's driver | Resume now on a paused job (JSW-65, ``jobs.resume_job``): the user's word that the usage window is open; its held nodes released, a limit-stopped node's session resumed |
 
 A refusal is ``{"error": reason}``: 400 (the body), 403 (who), 404, 409 (the job's state). Every write is an
 instance's 403 (``{"error", "reason": "instance"}``, JSW-29) unless the job's project is its own: a job runs there.
@@ -155,6 +156,15 @@ class JobRetryView(_JobAction):
 
     def act(self, job, data, by):
         return jobs.detail(jobs.retry(job, by=by))
+
+
+class JobResumeView(_JobAction):
+    verb = "resume"
+
+    def act(self, job, data, by):
+        if data.get("now", True) is not True:
+            raise jobs.JobRefused("now: a job resumes now (the runs' own Resume waits for the reset)")
+        return jobs.detail(jobs.resume_job(job, by=by))
 
 
 class JobTakeOverView(_JobAction):

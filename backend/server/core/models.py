@@ -17,6 +17,7 @@ import contextlib
 import contextvars
 
 from django.db import models
+from django.utils import timezone
 
 
 class Project(models.Model):
@@ -1671,3 +1672,21 @@ class StationRun(StationCopy):
 
     def __str__(self):
         return f"{self.station_id}:{self.origin_id} {self.kind} {self.status}"
+
+
+class WindowWord(models.Model):
+    """The user's word that the usage window is open (JSW-65, "Resume now"): newer evidence than every limit stop that
+    ended before it (``core.jobs.limit_hold``). A limit stop after it is newer evidence again: the hold comes back."""
+
+    at = models.DateTimeField(default=timezone.now, db_index=True)
+    by = models.CharField(max_length=40, help_text="who said it: the actor's recorded name")
+    run = models.ForeignKey("Run", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                            help_text="the run whose Resume now said it; null for a job's")
+    job = models.ForeignKey("Job", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                            help_text="the job whose Resume now said it")
+
+    class Meta:
+        ordering = ["-at"]
+
+    def __str__(self):
+        return f"window open by {self.by} at {self.at:%Y-%m-%d %H:%M}"
