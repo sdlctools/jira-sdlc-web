@@ -5,9 +5,9 @@ its open questions are rows (``IdeaQuestion``), answered in the app in the user'
 **An idea** (``Idea``): ``add`` → ``seed``; ``set_status`` moves it between ``seed``, ``exploring``, ``shaped``,
 ``parked`` and ``dropped`` (with a reason, kept as ``drop_reason``) in any order, never into or out of ``promoted``;
 ``promote`` makes backlog items from it (``core.backlog.add``, each with ``idea`` set and ``idea:<id>`` among its
-refs) → ``promoted``, and a promoted idea may promote more (a dropped one may not). ``edit`` changes its title, words,
-body, refs and links (``depends_on``, ``alternative_to``, ``part_of``: ideas of the same project, never itself; each
-kind given replaces that kind).
+refs, and on the idea's epic when it has one, JSW-76) → ``promoted``, and a promoted idea may promote more (a dropped
+one may not). ``edit`` changes its title, words, body, refs and links (``depends_on``, ``alternative_to``,
+``part_of``: ideas of the same project, never itself; each kind given replaces that kind).
 
 **A question** (``IdeaQuestion``): ``add_question`` → ``open``, numbered 1, 2, … within its idea, never reused;
 ``answer`` (the user's words, who, when; ``relayed`` when a session recorded what the user said in chat) →
@@ -26,7 +26,7 @@ from django.db import transaction
 from django.db.models import Count, Max, Q
 from django.utils import timezone
 
-from . import backlog
+from . import backlog, epics
 from .backlog import BacklogRefused
 from .events import emit
 from .models import BacklogItem, Conversation, Idea, IdeaQuestion, Project
@@ -246,6 +246,9 @@ def promote(idea: Idea, items, *, by: str, source: str = "human", user=None) -> 
                                         idea=idea))
             except BacklogRefused as exc:
                 raise IdeaRefused(f"item {n}: {exc}", exc.status) from None
+        if epic := epics.epic_key_of(idea.project_id, "idea", idea.pk):  # JSW-76: the items are on the idea's epic
+            for item in made:
+                epics.follow(idea.project, "item", item.pk, epic, by=by, via=f"idea:{idea.pk}")
         idea.status = "promoted"
         idea.drop_reason = ""
         idea.save()
@@ -356,6 +359,7 @@ def row(idea: Idea) -> dict:
         "id": idea.pk, "project": idea.project.slug, "title": idea.title, "status": idea.status,
         "source": idea.source, "by": idea.by, "open_questions": idea.n_open, "questions": idea.n_questions,
         "items": idea.n_items, "created": idea.created, "updated": idea.updated,
+        "epic": epics.brief_of(idea.project_id, "idea", idea.pk),  # JSW-76
     }
 
 

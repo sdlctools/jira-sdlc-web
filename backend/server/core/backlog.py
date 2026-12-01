@@ -11,11 +11,12 @@ of the project that isn't itself, merged or rejected) → ``merged``; ``reject``
 user who isn't staff edits only the new items they added from the web (``user``).
 
 **Requests** (``BacklogRequest``): ``make_request`` takes triaged items (in the order given) into a ``draft`` whose
-text is prefilled from them (``prefill``) → the items are ``in_request``. A draft's title, text and items are edited
-(``edit_request``; an item it drops is ``triaged`` again) or it is discarded (``discard_request``: its items back to
-``triaged``). ``plan`` queues the assigner with its text (``setup_runs.queue_assigner``) → ``planning``; its refusals
-(an instance's guard, another main-checkout run live for the project, the text's length) are the request's, which
-stays a draft.
+text is prefilled from them (``prefill``) → the items are ``in_request``; the request is on the epic its items share,
+if they share one (JSW-76). A draft's title, text and items are edited (``edit_request``; an item it drops is
+``triaged`` again) or it is discarded (``discard_request``: its items back to ``triaged``). ``plan`` queues the
+assigner with its text (``setup_runs.queue_assigner``; ``Epic: <KEY>`` first when the request is on an epic, JSW-76)
+→ ``planning``; its refusals (an instance's guard, another main-checkout run live for the project, the text's length)
+are the request's, which stays a draft.
 
 **A request's run ends** (``run_ended``, from ``setup_runs.after_run`` once its keys are filtered, from a cancel or a
 run that broke; ``advance``, from the liveness sweep each minute, for a run that ended where nothing told the
@@ -349,7 +350,10 @@ def _return(item: BacklogItem) -> None:
 
 
 def make_request(project: Project, item_ids, *, title: str, by: str) -> BacklogRequest:
-    """A draft request of triaged items, in the order given, its text prefilled from them."""
+    """A draft request of triaged items, in the order given, its text prefilled from them; on the epic its items share
+    (JSW-76)."""
+    from . import epics  # epics reads the backlog's refusal: imported here, not at the top
+
     by = _by(by)
     title = _text(title, "title", TITLE_MAX, required=True)
     ids = _ids(item_ids)
@@ -360,6 +364,8 @@ def make_request(project: Project, item_ids, *, title: str, by: str) -> BacklogR
             _take(req, item, by)
         _place(req, items)
         emit("backlog_request.made", req, {"by": by, "items": ids, "title": title})
+        if epic := epics.shared_epic(project.pk, "item", ids):  # JSW-76: its items' one epic is the request's
+            epics.follow(project, "request", req.pk, epic, by=by, via="items")
         for item in items:
             _emit_item("in_request", item, by, request=req.pk)
     return req
@@ -451,6 +457,7 @@ def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT) -
     from . import instance_guard
     from .profiles import ProfileRefused
     from .setup_runs import RunRefused, queue_assigner
+    from .epics import assigner_text
     from .teams import station_default
 
     # First, as the assigner's own: an instance never plans (JSW-29), its 403 the app's usual one ("reason": "instance").
@@ -463,7 +470,9 @@ def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT) -
             raise BacklogRefused(f"request {req.pk} has no items")
         req.team = station_default() if team is _STATION_DEFAULT or team is None else team
         try:
-            run = queue_assigner(req.project, by=by[:40], request=req.text, profile=profile, backlog_request=req)
+            # On an epic (JSW-76): "Epic: <KEY>" first, so the assigner files what it creates under it.
+            run = queue_assigner(req.project, by=by[:40], request=assigner_text(req), profile=profile,
+                                 backlog_request=req)
         except (RunRefused, ProfileRefused) as exc:
             raise BacklogRefused(str(exc)) from None
         req.status, req.run, req.error = "planning", run, ""
@@ -660,6 +669,12 @@ def history(subject) -> list[dict]:
     return [{"id": e.pk, "type": e.type, "payload": e.payload, "created": e.created} for e in events]
 
 
+def _epic(project_id: int, kind: str, pk: int) -> dict | None:
+    from .epics import brief_of
+
+    return brief_of(project_id, kind, pk)
+
+
 def item_payload(item: BacklogItem, *, detail: bool = False) -> dict:
     out = {
         "id": item.pk, "project": item.project.slug, "title": item.title, "what": item.what, "why": item.why,
@@ -669,6 +684,7 @@ def item_payload(item: BacklogItem, *, detail: bool = False) -> dict:
         "merged_into": item.merged_into_id, "request": item.request_id, "issue_keys": item.issue_keys,
         "issues": issues(item.project_id, item.issue_keys), "reject_reason": item.reject_reason,
         "idea": item.idea_id, "created": item.created, "updated": item.updated,
+        "epic": _epic(item.project_id, "item", item.pk),  # JSW-76
     }
     if detail:
         target = item.merged_into
@@ -702,6 +718,7 @@ def request_payload(req: BacklogRequest, *, detail: bool = False) -> dict:
         # JSW-61: the team its runs take their profiles from (null: the station's default team, else the built-in), and
         # its switches since Plan it.
         "team": teams.brief(req.team), "team_changes": teams.changes(req),
+        "epic": _epic(req.project_id, "request", req.pk),  # JSW-76
     }
     if detail:
         out["run_detail"] = _run_brief(current)

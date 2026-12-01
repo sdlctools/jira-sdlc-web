@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from django.conf import settings
 
-from core import (conflicts, credential_profiles, events, instance_ops, instances, issue_review, jira_sync, jst_config,
+from core import (conflicts, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
                   landing, lead_start, merge_screen, qa, resolutions, resources, setup_runs, statuscheck, stories, version)
 from core.models import Run
 
@@ -109,7 +109,9 @@ JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
         "forbidden": (403, "forbidden"),
         # An issue's epic set or cleared (JSW-75): a write, nothing on stdout; both at once a usage error.
-        "epic-set": "", "epic-clear": "", "epic-both": (502, "jira")}
+        "epic-set": "", "epic-clear": "", "epic-both": (502, "jira"),
+        # A new Epic (JSW-76): stdout is its key alone, which core/epics.py reads.
+        "issue-create": "key"}
 STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile", "credentials-default": "profile",
                "credentials-missing-profile": "error", "credentials-partial": "error",
                "credentials-owner-mismatch": "error", "credentials-open-profile": "error",
@@ -293,6 +295,8 @@ def test_jira(name, monkeypatch):
         assert case.stderr.strip() in str(caught.value)  # its reason, as jira.sh said it
         with pytest.raises(jira_sync.JiraError):
             jira_sync.jira_get(None, "/issue/XX-1")
+    elif want == "key":
+        assert epics.parse_created(issue_review._jira(None, "assigner", "issue", "create")) == "XX-71"
     elif want == "json":
         assert isinstance(issue_review._json(issue_review._jira(None, "assigner", "raw"), name), dict)
         assert isinstance(jira_sync.jira_get(None, "/search/jql"), dict)

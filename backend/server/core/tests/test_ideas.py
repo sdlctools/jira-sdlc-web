@@ -19,7 +19,7 @@ IDEAS = "/api/v1/projects/app/ideas/"
 WAITING = "/api/v1/ideas/questions/"
 
 ROW_KEYS = ["id", "project", "title", "status", "source", "by", "open_questions", "questions", "items", "created",
-            "updated"]
+            "updated", "epic"]
 DETAIL_KEYS = [*ROW_KEYS, "words", "body", "drop_reason", "added_by_user", "refs", "conversation", "moment", "links"]
 QUESTION_KEYS = ["id", "number", "text", "suggestion", "status", "answer", "answered_by", "answered_at", "relayed",
                  "withdraw_reason", "created"]
@@ -361,7 +361,7 @@ def test_the_idea_commands_json_is_stable(project, tmp_path, monkeypatch):  # no
     made = cmd("idea", "add", "--project", "app", "--title", "Ideas", "--words-file", str(words), "--body-file",
                str(body), "--ref", "backlog/ideas.md", "--conversation", "abc", "--moment", "m-1", "--by", "session 4")
     assert list(made) == ["id", "project", "title", "status", "source", "by", "open_questions", "questions", "items",
-                          "created", "updated", "words", "body", "drop_reason", "added_by_user", "refs",
+                          "created", "updated", "epic", "words", "body", "drop_reason", "added_by_user", "refs",
                           "conversation", "moment", "links"]
     assert (made["source"], made["by"], made["words"], made["body"], made["refs"], made["moment"]) == (
         "session", "session 4", "> what if", "# Design", ["backlog/ideas.md"], "m-1")
