@@ -220,6 +220,47 @@ def test_secrets_are_write_only_private_and_keep_the_other_keys(repo, staff, tem
     assert SECRET not in setup and "/srv/wt" not in setup
 
 
+COMMENTED_TEMPLATE = ("# where worktrees go\nWORKTREES_DIR=/home/you/src/myapp-worktrees\n"
+                      "# the PAT\n# GITHUB_PAT_TOKEN=\"XXXXXXXXXXXXXXXXXX\"\n# JIRA_ACCOUNT_URL=your-site.atlassian.net\n"
+                      "# the executor\n# JIRA_EXECUTOR_EMAIL=executor@example.com\n"
+                      "# JIRA_EXECUTOR_TOKEN=your-executor-api-token-value\n")
+
+
+def test_a_commented_out_keys_placeholder_is_read_from_its_comment():
+    """JSW-71: the template ships the credential group commented out; the app still knows each placeholder."""
+    t = COMMENTED_TEMPLATE
+    assert jst_config.get_value(t, "GITHUB_PAT_TOKEN") is None  # no line sets it: the profile is the source
+    assert jst_config.template_placeholder(t, "GITHUB_PAT_TOKEN") == '"XXXXXXXXXXXXXXXXXX"'
+    assert jst_config.template_placeholder(t, "WORKTREES_DIR") == "/home/you/src/myapp-worktrees"
+    assert jst_config.template_placeholder(t, "JIRA_REVIEWER_TOKEN") is None
+    # a set line wins over a comment
+    assert jst_config.template_placeholder(t + "GITHUB_PAT_TOKEN=abc\n", "GITHUB_PAT_TOKEN") == "abc"
+
+
+@pytest.mark.django_db
+def test_an_old_placeholder_reads_placeholder_and_a_write_uncomments_the_templates_line(repo, staff, template):
+    template.write_text(COMMENTED_TEMPLATE)
+    Project.objects.create(slug="app", name="App", repo_path=str(repo))
+    r = staff.post("/api/v1/projects/app/setup/secrets/", {"WORKTREES_DIR": "/srv/wt"}, format="json")
+    local = repo / ".jst" / "jira-sdlc-tools.local.env"
+    assert local.read_text() == COMMENTED_TEMPLATE.replace("/home/you/src/myapp-worktrees", "/srv/wt")
+    assert r.json()["credential_group"] == "none"
+
+    # A local env made from an older template still holds its placeholders, quoted or not: placeholder, not set.
+    local.write_text('WORKTREES_DIR=/srv/wt\nGITHUB_PAT_TOKEN=XXXXXXXXXXXXXXXXXX\n'
+                     "JIRA_EXECUTOR_EMAIL='executor@example.com'\nJIRA_ACCOUNT_URL=your-site.atlassian.net\n")
+    states = {k["key"]: k["state"] for k in staff.get("/api/v1/projects/app/setup/").json()["secrets"]["keys"]}
+    assert states["GITHUB_PAT_TOKEN"] == states["JIRA_EXECUTOR_EMAIL"] == states["JIRA_ACCOUNT_URL"] == "placeholder"
+    assert states["WORKTREES_DIR"] == "set"
+
+    # A first write of a credential takes the place of its commented line, under the comment explaining it.
+    local.unlink()
+    staff.post("/api/v1/projects/app/setup/secrets/", {"JIRA_EXECUTOR_TOKEN": SECRET}, format="json")
+    text = local.read_text()
+    assert f"# JIRA_EXECUTOR_EMAIL=executor@example.com\nJIRA_EXECUTOR_TOKEN={SECRET}\n" in text
+    assert jst_config.get_value(text, "GITHUB_PAT_TOKEN") is None  # the others stay commented out
+
+
 @pytest.mark.django_db
 def test_secrets_refusals_never_echo_the_value(repo, staff, template):
     Project.objects.create(slug="app", name="App", repo_path=str(repo))
