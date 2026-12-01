@@ -148,6 +148,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep for a run that ended unseen (never a read, JSW-68); a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
+| `Story`, `StoryAction` | a story's plan as `repos.sh plan` last read it (`plan`, `plan_exit`, `plan_error`, `plan_read_at`); a step on it (`read`, `start`, `cut`), run by Dagster | stories (JSW-73, `core/stories.py`, §6 *Stories*): the plan is a cache of the plugin's answer, as `Instance.gate_*` is of the gate's, never a lifecycle; `JiraIssue.blocks` / `blocked_by` are the "depends on" edges (Jira's Blocks links), written by the Jira sync and by an edge edited on the story page |
 | `Event` | as in ControlFreak, plus `issue_key` (JSW-42) | the UI's live feed and the agents' data channel: a contract, [events.md](events.md) (types, subjects, payloads, `EVENTS_VERSION`), read by cursor, long-poll or stream; the screens follow it instead of polling (one `EventSource` per tab, `api/events.ts`) |
 
 ## 6. Runs
@@ -577,6 +578,34 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
 - Later (idea 18): command and connector jobs, workspace jobs, schedules, structured findings, typing to a running
   agent, the file store.
 
+### Stories (JSW-73)
+
+A request the assigner plans as a story (the plugin's JSW-72: a Jira Story whose features are its sub-tasks, ordered
+by "depends on", Jira's Blocks links) gets a page, `/stories/<KEY>`, linked from the request and from the story's issue
+view. Everything about its process is the plugin's: `repos.sh plan` says each feature's state and the story's,
+`repos.sh cut` cuts what is due; the app runs them and keeps what `plan` said (`core/stories.py`).
+
+- **The page** draws the features as a graph (`DagGraph`, left to right, each feature in the column after the deepest
+  it depends on), each with its state, its latest run and, once ready, **Start**; the story's state (`collecting`,
+  `qa`, `landing`, `merged`); its own worktree, QA and **Land into development**; and the request's text beside it.
+  It only reads: the plan is read by the instances' sync (every 15 min), by **Read again**, after an edge is edited,
+  and when a run or a landing of the story or a feature ends (`stories.moved`).
+- **The order is edited there** (the user's, or the lead's `plan` scope): an edge added or removed is `jira.sh issue
+  link add|remove` as the assigner, refused for a cycle or a feature already started, and an event (`story.edge_*`).
+- **A ready feature starts** with Start, or by itself under the `start-features` grant (the story's or the project's):
+  a `start` step cuts its branch from the latest story branch and its worktree (`repos.sh cut`), reads the instances,
+  and queues its executor in its own instance.
+- **Features land into the story's branch** through the landing queue as any issue (the gate reads the base from the
+  worktree's `parentbranch`; merge by policy already allows a sub-task's parent branch). Landed tips are kept per base,
+  so a feature landing in the story's branch doesn't make development's worktrees "behind".
+- **The story's QA**: once `plan` reads `qa`, a `cut` step adds the story's worktree and, under the project's QA
+  setting, queues one QA run per feature plan there, one after another (the QA skill's `issue=` note line says which
+  feature's criteria a plan covers); under "QA required" each plan must pass on the story's heads.
+- **Landing the story** is the story instance's landing (`POST issues/<KEY>/merge/`): the user's button; an agent's
+  under the `land-story` scope (its merge scope, the lead's own away box "Land a story", and the project's merge
+  setting, as a merge by policy). An issue with sub-tasks that isn't a Story is still never landed from the app.
+- Later: the manager's sensor starting ready features up to a cap (ST7), epics (backlog item 146).
+
 ## 7. Instances
 
 Every place a run happens is an instance: a playground (`./stack clone
@@ -897,3 +926,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-29 | Stations N1 (JSW-46, [stations.md](stations.md)): the hub keeps read-only copies of each station's events and runs, pulled by cursor over the station's own outbox (`events/?after=&wait=`, its runs re-read at `runs/<id>/`), one transaction per page with the cursor, unique (station, origin id). One writer per row: only `core/station_sync.py` writes a copy (`CopyRefused` for any other write, the admin read only); acting on a station's run is a command to it (N3). A Dagster sensor runs one bounded pull per station (no new service, no new dependency). Stale after 2 minutes without an answer; a refused or expired token or a version mismatch stops the pull with its reason, no retry until a re-pair or a clean check. A station's issue is its own row on Active (its badge, "answer on pc2"), for a day after its last run ended; a copied run links to the station's UI when the hub knows its web address (its frontend stays on loopback). Removing a station deletes its copies |
 | 2026-11-29 | An issue's stages are derived, never stored (JSW-57): computed on each read of the issue's work from what the app records (the timeline's entries, Run.qa, the gate's last phase, Jira's status), so no second lifecycle lives in Django; where the flow is in the landing comes from `repos.sh gate`'s phase, and a stage the app never recorded is `unknown`, never filled in |
 | 2026-11-30 | Teams, phase 1 (JSW-61, §6 *Teams*): a request's runs take their profiles from one team, chosen at Plan it and switched any time after (runs not yet queued take it). Teams are per station, since the subscription and models are; the built-in default is a model and an effort per role, not profile rows, so a station needs no seeded profiles; retiring a profile a team holds is refused (a gate, never a silent fallback). The per-project role defaults and the station's QA profile are gone, folded into one team per project by the migration (no station default marked: the user picks one); `landing` and `manager`, which no run read, dropped. Ticking another station at Plan it waits for N3 |
+| 2026-12-01 | Stories in the app (JSW-73, §6 *Stories*): the story's page reads the plugin's `repos.sh plan`, kept on a `Story` row as last read (in the background, never on a GET), and steps on it are `StoryAction` rows run by Dagster; the order is Jira's Blocks links, edited in the app through `jira.sh`; a story lands from its own worktree through the landing queue under its own scope (`land-story`) and away box, so the Merge box never covers a whole story |
