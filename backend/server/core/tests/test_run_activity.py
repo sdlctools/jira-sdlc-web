@@ -49,6 +49,14 @@ if mode == "limit":
          "api_error_type": "rate_limit_error", "api_error": "usage_limit_reached", "terminal_reason": "api_error",
          "result": "You've hit your 5-hour limit · resets 8:10pm (UTC)", "total_cost_usd": 3.5})
     sys.exit(1)
+if mode == "notice":  # JSW-65: the 429, then a background task's notice as the stream's last result
+    say({"type": "rate_limit_event", "rate_limit_info": {**info, "status": "rejected"}})
+    say({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429,
+         "api_error_type": "rate_limit_error", "result": "You've hit your 5-hour limit · resets 8:10pm (UTC)"})
+    say({"type": "system", "subtype": "task_notification", "status": "failed"})
+    say({"type": "result", "subtype": "success", "is_error": False, "result": "", "num_turns": 0,
+         "origin": {"kind": "task-notification"}})
+    sys.exit(1)
 if mode == "warning":  # a 429 after only a warning: not a limit stop
     say({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "rate limited"})
     sys.exit(1)
@@ -105,18 +113,56 @@ def test_a_429_after_only_a_warning_is_a_failure_as_before(project, fake, monkey
     assert not Event.objects.filter(type__endswith="limit_stopped").exists()
 
 
+def _stream(path, *events):
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    return path
+
+
+REJECTED = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "seven_day",
+                                                            "resetsAt": RESETS}}
+FOUR29 = {"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429,
+          "api_error_type": "rate_limit_error", "result": "You've hit your weekly limit · resets 8:10pm (UTC)"}
+# A background task's notice, after the refusal (run 322, 2026-12-01: its Explore sub-agent's): a turn of its own.
+NOTICE = {"type": "result", "subtype": "success", "is_error": False, "result": "", "num_turns": 0,
+          "origin": {"kind": "task-notification", "producer": "session-task"}}
+
+
 def test_the_limit_reads_the_last_rate_limit_event_and_needs_the_429(tmp_path):
     stream = tmp_path / "stream.jsonl"
-    rejected = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "seven_day",
-                                                                "resetsAt": RESETS}}
     allowed = {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}
-    four29 = {"type": "result", "is_error": True, "api_error_status": 429}
-    stream.write_text("\n".join(json.dumps(e) for e in (rejected,)) + "\n")
-    assert limit_stop(stream, four29)["window"] == "seven_day"
-    assert limit_stop(stream, {"type": "result", "is_error": True, "api_error_status": 500}) is None
-    assert limit_stop(stream, {"type": "result", "is_error": False}) is None
-    stream.write_text("\n".join(json.dumps(e) for e in (rejected, allowed)) + "\n")  # it got past that rejection
-    assert limit_stop(stream, four29) is None
+    assert limit_stop(_stream(stream, REJECTED, FOUR29))["window"] == "seven_day"
+    assert limit_stop(_stream(stream, REJECTED, {"type": "result", "is_error": True, "api_error_status": 500})) is None
+    assert limit_stop(_stream(stream, REJECTED, {"type": "result", "is_error": False, "result": "Done."})) is None
+    assert limit_stop(_stream(stream, FOUR29)) is None  # no rejected event: not a limit stop
+    assert limit_stop(_stream(stream, REJECTED, allowed, FOUR29)) is None  # it got past that rejection
+    # The CLI's own text counts as the refusal too; the window and the reset still come from the event.
+    said = {"type": "result", "is_error": True, "result": "You've hit your 5-hour limit · resets 12:50am (UTC)"}
+    assert limit_stop(_stream(stream, REJECTED, said)) == {
+        "window": "seven_day", "resets_at": datetime.fromtimestamp(RESETS, tz=dt_timezone.utc)}
+
+
+def test_a_429_hidden_behind_a_task_notice_is_still_a_limit_stop(tmp_path):
+    """JSW-65 (backlog 126): the refusal counts wherever it is in the last turn, whatever the last result says."""
+    stream = tmp_path / "stream.jsonl"
+    found = limit_stop(_stream(stream, REJECTED, FOUR29, NOTICE))
+    assert found == {"window": "seven_day", "resets_at": datetime.fromtimestamp(RESETS, tz=dt_timezone.utc)}
+    # A tool's result and a task notification as a user line don't start a turn; the user's (or the app's) text does.
+    tool = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}
+    note = {"type": "user", "message": {"role": "user", "content": "<task-notification>done</task-notification>"}}
+    assert limit_stop(_stream(stream, REJECTED, FOUR29, tool, note, NOTICE)) is not None
+    asked = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Go on."}]}}
+    assert limit_stop(_stream(stream, REJECTED, FOUR29, asked, NOTICE)) is None  # an earlier turn's refusal
+
+
+@pytest.mark.django_db
+def test_a_run_whose_last_result_is_a_task_notice_after_the_429_is_limit_stopped(project, fake, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("FAKE_CLAUDE", "notice")
+    run = queue_run(project, "survey", by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.outcome, run.limit_window) == ("failed", "limit_stopped", "five_hour")
+    assert run.limit_resets_at == datetime.fromtimestamp(RESETS, tz=dt_timezone.utc)
+    assert Event.objects.filter(type="setup_run.limit_stopped", subject_id=run.pk).exists()
 
 
 # --- the activity ------------------------------------------------------------------------------------------------------
