@@ -7,6 +7,7 @@ import type { WaitingQuestion } from "../../api/ideas";
 import { expectNoAxeViolations } from "../../test/axe";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { renderApp } from "../../test/renderApp";
+import { MAIN_ENVIRONMENT } from "../../test/runs";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/ideas", async (importOriginal) => ({
@@ -40,7 +41,7 @@ const PLAN = {
   state: "plan_ready" as const, team: null, by: "admin", driver: null, session_id: "", created: "2026-11-30T10:00:00Z",
   updated: "2026-11-30T10:00:00Z", finished: null, nodes: 3, runs: 1, live_runs: 0, cost_usd: 1.2, seconds: 300,
   stop_reason: "", paused: null, report: null, type: "skill" as const, kind: null, manager_seat: "manager",
-  agent_role: "reviewer" as const, agents: { total: 3, live: 0, done: 0 },
+  agent_role: "reviewer" as const, agents: { total: 3, live: 0, done: 0 }, environment: MAIN_ENVIRONMENT,
 };
 
 const setUp = (staff: boolean) => {

@@ -8,7 +8,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
 import { refusalText } from "../../api/client";
-import { addKind, checkSkill, editKind, listKinds, removeKind, type AppDrive, type AgentRole, type JobKind, type JobKinds, type KindFields, type SkillCheck } from "../../api/jobs";
+import { JOB_ENVIRONMENTS, addKind, checkSkill, editKind, listKinds, removeKind, type AppDrive, type AgentRole, type JobEnvironmentKind, type JobKind, type JobKinds, type KindFields, type SkillCheck } from "../../api/jobs";
 import { getTeams, type TeamRole } from "../../api/teams";
 import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, useSnackbar } from "../../design-system/components/feedback";
@@ -22,14 +22,15 @@ import { useLoad } from "../shared/useLoad";
 /** The card's form: the team as its id's text ("" for the station's default). */
 type Form = {
   skill: string; name: string; title: string; purpose: string; manager_seat: TeamRole; agent_role: AgentRole;
-  team: string; drive: AppDrive; args: string;
+  team: string; drive: AppDrive; args: string; environment: JobEnvironmentKind;
 };
 type Dialog = { kind: "add"; form: Form; checked: SkillCheck | null } | { kind: "edit"; of: JobKind; form: Form; checked: SkillCheck | null };
 
-const EMPTY: Form = { skill: "", name: "", title: "", purpose: "", manager_seat: "manager", agent_role: "reviewer", team: "", drive: "fresh", args: "" };
+const EMPTY: Form = { skill: "", name: "", title: "", purpose: "", manager_seat: "manager", agent_role: "reviewer", team: "", drive: "fresh", args: "", environment: "main" };
 const formOf = (k: JobKind): Form => ({
   skill: k.skill, name: k.name, title: k.title, purpose: k.purpose, manager_seat: k.manager_seat, agent_role: k.agent_role,
   team: k.defaults.team === null ? "" : String(k.defaults.team.id), drive: k.defaults.drive, args: k.defaults.args,
+  environment: k.defaults.environment,
 });
 /** What a write sends: on Add, a blank name, title or purpose is left to the skill's frontmatter. */
 const fieldsOf = (form: Form, adding: boolean): KindFields => {
@@ -37,7 +38,7 @@ const fieldsOf = (form: Form, adding: boolean): KindFields => {
   return {
     skill: form.skill.trim(), name: text(form.name), title: text(form.title), purpose: text(form.purpose),
     manager_seat: form.manager_seat, agent_role: form.agent_role, team: form.team === "" ? null : Number(form.team),
-    drive: form.drive, args: form.args.trim(),
+    drive: form.drive, args: form.args.trim(), environment: form.environment,
   };
 };
 
@@ -46,7 +47,7 @@ const fieldsOf = (form: Form, adding: boolean): KindFields => {
  * on the machine: **Add kind** takes the skill's name as Claude Code invokes it (`architecture-review`,
  * `plugin:skill`) or its folder's path, and checks that one skill (it exists, its frontmatter, whether it declares the
  * jsw job contract). The card keeps its title and purpose, the manager's seat and its agents' role, and the defaults
- * New job fills in (team, who drives, arguments). The skill stays where it is; the card points at it. Staff edit and
+ * New job fills in (team, who drives, arguments, JSW-101 the environment). The skill stays where it is; the card points at it. Staff edit and
  * remove a kind; a removed kind's jobs stay readable.
  */
 export default function KindsTab() {
@@ -171,6 +172,7 @@ export default function KindsTab() {
             <SelectField label={t("jobs.fields.team")} value={form.team} onChange={(team) => setForm({ ...form, team })} options={[{ value: "", label: t("jobs.teamDefault") }, ...(teams.data?.teams ?? []).map((team) => ({ value: String(team.id), label: team.name }))]} optionDir="ltr" testId="kinds-dialog-team" />
             <SelectField label={t("jobs.fields.drive")} value={form.drive} onChange={(drive) => setForm({ ...form, drive: drive as AppDrive })} options={(["fresh", "continue"] as const).map((d) => ({ value: d, label: t(`jobs.drives.${d}`) }))} testId="kinds-dialog-drive" />
             <TextInputField label={t("jobs.fields.args")} value={form.args} onChange={(args) => setForm({ ...form, args })} helperText={t("jobs.help.args")} dir="ltr" testId="kinds-dialog-args" />
+            <SelectField label={t("jobs.fields.environment")} value={form.environment} onChange={(environment) => setForm({ ...form, environment: environment as JobEnvironmentKind })} options={(data?.environments ?? JOB_ENVIRONMENTS).map((e) => ({ value: e, label: t(`jobs.environments.${e}`) }))} helperText={t(`jobs.help.environment.${form.environment}`)} testId="kinds-dialog-environment" />
           </Stack>
         </FormDialog>
       )}
@@ -240,6 +242,7 @@ function KindCard({ kind, staff, seatLabel, onEdit, onRemove }: { kind: JobKind;
             { id: "team", label: t("jobs.fields.team"), value: kind.defaults.team?.name ?? t("jobs.teamDefault") },
             { id: "drive", label: t("jobs.fields.drive"), value: t(`jobs.drives.${kind.defaults.drive}`) },
             { id: "args", label: t("jobs.fields.args"), value: kind.defaults.args || "—", dir: "ltr" as const },
+            { id: "environment", label: t("jobs.fields.environment"), value: t(`jobs.environments.${kind.defaults.environment}`) },
             { id: "jobs", label: t("jobs.kinds.jobs"), value: String(kind.jobs), dir: "ltr" as const },
           ]}
         />

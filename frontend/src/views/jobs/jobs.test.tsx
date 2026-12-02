@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import type { JobDetail, JobKind, JobKinds, JobRun, PlanNode, SkillCheck } from "../../api/jobs";
+import { ApiError } from "../../api/client";
+import type { JobDetail, JobEnvironment, JobKind, JobKinds, JobRun, PlanNode, SkillCheck } from "../../api/jobs";
 import type { RunAsk } from "../../api/setup";
 import { expectNoAxeViolations } from "../../test/axe";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { renderApp } from "../../test/renderApp";
-import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
+import { ASK_DEFAULTS, MAIN_ENVIRONMENT, RUN_DEFAULTS } from "../../test/runs";
 import { TEAMS } from "../../test/profiles";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -15,7 +16,7 @@ vi.mock("../../api/jobs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/jobs")>()),
   listJobs: vi.fn(), startJob: vi.fn(), getJob: vi.fn(), runPlan: vi.fn(), revisePlan: vi.fn(), cancelJob: vi.fn(),
   retryJob: vi.fn(), takeOverJob: vi.fn(), resumeJob: vi.fn(), listJobsIn: vi.fn(), listKinds: vi.fn(), addKind: vi.fn(), editKind: vi.fn(),
-  removeKind: vi.fn(), checkSkill: vi.fn(),
+  removeKind: vi.fn(), checkSkill: vi.fn(), wipeJobEnvironment: vi.fn(),
 }));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
@@ -53,7 +54,7 @@ const job = (over: Partial<JobDetail> = {}): JobDetail => ({
   updated: "2026-11-30T10:00:00Z", finished: null, nodes: 3, runs: 1, live_runs: 0, cost_usd: 1.2, seconds: 300,
   stop_reason: "", paused: null, report: null, plan_proposed: PROPOSED, plan: [], plan_edits: [], plan_notes: [],
   plan_run_by: "", plan_run_at: null, node_runs: [], steps: [], report_path: "", report_at: null, report_text: null,
-  stopped_from: "", stop_run: null, error: "", cwd: "", notes_dir: "backlog", can_take_over: false,
+  stopped_from: "", stop_run: null, error: "", cwd: "", notes_dir: "backlog", can_take_over: false, environment: MAIN_ENVIRONMENT,
   run_details: [run(10, { kind: "manager", job_node: "plan", role: "manager", own_cost_usd: 1.2 })], ...over,
 });
 
@@ -65,13 +66,14 @@ const CHECK: SkillCheck = {
 const KIND: JobKind = {
   id: 1, name: "architecture-review", title: "Architecture review", purpose: "Review the last weeks' work.",
   skill: "architecture-review", manager_seat: "manager", agent_role: "reviewer",
-  defaults: { team: { id: 8, name: "beta" }, drive: "continue", args: "--since 2026-11-01" }, by: "admin",
+  defaults: { team: { id: 8, name: "beta" }, drive: "continue", args: "--since 2026-11-01", environment: "worktree" }, by: "admin",
   created: "2026-11-30T09:00:00Z", updated: "2026-11-30T09:00:00Z", jobs: 2, check: CHECK,
 };
 
 const KINDS: JobKinds = {
   kinds: [KIND], seats: ["assigner", "executor", "reviewer", "qa", "manager"], agent_roles: ["reviewer", "executor", "assigner", "qa"],
-  drives: ["fresh", "continue"], contract: { key: "jsw-job", version: "1" },
+  drives: ["fresh", "continue"], environments: ["main", "worktree", "instance"], tools: ["shell", "web", "write"],
+  contract: { key: "jsw-job", version: "1" },
 };
 
 const setUp = (staff = true) => {
@@ -390,7 +392,7 @@ describe("the Jobs tab", () => {
     await userEvent.click(await screen.findByRole("option", { name: "Architecture review" }));
     expect(within(dialog).getByRole("textbox", { name: "Arguments" })).toHaveValue("--since 2026-11-01");
     await userEvent.click(within(dialog).getByRole("button", { name: "Start the job" }));
-    await waitFor(() => expect(jobsApi.startJob).toHaveBeenCalledWith("jsw", { kind: 1, args: "--since 2026-11-01", title: "", drive: "continue", team: 8 }));
+    await waitFor(() => expect(jobsApi.startJob).toHaveBeenCalledWith("jsw", { kind: 1, args: "--since 2026-11-01", title: "", drive: "continue", team: 8, environment: "worktree", tools: [] }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects/jsw/jobs/5"));
   });
 });
@@ -424,7 +426,7 @@ describe("the Jobs section", () => {
     await userEvent.click(within(dialog).getByRole("radio", { name: "A prompt" }));
     await userEvent.type(within(dialog).getByRole("textbox", { name: "Prompt" }), "Find why the sync stalls.");
     await userEvent.click(start);
-    await waitFor(() => expect(jobsApi.startJob).toHaveBeenCalledWith("web", { prompt: "Find why the sync stalls.", title: "", drive: "fresh", team: null }));
+    await waitFor(() => expect(jobsApi.startJob).toHaveBeenCalledWith("web", { prompt: "Find why the sync stalls.", title: "", drive: "fresh", team: null, environment: "main" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects/web/jobs/8"));
   });
 
@@ -448,7 +450,7 @@ describe("the Jobs section", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Add it" }));
     await waitFor(() => expect(jobsApi.addKind).toHaveBeenCalledWith({
       skill: "audit", name: undefined, title: undefined, purpose: undefined, manager_seat: "manager", agent_role: "reviewer",
-      team: null, drive: "fresh", args: "" }));
+      team: null, drive: "fresh", args: "", environment: "main" }));
     await userEvent.click(within(card).getByRole("button", { name: "Remove architecture-review" }));
     const confirm = await screen.findByRole("dialog", { name: "Remove architecture-review?" });
     expect(confirm).toHaveTextContent("Its 2 job(s) stay readable");
@@ -487,5 +489,134 @@ describe("a prompt job's page", () => {
     renderApp("/projects/jsw/jobs/4");
     expect(await screen.findByTestId("job-prompt")).toHaveTextContent("Find why the sync stalls. Read the logs.");
     expect(screen.getByText("A prompt job: its instruction is below.")).toBeInTheDocument();
+  });
+});
+
+describe("a job's environment (JSW-101)", () => {
+  const INSTANCE: JobEnvironment = {
+    kind: "instance", tools: ["shell", "write"], path: "/data/job-envs/jsw/job-4", branch: "job/4", state: "released", error: "",
+    instance: { id: 31, n: 7, state: "stopped", urls: { frontend: "http://localhost:8797" } },
+    op: { id: 90, action: "stop", status: "done", requested_by: "job", prior_state: "ready", created: "2026-11-30T11:00:00Z",
+      started: "2026-11-30T11:00:01Z", finished: "2026-11-30T11:00:05Z", exit_code: 0, failed_step: "", error: "", urls: {}, left: null, has_log: false },
+    can_wipe: true,
+  };
+
+  it("New job fills in the kind's environment; the extended boxes are offered only in a dedicated one and sent only there", async () => {
+    setUp();
+    vi.mocked(workspaceApi.getProject).mockResolvedValue({ slug: "jsw", name: "jira-sdlc", repo_path: "/src/jsw", jira_key: "JSW" } as never);
+    vi.mocked(jobsApi.listJobs).mockResolvedValue({ jobs: [] });
+    vi.mocked(jobsApi.startJob).mockResolvedValue(job({ id: 5, state: "planning" }));
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job({ id: 5, state: "planning", run_details: [] }));
+    renderApp("/projects/jsw/jobs");
+    await userEvent.click(await screen.findByRole("button", { name: "New job…" }));
+    const dialog = await screen.findByRole("dialog", { name: "New job" });
+    const shell = () => within(dialog).getByRole("checkbox", { name: "Read-only shell" });
+    // Before a kind: the main checkout, the extended boxes disabled; every run's own boxes ticked and disabled.
+    expect(within(dialog).getByRole("combobox", { name: "Environment" })).toHaveTextContent("The main checkout (notes only)");
+    expect(shell()).toBeDisabled();
+    expect(within(dialog).getByRole("checkbox", { name: "Read · always" })).toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: "Read · always" })).toBeDisabled();
+    expect(within(dialog).getByRole("checkbox", { name: "jsw · always" })).toBeChecked();
+    expect(within(dialog).getByText(/The manager stays read-only/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Kind" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Architecture review" }));
+    // The kind's default: a worktree; the boxes are offered, unticked.
+    expect(within(dialog).getByRole("combobox", { name: "Environment" })).toHaveTextContent("A worktree of its own");
+    expect(shell()).toBeEnabled();
+    expect(shell()).not.toBeChecked();
+    await userEvent.click(shell());
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "Writing (Write, Edit, full Bash)" }));
+    // Back to the main checkout clears them.
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Environment" }));
+    await userEvent.click(await screen.findByRole("option", { name: "The main checkout (notes only)" }));
+    expect(shell()).toBeDisabled();
+    expect(shell()).not.toBeChecked();
+    // An instance, the web ticked.
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Environment" }));
+    await userEvent.click(await screen.findByRole("option", { name: "A worktree and an instance" }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "The web (WebFetch, WebSearch)" }));
+    await expectNoAxeViolations(within(dialog).getByTestId("jobs-new-permissions"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Start the job" }));
+    await waitFor(() => expect(jobsApi.startJob).toHaveBeenCalledWith("jsw", {
+      kind: 1, args: "--since 2026-11-01", title: "", drive: "continue", team: 8, environment: "instance", tools: ["web"] }));
+  });
+
+  it("a kind's card shows its default environment, and Edit sends the one picked", async () => {
+    setUp();
+    vi.mocked(jobsApi.editKind).mockResolvedValue({ ...KIND, defaults: { ...KIND.defaults, environment: "instance" } });
+    renderApp("/jobs/kinds");
+    const card = await screen.findByRole("region", { name: "Architecture review" });
+    expect(screen.getByTestId("kinds-architecture-review-card-environment")).toHaveTextContent("A worktree of its own");
+    await userEvent.click(within(card).getByRole("button", { name: "Edit architecture-review" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit architecture-review" });
+    expect(within(dialog).getByRole("combobox", { name: "Environment" })).toHaveTextContent("A worktree of its own");
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Environment" }));
+    await userEvent.click(await screen.findByRole("option", { name: "A worktree and an instance" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(jobsApi.editKind).toHaveBeenCalledWith(1, expect.objectContaining({ environment: "instance" })));
+  });
+
+  it("the job page shows the environment, and Wipe calls the endpoint once confirmed", async () => {
+    setUp();
+    const ended = job({ state: "done", environment: INSTANCE });
+    vi.mocked(jobsApi.getJob).mockResolvedValue(ended);
+    vi.mocked(jobsApi.wipeJobEnvironment).mockResolvedValue(job({ state: "done", environment: { ...INSTANCE, state: "wiped", can_wipe: false,
+      op: { ...INSTANCE.op!, id: 91, action: "wipe", status: "queued" } } }));
+    renderApp("/projects/jsw/jobs/4");
+    const section = await screen.findByRole("region", { name: "Environment" });
+    expect(screen.getByTestId("job-environment-state")).toHaveTextContent("Released");
+    expect(screen.getByTestId("job-environment-facts-path")).toHaveTextContent("/data/job-envs/jsw/job-4");
+    expect(screen.getByTestId("job-environment-facts-path")).toHaveAttribute("dir", "ltr");
+    expect(screen.getByTestId("job-environment-facts-branch")).toHaveTextContent("job/4");
+    expect(screen.getByTestId("job-environment-facts-instance")).toHaveTextContent("N 7 · Stopped");
+    expect(within(section).getByRole("link", { name: "http://localhost:8797" })).toHaveAttribute("href", "http://localhost:8797");
+    expect(screen.getByTestId("job-environment-facts-op")).toHaveTextContent("Stop: done");
+    expect(screen.getByTestId("job-environment-facts-tools")).toHaveTextContent("Read-only shell, Writing (Write, Edit, full Bash)");
+    await expectNoAxeViolations(section);
+    await userEvent.click(within(section).getByRole("button", { name: "Wipe the environment" }));
+    const confirm = await screen.findByRole("dialog", { name: "Wipe job 4's environment?" });
+    expect(confirm).toHaveTextContent("removes the worktree and its branch job/4 with whatever it holds; the instance is torn down");
+    expect(jobsApi.wipeJobEnvironment).not.toHaveBeenCalled();
+    await userEvent.click(within(confirm).getByRole("button", { name: "Wipe the environment" }));
+    await waitFor(() => expect(jobsApi.wipeJobEnvironment).toHaveBeenCalledWith(4));
+    expect(await screen.findByText("Job 4's environment is being wiped.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("job-environment-state")).toHaveTextContent("Wiped"));
+    expect(screen.getByTestId("job-environment-wipe")).toBeDisabled();
+  });
+
+  it("Wipe is disabled while the job can't be wiped", async () => {
+    setUp();
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job({ state: "running", environment: { ...INSTANCE, state: "ready", can_wipe: false } }));
+    renderApp("/projects/jsw/jobs/4");
+    expect(await screen.findByTestId("job-environment-wipe")).toBeDisabled();
+    expect(screen.getByTestId("job-environment-state")).toHaveTextContent("Ready");
+  });
+
+  it("a refused Wipe shows the server's reason", async () => {
+    setUp();
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job({ state: "done", environment: { ...INSTANCE, kind: "worktree", instance: null } }));
+    vi.mocked(jobsApi.wipeJobEnvironment).mockRejectedValue(new ApiError(409, "409", { error: "job 4 is still running" }));
+    renderApp("/projects/jsw/jobs/4");
+    await userEvent.click(await screen.findByTestId("job-environment-wipe"));
+    const confirm = await screen.findByRole("dialog", { name: "Wipe job 4's environment?" });
+    expect(confirm).not.toHaveTextContent("the instance is torn down");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Wipe the environment" }));
+    expect(await screen.findByText("job 4 is still running")).toBeInTheDocument();
+  });
+
+  it("the main checkout says it is notes-only, with no Wipe", async () => {
+    setUp();
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job());
+    renderApp("/projects/jsw/jobs/4");
+    expect(await screen.findByTestId("job-environment-main")).toHaveTextContent("Main checkout, notes-only.");
+    expect(screen.queryByTestId("job-environment-wipe")).toBeNull();
+  });
+
+  it("a report handed as text through jsw is shown, at the job's own path", async () => {
+    setUp(false);
+    vi.mocked(jobsApi.getJob).mockResolvedValue(job({ state: "done", report: "jobs/4/report.md", report_path: "", report_at: "2026-11-30T11:00:00Z", report_text: "# Review 02\n\nHanded as text." }));
+    renderApp("/projects/jsw/jobs/4");
+    expect(await screen.findByTestId("job-report")).toHaveTextContent("Handed as text.");
+    expect(screen.getByTestId("job-report-path")).toHaveTextContent("jobs/4/report.md");
   });
 });
