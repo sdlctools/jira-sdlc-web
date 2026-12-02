@@ -772,3 +772,68 @@ def test_a_jobs_run_is_not_revised_or_resumed_by_hand(project):  # noqa: F811
 def test_a_team_takes_a_manager_seat():
     team = create_team({"name": "jobs", "roles": {"manager": WorkerProfile.objects.get(name="opus-high").pk}}, by="s")
     assert Team.objects.get(pk=team.pk).manager.name == "opus-high"
+
+
+@pytest.mark.django_db
+def test_the_conversation_that_proposed_a_plan_never_runs_it_after_a_take_over_or_a_new_lead_code(project, staff, tmp_path):  # noqa: F811
+    """JSW-100 (D6, review): the proposer is the job's conversation, whatever the drive and whatever its session row:
+    after the user's Take over (drive ``continue``), and after a new lead code redeemed in the same conversation."""
+    from core.tests.test_agents import lead_for
+
+    session, api = terminal_driver()
+    kind_of()
+    made = api.post("/api/v1/projects/app/jobs/", {"kind": "architecture-review", "drive": "terminal",
+                                                    "cwd": str(tmp_path / "app")}, format="json")
+    job = Job.objects.get(pk=made.json()["id"])
+    assert api.post(f"/api/v1/jobs/{job.pk}/plan/", {"nodes": PLAN[:2]}, format="json").status_code == 200
+    # (a) the user takes it over: the app drives it on, the conversation is still the proposer.
+    agents.AgentSession.objects.filter(pk=session.pk).update(last_call_at=timezone.now() - timedelta(minutes=10))
+    assert staff.post(f"/api/v1/jobs/{job.pk}/take-over/", {}, format="json").json()["drive"] == "continue"
+    for verb, body in (("run", {}), ("revise", {"note": "smaller"})):
+        refused = api.post(f"/api/v1/jobs/{job.pk}/plan/{verb}/", body, format="json")
+        assert refused.status_code == 403 and "proposed its plan" in refused.json()["error"], verb
+    # (b) a new lead code in the same conversation: another session row, the same conversation.
+    again, new_session = lead_for("conv-1", label="lead-again")
+    assert new_session.pk != session.pk
+    for verb, body in (("run", {}), ("revise", {"note": "smaller"})):
+        refused = again.post(f"/api/v1/jobs/{job.pk}/plan/{verb}/", body, format="json")
+        assert refused.status_code == 403 and "proposed its plan" in refused.json()["error"], verb
+    # A lead in another conversation may, as staff may.
+    other, _ = lead_for("conv-2", label="lead-other")
+    assert other.post(f"/api/v1/jobs/{job.pk}/plan/run/", {}, format="json").status_code == 200
+
+
+@pytest.mark.django_db
+def test_cancelling_a_jobs_run_follows_the_jobs_cancel_rule(project, staff):  # noqa: F811
+    """JSW-100 (D4, review): a job's run, its manager run included, is cancelled under the job's cancel rule (``plan``),
+    as its resume is: a manager with ``run`` and no lane is refused; the lead may."""
+    from core.tests.test_agents import client, lead_for, token_for
+
+    job = job_of(project)
+    run = step(job, "plan")
+    token, _ = token_for(scopes=("read", "run"), label="mgr")
+    url = f"/api/v1/projects/app/runs/{run.pk}/cancel/"
+    refused = client(token).post(url, {}, format="json")
+    assert (refused.status_code, refused.json()) == (403, {"error": "mgr has no plan scope"})
+    run.refresh_from_db()
+    assert run.status == "queued"
+    lead, _ = lead_for()
+    assert lead.post(url, {}, format="json").status_code == 200
+    assert Run.objects.get(pk=run.pk).status == "cancelled"
+
+
+@pytest.mark.django_db
+def test_a_runs_backlog_right_needs_its_project_named(project):  # noqa: F811
+    """JSW-100 (review): a job's run adds to its own project's backlog only; a check that names no project refuses."""
+    from core.actors import Actor, refusal
+
+    run = step(job_of(project), "plan")
+    actor = Actor("run", RunUserFor(run), run=run)
+    assert refusal(actor, "backlog", project=project) == ""
+    assert "its project's backlog" in refusal(actor, "backlog")
+
+
+def RunUserFor(run):  # noqa: N802
+    from core.actors import RunUser
+
+    return RunUser(run)

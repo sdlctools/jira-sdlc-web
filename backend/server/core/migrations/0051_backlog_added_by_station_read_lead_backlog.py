@@ -30,7 +30,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='backlogitem',
             name='added_kind',
-            field=models.CharField(blank=True, choices=[('staff', 'staff'), ('user', 'user'), ('agent', 'agent'), ('run', 'run'), ('command', 'command')], help_text='who added it as the app knows it; empty: from before JSW-100', max_length=10),
+            field=models.CharField(blank=True, choices=[('staff', 'staff'), ('agent', 'agent'), ('run', 'run'), ('command', 'command')], help_text='who added it as the app knows it; empty: from before JSW-100', max_length=10),
         ),
         migrations.AddField(
             model_name='backlogitem',

@@ -18,7 +18,7 @@ scopes allow**, and an issue-scoped action only on its lane's issues (no lane = 
 | ``plan`` | the backlog's triage and requests, the ideas' writes (JSW-52: add, edit, status, promote, ask and withdraw a question), an issue's review edits, the assigner and its question cards: **the lead conversation's only** | the review's |
 | ``merge`` | merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/``, under the project's setting; the Merge button's landing stays the user's | yes |
 | ``land-story`` (needs ``merge``) | land a story into its base (JSW-73, ``core.stories``): ``POST issues/<STORY>/merge/``, under the project's setting, as a merge by policy | yes |
-| ``backlog`` | add a backlog item, and edit one under ``core.backlog.may_edit`` (JSW-100): granted on purpose, never by default (the lead's; a manager's when its start code ticks it; never a station's) | |
+| ``backlog`` | add a backlog item, and edit one with ``plan`` too (JSW-100): granted on purpose, never by default (the lead's; a manager's when its start code ticks it; never a station's) | |
 
 **The lead conversation shares the seat with the user** (JSW-55, ``core.agents``): the one live lead conversation
 plans (``plan``) with nothing to take, and the user is never refused while it is live. The seat's exclusivity only
@@ -285,7 +285,7 @@ def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, s
     if actor.kind == "staff":
         return "", ""
     if actor.kind == "run":
-        if scope == "backlog" and (project is None or project.pk == actor.run.project_id):
+        if scope == "backlog" and project is not None and project.pk == actor.run.project_id:
             return "", ""  # JSW-100: a job's findings, into its own project's backlog
         return (f"{actor.name} is job {actor.run.job_id}'s manager run: its token is good only for its own job's "
                 "verbs and its project's backlog"), ""
@@ -338,8 +338,8 @@ def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, s
 
 def refusal(actor: Actor, scope: str, issue: str | None = None, project=None) -> str:
     """Why ``actor`` may not do ``scope`` (on ``issue``: "" for a thing without one), or "" when it may: the module's
-    tables. ``project`` is needed for the granted scopes (``done``, ``wipe``), and keeps a job's run to its own project's
-    ``backlog``."""
+    tables. ``project`` is needed for the granted scopes (``done``, ``wipe``), and for a job's run's ``backlog`` (its own
+    project's only: none named, refused)."""
     return _check(actor, scope, issue, project)[0]
 
 

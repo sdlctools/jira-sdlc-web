@@ -18,8 +18,9 @@ agents in the station's slots, the record, the step mover. Every state change em
 **Who drives** (``Job.drive``, chosen at the start): ``fresh``, the app queues a fresh manager run per step (each
 starts with the skill's invocation, or the prompt: ``manager_note``); ``continue``, the app resumes one manager conversation step by step (the first
 step's session, ``Job.session_id``); ``terminal``, the user's own conversation runs the skill (``jsw job start --drive
-terminal``): it proposes and shows the plan in its chat, the user runs it on the plan card (never the driver: the
-conversation that proposed a plan doesn't approve it, JSW-100), and the conversation starts the agents and reports,
+terminal``): it proposes and shows the plan in its chat, the user runs it on the plan card (never that conversation,
+whatever its session row and after a Take over: the conversation that proposed a plan doesn't approve it, JSW-100),
+and the conversation starts the agents and reports,
 through its own jsw session (``Job.driver``), while the app runs the agents and keeps the same record. **Take over** (``take_over``, the user's): once that conversation has gone quiet, the app drives on
 (``continue``, resuming the terminal conversation's session where it ran, ``Job.cwd``).
 
@@ -229,8 +230,9 @@ def refusal(actor, job: Job, verb: str) -> str:
 
     - the skill's verbs (``propose``, ``agent``, ``report``): the job's own manager run, in its step; a terminal job's
       driver; staff.
-    - the plan card (``run_plan``, ``revise``): staff, or the lead conversation (``plan``); never a terminal job's
-      driver (JSW-100, D6): the conversation that proposed the plan doesn't approve it.
+    - the plan card (``run_plan``, ``revise``): staff, or the lead conversation (``plan``); never the conversation that
+      proposed the plan (JSW-100, D6, ``_proposer``): its driver's row, or any session of the job's conversation, whatever
+      the drive (after the user's Take over too, or a new lead code in the same conversation).
     - ``cancel``, ``retry``, ``resume`` (Resume now, a scheduling choice, JSW-65): staff, or the lead (``plan``, JSW-100,
       D4: as starting one), a terminal job's driver included when it is the lead.
     - ``take_over``: the user's (staff)."""
@@ -262,10 +264,19 @@ def refusal(actor, job: Job, verb: str) -> str:
         return f"job {job.pk} is driven by the app: {verb} is its manager run's"
     if verb == "take_over":
         return actors.refusal(actor, "settings")
-    if verb in ("run_plan", "revise") and driver:
-        return (f"{session.label} drives job {job.pk} and proposed its plan: running or revising it is the user's, on "
-                "the plan card (or the lead's, when the lead isn't its driver)")
+    if verb in ("run_plan", "revise") and _proposer(job, session):
+        return (f"{session.label} is job {job.pk}'s conversation and proposed its plan: running or revising it is the "
+                "user's, on the plan card (or the lead's, from another conversation)")
     return actors.refusal(actor, "plan")
+
+
+def _proposer(job: Job, session) -> bool:
+    """Whether ``session`` is the conversation that proposed ``job``'s plan (D6): its driver's row, or any session bound
+    to the job's conversation (``Job.session_id``), whatever the drive: a Take over turns a terminal job into
+    ``continue`` and a new lead code makes another row, and neither makes it another conversation."""
+    if job.driver_id is not None and job.driver_id == session.pk:
+        return True
+    return bool(job.session_id) and session.conversation_id == job.session_id
 
 
 # --- reading ----------------------------------------------------------------------------------------------------------

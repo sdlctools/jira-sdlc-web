@@ -12,11 +12,11 @@ tab, the job page and ``jsw job`` call.
 | ``GET``, ``PATCH``, ``DELETE jobs/kinds/<id>/`` | anyone; staff, an agent with ``settings`` | a kind; edit it; remove it (204: its jobs stay, their ``kind`` nulled) |
 | ``GET jobs/<id>/`` | anyone | the job in full (``core.jobs.detail``) |
 | ``POST jobs/<id>/plan/`` ``{nodes}`` | the job's plan step (its manager run's token), a terminal job's driver, staff | propose the plan → ``plan_ready`` |
-| ``POST jobs/<id>/plan/run/`` ``{edits?}`` | staff, the lead; never a terminal job's driver (JSW-100: the conversation that proposed it) | the plan card's Run: the plan as run, with the edits → ``running`` |
+| ``POST jobs/<id>/plan/run/`` ``{edits?}`` | staff, the lead; never the job's own conversation (JSW-100, ``jobs._proposer``: the one that proposed it, whatever its session row or the drive) | the plan card's Run: the plan as run, with the edits → ``running`` |
 | ``POST jobs/<id>/plan/revise/`` ``{note}`` | as Run | Revise with a note → ``planning`` |
 | ``POST jobs/<id>/agents/`` ``{node, brief?}`` | the job's start step, a terminal job's driver, staff | a node's agent: 201, the run |
 | ``POST jobs/<id>/report/`` ``{path, text}`` | the job's report step, a terminal job's driver, staff | the report: linked, copied |
-| ``POST jobs/<id>/cancel/``, ``…/retry/`` | staff, the lead (``plan``, JSW-100), a terminal job's driver only when it is the lead | cancel the job and its live runs; carry a stopped job on |
+| ``POST jobs/<id>/cancel/``, ``…/retry/`` | staff, the lead (``plan``, JSW-100), a terminal job's driver only when it is the lead; a job's run's cancel (``runs/<id>/cancel/``) too | cancel the job and its live runs; carry a stopped job on |
 | ``POST jobs/<id>/take-over/`` | staff | the app drives a terminal job on, once its conversation has gone quiet |
 | ``POST jobs/<id>/resume/`` | as cancel | Resume now on a paused job (JSW-65, ``jobs.resume_job``): the user's word that the usage window is open; its held nodes released, a limit-stopped node's session resumed |
 

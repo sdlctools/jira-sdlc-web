@@ -1272,12 +1272,12 @@ class BacklogItem(models.Model):
     backlog doc paths.
 
     **Who added it, as the app knows it** (JSW-100): ``added_kind`` is the request's actor (``core.actors``): ``staff``,
-    ``user`` (signed in, not staff), ``agent`` (``added_session``, its agent session) or ``run`` (``added_run``, a job's
+    ``agent`` (``added_session``, its agent session) or ``run`` (``added_run``, a job's
     manager run by its own token: its job, issue and conversation are the run's), or ``command`` (``manage.py backlog``,
     whose ``by`` is what it was told); empty for an item from before. Never from text the caller sends.
     """
 
-    ADDED_KINDS = [("staff", "staff"), ("user", "user"), ("agent", "agent"), ("run", "run"), ("command", "command")]
+    ADDED_KINDS = [("staff", "staff"), ("agent", "agent"), ("run", "run"), ("command", "command")]
 
     STATUSES = [("new", "new"), ("triaged", "triaged"), ("in_request", "in request"), ("planned", "planned"),
                 ("merged", "merged"), ("rejected", "rejected")]

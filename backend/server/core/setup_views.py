@@ -65,7 +65,7 @@ def _guard(request, scope: str = "settings", issue: str | None = None):
 # What a run's cancel or revise asks for, by its kind: an executor's, a reviewer's or a QA run's is ``run`` (on its issue), an
 # assigner's ``plan``, an onboarding run's the user's.
 RUN_SCOPE = {"executor": "run", "reviewer": "run", "qa": "run", "assigner": "plan",  # qa: JSW-51
-             "manager": "run", "agent": "run"}  # a job's runs (JSW-62): their cards, and a cancel
+             "manager": "run", "agent": "run"}  # a job's runs (JSW-62): their cards; a cancel is the job's (plan)
 
 
 def _run_scope(run) -> tuple[str, str | None]:
@@ -299,7 +299,13 @@ class ProjectSetupActions:
         run = self._run(run_id)
         if run is None:
             return Response({"error": f"no run {run_id} for this project"}, status=404)
-        if (refused := actor_allows(request, *_run_scope(run))) is not None:
+        if run.job_id:  # JSW-100 (D4): a job's run, its manager run included, under its job's cancel rule (plan)
+            from .actors import actor_of
+            from .jobs import refusal as job_refusal
+
+            if reason := job_refusal(actor_of(request), run.job, "cancel"):
+                return Response({"error": reason}, status=403)
+        elif (refused := actor_allows(request, *_run_scope(run))) is not None:
             return refused
         try:
             return Response(run_payload(cancel_run(run, by=actor_name(request))))
@@ -328,8 +334,8 @@ class ProjectSetupActions:
         """Resume after the reset (JSW-47): a run that stopped on the usage limit, resumed in its session at once when
         its window has reset, else queued not before the reset (``not_before``). ``{now: true}`` (JSW-65): Resume now,
         the user's word that the window is open (``queue_resume``); a resume already queued is released, not queued
-        twice. A job's run too, under its job's rule (``jobs.refusal``: staff, the lead or an agent with ``run``). 201
-        with the resume."""
+        twice. A job's run too, under its job's rule (``jobs.refusal``: staff or the lead, ``plan``, JSW-100). 201 with
+        the resume."""
         if (refused := signed_in(request) or object_body_response(request)) is not None:
             return refused
         now = request.data.get("now", False)

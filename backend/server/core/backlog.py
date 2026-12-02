@@ -7,8 +7,8 @@ stored on it (``AGENTS.md``: never model the issue lifecycle again).
 
 **Items** (``BacklogItem``): ``add`` → ``new``; ``triage`` → ``triaged``; ``merge`` (new or triaged, into another item
 of the project that isn't itself, merged or rejected) → ``merged``; ``reject`` (new or triaged, with a reason) →
-``rejected``; ``reopen`` takes merged and rejected back to ``new``. ``edit`` changes a new or triaged item's fields; a
-user who isn't staff edits only the new items they added from the web (``user``).
+``rejected``; ``reopen`` takes merged and rejected back to ``new``. ``edit`` changes a new or triaged item's fields;
+who may is the caller's check (``core.backlog_views``: staff and the lead, JSW-100).
 
 **Requests** (``BacklogRequest``): ``make_request`` takes triaged items (in the order given) into a ``draft`` whose
 text is prefilled from them (``prefill``) → the items are ``in_request``; the request is on the epic its items share,
@@ -186,7 +186,7 @@ def adder(actor) -> dict:
         return {"added_kind": "agent", "added_session": actor.session}
     if actor.kind == "run":
         return {"added_kind": "run", "added_run": actor.run}
-    return {"added_kind": "staff" if actor.kind == "staff" else "user"}
+    return {"added_kind": "staff"}
 
 
 COMMAND = {"added_kind": "command"}  # manage.py backlog: its ``by`` is what it was told
@@ -209,31 +209,15 @@ def add(project: Project, data: dict, *, by: str, user=None, idea=None, added: d
     return item
 
 
-def may_edit(item: BacklogItem, user, *, staff: bool) -> str:
-    """Why ``user`` can't edit ``item`` ("" = they can): staff edit any new or triaged item; a signed-in user, only a
-    new one they added from the web."""
-    if item.status not in EDITABLE:
-        return f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is edited"
-    if staff:
-        return ""
-    if user is None or not user.is_authenticated:
-        return "sign in to edit an item"
-    if item.user_id != user.pk:
-        return "only staff edit an item someone else added"
-    if item.status != "new":
-        return "only staff edit an item once it is triaged"
-    return ""
-
-
-def edit(item: BacklogItem, data: dict, *, by: str, user=None, staff: bool = True) -> BacklogItem:
+def edit(item: BacklogItem, data: dict, *, by: str) -> BacklogItem:
     if not isinstance(data, dict):
         raise BacklogRefused("body must be an object", 400)
     by = _by(by)
     values = _values(item.project, data, ITEM_FIELDS)
     with transaction.atomic():
         item = _lock(item)
-        if reason := may_edit(item, user, staff=staff):
-            raise BacklogRefused(reason, 409 if item.status not in EDITABLE else 403)
+        if item.status not in EDITABLE:
+            raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is edited")
         changed = [field for field, value in values.items() if getattr(item, field) != value]
         if not changed:
             return item
@@ -690,7 +674,7 @@ def _epic(project_id: int, kind: str, pk: int) -> dict | None:
 
 
 def added_by(item: BacklogItem) -> dict:
-    """Who added it, as the app knew it (JSW-100): ``kind`` (``staff``, ``user``, ``agent``, ``run``, ``command``, or
+    """Who added it, as the app knew it (JSW-100): ``kind`` (``staff``, ``agent``, ``run``, ``command``, or
     "" from before), the agent ``session`` (``{id, label, role, name, conversation}``) or the job's ``run`` (``{id, kind,
     job, node, issue, conversation}``), each null when it isn't that."""
     from .agents import name_of
