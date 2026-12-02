@@ -702,7 +702,7 @@ def release_environment(job: Job, *, by: str = "job") -> str:
     if job.state not in ENDED_STATES or instance is None or instance.retired or instance.n is None:
         return ""
     if live_op(instance) is not None:
-        return ""  # a make runs: its end releases it
+        return ""  # a make or a start runs: its end releases it (env_op_ended)
     if op_refusal(instance, "stop"):
         return ""
     try:
@@ -731,21 +731,24 @@ def wipe_environment(job: Job, *, by: str):
         raise JobRefused(str(exc), 409) from None
 
 
-def env_op_ended(instance, action: str) -> None:
-    """A job environment's op ended (``core.instance_ops.run_op``). Only its make moves the job: its runs start, or, the
-    job having ended while it ran, its instance is released. Best effort."""
-    if action != "make":
+def env_op_ended(instance, op) -> None:
+    """A job environment's op ended (``core.instance_ops.run_op``, or ``core.liveness`` finding it lost). A make moves a
+    live job on (its runs start). A make or a start asked while the job still ran, ending after the job did, releases the
+    instance (``release_environment`` skipped it while that op was live: review 3 of JSW-101); one the user asked after
+    the job ended is left as it is. Best effort."""
+    if op.action not in ("make", "start"):
         return
     job = Job.objects.filter(env=instance).first()
     if job is None:
         return
     try:
-        if job.state in ENDED_STATES:
+        if job.state not in ENDED_STATES:
+            if op.action == "make":
+                advance(job)
+        elif job.finished is None or op.created <= job.finished:
             release_environment(job)
-        else:
-            advance(job)
     except Exception:  # noqa: BLE001 - the op's end is kept; the sweep moves the job on
-        log.exception("job %s after its environment's make", job.pk)
+        log.exception("job %s after its environment's %s", job.pk, op.action)
 
 
 def environment_payload(job: Job) -> dict:

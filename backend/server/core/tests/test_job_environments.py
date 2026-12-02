@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from core import asks, jobs, setup_runs, tool_rules
 from core.instance_ops import run_op
-from core.models import Event, Instance, Job, Run, RunAsk
+from core.models import Event, Instance, InstanceOp, Job, Run, RunAsk
 from core.tests.test_instance_ops import _branches, project  # noqa: F401 - fixtures
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
 
@@ -560,3 +560,77 @@ def test_the_instances_tab_shows_a_job_row_as_its_jobs_and_runs_no_issue_skill_i
     assert next(r for r in listed if r["issue_key"] == "DEM-1")["job"] is None
     refused = staff.post(f"/api/v1/projects/demo/instances/{job.env_id}/runs/", {"kind": "executor"}, format="json")
     assert refused.status_code == 400 and "a job's environment" in refused.json()["error"]
+
+
+# --- review 3 (run 465) ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_managers_jsw_file_operands_are_stdin_only(project, envs):  # noqa: F811
+    """Run 465, finding 1: a file operand would read any file into the app (past Read's deny rules) with no card."""
+    _, run = _manager_running(project)
+    jsw = f"bash {tool_rules.jsw_path()}"
+    for good in ("backlog add --title T --what-file - <<'EOF'\nw\nEOF", "backlog add --title T --why-file -",
+                 "job agent start 1 --node a --brief-file - <<'EOF'\nb\nEOF", "job plan 1 --propose -",
+                 "job plan 1 --run --edits -", "job report 1 - <<'EOF'\nr\nEOF", "job report -",
+                 "job report 1 --project demo -", "job report --project demo 1 -"):
+        assert tool_rules.is_jsw_call(f"{jsw} {good}"), good
+    secret = "/home/u/.config/jira-sdlc/profiles/sdlctools.env"
+    for bad in (f"backlog add --title T --what-file {secret}", f"backlog add --title T --why-file {secret}",
+                f"backlog add --title T --what-file={secret}", f"job agent start 1 --node a --brief-file {secret}",
+                f"job plan 1 --propose {secret}", f"job plan 1 --run --edits {secret}", f"job report 1 {secret}",
+                f"job report {secret}", f"job report 1 --project demo {secret}", f"job report 1 {secret} --project demo",
+                "backlog add --title T --what-file", "job plan 1 --propose", "job report 1", "job report 1 - extra",
+                f"backlog add --title T --description-file {secret}"):
+        command = f"{jsw} {bad}"
+        assert not tool_rules.is_jsw_call(command), bad
+        assert asks.file_ask(run, {"tool_name": "Bash", "input": {"command": command}}).status == "denied", bad
+
+
+def test_only_spaces_tabs_and_newlines_are_stripped_around_a_jsw_call():
+    """Run 465, finding 4: ``str.strip()`` also drops \\x0b and \\xa0, so a trailing line of them passed."""
+    jsw = f"bash {tool_rules.jsw_path()}"
+    assert tool_rules.is_jsw_call(f"  {jsw} job show 1 \n")
+    for tail in ("\n\x0b", "\n\xa0", "\x0b", "\n\x0c", "\n "):
+        assert not tool_rules.is_jsw_call(f"{jsw} job show 1{tail}"), repr(tail)
+
+
+@pytest.mark.django_db
+def test_a_job_that_ends_during_an_instance_start_stops_it_at_the_starts_end(project, envs):  # noqa: F811
+    """Run 465, finding 2: a start in flight as the job ends used to leave the instance running, the page "released"."""
+    from core.instance_ops import queue_op
+
+    job = made(start(project, "instance"))
+    env = Instance.objects.get(pk=job.env_id)
+    stop = queue_op(env, "stop", by="s")
+    run_op(stop.pk)
+    starting = queue_op(env, "start", by="s")  # asked while the job runs
+    jobs.cancel(Job.objects.get(pk=job.pk), by="s")
+    assert not env.ops.filter(action="stop", status="queued").exists()  # a start is live: its end releases
+    run_op(starting.pk)
+    env.refresh_from_db()
+    assert env.state == "running" and env.ops.filter(action="stop", status="queued").count() == 1
+    run_op(env.ops.get(action="stop", status="queued").pk)
+    env.refresh_from_db()
+    assert env.state == "stopped"
+
+
+@pytest.mark.django_db
+def test_a_make_lost_after_its_job_was_cancelled_releases_the_instance(project, envs):  # noqa: F811
+    """Run 465, finding 3: liveness finished the lost make and nothing stopped what it had started."""
+    from datetime import timedelta
+
+    from core import liveness
+
+    job = start(project, "instance")
+    env = job.env
+    jobs.cancel(job, by="s")
+    make = env.ops.get(action="make")
+    gone = timezone.now() - timedelta(minutes=5)
+    InstanceOp.objects.filter(pk=make.pk).update(status="running", started=gone, heartbeat_at=gone)
+    Instance.objects.filter(pk=env.pk).update(n=7, state="running")  # what the make had claimed and started
+    os.makedirs(env.worktree_path)
+    (Path(env.worktree_path) / "stack").write_text((Path(project.repo_path) / "stack").read_text())
+    (Path(env.worktree_path) / "stack").chmod(0o755)
+    assert liveness.expire(InstanceOp.objects.filter(instance=env)) != {}
+    assert env.ops.filter(action="stop", status="queued").count() == 1

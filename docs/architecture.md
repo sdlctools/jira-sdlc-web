@@ -575,8 +575,10 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   rule a human set reaches it, and any other call is refused by the app on the server without a card
   (`jobs.tool_refusal`, recorded `denied` by `environment`). `jsw` is allowed by the app's own rule
   (`tool_rules.is_jsw_call`, an allow-list): the plugin's `jsw.sh` by its absolute path, the manager's verbs only (`job
-  show|plan|agent|report|wait`, `run show`, `backlog add`), plain words and quoted strings, no option before the verb
-  and no `--url` (and `jsw.sh` itself sends `JSW_TOKEN` to `JSW_URL` only). It hands the plan, a brief and the report on
+  show|plan|agent|report|wait`, `run show`, `backlog add`), plain words and quoted strings, no option before the verb,
+  no `--url` (and `jsw.sh` itself sends `JSW_TOKEN` to `JSW_URL` only), and every file operand `-` (`--propose`,
+  `--edits`, `--brief-file`, `--what-file`, `--why-file`, `job report`'s FILE: a path would carry any file the run can
+  read, past Read's deny rules, into the app). It hands the plan, a brief and the report on
   `jsw`'s stdin, a quoted here-document, so it needs no file. An **agent** gets `Read`, `Grep`, `Glob` and the project's
   reading rules (`WebFetch`, `WebSearch`, `Skill`); `Bash`, Monitor and every writing tool are disallowed in the main
   checkout. In a dedicated environment the extended boxes ticked at the start (`Job.tools`, none by default) add:

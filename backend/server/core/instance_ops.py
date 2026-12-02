@@ -741,7 +741,7 @@ def run_op(op_id: int) -> dict:
     if instance.kind == "job":  # JSW-101: the job moves on (its runs start once made; an ended job's is stopped)
         from .jobs import env_op_ended
 
-        env_op_ended(instance, op.action)
+        env_op_ended(instance, op)
     return summary
 
 

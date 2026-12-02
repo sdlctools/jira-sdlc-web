@@ -24,7 +24,8 @@ prefix could never match that form, and project-level Bash prefixes are gone); `
 manager run by the app's own fixed rule (``JSW_RULE``, ``rule:own:jsw``), on the server, and nothing else for that run.
 ``is_jsw_call`` takes the command by an allow-list: that script by its absolute path, one of the manager's verbs
 (``JSW_VERBS``), every word plain characters or a quoted string with nothing the shell expands (``shell_words``), no
-option before the verb and no ``--url``; optionally fed one quoted here-document (``<<'EOF'`` … ``EOF``: no expansion,
+option before the verb, no ``--url``, and every file operand ``-`` (``_stdin_only``: a path would carry any readable file
+into the app, past Read's deny rules); optionally fed one quoted here-document (``<<'EOF'`` … ``EOF``: no expansion,
 its delimiter only on its last line), which is how the manager hands a plan, a brief or a report with no Write tool.
 
 **Rows** (``models.ToolRule``) are kept like grants (``core.grants``): a project level, or an issue level for one key,
@@ -75,6 +76,10 @@ WORD_SEGMENT_RE = re.compile(r"[A-Za-z0-9_./:=,@%+-]+|'[^']*'|\"[^\"$`\\!]*\"")
 # The verbs a job's manager calls (its frame and step texts, and JSW-100's ``backlog add``): ``(command, verb)``.
 JSW_VERBS = {("job", "show"), ("job", "plan"), ("job", "agent"), ("job", "report"), ("job", "wait"), ("run", "show"),
              ("backlog", "add")}
+# The options of those verbs whose operand is a file jsw reads and sends to the app (review 3 of JSW-101: a path there
+# would carry any file the run can read, past Read's deny rules, into the app): a manager's must be ``-``, its stdin.
+# Any ``--…-file`` option is held to the same, whichever verb takes it.
+JSW_FILE_OPTIONS = ("--propose", "--edits", "--brief-file", "--what-file", "--why-file")
 # The tools a rule may name, with the specifier each takes: None (the tool alone), "domain" (WebFetch's
 # ``domain:<host>``), "name" (Skill's skill name), "command" (Bash: a run's exact command, by its card only).
 TOOLS: dict[str, str | None] = {
@@ -269,12 +274,13 @@ def shell_words(text: str) -> list[str] | None:
 def is_jsw_call(command) -> bool:
     """Is this Bash command a call of ``jsw`` and nothing else (JSW-101)? ``bash <jsw_path>`` or ``<jsw_path>``, then one
     of the manager's verbs (``JSW_VERBS``), every word plain (``shell_words``), no option before the verb and no
-    ``--url`` anywhere (the job token goes to the app only); or that, fed one quoted here-document: the first line ends
+    ``--url`` anywhere (the job token goes to the app only), every file operand ``-`` (``_stdin_only``); or that, fed one
+    quoted here-document: the first line ends
     with ``<<'EOF'`` as its own word (quoted: the shell expands nothing in it), and the delimiter is the last line and no
     other, so no line of the text can end it early and run what follows. Never a carriage return. A doubt is no."""
     if not isinstance(command, str) or "\r" in command or "\x00" in command:
         return False
-    command = command.strip()
+    command = command.strip(" \t\n")  # only what the shell itself skips: never \x0b, \xa0 and the like (review 3)
     head, _, rest = command.partition("\n")
     if rest:
         m = HEREDOC_RE.match(head)
@@ -297,7 +303,31 @@ def is_jsw_call(command) -> bool:
         return False
     if len(words) < 2 or (words[0], words[1]) not in JSW_VERBS:
         return False
-    return not any(w.startswith("--url") for w in words)
+    if any(w.startswith("--url") for w in words):
+        return False
+    return _stdin_only(words)
+
+
+def _stdin_only(words: list[str]) -> bool:
+    """Whether every file operand of a jsw call (``JSW_FILE_OPTIONS``, any ``--…-file``, ``job report``'s FILE) is
+    ``-``. ``job report``'s FILE is its last positional once ``--project X`` is taken out, wherever it is: ``jsw.sh``
+    takes ``--project`` from anywhere among a job verb's words."""
+    for i, word in enumerate(words):
+        name = word.split("=", 1)[0]
+        if name in JSW_FILE_OPTIONS or (name.startswith("--") and name.endswith("-file")):
+            if "=" in word or i + 1 >= len(words) or words[i + 1] != "-":
+                return False
+    if words[:2] == ["job", "report"]:
+        positional, rest = [], words[2:]
+        while rest:
+            if rest[0] == "--project":
+                rest = rest[2:]
+                continue
+            positional.append(rest[0])
+            rest = rest[1:]
+        if not 1 <= len(positional) <= 2 or positional[-1] != "-":
+            return False
+    return True
 
 
 def matches(rule: str, tool_name: str, tool_input: dict, *, source: str = "project") -> bool:

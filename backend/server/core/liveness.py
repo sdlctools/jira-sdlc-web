@@ -211,9 +211,25 @@ def _finish_simple(model, event: str, extra):
     return finish
 
 
+_finish_op_row = _finish_simple(InstanceOp, "instance_op.finished", lambda op: {"action": op.action})
+
+
+def _finish_op(pk: int) -> str | None:
+    """A lost op finished as any row; a job environment's then tells its job (JSW-101, review 3: a make lost after its
+    job was cancelled left what it had started running)."""
+    reason = _finish_op_row(pk)
+    if reason:
+        op = InstanceOp.objects.select_related("instance").filter(pk=pk).first()
+        if op is not None and op.instance.kind == "job":
+            from .jobs import env_op_ended
+
+            env_op_ended(op.instance, op)
+    return reason
+
+
 FINISH = {
     Run: _finish_run,
-    InstanceOp: _finish_simple(InstanceOp, "instance_op.finished", lambda op: {"action": op.action}),
+    InstanceOp: _finish_op,
     StatusCheck: _finish_simple(StatusCheck, "statuscheck.finished", lambda check: {}),
     SetupAction: _finish_simple(SetupAction, "setup_action.finished", lambda action: {"kind": action.kind}),
     Landing: _finish_simple(Landing, "landing.finished", lambda landing: {"key": landing.issue_key}),
