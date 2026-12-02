@@ -8,7 +8,13 @@ onto them. Until then these parsers are what the contract test holds the plugin 
 
 The plugin's contracts: ``contract: repos-next`` and ``contract: repos-story`` in repos.sh, their cases in
 ``skills/_shared/contracts/repos-next.txt`` and ``repos-story.txt`` (``core/tests/test_contracts.py``).
+
+**The records** (JSW-87, step 3a): a verdict the machine gates on is a GitHub commit status a script posts on the exact
+commit (``jsw/review``: ``repos.sh record review``). ``parse_record`` is the validity rule both members apply, the
+machine in ``decide.jq`` (``review_of``) and the app in ``core/records.py``; its cases are ``record-review.txt``.
 """
+
+import re
 
 # Layer 1 (a branch), the feature's blocked, and layer 2 (a story, until its QA gate is passed).
 BRANCH_STATES = {"ready", "in-progress", "in-review", "approved", "merging", "landing", "merged", "conflict",
@@ -94,3 +100,36 @@ def parse_story(out: str) -> dict:
         "open_findings": [pair(v, "id", "first") for v in fields.get("finding", [])],
         "features": [{**r, "by": _list(r["by"])} for r in rows],
     }
+
+
+REVIEW_CONTEXT = "jsw/review"
+# contract: record-review — v1 <verdict> · reviewer · run <app:<id> | session:<id>>[ · kept over a clean refresh of …]
+REVIEW_RE = re.compile(r"^v1 (approved|changes requested) · reviewer · run (app:[0-9]+|session:[0-9a-f-]{36})"
+                       r"( · kept over a clean refresh of [0-9a-f]{12})?$")
+RECORD_STATES = {"approved": "success", "changes requested": "failure"}
+
+
+def parse_record(status: dict, bot: str) -> str:
+    """A ``jsw/review`` commit status (``context``, ``state``, ``description``, ``creator``: the poster's login) as the
+    validity rules read it (the plugin's stories-spec.md §10): ``approved``, ``changes-requested``, or ``invalid`` — a
+    look-alike: another context, an unknown version or shape, a state that disagrees with its text, or posted by any
+    account but ``bot`` (the project's PAT account, which every role shares). States are GitHub's, either case.
+
+    The plugin's contract: ``contract: record-review`` in repos.sh, its cases in
+    ``skills/_shared/contracts/record-review.txt`` (``core/tests/test_contracts.py``).
+    """
+    m = REVIEW_RE.match(str(status.get("description") or ""))
+    if (status.get("context") != REVIEW_CONTEXT or not bot or status.get("creator") != bot or m is None
+            or str(status.get("state") or "").lower() != RECORD_STATES[m.group(1)]):
+        return "invalid"
+    return "approved" if m.group(1) == "approved" else "changes-requested"
+
+
+def record_run(description: str) -> tuple[str, str] | None:
+    """The run a record names: ``("app", "<run id>")`` (a run the app started) or ``("session", "<session id>")``
+    (headless); None when it names none."""
+    m = REVIEW_RE.match(description or "")
+    if m is None:
+        return None
+    kind, _, ident = m.group(2).partition(":")
+    return kind, ident

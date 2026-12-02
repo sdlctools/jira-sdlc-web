@@ -174,7 +174,7 @@ const he: typeof en = {
     scheduled: "תתחיל אחרי {{when}}",
     outcome: {
       written: "נכתב", untried: "נכתב, לא נוסה", skipped: "דולג", not_written: "לא נכתב",
-      approved: "אושר", changes_requested: "התבקשו שינויים", resolved: "ההתנגשות נפתרה",
+      approved: "אושר", changes_requested: "התבקשו שינויים", record_invalid: "רשומה לא תקפה", resolved: "ההתנגשות נפתרה",
       not_resolved: "ההתנגשות לא נפתרה", limit_stopped: "נעצרה: מגבלת שימוש", qa_passed: "QA עבר",
       qa_failed: "QA נכשל", qa_incomplete: "QA לא הושלם", qa_not_needed: "QA לא נדרש",
     },
@@ -1423,7 +1423,7 @@ const he: typeof en = {
       askButton: "שאל",
       question: "השאלה שלכם",
       cancelConfirm: "הסוקר נעצר במקום שבו הוא נמצא: פסק דין שכבר פרסם נשאר.",
-      verdict: { approved: "אושר", changes_requested: "נדרשו שינויים" },
+      verdict: { approved: "אושר", changes_requested: "נדרשו שינויים", record_invalid: "רשומה לא תקפה" },
       live: { queued: "הסוקר בתור", running: "הסוקר רץ" },
     },
     qa: {

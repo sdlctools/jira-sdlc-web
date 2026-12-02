@@ -311,14 +311,16 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`Issue approved by <name> at <UTC>`, the name a staff user's or `lead-3 for admin` for the lead under its away box), read back from the comments; it gates nothing, and the
   executor and the reviewer run either way. Writes go as `JSW_REVIEW_ROLE` (the assigner), reads as
   `JSW_JIRA_ROLE`; each emits an event (`issue.edited`, `issue.approved`).
-- **Landing** (JSW-21, `core/landing.py`): the app merges. Once an issue's latest reviewer run is approved, and no
+- **Landing** (JSW-21, `core/landing.py`): the app merges. Once an issue's latest reviewer run is approved (since JSW-87
+  its outcome is its record, the `jsw/review` commit status on each head it ended on, read by `core/records.py`, never
+  its report's text; the approval covers the heads that carry it), and no
   executor run in its worktree came after it (a refresh or a fix pushes code the approval didn't cover: re-run the
   reviewer), staff press **Merge** on its row (not for an issue with sub-tasks: multistep landings aren't designed yet): a `Landing` is queued, and the `landing` job runs a project's landings one at a time, in the
   order they were asked for (`jsw/project`), so the second never lands on a base its approval didn't see without
   waiting for the first. What to merge is `repos.sh gate`'s phase in the worktree, read each round: `review` → every
-  open PR is merged (`gh.sh pr merge --merge`, a merge commit); with member repos, `land` / `review-landing` → the
-  reviewer runs again in the worktree (it lands the member PRs and reviews the landing PR) and the landing waits for
-  it; APPROVED → the landing PR is merged; `merged` → done; anything else stops it with gate's reason. It stops at
+  open PR is merged (`gh.sh pr merge --merge`, a merge commit); with member repos, `land` / `review-landing` → it
+  stops, naming the hand route: moving the workspace's pointers is the lander's (the plugin's stories-spec step 3b),
+  never a reviewer run's since JSW-87, and is done by hand until the lander exists; `merged` → done; anything else stops it with gate's reason. It stops at
   the first failure, with its reason, and records each step. Before a merge the row shows what the manager's gate
   (S4) will check, read live from GitHub, information only: the verdict, each open PR's CI (its head commit's GitHub Actions runs and their jobs, `gh.sh api …/actions/runs?head_sha=`: a
   fine-grained PAT can't read check runs, so not `gh pr checks`, JSW-28),
@@ -352,11 +354,7 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   `Run.heads`, and with `approved-green` each PR's CI (at least one check, none failing or pending). Then it queues
   the Merge button's landing, with what was checked as `Landing.policy`: the `landing.queued` event and a comment on
   each PR it merges say who and what ("merged by manager-2 for admin under agents when approved and green: APPROVED
-  at `cd09f85`, 3 checks green"). With member repos the workspace's landing PR opens during the landing, after that
-  check: under `approved-green` the landing reads its CI before merging it (JSW-60, `landing.landing_ci`), re-reading
-  every `JSW_LANDING_CI_POLL_S` (30 s) while checks run, up to `JSW_LANDING_CI_WAIT_S` (15 min), and stops unmerged on
-  a failing check, none, one still running past the bound, or checks it can't read; its comment counts those checks
-  too ("5 checks green (2 on the landing PR)"). The human's Merge isn't held by it. A policy landing paused on a conflict is cancelled, not carried on, once the
+  at `cd09f85`, 3 checks green"). The human's Merge isn't held by it. A policy landing paused on a conflict is cancelled, not carried on, once the
   resolution is approved: its checks were of the old head. A staff session's call queues the Merge button's landing,
   under no setting. **Only the landing queue merges**: the landing runs `gh.sh pr merge` with `JSW_LANDING=<landing
   id>` for that subprocess only, and the plugin's `gh.sh` refuses `pr merge` without it (exit 5, "merges go through the

@@ -24,7 +24,7 @@ import { isLive, useSetupRun } from "./useSetupRun";
 const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   written: "done", untried: "waiting", skipped: "done", not_written: "waiting",
   // A reviewer's verdicts (slice 6c): never a Setup step's outcome.
-  approved: "done", changes_requested: "failed",
+  approved: "done", changes_requested: "failed", record_invalid: "failed",
   // The executor in resolve mode (JSW-33): never a Setup step's outcome either.
   resolved: "done", not_resolved: "failed",
   // JSW-47: stopped on the usage limit, an interruption (the run's panel offers its resume).

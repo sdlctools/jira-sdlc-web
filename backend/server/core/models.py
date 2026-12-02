@@ -652,6 +652,8 @@ class Run(models.Model):
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
                 ("not_written", "not written"), ("approved", "approved"), ("changes_requested", "changes requested"),
+                # JSW-87: a reviewer run's heads carry a jsw/review status that isn't a record of this app.
+                ("record_invalid", "record invalid"),
                 ("resolved", "conflict resolved"), ("not_resolved", "conflict not resolved"),
                 # JSW-47: it stopped on the plan's usage limit (status failed): an interruption, not a verdict.
                 ("limit_stopped", "stopped: usage limit"),

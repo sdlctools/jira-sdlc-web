@@ -171,10 +171,6 @@ JSW_REPOS_SH = Path(os.environ.get(
     "JSW_REPOS_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/repos.sh")))
 # The landing queue (core/landing.py, JSW-21): gh as the project's own GitHub identity, per request (JST-331).
 JSW_GH_SH = Path(os.environ.get("JSW_GH_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/gh.sh")))
-# A merge by policy under "when approved and checks are green" (JSW-60): the landing reads its landing PR's CI before
-# merging it, re-reading it every JSW_LANDING_CI_POLL_S while checks are still running, for up to JSW_LANDING_CI_WAIT_S.
-JSW_LANDING_CI_WAIT_S = int(os.environ.get("JSW_LANDING_CI_WAIT_S", "900"))
-JSW_LANDING_CI_POLL_S = int(os.environ.get("JSW_LANDING_CI_POLL_S", "30"))
 # Stacks on this machine the registry doesn't hold (ControlFreak's, …): their resources.conf files,
 # colon-separated, which every project's resource check is compared against too (core/resources.py).
 JSW_STACK_CONFS_EXTRA = os.environ.get("JSW_STACK_CONFS_EXTRA", "")

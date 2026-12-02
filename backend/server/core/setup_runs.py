@@ -162,7 +162,6 @@ REVIEW_PROMPT = """The human asks, about this review:
 Carry on in the same worktree and session. Ask (AskUserQuestion) if it is unclear. If it changes your verdict,
 post the new verdict as before; end with your review report, as before.
 """
-VERDICT_RE = re.compile(r"^\W*(APPROVED|CHANGES REQUESTED) — ")  # the report's load-bearing first line
 # A QA run's follow-up: it checks and reports, never edits (JSW-51).
 QA_PROMPT = """The human asks, about this QA run:
 
@@ -551,11 +550,14 @@ def prompt(run: Run) -> str:
 def _env(run: Run | None = None, job_token: str = "") -> dict:
     """A run's environment, built from an allow-list (``RUN_ENV_EXTRA``): never the app's own
     secrets, and never a parent Claude Code session's markers (a stack started from inside one
-    must not make the run look nested). A job's manager run (JSW-62) also gets its job token and where the app is, for
-    ``jsw``: ``JSW_TOKEN``, ``JSW_URL``, ``JSW_JOB``, ``JSW_PROJECT``."""
+    must not make the run look nested). Every run gets ``JSW_RUN``, its id, which a record it posts names (JSW-87). A
+    job's manager run (JSW-62) also gets its job token and where the app is, for ``jsw``: ``JSW_TOKEN``, ``JSW_URL``,
+    ``JSW_JOB``, ``JSW_PROJECT``."""
     env = instances.stack_env()
     extra = set(RUN_ENV_EXTRA) | {k.strip() for k in settings.JSW_RUN_ENV_PASS.split(",") if k.strip()}
     env.update({k: v for k, v in os.environ.items() if k in extra or k.startswith("ANTHROPIC_")})
+    if run is not None and run.pk:
+        env["JSW_RUN"] = str(run.pk)  # the run a record names (repos.sh record review: run app:<id>, JSW-87)
     if run is not None and run.job_id and job_token:
         env.update({"JSW_TOKEN": job_token, "JSW_URL": jobs.app_url(), "JSW_JOB": str(run.job_id),
                     "JSW_PROJECT": run.project.slug})
@@ -752,10 +754,13 @@ def _run_claimed(run: Run, token: str) -> dict:
         if marker:
             qa.ended(run, text)
     elif run.kind == "reviewer":
-        # Its verdict line opens every report it writes; the last one in the run is its verdict (a final
-        # message may come after it, when the human answered its offer to move the issue to Done).
-        marker, outcome, pr_url = review_verdict(run, text)
-        heads = reviewed_heads(run)  # what its verdict covers: each repo's branch tip as it ended (JSW-33)
+        # Its verdict is its record (JSW-87): the jsw/review status on each repo's branch tip as it ended (JSW-33),
+        # read from GitHub, never its text; an approval covers the heads that carry it.
+        from . import records
+
+        urls = URL_RE.findall(text)
+        pr_url = urls[-1].rstrip(").,`") if urls else ""
+        outcome, marker, heads = records.review_outcome(run, reviewed_heads(run))
     elif run.kind == "handover":
         # Its final message is the brief (JSW-56): stored on its lead after the row is saved, unless it is over the
         # brief's budget (JSW-59): then it isn't stored, never clipped, and its outcome says so.
@@ -836,49 +841,6 @@ def reviewed_heads(run: Run) -> dict:
     if not state or state[0] != "ref" or not state[1].startswith("refs/heads/"):
         return {}
     return branch_heads(run.checkout_path, state[1][len("refs/heads/"):])
-
-
-def review_verdict(run: Run, final_text: str) -> tuple[str, str, str]:
-    """``(verdict line, outcome, PR url)`` of a reviewer run: the last verdict line it wrote, the PR the
-    report around it links; empty when it gave none. The reviewer writes its report to a file (a Bash
-    heredoc, or Write) and posts that file, while its chat may only paraphrase it, so what it wrote
-    counts as well as what it said: its texts, its Bash commands' and Write's content, its result.
-
-    The plugin's contract: ``contract: reviewer-verdict`` in jira-task-reviewer/SKILL.md, its cases in
-    ``skills/_shared/contracts/reviewer-verdict.txt`` (``core/tests/test_contracts.py``).
-    """
-    texts: list[str] = []
-    try:
-        with open(run_dir(run) / "stream.jsonl", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if "APPROVED" not in line and "CHANGES REQUESTED" not in line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(event, dict) or event.get("type") != "assistant":
-                    continue
-                for block in (event.get("message") or {}).get("content") or []:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get("type") == "text":
-                        texts.append(block.get("text") or "")
-                    elif block.get("type") == "tool_use" and block.get("name") in ("Bash", "Write"):
-                        given = block.get("input") or {}
-                        texts.append(str(given.get("command") or given.get("content") or ""))
-    except OSError:
-        pass
-    texts.append(final_text or "")
-    for text in reversed(texts):
-        lines = text.splitlines()
-        for i in range(len(lines) - 1, -1, -1):
-            m = VERDICT_RE.match(lines[i])
-            if m:
-                urls = URL_RE.findall("\n".join(lines[i:]))
-                outcome = "approved" if m.group(1) == "APPROVED" else "changes_requested"
-                return lines[i].strip("`*# "), outcome, urls[0].rstrip(").,`") if urls else ""
-    return "", "", ""
 
 
 def assignment_of(text: str) -> str:
