@@ -401,6 +401,61 @@ def test_a_declared_workflow_with_no_run_yet_holds_the_landing_pr(project, gh, s
     assert _merges(gh) == ["5 o/web", "9 o/ws"]
 
 
+def _feature_landing(project, gh):  # noqa: F811
+    """A story feature's set: its landing PR targets the story's branch (the gate reads its base off the PR)."""
+    one = _member_only(project, gh)
+    story = "feature/DEM-9-the-story"
+    _prs(gh, "DEM-1", {**_pr("web", 5, slug="o/web"), "base": story}, {**_pr(".", 9, slug="o/ws"), "base": story},
+         state="none")
+    (gh / "state.json").write_text(json.dumps({"o/web#5": "OPEN"}))
+    return one
+
+
+@pytest.mark.django_db
+def test_a_features_landing_pr_waits_for_the_features_list_not_developments(project, gh, settings):  # noqa: F811
+    """JSW-88 review 2, finding A (D13): the CI a landing waits for is the list for its PR's base. A feature's landing PR
+    into its story's branch reads JST_CI_REQUIRED_FEATURES: empty, it merges with no wait though JST_CI_REQUIRED
+    declares contracts.yml (which never runs on a story's branch); declared, it waits for that run."""
+    settings.JSW_LANDING_CI_WAIT_S = 0
+    env = Path(project.repo_path) / ".jst" / "jira-sdlc-tools.env"
+    env.write_text("JST_CI_REQUIRED=contracts.yml\n")
+    landing = _land(_feature_landing(project, gh))
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["5 o/web", "9 o/ws"]
+    assert [s["detail"] for s in landing.steps if s["step"] == "ci"] == [f"o/ws#9: no checks on {'c' * 7}, none declared"]
+
+
+@pytest.mark.django_db
+def test_a_features_declared_workflow_holds_its_landing_pr(project, gh, settings):  # noqa: F811
+    settings.JSW_LANDING_CI_WAIT_S = 0
+    env = Path(project.repo_path) / ".jst" / "jira-sdlc-tools.env"
+    env.write_text("JST_CI_REQUIRED=contracts.yml\nJST_CI_REQUIRED_FEATURES=feature-ci.yml\n")
+    landing = _land(_feature_landing(project, gh))
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
+    assert landing.error == f"not merged: o/ws#9: no finished run of feature-ci.yml on {'c' * 7} after 1 min"
+
+
+@pytest.mark.django_db
+def test_another_check_failing_stops_at_once_with_its_failure(project, gh, settings):  # noqa: F811
+    """While the declared workflow hasn't finished, another check fails: the landing stops at once and names it,
+    never a timeout on the declared one (the review's note on landing_ci)."""
+    settings.JSW_LANDING_CI_WAIT_S = 1800
+    (Path(project.repo_path) / ".jst" / "jira-sdlc-tools.env").write_text("JST_CI_REQUIRED=contracts.yml\n")
+    one = _member_only(project, gh)
+    (gh / f"runs-{'c' * 40}.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
+        {"id": 8, "name": "Contracts", "path": ".github/workflows/contracts.yml", "event": "pull_request",
+         "workflow_id": 4, "run_number": 1, "run_attempt": 1, "status": "in_progress", "conclusion": None},
+        {"id": 9, "name": "Lint", "path": ".github/workflows/lint.yml", "event": "pull_request",
+         "workflow_id": 5, "run_number": 1, "run_attempt": 1, "status": "completed", "conclusion": "failure"}]}))
+    (gh / "jobs-8.json").write_text(json.dumps({"jobs": [{"name": "contracts", "status": "in_progress",
+                                                          "conclusion": None, "html_url": "u"}]}))
+    (gh / "jobs-9.json").write_text(json.dumps({"jobs": [{"name": "lint", "status": "completed",
+                                                          "conclusion": "failure", "html_url": "u"}]}))
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
+    assert landing.error == f"not merged: o/ws#9 has failing checks on {'c' * 7}: lint"
+
+
 @pytest.mark.django_db
 def test_the_landers_refusal_stops_the_landing_with_its_reason(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")

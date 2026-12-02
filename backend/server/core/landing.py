@@ -588,12 +588,14 @@ def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> N
                       ok=code == 0)
 
 
-def declared_workflows(project) -> list[str]:
-    """The workflows the project's root declares every PR into its base must pass (``JST_CI_REQUIRED`` in its committed
-    ``.jst/``, stories-spec D13): its items with no repo, or ``.``; the members' (``<repo>:<workflow>``) aren't the
-    landing PR's."""
+def declared_workflows(project, base: str) -> list[str]:
+    """The workflows the project's root declares a PR into ``base`` must pass, in its committed ``.jst/`` (stories-spec
+    §10, D13): ``JST_CI_REQUIRED`` into the base branch (an issue's or a story's landing PR),
+    ``JST_CI_REQUIRED_FEATURES`` into a story's branch (a feature's), as the plugin's ``mc_ci_for`` reads them. Its
+    items with no repo, or ``.``; the members' (``<repo>:<workflow>``) aren't the landing PR's. Empty: no gate."""
+    key = "JST_CI_REQUIRED_FEATURES" if ISSUE_BRANCH_RE.match(base or "") else "JST_CI_REQUIRED"
     out = []
-    for item in team_value(project, "JST_CI_REQUIRED").split():
+    for item in team_value(project, key).split():
         repo, sep, name = item.rpartition(":")
         if not sep or repo == ".":
             out.append(name)
@@ -637,7 +639,7 @@ def landing_ci(landing: Landing, row: dict, progress: _Progress, beat) -> None:
     from . import merge_policy
 
     project, slug, n, head = landing.project, row["slug"], row["number"], row["head"]
-    declared = declared_workflows(project)
+    declared = declared_workflows(project, row.get("base", ""))
     wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
     deadline, waiting = time.monotonic() + wait_s, False
     while True:
@@ -660,9 +662,16 @@ def landing_ci(landing: Landing, row: dict, progress: _Progress, beat) -> None:
             if not beat():
                 raise LandingError("the landing ended elsewhere while it waited for the landing PR's checks")
             time.sleep(min(WAIT_POLL_S, left))
-    if red or waiting_on:
-        why = (f"{slug}#{n}: {', '.join(red)} failed on {head[:7]}" if red else
-               f"{slug}#{n}: no finished run of {', '.join(waiting_on)} on {head[:7]} after {max(1, wait_s // 60)} min")
+    # What stopped the wait, in that order: a declared workflow red, another check failing (named at once, never a
+    # timeout on the declared one still running), a declared workflow with no finished run past the bound.
+    why = ""
+    if red:
+        why = f"{slug}#{n}: {', '.join(red)} failed on {head[:7]}"
+    elif checks["failing"] and not checks["error"]:
+        why = merge_policy.ci_refusal(row, {**checks, "counts": {**(checks["counts"] or {}), "pending": 0}})
+    elif waiting_on:
+        why = f"{slug}#{n}: no finished run of {', '.join(waiting_on)} on {head[:7]} after {max(1, wait_s // 60)} min"
+    if why:
         progress.step("ci", why, ok=False)
         raise LandingError(f"not merged: {why}")
     if not declared and not checks["error"] and not checks["total"] and landing.policy.get("policy") != "approved-green":
