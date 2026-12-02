@@ -196,9 +196,10 @@ def file_ask(run: Run, data) -> RunAsk:
             raise RunNotRunning(RUN_ENDED_MESSAGE)
         # A rule covers it (JSW-38; a job's manager's jsw, JSW-101): no card, recorded as allowed by that rule. Never a
         # question.
-        rule = tool_rules.rule_for(run, tool_name, tool_input) if kind == "permission" else None
-        # A job's run asking for what its environment never gives it (JSW-101, D1): refused here, never a card.
-        refused = jobs.tool_refusal(run, tool_name, tool_input) if kind == "permission" and rule is None else ""
+        # A job's run asking for what its environment never gives it (JSW-101, D1): refused here, never a card, and before
+        # any rule (a manager's jsw call isn't refused: the app's own rule allows it below).
+        refused = jobs.tool_refusal(run, tool_name, tool_input) if kind == "permission" else ""
+        rule = tool_rules.rule_for(run, tool_name, tool_input) if kind == "permission" and not refused else None
         now = timezone.now()
         decided = ({"status": "allowed", "decided_by": tool_rules.decided_by(rule), "decided_at": now,
                     "rule": rule["rule"], "tool_rule_id": rule["id"] if rule["source"] in tool_rules.LEVELS else None}

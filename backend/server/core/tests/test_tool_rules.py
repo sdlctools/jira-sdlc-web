@@ -146,18 +146,19 @@ def test_jsw_by_its_absolute_path_is_a_call_of_jsw_alone():
     assert not hasattr(tool_rules, "OWN_COMMANDS")
     with pytest.raises(tool_rules.RuleRefused, match="a prefix leaks"):
         tool_rules.check("Bash(jsw:*)")
-    for good in (f"bash {path} job show 3", f"{path} job show 3", f"bash {path}",
+    for good in (f"bash {path} job show 3", f"{path} job show 3",
                  f"bash {path} job plan 3 --propose - <<'EOF'\n[{{\"id\": \"a\", \"brief\": \"rm -rf /; $(id)\"}}]\nEOF",
                  f"bash {path} job report 3 - <<'END'\n# Report\n\nIt's `done` | EOF\nEND",
                  f"bash {path} backlog add --title 'a; b' --what \"x\""):
         assert tool_rules.is_jsw_call(good), good
     for bad in (f"bash {path} job show 3; rm -rf ~", f"bash {path} job show $(id)", f"bash {path} x | sh",
-                f"bash {path} job show 3 > /tmp/x", f"bash {path}x job show", f"bash /tmp/jsw.sh job show",
+                f"bash {path} job show 3 > /tmp/x", f"bash {path}x job show", "bash /tmp/jsw.sh job show",
                 "jsw job show 3", f"cd /tmp && bash {path} job show", f"sh {path} job show",
                 f"bash {path} job report 3 - <<EOF\n$(id)\nEOF",  # unquoted: the shell would expand it
                 f"bash {path} job report 3 - <<'EOF'\nEOF\nrm -rf ~\nEOF",  # ended early: what follows runs
                 f"bash {path} job report 3 - <<'EOF'\ntext\nEOF\nid",  # something after the delimiter
-                f"bash {path} job show 3\nid", f"bash {path} job show 3\r\nid", f"\\bash {path} job show"):
+                f"bash {path} job show 3\nid", f"bash {path} job show 3\r\nid", f"\\bash {path} job show",
+                f"bash {path}", f"bash {path} job"):  # no verb
         assert not tool_rules.is_jsw_call(bad), bad
     assert tool_rules.matches("jsw", "Bash", {"command": f"bash {path} job show 3"}, source="own")
     assert not tool_rules.matches("jsw", "Bash", {"command": f"bash {path} job show 3"}, source="project")

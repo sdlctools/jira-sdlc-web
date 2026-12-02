@@ -139,8 +139,10 @@ def test_the_manager_run_gets_its_token_its_prompt_and_no_checkout_lock(project,
     assert argv[argv.index("--session-id") + 1] == Run.objects.get(pk=plan.pk).session_id
     # JSW-101 (D1): notes-only, whatever the project's rules: Read, Grep, Glob; never a writing tool or a sub-agent.
     assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == [
-        "Write", "Edit", "NotebookEdit", "Agent", "Task"]
+        "Write", "Edit", "NotebookEdit", "Agent", "Task", "Monitor"]
     assert argv[argv.index("--allowedTools") + 1:] == ["Read", "Grep", "Glob"]
+    assert argv[argv.index("--tools") + 1:argv.index("--disallowedTools")] == [
+        "Read", "Grep", "Glob", "Bash", "AskUserQuestion"]
     assert {"JSW_TOKEN", "JSW_URL", "JSW_JOB", "JSW_PROJECT"} <= set(called["env"])
     assert called["stdin"].startswith("/architecture-review --since 2026-11-01")
     assert called["cwd"] == project.repo_path
@@ -295,7 +297,7 @@ def test_agents_start_in_the_run_step_read_only_on_their_roles_seat(project, fak
     # JSW-65: a node is one agent, never sub-agents of its own (the plan is the fan-out); JSW-101: in the main
     # checkout, no shell either.
     assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == [
-        "Write", "Edit", "NotebookEdit", "Agent", "Task", "Bash"]
+        "Write", "Edit", "NotebookEdit", "Agent", "Task", "Monitor", "Bash"]
     assert argv[argv.index("--allowedTools") + 1:] == ["Read", "Grep", "Glob"]
     assert "JSW_TOKEN" not in called["env"] and called["cwd"] == project.repo_path
     assert "node backend, Backend" in called["stdin"] and called["stdin"].rstrip().endswith("Review core/.")

@@ -90,8 +90,10 @@ JSW_INSTANCE_HOME = os.environ.get("JSW_INSTANCE_HOME", "") if JSW_INSTANCE else
 # Where the app keeps its own files: run streams, imported transcript copies.
 JSW_DATA_ROOT = Path(os.path.expanduser(os.environ.get("JSW_DATA_ROOT", str(REPO_DIR / "data"))))
 # A job's dedicated environment (JSW-101): its worktree, ``<root>/<project slug>/job-<id>``, made at its start and kept
-# after its end until the user wipes it.
-JSW_JOB_ENVS_ROOT = Path(os.path.expanduser(os.environ.get("JSW_JOB_ENVS_ROOT", str(JSW_DATA_ROOT / "job-envs"))))
+# after its end until the user wipes it. Outside any checkout by default: Claude Code reads the CLAUDE.md files of a
+# run's parent folders, so a job's runs under this app's checkout would take this workspace's rules.
+JOB_ENVS_DEFAULT = Path(os.path.expanduser("~/.local/share/jsw/job-envs"))
+JSW_JOB_ENVS_ROOT = Path(os.path.expanduser(os.environ.get("JSW_JOB_ENVS_ROOT", str(JOB_ENVS_DEFAULT))))
 
 # The frontend dev server (127.0.0.1:8790) proxies to this API with the browser's Host kept
 # (Vite's changeOrigin: false, JSW-30), so its requests are same-origin; these defaults are

@@ -168,13 +168,31 @@ class JobResumeView(_JobAction):
         return jobs.detail(jobs.resume_job(job, by=by))
 
 
+def wipe_denied(request, job: Job) -> Response | None:
+    """None when the request's actor may wipe ``job``'s environment (``jobs.refusal``'s ``wipe_environment``), else
+    the 403. A lead let through by its away Wipe box has the use recorded (``actor_allows``)."""
+    actor = actor_of(request)
+    if reason := jobs.refusal(actor, job, "wipe_environment"):
+        return Response({"error": reason}, status=403)
+    return None if actor.kind == "staff" else actor_allows(request, "wipe", project=job.project)
+
+
 class JobWipeEnvironmentView(_JobAction):
     verb = "wipe_environment"
 
-    def act(self, job, data, by):
-        jobs.wipe_environment(job, by=by)
+    def post(self, request, job_id):
+        if (denied := signed_in(request) or object_body_response(request)) is not None:
+            return denied
+        job = _job(job_id)
+        if (denied := wipe_denied(request, job)) is not None:
+            return denied
+        jobs.guard(job.project)
+        try:
+            jobs.wipe_environment(job, by=actor_name(request))
+        except jobs.JobRefused as exc:
+            return _refused(exc)
         job.refresh_from_db()
-        return jobs.detail(job)
+        return Response(jobs.detail(job))
 
 
 class JobTakeOverView(_JobAction):

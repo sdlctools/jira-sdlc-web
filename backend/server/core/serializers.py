@@ -64,13 +64,14 @@ class InstanceSerializer(serializers.ModelSerializer):
     merge = serializers.SerializerMethodField()
     ops = serializers.SerializerMethodField()
     read_only = serializers.SerializerMethodField()
+    job = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review", "last_qa",
                   "issue", "last_landing", "landing_refusal", "behind", "gate", "merge", "created", "retired_at", "retired_by",
-                  "ops", "read_only"]
+                  "ops", "read_only", "job"]
 
     def _light(self, obj) -> bool:
         """The issue view's read (JSW-23) gives the costly fields to the instance it shows only (``full_ids``)."""
@@ -123,6 +124,15 @@ class InstanceSerializer(serializers.ModelSerializer):
                 obj.project.landings.filter(status="done").values_list("issue_key", flat=True)))
         tips, landed = cache[obj.project_id]
         return behind(obj, tips, landed) if tips else []
+
+    def get_job(self, obj):
+        """A job's environment (``kind`` ``job``, JSW-101): its job, ``{id, title, state}``; null for an issue's row."""
+        if obj.kind != "job":
+            return None
+        from .models import Job
+
+        job = Job.objects.filter(env=obj).values("id", "title", "state").first()
+        return dict(job) if job else None
 
     def get_issue(self, obj):
         """The issue's Jira status as last synced, and whether it is the project's Done (``STATUS_DONE``):

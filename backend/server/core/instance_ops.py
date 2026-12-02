@@ -12,10 +12,12 @@ environment built from an allow-list, the op's own log, the URLs from the last l
 | ``make`` | a job's dedicated environment only (JSW-101, ``core.jobs``): ``git worktree add -b job/<id> <worktree> origin/<base>`` in the main checkout (the branch alone when it exists: a make again after a failure), ``git submodule update --init --recursive`` in it when it has members, and for an ``instance`` environment the start's steps (``instance.sh assign job-<id>``, ``./stack start``) |
 
 **A job's environment** (an ``Instance`` of kind ``job``, JSW-101): made by ``make`` at the job's start, stopped when the
-job ends (``core.jobs.release_environment``), wiped by the user from the job page once it has ended. Its wipe skips
-``remove-check`` (the job's branch was never pushed: the user's confirm is the decision, whatever it holds) and deletes
-its own branch, ``job/<id>``. Its ops' ends move the job on (``core.jobs.env_op_ended``). The instances sync never reads
-it (it reads issue worktrees): the op's own read after it keeps its row current.
+job ends (``core.jobs.release_environment``), wiped once it has ended, by the user or the lead under its away Wipe box or
+the user's wipe grant (``core.jobs.refusal``, on this tab's endpoint too). Its wipe runs ``remove-check`` as any
+worktree's, so uncommitted or unpushed work is never removed; it stops every service before the teardown (a partly
+started instance), deletes its own branch, ``job/<id>``, and retires a row whose worktree was never made
+(``wipe_unmade``). Its make's end moves the job on (``core.jobs.env_op_ended``). The instances sync never reads it (it
+reads issue worktrees): the op's own read after it keeps its row current.
 
 **N is the worktree's claim** (JSW-31): the row's ``n`` is what ``instance.sh lookup`` read, and a stop, teardown or
 wipe first checks that N's owner (``instance.sh owner``) is still the row's worktree, refusing otherwise; nothing here
@@ -158,6 +160,8 @@ def wipe_refusal(instance: Instance) -> str:
         job = Job.objects.filter(env=instance).first()
         if job is not None and job.state not in ENDED_STATES:
             return f"job {job.pk} is {job.state}: its environment is wiped once it has ended"
+        if not os.path.isdir(instance.worktree_path):
+            return ""  # never made (a make that failed early): the wipe retires the row, and a branch with nothing in it
     if instance.state == "stale":
         return "its worktree is gone: tear it down"
     if instance.state == "running":
@@ -539,6 +543,8 @@ def wipe(op: InstanceOp) -> dict:
     instance = op.instance
     project, wt, n = instance.project, instance.worktree_path, instance.n
     main = project.repo_path
+    if instance.kind == "job" and not os.path.isdir(wt):
+        return wipe_unmade(op)
     code, out, err = instances._run(["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                     wt, WIPE_STEP_TIMEOUT_S)
     if code != 0 or os.path.realpath(out.strip()) != os.path.realpath(Path(main) / ".git"):
@@ -565,20 +571,26 @@ def wipe(op: InstanceOp) -> dict:
                 beat()
                 return code, out, err
 
-            if instance.kind == "job":  # JSW-101: the user's Wipe on an ended job's environment, whatever it holds
-                say("a job's environment: no remove-check (its branch was never pushed; the user confirmed)\n")
-            else:
-                code, out, err = step(["bash", str(settings.JSW_REPOS_SH), "remove-check"], wt)
-                if code != 0:
-                    said = ("; ".join(unsafe_rows(out)) or err.strip()[:300]
-                            or ("timed out" if code is None else f"exit {code}"))
-                    raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
+            # Every worktree, a job's environment's too (the user's decision on JSW-101): nothing uncommitted or unpushed
+            # is ever removed, the wipe refuses and says why.
+            code, out, err = step(["bash", str(settings.JSW_REPOS_SH), "remove-check"], wt)
+            if code != 0:
+                said = ("; ".join(unsafe_rows(out)) or err.strip()[:300]
+                        or ("timed out" if code is None else f"exit {code}"))
+                raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
             own = n  # the N this wipe tears down and releases: the worktree's claim only (JSW-31)
             if n is not None and (reason := claim_refusal(instance, wt, resources_conf(wt, main), n)):
                 if "isn't claimed" not in reason:  # another checkout's N: never torn down from here
                     raise OpError(f"{reason} (wipe)")
                 say(f"N={n} isn't claimed any more: no teardown or release\n")
                 own = None
+            if own is not None and has_stack(wt) and instance.kind == "job":
+                # A job's instance may have started partly (a failed make, a service that died): every service is
+                # stopped first, or the teardown refuses (exit 3) while one still runs (JSW-101).
+                say(f"$ ./stack stop --instance {own}\n")
+                run_in_group([str(Path(wt) / "stack"), "stop", "--instance", str(own)], timeout_s=TIMEOUT_S["stop"],
+                             heartbeat=beat, heartbeat_s=HEARTBEAT_S, cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=subprocess.STDOUT)
             if own is not None and has_stack(wt):
                 say(f"$ ./stack teardown --instance {own}\n")
                 result = run_in_group(
@@ -630,6 +642,30 @@ def wipe(op: InstanceOp) -> dict:
     finally:
         scrub_log(log_path, home, secrets)
     return {**fields, "left": left}
+
+
+def wipe_unmade(op: InstanceOp) -> dict:
+    """A job's environment whose worktree was never made (its make failed early, JSW-101): its branch removed when it
+    exists and holds nothing that isn't on a remote, then the row retired as any wipe's. Refused, nothing removed, when
+    the branch holds a commit of its own."""
+    instance = op.instance
+    main, branch = instance.project.repo_path, instance.branch
+    fd, log_path = _new_log(Path(settings.JSW_DATA_ROOT) / "instance-ops",
+                            f"{instance.project.slug}-{claim_key(instance)}-wipe")
+    with os.fdopen(fd, "wb") as log:
+        log.write(f"{instance.worktree_path} was never made\n".encode())
+        code, _, _ = instances._run(["git", "-C", main, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], main,
+                                    WIPE_STEP_TIMEOUT_S)
+        if code == 0:
+            code, out, err = instances._run(["git", "-C", main, "rev-list", f"refs/heads/{branch}", "--not", "--remotes"],
+                                            main, WIPE_STEP_TIMEOUT_S)
+            if code != 0 or out.strip():
+                raise OpError(f"the branch {branch} holds commits on no remote: nothing was removed",
+                              log_path=str(log_path))
+            code, _, err = instances._run(["git", "-C", main, "branch", "-D", branch], main, WIPE_STEP_TIMEOUT_S)
+            log.write(f"$ git branch -D {branch}: exit {code} {err}\n".encode())
+        log.write(b"wiped\n")
+    return {"log_path": str(log_path), "left": []}
 
 
 def run_op(op_id: int) -> dict:
@@ -705,7 +741,7 @@ def run_op(op_id: int) -> dict:
     if instance.kind == "job":  # JSW-101: the job moves on (its runs start once made; an ended job's is stopped)
         from .jobs import env_op_ended
 
-        env_op_ended(instance)
+        env_op_ended(instance, op.action)
     return summary
 
 

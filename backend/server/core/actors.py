@@ -308,7 +308,8 @@ def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, s
             return reason, ""
         from . import grants
 
-        found = grants.resolve(project, scope, issue) if project is not None and issue else None
+        # No issue (a job's environment, JSW-101): the project's grant answers.
+        found = grants.resolve(project, scope, issue or "") if project is not None else None
         if found is not None and found.allow:
             return "", ""
         needs = f"{session.label} can't {scope} {issue or 'this'}: that needs the user's {scope} grant for it"

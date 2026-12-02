@@ -367,6 +367,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
     instance_guard.check(instance_guard.instance_refusal(instance))  # before the row's own refusals (JSW-29)
     if instance.retired:
         raise RunRefused(instance.retired_refusal)
+    if instance.kind == "job":  # JSW-101: only its job's runs work there
+        raise RunRefused("this is a job's environment: an issue's skill runs in an issue's worktree, not here")
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
     if kind == "qa" and not any(line.startswith("plan=") for line in (note or "").splitlines()):
@@ -489,6 +491,10 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
         *session,
         "--permission-mode", "default",
+        # A job's run (JSW-101): only the built-in tools its environment gives it are offered at all (no Monitor,
+        # Workflow, CronCreate…); a run of before, whose disallowed list isn't recorded, as it was.
+        *(["--tools", *jobs.tool_names(run.allowed_tools or [], run.disallowed_tools)]
+          if run.kind in JOB_KINDS and run.disallowed_tools else []),
         # A QA run: Claude in Chrome (JSW-51), and never an edit.
         *(["--chrome"] if run.kind == "qa" else []),
         # A job's run: what its environment and boxes left out, as recorded (JSW-101); one of before, its kind's list.

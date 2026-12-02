@@ -21,9 +21,10 @@ command as a wildcard.
 **jsw, a job's manager's own command** (JSW-101, R-11): a job's manager run calls the app through ``jsw`` as its frame
 tells it, ``bash <the plugin's absolute jsw.sh> …`` (``jsw_path``). No rule a human sets covers it (a ``Bash(jsw:*)``
 prefix could never match that form, and project-level Bash prefixes are gone); ``rule_for`` allows it for a job's
-manager run by the app's own fixed rule (``JSW_RULE``, ``rule:own:jsw``), on the server: ``is_jsw_call`` takes the
-command only when it is that script by its absolute path (``bash <path>`` or ``<path>``), plain (no second command,
-redirection or substitution: ``_plain``), optionally fed one quoted here-document (``<<'EOF'`` … ``EOF``: no expansion,
+manager run by the app's own fixed rule (``JSW_RULE``, ``rule:own:jsw``), on the server, and nothing else for that run.
+``is_jsw_call`` takes the command by an allow-list: that script by its absolute path, one of the manager's verbs
+(``JSW_VERBS``), every word plain characters or a quoted string with nothing the shell expands (``shell_words``), no
+option before the verb and no ``--url``; optionally fed one quoted here-document (``<<'EOF'`` … ``EOF``: no expansion,
 its delimiter only on its last line), which is how the manager hands a plan, a brief or a report with no Write tool.
 
 **Rows** (``models.ToolRule``) are kept like grants (``core.grants``): a project level, or an issue level for one key,
@@ -65,7 +66,15 @@ CHAIN_MAX = 50
 PERMIT_TOOL = "mcp__jsw__permit"
 # A job's manager run's own command (JSW-101): allowed by the app, never by a rule a human sets (``is_jsw_call``).
 JSW_RULE = {"rule": "jsw", "source": "own", "id": "jsw"}
-HEREDOC_RE = re.compile(r"^(?P<cmd>.*?)\s*<<\s*'(?P<delim>[A-Za-z_][A-Za-z0-9_]{0,30})'\s*$")
+# The here-document jsw may be fed (JSW-101): ``<<'DELIM'`` as the first line's own last word, after a space.
+HEREDOC_RE = re.compile(r"^(?P<cmd>.*?)[ \t]+<<'(?P<delim>[A-Za-z_][A-Za-z0-9_]{0,30})'[ \t]*$")
+# A word of a jsw call, by an allow-list (review 1 of JSW-101: a deny-list missed ``#``, ``\<<`` and ``$'…'``): runs of
+# plain characters, single-quoted strings, and double-quoted strings with nothing the shell expands in them. Never a
+# ``$``, a backslash, a backtick, ``#``, ``~``, a glob, a redirection, ``;``, ``&``, ``|`` or a parenthesis.
+WORD_SEGMENT_RE = re.compile(r"[A-Za-z0-9_./:=,@%+-]+|'[^']*'|\"[^\"$`\\!]*\"")
+# The verbs a job's manager calls (its frame and step texts, and JSW-100's ``backlog add``): ``(command, verb)``.
+JSW_VERBS = {("job", "show"), ("job", "plan"), ("job", "agent"), ("job", "report"), ("job", "wait"), ("run", "show"),
+             ("backlog", "add")}
 # The tools a rule may name, with the specifier each takes: None (the tool alone), "domain" (WebFetch's
 # ``domain:<host>``), "name" (Skill's skill name), "command" (Bash: a run's exact command, by its card only).
 TOOLS: dict[str, str | None] = {
@@ -228,31 +237,6 @@ def _host(url) -> str:
     return host.lower() if HOST_RE.match(host) else ""
 
 
-def _plain(command: str) -> bool:
-    """A command with no second command in it: no ``;``, ``&``, ``|``, redirection, newline or substitution outside
-    single quotes. ``is_jsw_call`` takes only such a command."""
-    quote = ""
-    i = 0
-    while i < len(command):
-        c = command[i]
-        if quote == "'":
-            if c == "'":
-                quote = ""
-        elif c == "\\":
-            i += 1
-        elif c == "`" or command.startswith("$(", i) or c in "\n\r":
-            return False
-        elif quote == '"':
-            if c == '"':
-                quote = ""
-        elif c in "'\"":
-            quote = c
-        elif c in ";&|<>":
-            return False
-        i += 1
-    return quote == ""
-
-
 def jsw_path() -> str:
     """The plugin's ``jsw.sh``, by its absolute path: how a job's frame tells its runs to call it."""
     from pathlib import Path
@@ -262,11 +246,32 @@ def jsw_path() -> str:
     return str(Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/scripts/posix/jsw.sh")
 
 
+def shell_words(text: str) -> list[str] | None:
+    """``text`` as the shell would split it into words, their quotes removed, when every word is made of
+    ``WORD_SEGMENT_RE``'s segments only; None for anything else (a doubt is no)."""
+    words, i = [], 0
+    while i < len(text):
+        if text[i] in " \t":
+            i += 1
+            continue
+        value = ""
+        while i < len(text) and text[i] not in " \t":
+            m = WORD_SEGMENT_RE.match(text, i)
+            if m is None:
+                return None
+            segment = m.group(0)
+            value += segment[1:-1] if segment[0] in "'\"" else segment
+            i = m.end()
+        words.append(value)
+    return words
+
+
 def is_jsw_call(command) -> bool:
-    """Is this Bash command a call of ``jsw`` and nothing else (JSW-101)? ``bash <jsw_path>`` or ``<jsw_path>``, then
-    its arguments, plain (``_plain``); or that, fed one quoted here-document: the first line ends ``<<'EOF'`` (quoted:
-    the shell expands nothing in it), and the delimiter is the last line and no other, so no line of the text can end it
-    early and run what follows. Never a carriage return. A doubt is no."""
+    """Is this Bash command a call of ``jsw`` and nothing else (JSW-101)? ``bash <jsw_path>`` or ``<jsw_path>``, then one
+    of the manager's verbs (``JSW_VERBS``), every word plain (``shell_words``), no option before the verb and no
+    ``--url`` anywhere (the job token goes to the app only); or that, fed one quoted here-document: the first line ends
+    with ``<<'EOF'`` as its own word (quoted: the shell expands nothing in it), and the delimiter is the last line and no
+    other, so no line of the text can end it early and run what follows. Never a carriage return. A doubt is no."""
     if not isinstance(command, str) or "\r" in command or "\x00" in command:
         return False
     command = command.strip()
@@ -280,10 +285,19 @@ def is_jsw_call(command) -> bool:
         if lines[-1] != delim or delim in lines[:-1]:
             return False
         head = m.group("cmd")
-    if not _plain(head):
+    words = shell_words(head)
+    if not words:
         return False
     path = jsw_path()
-    return any(head == prefix or head.startswith(prefix + " ") for prefix in (f"bash {path}", path))
+    if words[:2] == ["bash", path]:
+        words = words[2:]
+    elif words[0] == path:
+        words = words[1:]
+    else:
+        return False
+    if len(words) < 2 or (words[0], words[1]) not in JSW_VERBS:
+        return False
+    return not any(w.startswith("--url") for w in words)
 
 
 def matches(rule: str, tool_name: str, tool_input: dict, *, source: str = "project") -> bool:
@@ -430,8 +444,12 @@ def allowed_for(project: Project, issue_key: str = "", revises: Run | None = Non
 def rule_for(run: Run, tool_name: str, tool_input: dict) -> dict | None:
     """The rule that covers this permission ask of ``run``, ``{rule, source, id}``, or None (a card): a job's manager
     run's call of ``jsw`` (the app's own, ``JSW_RULE``, JSW-101), else one a human set."""
-    if run.job_id and run.kind == "manager" and matches(JSW_RULE["rule"], tool_name, tool_input, source="own"):
-        return dict(JSW_RULE)
+    if run.job_id and run.kind == "manager":  # fixed (JSW-101): the app's jsw rule, never a rule a human set
+        return dict(JSW_RULE) if matches(JSW_RULE["rule"], tool_name, tool_input, source="own") else None
+    if run.job_id:  # a job's agent: what it was queued with and its own "for this run" answers, never a newer rule
+        entries = [*run_rules(run), *passable([e for e in (run.allowed_tools or []) if e.get("source") != "fixed"])]
+        return next((e for e in entries if e.get("id") is not None and matches(
+            str(e.get("rule") or ""), tool_name, tool_input, source=str(e.get("source")))), None)
     recorded = passable([e for e in (run.allowed_tools or []) if e.get("source") != "fixed"])
     candidates = [*run_rules(run), *recorded,
                   *[{"rule": r.rule, "source": r.level, "id": r.pk} for r in in_force(run.project, run.issue_key)]]

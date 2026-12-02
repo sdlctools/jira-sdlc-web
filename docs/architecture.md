@@ -550,27 +550,41 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   | environment | the runs work in | made, and after the end |
   | -- | -- | -- |
   | `main` | the project's main checkout, **notes-only**: no run is ever passed a writing tool there | nothing to make |
-  | `worktree` | a dedicated worktree, `<JSW_JOB_ENVS_ROOT>/<project>/job-<id>` (default under the data root), on a branch `job/<id>` cut from the base, its members at their recorded commits | made at the start; kept after the end until the user wipes it |
+  | `worktree` | a dedicated worktree, `<JSW_JOB_ENVS_ROOT>/<project>/job-<id>` (default `~/.local/share/jsw/job-envs`, outside any checkout: Claude Code reads a run's parent folders' `CLAUDE.md`), on a branch `job/<id>` cut from the base, its members at their recorded commits | made at the start; kept after the end until the user wipes it |
   | `instance` | that worktree with its own instance of the stack (its own N, `instance.sh assign job-<id>`, `./stack start`) | the same; the instance is stopped at the end |
 
   A dedicated environment is an `Instance` of kind `job` (`Job.env`), so making it, stopping it and wiping it are
   instance ops (`make`, `stop`, `wipe`) with their liveness, logs and events; the instances sync never reads it (it
-  reads issue worktrees), each op's own read keeps it current, and the Instances tab never asks for a `make`. The step
-  mover queues nothing until it is made; a make that fails stops the job (`its environment couldn't be made: …`), and
-  **Retry** makes it again. At the job's end it is **released** (`jobs.release_environment`: an instance stopped, the
-  worktree kept, the user's choice in JSW-101), and the job page's **Wipe** (`POST jobs/<id>/environment/wipe/`,
-  refused while the job runs) tears it down and removes the worktree and its branch, whatever they hold: the user's
-  confirm is the decision, so no `remove-check` (the branch was never pushed). The row is kept, `wiped`.
+  reads issue worktrees), each op's own read keeps it current. The Instances tab lists it as its job's (a link to the
+  job, no issue run or merge panel), never asks for a `make`, and refuses an issue's skill run in it. The step mover
+  queues nothing until it is made; a make that fails stops the job (`its environment couldn't be made: …`), and
+  **Retry** makes it again. **Released** once, as the job ends (`jobs.release_environment`, from the move to `done` or
+  `cancelled`, or at the end of a make the job outlived): an instance holding an N is stopped, however partly it
+  started; the worktree is kept (the user's choice in JSW-101). Nothing else releases it: a stop that fails is shown, not
+  queued again, and an instance the user starts afterwards is left running. **Wipe** (`POST jobs/<id>/environment/wipe/`,
+  `jsw job wipe`, the job page's button, or the Instances tab's) is the user's, or the lead's only under its away mode's
+  Wipe box or the user's `wipe` grant on the project (a deny wins); never another agent or a job's run
+  (`jobs.refusal`'s `wipe_environment`). Refused while the job runs; then `repos.sh remove-check` runs as for an issue's
+  worktree, so uncommitted work or a commit on no remote is never removed (the wipe fails and says why). It stops every
+  service before the teardown, removes the worktree and its branch, and keeps the row, `wiped`; one whose worktree was
+  never made (a make that failed early) is retired with its branch, when that holds nothing of its own.
 
   **What each run is given** (`jobs.run_tools`, recorded on the run as `allowed_tools` and `disallowed_tools`, passed as
-  they are): the **manager**, in every environment, `Read`, `Grep`, `Glob`, `jsw` and AskUserQuestion, fixed (no
-  project rules): `Write`, `Edit`, `NotebookEdit`, `Agent`, `Task` disallowed, and any Bash command but a call of `jsw`
-  refused by the app on the server without a card (`jobs.tool_refusal`, recorded `denied` by `environment`). It hands
-  the plan, a brief and the report on `jsw`'s stdin, a quoted here-document, so it needs no file. An **agent** gets
-  `Read`, `Grep`, `Glob` and the project's read-only rules; `Bash` and every writing tool are disallowed in the main
+  they are, and `--tools`: only the built-in tools it is given are offered at all, so no Monitor, Workflow, CronCreate or
+  EnterWorktree): the **manager**, in every environment, `Read`, `Grep`, `Glob`, `jsw` and AskUserQuestion, fixed: no
+  rule a human set reaches it, and any other call is refused by the app on the server without a card
+  (`jobs.tool_refusal`, recorded `denied` by `environment`). `jsw` is allowed by the app's own rule
+  (`tool_rules.is_jsw_call`, an allow-list): the plugin's `jsw.sh` by its absolute path, the manager's verbs only (`job
+  show|plan|agent|report|wait`, `run show`, `backlog add`), plain words and quoted strings, no option before the verb
+  and no `--url` (and `jsw.sh` itself sends `JSW_TOKEN` to `JSW_URL` only). It hands the plan, a brief and the report on
+  `jsw`'s stdin, a quoted here-document, so it needs no file. An **agent** gets `Read`, `Grep`, `Glob` and the project's
+  reading rules (`WebFetch`, `WebSearch`, `Skill`); `Bash`, Monitor and every writing tool are disallowed in the main
   checkout. In a dedicated environment the extended boxes ticked at the start (`Job.tools`, none by default) add:
   `shell`, Bash not disallowed (Claude Code's read-only commands run, any other is a card); `web`, `WebFetch` and
-  `WebSearch`; `write`, `Write`, `Edit` and `Bash`.
+  `WebSearch`; `write`, `Write`, `Edit` and `Bash`. **What the app can't see**: Claude Code runs its own
+  read-only commands (`ls`, `cat`, `git log`, a file outside the working folder included) without asking the app, for
+  the manager too, since jsw is a Bash call; and a `permissions.allow` rule in a Claude Code settings file would also
+  pass without it. The OS sandbox (review 02's D2) is the containment for those.
 
   **The slots.** A job's runs hold no project lock. A run given a writing tool (only in a dedicated environment) takes
   its environment's one `jsw/checkout` slot, so two never write there at once; every other job run holds no checkout
