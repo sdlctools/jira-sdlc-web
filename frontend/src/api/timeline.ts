@@ -64,7 +64,6 @@ export type TimelineLanding = {
   /** `core.liveness` finished it as lost: queued and never started, or Dagster stopped holding it, or it stopped beating. */
   lost: boolean;
   resumes: number | null;
-  review_run: number | null;
   policy: { policy: string; by: string } | null;
   created: string;
   started: string | null;

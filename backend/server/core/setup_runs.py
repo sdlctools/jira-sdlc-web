@@ -212,7 +212,7 @@ def note_held(run_ids: list[int]) -> int:
 
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
               instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
-              for_landing: bool = False, lead=None, checkout: str = "", model: str = "", backlog_request=None,
+              lead=None, checkout: str = "", model: str = "", backlog_request=None,
               resume_now: bool = False) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
@@ -223,7 +223,6 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     review run that was, which this run takes over (a resume after the usage limit, JSW-47). ``not_before``: a queued
     row not started before then; ``limit_resume``: the run resumes one stopped on the usage limit (JSW-47);
     ``resume_now``: "Resume now" queued it (JSW-65), its event says so.
-    ``for_landing``: a reviewer run a landing queues for its landing PR, which "QA required" doesn't hold (JSW-51).
     A ``handover`` run (JSW-56, ``core.lead_start.queue_handover_run``): ``lead`` the lead whose conversation it forks,
     ``checkout`` where that conversation ran, ``model`` its model; it holds no checkout and waits for none."""
     if kind in JOB_KINDS:
@@ -260,9 +259,9 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
 
     if kind == "qa" and not qa.station_setting().enabled:  # one browser, on a station that has one (JSW-51)
         raise RunRefused(f"QA: no browser on {qa.station_name()}: this station doesn't run QA (Settings → QA)")
-    # QA required (JSW-51): a review waits for QA on the code it would review. A resolution's review, a landing's and a
-    # resume carry on what was already let through.
-    if kind == "reviewer" and resolution is None and not for_landing and not limit_resume:
+    # QA required (JSW-51): a review waits for QA on the code it would review. A resolution's review and a resume carry
+    # on what was already let through. (No landing queues a reviewer since JSW-87: the lander lands, JSW-88.)
+    if kind == "reviewer" and resolution is None and not limit_resume:
         if reason := qa.review_refusal(instance):
             raise RunRefused(reason)
         if revises is None and (line := qa.report_line(instance)):
@@ -358,8 +357,7 @@ def queue_assigner(project: Project, *, by: str, request: str, profile=None, bac
     return queue_run(project, "assigner", by=by, note=request, profile=profile, backlog_request=backlog_request)
 
 
-def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None, resolution=None,
-                   for_landing: bool = False) -> Run:
+def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None, resolution=None) -> Run:
     """Run the executor (slice 6a), the reviewer (``kind``, slice 6c) or QA (JSW-51) in ``instance``'s worktree:
     the issue's key comes from its branch. A QA run's note is built (``qa.note_for``), a human's added under it."""
     if kind not in WORKTREE_KINDS:
@@ -374,7 +372,7 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
 
         note = "\n".join(part for part in (note_for(instance), (note or "").strip()) if part)
     return queue_run(instance.project, kind, by=by, note=note, instance=instance, profile=profile,
-                     resolution=resolution, for_landing=for_landing)
+                     resolution=resolution)
 
 
 def queue_revision(run: Run, *, by: str, note: str) -> Run:
@@ -1008,7 +1006,9 @@ def payload(run: Run | None) -> dict | None:
         # An assigner run (slice 6b): the issues it created.
         "issue_keys": run.issue_keys,
         # A reviewer run a landing queued to review its landing PR (JSW-21): that landing's id, else null (JSW-25).
-        "landing_review": run.landings.values_list("pk", flat=True).first() if run.kind == "reviewer" else None,
+        # a landing's reviewer run, from before JSW-87 (a landing no longer runs the reviewer): "landing <pk>"
+        "landing_review": (int(m.group(1)) if run.kind == "reviewer"
+                           and (m := re.match(r"^landing (\d+)$", run.requested_by or "")) else None),
         # Its worker profile (JSW-20), and the model and effort it recorded at queue time ("" = the CLI's default).
         "profile": profiles.payload(run.profile), "model": run.model, "effort": run.effort,
         # JSW-61: the team it took its profile from (its name then), "built-in", or "" (a profile picked for it).

@@ -539,7 +539,7 @@ describe("the Instances tab", () => {
     const approved = executorRun({ id: 40, kind: "reviewer", outcome: "approved", marker: "APPROVED — ready to merge" });
     const landing = (over: Partial<Landing>): Landing => ({
       id: 5, issue_key: "CTA-1", status: "queued", requested_by: "s", created: "2026-11-26T09:00:00Z", started: null, finished: null,
-      steps: [], merged: [], tips: [], review_run: null, error: "", after: [], resumes: null, resumed_by: null, ...over,
+      steps: [], merged: [], tips: [], error: "", after: [], resumes: null, resumed_by: null, ...over,
     });
     const CHECK: MergeCheck = {
       refusal: "", review: approved, phase: "review", reason: "PR #11 open", error: "",

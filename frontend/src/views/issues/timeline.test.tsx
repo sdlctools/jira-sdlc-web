@@ -57,7 +57,7 @@ const STEPS: TimelineEntry[] = [
   { id: "landing:10", at: "2026-11-28T21:45:48Z", kind: "landing", groups: ["landings"], issue_keys: ["JSW-44"],
     who: { name: "admin", kind: "user" }, station: "hub", cost_usd: null, source: { type: "Landing", id: 10 },
     detail: { landing: 10, status: "done", steps: [{ step: "merge", ok: true, detail: "sdlctools/jira-sdlc-web#49 merged into development", at: "2026-11-28T21:46:15Z" }],
-      merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/49"], error: "", lost: false, resumes: null, review_run: 167, policy: null,
+      merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/49"], error: "", lost: false, resumes: null, policy: null,
       created: "2026-11-28T21:45:48Z", started: null, finished: null } },
   run(166, "2026-11-28T21:36:21Z", { kind: "reviewer", role: "review", outcome: "approved", marker: "APPROVED — both PRs", revises: 164 }),
   run(165, "2026-11-28T21:20:00Z", { status: "failed", outcome: "limit_stopped", interrupted: "limit",

@@ -71,7 +71,6 @@ def _story(project):
                {"step": "review", "ok": True, "detail": "reviewer run queued", "at": _at(52).isoformat()}]), 50)
     landing_review = _run(project, "reviewer", "APP-44", requested_by=f"landing {landing.pk}", outcome="approved",
                           marker="APPROVED — the landing PR", at=52)
-    Landing.objects.filter(pk=landing.pk).update(review_run=landing_review)
     for at, before, after in ((9, "To Do", "In Progress"), (15, "In Progress", "In Review"),
                               (25, "In Review", "In Progress"), (35, "In Progress", "In Review"),
                               (55, "In Review", "Done")):
@@ -104,7 +103,7 @@ def test_an_issue_reads_end_to_end_from_the_request_to_done(project):
     assert (fix["detail"]["revises"], fix["cost_usd"], fix["detail"]["session_cost_usd"]) == (rows["build"].pk, 1.5, 5.5)
     landing = by_id[f"landing:{rows['landing'].pk}"]
     assert [s["step"] for s in landing["detail"]["steps"]] == ["gate", "merge", "review"]
-    assert landing["detail"]["review_run"] == rows["landing_review"].pk and landing["who"]["kind"] == "user"
+    assert "review_run" not in landing["detail"] and landing["who"]["kind"] == "user"  # the run names its landing (JSW-88)
     lr = by_id[f"run:{rows['landing_review'].pk}"]
     assert lr["groups"] == ["reviews", "landings"] and lr["who"] == {"name": f"landing {rows['landing'].pk}",
                                                                      "kind": "app"}

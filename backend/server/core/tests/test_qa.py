@@ -248,9 +248,6 @@ def test_under_qa_required_a_review_waits_for_a_pass_on_the_current_heads_and_th
     heads["."] = "c" * 40  # a push since: the pass was for other code
     with pytest.raises(RunRefused, match=r"checked the root aaaaaaa, not the root ccccccc: run QA again"):
         queue_executor(instance, by="s", kind="reviewer")
-    # A landing's review of its landing PR isn't held: what it lands was let through already.
-    landing_review = queue_executor(instance, by="landing 3", kind="reviewer", for_landing=True)
-    assert "qa-report=" not in landing_review.note
 
 
 @pytest.mark.django_db

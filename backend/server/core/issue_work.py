@@ -104,10 +104,12 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
     # is it waiting when repos.sh gate, read since the approval, says merged: merged by hand, outside the app.
     # A QA run after the approval (JSW-51) pushes nothing: it leaves the approval waiting as it was.
     latest = (project.runs.filter(kind__in=CHANGE_KINDS, issue_key=key).order_by("-created", "-pk")
-              .only("pk", "kind", "outcome", "created").first())
+              .only("pk", "kind", "outcome", "created", "requested_by").first())
+    # a landing's own reviewer run (before JSW-87) names it: "landing <pk>"
+    own = re.match(r"^landing (\d+)$", latest.requested_by or "") if latest is not None else None
     approved = (not done and latest is not None and latest.kind == "reviewer" and latest.outcome == "approved"
                 and not project.landings.filter(issue_key=key, status="done")
-                .filter(Q(created__gt=latest.created) | Q(review_run=latest)).exists()
+                .filter(Q(created__gt=latest.created) | Q(pk=int(own.group(1)) if own else None)).exists()
                 and not Instance.objects.filter(pk__in=instance_ids, gate_phase="merged",
                                                 gate_read_at__gt=latest.created).exists())
     # Paused by a merge conflict (JSW-32): the gate's ``conflict`` waits on a human, before any approval does; so does

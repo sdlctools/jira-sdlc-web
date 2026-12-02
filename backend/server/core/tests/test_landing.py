@@ -97,6 +97,37 @@ FAKE_GATE = r"""#!/usr/bin/env bash
 exec python3 - "$@" <<'PY'
 import json, os, re, sys
 d = os.path.join(os.environ["HOME"], "gh")
+state_path = os.path.join(d, "state.json")
+state = json.load(open(state_path)) if os.path.exists(state_path) else {}
+if sys.argv[1] == "land" and "--check" in sys.argv:  # the lander's rule: covers-<sha> holds what it covers
+    sha = sys.argv[sys.argv.index("--commit") + 1]
+    covers = os.path.join(d, f"covers-{sha}")
+    if not os.path.exists(covers):
+        print(f"commit={sha}\nrecord=none\ncovers=-\ncheck=not-lander: its subject isn't '<KEY>: land <members>'")
+        sys.exit(1)
+    print(f"commit={sha}\nrecord=landed\ncovers={open(covers).read().strip()}\ncheck=lander: 1 lander commit(s)")
+    sys.exit(0)
+if sys.argv[1] == "land":  # the lander (JSW-88): the pointers onto the root's branch; its PR opened when none
+    key = sys.argv[2]
+    with open(os.path.join(d, "land-log"), "a") as log:
+        log.write(" ".join(sys.argv[1:]) + "\n")
+    if os.path.exists(os.path.join(d, f"refuse-land-{key}")):
+        print(f"result=refused\nkey={key}\nbranch=-\ncommit=-\nmembers=-\npr=-\nreason=landing is locked by someone")
+        sys.exit(1)
+    prs = json.load(open(os.path.join(d, f"prs-{key}.json")))
+    root = next(p for p in prs if p["repo"] == ".")
+    state[f"{root['slug']}#{root['n']}"] = state.get(f"{root['slug']}#{root['n']}", "OPEN") if state.get(f"{root['slug']}#{root['n']}", "none") != "none" else "OPEN"
+    json.dump(state, open(state_path, "w"))
+    open(os.path.join(d, f"landed-{key}"), "w").write("staged")
+    lander = "c" * 40   # the lander's commit: the landing PR's head now, covering what was approved under it
+    view = os.path.join(d, "view-" + root["slug"].replace("/", "_") + "-" + str(root["n"]) + ".json")
+    under = json.load(open(view)).get("headRefOid", "a" * 40) if os.path.exists(view) else ""
+    json.dump({"files": [], "additions": 0, "deletions": 0, "changedFiles": 1, "mergeable": "MERGEABLE",
+               "mergeStateStatus": "CLEAN", "headRefOid": lander}, open(view, "w"))
+    open(os.path.join(d, f"covers-{lander}"), "w").write(under or "base")
+    print(f"result=landed\nkey={key}\nbranch=feature/{key}-x\ncommit={lander}\nmembers=web\n"
+          f"pr={root['url']}\nrecord=v1 landed · {key} · web\nreason=moved web on feature/{key}-x")
+    sys.exit(0)
 branch = sys.argv[sys.argv.index("--branch") + 1]
 key = re.search(r"[A-Z]+-\d+", branch).group(0)
 if sys.argv[1] == "conflicts":
@@ -111,8 +142,6 @@ if os.path.exists(fetched):
     import subprocess
     subprocess.run(["git", "update-ref", f"refs/remotes/origin/{branch}", open(fetched).read().strip()], check=True)
 prs = json.load(open(os.path.join(d, f"prs-{key}.json")))
-state_path = os.path.join(d, "state.json")
-state = json.load(open(state_path)) if os.path.exists(state_path) else {}
 rows = []
 for p in prs:
     s = state.get(f"{p['slug']}#{p['n']}", "none")
@@ -122,12 +151,16 @@ root = next((r[3] for r in rows if r[0] == "."), "none")
 members = [r[3] for r in rows if r[0] != "." and r[3] != "none"]
 if not members:
     phase, reason = {"none": ("none", "no PR"), "OPEN": ("review", "PR open"), "MERGED": ("merged", "PR merged")}[root]
-elif "OPEN" in members:
-    phase, reason = ("review", "member PRs open") if root == "none" else ("stop", "root PR open while members are")
-else:
-    phase, reason = {"none": ("land", "every member PR is merged; no root PR yet"),
-                     "OPEN": ("review-landing", "root PR open; every member PR is merged"),
-                     "MERGED": ("merged", "root PR merged")}[root]
+elif "OPEN" in members:  # the root's own PR may be open beside them: it merges last (JSW-88)
+    phase, reason = ("review", "member PRs open") if root != "MERGED" else ("stop", "root PR merged while members are open")
+else:  # where are the pointers? landed-<KEY>: staged on the root's branch by the lander
+    staged = os.path.exists(os.path.join(d, f"landed-{key}"))
+    if not staged and root != "MERGED":
+        phase, reason = "land", "every member PR is merged; the workspace's pointers to land"
+    elif root == "OPEN":
+        phase, reason = "review-landing", "every member PR is merged and its pointer is on the root PR's branch"
+    else:
+        phase, reason = "merged", "every member PR is merged and its pointer landed"
 paused = os.path.join(d, f"paused-{key}")
 extra = ""
 if phase in ("review", "land", "review-landing") and os.path.exists(paused):
@@ -266,21 +299,59 @@ def test_a_failed_merge_stops_the_landing_with_its_reason(project, gh):  # noqa:
 
 
 @pytest.mark.django_db
-def test_with_member_repos_the_landing_merges_them_and_stops_at_the_pointers(project, gh):  # noqa: F811
-    """JSW-87: the reviewer no longer lands, and the lander (the plugin's stories-spec step 3b) isn't built: the member
-    PRs merge, then the landing stops at the workspace's pointers, naming the hand route, and runs no reviewer."""
+def test_with_member_repos_one_landing_merges_the_members_runs_the_lander_and_merges_the_landing_pr_last(project, gh):  # noqa: F811
+    """JSW-88 (item 168): the root's own PR, open beside the member PRs, is part of the set. The member PRs merge first,
+    then the plugin's lander moves the pointers onto the root's branch, then the landing PR merges last, pinned to the
+    lander's commit, which the approval covers through it (repos.sh land --check). No reviewer run lands."""
     one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"), state="none")
-    (gh / "state.json").write_text(json.dumps({"o/web#5": "OPEN"}))
-    _approve(one)
+    _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"))
+    (gh / "view-o_ws-9.json").write_text(json.dumps({"headRefOid": "b" * 40}))
+    review = _approve(one)
+    Run.objects.filter(pk=review.pk).update(heads={".": "b" * 40, "web": "a" * 40})
     landing = _land(one)
-    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
-    assert landing.error.startswith("not landed: the member PRs are merged; the workspace's member pointers are the "
-                                    "lander's to move") and "(land: " in landing.error
-    assert [s["step"] for s in landing.steps][-1] == "land" and landing.review_run is None
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["5 o/web", "9 o/ws"]  # the members first, the landing PR last
+    assert (gh / "land-log").read_text().split("\n")[0].startswith("land DEM-1 --role ")
+    steps = [s["step"] for s in landing.steps]
+    assert steps.index("land") < steps.index("ci") < len(steps) - 1 - steps[::-1].index("merge")
+    assert any(f"--match-head-commit {'c' * 40}" in line for line in (gh / "log").read_text().splitlines()
+               if line.startswith("pr merge 9"))
     assert not Run.objects.filter(kind="reviewer", requested_by=f"landing {landing.pk}").exists()
 
 
+@pytest.mark.django_db
+def test_the_landing_pr_waits_for_green_checks_and_a_new_merge_carries_on_past_the_lander(project, gh):  # noqa: F811
+    """The workspace's contracts gate (JSW-88): the landing PR merges only on green checks. Red: the landing stops after
+    the lander, nothing merged into the workspace; once green, Merge again is allowed (the lander's commit is covered by
+    the approval under it) and merges the landing PR."""
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"))
+    (gh / "view-o_ws-9.json").write_text(json.dumps({"headRefOid": "b" * 40}))
+    review = _approve(one)
+    Run.objects.filter(pk=review.pk).update(heads={".": "b" * 40, "web": "a" * 40})
+    (gh / f"runs-{'c' * 40}.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [
+        {"id": 7, "name": "Contracts", "workflow_id": 3, "status": "completed", "conclusion": "failure"}]}))
+    (gh / "jobs-7.json").write_text(json.dumps({"jobs": [{"name": "contracts", "status": "completed",
+                                                          "conclusion": "failure", "html_url": "u"}]}))
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"] and "failing checks" in landing.error
+    (gh / "jobs-7.json").write_text(json.dumps({"jobs": [{"name": "contracts", "status": "completed",
+                                                          "conclusion": "success", "html_url": "u"}]}))
+    again = _land(_row(project, "DEM-1"))
+    assert again.status == "done", again.error
+    assert _merges(gh) == ["5 o/web", "9 o/ws"]
+
+
+@pytest.mark.django_db
+def test_the_landers_refusal_stops_the_landing_with_its_reason(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"), state="none")
+    (gh / "state.json").write_text(json.dumps({"o/web#5": "OPEN"}))
+    (gh / "refuse-land-DEM-1").touch()
+    _approve(one)
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
+    assert landing.error == "not landed: the lander refused: landing is locked by someone"
 
 
 @pytest.mark.django_db
