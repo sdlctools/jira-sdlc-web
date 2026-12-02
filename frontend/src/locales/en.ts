@@ -1160,8 +1160,8 @@ const en = {
       released: "When the job ends its environment is released (an instance stopped, the worktree kept) until you wipe it here.",
       wipe: "Wipe the environment",
       wipeTitle: "Wipe job {{id}}'s environment?",
-      wipeConfirm: "This removes the worktree and its branch {{branch}} with whatever it holds.",
-      wipeConfirmInstance: "This removes the worktree and its branch {{branch}} with whatever it holds; the instance is torn down.",
+      wipeConfirm: "This removes the worktree and its branch {{branch}}. The plugin's repos.sh remove-check runs first: while the worktree holds uncommitted work, or commits on no remote, nothing is touched and the reason is shown.",
+      wipeConfirmInstance: "This tears the instance down and removes the worktree and its branch {{branch}}. The plugin's repos.sh remove-check runs first: while the worktree holds uncommitted work, or commits on no remote, nothing is touched and the reason is shown.",
       wiped: "Job {{id}}'s environment is being wiped.",
     },
     progress: { paused: "Paused, resumes at {{at}}", agents: "Running {{live}} of {{total}} agents" },
@@ -1404,6 +1404,7 @@ const en = {
       gone: "Gone",
     },
     noInstance: "No instance yet",
+    jobRow: "A job's environment: {{title}}. Its runs are its job's: open the job.",
     explain: {
       noInstance: "This worktree has no instance yet. Start gives it a free N and claims it: the issue key's own number, unless another worktree holds that one.",
       running: "Every service of instance {{n}} answers.",

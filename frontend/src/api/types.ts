@@ -82,7 +82,10 @@ export type InstanceOpLog = { text: string; truncated: boolean; error?: string; 
 
 export type Instance = {
   id: number;
-  kind: "issue" | "playground";
+  /** `job`: a job's dedicated environment (JSW-101), whose row is its job's, not an issue's. */
+  kind: "issue" | "playground" | "job";
+  /** A job's environment: its job; null (or absent, before JSW-101) for an issue's row. */
+  job?: { id: number; title: string; state: string } | null;
   worktree_path: string;
   branch: string;
   issue_key: string;

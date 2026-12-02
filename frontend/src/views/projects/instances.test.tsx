@@ -161,6 +161,19 @@ describe("the Instances tab", () => {
     await expectNoAxeViolations(tab);
   });
 
+  it("shows a job's environment as its job's: a link to the job, and no issue run or merge panel (JSW-101)", async () => {
+    const job = instance({ id: 9, kind: "job", issue_key: "", worktree_path: "/e/cta/job-12", branch: "job/12", n: 30,
+                           job: { id: 12, title: "Pen test", state: "done" } });
+    setUp(true, { ...INSTANCES, instances: [job] });
+    renderApp("/projects/cta/instances");
+    await userEvent.click(await screen.findByTestId("instance-9-summary"));
+    const line = await screen.findByTestId("instance-9-job");
+    expect(line).toHaveTextContent("A job's environment: Pen test. Its runs are its job's: open the job.");
+    expect(within(line).getByRole("link")).toHaveAttribute("href", "/projects/cta/jobs/12");
+    expect(screen.queryByTestId("instance-9-run")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("instance-9-merge")).not.toBeInTheDocument();
+  });
+
   it("says when the project has no stack and when there is nothing to list", async () => {
     setUp(false, { ...INSTANCES, has_stack: false, synced_at: null, instances: [] });
     renderApp("/projects/cta/instances");

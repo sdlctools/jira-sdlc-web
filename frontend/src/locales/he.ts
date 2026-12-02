@@ -1148,8 +1148,8 @@ const he: typeof en = {
       released: "כשהעבודה מסתיימת הסביבה שלה משתחררת (מופע נעצר, ה-worktree נשמר) עד שמוחקים אותה כאן.",
       wipe: "למחוק את הסביבה",
       wipeTitle: "למחוק את הסביבה של עבודה {{id}}?",
-      wipeConfirm: "פעולה זו מסירה את ה-worktree ואת הענף שלו {{branch}} עם כל מה שיש בהם.",
-      wipeConfirmInstance: "פעולה זו מסירה את ה-worktree ואת הענף שלו {{branch}} עם כל מה שיש בהם; המופע מפורק.",
+      wipeConfirm: "פעולה זו מסירה את ה-worktree ואת הענף שלו {{branch}}. קודם רץ repos.sh remove-check של התוסף: כל עוד ב-worktree יש עבודה שלא נשמרה ב-commit, או commits שאינם באף remote, דבר לא נוגע והסיבה מוצגת.",
+      wipeConfirmInstance: "פעולה זו מפרקת את המופע ומסירה את ה-worktree ואת הענף שלו {{branch}}. קודם רץ repos.sh remove-check של התוסף: כל עוד ב-worktree יש עבודה שלא נשמרה ב-commit, או commits שאינם באף remote, דבר לא נוגע והסיבה מוצגת.",
       wiped: "הסביבה של עבודה {{id}} נמחקת.",
     },
     kindRemoved: "סוג שהוסר",
@@ -1393,6 +1393,7 @@ const he: typeof en = {
       gone: "נעלם",
     },
     noInstance: "אין עדיין מופע",
+    jobRow: "סביבה של עבודה: {{title}}. ההרצות שלה הן של העבודה: פתחו את העבודה.",
     explain: {
       noInstance: "לעץ העבודה הזה אין עדיין מופע. הפעלה נותנת לו N פנוי ותופסת אותו: המספר של מפתח המשימה עצמו, אלא אם עץ עבודה אחר מחזיק בו.",
       running: "כל השירותים של מופע {{n}} עונים.",

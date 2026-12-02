@@ -577,7 +577,7 @@ describe("a job's environment (JSW-101)", () => {
     await expectNoAxeViolations(section);
     await userEvent.click(within(section).getByRole("button", { name: "Wipe the environment" }));
     const confirm = await screen.findByRole("dialog", { name: "Wipe job 4's environment?" });
-    expect(confirm).toHaveTextContent("removes the worktree and its branch job/4 with whatever it holds; the instance is torn down");
+    expect(confirm).toHaveTextContent("This tears the instance down and removes the worktree and its branch job/4. The plugin's repos.sh remove-check runs first");
     expect(jobsApi.wipeJobEnvironment).not.toHaveBeenCalled();
     await userEvent.click(within(confirm).getByRole("button", { name: "Wipe the environment" }));
     await waitFor(() => expect(jobsApi.wipeJobEnvironment).toHaveBeenCalledWith(4));
