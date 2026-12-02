@@ -84,6 +84,11 @@ pipelines.
    on every check, shown by `GET agent/me/`, never taken from the lead's
    memory. With the user present the lead relays their own answer to a card
    (`relayed: true`).
+8. **A flow step that matters is enforced by the app, not by an instruction.** A gate, a
+   per-project setting re-checked each time, or a refusal with its reason; never a rule a
+   skill or a session is told to follow, which gets skipped. A design that needs a step
+   proposes the gate first; an instruction is a stopgap only, said so (as away mode's boxes
+   replaced "the lead may do X while the user is away").
 
 ## 3. Lineage: what comes from where
 
