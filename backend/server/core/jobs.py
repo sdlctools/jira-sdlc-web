@@ -18,9 +18,10 @@ agents in the station's slots, the record, the step mover. Every state change em
 **Who drives** (``Job.drive``, chosen at the start): ``fresh``, the app queues a fresh manager run per step (each
 starts with the skill's invocation, or the prompt: ``manager_note``); ``continue``, the app resumes one manager conversation step by step (the first
 step's session, ``Job.session_id``); ``terminal``, the user's own conversation runs the skill (``jsw job start --drive
-terminal``): it proposes, shows the plan in its chat and runs it (``jsw job plan --run``) once the user agrees, starts
-the agents and reports, through its own jsw session (``Job.driver``), while the app runs the agents and keeps the same
-record. **Take over** (``take_over``, the user's): once that conversation has gone quiet, the app drives on
+terminal``): it proposes and shows the plan in its chat, the user runs it on the plan card (never that conversation,
+whatever its session row and after a Take over: the conversation that proposed a plan doesn't approve it, JSW-100),
+and the conversation starts the agents and reports,
+through its own jsw session (``Job.driver``), while the app runs the agents and keeps the same record. **Take over** (``take_over``, the user's): once that conversation has gone quiet, the app drives on
 (``continue``, resuming the terminal conversation's session where it ran, ``Job.cwd``).
 
 **The step mover** (``advance``): reads the job's recorded state (its row and its runs), never a process's memory, and
@@ -40,8 +41,8 @@ its reset ahead, is still the latest evidence: no run started after that stop, m
 JSW-69) and ended without one (a resume of it, or any other run). Once newer evidence shows the window reopened, the liveness sweep releases every queued run still
 waiting for it (``release_window_waits``, ``run.released``), a limit resume's own wait included (JSW-64).
 
-**Resume now** (JSW-65, a run's or a paused job's: ``resume_run``, ``resume_job``; staff, or an agent with ``run``, the
-lead's scheduling choice): the user's word that the window is open (another plan, say), recorded with its time and who
+**Resume now** (JSW-65, a run's or a paused job's: ``resume_run``, ``resume_job``; a run's: staff, or an agent with
+``run``; a job's: staff, or the lead, ``plan``, JSW-100: the lead's scheduling choice): the user's word that the window is open (another plan, say), recorded with its time and who
 said it (``window_open``: a ``WindowWord``, ``limit.window_open``). ``limit_hold`` takes it as newer evidence than every
 limit stop that ended before it, so every queued run of the station waiting for the window is released at once
 (``run.released`` with ``by`` and ``why``), and a limit-stopped run's session resumes with no wait (a revision, never a
@@ -229,9 +230,11 @@ def refusal(actor, job: Job, verb: str) -> str:
 
     - the skill's verbs (``propose``, ``agent``, ``report``): the job's own manager run, in its step; a terminal job's
       driver; staff.
-    - the plan card (``run_plan``, ``revise``): staff, or the lead conversation (``plan``); a terminal job's driver.
-    - ``cancel``, ``retry``, ``resume`` (Resume now, a scheduling choice, JSW-65): staff, an agent with the ``run``
-      scope (the lead under its run scope); a terminal job's driver.
+    - the plan card (``run_plan``, ``revise``): staff, or the lead conversation (``plan``); never the conversation that
+      proposed the plan (JSW-100, D6, ``_proposer``): its driver's row, or any session of the job's conversation, whatever
+      the drive (after the user's Take over too, or a new lead code in the same conversation).
+    - ``cancel``, ``retry``, ``resume`` (Resume now, a scheduling choice, JSW-65): staff, or the lead (``plan``, JSW-100,
+      D4: as starting one), a terminal job's driver included when it is the lead.
     - ``take_over``: the user's (staff)."""
     from . import actors
 
@@ -250,18 +253,30 @@ def refusal(actor, job: Job, verb: str) -> str:
             return f"run {run.pk} is job {job.pk}'s {run.job_node} step: {verb} is the {step} step's"
         return ""
     session = actor.session
-    if job.drive == "terminal" and verb != "take_over":
-        if job.driver_id == session.pk:
-            return ""
-        driver = job.driver.label if job.driver_id else "a terminal conversation"
-        return f"job {job.pk} is driven by {driver}: {session.label} isn't it"
+    terminal = job.drive == "terminal"
+    driver = terminal and job.driver_id == session.pk
     if verb in VERB_STEP:
+        if driver:
+            return ""
+        if terminal:
+            return f"job {job.pk} is driven by {job.driver.label if job.driver_id else 'a terminal conversation'}: " \
+                   f"{session.label} isn't it"
         return f"job {job.pk} is driven by the app: {verb} is its manager run's"
     if verb == "take_over":
         return actors.refusal(actor, "settings")
-    if verb in ("run_plan", "revise"):
-        return actors.refusal(actor, "plan")
-    return actors.refusal(actor, "run")
+    if verb in ("run_plan", "revise") and _proposer(job, session):
+        return (f"{session.label} is job {job.pk}'s conversation and proposed its plan: running or revising it is the "
+                "user's, on the plan card (or the lead's, from another conversation)")
+    return actors.refusal(actor, "plan")
+
+
+def _proposer(job: Job, session) -> bool:
+    """Whether ``session`` is the conversation that proposed ``job``'s plan (D6): its driver's row, or any session bound
+    to the job's conversation (``Job.session_id``), whatever the drive: a Take over turns a terminal job into
+    ``continue`` and a new lead code makes another row, and neither makes it another conversation."""
+    if job.driver_id is not None and job.driver_id == session.pk:
+        return True
+    return bool(job.session_id) and session.conversation_id == job.session_id
 
 
 # --- reading ----------------------------------------------------------------------------------------------------------

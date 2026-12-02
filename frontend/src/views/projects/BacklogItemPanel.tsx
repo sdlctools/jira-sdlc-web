@@ -34,7 +34,6 @@ type Props = {
   items: BacklogItem[];
   staff: boolean;
   /** The signed-in user's name ("" signed out): they edit the new items they added. */
-  username: string;
   /** A change was saved: the list reads again. */
   onChanged: () => void;
   onOpenItem: (id: number) => void;
@@ -75,7 +74,7 @@ export function PlannedIssues({ issues, testId }: { issues: PlannedIssue[]; test
  * stored on it), what merged into it and the requests that held it; its history (the events); and the triage actions,
  * staff's (a user edits the new items they added).
  */
-export default function BacklogItemPanel({ slug, id, items, staff, username, onChanged, onOpenItem, onOpenRequest, onClose, testId = "backlog-item" }: Props) {
+export default function BacklogItemPanel({ slug, id, items, staff, onChanged, onOpenItem, onOpenRequest, onClose, testId = "backlog-item" }: Props) {
   const { t, i18n } = useTranslation();
   const [version, setVersion] = useState(0);
   const [shown, setShown] = useState<BacklogItemDetail | null>(null);
@@ -108,7 +107,8 @@ export default function BacklogItemPanel({ slug, id, items, staff, username, onC
   }
   const editable = item.status === "new" || item.status === "triaged";
   const current = item.request;
-  const canEdit = editable && (staff || (username !== "" && item.added_by_user === username && item.status === "new"));
+  // JSW-100: every write needs a right; a signed-in user who isn't staff edits nothing.
+  const canEdit = editable && staff;
   const targets = items.filter((other) => other.id !== item.id && other.status !== "merged" && other.status !== "rejected");
   const button = (label: string, onClick: () => void, test: string, enabled = staff) => (
     <Button size="small" variant="outlined" onClick={onClick} disabled={!enabled || busy} data-testid={`${testId}-${test}`}>{label}</Button>

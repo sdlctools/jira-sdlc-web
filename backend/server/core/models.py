@@ -1270,7 +1270,14 @@ class BacklogItem(models.Model):
     user's name, a session's label); ``user`` the signed-in user who added it from the web, who may edit it while it
     is ``new`` (null for one added by ``manage.py backlog``). ``refs`` are free references: issue keys, PR URLs,
     backlog doc paths.
+
+    **Who added it, as the app knows it** (JSW-100): ``added_kind`` is the request's actor (``core.actors``): ``staff``,
+    ``agent`` (``added_session``, its agent session) or ``run`` (``added_run``, a job's
+    manager run by its own token: its job, issue and conversation are the run's), or ``command`` (``manage.py backlog``,
+    whose ``by`` is what it was told); empty for an item from before. Never from text the caller sends.
     """
+
+    ADDED_KINDS = [("staff", "staff"), ("agent", "agent"), ("run", "run"), ("command", "command")]
 
     STATUSES = [("new", "new"), ("triaged", "triaged"), ("in_request", "in request"), ("planned", "planned"),
                 ("merged", "merged"), ("rejected", "rejected")]
@@ -1302,6 +1309,13 @@ class BacklogItem(models.Model):
     reject_reason = models.TextField(blank=True)
     idea = models.ForeignKey("Idea", on_delete=models.SET_NULL, null=True, blank=True, related_name="items",
                              help_text="the idea it was promoted from (JSW-52)")
+    # JSW-100: who added it, from the request's actor.
+    added_kind = models.CharField(max_length=10, choices=ADDED_KINDS, blank=True,
+                                  help_text="who added it as the app knows it; empty: from before JSW-100")
+    added_session = models.ForeignKey("AgentSession", on_delete=models.SET_NULL, null=True, blank=True,
+                                      related_name="+", help_text="the agent session that added it")
+    added_run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                                  help_text="the job's manager run that added it, by its own token")
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
 

@@ -61,11 +61,11 @@ def triaged(project, n=3) -> list[BacklogItem]:  # noqa: F811
 
 
 @pytest.mark.django_db
-def test_items_added_from_the_page_the_command_and_the_api_list_with_their_source_and_by(project, member, staff):  # noqa: F811
-    r = member.post(ITEMS, {"title": "The filter forgets its state", "what": "On reload.", "urgency": "now",
-                            "impact": "high", "refs": ["APP-3", "backlog/ui-fixes-01.md"]}, format="json")
+def test_items_added_from_the_page_the_command_and_the_api_list_with_their_source_and_by(project, staff):  # noqa: F811
+    r = staff.post(ITEMS, {"title": "The filter forgets its state", "what": "On reload.", "urgency": "now",
+                           "impact": "high", "refs": ["APP-3", "backlog/ui-fixes-01.md"]}, format="json")
     assert r.status_code == 201, r.json()
-    assert (r.json()["source"], r.json()["by"], r.json()["added_by_user"], r.json()["status"]) == ("human", "m", "m", "new")
+    assert (r.json()["source"], r.json()["by"], r.json()["added_by_user"], r.json()["status"]) == ("human", "s", "s", "new")
     made = cmd("add", "--project", "app", "--title", "P7: lost runs block the queue", "--by", "session 12",
                "--ref", "backlog/agent-run-log-parallel-01.md", "--impact", "low")
     assert (made["source"], made["by"], made["added_by_user"], made["impact"]) == ("session", "session 12", "", "low")
@@ -74,21 +74,25 @@ def test_items_added_from_the_page_the_command_and_the_api_list_with_their_sourc
     listed = APIClient().get(ITEMS).json()
     assert [(i["title"], i["source"], i["by"]) for i in listed["items"]] == [
         ("From review", "review", "s"), ("P7: lost runs block the queue", "session", "session 12"),
-        ("The filter forgets its state", "human", "m")]
+        ("The filter forgets its state", "human", "s")]
     assert listed["counts"] == {"new": 3, "triaged": 0, "in_request": 0, "planned": 0, "merged": 0, "rejected": 0}
     assert [i["title"] for i in APIClient().get(ITEMS, {"source": "session,review"}).json()["items"]] == [
         "From review", "P7: lost runs block the queue"]
     assert [i["title"] for i in APIClient().get(ITEMS, {"q": "RELOAD"}).json()["items"]] == ["The filter forgets its state"]
     assert APIClient().get(ITEMS, {"urgency": "yesterday"}).status_code == 400
     assert types(BacklogItem.objects.get(title="From review")) == ["backlog_item.added"]
+    # JSW-100: who added each, as the app knows it: never from the body; the command line's by is what it was told.
+    kinds = {i["title"]: i["added_by"] for i in listed["items"]}
+    assert kinds == {t: {"kind": k, "session": None, "run": None} for t, k in (
+        ("From review", "staff"), ("P7: lost runs block the queue", "command"), ("The filter forgets its state", "staff"))}
 
 
 @pytest.mark.django_db
-def test_adding_needs_a_session_and_a_title(project, member):  # noqa: F811
+def test_adding_needs_a_session_and_a_title(project, staff):  # noqa: F811
     assert APIClient().post(ITEMS, {"title": "x"}, format="json").status_code == 403
-    assert member.post(ITEMS, {"what": "no title"}, format="json").json() == {"error": "say the title"}
-    assert member.post(ITEMS, {"title": "x", "urgency": "whenever"}, format="json").status_code == 400
-    assert member.post(ITEMS, {"title": "x", "run": 999}, format="json").json() == {"error": "no run 999 for this project"}
+    assert staff.post(ITEMS, {"what": "no title"}, format="json").json() == {"error": "say the title"}
+    assert staff.post(ITEMS, {"title": "x", "urgency": "whenever"}, format="json").status_code == 400
+    assert staff.post(ITEMS, {"title": "x", "run": 999}, format="json").json() == {"error": "no run 999 for this project"}
     assert cmd_refused("add", "--project", "nope", "--title", "x", "--by", "s") == "no project nope"
 
 
@@ -135,34 +139,23 @@ def test_triage_merge_reject_and_reopen_from_the_command(project):  # noqa: F811
 
 
 @pytest.mark.django_db
-def test_a_member_adds_and_edits_their_own_new_item_and_is_refused_the_rest(project, member, staff):  # noqa: F811
-    mine = member.post(ITEMS, {"title": "Mine"}, format="json").json()["id"]
+def test_a_member_who_isnt_staff_is_refused_every_backlog_write(project, member, staff):  # noqa: F811
+    """JSW-100 (the user's decision): every write needs a right, so a signed-in user who isn't staff adds and edits
+    nothing (only staff sign in today; a non-staff role would get its rights on purpose)."""
+    r = member.post(ITEMS, {"title": "Mine"}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "staff session required"})
+    assert not BacklogItem.objects.exists()
     theirs = staff.post(ITEMS, {"title": "Theirs"}, format="json").json()["id"]
-    assert member.patch(f"{ITEMS}{mine}/", {"title": "Mine, clearer", "urgency": "now"}, format="json").json()["title"] \
-        == "Mine, clearer"
-    assert member.patch(f"{ITEMS}{theirs}/", {"title": "x"}, format="json").json() == {
-        "error": "only staff edit an item someone else added"}
-    assert APIClient().patch(f"{ITEMS}{mine}/", {"title": "x"}, format="json").status_code == 403
-    for path, body in ((f"{ITEMS}{mine}/triage/", {}), (f"{ITEMS}{mine}/merge/", {"into": theirs}),
-                       (f"{ITEMS}{mine}/reject/", {"reason": "x"}), (f"{ITEMS}{mine}/reopen/", {})):
+    r = member.patch(f"{ITEMS}{theirs}/", {"title": "x"}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "staff session required"})
+    assert APIClient().patch(f"{ITEMS}{theirs}/", {"title": "x"}, format="json").status_code == 403
+    for path, body in ((f"{ITEMS}{theirs}/triage/", {}), (f"{ITEMS}{theirs}/reject/", {"reason": "x"}),
+                       (f"{ITEMS}{theirs}/reopen/", {})):
         r = member.post(path, body, format="json")
         assert r.status_code == 403 and r.json()["error"].startswith("only staff"), path
-    r = member.post(REQUESTS, {"items": [mine], "title": "x"}, format="json")
+    r = member.post(REQUESTS, {"items": [theirs], "title": "x"}, format="json")
     assert (r.status_code, r.json()["error"]) == (403, "only staff make a request")
-    staff.post(f"{ITEMS}{mine}/triage/")
-    assert member.patch(f"{ITEMS}{mine}/", {"title": "x"}, format="json").json() == {
-        "error": "only staff edit an item once it is triaged"}
-    req = staff.post(REQUESTS, {"items": [mine], "title": "R"}, format="json").json()
-    r = member.post(f"{REQUESTS}{req['id']}/plan/", {}, format="json")
-    assert (r.status_code, r.json()["error"]) == (403, "only staff plan a request")
-    edited = BacklogItem.objects.get(pk=mine)
-    assert types(edited) == ["backlog_item.added", "backlog_item.edited", "backlog_item.triaged",
-                             "backlog_item.in_request"]
-    assert Event.objects.filter(type="backlog_item.edited").get().payload == {
-        "by": "m", "status": "new", "fields": ["title", "urgency"]}
-
-
-# --- requests -----------------------------------------------------------------------------------
+    assert types(BacklogItem.objects.get(pk=theirs)) == ["backlog_item.added"]
 
 
 @pytest.mark.django_db
@@ -477,7 +470,7 @@ def test_a_text_over_the_assigners_limit_is_refused_when_planned_too(project):  
 
 ITEM_KEYS = ["id", "project", "title", "what", "why", "urgency", "impact", "source", "by", "added_by_user", "run",
              "refs", "status", "merged_into", "request", "issue_keys", "issues", "reject_reason", "idea", "created",
-             "updated", "epic"]
+             "updated", "epic", "added_by"]
 ITEM_DETAIL_KEYS = [*ITEM_KEYS, "merged_into_item", "merged_items", "requests", "history"]
 REQUEST_KEYS = ["id", "project", "title", "text", "text_max", "status", "items", "run", "current_run",
                 "waiting_for_reply", "issue_keys", "issues", "error", "by", "created", "updated", "team", "team_changes",

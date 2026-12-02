@@ -6,14 +6,14 @@
  */
 import { apiRequest } from "./client";
 
-/** What an agent may hold (`core.actors.SCOPES`); `plan` is the lead conversation's only. */
-export const AGENT_SCOPES = ["read", "run", "answer", "sync", "command", "plan", "merge"] as const;
+/** What an agent may hold (`core.actors.SCOPES`); `plan` is the lead conversation's only; `backlog` (JSW-100) is granted on purpose, never by default. */
+export const AGENT_SCOPES = ["read", "run", "answer", "sync", "command", "plan", "merge", "backlog"] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 export type AgentRole = "lead" | "manager" | "station";
 /** What Settings → Agents creates (`core.agents.CREATABLE`): a lead is made in the Lead view. */
 export type CreatableRole = Exclude<AgentRole, "lead">;
-/** What a station session may hold (JSW-45, `core.agents.STATION_SCOPES`): a hub's read of this station. */
-export const STATION_SCOPES: readonly AgentScope[] = ["read", "sync"];
+/** What a station session may hold (JSW-45, `core.agents.STATION_SCOPES`): a hub's read of this station, `read` only (JSW-100). */
+export const STATION_SCOPES: readonly AgentScope[] = ["read"];
 /** `waiting`: its code isn't exchanged yet; `code_expired`: nor will it be; `handed_over`: a lead, to the next one. */
 export type AgentState = "live" | "waiting" | "code_expired" | "expired" | "revoked" | "handed_over";
 

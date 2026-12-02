@@ -3,8 +3,8 @@
 | endpoint | who | what |
 | -- | -- | -- |
 | ``GET projects/<slug>/backlog/items/`` ``?status=&urgency=&impact=&source=&q=`` | anyone | the items, newest first, and the counts per status |
-| ``POST projects/<slug>/backlog/items/`` ``{title, what?, why?, urgency?, impact?, source?, refs?, run?}`` | signed in | add an item: 201 |
-| ``GET/PATCH projects/<slug>/backlog/items/<id>/`` | anyone / staff, or the user who added it while it is new | an item in full (its history, what merged into it, its requests); edit its fields |
+| ``POST projects/<slug>/backlog/items/`` ``{title, what?, why?, urgency?, impact?, source?, refs?, run?}`` | ``backlog`` (below) | add an item: 201, ``added_by`` who added it as the app knows it |
+| ``GET/PATCH projects/<slug>/backlog/items/<id>/`` | anyone / ``backlog``, then staff (the lead too) | an item in full (its history, what merged into it, its requests); edit its fields |
 | ``POST projects/<slug>/backlog/items/<id>/triage/``, ``…/merge/`` ``{into}``, ``…/reject/`` ``{reason}``, ``…/reopen/`` | staff | triage it, merge it into another, reject it, reopen it |
 | ``GET projects/<slug>/backlog/requests/`` | anyone | the requests, newest first |
 | ``POST projects/<slug>/backlog/requests/`` ``{items: [id…], title}`` | staff | combine triaged items into a draft, its text prefilled: 201 |
@@ -25,10 +25,13 @@
 A refusal is ``{"error": reason}``: 400 a bad value, 403 not yours to do (staff only, an instance), 409 not in this
 state (another run live for the project included). ``by`` is the actor's name (``core.actors``): the staff user, or
 ``lead-3 for admin``. "staff" and "plan" above are the same rule (``plan``, JSW-55): a staff session, always, or the
-live lead conversation, which shares the seat with the user; a manager is refused. An agent adds items too (its
-``source`` its role unless it says one). An idea's answer is a staff session's (``relayed`` false, ``answered_by`` its
-user) or an agent's with ``answer`` that sends ``relayed: true`` (``answered_by`` its name); a station is refused every
-write.
+live lead conversation, which shares the seat with the user; a manager is refused. **Adding an item, and editing one**
+(JSW-100), is the ``backlog`` scope (``core.actors``): a staff session, the lead, a manager whose start code ticked
+it, and a job's manager run by its own token, on its job's project; never a station, nor a signed-in user who isn't
+staff (every write needs a right: a non-staff role would get its rights on purpose). An agent's item's ``source`` is its role, a run's ``run``, unless it says one; who added it is
+recorded from the token (``core.backlog.adder``), never from the body. An idea's answer is a staff session's
+(``relayed`` false, ``answered_by`` its user) or an agent's with ``answer`` that sends ``relayed: true``
+(``answered_by`` its name); a station is refused every write.
 """
 
 from django.shortcuts import get_object_or_404
@@ -77,11 +80,10 @@ def _user(request):
     return None if actor.agent or actor.kind == "run" else request.user
 
 
-def _run_refused(request) -> Response | None:
-    """A job's manager run's token (JSW-62) is good only for its own job's verbs: an item's add or edit, which ask no
-    scope, refuse it here with the actor model's reason (``core.actors``), as every scope does."""
-    actor = actor_of(request)
-    return Response({"error": refusal(actor, "read")}, status=403) if actor.kind == "run" else None
+def _backlog_refused(request, project) -> Response | None:
+    """An item's add or edit (JSW-100): the ``backlog`` scope (``core.actors``), as every write: nobody, and a signed-in
+    user who isn't staff, are refused."""
+    return actor_allows(request, "backlog", project=project)
 
 
 def _body(request) -> dict:
@@ -129,15 +131,15 @@ class ProjectBacklogActions:
         try:
             if request.method == "GET":
                 return Response(backlog.list_items(project, request.query_params))
-            if not request.user.is_authenticated:
-                return Response({"error": "sign in to add an item"}, status=403)
-            if (refused := _run_refused(request)) is not None:
+            if (refused := _backlog_refused(request, project)) is not None:
                 return refused
             data = request.data if isinstance(request.data, dict) else None
             actor = actor_of(request)
-            if actor.agent and data is not None and "source" not in data:
-                data = {**data, "source": actor.session.role}  # an agent's item is the lead's or a manager's
-            item = backlog.add(project, data, by=actor_name(request), user=_user(request))
+            if data is not None and "source" not in data and actor.kind in ("agent", "run"):
+                # an agent's item is the lead's or a manager's; a job's run's, the run's
+                data = {**data, "source": actor.session.role if actor.agent else "run"}
+            item = backlog.add(project, data, by=actor_name(request), user=_user(request),
+                               added=backlog.adder(actor))
         except backlog.BacklogRefused as exc:
             return _refused(exc)
         return Response(backlog.item_payload(item, detail=True), status=201)
@@ -148,12 +150,14 @@ class ProjectBacklogActions:
     def backlog_item(self, request, slug=None, item_id=None):
         item = self._item(item_id)
         if request.method == "PATCH":
-            if (refused := _run_refused(request)) is not None:
+            if (refused := _backlog_refused(request, item.project)) is not None:
                 return refused
+            if not _may_triage(request):  # editing is staff's and the lead's
+                return Response({"error": f"{actor_name(request)} adds items; editing one is staff's or the lead's"},
+                                status=403)
             try:
                 item = backlog.edit(item, request.data if isinstance(request.data, dict) else None,
-                                    by=actor_name(request), user=_user(request),
-                                    staff=_may_triage(request))
+                                    by=actor_name(request))
             except backlog.BacklogRefused as exc:
                 return _refused(exc)
         return Response(backlog.item_payload(item, detail=True))
@@ -337,7 +341,8 @@ class ProjectIdeaActions:
             authentication_classes=AUTH)
     def idea_promote(self, request, slug=None, idea_id=None):
         def call(idea, body, by):
-            idea, _made = ideas.promote(idea, body.get("items"), by=by, source=_source(request), user=_user(request))
+            idea, _made = ideas.promote(idea, body.get("items"), by=by, source=_source(request), user=_user(request),
+                                        added=backlog.adder(actor_of(request)))
             return ideas.idea_payload(idea)
         return self._idea_write(request, idea_id, call, status=201)
 

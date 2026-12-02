@@ -61,8 +61,11 @@ markdown. A coding-assistant session uses `jsw backlog` (the plugin's `jsw.sh`, 
 session) or `manage.py backlog`; run the latter from `backend/server/` in the main checkout (`$PWD/../../venv/bin/python manage.py backlog …`), which writes the main app's database. **The lead conversation uses `jsw` for
 all of it** (JSW-55): its triage, requests, plans and ideas' writes need no seat taken (it shares the seat with the
 user) and are recorded as its own (`lead-3 for admin`), so it has no reason left for `manage.py`, which checks no
-rights and records a free-text `--by`. Another session (a manager, an executor's run) adds items and relays answers
-with `jsw`, and is refused the planning writes: those it leaves to the lead or the user.
+rights and records a free-text `--by`. Adding items is the `backlog` scope (JSW-100): the lead holds it, a manager
+when its start code ticked it, a job's manager run by its own token; never a station, and never an executor's or a
+reviewer's run (what a run found is filed afterwards, by the lead or a job that re-reads it). Another session relays
+answers with `jsw`, and is refused the planning writes: those it leaves to the lead or the user. Each item records who
+added it from the token (`added_by`), never from what the caller types.
 
 ```bash
 manage.py backlog add --project <slug> --title T --by "<session label>" [--what W | --what-file F] [--why W | --why-file F] \
@@ -85,9 +88,12 @@ human's **Plan it** on the tab. **The output is a contract** (sessions parse it;
 
 - an item (`add`, `show`, `edit`, `triage`, `merge`, `reject`, `reopen`): `id, project, title, what, why, urgency,
   impact, source, by, added_by_user, run, refs, status, merged_into, request, issue_keys, issues, reject_reason,
-  idea, created, updated, epic, merged_into_item, merged_items, requests, history`; `issues` is `[{key, summary, status, known, story}]`,
+  idea, created, updated, epic, added_by, merged_into_item, merged_items, requests, history`; `added_by` (JSW-100) is
+  `{kind, session, run}`: `kind` `staff`, `agent`, `run`, `command` (this command: its `--by` is what it was
+  told) or "" (from before), `session` `{id, label, role, name, conversation}` or null, `run` `{id, kind, job, node,
+  issue, conversation}` or null; `issues` is `[{key, summary, status, known, story}]`,
   the planned issues as the Jira read model has them now (`story`: a story, a Jira Story with sub-tasks, under an Epic or not (JSW-75), its page `/stories/<KEY>`, JSW-73); `history` is `[{id, type, payload, created}]`, its events.
-- `list`: `{items: [the item's fields up to updated], counts: {new, triaged, in_request, planned, merged, rejected}}`.
+- `list`: `{items: [the item's fields up to added_by], counts: {new, triaged, in_request, planned, merged, rejected}}`.
 - a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run,
   waiting_for_reply, issue_keys, issues, error, by, created, updated, team, team_changes, epic, run_detail, history`;
   `items` is `[{id, title, status, position}]`, `team` `{id, name}` or null (JSW-61), `team_changes`

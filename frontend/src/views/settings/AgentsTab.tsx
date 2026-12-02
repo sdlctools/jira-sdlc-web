@@ -27,10 +27,10 @@ const BADGE: Record<AgentState, StateBadgeState> = {
 };
 const ENDED: AgentState[] = ["code_expired", "expired", "revoked", "handed_over"];
 const draftFor = (hours: number): Draft => ({ role: "manager", label: "", lane: "", scopes: ["read", "run", "answer"], hours: String(hours) });
-/** Whether a role may hold a scope: `plan` is the lead conversation's (JSW-55), never one made here; a station (JSW-45) reads, `read` and `sync` only. */
+/** Whether a role may hold a scope: `plan` is the lead conversation's (JSW-55), never one made here; a station (JSW-45) reads, `read` only (JSW-100). */
 const allowed = (role: CreatableRole, scope: AgentScope) =>
   role === "station" ? STATION_SCOPES.includes(scope) : scope !== "plan";
-/** A station starts with both of its scopes; leaving it, a role starts from the manager's defaults. */
+/** A station starts with its one scope; leaving it, a role starts from the manager's defaults. */
 const withRole = (draft: Draft, role: CreatableRole): Draft => ({
   ...draft, role,
   scopes: role === "station" ? [...STATION_SCOPES] : draft.role === "station" ? ["read", "run", "answer"] : draft.scopes,
