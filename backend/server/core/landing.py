@@ -280,13 +280,39 @@ def lander_covers(worktree: str, head: str, base: str = "") -> str:
     return parse_land(out).get("covers", "") if code == 0 else ""
 
 
+def team_value(project, key: str) -> str:
+    """A key of the project's committed ``.jst/jira-sdlc-tools.env`` ("" when unset): never the local env (secrets)."""
+    from .jst_config import get_value, jst_dir
+
+    try:
+        text = (jst_dir(project.repo_path) / "jira-sdlc-tools.env").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return (get_value(text, key) or "").strip()
+
+
+def root_base(instance: Instance) -> str:
+    """The root's base for the issue: its recorded ``parentbranch`` (a story's branch for a feature), else the
+    project's ``DEFAULT_BASE_BRANCH``."""
+    return base_of(instance) or team_value(instance.project, "DEFAULT_BASE_BRANCH") or "development"
+
+
 def covered_head(instance: Instance, approved: str, head: str) -> bool:
-    """``head`` (the root's, as fetched now) is the approved tip, or lander commits on top of it (or on the base, when
-    the root had nothing of its own to approve): the approval still covers it (invariant 4)."""
+    """``head`` (the root's, as fetched now) is the approved tip, or lander commits on top of it: the approval still
+    covers it (invariant 4). With nothing of the root's own under the lander's commits (``covers=base``), it is
+    covered when the approval named no root tip, or named one that is on the base itself: the issue branch the
+    assigner pushed with no commits of its own, the common case (JSW-88 review, finding 5). ``land --check`` proves the
+    chain, its second parents on the base included (finding 1), so this widens nothing a hand-made merge could use."""
     if not head or head == approved:
         return bool(head)
-    covers = lander_covers(instance.worktree_path, head, base_of(instance))
-    return bool(covers) and (covers == approved or (covers == "base" and not approved))
+    base = root_base(instance)
+    covers = lander_covers(instance.worktree_path, head, base)
+    if not covers:
+        return False
+    if covers == approved:
+        return True
+    return covers == "base" and (not approved or safe_git(
+        instance.worktree_path, "merge-base", "--is-ancestor", approved, f"refs/remotes/origin/{base}").returncode == 0)
 
 
 
@@ -562,39 +588,91 @@ def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> N
                       ok=code == 0)
 
 
+def declared_workflows(project) -> list[str]:
+    """The workflows the project's root declares every PR into its base must pass (``JST_CI_REQUIRED`` in its committed
+    ``.jst/``, stories-spec D13): its items with no repo, or ``.``; the members' (``<repo>:<workflow>``) aren't the
+    landing PR's."""
+    out = []
+    for item in team_value(project, "JST_CI_REQUIRED").split():
+        repo, sep, name = item.rpartition(":")
+        if not sep or repo == ".":
+            out.append(name)
+    return out
+
+
+def workflow_states(project, slug: str, sha: str, names: list[str]) -> tuple[dict[str, str] | None, str]:
+    """Each declared workflow's state on ``sha``, by its file name or its name: ``green``, ``red``, ``pending`` (running,
+    or no run yet: never "no gate", stories-spec §10), as the plugin's ``mc_ci`` reads it; None and why on a read that
+    failed. The newest run per event counts; ``skipped`` and ``neutral`` pass."""
+    runs, why = _api_json(project, f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100")
+    if runs is None:
+        return None, f"actions runs: {why}"
+    listed = [r for r in runs.get("workflow_runs") or [] if isinstance(r, dict)]
+    states = {}
+    for name in names:
+        mine = [r for r in listed if r.get("name") == name or str(r.get("path") or "").rsplit("/", 1)[-1] == name]
+        newest: dict = {}
+        for run in mine:
+            key = run.get("event")
+            if key not in newest or (run.get("run_number") or 0, run.get("run_attempt") or 0, run.get("id") or 0) > \
+                    (newest[key].get("run_number") or 0, newest[key].get("run_attempt") or 0, newest[key].get("id") or 0):
+                newest[key] = run
+        each = ["pending" if r.get("status") != "completed" else
+                "green" if r.get("conclusion") in ("success", "skipped", "neutral") else "red" for r in newest.values()]
+        states[name] = "red" if "red" in each else "pending" if "pending" in each or not each else "green"
+    return states, ""
+
+
 def landing_ci(landing: Landing, row: dict, progress: _Progress, beat) -> None:
     """The landing PR's checks on ``row["head"]`` before it merges (JSW-88): the workspace's contracts gate runs there on
-    the pair of member commits the PR records, so the pointers reach the base only once it is green. Waits while checks
-    are running (re-reading every ``JSW_LANDING_CI_POLL_S``, up to ``JSW_LANDING_CI_WAIT_S``, beating meanwhile); a
-    failing check, one still running past the bound, or checks that can't be read stop the landing unmerged
-    (:class:`LandingError`). No checks at all is no gate, except under a merge by policy "when approved and checks are
-    green" (``merge_policy.ci_refusal``)."""
+    the pair of member commits the PR records, so the pointers reach the base only once it is green.
+
+    The workflows the root declares (``JST_CI_REQUIRED``) must each have a run on the head, and pass: one with no run
+    yet is pending (GitHub creates it seconds after the lander's push), never read as no gate (JSW-88 review, finding
+    7). Every other check must not fail. Waits while anything is pending (re-reading every ``JSW_LANDING_CI_POLL_S``,
+    up to ``JSW_LANDING_CI_WAIT_S``, beating meanwhile); a failing check, a declared workflow red, still running or
+    never started past the bound, or checks that can't be read stop the landing unmerged (:class:`LandingError`). With
+    nothing declared and no checks at all, there is no gate, except under a merge by policy "when approved and checks
+    are green" (``merge_policy.ci_refusal``)."""
     from . import merge_policy
 
     project, slug, n, head = landing.project, row["slug"], row["number"], row["head"]
+    declared = declared_workflows(project)
     wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
     deadline, waiting = time.monotonic() + wait_s, False
     while True:
         checks = _checks(project, slug, head)
+        states, why = workflow_states(project, slug, head, declared) if declared else ({}, "")
+        if states is None:
+            progress.step("ci", f"{slug}#{n}: {why}", ok=False)
+            raise LandingError(f"not merged: {slug}#{n}'s declared checks can't be read: {why}")
+        waiting_on = [name for name, state in states.items() if state == "pending"]
         pending = (checks["counts"] or {}).get("pending", 0)
-        if checks["error"] or not checks["total"] or checks["failing"] or not pending or time.monotonic() >= deadline:
+        red = [name for name, state in states.items() if state == "red"]
+        if checks["error"] or checks["failing"] or red or not (pending or waiting_on) or time.monotonic() >= deadline:
             break
         if not waiting:
-            progress.step("ci", f"{slug}#{n}: {pending} check(s) still running on {head[:7]}, waiting up to "
-                                f"{max(1, wait_s // 60)} min")
+            progress.step("ci", f"{slug}#{n}: waiting on {', '.join(waiting_on) or f'{pending} check(s)'} on {head[:7]}, "
+                                f"up to {max(1, wait_s // 60)} min")
             waiting = True
         until = min(time.monotonic() + poll_s, deadline)
         while (left := until - time.monotonic()) > 0:  # beats meanwhile: liveness loses a row quiet for 45 s
             if not beat():
                 raise LandingError("the landing ended elsewhere while it waited for the landing PR's checks")
             time.sleep(min(WAIT_POLL_S, left))
-    if not checks["error"] and not checks["total"] and landing.policy.get("policy") != "approved-green":
-        progress.step("ci", f"{slug}#{n}: no checks on {head[:7]}")
+    if red or waiting_on:
+        why = (f"{slug}#{n}: {', '.join(red)} failed on {head[:7]}" if red else
+               f"{slug}#{n}: no finished run of {', '.join(waiting_on)} on {head[:7]} after {max(1, wait_s // 60)} min")
+        progress.step("ci", why, ok=False)
+        raise LandingError(f"not merged: {why}")
+    if not declared and not checks["error"] and not checks["total"] and landing.policy.get("policy") != "approved-green":
+        progress.step("ci", f"{slug}#{n}: no checks on {head[:7]}, none declared")
         return
     if why := merge_policy.ci_refusal(row, checks):
         progress.step("ci", why, ok=False)
         raise LandingError(f"not merged: {why}")
-    progress.step("ci", f"{slug}#{n}: {checks['counts']['pass']} check(s) green on {head[:7]}")
+    progress.step("ci", f"{slug}#{n}: {checks['counts']['pass']} check(s) green on {head[:7]}"
+                        + (f" ({', '.join(declared)} among them)" if declared else ""))
 
 
 def land(landing: Landing, progress: _Progress, beat) -> dict:
@@ -607,11 +685,14 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         raise LandingPaused(reason)
     if reason := refusal(instance):
         raise LandingError(f"not merged: {reason}")
+    nothing = ""  # the lander's reason when it last had nothing to land
     for _ in range(MAX_ROUNDS):
         gate = read_gate(landing.worktree_path, landing.branch)
         remember_gate(landing.instance_id, gate)
         phase, reason = gate["phase"], gate.get("reason", "")
         progress.step("gate", f"{phase}: {reason}")
+        if phase == "land" and nothing:  # the gate hasn't moved since the lander had nothing to do: say why, stop
+            raise LandingError(f"not landed: repos.sh gate still reads land, but the lander has nothing to land: {nothing}")
         opens = [row for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
         if phase == "merged":
             return gate
@@ -636,7 +717,8 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
                                        f"{row['number']}, so its approval doesn't cover it: re-run the reviewer")
                 merge(landing, row, progress, heads.get(row["repo"], ""))
         elif phase == "land":
-            run_lander(landing, progress)
+            answer = run_lander(landing, progress)
+            nothing = answer.get("reason", "") or "no reason given" if answer.get("result") == "nothing" else ""
         elif phase == "review-landing":
             root = next((row for row in opens if row["repo"] == "."), None)
             if root is None:

@@ -111,6 +111,9 @@ if sys.argv[1] == "land":  # the lander (JSW-88): the pointers onto the root's b
     key = sys.argv[2]
     with open(os.path.join(d, "land-log"), "a") as log:
         log.write(" ".join(sys.argv[1:]) + "\n")
+    if os.path.exists(os.path.join(d, f"nothing-{key}")):
+        print(f"result=nothing\nkey={key}\nbranch=-\ncommit=-\nmembers=-\npr=-\nreason={key} is stopped, not landing: decide")
+        sys.exit(0)
     if os.path.exists(os.path.join(d, f"refuse-land-{key}")):
         print(f"result=refused\nkey={key}\nbranch=-\ncommit=-\nmembers=-\npr=-\nreason=landing is locked by someone")
         sys.exit(1)
@@ -336,6 +339,62 @@ def test_the_landing_pr_waits_for_green_checks_and_a_new_merge_carries_on_past_t
     landing = _land(one)
     assert landing.status == "failed" and _merges(gh) == ["5 o/web"] and "failing checks" in landing.error
     (gh / "jobs-7.json").write_text(json.dumps({"jobs": [{"name": "contracts", "status": "completed",
+                                                          "conclusion": "success", "html_url": "u"}]}))
+    again = _land(_row(project, "DEM-1"))
+    assert again.status == "done", again.error
+    assert _merges(gh) == ["5 o/web", "9 o/ws"]
+
+
+def _member_only(project, gh, key="DEM-1"):  # noqa: F811
+    """An approved set with work in a member only: the root's branch is the base's commit the assigner pushed, and the
+    review kept that as the root's tip. Returns the instance."""
+    one = _row(project, key)
+    repo = Path(project.repo_path)
+    dev = subprocess.run(["git", "-C", str(repo), "rev-parse", "development"], capture_output=True, text=True).stdout.strip()
+    _git(repo, "update-ref", "refs/remotes/origin/development", dev)
+    _prs(gh, key, _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"), state="none")
+    (gh / "state.json").write_text(json.dumps({"o/web#5": "OPEN"}))
+    review = _approve(one)
+    Run.objects.filter(pk=review.pk).update(heads={".": dev, "web": "a" * 40})
+    return one
+
+
+@pytest.mark.django_db
+def test_member_only_work_lands_when_the_approved_root_tip_is_on_the_base(project, gh):  # noqa: F811
+    """JSW-88 review, finding 5: the common landing. The root has no commits of its own, so the approval kept a base
+    commit as its tip, and land --check says covers=base: that is covered, and the landing PR merges."""
+    one = _member_only(project, gh)
+    landing = _land(one)
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["5 o/web", "9 o/ws"]
+
+
+@pytest.mark.django_db
+def test_the_landers_nothing_stops_the_landing_with_its_reason(project, gh):  # noqa: F811
+    """JSW-88 review, finding 6: the lander answering nothing while the gate still reads land is no success: the
+    landing stops at once with the lander's reason, not after its rounds."""
+    one = _member_only(project, gh)
+    (gh / "nothing-DEM-1").touch()
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
+    assert landing.error == ("not landed: repos.sh gate still reads land, but the lander has nothing to land: "
+                             "DEM-1 is stopped, not landing: decide")
+
+
+@pytest.mark.django_db
+def test_a_declared_workflow_with_no_run_yet_holds_the_landing_pr(project, gh, settings):  # noqa: F811
+    """JSW-88 review, finding 7: the root declares contracts.yml (JST_CI_REQUIRED). Right after the lander's push no run
+    exists yet: that is pending, never no gate. Past the wait the landing stops unmerged; with the run green it merges."""
+    settings.JSW_LANDING_CI_WAIT_S = 0
+    (Path(project.repo_path) / ".jst" / "jira-sdlc-tools.env").write_text("JST_CI_REQUIRED=contracts.yml\n")
+    one = _member_only(project, gh)
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
+    assert landing.error == f"not merged: o/ws#9: no finished run of contracts.yml on {'c' * 7} after 1 min"
+    (gh / f"runs-{'c' * 40}.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [
+        {"id": 8, "name": "Contracts", "path": ".github/workflows/contracts.yml", "event": "pull_request",
+         "workflow_id": 4, "run_number": 1, "run_attempt": 1, "status": "completed", "conclusion": "success"}]}))
+    (gh / "jobs-8.json").write_text(json.dumps({"jobs": [{"name": "contracts", "status": "completed",
                                                           "conclusion": "success", "html_url": "u"}]}))
     again = _land(_row(project, "DEM-1"))
     assert again.status == "done", again.error
