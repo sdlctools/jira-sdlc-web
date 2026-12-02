@@ -178,19 +178,30 @@ def test_the_job_token_is_bound_to_its_session_its_job_its_step_and_its_run(proj
 
 
 @pytest.mark.django_db
-def test_a_manager_runs_token_is_refused_the_backlogs_item_writes_cleanly(project, staff):  # noqa: F811
-    """An item's add and edit ask no scope: the run's token is refused there too, a 403 with the reason, never a 500
-    (JSW-62 review: ``backlog.add`` was handed the ``RunUser`` as its user row)."""
+def test_a_manager_runs_token_adds_items_to_its_own_projects_backlog_recorded_as_the_run(project, staff, tmp_path):  # noqa: F811
+    """JSW-100 (D5): a job's manager run's own token holds ``backlog`` on its job's project: its item records the run
+    (its job, node and conversation), from the token; another project's backlog and an item's edit are refused, a 403
+    with the reason, never a 500 (JSW-62 review: ``backlog.add`` was handed the ``RunUser`` as its user row)."""
     from core.models import BacklogItem
 
     job = job_of(project)
-    token = running_token(step(job, "plan"))
+    run = step(job, "plan")
+    token = running_token(run)
     added = as_run(token).post(f"/api/v1/projects/{project.slug}/backlog/items/", {"title": "A finding"}, format="json")
-    assert added.status_code == 403 and "good only for its own job's verbs" in added.json()["error"]
-    assert not BacklogItem.objects.exists()
-    item = staff.post(f"/api/v1/projects/{project.slug}/backlog/items/", {"title": "Staff's"}, format="json").json()
-    edited = as_run(token).patch(f"/api/v1/projects/{project.slug}/backlog/items/{item['id']}/", {"title": "x"}, format="json")
-    assert edited.status_code == 403 and "good only for its own job's verbs" in edited.json()["error"]
+    assert added.status_code == 201, added.json()
+    body = added.json()
+    assert (body["by"], body["source"], body["added_by_user"]) == (f"job-{job.pk} plan (run {run.pk})", "run", "")
+    assert body["added_by"] == {"kind": "run", "session": None, "run": {
+        "id": run.pk, "kind": "manager", "job": job.pk, "node": "plan", "issue": None, "conversation": "sess-1"}}
+    row = BacklogItem.objects.get()
+    assert (row.added_kind, row.added_run_id, row.user_id) == ("run", run.pk, None)
+    other = Project.objects.create(slug="other", name="Other", repo_path=str(tmp_path), jira_key="OTH")
+    refused = as_run(token).post(f"/api/v1/projects/{other.slug}/backlog/items/", {"title": "x"}, format="json")
+    assert refused.status_code == 403 and "its project's backlog" in refused.json()["error"]
+    edited = as_run(token).patch(f"/api/v1/projects/{project.slug}/backlog/items/{row.pk}/", {"title": "x"},
+                                 format="json")
+    assert edited.status_code == 403 and "editing one is staff's or the lead's" in edited.json()["error"]
+    assert BacklogItem.objects.get().title == "A finding"
 
 
 # --- the plan card ---------------------------------------------------------------------------------------------------
@@ -635,16 +646,18 @@ def test_a_continue_job_resumes_one_manager_conversation_step_by_step(project, f
 
 
 def terminal_driver(conversation="conv-1"):
-    user = User.objects.get_or_create(username="s", defaults={"is_staff": True})[0]
-    session, code = agents.create({"role": "manager", "scopes": ["read", "run"]}, user=user)
-    _, token = agents.exchange(code, conversation)
-    api = APIClient()
-    api.credentials(HTTP_AUTHORIZATION=f"Bearer {token}", HTTP_X_JSW_CONVERSATION=conversation)
+    """The lead, bound to ``conversation``: since JSW-100 (D4) starting a job is ``plan``, so a terminal job's driver is
+    the lead conversation."""
+    from core.tests.test_agents import lead_for
+
+    api, session = lead_for(conversation)
     return agents.AgentSession.objects.get(pk=session.pk), api
 
 
 @pytest.mark.django_db
 def test_a_terminal_job_is_the_same_job_driven_by_its_conversation(project, staff, tmp_path):  # noqa: F811
+    from core.tests.test_agents import client, token_for
+
     session, api = terminal_driver()
     kind_of()
     made = api.post("/api/v1/projects/app/jobs/", {"kind": "architecture-review", "drive": "terminal",
@@ -653,10 +666,16 @@ def test_a_terminal_job_is_the_same_job_driven_by_its_conversation(project, staf
     job = Job.objects.get(pk=made.json()["id"])
     assert (job.driver_id, job.session_id, job.runs.count()) == (session.pk, "conv-1", 0)  # no manager run: it drives
     assert api.post(f"/api/v1/jobs/{job.pk}/plan/", {"nodes": PLAN[:2]}, format="json").status_code == 200
-    _, other = terminal_driver("conv-2")
-    refused = other.post(f"/api/v1/jobs/{job.pk}/plan/run/", {}, format="json")
+    token, _ = token_for(scopes=("read", "run"), label="other")
+    refused = client(token).post(f"/api/v1/jobs/{job.pk}/plan/run/", {}, format="json")
+    assert (refused.status_code, refused.json()) == (403, {"error": "other has no plan scope"})
+    refused = client(token).post(f"/api/v1/jobs/{job.pk}/plan/", {"nodes": PLAN[:2]}, format="json")
     assert refused.status_code == 403 and "is driven by" in refused.json()["error"]
-    assert api.post(f"/api/v1/jobs/{job.pk}/plan/run/", {}, format="json").status_code == 200
+    # JSW-100 (D6): the conversation that proposed the plan doesn't approve it, nor revise it: the user does.
+    for verb, body in (("run", {}), ("revise", {"note": "smaller"})):
+        refused = api.post(f"/api/v1/jobs/{job.pk}/plan/{verb}/", body, format="json")
+        assert refused.status_code == 403 and "proposed its plan" in refused.json()["error"], verb
+    assert staff.post(f"/api/v1/jobs/{job.pk}/plan/run/", {}, format="json").status_code == 200
     assert api.post(f"/api/v1/jobs/{job.pk}/agents/", {"node": "backend"}, format="json").status_code == 201
     # The app can't take over while the conversation is still calling it; once it has gone quiet, it can.
     assert api.post(f"/api/v1/jobs/{job.pk}/take-over/", {}, format="json").status_code == 403  # the user's
@@ -668,6 +687,48 @@ def test_a_terminal_job_is_the_same_job_driven_by_its_conversation(project, staf
     start = step(job, "start")  # the step due, resuming the terminal conversation where it ran
     assert (start.checkout_path, start.status) == (str(tmp_path / "app"), "queued")
     assert jobs.claim_session(Run.objects.get(pk=start.pk)) == ("conv-1", True)
+
+
+@pytest.mark.django_db
+def test_job_start_cancel_retry_and_resume_are_plan_and_a_lane_refuses_an_issueless_run(project, staff):  # noqa: F811
+    """JSW-100 (D4): a job's start, cancel, retry and resume need ``plan`` (staff and the live lead), so a manager is
+    refused each, whatever its lane; and an issue-less ``run`` is refused to a session with a lane."""
+    from core.actors import Actor, refusal
+    from core.tests.test_agents import client, lead_for, token_for
+
+    kind_of()
+    body = {"kind": "architecture-review", "drive": "fresh"}
+    laned, laned_session = token_for(scopes=("read", "run"), lane=["APP-1"], label="laned")
+    anyissue, _ = token_for(scopes=("read", "run"), label="anyissue")
+    for token, label in ((laned, "laned"), (anyissue, "anyissue")):
+        refused = client(token).post("/api/v1/projects/app/jobs/", body, format="json")
+        assert (refused.status_code, refused.json()) == (403, {"error": f"{label} has no plan scope"})
+    job = job_of(project)
+    end(step(job, "plan"), status="failed", error="x")
+    job.refresh_from_db()
+    assert job.state == "stopped"
+    for verb in ("cancel", "retry", "resume"):
+        for token, label in ((laned, "laned"), (anyissue, "anyissue")):
+            refused = client(token).post(f"/api/v1/jobs/{job.pk}/{verb}/", {}, format="json")
+            assert (refused.status_code, refused.json()) == (403, {"error": f"{label} has no plan scope"}), verb
+    lead, _ = lead_for()
+    assert lead.post(f"/api/v1/jobs/{job.pk}/retry/", {}, format="json").status_code == 200
+    assert lead.post(f"/api/v1/jobs/{job.pk}/cancel/", {}, format="json").status_code == 200
+    made = lead.post("/api/v1/projects/app/jobs/", body, format="json")
+    assert made.status_code == 201, made.json()
+    assert Job.objects.get(pk=made.json()["id"]).by.startswith("lead-")
+    # The lane: an issue run outside it, and a run on no issue at all, are refused.
+    agent = Actor("agent", None, laned_session)
+    assert refusal(agent, "run", "APP-1") == ""
+    assert refusal(agent, "run", "APP-2") == "APP-2 isn't in laned's lane (APP-1)"
+    assert refusal(agent, "run") == "laned has a lane (APP-1): a run on no issue isn't in it"
+    assert refusal(Actor("agent", None, _session_of(anyissue)), "run") == ""
+
+
+def _session_of(token: str):
+    from core.models import AgentSession
+
+    return AgentSession.objects.get(token_hash=agents._hash(token))
 
 
 @pytest.mark.django_db

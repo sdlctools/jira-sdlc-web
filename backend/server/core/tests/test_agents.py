@@ -140,7 +140,7 @@ def test_creating_checks_role_scopes_lane_and_label():
 
 @pytest.mark.django_db
 def test_only_staff_manage_sessions(project):  # noqa: F811
-    token, _ = token_for(scopes=SCOPES[:-2] + ("merge",))
+    token, _ = token_for(scopes=[s for s in SCOPES if s != "plan"])
     assert client(token).post(SESSIONS, {"role": "manager"}, format="json").json() == {
         "error": "manager-1 can't change settings: that is the user's"}
     assert APIClient().get(SESSIONS).status_code == 403
@@ -162,7 +162,7 @@ def test_an_agent_has_only_its_scopes_and_never_the_users(project):  # noqa: F81
     _, session = token_for(scopes=("read", "run"))
     agent = Actor("agent", None, session)
     assert refusal(agent, "run", "APP-1") == ""
-    for scope in ("answer", "sync", "command", "merge"):
+    for scope in ("answer", "sync", "command", "merge", "backlog"):
         assert refusal(agent, scope, "APP-1") == f"manager-1 has no {scope} scope"
     assert refusal(agent, "plan") == "manager-1 has no plan scope"
     assert refusal(agent, "relay", "APP-1") == "manager-1 has no answer scope"
@@ -682,10 +682,34 @@ def test_the_lead_uses_a_box_through_the_api_and_each_use_is_an_event(project, i
 
 @pytest.mark.django_db
 def test_an_agents_backlog_item_names_it_and_its_role(project):  # noqa: F811
-    token, _ = token_for(label="manager-2")
-    r = client(token).post("/api/v1/projects/app/backlog/items/", {"title": "Flaky test"}, format="json")
+    """JSW-100 (D5): adding an item is the ``backlog`` scope, granted on purpose: a manager without it is refused, one
+    whose start code ticked it adds, recorded as its session from the token (never the body); the lead holds it; a
+    station never; editing stays staff's or the lead's."""
+    plain, _ = token_for(label="manager-1")
+    refused = client(plain).post("/api/v1/projects/app/backlog/items/", {"title": "Flaky test"}, format="json")
+    assert (refused.status_code, refused.json()) == (403, {"error": "manager-1 has no backlog scope"})
+    token, session = token_for(label="manager-2", scopes=("read", "backlog"))
+    r = client(token).post("/api/v1/projects/app/backlog/items/",
+                           {"title": "Flaky test", "added_by": {"kind": "staff"}}, format="json")
     assert r.status_code == 201, r.json()
     assert (r.json()["by"], r.json()["source"], r.json()["added_by_user"]) == ("manager-2 for s", "manager", "")
+    assert r.json()["added_by"] == {"kind": "agent", "run": None, "session": {
+        "id": session.pk, "label": "manager-2", "role": "manager", "name": "manager-2 for s", "conversation": None}}
     item = r.json()["id"]
     r = client(token).post(f"/api/v1/projects/app/backlog/items/{item}/triage/", format="json")
     assert (r.status_code, r.json()) == (403, {"error": "manager-2 has no plan scope"})
+    r = client(token).patch(f"/api/v1/projects/app/backlog/items/{item}/", {"title": "x"}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "manager-2 for s adds items; editing one is staff's or the lead's"})
+    lead, lead_session = lead_for()
+    assert "backlog" in lead_session.scopes
+    r = lead.post("/api/v1/projects/app/backlog/items/", {"title": "The lead's"}, format="json")
+    assert (r.status_code, r.json()["source"], r.json()["added_by"]["kind"]) == (201, "lead", "agent")
+    assert r.json()["added_by"]["session"]["conversation"] == "conv-1"
+    assert lead.patch(f"/api/v1/projects/app/backlog/items/{item}/", {"title": "Edited"}, format="json").json()[
+        "title"] == "Edited"
+    station, code = agents.create({"role": "station"}, user=admin())
+    _, station_token = agents.exchange(code)
+    r = client(station_token).post("/api/v1/projects/app/backlog/items/", {"title": "x"}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "station-1 is a station: it reads (read), never backlog"})
+    r = client(station_token).patch(f"/api/v1/projects/app/backlog/items/{item}/", {"title": "x"}, format="json")
+    assert r.status_code == 403 and "never backlog" in r.json()["error"]

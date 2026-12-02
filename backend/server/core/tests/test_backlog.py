@@ -81,6 +81,10 @@ def test_items_added_from_the_page_the_command_and_the_api_list_with_their_sourc
     assert [i["title"] for i in APIClient().get(ITEMS, {"q": "RELOAD"}).json()["items"]] == ["The filter forgets its state"]
     assert APIClient().get(ITEMS, {"urgency": "yesterday"}).status_code == 400
     assert types(BacklogItem.objects.get(title="From review")) == ["backlog_item.added"]
+    # JSW-100: who added each, as the app knows it: never from the body; the command line's by is what it was told.
+    kinds = {i["title"]: i["added_by"] for i in listed["items"]}
+    assert kinds == {t: {"kind": k, "session": None, "run": None} for t, k in (
+        ("From review", "staff"), ("P7: lost runs block the queue", "command"), ("The filter forgets its state", "user"))}
 
 
 @pytest.mark.django_db
@@ -477,7 +481,7 @@ def test_a_text_over_the_assigners_limit_is_refused_when_planned_too(project):  
 
 ITEM_KEYS = ["id", "project", "title", "what", "why", "urgency", "impact", "source", "by", "added_by_user", "run",
              "refs", "status", "merged_into", "request", "issue_keys", "issues", "reject_reason", "idea", "created",
-             "updated", "epic"]
+             "updated", "epic", "added_by"]
 ITEM_DETAIL_KEYS = [*ITEM_KEYS, "merged_into_item", "merged_items", "requests", "history"]
 REQUEST_KEYS = ["id", "project", "title", "text", "text_max", "status", "items", "run", "current_run",
                 "waiting_for_reply", "issue_keys", "issues", "error", "by", "created", "updated", "team", "team_changes",

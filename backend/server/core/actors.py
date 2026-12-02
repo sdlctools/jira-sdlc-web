@@ -18,6 +18,7 @@ scopes allow**, and an issue-scoped action only on its lane's issues (no lane = 
 | ``plan`` | the backlog's triage and requests, the ideas' writes (JSW-52: add, edit, status, promote, ask and withdraw a question), an issue's review edits, the assigner and its question cards: **the lead conversation's only** | the review's |
 | ``merge`` | merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/``, under the project's setting; the Merge button's landing stays the user's | yes |
 | ``land-story`` (needs ``merge``) | land a story into its base (JSW-73, ``core.stories``): ``POST issues/<STORY>/merge/``, under the project's setting, as a merge by policy | yes |
+| ``backlog`` | add a backlog item, and edit one under ``core.backlog.may_edit`` (JSW-100): granted on purpose, never by default (the lead's; a manager's when its start code ticks it; never a station's) | |
 
 **The lead conversation shares the seat with the user** (JSW-55, ``core.agents``): the one live lead conversation
 plans (``plan``) with nothing to take, and the user is never refused while it is live. The seat's exclusivity only
@@ -54,9 +55,16 @@ issue and answering a permission card.
 
 **A job's manager run** (JSW-62, ``core.jobs``) holds a token of its own (``JSW_TOKEN``, ``RunUser``): bound to its
 run's session, gone when the run ends, and good only for its own job's verbs in its step (``core.jobs.refusal``); every
-scope here refuses it.
+scope here refuses it but ``backlog``, on its own job's project (JSW-100): the job's findings go in as items, each
+recording the run that added them. An executor's or a reviewer's run holds no token and never adds items: what a run
+found is filed afterwards, by the lead or by a job that re-reads it.
 
-**A station session** (JSW-45: what a hub reads this station with) holds ``read`` and ``sync`` at most, has no lane,
+**Jobs and lanes** (JSW-100, D4): starting, cancelling, retrying and resuming a job is ``plan`` (``core.jobs.refusal``),
+so the user's and the live lead's; and an issue-less ``run`` (nothing to check a lane against) is refused to a session
+with a lane.
+
+**A station session** (JSW-45: what a hub reads this station with) holds ``read`` only (JSW-100: the hub never asked
+for ``sync``), has no lane,
 is never the lead, and is refused every other scope here too, whatever its row says (``STATION_SCOPES``). Bearer
 tokens are checked on every endpoint (the default authentication class): an unknown, revoked or expired one, one
 handed over, or one sent from a conversation it isn't bound to (``X-Jsw-Conversation``, ``core.agents``) is a 401,
@@ -76,7 +84,7 @@ from rest_framework.response import Response
 from . import agents, front_door
 from .models import AgentSession
 
-SCOPES = ("read", "run", "answer", "sync", "command", "plan", "merge")
+SCOPES = ("read", "run", "answer", "sync", "command", "plan", "merge", "backlog")
 # Granted per issue by the user (core.grants), never standing; the value is the scope it needs as well.
 GRANTED = {"done": "", "wipe": "command"}
 # Recording the user's own words (``relayed: true``): the scope it needs.
@@ -245,8 +253,12 @@ def actor_name(request) -> str:
     return actor_of(request).name
 
 
-def _lane_refusal(session: AgentSession, issue) -> str:
-    if issue is None or session.role == "lead" or not session.lane:  # a lead has no lane
+def _lane_refusal(session: AgentSession, issue, scope: str = "") -> str:
+    if session.role == "lead" or not session.lane:  # a lead has no lane
+        return ""
+    if issue is None:
+        if scope == "run":  # JSW-100 (D4): an issue-less run is outside every lane
+            return f"{session.label} has a lane ({', '.join(session.lane)}): a run on no issue isn't in it"
         return ""
     if issue not in session.lane:
         return f"{issue or 'this'} isn't in {session.label}'s lane ({', '.join(session.lane)})"
@@ -273,8 +285,10 @@ def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, s
     if actor.kind == "staff":
         return "", ""
     if actor.kind == "run":
+        if scope == "backlog" and (project is None or project.pk == actor.run.project_id):
+            return "", ""  # JSW-100: a job's findings, into its own project's backlog
         return (f"{actor.name} is job {actor.run.job_id}'s manager run: its token is good only for its own job's "
-                "verbs"), ""
+                "verbs and its project's backlog"), ""
     session = actor.session
     lead = session.role == "lead"
     if scope in USER_ONLY:
@@ -319,12 +333,13 @@ def _check(actor: Actor, scope: str, issue: str | None, project) -> tuple[str, s
         if reason := _lead_refusal(session) or agents.away_refusal(session, scope):
             return reason, ""
         return "", scope
-    return _lane_refusal(session, issue), ""
+    return _lane_refusal(session, issue, scope), ""
 
 
 def refusal(actor: Actor, scope: str, issue: str | None = None, project=None) -> str:
     """Why ``actor`` may not do ``scope`` (on ``issue``: "" for a thing without one), or "" when it may: the module's
-    tables. ``project`` is needed for the granted scopes (``done``, ``wipe``)."""
+    tables. ``project`` is needed for the granted scopes (``done``, ``wipe``), and keeps a job's run to its own project's
+    ``backlog``."""
     return _check(actor, scope, issue, project)[0]
 
 

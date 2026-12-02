@@ -118,6 +118,15 @@ def test_a_kind_is_added_by_its_reference_its_card_defaulting_to_the_frontmatter
     checked = staff.post("/api/v1/jobs/kinds/check/", {"skill": "architecture-review"}, format="json").json()
     assert checked["found"] is True and JobKind.objects.count() == 1  # a check writes nothing
     assert [e.type for e in Event.objects.order_by("id")] == ["job_kind.created"]
+    # JSW-100 (J-9): the check reads any path it is given (an absolute one, ~): settings, the user's, as adding a kind.
+    from core.tests.test_agents import client, lead_for, token_for
+
+    token, _ = token_for(scopes=("read", "run", "sync"), label="mgr")
+    lead, _ = lead_for()
+    for api, who in ((client(token), "mgr"), (lead, "lead-1")):
+        refused = api.post("/api/v1/jobs/kinds/check/", {"skill": "~/.ssh"}, format="json")
+        assert (refused.status_code, refused.json()) == (403, {"error": f"{who} can't change settings: that is the user's"})
+    assert APIClient().post("/api/v1/jobs/kinds/check/", {"skill": "x"}, format="json").status_code == 403
 
 
 @pytest.mark.django_db

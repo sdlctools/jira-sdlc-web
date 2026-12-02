@@ -17,8 +17,8 @@ conversation or from none: a headless run, another terminal session on the machi
 (a hub's read of a station, a plain terminal) is bound to none. Mistakes, not a hostile caller, are the threat model
 (as JSW-44's merge guard): the id is not a secret.
 
-**A station session** (JSW-45) is what a hub reads this station with (``core.stations``, on the hub): ``read`` and
-``sync`` only (``STATION_SCOPES``; ``command`` comes with N3), no lane, never the lead. The hub exchanges its code
+**A station session** (JSW-45) is what a hub reads this station with (``core.stations``, on the hub): ``read`` only
+(``STATION_SCOPES``, JSW-100; ``command`` comes with N3), no lane, never the lead. The hub exchanges its code
 at this station's ``agent/exchange/`` and keeps the token in a file of its own.
 
 **The lead conversation** (``role`` ``lead``): one conversation the user plans with. It is made in the Lead view
@@ -65,11 +65,12 @@ KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[0-9]+$")
 ROLES = ("lead", "manager", "station")
 # What Settings → Agents creates; a lead is made in the Lead view (``create_lead``).
 CREATABLE = ("manager", "station")
-# What a station session may hold (JSW-45): it reads, and asks for a read again now. Never run, answer, plan, merge or
-# command (N3 will add the latter), never a lane, never the lead.
-STATION_SCOPES = ("read", "sync")
+# What a station session may hold (JSW-45): it reads. Never sync (JSW-100: the hub never asks for a read again now, and
+# with it a station's token could queue statuschecks and refreshes), run, answer, plan, merge, backlog or command (N3
+# will add the latter), never a lane, never the lead.
+STATION_SCOPES = ("read",)
 # A lead conversation holds every scope (``core.actors.SCOPES``); what it does with the user's actions is away mode's.
-LEAD_SCOPES = ("read", "run", "answer", "sync", "command", "plan", "merge")
+LEAD_SCOPES = ("read", "run", "answer", "sync", "command", "plan", "merge", "backlog")
 SEAT_PK = 1
 # The header jsw sends on every call: the Claude Code conversation's id.
 CONVERSATION_HEADER = "HTTP_X_JSW_CONVERSATION"
