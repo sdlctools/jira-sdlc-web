@@ -71,7 +71,7 @@ export default function ReviewerRunPanel({ slug, issueKey, instance, latest, sta
       heading={heading}
       blocked={instance?.state === "stale" ? t("instances.run.stale") : ""}
       result={(run) =>
-        run.outcome === "approved" || run.outcome === "changes_requested" ? (
+        run.outcome === "approved" || run.outcome === "changes_requested" || run.outcome === "record_invalid" ? (
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-verdict`}>
             <StateBadge
               state={run.outcome === "approved" ? "done" : "failed"}

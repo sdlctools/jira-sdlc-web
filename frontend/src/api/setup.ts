@@ -166,6 +166,8 @@ export type SetupRun = {
   exit_code: number | null;
   /** What the skill's last line reported: its document or stack written, written but its trial not run, skipped, or not. */
   outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved" | "limit_stopped"
+    /** JSW-87: a reviewer run's heads carry a jsw/review status that isn't a record of this app (a look-alike). */
+    | "record_invalid"
     | QaOutcome;
   marker: string;
   pr_url: string;

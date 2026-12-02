@@ -23,7 +23,7 @@ round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts o
 | phase | the landing |
 | -- | -- |
 | ``review`` | merges every OPEN PR of the set (the issue's PR, or each member's), ``gh.sh pr merge N -R <slug> --merge``: a merge commit, as the reviewer's landing expects |
-| ``land``, ``review-landing`` | (member repos) runs the reviewer again in the worktree and waits for it: it lands the member PRs and reviews the landing PR. APPROVED → the landing PR is merged the same way (a merge by policy under "approved and green" first waits for its CI, ``landing_ci``, JSW-60); anything else stops the landing with the verdict |
+| ``land``, ``review-landing`` | (member repos) stops: the member PRs are merged, and moving the workspace's pointers is the lander's (the plugin's stories-spec step 3b), never a reviewer run's since JSW-87. Until the lander exists they are landed by hand (``repos.sh land``, or the project's own route), and the landing says so (``POINTERS_BY_HAND``) |
 | ``merged`` | done: the set has landed |
 | ``conflict`` | pauses, merging nothing more: the issue is paused (JSW-32), the base moved under it. The row is ``paused``, not ``failed`` (JSW-33): once the conflict's resolution review approves, a new landing carries it on (``core.resolutions.resume``) |
 | ``none``, ``stop`` | stops, with gate's reason |
@@ -70,8 +70,6 @@ import json
 import os
 import re
 import subprocess
-import time
-from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
@@ -86,9 +84,8 @@ from .safe_git import safe_git
 LIVE = liveness.LIVE
 GH_TIMEOUT_S = 60
 GATE_TIMEOUT_S = 180
-# A landing reads gate again after each step: review → land → review-landing → merged is three steps.
+# A landing reads gate again after each step: review → merged (with members, review → land, where it stops).
 MAX_ROUNDS = 5
-WAIT_POLL_S = liveness.HEARTBEAT_S
 PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
 # git over SSH: repos.sh gate and conflicts fetch from the project's remotes (JSW-32), as a skill run does.
 SSH_ENV = ("SSH_AUTH_SOCK", "SSH_AGENT_PID")
@@ -101,11 +98,12 @@ CHECK_BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
 CONCLUSION_BUCKET = {"success": "pass", "skipped": "skipping", "neutral": "skipping", "cancelled": "cancel",
                      "failure": "fail", "timed_out": "fail", "action_required": "fail", "startup_failure": "fail",
                      "stale": "fail"}
-# The reviewer, run by a landing (member repos): context for it, not process logic, which stays the skill's.
-LANDING_NOTE = (
-    "This run is part of a landing started from the web app by {by}: the member PRs are merged. Land them and "
-    "review the landing PR as you would; once you approve it, the app merges it. Don't ask whether to move the "
-    "issue to Done: nobody is waiting on that question."
+# The member PRs merged, the workspace's pointers not (JSW-87): the reviewer no longer lands, and the lander that will
+# (the plugin's stories-spec step 3b) isn't built yet.
+POINTERS_BY_HAND = (
+    "the member PRs are merged; the workspace's member pointers are the lander's to move, which isn't built yet "
+    "(stories-spec step 3b): land them by hand in the project's main checkout (repos.sh land, or the project's own "
+    "route), then merge again if a landing PR is left open"
 )
 
 
@@ -507,92 +505,6 @@ def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> N
                       ok=code == 0)
 
 
-def wait_run(run: Run, beat) -> Run:
-    """Wait for ``run`` to end (``core.liveness`` finishes a lost one), the landing beating meanwhile."""
-    from .setup_runs import TIMEOUTS
-
-    bound = TIMEOUTS[run.kind] + timedelta(seconds=settings.JSW_ASK_TIMEOUT_S) + liveness.QUEUED_LOST_AFTER
-    deadline = time.monotonic() + bound.total_seconds()
-    while True:
-        run.refresh_from_db()
-        if run.status not in (*LIVE, "cancelled") or run.finished is not None:
-            return run
-        if not beat():
-            raise LandingError("the landing ended elsewhere while it waited for the reviewer")
-        if time.monotonic() > deadline:
-            raise LandingError(f"the reviewer run {run.pk} didn't end within {int(bound.total_seconds() // 60)} min")
-        time.sleep(WAIT_POLL_S)
-
-
-def review(landing: Landing, progress: _Progress, beat) -> Run:
-    """Run the reviewer in the worktree (it lands the member PRs and reviews the landing PR) and wait for it."""
-    from .setup_runs import RunRefused, queue_executor
-
-    instance = Instance.objects.filter(pk=landing.instance_id).first()
-    if instance is None:
-        raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
-    try:
-        run = queue_executor(instance, by=f"landing {landing.pk}", kind="reviewer", for_landing=True,
-                             note=LANDING_NOTE.format(by=landing.requested_by or "staff"))
-    except RunRefused as exc:
-        progress.step("review", str(exc), ok=False)
-        raise LandingError(f"the reviewer couldn't start: {exc}") from None
-    Landing.objects.filter(pk=landing.pk).update(review_run=run)
-    progress.step("review", f"reviewer run {run.pk} queued")
-    run = wait_run(run, beat)
-    if run.outcome == "limit_stopped":  # JSW-47: not a verdict, but the landing can't wait hours for the reset
-        resets = run.limit_resets_at.isoformat() if run.limit_resets_at else "at an unknown time"
-        progress.step("review", f"run {run.pk}: stopped on the usage limit, resets {resets}", ok=False)
-        raise LandingError(f"the reviewer run {run.pk} stopped on the usage limit (resets {resets}): resume it after the "
-                           "reset, then merge again")
-    if run.outcome != "approved":
-        said = run.marker or run.error or f"it ended {run.status} without a verdict"
-        progress.step("review", f"run {run.pk}: {said}", ok=False)
-        raise LandingError(f"the reviewer didn't approve the landing (run {run.pk}): {said}")
-    progress.step("review", f"run {run.pk}: {run.marker}")
-    return run
-
-
-def landing_ci(landing: Landing, row: dict, head: str, progress: _Progress, beat) -> int:
-    """Under "when approved and checks are green" (JSW-60): the landing PR's CI on ``head`` (the tip its approval ended
-    on; else the PR's head on GitHub), read as ``merge_policy`` reads each PR's when the merge is asked for. Waits while
-    checks are still running, re-reading every ``JSW_LANDING_CI_POLL_S`` up to ``JSW_LANDING_CI_WAIT_S``; a failing
-    check, none at all, one still running past the bound, or checks that can't be read stop the landing unmerged
-    (:class:`LandingError`, worded as ``merge_policy.ci_refusal``). The green count goes into the policy's record, so
-    the landing PR's comment counts its checks too."""
-    from . import merge_policy
-
-    project, slug, n = landing.project, row["slug"], row["number"]
-    head = head or _view(project, slug, n)["head"]
-    wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
-    deadline, waiting = time.monotonic() + wait_s, False
-    while True:
-        checks = _checks(project, slug, head)
-        pending = (checks["counts"] or {}).get("pending", 0)
-        if checks["error"] or not checks["total"] or checks["failing"] or not pending or time.monotonic() >= deadline:
-            break
-        if not waiting:
-            progress.step("ci", f"{slug}#{n}: {pending} check(s) still running on {head[:7]}, waiting up to "
-                                f"{merge_policy.duration(wait_s)}")
-            waiting = True
-        until = min(time.monotonic() + poll_s, deadline)
-        while (left := until - time.monotonic()) > 0:  # beats meanwhile: liveness loses a row quiet for 45 s
-            if not beat():
-                raise LandingError("the landing ended elsewhere while it waited for the landing PR's checks")
-            time.sleep(min(WAIT_POLL_S, left))
-    why = merge_policy.ci_refusal({**row, "head": head}, checks, waited_s=wait_s if pending else None)
-    if why:
-        progress.step("ci", why, ok=False)
-        raise LandingError(f"not merged: {why}")
-    green = checks["counts"]["pass"]
-    progress.step("ci", f"{slug}#{n}: {green} check(s) green on {head[:7]}")
-    policy = {**landing.policy, "landing_pr": {"slug": slug, "number": n, "head": head, "checks_green": green}}
-    policy["summary"] = merge_policy.summary(policy, landing_green=green)
-    Landing.objects.filter(pk=landing.pk).update(policy=policy)
-    landing.policy = policy  # what ``merge`` says on the landing PR
-    return green
-
-
 def land(landing: Landing, progress: _Progress, beat) -> dict:
     """The rounds of the module's table; the last gate read (phase ``merged``)."""
     # Asked for a while ago, maybe: what held then must hold now (a new verdict, a run in the worktree).
@@ -603,7 +515,6 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         raise LandingPaused(reason)
     if reason := refusal(instance):
         raise LandingError(f"not merged: {reason}")
-    reviewed = False
     for _ in range(MAX_ROUNDS):
         gate = read_gate(landing.worktree_path, landing.branch)
         remember_gate(landing.instance_id, gate)
@@ -615,7 +526,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         if phase == "conflict":  # the base moved under the landing (a hand merge on GitHub, say): nothing more merges
             raise LandingPaused(f"paused: repos.sh gate reads conflict ({reason}); it carries on once the conflict's "
                                 "resolution is reviewed")
-        if phase == "review" or (phase == "review-landing" and reviewed):
+        if phase == "review":
             if not opens:
                 raise LandingError(f"repos.sh gate reads {phase}, but no PR is open: {reason}")
             # The gate has just fetched each branch: what held before it read the refs as last fetched, and a push
@@ -629,15 +540,10 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
                 if heads and row["repo"] not in heads:
                     raise LandingError(f"not merged: reviewer run {approval.pk} kept no tip for {row['slug']}#"
                                        f"{row['number']}, so its approval doesn't cover it: re-run the reviewer")
-                if phase == "review-landing" and landing.policy.get("policy") == "approved-green":
-                    # The landing PR opened during this landing: no CI of it was read when the merge was asked for.
-                    landing_ci(landing, row, heads.get(row["repo"], ""), progress, beat)
                 merge(landing, row, progress, heads.get(row["repo"], ""))
         elif phase in ("land", "review-landing"):
-            if reviewed:
-                raise LandingError(f"the reviewer approved, but the landing PR isn't open ({phase}: {reason})")
-            review(landing, progress, beat)
-            reviewed = True
+            progress.step("land", POINTERS_BY_HAND, ok=False)
+            raise LandingError(f"not landed: {POINTERS_BY_HAND} ({phase}: {reason})")
         else:
             raise LandingError(f"repos.sh gate stops the landing ({phase}): {reason}")
     raise LandingError(f"not landed after {MAX_ROUNDS} rounds of repos.sh gate")

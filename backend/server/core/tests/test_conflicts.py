@@ -9,10 +9,9 @@ Every path that could start a review, a landing or a Merge is refused while the 
 
 1. Merge (``queue_landing`` through ``landing.refusal``), and the merge check that explains it;
 2. a landing already queued: ``land`` re-checks ``refusal``, and a round whose gate reads ``conflict`` stops it;
-3. the landing's own reviewer (``landing.review`` → ``queue_executor``);
-4. a reviewer run from the issue, and a revision of one (``setup_runs.queue_run``), and one queued before the pause
+3. a reviewer run from the issue, and a revision of one (``setup_runs.queue_run``), and one queued before the pause
    that Dagster starts after it (``run_setup``'s claim);
-5. not an executor run: it is the way out.
+4. not an executor run: it is the way out.
 """
 
 import json
@@ -24,7 +23,7 @@ from django.conf import settings as django_settings
 
 from core import conflicts, landing as landings
 from core.instances import sync_project_instances
-from core.landing import LandingError, LandingRefused, merge_check, queue_landing, refusal
+from core.landing import LandingRefused, merge_check, queue_landing, refusal
 from core.models import Instance, Landing
 from core.serializers import InstanceSerializer
 from core.setup_runs import RunRefused, queue_executor, queue_revision, run_setup
@@ -162,17 +161,12 @@ def test_no_reviewer_starts_while_paused_but_an_executor_does(project, gh):  # n
     review.save()
     Instance.objects.filter(pk=one.pk).update(gate_phase="conflict", gate_reason="conflicts with origin/development in app: a.py")
     one.refresh_from_db()
-    # 4. From the issue, and as a revision of its reviewer run.
+    # 3. From the issue, and as a revision of its reviewer run.
     with pytest.raises(RunRefused, match="paused by a merge conflict: conflicts with origin/development in app: a.py"):
         queue_executor(one, by="s", kind="reviewer")
     with pytest.raises(RunRefused, match="paused by a merge conflict"):
         queue_revision(review, by="s", note="look again")
-    # 3. The landing's own reviewer meets the same refusal.
-    landing = Landing.objects.create(project=project, instance=one, issue_key="DEM-1", worktree_path=one.worktree_path,
-                                     branch=one.branch, status="running", requested_by="s")
-    with pytest.raises(LandingError, match="the reviewer couldn't start: paused by a merge conflict"):
-        landings.review(landing, landings._Progress(landing), lambda: True)
-    # 4b. A reviewer run queued before the pause doesn't start after it: it fails at its claim, with the reason.
+    # 3b. A reviewer run queued before the pause doesn't start after it: it fails at its claim, with the reason.
     Instance.objects.filter(pk=one.pk).update(gate_phase="review", gate_reason="PR open")
     queued = queue_executor(one, by="s", kind="reviewer")
     Instance.objects.filter(pk=one.pk).update(gate_phase="conflict", gate_reason="conflicts with origin/development in app: a.py")
@@ -180,7 +174,7 @@ def test_no_reviewer_starts_while_paused_but_an_executor_does(project, gh):  # n
     queued.refresh_from_db()
     assert queued.status == "failed" and queued.error.startswith("paused by a merge conflict")
     one.refresh_from_db()
-    # 5. The executor is the way out.
+    # 4. The executor is the way out.
     run = queue_executor(one, by="s", note="merge the base and stop at the conflict")
     assert run.kind == "executor" and run.status == "queued"
 

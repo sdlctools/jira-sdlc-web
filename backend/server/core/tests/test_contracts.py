@@ -20,8 +20,8 @@ import pytest
 from django.conf import settings
 
 from core import (conflicts, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
-                  landing, lead_start, machine, merge_screen, qa, resolutions, resources, setup_runs, statuscheck, stories,
-                  version)
+                  landing, lead_start, machine, merge_screen, qa, records, resolutions, resources, setup_runs, statuscheck,
+                  stories, version)
 from core.models import Run
 
 CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
@@ -119,7 +119,7 @@ STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile
                "credentials-missing-profile": "error", "credentials-partial": "error",
                "credentials-owner-mismatch": "error", "credentials-open-profile": "error",
                "credentials-team-file": "error"}
-GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "api-error"}
+GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "review-status", "api-error"}
 # repos-plan (JSW-72): the story's state, then each feature's, in the order plan prints them; error= cases by exit code.
 PLAN = {
     "no-branch": ("collecting", [("XX-41", "ready"), ("XX-42", "blocked"), ("XX-43", "ready"), ("XX-44", "blocked")]),
@@ -175,8 +175,9 @@ EXPECTED = {
     "jsw-api": {"handshake"},
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
-    "reviewer-verdict": {"approved", "changes-requested", "heading", "hyphen", "note-resolution-review",
-                         "note-qa-report"},
+    "reviewer-verdict": {"note-resolution-review", "note-qa-report", "verdict-line"},
+    "record-review": {"approved", "changes-requested", "headless", "kept-over-refresh", "not-the-bot",
+                      "state-disagrees", "unknown-version"},
     "qa-markers": {"note", "passed", "failed", "incomplete", "not-needed", "near-miss-count", "near-miss-no-reason"},
     "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
     "lead-start": {"start", "start-first", "handover-late"},
@@ -445,6 +446,7 @@ def _gh_from(*named: str):
         "pr-view": ("pr", "view", "7", "-R", "acme/app", "--json",
                     "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid"),
         "base-tip": ("api", "repos/acme/app/branches/development", "--jq", ".commit.sha"),
+        "review-status": ("api", "graphql", "-f", f"query={records.status_query('acme/app', SHA)}"),
     }
     answers = {calls[n]: found[n] for n in named if n in calls}
 
@@ -466,6 +468,19 @@ def test_gh_ci_rows(monkeypatch):
     assert rows[0]["link"].endswith("/job/9001")
     checks = landing._checks(None, "acme/app", SHA)
     assert checks["total"] == 2 and checks["counts"]["pending"] == 1 and checks["error"] == ""
+
+
+def test_gh_review_status(monkeypatch):
+    """A head's jsw/review as the app reads it (JSW-87): the viewer and the newest status, its state as GitHub's."""
+    monkeypatch.setattr(landing, "gh", _gh_from("review-status"))
+    viewer, status = records.read_status(None, "acme/app", SHA)
+    assert viewer == "sdlctools-bot"
+    assert status == {"context": "jsw/review", "state": "success", "description": "v1 approved · reviewer · run app:412",
+                      "created": "2026-12-02T00:01:01Z", "creator": "sdlctools-bot"}
+    assert machine.parse_record(status, viewer) == "approved"
+    monkeypatch.setattr(landing, "gh", _gh_from())
+    with pytest.raises(records.RecordUnreadable, match="Not Found"):  # unknown, never "no record"
+        records.read_status(None, "acme/app", SHA)
 
 
 def test_gh_api_error_is_never_no_checks(monkeypatch):
@@ -578,10 +593,24 @@ def test_reviewer_verdict(name):
     if name == "note-qa-report":
         assert case.lines[0].startswith("qa-report=/") and case.lines[0].endswith(f"/{qa.REPORT}")
         return
-    _, outcome, url = setup_runs.review_verdict(Run(pk=-1), case.text)
-    assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
-    if name == "approved":
-        assert url == "https://github.com/acme/app/pull/12"
+    # The verdict line (JSW-87): still written by the skill, read by nothing here; the verdict is the record.
+    assert case.attrs["reads"] == "-" and case.lines[0].startswith("APPROVED — ")
+    assert case.lines[0] != resolutions.REVIEW_LINE and not case.lines[0].startswith("qa-report=")
+    assert not hasattr(setup_runs, "review_verdict") and not hasattr(setup_runs, "VERDICT_RE")
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["record-review"]))
+def test_record_review(name):
+    """Each case of the jsw/review record, through the validity rule the machine applies too (``parse_record``); a
+    case's ``creator`` is ``bot`` (the PAT's account) or another."""
+    case = cases("record-review")[name]
+    status = dict(line.split("=", 1) for line in case.lines)
+    status["creator"] = "acme-bot" if status["creator"] == "bot" else "someone"
+    assert machine.parse_record(status, "acme-bot") == case.attrs["reads"]
+    assert machine.parse_record({**status, "creator": "acme-bot"}, "") == "invalid"  # no viewer read: nothing counts
+    if case.attrs["reads"] != "invalid":
+        kind, ident = machine.record_run(status["description"])
+        assert (kind, ident) in {("app", "412"), ("session", "4f1c2a9e-0b7d-4c3e-9a51-6d2f8e0b1c47")}
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED["qa-markers"]))

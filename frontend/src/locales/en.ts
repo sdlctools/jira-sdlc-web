@@ -183,7 +183,7 @@ const en = {
     scheduled: "Starts after {{when}}",
     outcome: {
       written: "Written", untried: "Written, not tried", skipped: "Skipped", not_written: "Not written",
-      approved: "Approved", changes_requested: "Changes requested", resolved: "Conflict resolved",
+      approved: "Approved", changes_requested: "Changes requested", record_invalid: "Record invalid", resolved: "Conflict resolved",
       not_resolved: "Conflict not resolved", limit_stopped: "Stopped: usage limit", qa_passed: "QA passed",
       qa_failed: "QA failed", qa_incomplete: "QA incomplete", qa_not_needed: "QA not needed",
     },
@@ -1434,7 +1434,7 @@ const en = {
       askButton: "Ask",
       question: "Your question",
       cancelConfirm: "The reviewer stops where it is: a verdict it already posted stays.",
-      verdict: { approved: "Approved", changes_requested: "Changes requested" },
+      verdict: { approved: "Approved", changes_requested: "Changes requested", record_invalid: "Record invalid" },
       live: { queued: "Reviewer queued", running: "Reviewer running" },
     },
     qa: {

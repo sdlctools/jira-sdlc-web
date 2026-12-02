@@ -266,76 +266,21 @@ def test_a_failed_merge_stops_the_landing_with_its_reason(project, gh):  # noqa:
 
 
 @pytest.mark.django_db
-def test_with_member_repos_the_reviewer_lands_them_and_its_landing_pr_merges_last(project, gh, monkeypatch):  # noqa: F811
-    one = _row(project, "DEM-1")
-    web, root = _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws")
-    _prs(gh, "DEM-1", web, root, state="none")
-    state = json.loads((gh / "state.json").read_text())
-    state.update({"o/web#5": "OPEN"})
-    state.pop("o/ws#9", None)
-    (gh / "state.json").write_text(json.dumps(state))
-    _approve(one)
-    waited = []
-
-    def reviewer_lands(run, beat):  # what the reviewer does: repos.sh land opens the landing PR; it approves it
-        waited.append((run.kind, run.note, run.checkout_path))
-        known = json.loads((gh / "state.json").read_text())
-        known["o/ws#9"] = "OPEN"
-        (gh / "state.json").write_text(json.dumps(known))
-        Run.objects.filter(pk=run.pk).update(status="done", outcome="approved", marker="APPROVED — landing ready",
-                                             finished=timezone.now())
-        run.refresh_from_db()
-        return run
-
-    monkeypatch.setattr(landings, "wait_run", reviewer_lands)
-    landing = _land(one)
-    assert landing.status == "done", landing.error
-    assert _merges(gh) == ["5 o/web", "9 o/ws"]  # the member first, then the landing PR
-    assert [s["step"] for s in landing.steps] == ["gate", "merge", "gate", "review", "review", "gate", "merge", "gate",
-                                                  "conflicts"]
-    (kind, note, path), = waited
-    assert kind == "reviewer" and path == one.worktree_path and "the app merges it" in note
-    assert landing.review_run.requested_by == f"landing {landing.pk}"
-    assert {t["repo"] for t in landing.tips} == {".", "web"}
-
-
-@pytest.mark.django_db
-def test_a_reviewer_that_doesnt_approve_the_landing_stops_it(project, gh, monkeypatch):  # noqa: F811
+def test_with_member_repos_the_landing_merges_them_and_stops_at_the_pointers(project, gh):  # noqa: F811
+    """JSW-87: the reviewer no longer lands, and the lander (the plugin's stories-spec step 3b) isn't built: the member
+    PRs merge, then the landing stops at the workspace's pointers, naming the hand route, and runs no reviewer."""
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"), state="none")
-    (gh / "state.json").write_text(json.dumps({"o/web#5": "MERGED"}))  # merged by hand already: phase land
+    (gh / "state.json").write_text(json.dumps({"o/web#5": "OPEN"}))
     _approve(one)
-
-    def rejects(run, beat):
-        Run.objects.filter(pk=run.pk).update(status="done", outcome="changes_requested",
-                                             marker="CHANGES REQUESTED — web isn't on development",
-                                             finished=timezone.now())
-        run.refresh_from_db()
-        return run
-
-    monkeypatch.setattr(landings, "wait_run", rejects)
     landing = _land(one)
-    assert landing.status == "failed" and _merges(gh) == []
-    assert landing.error.endswith("CHANGES REQUESTED — web isn't on development")
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
+    assert landing.error.startswith("not landed: the member PRs are merged; the workspace's member pointers are the "
+                                    "lander's to move") and "(land: " in landing.error
+    assert [s["step"] for s in landing.steps][-1] == "land" and landing.review_run is None
+    assert not Run.objects.filter(kind="reviewer", requested_by=f"landing {landing.pk}").exists()
 
 
-@pytest.mark.django_db
-def test_a_landing_reviewer_stopped_on_the_usage_limit_says_so_and_how_to_go_on(project, gh, monkeypatch):  # noqa: F811
-    one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr("web", 5, slug="o/web"), _pr(".", 9, slug="o/ws"), state="none")
-    (gh / "state.json").write_text(json.dumps({"o/web#5": "MERGED"}))
-    _approve(one)
-
-    def stops(run, beat):  # JSW-47: an interruption, not a verdict
-        Run.objects.filter(pk=run.pk).update(status="failed", outcome="limit_stopped", limit_window="five_hour",
-                                             finished=timezone.now())
-        run.refresh_from_db()
-        return run
-
-    monkeypatch.setattr(landings, "wait_run", stops)
-    landing = _land(one)
-    assert landing.status == "failed" and _merges(gh) == []
-    assert "stopped on the usage limit" in landing.error and "resume it after the reset, then merge again" in landing.error
 
 
 @pytest.mark.django_db
@@ -605,24 +550,6 @@ def test_a_merged_issue_shows_no_behind_its_base(project, gh, staff, git_calls):
                        issue_key="DEM-2", finished=timezone.now())
     assert _poll(staff)["DEM-2"]["behind"] != []
 
-
-@pytest.mark.django_db
-def test_waiting_for_the_reviewer_beats_until_it_ends(project, monkeypatch):
-    one = _row(project, "DEM-1")
-    run = Run.objects.create(project=project, kind="reviewer", status="running", checkout_path=one.worktree_path)
-    monkeypatch.setattr(landings, "WAIT_POLL_S", 0)
-    beats = []
-
-    def beat():  # the run ends after the landing's third beat
-        beats.append(1)
-        if len(beats) == 3:
-            Run.objects.filter(pk=run.pk).update(status="failed", error="exit 1", finished=timezone.now())
-        return True
-
-    assert landings.wait_run(run, beat).status == "failed" and len(beats) == 3
-    Run.objects.filter(pk=run.pk).update(status="running", finished=None)
-    with pytest.raises(landings.LandingError, match="ended elsewhere"):
-        landings.wait_run(run, lambda: False)  # the landing was found lost: it stops waiting
 
 
 @pytest.mark.django_db
