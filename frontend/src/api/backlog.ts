@@ -47,6 +47,16 @@ export type BacklogItem = {
   updated: string;
   /** The epic it is on (JSW-76), or null. */
   epic: EpicRef | null;
+  /** Who added it, as the app knew it from the token (JSW-100). */
+  added_by: AddedBy;
+};
+
+/** `kind`: `staff`, `user` (signed in, not staff), `agent` (its `session`), `run` (a job's manager run), `command`
+ * (`manage.py backlog`), or "" for an item from before JSW-100. */
+export type AddedBy = {
+  kind: "staff" | "user" | "agent" | "run" | "command" | "";
+  session: { id: number; label: string; role: string; name: string; conversation: string | null } | null;
+  run: { id: number; kind: string; job: number | null; node: string | null; issue: string | null; conversation: string | null } | null;
 };
 
 export type ItemBrief = { id: number; title: string; status: BacklogItemStatus };

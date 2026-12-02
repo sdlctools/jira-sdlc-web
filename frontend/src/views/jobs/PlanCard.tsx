@@ -17,10 +17,10 @@ import { applyEdits } from "../../lib/jobs/plan";
 
 type Props = {
   proposed: PlanNode[];
-  /** The user may answer it (a staff session, and an app-driven job). */
+  /** The user may answer it (a staff session; a terminal job's too, JSW-100: its conversation can't). */
   canAnswer: boolean;
-  /** Why it can't be answered here (a terminal job), shown instead of the buttons. */
-  readOnlyNote?: string;
+  /** Shown before the intro: whose plan it is (a terminal job's conversation proposed it). */
+  byline?: string;
   onRun: (edits: PlanEdit[]) => Promise<void>;
   onRevise: (note: string) => Promise<void>;
   testId: string;
@@ -35,7 +35,7 @@ const sizeText = (size: PlanNode["size"]) => (size === null || size === "" ? "" 
  * them and records the plan as run), or sends the plan back to the manager with a note (**Revise with a note**). The
  * card shows the plan as it will run, from the same edits (`lib/jobs/plan.ts`).
  */
-export default function PlanCard({ proposed, canAnswer, readOnlyNote, onRun, onRevise, testId }: Props) {
+export default function PlanCard({ proposed, canAnswer, byline, onRun, onRevise, testId }: Props) {
   const { t } = useTranslation();
   const [edits, setEdits] = useState<PlanEdit[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -69,7 +69,7 @@ export default function PlanCard({ proposed, canAnswer, readOnlyNote, onRun, onR
     <Paper variant="outlined" role="group" aria-labelledby={headingId} data-testid={testId} sx={{ p: 2, borderColor: "warning.main" }}>
       <Stack sx={{ gap: 1.5 }}>
         <Typography id={headingId} variant="subtitle1" component="h3" sx={{ fontWeight: 600 }}>{t("jobs.card.title")}</Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>{readOnlyNote ?? `${t("jobs.card.intro")} ${t("jobs.card.selectHelp")}`}</Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>{[byline, t("jobs.card.intro"), t("jobs.card.selectHelp")].filter(Boolean).join(" ")}</Typography>
         <Stack component="ol" sx={{ gap: 1, m: 0, p: 0, listStyle: "none" }} data-testid={`${testId}-nodes`}>
           {plan.map((node) => {
             const id = `${testId}-node-${node.id}`;

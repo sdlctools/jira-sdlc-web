@@ -61,7 +61,8 @@ const PROJECT = { id: 1, slug: "cta", name: "Chess trainer", jira_key: "CTA", ji
 const item = (id: number, over: Partial<BacklogItem> = {}): BacklogItem => ({
   id, epic: null, project: "cta", title: `Finding ${id}`, what: "", why: "", urgency: "soon", impact: "medium", source: "session",
   by: "session 4", added_by_user: "", run: null, refs: [], status: "triaged", merged_into: null, request: null,
-  issue_keys: [], issues: [], reject_reason: "", created: `2026-11-2${id}T10:00:00Z`, updated: "2026-11-28T10:00:00Z", ...over,
+  issue_keys: [], issues: [], reject_reason: "", created: `2026-11-2${id}T10:00:00Z`, updated: "2026-11-28T10:00:00Z",
+  added_by: { kind: "command", session: null, run: null }, ...over,
 });
 const ITEMS = [
   item(1, { title: "Lost runs block the queue", urgency: "now", impact: "high" }),
