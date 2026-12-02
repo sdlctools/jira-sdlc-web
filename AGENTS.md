@@ -89,7 +89,7 @@ human's **Plan it** on the tab. **The output is a contract** (sessions parse it;
 - an item (`add`, `show`, `edit`, `triage`, `merge`, `reject`, `reopen`): `id, project, title, what, why, urgency,
   impact, source, by, added_by_user, run, refs, status, merged_into, request, issue_keys, issues, reject_reason,
   idea, created, updated, epic, added_by, merged_into_item, merged_items, requests, history`; `added_by` (JSW-100) is
-  `{kind, session, run}`: `kind` `staff`, `user`, `agent`, `run`, `command` (this command: its `--by` is what it was
+  `{kind, session, run}`: `kind` `staff`, `agent`, `run`, `command` (this command: its `--by` is what it was
   told) or "" (from before), `session` `{id, label, role, name, conversation}` or null, `run` `{id, kind, job, node,
   issue, conversation}` or null; `issues` is `[{key, summary, status, known, story}]`,
   the planned issues as the Jira read model has them now (`story`: a story, a Jira Story with sub-tasks, under an Epic or not (JSW-75), its page `/stories/<KEY>`, JSW-73); `history` is `[{id, type, payload, created}]`, its events.

@@ -905,7 +905,7 @@ const he: typeof en = {
     clearSearch: "ניקוי החיפוש",
     any: "הכול",
     signIn: "התחברו כצוות כדי למיין, למזג, לדחות, לפתוח מחדש ולתכנן.",
-    signInAdd: "התחברו כדי להוסיף פריט.",
+    signInAdd: "התחברו כצוות כדי להוסיף פריט.",
     close: "סגירה",
     itemPanel: "פריט בקלוג",
     requestPanel: "בקשת בקלוג",

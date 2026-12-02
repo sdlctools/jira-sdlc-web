@@ -528,7 +528,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   invocation, or a prompt job's instruction: slice 2), `continue` (one manager conversation, the first step's session, resumed step by step), or `terminal`
   (the user's own conversation, the lead since starting a job is `plan`, runs the skill and drives the same job
   through its jsw session; the app runs the agents and keeps the record; the plan it proposed is run or revised by
-  the user on the plan card, never by it, JSW-100; **Take over**, once that conversation has gone quiet, resumes its session headless, where it
+  the user on the plan card, never from that conversation, whatever session it holds and after a Take over too, JSW-100; **Take over**, once that conversation has gone quiet, resumes its session headless, where it
   ran, as `continue`).
 - **The step mover** (`jobs.advance`): reads the row and its runs and queues what is due, under the job's row lock;
   called when a job's run ends (`setup_runs` → `jobs.run_ended`), on each write, and on the liveness sweep's minute

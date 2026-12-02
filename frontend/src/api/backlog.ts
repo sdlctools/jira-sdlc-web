@@ -51,10 +51,10 @@ export type BacklogItem = {
   added_by: AddedBy;
 };
 
-/** `kind`: `staff`, `user` (signed in, not staff), `agent` (its `session`), `run` (a job's manager run), `command`
+/** `kind`: `staff`, `agent` (its `session`), `run` (a job's manager run), `command`
  * (`manage.py backlog`), or "" for an item from before JSW-100. */
 export type AddedBy = {
-  kind: "staff" | "user" | "agent" | "run" | "command" | "";
+  kind: "staff" | "agent" | "run" | "command" | "";
   session: { id: number; label: string; role: string; name: string; conversation: string | null } | null;
   run: { id: number; kind: string; job: number | null; node: string | null; issue: string | null; conversation: string | null } | null;
 };

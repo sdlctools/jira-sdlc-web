@@ -916,7 +916,7 @@ const en = {
     clearSearch: "Clear the search",
     any: "Any",
     signIn: "Sign in as staff to triage, merge, reject, reopen and plan.",
-    signInAdd: "Sign in to add an item.",
+    signInAdd: "Sign in as staff to add an item.",
     close: "Close",
     itemPanel: "Backlog item",
     requestPanel: "Backlog request",
