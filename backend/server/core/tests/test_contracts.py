@@ -20,7 +20,8 @@ import pytest
 from django.conf import settings
 
 from core import (conflicts, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
-                  landing, lead_start, merge_screen, qa, resolutions, resources, setup_runs, statuscheck, stories, version)
+                  landing, lead_start, machine, merge_screen, qa, resolutions, resources, setup_runs, statuscheck, stories,
+                  version)
 from core.models import Run
 
 CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
@@ -134,9 +135,40 @@ PLAN = {
 LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
+# The story machine (JSW-86): repos.sh next — (kind, state, action, who, exit), error= cases by their exit code.
+NEXT = {
+    "single-in-review": ("single", "in-review", "review", "model", 0),
+    "single-approved": ("single", "approved", "merge", "user", 0),
+    "landing": ("single", "landing", "land", "script", 0),
+    "merged": ("single", "merged", "-", "-", 0),
+    "feature-ready": ("feature", "ready", "cut", "script", 0),
+    "feature-blocked": ("feature", "blocked", "-", "-", 3),
+    "conflict": ("feature", "conflict", "resolve", "model", 0),
+    "stopped": ("single", "stopped", "decide", "user", 5),
+    "unknown": ("single", "unknown", "retry", "-", 4),
+    "story-collecting": ("story", "collecting", "-", "-", 0),
+    "story-approved": ("story", "approved", "merge", "user", 0),
+    "not-an-issue": ("error", 1),
+}
+# repos.sh story — the story's state, then each feature's (key, kind, state), in the order it prints them.
+STORY = {
+    "collecting": ("collecting", [("XX-41", "feature", "merged"), ("XX-42", "feature", "ready"),
+                                  ("XX-43", "feature", "in-review"), ("XX-44", "feature", "blocked")]),
+    "waiting": ("collecting", [("XX-41", "feature", "merged"), ("XX-42", "feature", "stopped"),
+                               ("XX-43", "feature", "merged"), ("XX-44", "feature", "blocked")]),
+    "refresh-feature": ("collecting", [("XX-41", "feature", "merged"), ("XX-43", "feature", "merged"),
+                                       ("XX-45", "refresh", "conflict")]),
+    "failed": ("failed", [("XX-41", "feature", "merged"), ("XX-43", "feature", "merged"), ("XX-45", "refresh", "merged")]),
+    "qa-passed": ("in-review", [("XX-41", "feature", "merged"), ("XX-43", "feature", "merged"),
+                                ("XX-45", "refresh", "merged"), ("XX-46", "fixes", "merged")]),
+    "unknown": ("unknown", [("XX-41", "feature", "merged"), ("XX-42", "feature", "ready"),
+                            ("XX-43", "feature", "unknown"), ("XX-44", "feature", "blocked")]),
+    "not-a-story": ("error", 1),
+}
 EXPECTED = {
     "repos-gate": set(GATE), "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "repos-plan": set(PLAN),
+    "repos-next": set(NEXT), "repos-story": set(STORY),
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
@@ -229,6 +261,61 @@ def test_repos_remove_check(name):
     case = cases("repos-remove-check")[name]
     assert instance_ops.unsafe_rows(case.stdout) == REMOVE[name]
     assert (case.code == 0) == (name == "safe") and f"safe={'yes' if name == 'safe' else 'no'}" in case.lines
+
+
+@pytest.mark.parametrize("name", NEXT)
+def test_repos_next(name):
+    case = cases("repos-next")[name]
+    got = machine.parse_next(case.stdout)
+    want = NEXT[name]
+    if want[0] == "error":
+        assert case.code == want[1] and got["error"] and not got["state"] and not got["repos"]
+        return
+    kind, state, action, who, code = want
+    assert case.code == code and got["error"] == ""
+    assert (got["kind"], got["state"], got["action"], got["who"]) == (kind, state, action, who)
+    assert got["state"] in machine.BRANCH_STATES | machine.STORY_STATES
+    assert got["action"] in machine.ACTIONS and got["who"] in machine.WHO and got["reason"]
+    assert got["repos"] and got["repos"][0]["repo"] == "." and all(r["state"] for r in got["repos"])
+    if name == "feature-blocked":
+        assert got["blocked_by"] == ["XX-42", "XX-43"] and got["branch"] == "feature/XX-44-the-last"
+    if name == "conflict":
+        assert got["from"] == "in-review" and got["behind"] == "yes"
+    if name == "stopped":
+        assert got["code"] == "half-merged" and [r["state"] for r in got["repos"]] == ["none", "MERGED", "OPEN"]
+    if name == "merged":
+        assert got["notice"] == "ready-for-done" and got["repos"][1] == {
+            "repo": "app", "slug": "acme/app", "pr": 11, "state": "MERGED", "base": "development",
+            "head": "0123456789ab", "review": "success", "ci": "-"}
+    if name == "unknown":
+        assert got["repos"][1]["state"] == "error" and got["repos"][1]["pr"] is None
+
+
+@pytest.mark.parametrize("name", STORY)
+def test_repos_story(name):
+    case = cases("repos-story")[name]
+    got = machine.parse_story(case.stdout)
+    want = STORY[name]
+    if want[0] == "error":
+        assert case.code == want[1] and got["error"] and not got["features"]
+        return
+    state, features = want
+    assert case.code == (4 if name == "unknown" else 0) and got["error"] == ""
+    assert got["story"] == "XX-40" and got["branch"] == "feature/XX-40-the-story" and got["state"] == state
+    assert [(f["key"], f["kind"], f["state"]) for f in got["features"]] == features
+    assert all(f["kind"] in machine.FEATURE_KINDS and f["reason"] for f in got["features"])
+    assert got["findings"] == len(got["open_findings"])
+    if name == "collecting":
+        assert got["open_findings"] == [{"id": "10231", "first": "Finding: the settings page shows no hint for an empty list"}]
+        assert got["features"][3]["by"] == ["XX-42", "XX-43"] and (got["round"], got["rounds"]) == (0, 3)
+    if name == "waiting":
+        assert got["waiting"] == [{"key": "XX-42", "reason": "Done in Jira, nothing merged"},
+                                  {"key": "XX-44", "reason": "depends on XX-50, which is not in the story"}]
+        assert got["features"][1]["code"] == "done-not-merged" and got["features"][3]["by"] == ["XX-50"]
+    if name == "failed":
+        assert (got["action"], got["who"], got["qa"], got["round"]) == ("confirm-fixes", "user", "required", 1)
+    if name == "qa-passed":
+        assert got["round"] == 2 and got["findings"] == 0
 
 
 @pytest.mark.parametrize("name", PLAN)
