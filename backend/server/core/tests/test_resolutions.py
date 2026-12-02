@@ -372,6 +372,90 @@ def test_a_push_not_fetched_yet_is_refused_at_merge_with_the_pr_s_head_on_github
     assert not Landing.objects.exists()
 
 
+@pytest.mark.django_db
+def test_a_root_tip_land_check_cant_tell_about_yet_is_said_so_not_taken_as_moved(project, gh):  # noqa: F811
+    """JSW-102: the two approval checks that use covered_head (the PR's head on GitHub, heads_refusal; the fetched tip,
+    moved_since) read land --check's unknown as "can't tell yet": not covered, and not "moved, re-run the reviewer"."""
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    lander = _a_push(one)  # stands for the lander's commit on the approved tip
+    (gh / f"check-unknown-{lander}").write_text("99")
+    _view_head(gh, lander)  # on GitHub, not fetched here yet
+    with pytest.raises(LandingRefused, match=rf"^can't tell yet whether the root's new tip is the lander's commit on the "
+                                             rf"approved one: o/app#11 {tip[:12]}→{lander[:12]} \(web {lander[:12]}: "):
+        queue_landing(one, by="s")
+    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)  # fetched
+    assert refusal(one).startswith(f"can't tell yet whether the root's new tip is the lander's commit on the approved "
+                                   f"one: {tip[:7]}→{lander[:7]} (")
+    # A caller that doesn't ask for the unknowns gets the safe reading: moved, never "not moved".
+    assert landings.moved_since(review, one) == [f"the root {tip[:7]}→{lander[:7]}"]
+    (gh / f"check-unknown-{lander}").unlink()  # it answers: not a lander commit
+    assert refusal(one).startswith(f"the branch moved since the approval (reviewer run {review.pk}): the root ")
+    (gh / f"covers-{lander}").write_text(tip)  # it answers: a lander commit on the approved tip
+    assert refusal(one) == ""
+    assert not Landing.objects.exists()
+
+
+class _Steps:
+    def __init__(self):
+        self.steps = []
+
+    def step(self, step, detail, ok=True):
+        self.steps.append((step, ok, detail))
+
+
+@pytest.mark.django_db
+def test_a_landing_reads_an_unknown_check_of_the_root_tip_again_before_it_refuses(project, gh, settings):  # noqa: F811
+    """JSW-102 revision 1: a landing that starts with the root already past the approval (queued again right after a
+    lander whose check hadn't answered) reads land --check's unknown again for a while, as the landing PR's head is:
+    covered once it answers; past the bound, the refusal says what to do."""
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    lander = _a_push(one)
+    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)
+    (gh / f"covers-{lander}").write_text(tip)
+    (gh / f"check-unknown-{lander}").write_text("2")
+    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 60, 0
+    progress = _Steps()
+    assert landings.refusal_waiting(one, progress, lambda: True) == ""
+    assert [(step, ok) for step, ok, _ in progress.steps] == [("check", True), ("check", True)]
+    assert progress.steps[-1][2].endswith("answered")
+    (gh / f"check-unknown-{lander}").write_text("99")
+    settings.JSW_LANDING_CHECK_WAIT_S = 0
+    reason = landings.refusal_waiting(one, _Steps(), lambda: True)
+    assert reason.startswith("can't tell yet whether the root's new tip") and "re-run the reviewer" in reason
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("unknown, where", [("2", "start"), ("1 2", "review")])
+def test_a_landing_waits_out_an_unknown_check_of_the_root_tip_and_merges(project, gh, settings, unknown, where):  # noqa: F811
+    """JSW-102 revision 2: land() itself reads an unknown land --check on the root's tip again, at its start and before
+    it merges in the review phase (refusal_waiting): it lands once the check answers. Without the bounded retry it
+    would stop at once with "can't tell yet"."""
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    lander = _a_push(one)  # the lander's commit on the approved tip, fetched here
+    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)
+    (gh / f"covers-{lander}").write_text(tip)
+    landing = queue_landing(one, by="s")
+    (gh / f"check-unknown-{lander}").write_text(unknown)  # "1 2": the start's read answers, the review phase's don't
+    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 60, 0
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["11 o/app"]
+    steps = [s["step"] for s in landing.steps]
+    checks = [i for i, step in enumerate(steps) if step == "check"]
+    assert len(checks) == 2 and all(landing.steps[i]["ok"] for i in checks)
+    if where == "start":
+        assert checks == [0, 1] and steps[2] == "gate"
+    else:
+        assert steps[0] == "gate" and checks[0] > 0 and steps[checks[1] + 1] == "merge"
+
+
 def merge_check_refusal(one):
     return landings.merge_check(Instance.objects.get(pk=one.pk))["refusal"]
 

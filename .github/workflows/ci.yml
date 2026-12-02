@@ -35,7 +35,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: 6e2a912ecf5eb083883c6c6829c1af7174faa4e4  # JSW-101: jsw job report - and --propose - (the manager hands its plan and report on stdin), job wipe, --url refused with JSW_TOKEN, §14 on stdin-only file operands (the plugin PR's head: it merges first, with a merge commit, so this commit is on development)
+  JSW_PLUGIN_REF: 4ab29bd296bbe0a3ab4b16c83ce3438d5c5fcc67  # JSW-102: land --check reads each pointer's PR by number, unknown on a partial answer or a failed fetch, never "contains" without git's proof, its check-unknown case (the plugin PR's head: it merges first, with a merge commit, so this commit is on development)
 
 jobs:
   backend:

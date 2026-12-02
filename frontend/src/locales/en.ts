@@ -1520,7 +1520,7 @@ const en = {
       failed: "The landing stopped",
       merged: "Merged:",
       stepFailed: "failed",
-      step: { gate: "repos.sh gate", merge: "merge", review: "reviewer", tip: "base tip", conflicts: "conflict check", paused: "paused", resume: "resume" },
+      step: { gate: "repos.sh gate", merge: "merge", review: "reviewer", land: "repos.sh land", ci: "CI checks", check: "land --check", comment: "PR comment", tip: "base tip", conflicts: "conflict check", paused: "paused", resume: "resume" },
       state: { queued: "Landing queued", running: "Landing", done: "Landed", failed: "Landing failed", cancelled: "Landing cancelled", paused: "Landing paused", resumed: "Landing resumed" },
       pausedTitle: "Why it waits",
       resumes: "Carries on landing {{id}}, which paused on a merge conflict.",
