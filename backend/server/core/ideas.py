@@ -223,10 +223,12 @@ def set_status(idea: Idea, status, *, by: str, reason=None) -> Idea:
     return idea
 
 
-def promote(idea: Idea, items, *, by: str, source: str = "human", user=None) -> tuple[Idea, list[BacklogItem]]:
+def promote(idea: Idea, items, *, by: str, source: str = "human", user=None,
+            added: dict | None = None) -> tuple[Idea, list[BacklogItem]]:
     """Backlog items made from the idea (``items``: one at least, each ``{title, what?, why?, urgency?, impact?}``),
     new, ``source`` the promoter's, refs ``idea:<id>`` and the idea's own, ``idea`` set; the idea ``promoted``. A
-    dropped idea is refused; a promoted one may promote more. All of them or none."""
+    dropped idea is refused; a promoted one may promote more. All of them or none. ``added``: who promotes it
+    (``core.backlog.adder``; none: the command line)."""
     by = _by(by)
     source = _source(source)
     if not isinstance(items, list) or not items:
@@ -243,7 +245,7 @@ def promote(idea: Idea, items, *, by: str, source: str = "human", user=None) -> 
             fields = {k: data[k] for k in ITEM_KEYS if k in data}
             try:
                 made.append(backlog.add(idea.project, {**fields, "source": source, "refs": refs}, by=by, user=user,
-                                        idea=idea))
+                                        idea=idea, added=added))
             except BacklogRefused as exc:
                 raise IdeaRefused(f"item {n}: {exc}", exc.status) from None
         if epic := epics.epic_key_of(idea.project_id, "idea", idea.pk):  # JSW-76: the items are on the idea's epic

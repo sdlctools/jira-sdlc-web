@@ -283,7 +283,7 @@ class Command(BaseCommand):
         if verb == "show":
             return backlog.item_payload(_item(options["id"]), detail=True)
         if verb == "edit":
-            item = backlog.edit(_item(options["id"]), _fields(options), by=options["by"], staff=True)
+            item = backlog.edit(_item(options["id"]), _fields(options), by=options["by"])
             return backlog.item_payload(item, detail=True)
         if verb == "triage":
             return backlog.item_payload(backlog.triage(_item(options["id"]), by=options["by"]), detail=True)

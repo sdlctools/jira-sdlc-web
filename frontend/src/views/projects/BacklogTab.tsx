@@ -41,8 +41,6 @@ export default function BacklogTab({ slug }: { slug: string }) {
   const { t, i18n } = useTranslation();
   const session = useAuth().session;
   const staff = session?.is_staff === true;
-  const signedIn = session?.authenticated === true;
-  const username = session?.username ?? "";
   const [params, setParams] = useSearchParams();
   const [filters, setFilters] = useState<ItemFilters>({});
   const [version, setVersion] = useState(0);
@@ -87,7 +85,7 @@ export default function BacklogTab({ slug }: { slug: string }) {
     { id: "age", header: t("backlog.fields.created"), sortable: true, firstDirection: "desc", sortValue: (req) => req.created, dir: "ltr", render: (req) => age(req.created) },
   ];
   const panel = itemId !== null
-    ? <BacklogItemPanel key={`item-${itemId}`} slug={slug} id={itemId} items={items} staff={staff} username={username} onChanged={reload}
+    ? <BacklogItemPanel key={`item-${itemId}`} slug={slug} id={itemId} items={items} staff={staff} onChanged={reload}
         onOpenItem={(id) => open("item", id)} onOpenRequest={(id) => open("request", id)} onClose={() => open(null)} />
     : requestId !== null
       ? <BacklogRequestPanel key={`request-${requestId}`} slug={slug} id={requestId} items={items} staff={staff} onChanged={reload}
@@ -134,7 +132,7 @@ export default function BacklogTab({ slug }: { slug: string }) {
           toolbar={
             <Stack sx={{ gap: 1 }}>
               <ActionBar testId="backlog-actions" ariaLabel={t("backlog.actionsLabel")}>
-                <Button size="small" variant="outlined" startIcon={<AddRoundedIcon />} onClick={() => setAdding(true)} disabled={!signedIn} data-testid="backlog-add">
+                <Button size="small" variant="outlined" startIcon={<AddRoundedIcon />} onClick={() => setAdding(true)} disabled={!staff} data-testid="backlog-add">
                   {t("backlog.actions.add")}
                 </Button>
               </ActionBar>

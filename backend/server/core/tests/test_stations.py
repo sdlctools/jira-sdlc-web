@@ -174,26 +174,30 @@ def test_a_station_has_no_lane_and_is_never_the_lead(staff):  # noqa: F811
     with pytest.raises(agents.AgentRefused, match="a station has no lane"):
         agents.create({"role": "station", "lane": ["APP-1"]}, user=admin())
     token, session = station_token()
-    assert session.scopes == ["read", "sync"] and session.lane == [] and session.label == "station-1"
+    assert session.scopes == ["read"] and session.lane == [] and session.label == "station-1"
     r = off(token).post("/api/v1/agent/lead/", {}, format="json")
     assert (r.status_code, r.json()) == (403, {"error": "station-1 can't change settings: that is the user's"})
     r = off(token).put("/api/v1/agent/lead/away/", {"on": True}, format="json")
     assert r.status_code == 403 and agents.live_lead() is None
-    assert refusal(Actor("agent", None, session), "plan") == "station-1 is a station: it reads (read, sync), never plan"
+    assert refusal(Actor("agent", None, session), "plan") == "station-1 is a station: it reads (read), never plan"
+    # JSW-100: read only; sync (a statuscheck, a refresh queued) and backlog are never a station's.
+    for scope in ("sync", "backlog"):
+        with pytest.raises(agents.AgentRefused, match=f"a station reads: read only, never {scope}"):
+            agents.create({"role": "station", "scopes": ["read", scope]}, user=admin())
     # The page creates one as any other role.
     r = staff.post("/api/v1/agent/sessions/", {"role": "station", "label": "hub-read"}, format="json")
-    assert r.status_code == 201 and r.json()["session"]["scopes"] == ["read", "sync"]
+    assert r.status_code == 201 and r.json()["session"]["scopes"] == ["read"]
 
 
 @pytest.mark.django_db
-def test_a_station_session_is_refused_every_scope_but_read_and_sync_even_if_its_row_says_otherwise():
+def test_a_station_session_is_refused_every_scope_but_read_even_if_its_row_says_otherwise():
     _, session = station_token()
     AgentSession.objects.filter(pk=session.pk).update(scopes=list(SCOPES))  # a row tampered with
     session.refresh_from_db()
     actor = Actor("agent", None, session)
     for scope in SCOPES:
         allowed = refusal(actor, scope, "APP-1") == ""
-        assert allowed == (scope in ("read", "sync")), scope
+        assert allowed == (scope == "read"), scope
     for scope in (*GRANTED, *USER_ONLY):
         assert refusal(actor, scope, "APP-1") != "", scope
 
@@ -384,11 +388,13 @@ def test_adding_refuses_a_bad_name_kind_url_or_code_and_a_code_that_isnt_a_stati
 
 @pytest.mark.django_db
 def test_agents_cant_change_stations_and_a_check_needs_sync(staff, station_app):  # noqa: F811
+    from core.tests.test_agents import token_for
+
     _, code = station_code()
     staff.post("/api/v1/stations/", {"name": "pc2", "url": f"http://{LAN}:8590", "code": code}, format="json")
     station = Station.objects.get()
     reader, _ = station_token(label="reader", scopes=["read"])
-    syncer, _ = station_token(label="syncer")
+    syncer, _ = token_for(scopes=("read", "sync"), label="syncer")  # a manager: a station never syncs (JSW-100)
     api = APIClient(HTTP_AUTHORIZATION=f"Bearer {reader}")
     assert api.post("/api/v1/stations/", {"name": "x"}, format="json").status_code == 403
     assert api.delete(f"/api/v1/stations/{station.pk}/").status_code == 403
@@ -511,3 +517,25 @@ def test_an_instance_without_its_home_is_refused_never_the_main_apps_folder(sett
     assert AgentSession.objects.get(pk=session.pk).exchanged_at is None and station_app.calls == []
     assert not (Path(os.environ["XDG_CONFIG_HOME"]) / "jira-sdlc" / "stations").exists()
     assert not Station.objects.exists()
+
+
+@pytest.mark.django_db
+def test_the_migration_takes_sync_from_live_stations_and_gives_live_leads_backlog():
+    """JSW-100: rows from before keep what they were made with; the migration brings the live ones to the new rules."""
+    from importlib import import_module
+
+    from django.apps import apps
+
+    rights = import_module("core.migrations.0051_backlog_added_by_station_read_lead_backlog").rights
+    _, station = station_token(label="old-station")
+    _, gone = station_token(label="gone-station")
+    old = ["read", "run", "answer", "sync", "command", "plan", "merge"]
+    lead, _ = agents.create_lead({"label": "old-lead", "without_brief": True}, user=admin())
+    manager, _ = agents.create({"role": "manager", "scopes": ["read", "sync"]}, user=admin())
+    AgentSession.objects.filter(pk__in=(station.pk, gone.pk)).update(scopes=["read", "sync"])
+    AgentSession.objects.filter(pk=gone.pk).update(revoked_at=timezone.now())
+    AgentSession.objects.filter(pk=lead.pk).update(scopes=old)
+    rights(apps, None)
+    scopes = dict(AgentSession.objects.values_list("label", "scopes"))
+    assert scopes["old-station"] == ["read"] and scopes["gone-station"] == ["read", "sync"]
+    assert scopes["old-lead"] == [*old, "backlog"] and scopes[manager.label] == ["read", "sync"]

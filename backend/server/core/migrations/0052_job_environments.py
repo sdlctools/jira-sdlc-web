@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0050_landing_review_run_removed'),
+        ('core', '0051_backlog_added_by_station_read_lead_backlog'),
     ]
 
     operations = [

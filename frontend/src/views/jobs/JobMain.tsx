@@ -258,8 +258,8 @@ export default function JobMain() {
           <PlanCard
             key={job.id}
             proposed={job.plan_proposed}
-            canAnswer={staff && !terminal}
-            readOnlyNote={terminal ? t("jobs.card.terminal") : undefined}
+            canAnswer={staff}
+            byline={terminal ? t("jobs.card.terminal", { driver: job.driver ?? "—" }) : undefined}
             onRun={async (edits) => { setJob(await runPlan(id, edits)); snackbar.show({ message: t("jobs.card.ran"), severity: "success", testId: "job-ran" }); }}
             onRevise={async (note) => { setJob(await revisePlan(id, note)); snackbar.show({ message: t("jobs.card.revised"), severity: "success", testId: "job-revised" }); }}
             testId="job-plan-card"

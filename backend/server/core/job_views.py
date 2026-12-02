@@ -4,22 +4,22 @@ tab, the job page and ``jsw job`` call.
 | endpoint | who | what |
 | -- | -- | -- |
 | ``GET projects/<slug>/jobs/`` | anyone | ``{jobs}``: the project's jobs, newest first |
-| ``POST projects/<slug>/jobs/`` ``{kind | prompt, args?, title?, drive?, team?, cwd?, environment?, tools?}`` | staff, an agent with ``run`` (``terminal``: an agent session bound to its conversation, which drives it) | a new job: 201. ``kind``: a kind's name or id, its defaults for what the body leaves out; ``prompt``: the instruction. ``skill`` is refused (JSW-63). ``environment`` (JSW-101): ``main``, ``worktree`` or ``instance`` (the kind's default); ``tools``: the extended boxes, ``shell``, ``web``, ``write``, a dedicated environment's only |
+| ``POST projects/<slug>/jobs/`` ``{kind | prompt, args?, title?, drive?, team?, cwd?, environment?, tools?}`` | staff, the lead (``plan``, JSW-100) (``terminal``: the lead, bound to its conversation, which drives it) | a new job: 201. ``kind``: a kind's name or id, its defaults for what the body leaves out; ``prompt``: the instruction. ``skill`` is refused (JSW-63). ``environment`` (JSW-101): ``main``, ``worktree`` or ``instance`` (the kind's default); ``tools``: the extended boxes, ``shell``, ``web``, ``write``, a dedicated environment's only |
 | ``GET jobs/?state=plan_ready`` | anyone | ``{jobs}``: every project's jobs in those states (a comma list; none: every job), with ``project_name``: the Jobs section, Active, the Waiting list's plan cards |
 | ``GET jobs/kinds/`` | anyone | ``{kinds, seats, agent_roles, drives, environments, tools, contract}``: every kind with its card and its skill's check, read now |
 | ``POST jobs/kinds/`` ``{skill, name?, title?, purpose?, manager_seat?, agent_role?, team?, drive?, args?, environment?}`` | staff, an agent with ``settings`` | add a kind: 201; its skill must be found (its name, title and purpose default to its frontmatter's) |
-| ``POST jobs/kinds/check/`` ``{skill, project?}`` | anyone signed in | the check of one reference, nothing written (Add kind's preview) |
+| ``POST jobs/kinds/check/`` ``{skill, project?}`` | staff, an agent with ``settings`` (JSW-100: it reads any path it is given) | the check of one reference, nothing written (Add kind's preview) |
 | ``GET``, ``PATCH``, ``DELETE jobs/kinds/<id>/`` | anyone; staff, an agent with ``settings`` | a kind; edit it; remove it (204: its jobs stay, their ``kind`` nulled) |
 | ``GET jobs/<id>/`` | anyone | the job in full (``core.jobs.detail``) |
 | ``POST jobs/<id>/plan/`` ``{nodes}`` | the job's plan step (its manager run's token), a terminal job's driver, staff | propose the plan → ``plan_ready`` |
-| ``POST jobs/<id>/plan/run/`` ``{edits?}`` | staff, the lead; a terminal job's driver | the plan card's Run: the plan as run, with the edits → ``running`` |
+| ``POST jobs/<id>/plan/run/`` ``{edits?}`` | staff, the lead; never the job's own conversation (JSW-100, ``jobs._proposer``: the one that proposed it, whatever its session row or the drive) | the plan card's Run: the plan as run, with the edits → ``running`` |
 | ``POST jobs/<id>/plan/revise/`` ``{note}`` | as Run | Revise with a note → ``planning`` |
 | ``POST jobs/<id>/agents/`` ``{node, brief?}`` | the job's start step, a terminal job's driver, staff | a node's agent: 201, the run |
 | ``POST jobs/<id>/report/`` ``{text, path?}`` | the job's report step, a terminal job's driver, staff | the report, kept by the app (JSW-101); with ``path``, a file in the notes folder, linked and copied |
-| ``POST jobs/<id>/environment/wipe/`` | staff, an agent with ``run``; a terminal job's driver | Wipe an ended job's dedicated environment (JSW-101): its instance torn down, its worktree and branch removed (an instance op ``wipe``) |
-| ``POST jobs/<id>/cancel/``, ``…/retry/`` | staff, an agent with ``run``; a terminal job's driver | cancel the job and its live runs; carry a stopped job on |
+| ``POST jobs/<id>/environment/wipe/`` | staff; the lead only under its away grant's Wipe box or the user's wipe grant (JSW-101: never another agent, never a job's run) | Wipe an ended job's dedicated environment (JSW-101): its instance torn down, its worktree and branch removed (an instance op ``wipe``), refused while it holds uncommitted or unpushed work |
+| ``POST jobs/<id>/cancel/``, ``…/retry/`` | staff, the lead (``plan``, JSW-100), a terminal job's driver only when it is the lead; a job's run's cancel (``runs/<id>/cancel/``) too | cancel the job and its live runs; carry a stopped job on |
 | ``POST jobs/<id>/take-over/`` | staff | the app drives a terminal job on, once its conversation has gone quiet |
-| ``POST jobs/<id>/resume/`` | staff, an agent with ``run``; a terminal job's driver | Resume now on a paused job (JSW-65, ``jobs.resume_job``): the user's word that the usage window is open; its held nodes released, a limit-stopped node's session resumed |
+| ``POST jobs/<id>/resume/`` | as cancel | Resume now on a paused job (JSW-65, ``jobs.resume_job``): the user's word that the usage window is open; its held nodes released, a limit-stopped node's session resumed |
 
 A refusal is ``{"error": reason}``: 400 (the body), 403 (who), 404, 409 (the job's state). Every write is an
 instance's 403 (``{"error", "reason": "instance"}``, JSW-29) unless the job's project is its own: a job runs there.
@@ -50,7 +50,7 @@ class ProjectJobsView(CsrfErrorMixin, APIView):
         return Response(jobs.listing(get_object_or_404(Project, slug=slug)))
 
     def post(self, request, slug):
-        if (denied := actor_allows(request, "run") or object_body_response(request)) is not None:
+        if (denied := actor_allows(request, "plan") or object_body_response(request)) is not None:
             return denied
         project = get_object_or_404(Project, slug=slug)
         jobs.guard(project)  # an instance's 403 (JSW-29): a job runs in the project's checkout
@@ -209,7 +209,7 @@ class JobKindCheckView(CsrfErrorMixin, APIView):
     authentication_classes = AUTH
 
     def post(self, request):
-        if (denied := signed_in(request) or object_body_response(request)) is not None:
+        if (denied := actor_allows(request, "settings") or object_body_response(request)) is not None:
             return denied
         slug = request.data.get("project")
         project = get_object_or_404(Project, slug=slug) if isinstance(slug, str) and slug else None

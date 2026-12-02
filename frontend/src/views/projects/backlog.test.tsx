@@ -61,7 +61,8 @@ const PROJECT = { id: 1, slug: "cta", name: "Chess trainer", jira_key: "CTA", ji
 const item = (id: number, over: Partial<BacklogItem> = {}): BacklogItem => ({
   id, epic: null, project: "cta", title: `Finding ${id}`, what: "", why: "", urgency: "soon", impact: "medium", source: "session",
   by: "session 4", added_by_user: "", run: null, refs: [], status: "triaged", merged_into: null, request: null,
-  issue_keys: [], issues: [], reject_reason: "", created: `2026-11-2${id}T10:00:00Z`, updated: "2026-11-28T10:00:00Z", ...over,
+  issue_keys: [], issues: [], reject_reason: "", created: `2026-11-2${id}T10:00:00Z`, updated: "2026-11-28T10:00:00Z",
+  added_by: { kind: "command", session: null, run: null }, ...over,
 });
 const ITEMS = [
   item(1, { title: "Lost runs block the queue", urgency: "now", impact: "high" }),
@@ -127,8 +128,8 @@ describe("a project's backlog", () => {
     await expectNoAxeViolations(document.documentElement);
   });
 
-  it("lets a signed-in user add an item", async () => {
-    setUp("member");
+  it("lets staff add an item", async () => {
+    setUp("staff");
     vi.mocked(backlogApi.addBacklogItem).mockResolvedValue(detail(item(5, { title: "New one", status: "new" })));
     renderApp("/projects/cta/backlog");
     await userEvent.click(await screen.findByTestId("backlog-add"));
@@ -179,11 +180,12 @@ describe("a project's backlog", () => {
     await waitFor(() => expect(epicsApi.unlinkFromEpic).toHaveBeenCalledWith("CTA-70", "item", 1));
   });
 
-  it("shows a member their own new item as editable, and the triage actions off", async () => {
+  it("gives a member who isn't staff no write, their own new item included (JSW-100)", async () => {
     setUp("member");
     renderApp("/projects/cta/backlog?item=2");
+    expect(await screen.findByTestId("backlog-add")).toBeDisabled();
     const panel = await screen.findByTestId("backlog-item");
-    expect(await within(panel).findByTestId("backlog-item-edit")).toBeEnabled();
+    expect(await within(panel).findByTestId("backlog-item-edit")).toBeDisabled();
     expect(within(panel).getByTestId("backlog-item-triage")).toBeDisabled();
     expect(within(panel).getByTestId("backlog-item-sign-in-hint")).toBeInTheDocument();
   });

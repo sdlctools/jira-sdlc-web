@@ -154,14 +154,16 @@ describe("a job's page", () => {
     await waitFor(() => expect(jobsApi.revisePlan).toHaveBeenCalledWith(4, "Three reviewers."));
   });
 
-  it("a terminal job's plan is shown, answered in its conversation", async () => {
+  it("a terminal job's plan is run here: the conversation that proposed it can't (JSW-100)", async () => {
     setUp();
     vi.mocked(jobsApi.getJob).mockResolvedValue(job({ drive: "terminal", driver: "lead-9" }));
+    vi.mocked(jobsApi.runPlan).mockResolvedValue(job({ drive: "terminal", driver: "lead-9", state: "running" }));
     renderApp("/projects/jsw/jobs/4");
     const card = await screen.findByRole("group", { name: "The plan waits for you" });
-    expect(card).toHaveTextContent("answered in its terminal conversation");
-    expect(within(card).queryByRole("button", { name: "Run" })).toBeNull();
+    expect(card).toHaveTextContent("Proposed in its terminal conversation (lead-9), which can't run or revise its own plan");
     expect(screen.getByTestId("job-terminal")).toHaveTextContent("lead-9");
+    await userEvent.click(within(card).getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(jobsApi.runPlan).toHaveBeenCalledWith(4, []));
   });
 
   it("shows every run in the conversation grid, its cards in place, the nodes' costs, a stop and its Retry", async () => {

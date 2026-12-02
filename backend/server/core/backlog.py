@@ -7,8 +7,8 @@ stored on it (``AGENTS.md``: never model the issue lifecycle again).
 
 **Items** (``BacklogItem``): ``add`` → ``new``; ``triage`` → ``triaged``; ``merge`` (new or triaged, into another item
 of the project that isn't itself, merged or rejected) → ``merged``; ``reject`` (new or triaged, with a reason) →
-``rejected``; ``reopen`` takes merged and rejected back to ``new``. ``edit`` changes a new or triaged item's fields; a
-user who isn't staff edits only the new items they added from the web (``user``).
+``rejected``; ``reopen`` takes merged and rejected back to ``new``. ``edit`` changes a new or triaged item's fields;
+who may is the caller's check (``core.backlog_views``: staff and the lead, JSW-100).
 
 **Requests** (``BacklogRequest``): ``make_request`` takes triaged items (in the order given) into a ``draft`` whose
 text is prefilled from them (``prefill``) → the items are ``in_request``; the request is on the epic its items share,
@@ -179,9 +179,23 @@ def _emit_item(what: str, item: BacklogItem, by: str, **extra) -> None:
     emit(f"backlog_item.{what}", item, {"by": by, "status": item.status, **extra})
 
 
-def add(project: Project, data: dict, *, by: str, user=None, idea=None) -> BacklogItem:
+def adder(actor) -> dict:
+    """Who adds an item, as the app knows it (JSW-100): ``add``'s ``added`` from a request's actor
+    (``core.actors.Actor``), never from the body."""
+    if actor.kind == "agent":
+        return {"added_kind": "agent", "added_session": actor.session}
+    if actor.kind == "run":
+        return {"added_kind": "run", "added_run": actor.run}
+    return {"added_kind": "staff"}
+
+
+COMMAND = {"added_kind": "command"}  # manage.py backlog: its ``by`` is what it was told
+
+
+def add(project: Project, data: dict, *, by: str, user=None, idea=None, added: dict | None = None) -> BacklogItem:
     """A new item: ``title`` (required), ``what``, ``why``, ``urgency``, ``impact``, ``source``, ``refs``, ``run``.
-    ``idea``: the idea it is promoted from (``core.ideas.promote``)."""
+    ``idea``: the idea it is promoted from (``core.ideas.promote``). ``added``: who adds it (``adder``; none: the
+    command line, ``COMMAND``)."""
     if not isinstance(data, dict):
         raise BacklogRefused("body must be an object", 400)
     by = _by(by)
@@ -190,36 +204,20 @@ def add(project: Project, data: dict, *, by: str, user=None, idea=None) -> Backl
     values = _values(project, data, ITEM_FIELDS)
     with transaction.atomic():
         item = BacklogItem.objects.create(project=project, by=by, user=user if user and user.is_authenticated else None,
-                                          idea=idea, **values)
+                                          idea=idea, **(added or COMMAND), **values)
         _emit_item("added", item, by, title=item.title, source=item.source)
     return item
 
 
-def may_edit(item: BacklogItem, user, *, staff: bool) -> str:
-    """Why ``user`` can't edit ``item`` ("" = they can): staff edit any new or triaged item; a signed-in user, only a
-    new one they added from the web."""
-    if item.status not in EDITABLE:
-        return f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is edited"
-    if staff:
-        return ""
-    if user is None or not user.is_authenticated:
-        return "sign in to edit an item"
-    if item.user_id != user.pk:
-        return "only staff edit an item someone else added"
-    if item.status != "new":
-        return "only staff edit an item once it is triaged"
-    return ""
-
-
-def edit(item: BacklogItem, data: dict, *, by: str, user=None, staff: bool = True) -> BacklogItem:
+def edit(item: BacklogItem, data: dict, *, by: str) -> BacklogItem:
     if not isinstance(data, dict):
         raise BacklogRefused("body must be an object", 400)
     by = _by(by)
     values = _values(item.project, data, ITEM_FIELDS)
     with transaction.atomic():
         item = _lock(item)
-        if reason := may_edit(item, user, staff=staff):
-            raise BacklogRefused(reason, 409 if item.status not in EDITABLE else 403)
+        if item.status not in EDITABLE:
+            raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is edited")
         changed = [field for field, value in values.items() if getattr(item, field) != value]
         if not changed:
             return item
@@ -675,6 +673,23 @@ def _epic(project_id: int, kind: str, pk: int) -> dict | None:
     return brief_of(project_id, kind, pk)
 
 
+def added_by(item: BacklogItem) -> dict:
+    """Who added it, as the app knew it (JSW-100): ``kind`` (``staff``, ``agent``, ``run``, ``command``, or
+    "" from before), the agent ``session`` (``{id, label, role, name, conversation}``) or the job's ``run`` (``{id, kind,
+    job, node, issue, conversation}``), each null when it isn't that."""
+    from .agents import name_of
+
+    session, run = item.added_session, item.added_run
+    return {
+        "kind": item.added_kind,
+        "session": {"id": session.pk, "label": session.label, "role": session.role,
+                    "name": name_of(session),
+                    "conversation": session.conversation_id or None} if session is not None else None,
+        "run": {"id": run.pk, "kind": run.kind, "job": run.job_id, "node": run.job_node or None,
+                "issue": run.issue_key or None, "conversation": run.session_id or None} if run is not None else None,
+    }
+
+
 def item_payload(item: BacklogItem, *, detail: bool = False) -> dict:
     out = {
         "id": item.pk, "project": item.project.slug, "title": item.title, "what": item.what, "why": item.why,
@@ -685,6 +700,7 @@ def item_payload(item: BacklogItem, *, detail: bool = False) -> dict:
         "issues": issues(item.project_id, item.issue_keys), "reject_reason": item.reject_reason,
         "idea": item.idea_id, "created": item.created, "updated": item.updated,
         "epic": _epic(item.project_id, "item", item.pk),  # JSW-76
+        "added_by": added_by(item),  # JSW-100
     }
     if detail:
         target = item.merged_into
@@ -743,7 +759,8 @@ def list_items(project: Project, filters: dict | None = None) -> dict:
     several, comma-separated; ``q``: text in the title, what, why or by), and the counts per status. A read: the
     liveness sweep moves a request whose run ended unseen (``advance``)."""
     filters = filters or {}
-    qs = project.backlog_items.select_related("project", "user").order_by("-created", "-pk")
+    qs = project.backlog_items.select_related("project", "user", "added_session__user", "added_run").order_by(
+        "-created", "-pk")
     for field in ("status", "urgency", "impact", "source"):
         values = _multi(filters.get(field))
         allowed = STATUS_ORDER if field == "status" else CHOICES[field]
