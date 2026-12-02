@@ -298,6 +298,38 @@ def fail_copied_live() -> dict[str, int]:
     return done
 
 
+# The lifecycles a Dagster restart would lose (JSW-97): every one above but ``StatusCheck``, whose job kind
+# (``statuscheck``) is safe to interrupt (``pipeline/busy.py``'s ``SAFE_KINDS``).
+RESTART_LOSES = (Run, InstanceOp, SetupAction, Landing, StoryAction)
+
+
+def _work_label(row) -> str:
+    status = "cancelled, stopping" if row.status == "cancelled" else row.status
+    if isinstance(row, Run):
+        return f"run {row.pk} ({' '.join(filter(None, (row.kind, row.issue_key)))}, {status})"
+    if isinstance(row, InstanceOp):
+        return f"instance op {row.pk} ({row.action}, {status})"
+    if isinstance(row, SetupAction):
+        return f"setup action {row.pk} ({row.kind}, {status})"
+    if isinstance(row, Landing):
+        return f"landing {row.pk} ({row.issue_key}, {status})"
+    return f"story action {row.pk} ({row.kind} {row.target}, {status})"
+
+
+def live_work() -> list[tuple[str, int, str]]:
+    """What a Dagster restart would lose of the app's own rows (JSW-97, ``python -m pipeline.busy``): each
+    ``RESTART_LOSES`` row that is queued or running (one the sensor asked Dagster for and its process hasn't claimed
+    yet included), and a cancelled run still stopping (no ``finished``). ``[(model name, pk, label)]``, oldest first
+    within a model. Only reads."""
+    work = []
+    for model in RESTART_LOSES:
+        rows = model.objects.filter(status__in=LIVE)
+        if model is Run:
+            rows |= Run.objects.filter(status="cancelled", finished__isnull=True)
+        work += [(model.__name__, row.pk, _work_label(row)) for row in rows.order_by("pk")]
+    return work
+
+
 def refresh_lost(project: Project, now=None) -> str:
     """Why the instances refresh ``project`` asked for counts as lost ("" while it doesn't, or none waits): the queued
     row's rule, Dagster never ran it within ``QUEUED_LOST_AFTER`` (the sensor launches one per request)."""

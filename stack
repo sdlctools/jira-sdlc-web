@@ -17,7 +17,16 @@
 #   ./stack bootstrap [--instance N]   prepare a checkout: the env file (an instance: also its own
 #                                      venv, the frontend's node_modules and the transcript copies
 #                                      from the main checkout)
-#   ./stack restart <api|dagster|frontend|all> [--instance N]
+#   ./stack restart <api|dagster|frontend|all> [--force] [--instance N]
+#                                      restart dagster (and all) is refused while a restart would kill
+#                                      work (JSW-97, pipeline/busy.py): any Dagster run from the queue
+#                                      on (QUEUED, NOT_STARTED, STARTING, STARTED, CANCELING) whose
+#                                      jsw/kind isn't a safe one (the syncs, liveness, statuscheck, a
+#                                      station's pull), or an app row a run claims (a skill run, an
+#                                      instance op, a setup or story action, a landing) queued or
+#                                      running. It names what runs and exits 3; what runs unreadable
+#                                      (Postgres down) exits 4. Nothing is stopped then; --force goes
+#                                      ahead anyway
 #   ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]
 #
 # A station's LAN bind (JSW-45, the main checkout only, off by default): JSW_LAN_BIND=<one of this
@@ -68,7 +77,7 @@ PYTHON_VERSION=3.14
 HEALTH_PATH=/status/health/
 
 usage() {
-  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all>|logs <api|api-lan|dagster|frontend|postgres>> [--instance N]"
+  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres>> [--instance N]"
 }
 
 svc_port() { case $1 in api | api-lan) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
@@ -392,6 +401,40 @@ fail_dead_runs() {
   fi
 }
 
+# Whether restarting Dagster now would kill work (pipeline/busy.py, JSW-97): the one busy check, run with the env
+# Dagster gets. Its line on stdout; exit 0 idle, 3 busy, 4 unknown (any other exit of the check reads as unknown:
+# never as idle).
+dagster_busy() {
+  local said rc=0
+  mkdir -p "$LOGS"
+  said=$(cd "$ROOT" && env "DAGSTER_HOME=$DAGSTER_HOME_DIR" bash -c 'set -a; . "$0"; set +a; exec "$@"' \
+    "$ENV_FILE" "$PY" -m pipeline.busy 2>>"$LOGS/dagster.log") || rc=$?
+  case $rc in
+    0 | 3 | 4) ;;
+    *) said="unknown: the check exited $rc (see $LOGS/dagster.log)" rc=4 ;;
+  esac
+  echo "$said"
+  return $rc
+}
+
+# restart's guard: a running Dagster is restarted only while dagster_busy reads idle, or with --force. Refused, the
+# verb exits 3 (busy) or 4 (unknown) and stops nothing. The line "  dagster: <busy|unknown|idle>: …" is what the
+# workspace's ./stack update reads.
+guard_dagster() {
+  local force=$1 said rc=0
+  alive dagster || return 0   # not running: nothing to kill
+  said=$(dagster_busy) || rc=$?
+  log "  dagster: $said"
+  [ "$rc" = 0 ] && return 0
+  if [ -n "$force" ]; then log "  dagster: $(warn "restarted anyway") (--force)"; return 0; fi
+  if [ "$rc" = 3 ]; then
+    log "refused: restarting Dagster would kill what runs; wait for it to finish, or --force"
+  else
+    log "refused: what Dagster runs can't be read, so it isn't restarted; --force restarts it anyway"
+  fi
+  return "$rc"
+}
+
 start_svc() {
   local name=$1 port bind; port=$(svc_port "$name") bind=$(svc_bind "$name")
   if alive "$name"; then log "  $name: already running (pid $(pid_of "$name"))"; return 0; fi
@@ -586,14 +629,16 @@ teardown() {
 }
 
 restart() {
-  local which=$1 s
+  local which=$1 force=${2:-} s
   case $which in
     api) if [ -n "$LAN" ] || alive api-lan; then which="api api-lan"; fi ;;  # the LAN listener with the api (JSW-45)
     dagster | frontend) ;;
     all) which=$(services) ;;
-    *) log "usage: ./stack restart <api|dagster|frontend|all> [--instance N]"; return 2 ;;
+    *) log "usage: ./stack restart <api|dagster|frontend|all> [--force] [--instance N]"; return 2 ;;
   esac
   load_env
+  # Before anything stops: restart all is refused whole while Dagster is busy (JSW-97).
+  if [[ " $which " == *" dagster "* ]]; then step "Check what Dagster runs" guard_dagster "$force"; fi
   if [ -n "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then step "Check the LAN bind" check_lan_bind; fi
   # The bind switched off since the start: its listener is stopped, not started again.
   if [ -z "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then stop_service api-lan; which=${which/api-lan/}; fi
@@ -703,12 +748,13 @@ status() {
 main() {
   local verb=${1:-}
   [ $# -gt 0 ] && shift
-  local instance="" has_instance="" infra="" args=()
+  local instance="" has_instance="" infra="" force="" args=()
   while [ $# -gt 0 ]; do
     case $1 in
       --instance) [ $# -ge 2 ] || refuse "--instance needs a number"; instance=$2 has_instance=1; shift 2 ;;
       --instance=*) instance=${1#*=} has_instance=1; shift ;;
       --infra) infra=1; shift ;;
+      --force) force=1; shift ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -723,7 +769,7 @@ main() {
     stop) stop "$infra" ;;
     teardown) teardown ;;
     bootstrap) bootstrap ;;
-    restart) restart "${args[0]:-}" ;;
+    restart) restart "${args[0]:-}" "$force" ;;
     logs) logs "${args[0]:-}" ;;
   esac
 }

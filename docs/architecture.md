@@ -247,7 +247,11 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   Cancelling a run whose worker is gone kills it and finishes it at once. Dagster's own runs left `STARTED` by a stop
   (their worker killed with Dagster's process group) are failed by `./stack` just before it launches Dagster
   (`pipeline/dead_runs.py`, JSW-27), unless their worker still lives, so no one-at-a-time kind (the sweep itself)
-  queues behind one for good. An instance's copied database has the main app's live work failed at its first start,
+  queues behind one for good. Restarting Dagster (`./stack restart dagster|all`, and so the workspace's `./stack update`)
+  is refused while it would kill work (`pipeline/busy.py`, JSW-97, the one busy check): a Dagster run from `QUEUED`
+  to `CANCELING` of any kind but the safe ones (the syncs, `liveness`, `statuscheck`, `station-sync`: redone by their
+  schedule or sensor), or a row `liveness.live_work` names (a skill run, an op, a setup or story action, a landing,
+  queued or running); unreadable reads as unknown and refuses too; `--force` restarts anyway. An instance's copied database has the main app's live work failed at its first start,
   "copied from the main database while live" (`liveness.fail_copied_live`, JSW-27), never found lost later.
   The worker never decides "lost" on its own (JSW-70): a heartbeat, `on_start` or `paused` callback that raises (the
   database restarting) is logged and the process carries on (`worker_proc.run_in_group`); only a falsy heartbeat (the
