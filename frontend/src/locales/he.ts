@@ -1509,7 +1509,7 @@ const he: typeof en = {
       failed: "השילוב נעצר",
       merged: "מוזגו:",
       stepFailed: "נכשל",
-      step: { gate: "בדיקת repos.sh gate", merge: "מיזוג", review: "סוקר", tip: "קצה הבסיס", conflicts: "בדיקת התנגשויות", paused: "הושהה", resume: "המשך" },
+      step: { gate: "בדיקת repos.sh gate", merge: "מיזוג", review: "סוקר", land: "הרצת repos.sh land", ci: "בדיקות CI", check: "בדיקת land --check", comment: "הערה ב-PR", tip: "קצה הבסיס", conflicts: "בדיקת התנגשויות", paused: "הושהה", resume: "המשך" },
       state: { queued: "השילוב בתור", running: "משלב", done: "שולב", failed: "השילוב נכשל", cancelled: "השילוב בוטל", paused: "השילוב מושהה", resumed: "השילוב המשיך" },
       pausedTitle: "למה הוא ממתין",
       resumes: "ממשיך את שילוב {{id}}, שהושהה בגלל התנגשות מיזוג.",

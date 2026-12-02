@@ -386,6 +386,21 @@ def live_landing(project, worktree_path: str) -> Landing | None:
 
 def refusal(instance: Instance) -> str:
     """Why the issue can't be queued for a landing now ("" when it can)."""
+    return refusal_detail(instance)[0]
+
+
+def refusal_detail(instance: Instance) -> tuple[str, bool]:
+    """``refusal``'s reason, and whether it is only that ``land --check`` can't tell yet whether the root's new tip is
+    the lander's commit (JSW-102): a landing reads that again for a while (``until_known``), never takes it as moved."""
+    reason = _refusal(instance)
+    return reason, isinstance(reason, _Unsure)
+
+
+class _Unsure(str):
+    """A refusal that is only an unknown ``land --check`` (``refusal_detail``)."""
+
+
+def _refusal(instance: Instance) -> str:
     from .setup_runs import WORKTREE_KINDS
 
     if instance.retired:  # first: nothing below reads a kept row's (missing) worktree (JSW-26)
@@ -431,22 +446,29 @@ def refusal(instance: Instance) -> str:
         return (f"the branch moved since the approval (reviewer run {review.pk}): {', '.join(moved)}. Re-run the "
                 "reviewer (a conflict-resolving merge gets the resolution review)")
     if unsure:
-        return unsure_refusal(unsure)
+        return _Unsure(unsure_refusal(unsure))
     return ""
+
+
+UNKNOWN_ADVICE = ("If it stays unknown, open the new tip on GitHub: a lander commit (`<KEY>: land <members>`) names "
+                  "each merged member PR, and a commit that doesn't is never covered by the approval, so re-run the "
+                  "reviewer; if GitHub or the fetch is failing, merge again once it answers")
 
 
 def unsure_refusal(unsure: list[str]) -> str:
     """A root tip past the approval that ``land --check`` can't tell yet is a lander commit (JSW-102): not refused as
-    moved (it may well be covered), nor taken as covered. Asked again shortly, GitHub will have caught up."""
+    moved (it may well be covered), nor taken as covered. Asked again shortly, GitHub will have caught up; if it never
+    does, what to look at instead (``UNKNOWN_ADVICE``)."""
     return (f"can't tell yet whether the root's new tip is the lander's commit on the approved one: {', '.join(unsure)}. "
-            "Try again in a minute (repos.sh land --check reads unknown until GitHub has caught up with the merge)")
+            f"Try again in a minute (repos.sh land --check reads unknown until GitHub has caught up with the merge). "
+            f"{UNKNOWN_ADVICE}")
 
 
 def moved_since(review: Run, instance: Instance, unsure: list[str] | None = None) -> list[str]:
     """The repos whose ``origin/<branch>`` tip, as last fetched in the worktree, isn't the one ``review`` ended on:
     ``["<repo> <old>→<new>"]``. Empty for a run from before tips were kept, and for a tip that can't be read now (a
-    branch deleted on its origin once its PR merged). A root tip ``land --check`` can't tell about yet isn't moved: it
-    goes into ``unsure`` (``"<old>→<new> (<why>)"``), when given."""
+    branch deleted on its origin once its PR merged). A root tip ``land --check`` can't tell about yet goes into
+    ``unsure`` (``"<old>→<new> (<why>)"``) when given; without it, it counts as moved, the safe reading."""
     if not review.heads or not instance.branch:
         return []
     now = branch_heads(instance.worktree_path, instance.branch)
@@ -458,9 +480,8 @@ def moved_since(review: Run, instance: Instance, unsure: list[str] | None = None
             covered, why = head_cover(instance, old, now[repo])
             if covered:
                 continue
-            if covered is None:
-                if unsure is not None:
-                    unsure.append(f"{old[:7]}→{now[repo][:7]} ({why})")
+            if covered is None and unsure is not None:
+                unsure.append(f"{old[:7]}→{now[repo][:7]} ({why})")
                 continue
         moved.append(f"{'the root' if repo == '.' else repo} {old[:7]}→{now[repo][:7]}")
     return moved
@@ -735,31 +756,51 @@ def landing_ci(landing: Landing, row: dict, progress: _Progress, beat) -> None:
                         + (f" ({', '.join(declared)} among them)" if declared else ""))
 
 
-def lander_wait(landing: Landing, instance: Instance, root: dict, approved: str, head: str, progress: _Progress,
-                beat) -> tuple[bool | None, str]:
-    """``head_cover`` for the landing PR's head, read again while it is unknown (JSW-102): right after the queue merges
-    the member PRs and lands, GitHub may not have caught up, and ``land --check`` says ``check=unknown`` rather than a
-    verdict. Re-read every ``JSW_LANDING_CHECK_POLL_S`` up to ``JSW_LANDING_CHECK_WAIT_S``, beating meanwhile; a
-    verdict (covered or not) ends the wait at once. None past the bound."""
+def until_known(read, what: str, progress: _Progress, beat):
+    """``read()`` (``(answer, unknown, why)``) again while it is unknown (JSW-102): right after the queue merges the
+    member PRs and lands, GitHub may not have caught up, and ``land --check`` says ``check=unknown`` rather than a
+    verdict. Re-read every ``JSW_LANDING_CHECK_POLL_S`` up to ``JSW_LANDING_CHECK_WAIT_S``, beating meanwhile; an
+    answer ends the wait at once. Its last ``(answer, unknown, why)``: still unknown past the bound."""
     wait_s, poll_s = max(0, settings.JSW_LANDING_CHECK_WAIT_S), max(0, settings.JSW_LANDING_CHECK_POLL_S)
     deadline, waiting = time.monotonic() + wait_s, False
     while True:
-        covered, why = head_cover(instance, approved, head)
-        if covered is not None or time.monotonic() >= deadline:
+        answer, unknown, why = read()
+        if not unknown or time.monotonic() >= deadline:
             if waiting:
-                progress.step("check", f"{root['slug']}#{root['number']}: land --check on {head[:7]} "
-                                       + ("still unknown: " + why if covered is None else "answered"),
-                              ok=covered is not None)
-            return covered, why
+                progress.step("check", f"{what}: " + (f"still unknown: {why}" if unknown else "answered"), ok=not unknown)
+            return answer, unknown, why
         if not waiting:
-            progress.step("check", f"{root['slug']}#{root['number']}: land --check on {head[:7]} reads unknown ({why}): "
-                                   f"reading it again, up to {max(1, wait_s // 60)} min")
+            progress.step("check", f"{what} reads unknown ({why}): reading it again, up to {max(1, wait_s // 60)} min")
             waiting = True
         until = min(time.monotonic() + poll_s, deadline)
         while (left := until - time.monotonic()) > 0:  # beats meanwhile: liveness loses a row quiet for 45 s
             if not beat():
                 raise LandingError("the landing ended elsewhere while it waited for land --check")
             time.sleep(min(WAIT_POLL_S, left))
+
+
+def lander_wait(instance: Instance, root: dict, approved: str, head: str, progress: _Progress,
+                beat) -> tuple[bool | None, str]:
+    """``head_cover`` for the landing PR's head, read ``until_known``: None past the bound."""
+    def read():
+        covered, why = head_cover(instance, approved, head)
+        return covered, covered is None, why
+
+    covered, _unknown, why = until_known(read, f"{root['slug']}#{root['number']}: land --check on {head[:7]}",
+                                         progress, beat)
+    return covered, why
+
+
+def refusal_waiting(instance: Instance, progress: _Progress, beat) -> str:
+    """``refusal`` inside a landing, an unknown ``land --check`` on the root's new tip read ``until_known`` (JSW-102:
+    a landing queued again right after a lander whose check had not answered yet), never failed on at once."""
+    def read():
+        instance.refresh_from_db()
+        reason, unsure = refusal_detail(instance)
+        return reason, unsure, reason
+
+    reason, _unknown, _why = until_known(read, "the approval's check of the root's tip", progress, beat)
+    return reason
 
 
 def land(landing: Landing, progress: _Progress, beat) -> dict:
@@ -770,7 +811,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
     if reason := paused(instance):  # it waits for the resolution rather than failing (JSW-33)
         raise LandingPaused(reason)
-    if reason := refusal(instance):
+    if reason := refusal_waiting(instance, progress, beat):
         raise LandingError(f"not merged: {reason}")
     nothing = ""  # the lander's reason when it last had nothing to land
     for _ in range(MAX_ROUNDS):
@@ -791,8 +832,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
                 raise LandingError(f"repos.sh gate reads {phase}, but no PR is open: {reason}")
             # The gate has just fetched each branch: what held before it read the refs as last fetched, and a push
             # since shows only now (JSW-33). Then each merge is pinned to the tip the approval ended on.
-            instance.refresh_from_db()
-            if why := refusal(instance):
+            if why := refusal_waiting(instance, progress, beat):
                 raise LandingError(f"not merged: {why}")
             approval = latest_review(instance)
             heads = approval.heads if approval is not None and approval.heads else {}
@@ -813,12 +853,12 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
             approval = latest_review(instance)
             approved = (approval.heads or {}).get(".", "") if approval is not None else ""
             head = _view(landing.project, root["slug"], root["number"])["head"]
-            covered, why = lander_wait(landing, instance, root, approved, head, progress, beat)
+            covered, why = lander_wait(instance, root, approved, head, progress, beat)
             if covered is None:
                 raise LandingError(f"not merged: whether the landing PR {root['slug']}#{root['number']}'s head "
                                    f"{head[:12]} is a lander commit on the approved {approved[:12] or 'root'} stayed "
                                    f"unknown for {max(1, settings.JSW_LANDING_CHECK_WAIT_S // 60)} min "
-                                   f"(repos.sh land --check: {why}): merge again")
+                                   f"(repos.sh land --check: {why}). {UNKNOWN_ADVICE}")
             if not covered:
                 raise LandingError(f"not merged: the landing PR {root['slug']}#{root['number']}'s head {head[:12]} isn't "
                                    f"the approved {approved[:12] or 'root'} nor a lander commit on it: re-run the reviewer")

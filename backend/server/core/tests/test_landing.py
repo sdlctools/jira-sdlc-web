@@ -403,6 +403,9 @@ def test_a_land_check_unknown_past_the_bound_stops_the_landing_saying_it_stayed_
                                     "on the approved ")
     assert "stayed unknown for 1 min (repos.sh land --check: web cccccccccccc: GitHub's commit-to-PR index" in landing.error
     assert "nor a lander commit" not in landing.error
+    # What to do when it never answers: look at the tip on GitHub, re-run the reviewer, or merge once GitHub answers
+    # (revision 1: never "merge again" alone, which would retry for ever on a commit that is no lander's).
+    assert "open the new tip on GitHub" in landing.error and "re-run the reviewer" in landing.error
 
 
 @pytest.mark.django_db

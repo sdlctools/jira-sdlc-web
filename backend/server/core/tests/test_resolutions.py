@@ -388,11 +388,44 @@ def test_a_root_tip_land_check_cant_tell_about_yet_is_said_so_not_taken_as_moved
     _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)  # fetched
     assert refusal(one).startswith(f"can't tell yet whether the root's new tip is the lander's commit on the approved "
                                    f"one: {tip[:7]}→{lander[:7]} (")
+    # A caller that doesn't ask for the unknowns gets the safe reading: moved, never "not moved".
+    assert landings.moved_since(review, one) == [f"the root {tip[:7]}→{lander[:7]}"]
     (gh / f"check-unknown-{lander}").unlink()  # it answers: not a lander commit
     assert refusal(one).startswith(f"the branch moved since the approval (reviewer run {review.pk}): the root ")
     (gh / f"covers-{lander}").write_text(tip)  # it answers: a lander commit on the approved tip
     assert refusal(one) == ""
     assert not Landing.objects.exists()
+
+
+class _Steps:
+    def __init__(self):
+        self.steps = []
+
+    def step(self, step, detail, ok=True):
+        self.steps.append((step, ok, detail))
+
+
+@pytest.mark.django_db
+def test_a_landing_reads_an_unknown_check_of_the_root_tip_again_before_it_refuses(project, gh, settings):  # noqa: F811
+    """JSW-102 revision 1: a landing that starts with the root already past the approval (queued again right after a
+    lander whose check hadn't answered) reads land --check's unknown again for a while, as the landing PR's head is:
+    covered once it answers; past the bound, the refusal says what to do."""
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    lander = _a_push(one)
+    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)
+    (gh / f"covers-{lander}").write_text(tip)
+    (gh / f"check-unknown-{lander}").write_text("2")
+    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 60, 0
+    progress = _Steps()
+    assert landings.refusal_waiting(one, progress, lambda: True) == ""
+    assert [(step, ok) for step, ok, _ in progress.steps] == [("check", True), ("check", True)]
+    assert progress.steps[-1][2].endswith("answered")
+    (gh / f"check-unknown-{lander}").write_text("99")
+    settings.JSW_LANDING_CHECK_WAIT_S = 0
+    reason = landings.refusal_waiting(one, _Steps(), lambda: True)
+    assert reason.startswith("can't tell yet whether the root's new tip") and "re-run the reviewer" in reason
 
 
 def merge_check_refusal(one):
