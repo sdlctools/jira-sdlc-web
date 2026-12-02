@@ -585,7 +585,6 @@ export type Landing = {
   /** The PRs it merged, by URL. */
   merged: string[];
   tips: { repo: string; slug: string; base: string; sha: string }[];
-  review_run: number | null;
   error: string;
   /** Queued only: the issues whose landings run first. */
   after: string[];

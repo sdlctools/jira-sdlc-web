@@ -86,9 +86,15 @@ def ran(case: Case):
 
 # --- what each case reads as: one entry per case of every contract ----------------------------------------------
 
-GATE = {"none": "none", "review": "review", "land": "land", "review-landing": "review-landing", "merged": "merged",
+GATE = {"none": "none", "review": "review", "review-root-open": "review", "land": "land",
+        "review-landing": "review-landing", "merged": "merged",
         "stop": "stop", "stop-unknown-prs": "stop", "conflict": "conflict", "conflict-sensitive": "conflict",
         "stop-unknown-conflicts": "stop"}
+# repos.sh land (JSW-88): the lander's result, or (check-*) land --check's verdict.
+LAND = {"landed": ("result", "landed"), "relanded": ("result", "landed"), "nothing": ("result", "nothing"),
+        "single": ("result", "nothing"), "refused": ("result", "refused"), "unknown": ("result", "unknown"),
+        "check-lander": ("check", "lander"), "check-base": ("check", "lander"),
+        "check-two-parents": ("check", "lander"), "check-hand": ("check", "not-lander")}
 CONFLICTS = {
     "clean": [(".", "origin/development", "clean"), ("app", "origin/development", "clean")],
     "against-branch": [(".", "origin/development", "clean"), (".", "feature/XX-12-two", "clean"),
@@ -140,6 +146,7 @@ NEXT = {
     "single-in-review": ("single", "in-review", "review", "model", 0),
     "single-approved": ("single", "approved", "merge", "user", 0),
     "landing": ("single", "landing", "land", "script", 0),
+    "merging": ("single", "merging", "merge", "user", 0),
     "merged": ("single", "merged", "-", "-", 0),
     "feature-ready": ("feature", "ready", "cut", "script", 0),
     "feature-blocked": ("feature", "blocked", "-", "-", 3),
@@ -178,6 +185,8 @@ EXPECTED = {
     "reviewer-verdict": {"note-resolution-review", "note-qa-report", "verdict-line"},
     "record-review": {"approved", "changes-requested", "headless", "kept-over-refresh", "not-the-bot",
                       "state-disagrees", "unknown-version"},
+    "record-land": {"landed", "one-member", "not-the-bot", "failure-state"},
+    "repos-land": set(LAND),
     "qa-markers": {"note", "passed", "failed", "incomplete", "not-needed", "near-miss-count", "near-miss-no-reason"},
     "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
     "lead-start": {"start", "start-first", "handover-late"},
@@ -611,6 +620,50 @@ def test_record_review(name):
     if case.attrs["reads"] != "invalid":
         kind, ident = machine.record_run(status["description"])
         assert (kind, ident) in {("app", "412"), ("session", "4f1c2a9e-0b7d-4c3e-9a51-6d2f8e0b1c47")}
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["record-land"]))
+def test_record_land(name):
+    """Each case of the jsw/land record (JSW-88: the lander's, on its commit), through the same validity rule."""
+    case = cases("record-land")[name]
+    status = dict(line.split("=", 1) for line in case.lines)
+    status["creator"] = "acme-bot" if status["creator"] == "bot" else "someone"
+    assert machine.parse_record(status, "acme-bot") == case.attrs["reads"]
+    assert machine.parse_record({**status, "creator": "acme-bot"}, "") == "invalid"
+
+
+@pytest.mark.parametrize("name", LAND)
+def test_repos_land(name, monkeypatch, settings):
+    """The lander's answers (``run_lander``) and its rule's (``lander_covers``), as the landing queue reads them."""
+    case = cases("repos-land")[name]
+    found = landing.parse_land(case.stdout)
+    kind, want = LAND[name]
+    monkeypatch.setattr(landing, "_run", ran(case))
+    if kind == "check":
+        assert found.get("check", "").startswith(want)
+        covers = landing.lander_covers("/nowhere", "a" * 40)
+        assert covers == ("" if want == "not-lander" else found["covers"]) and (want != "lander" or covers)
+        return
+    assert found["result"] == want and found["key"]
+
+    class Row:  # the bits of a Landing run_lander reads
+        issue_key, worktree_path = found["key"], "/nowhere"
+
+    class Progress:
+        steps: list = []
+
+        def step(self, step, detail, ok=True):
+            self.steps.append((step, ok))
+
+    progress = Progress()
+    if want in ("landed", "nothing"):
+        assert landing.run_lander(Row, progress)["result"] == want and progress.steps == [("land", True)]
+        if want == "landed":
+            assert found["pr"].startswith("https://github.com/") and found["record"].startswith("v1 landed · ")
+    else:
+        with pytest.raises(landing.LandingError, match="not landed: the lander"):
+            landing.run_lander(Row, progress)
+        assert progress.steps == [("land", False)]
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED["qa-markers"]))

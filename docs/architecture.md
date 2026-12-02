@@ -318,9 +318,12 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   reviewer), staff press **Merge** on its row (not for an issue with sub-tasks: multistep landings aren't designed yet): a `Landing` is queued, and the `landing` job runs a project's landings one at a time, in the
   order they were asked for (`jsw/project`), so the second never lands on a base its approval didn't see without
   waiting for the first. What to merge is `repos.sh gate`'s phase in the worktree, read each round: `review` → every
-  open PR is merged (`gh.sh pr merge --merge`, a merge commit); with member repos, `land` / `review-landing` → it
-  stops, naming the hand route: moving the workspace's pointers is the lander's (the plugin's stories-spec step 3b),
-  never a reviewer run's since JSW-87, and is done by hand until the lander exists; `merged` → done; anything else stops it with gate's reason. It stops at
+  open PR is merged (`gh.sh pr merge --merge`, a merge commit; with member repos the member PRs only: the workspace's
+  own PR, part of the set, merges last); `land` → the plugin's lander, `repos.sh land <KEY>` (JSW-88: the members'
+  pointers as one commit on the workspace's issue branch, the landing PR opened when there is none; no reviewer run
+  lands since JSW-87); `review-landing` → the landing PR, after its checks are green (the workspace's contracts gate on
+  the pair it records), merged pinned to its head, which the approval covers directly or through the lander's commits
+  (`repos.sh land --check`); `merged` → done; anything else stops it with gate's reason. It stops at
   the first failure, with its reason, and records each step. Before a merge the row shows what the manager's gate
   (S4) will check, read live from GitHub, information only: the verdict, each open PR's CI (its head commit's GitHub Actions runs and their jobs, `gh.sh api …/actions/runs?head_sha=`: a
   fine-grained PAT can't read check runs, so not `gh pr checks`, JSW-28),

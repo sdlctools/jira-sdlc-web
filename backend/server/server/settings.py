@@ -156,6 +156,10 @@ JSW_STATION_PULL_S = int(os.environ.get("JSW_STATION_PULL_S", "300"))
 JSW_STATION_WAIT_S = min(60, max(0, int(os.environ.get("JSW_STATION_WAIT_S", "30"))))
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
+# JSW-88: a landing waits this long for the landing PR's checks (the workspace's contracts gate on the pair of members
+# it records) before it merges it, reading them every JSW_LANDING_CI_POLL_S; still running past it, it stops unmerged.
+JSW_LANDING_CI_WAIT_S = int(os.environ.get("JSW_LANDING_CI_WAIT_S", "1800"))
+JSW_LANDING_CI_POLL_S = int(os.environ.get("JSW_LANDING_CI_POLL_S", "30"))
 # The role a review's writes go as (core/issue_review.py, JSW-17): an edit and the approval comment on an
 # issue an assigner run created, so its owner by default.
 JSW_REVIEW_ROLE = os.environ.get("JSW_REVIEW_ROLE", "assigner")

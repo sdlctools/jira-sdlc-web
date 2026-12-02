@@ -29,7 +29,7 @@ const stageRun = (over: Partial<IssueStageRun>): IssueStageRun => ({
 const landing = (over: Partial<Landing>): Landing => ({
   id: 3, issue_key: "JSW-54", status: "done", requested_by: "admin", created: "2026-11-29T09:00:00Z", started: "2026-11-29T09:00:01Z",
   finished: "2026-11-29T09:02:00Z", steps: [{ step: "merge", ok: true, detail: "sdlctools/jira-sdlc-web#314 merged into development", at: "2026-11-29T09:01:00Z" }],
-  merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/314"], tips: [], review_run: null, error: "", after: [], resumes: null, resumed_by: null, ...over,
+  merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/314"], tips: [], error: "", after: [], resumes: null, resumed_by: null, ...over,
 });
 
 /** JSW-54 as the user saw it (2026-11-29): its member PR merged, the landing PR waiting for its merge. */

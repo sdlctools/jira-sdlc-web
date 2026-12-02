@@ -72,7 +72,7 @@ const instance = (over: Partial<IssueInstance>): IssueInstance => ({
 const landing = (over: Partial<Landing>): Landing => ({
   id: 3, issue_key: "JSW-18", status: "done", requested_by: "s", created: "2026-11-26T09:00:00Z", started: "2026-11-26T09:00:01Z",
   finished: "2026-11-26T09:02:00Z", steps: [{ step: "merge", ok: true, detail: "merged sdlctools/jira-sdlc-web#22", at: "2026-11-26T09:01:00Z" }],
-  merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/22"], tips: [], review_run: 9, error: "", after: [], resumes: null, resumed_by: null, ...over,
+  merged: ["https://github.com/sdlctools/jira-sdlc-web/pull/22"], tips: [], error: "", after: [], resumes: null, resumed_by: null, ...over,
 });
 
 /** JSW-18: planned, executed, reviewed and merged; its worktree since wiped. */

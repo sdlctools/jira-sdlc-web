@@ -61,6 +61,8 @@ ROLE_GROUPS = {"plan": ["plan"], "build": ["runs"], "resolve": ["runs", "pauses"
                "review": ["reviews"],
                "landing_review": ["reviews", "landings"], "resolution_review": ["reviews", "pauses"]}
 
+LANDING_RUN_RE = re.compile(r"^landing (\d+)$")
+
 
 class BadTimelineFilter(ValueError):
     def __init__(self, field: str, message: str):
@@ -158,8 +160,9 @@ def _run_entry(run: Run, *, landing_reviews: set[int], landing_of: dict[int, int
 
 
 def _run_entries(project: Project, runs: list[Run]) -> list[dict]:
-    landings = list(project.landings.exclude(review_run=None).values_list("review_run_id", "pk"))
-    landing_of = dict(landings)
+    # A landing's reviewer run (before JSW-87, when a landing ran the reviewer for its landing PR) says so in its
+    # requested_by, "landing <pk>": the run's own record, so no landing row has to keep it.
+    landing_of = {run.pk: int(m.group(1)) for run in runs if (m := LANDING_RUN_RE.match(run.requested_by or ""))}
     resolution_of: dict[int, int] = {}
     for pk, resolver, review in Resolution.objects.filter(project=project).values_list(
             "pk", "resolver_run_id", "review_run_id"):
@@ -228,7 +231,6 @@ def _landing_entry(landing) -> dict:
     detail = {
         "landing": landing.pk, "status": landing.status, "steps": steps, "merged": landing.merged or [],
         "error": _first_line(landing.error), "lost": lost, "resumes": landing.resumes_id,
-        "review_run": landing.review_run_id,
         "policy": {"policy": policy.get("policy", ""), "by": policy.get("by", "")} if policy else None,
         "created": landing.created, "started": landing.started, "finished": landing.finished,
     }

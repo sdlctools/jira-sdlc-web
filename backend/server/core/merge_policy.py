@@ -175,7 +175,7 @@ def check(instance: Instance, *, by: str) -> dict:
         raise MergeRefused(f"not merged: {reason}")
     rows = [{**row, "head": landing._view(project, row["slug"], row["number"])["head"]} for row in rows]
     review = landing.latest_review(instance)
-    if reason := landing.heads_refusal(review, rows):
+    if reason := landing.heads_refusal(review, rows, instance):
         raise MergeRefused(f"not merged: {reason}")
     green = 0
     if policy == "approved-green":

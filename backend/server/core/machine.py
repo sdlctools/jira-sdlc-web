@@ -10,7 +10,7 @@ The plugin's contracts: ``contract: repos-next`` and ``contract: repos-story`` i
 ``skills/_shared/contracts/repos-next.txt`` and ``repos-story.txt`` (``core/tests/test_contracts.py``).
 
 **The records** (JSW-87, step 3a): a verdict the machine gates on is a GitHub commit status a script posts on the exact
-commit (``jsw/review``: ``repos.sh record review``). ``parse_record`` is the validity rule both members apply, the
+commit (``jsw/review``: ``repos.sh record review``); the lander's (JSW-88, step 3b) is ``jsw/land`` on its commit. ``parse_record`` is the validity rule both members apply, the
 machine in ``decide.jq`` (``review_of``) and the app in ``core/records.py``; its cases are ``record-review.txt``.
 """
 
@@ -109,15 +109,26 @@ REVIEW_RE = re.compile(r"^v1 (approved|changes requested) · reviewer · run (ap
 RECORD_STATES = {"approved": "success", "changes requested": "failure"}
 
 
-def parse_record(status: dict, bot: str) -> str:
-    """A ``jsw/review`` commit status (``context``, ``state``, ``description``, ``creator``: the poster's login) as the
-    validity rules read it (the plugin's stories-spec.md §10): ``approved``, ``changes-requested``, or ``invalid`` — a
-    look-alike: another context, an unknown version or shape, a state that disagrees with its text, or posted by any
-    account but ``bot`` (the project's PAT account, which every role shares). States are GitHub's, either case.
+LAND_CONTEXT = "jsw/land"
+# contract: record-land — v1 landed · <KEY> · <the members it moved, space-separated>
+LAND_RE = re.compile(r"^v1 landed · [A-Z][A-Z0-9]*-[0-9]+ · [^ ·]+( [^ ·]+)*$")
 
-    The plugin's contract: ``contract: record-review`` in repos.sh, its cases in
-    ``skills/_shared/contracts/record-review.txt`` (``core/tests/test_contracts.py``).
+
+def parse_record(status: dict, bot: str) -> str:
+    """A record the machine posts, as the validity rules read it (the plugin's stories-spec.md §10): a ``jsw/review``
+    commit status (``context``, ``state``, ``description``, ``creator``: the poster's login) reads ``approved``,
+    ``changes-requested`` or ``invalid``; a ``jsw/land`` one (JSW-88: the lander's, on its commit) ``landed`` or
+    ``invalid``. ``invalid`` is a look-alike: another context, an unknown version or shape, a state that disagrees with
+    its text, or posted by any account but ``bot`` (the project's PAT account, which every role shares). States are
+    GitHub's, either case.
+
+    The plugin's contracts: ``contract: record-review`` and ``contract: record-land`` in repos.sh, their cases in
+    ``skills/_shared/contracts/record-review.txt`` and ``record-land.txt`` (``core/tests/test_contracts.py``).
     """
+    if status.get("context") == LAND_CONTEXT:
+        ok = (bot and status.get("creator") == bot and str(status.get("state") or "").lower() == "success"
+              and LAND_RE.match(str(status.get("description") or "")))
+        return "landed" if ok else "invalid"
     m = REVIEW_RE.match(str(status.get("description") or ""))
     if (status.get("context") != REVIEW_CONTEXT or not bot or status.get("creator") != bot or m is None
             or str(status.get("state") or "").lower() != RECORD_STATES[m.group(1)]):

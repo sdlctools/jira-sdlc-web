@@ -987,9 +987,8 @@ class Landing(models.Model):
 
     Queued from the issue's row once its latest reviewer run is approved, with no executor run since; run by
     Dagster (the ``landing`` job, one per project: its ``jsw/project`` tag). What to merge is ``repos.sh gate``'s answer in the worktree: the
-    open PRs (``gh.sh pr merge --merge``), then, with member repos, the reviewer again for the landing PR and that
-    PR. ``steps`` is what it did (``{step, ok, detail}``), ``merged`` the PRs it merged, ``review_run`` the reviewer
-    run it waited for. ``tips`` are the bases' tips once it landed (``{repo, slug, base, sha}``): another worktree
+    open PRs (``gh.sh pr merge --merge``), then, with member repos, the plugin's lander and the landing PR, last
+    (JSW-88). ``steps`` is what it did (``{step, ok, detail}``), ``merged`` the PRs it merged. ``tips`` are the bases' tips once it landed (``{repo, slug, base, sha}``): another worktree
     whose branch doesn't contain one is behind its base. ``failed`` stops at the first step that failed, ``error``
     its reason; ``cancelled`` only while queued or paused.
 
@@ -1018,8 +1017,6 @@ class Landing(models.Model):
         null=True, blank=True, help_text="queued: when the sensor last found Dagster holding its run")
     steps = models.JSONField(default=list, blank=True)
     merged = models.JSONField(default=list, blank=True, help_text="the PRs it merged, by URL")
-    review_run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True, related_name="landings",
-                                   help_text="the reviewer run it waited for (with member repos)")
     tips = models.JSONField(default=list, blank=True, help_text="each merged repo's base tip once landed")
     error = models.TextField(blank=True)
     resumes = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True, related_name="resumed_by",

@@ -150,8 +150,9 @@ def test_the_active_page_groups_what_waits_on_you_first_then_what_runs(project, 
 
 @pytest.mark.django_db
 def test_a_landing_whose_own_review_comes_after_it_ends_the_wait_for_a_merge(project):
-    """JSW-25: with member repos a landing queues the reviewer for its landing PR after the landing row exists, so that
-    review is the issue's latest run, created after the landing: the landing still counts as the merge."""
+    """JSW-25: with member repos a landing queued the reviewer for its landing PR after the landing row existed (until
+    JSW-87), so that review is the issue's latest run, created after the landing: the landing still counts as the merge.
+    The run names its landing (``requested_by`` "landing <pk>", JSW-88: no landing row keeps it)."""
     JiraIssue.objects.create(project=project, key="APP-23", status="In Review")
     _instance(project, "APP-23", "/w/worktree-APP-23", state="stopped")
     _run(project, "reviewer", "APP-23", outcome="approved")
@@ -159,7 +160,8 @@ def test_a_landing_whose_own_review_comes_after_it_ends_the_wait_for_a_merge(pro
                                     status="running")
     own = _run(project, "reviewer", "APP-23", outcome="approved")
     assert own.created > landed.created
-    Landing.objects.filter(pk=landed.pk).update(review_run=own, status="done", finished=timezone.now())
+    Run.objects.filter(pk=own.pk).update(requested_by=f"landing {landed.pk}")  # the run names its landing
+    Landing.objects.filter(pk=landed.pk).update(status="done", finished=timezone.now())
 
     body = _get("/api/v1/issues/APP-23/work/").json()
     assert (body["live"], body["waiting_on"]) == ("", "")
