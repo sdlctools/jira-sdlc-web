@@ -408,3 +408,32 @@ def _mark_copied():
     """What ./stack's copy_main_db leaves in an instance's fresh copy."""
     with connection.cursor() as cursor:
         cursor.execute(f'CREATE TABLE "{liveness.COPIED_MARKER}" (id integer)')
+
+
+@pytest.mark.django_db
+def test_live_work_is_every_row_a_dagster_restart_would_lose_and_nothing_else(project, box):
+    """JSW-97: what ``python -m pipeline.busy`` names of the app's rows; a check is a safe kind, so it isn't one."""
+    from core.models import Landing, StoryAction
+
+    queued = Run.objects.create(project=project, kind="executor", issue_key="APP-1", status="queued")
+    running = _running_run(project)
+    stopping = Run.objects.create(project=project, kind="reviewer", status="cancelled")
+    Run.objects.create(project=project, kind="reviewer", status="cancelled", finished=timezone.now())
+    Run.objects.create(project=project, kind="survey", status="done", finished=ago(hours=1))
+    op = InstanceOp.objects.create(instance=box, action="start", status="queued")
+    StatusCheck.objects.create(project=project, status="running")
+    action = SetupAction.objects.create(project=project, kind="base_branch", status="running")
+    SetupAction.objects.create(project=project, kind="base_branch", status="failed")
+    landing = Landing.objects.create(project=project, instance=box, issue_key="APP-1", worktree_path=box.worktree_path,
+                                     branch="feature/APP-1-x", status="queued")
+    story = StoryAction.objects.create(project=project, issue_key="APP-9", kind="start", target="APP-10",
+                                       status="running")
+    assert liveness.live_work() == [
+        ("Run", queued.pk, f"run {queued.pk} (executor APP-1, queued)"),
+        ("Run", running.pk, f"run {running.pk} (survey, running)"),
+        ("Run", stopping.pk, f"run {stopping.pk} (reviewer, cancelled, stopping)"),
+        ("InstanceOp", op.pk, f"instance op {op.pk} (start, queued)"),
+        ("SetupAction", action.pk, f"setup action {action.pk} (base_branch, running)"),
+        ("Landing", landing.pk, f"landing {landing.pk} (APP-1, queued)"),
+        ("StoryAction", story.pk, f"story action {story.pk} (start APP-10, running)"),
+    ]
