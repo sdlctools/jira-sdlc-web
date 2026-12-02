@@ -94,7 +94,8 @@ GATE = {"none": "none", "review": "review", "review-root-open": "review", "land"
 LAND = {"landed": ("result", "landed"), "relanded": ("result", "landed"), "nothing": ("result", "nothing"),
         "single": ("result", "nothing"), "refused": ("result", "refused"), "unknown": ("result", "unknown"),
         "check-lander": ("check", "lander"), "check-base": ("check", "lander"),
-        "check-two-parents": ("check", "lander"), "check-hand": ("check", "not-lander")}
+        "check-two-parents": ("check", "lander"), "check-hand": ("check", "not-lander"),
+        "check-unknown": ("check", "unknown")}
 CONFLICTS = {
     "clean": [(".", "origin/development", "clean"), ("app", "origin/development", "clean")],
     "against-branch": [(".", "origin/development", "clean"), (".", "feature/XX-12-two", "clean"),
@@ -642,6 +643,9 @@ def test_repos_land(name, monkeypatch, settings):
     if kind == "check":
         assert found.get("check", "").startswith(want)
         covers = landing.lander_covers("/nowhere", "a" * 40)
+        if want == "unknown":  # JSW-102: can't tell yet (read again), never "not a lander commit"
+            assert covers is None and landing.land_check("/nowhere", "a" * 40)[1] == found["check"].partition(": ")[2]
+            return
         assert covers == ("" if want == "not-lander" else found["covers"]) and (want != "lander" or covers)
         return
     assert found["result"] == want and found["key"]

@@ -102,7 +102,14 @@ state = json.load(open(state_path)) if os.path.exists(state_path) else {}
 if sys.argv[1] == "land" and "--check" in sys.argv:  # the lander's rule: covers-<sha> holds what it covers
     sha = sys.argv[sys.argv.index("--commit") + 1]
     covers = os.path.join(d, f"covers-{sha}")
-    if not os.path.exists(covers):
+    unknown = os.path.join(d, f"check-unknown-{sha}")  # JSW-102: check=unknown for as many reads as the file says
+    left = int(open(unknown).read().strip() or "0") if os.path.exists(unknown) else 0
+    if left > 0:
+        open(unknown, "w").write(str(left - 1))
+        print(f"commit={sha}\nrecord=landed\ncovers=-\ncheck=unknown: web {sha[:12]}: GitHub's commit-to-PR index has "
+              "none yet (it fills after a merge): read again")
+        sys.exit(4)
+    if not os.path.exists(covers) or os.path.exists(os.path.join(d, f"not-lander-{sha}")):
         print(f"commit={sha}\nrecord=none\ncovers=-\ncheck=not-lander: its subject isn't '<KEY>: land <members>'")
         sys.exit(1)
     print(f"commit={sha}\nrecord=landed\ncovers={open(covers).read().strip()}\ncheck=lander: 1 lander commit(s)")
@@ -367,6 +374,47 @@ def test_member_only_work_lands_when_the_approved_root_tip_is_on_the_base(projec
     landing = _land(one)
     assert landing.status == "done", landing.error
     assert _merges(gh) == ["5 o/web", "9 o/ws"]
+
+
+@pytest.mark.django_db
+def test_an_unknown_land_check_is_read_again_and_the_landing_pr_merges_once_it_answers(project, gh, settings):  # noqa: F811
+    """JSW-102: right after the queue merges and lands, GitHub may not have caught up, and land --check on the lander's
+    commit says check=unknown (exit 4). That is read again, never taken for "not a lander commit": once it answers,
+    the landing PR merges."""
+    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 60, 0
+    one = _member_only(project, gh)
+    (gh / f"check-unknown-{'c' * 40}").write_text("2")
+    landing = _land(one)
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["5 o/web", "9 o/ws"]
+    checks = [(s["ok"], s["detail"]) for s in landing.steps if s["step"] == "check"]
+    assert [ok for ok, _ in checks] == [True, True]
+    assert "reads unknown" in checks[0][1] and checks[1][1].endswith("answered")
+
+
+@pytest.mark.django_db
+def test_a_land_check_unknown_past_the_bound_stops_the_landing_saying_it_stayed_unknown(project, gh, settings):  # noqa: F811
+    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 0, 0
+    one = _member_only(project, gh)
+    (gh / f"check-unknown-{'c' * 40}").write_text("99")
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
+    assert landing.error.startswith(f"not merged: whether the landing PR o/ws#9's head {'c' * 12} is a lander commit "
+                                    "on the approved ")
+    assert "stayed unknown for 1 min (repos.sh land --check: web cccccccccccc: GitHub's commit-to-PR index" in landing.error
+    assert "nor a lander commit" not in landing.error
+
+
+@pytest.mark.django_db
+def test_a_land_check_not_lander_still_stops_the_landing_at_once(project, gh, settings):  # noqa: F811
+    """A verdict (exit 1, check=not-lander) is no unknown: no wait, the landing stops, re-run the reviewer."""
+    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 3600, 3600
+    one = _member_only(project, gh)
+    (gh / f"not-lander-{'c' * 40}").touch()
+    landing = _land(one)
+    assert landing.status == "failed" and _merges(gh) == ["5 o/web"]
+    assert landing.error.endswith("nor a lander commit on it: re-run the reviewer")
+    assert not [s for s in landing.steps if s["step"] == "check"]
 
 
 @pytest.mark.django_db

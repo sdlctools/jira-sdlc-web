@@ -372,6 +372,29 @@ def test_a_push_not_fetched_yet_is_refused_at_merge_with_the_pr_s_head_on_github
     assert not Landing.objects.exists()
 
 
+@pytest.mark.django_db
+def test_a_root_tip_land_check_cant_tell_about_yet_is_said_so_not_taken_as_moved(project, gh):  # noqa: F811
+    """JSW-102: the two approval checks that use covered_head (the PR's head on GitHub, heads_refusal; the fetched tip,
+    moved_since) read land --check's unknown as "can't tell yet": not covered, and not "moved, re-run the reviewer"."""
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    lander = _a_push(one)  # stands for the lander's commit on the approved tip
+    (gh / f"check-unknown-{lander}").write_text("99")
+    _view_head(gh, lander)  # on GitHub, not fetched here yet
+    with pytest.raises(LandingRefused, match=rf"^can't tell yet whether the root's new tip is the lander's commit on the "
+                                             rf"approved one: o/app#11 {tip[:12]}→{lander[:12]} \(web {lander[:12]}: "):
+        queue_landing(one, by="s")
+    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)  # fetched
+    assert refusal(one).startswith(f"can't tell yet whether the root's new tip is the lander's commit on the approved "
+                                   f"one: {tip[:7]}→{lander[:7]} (")
+    (gh / f"check-unknown-{lander}").unlink()  # it answers: not a lander commit
+    assert refusal(one).startswith(f"the branch moved since the approval (reviewer run {review.pk}): the root ")
+    (gh / f"covers-{lander}").write_text(tip)  # it answers: a lander commit on the approved tip
+    assert refusal(one) == ""
+    assert not Landing.objects.exists()
+
+
 def merge_check_refusal(one):
     return landings.merge_check(Instance.objects.get(pk=one.pk))["refusal"]
 
