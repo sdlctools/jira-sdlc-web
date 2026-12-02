@@ -102,9 +102,13 @@ state = json.load(open(state_path)) if os.path.exists(state_path) else {}
 if sys.argv[1] == "land" and "--check" in sys.argv:  # the lander's rule: covers-<sha> holds what it covers
     sha = sys.argv[sys.argv.index("--commit") + 1]
     covers = os.path.join(d, f"covers-{sha}")
-    unknown = os.path.join(d, f"check-unknown-{sha}")  # JSW-102: check=unknown for as many reads as the file says
-    left = int(open(unknown).read().strip() or "0") if os.path.exists(unknown) else 0
-    if left > 0:
+    # JSW-102: check=unknown for as many reads as the file says ("N"), or after K reads that answer ("K N")
+    unknown = os.path.join(d, f"check-unknown-{sha}")
+    counts = [int(x) for x in open(unknown).read().split()] if os.path.exists(unknown) else [0]
+    skip, left = (counts if len(counts) == 2 else [0, counts[0]])
+    if skip > 0:
+        open(unknown, "w").write(f"{skip - 1} {left}")
+    elif left > 0:
         open(unknown, "w").write(str(left - 1))
         print(f"commit={sha}\nrecord=landed\ncovers=-\ncheck=unknown: web {sha[:12]}: GitHub's commit-to-PR index has "
               "none yet (it fills after a merge): read again")
@@ -405,7 +409,19 @@ def test_a_land_check_unknown_past_the_bound_stops_the_landing_saying_it_stayed_
     assert "nor a lander commit" not in landing.error
     # What to do when it never answers: look at the tip on GitHub, re-run the reviewer, or merge once GitHub answers
     # (revision 1: never "merge again" alone, which would retry for ever on a commit that is no lander's).
-    assert "open the new tip on GitHub" in landing.error and "re-run the reviewer" in landing.error
+    assert "check the new tip on GitHub" in landing.error and "re-run the reviewer" in landing.error
+    # Revision 2: what to check, never that a commit naming no merged PR is never covered (a re-land taking the base's
+    # pointer is, and so is any commit once GitHub's index has caught up).
+    assert "never covered" not in landing.error and "the base's own pointer" in landing.error
+
+
+def test_land_check_takes_only_a_proven_lander_as_yes(monkeypatch):
+    """JSW-102 revision 2: exit 0 with a covers= line but no check=lander line is no proof: unknown, never covered."""
+    monkeypatch.setattr(landings, "_run", lambda *a, **k: (0, f"commit={'c' * 40}\ncovers={'b' * 40}\n", ""))
+    assert landings.land_check("/nowhere", "c" * 40)[0] is None
+    monkeypatch.setattr(landings, "_run", lambda *a, **k: (
+        0, f"commit={'c' * 40}\ncovers={'b' * 40}\ncheck=lander: 1 lander commit(s) of DEM-1\n", ""))
+    assert landings.land_check("/nowhere", "c" * 40)[0] == "b" * 40
 
 
 @pytest.mark.django_db

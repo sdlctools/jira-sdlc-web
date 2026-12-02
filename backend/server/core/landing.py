@@ -281,7 +281,8 @@ def land_check(worktree: str, head: str, base: str = "") -> tuple[str | None, st
     code, out, err = _run(args, worktree, GATE_TIMEOUT_S)
     found = parse_land(out)
     why = found.get("check", "").partition(": ")[2]
-    if code == 0 and found.get("covers"):
+    # Only a proof is "yes": exit 0 with its check=lander line and what it covers. Any other answer is unknown.
+    if code == 0 and found.get("check", "").startswith("lander") and found.get("covers"):
         return found["covers"], why
     if code == 1 and found.get("check", "").startswith("not-lander"):
         return "", why
@@ -450,9 +451,11 @@ def _refusal(instance: Instance) -> str:
     return ""
 
 
-UNKNOWN_ADVICE = ("If it stays unknown, open the new tip on GitHub: a lander commit (`<KEY>: land <members>`) names "
-                  "each merged member PR, and a commit that doesn't is never covered by the approval, so re-run the "
-                  "reviewer; if GitHub or the fetch is failing, merge again once it answers")
+UNKNOWN_ADVICE = ("If it stays unknown, check the new tip on GitHub: a lander commit's subject is `<KEY>: land "
+                  "<members>`, and each pointer it moves is the merge commit of the merged member PR its body names (or, "
+                  "in a re-land, the base's own pointer). If it is, GitHub hasn't caught up or a fetch is failing: merge "
+                  "again once `repos.sh land --check --commit <sha>` answers in the worktree. If it isn't, the approval "
+                  "doesn't cover it: re-run the reviewer")
 
 
 def unsure_refusal(unsure: list[str]) -> str:

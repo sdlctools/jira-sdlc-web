@@ -428,6 +428,34 @@ def test_a_landing_reads_an_unknown_check_of_the_root_tip_again_before_it_refuse
     assert reason.startswith("can't tell yet whether the root's new tip") and "re-run the reviewer" in reason
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("unknown, where", [("2", "start"), ("1 2", "review")])
+def test_a_landing_waits_out_an_unknown_check_of_the_root_tip_and_merges(project, gh, settings, unknown, where):  # noqa: F811
+    """JSW-102 revision 2: land() itself reads an unknown land --check on the root's tip again, at its start and before
+    it merges in the review phase (refusal_waiting): it lands once the check answers. Without the bounded retry it
+    would stop at once with "can't tell yet"."""
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    review, tip = _reviewed_tip(one, gh)
+    lander = _a_push(one)  # the lander's commit on the approved tip, fetched here
+    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)
+    (gh / f"covers-{lander}").write_text(tip)
+    landing = queue_landing(one, by="s")
+    (gh / f"check-unknown-{lander}").write_text(unknown)  # "1 2": the start's read answers, the review phase's don't
+    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 60, 0
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "done", landing.error
+    assert _merges(gh) == ["11 o/app"]
+    steps = [s["step"] for s in landing.steps]
+    checks = [i for i, step in enumerate(steps) if step == "check"]
+    assert len(checks) == 2 and all(landing.steps[i]["ok"] for i in checks)
+    if where == "start":
+        assert checks == [0, 1] and steps[2] == "gate"
+    else:
+        assert steps[0] == "gate" and checks[0] > 0 and steps[checks[1] + 1] == "merge"
+
+
 def merge_check_refusal(one):
     return landings.merge_check(Instance.objects.get(pk=one.pk))["refusal"]
 
