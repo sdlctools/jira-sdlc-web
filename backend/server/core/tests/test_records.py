@@ -95,6 +95,16 @@ def test_a_stale_read_right_after_the_write_is_read_again(project, monkeypatch):
 
 
 @pytest.mark.django_db
+def test_a_record_of_another_run_whose_id_starts_like_this_ones_is_not_this_runs(project, monkeypatch):  # noqa: F811
+    run = _run(project)
+    longer = Run.objects.create(pk=int(f"{run.pk}0"), project=project, kind="reviewer", issue_key="APP-7", status="done")
+    seen = _github(monkeypatch, {ROOT: ("success", f"v1 approved · reviewer · run app:{longer.pk}")})
+    slept = []
+    assert records.review_outcome(run, {".": ROOT}, sleep=slept.append)[0] == "approved"  # an earlier review's, still valid
+    assert len(seen) == records.STALE_READS and len(slept) == records.STALE_READS - 1  # but not this run's own: read again
+
+
+@pytest.mark.django_db
 def test_no_record_is_no_verdict_and_an_unreadable_one_is_no_verdict_either(project, monkeypatch):  # noqa: F811
     run = _run(project)
     seen = _github(monkeypatch, {})

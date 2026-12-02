@@ -127,7 +127,7 @@ def review_outcome(run: Run, heads: dict, *, sleep=time.sleep) -> tuple[str, str
     description (or why there is none); ``heads`` what the verdict covers."""
     if not heads:
         return "", "", heads
-    mine = f"run app:{run.pk}"
+    mine = ("app", str(run.pk))
     found: dict = {}
     for attempt in range(STALE_READS):
         try:
@@ -135,7 +135,7 @@ def review_outcome(run: Run, heads: dict, *, sleep=time.sleep) -> tuple[str, str
         except RecordUnreadable as exc:
             log.warning("run %s: its jsw/review records can't be read: %s", run.pk, exc)
             return "", f"jsw/review unreadable: {exc}", heads
-        if any(mine in status["description"] for _, _, status in found.values()) or attempt == STALE_READS - 1:
+        if any(record_run(status["description"]) == mine for _, _, status in found.values()) or attempt == STALE_READS - 1:
             break
         sleep(STALE_WAIT_S)
     if not found:
