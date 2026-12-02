@@ -102,19 +102,21 @@ def test_a_kind_is_added_by_its_reference_its_card_defaulting_to_the_frontmatter
     assert (body["name"], body["title"], body["purpose"]) == ("architecture-review", "architecture-review",
                                                               "Runs a read-only review.")
     assert (body["manager_seat"], body["agent_role"]) == ("manager", "reviewer")
-    assert body["defaults"] == {"team": None, "drive": "fresh", "args": "--since 2026-11-01"}
+    assert body["defaults"] == {"team": None, "drive": "fresh", "args": "--since 2026-11-01", "environment": "main"}
     assert body["check"]["contract"] is True and body["jobs"] == 0
     for data, why in (({"skill": "nope"}, "no SKILL.md"), ({"skill": "architecture-review"}, "another kind"),
                       ({"skill": "architecture-review", "name": "x2", "bogus": 1}, "unknown field"),
                       ({"skill": "architecture-review", "name": "Bad Name"}, "name:"),
                       ({"skill": "architecture-review", "name": "x3", "drive": "terminal"}, "drive must be"),
-                      ({"skill": "architecture-review", "name": "x4", "agent_role": "manager"}, "agent_role")):
+                      ({"skill": "architecture-review", "name": "x4", "agent_role": "manager"}, "agent_role"),
+                      ({"skill": "architecture-review", "name": "x5", "environment": "laptop"}, "environment must be")):
         refused = staff.post("/api/v1/jobs/kinds/", data, format="json")
         assert refused.status_code == 400 and why in refused.json()["error"], data
     assert APIClient().post("/api/v1/jobs/kinds/", {"skill": "x"}, format="json").status_code in (401, 403)
     listed = APIClient().get("/api/v1/jobs/kinds/").json()
     assert [k["name"] for k in listed["kinds"]] == ["architecture-review"]
     assert listed["contract"] == {"key": "jsw-job", "version": "1"} and "manager" in listed["seats"]
+    assert (listed["environments"], listed["tools"]) == (["main", "worktree", "instance"], ["shell", "web", "write"])
     checked = staff.post("/api/v1/jobs/kinds/check/", {"skill": "architecture-review"}, format="json").json()
     assert checked["found"] is True and JobKind.objects.count() == 1  # a check writes nothing
     assert [e.type for e in Event.objects.order_by("id")] == ["job_kind.created"]

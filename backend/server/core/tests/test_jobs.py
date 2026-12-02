@@ -97,7 +97,8 @@ def test_a_web_job_starts_its_plan_step_as_a_manager_run_on_the_manager_seat(pro
     assert (plan.kind, plan.status, plan.checkout_path, plan.role) == ("manager", "queued", "", "manager")
     assert (plan.model, plan.effort, plan.team) == ("opus", "high", "built-in")  # the built-in manager seat
     assert plan.note.startswith("/architecture-review --since 2026-11-01\n\n")
-    assert f"job show {job.pk}" in plan.note and f"job plan {job.pk} --propose FILE" in plan.note
+    assert f"job show {job.pk}" in plan.note and f"job plan {job.pk} --propose - <<'EOF'" in plan.note
+    assert "notes-only" in plan.note and "the project's main checkout" in plan.note  # JSW-101
     assert [e.type for e in Event.objects.order_by("id")] == ["job_kind.created", "job.created", "run.queued"]
     assert Event.objects.get(type="run.queued").payload.items() >= {"job": job.pk, "node": "plan", "kind": "manager"}.items()
     # The job's team's manager seat, when the job names one.
@@ -136,7 +137,10 @@ def test_the_manager_run_gets_its_token_its_prompt_and_no_checkout_lock(project,
     called = json.loads(fake_claude.read_text())
     argv = called["argv"]
     assert argv[argv.index("--session-id") + 1] == Run.objects.get(pk=plan.pk).session_id
-    assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == ["NotebookEdit"]
+    # JSW-101 (D1): notes-only, whatever the project's rules: Read, Grep, Glob; never a writing tool or a sub-agent.
+    assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == [
+        "Write", "Edit", "NotebookEdit", "Agent", "Task"]
+    assert argv[argv.index("--allowedTools") + 1:] == ["Read", "Grep", "Glob"]
     assert {"JSW_TOKEN", "JSW_URL", "JSW_JOB", "JSW_PROJECT"} <= set(called["env"])
     assert called["stdin"].startswith("/architecture-review --since 2026-11-01")
     assert called["cwd"] == project.repo_path
@@ -277,9 +281,10 @@ def test_agents_start_in_the_run_step_read_only_on_their_roles_seat(project, fak
     assert setup_runs.run_setup(run.pk)["status"] == "done"
     called = json.loads(fake_claude.read_text())
     argv = called["argv"]
-    # JSW-65: a node is one agent, never sub-agents of its own (the plan is the fan-out).
+    # JSW-65: a node is one agent, never sub-agents of its own (the plan is the fan-out); JSW-101: in the main
+    # checkout, no shell either.
     assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == [
-        "Edit", "Write", "NotebookEdit", "Agent", "Task"]
+        "Write", "Edit", "NotebookEdit", "Agent", "Task", "Bash"]
     assert argv[argv.index("--allowedTools") + 1:] == ["Read", "Grep", "Glob"]
     assert "JSW_TOKEN" not in called["env"] and called["cwd"] == project.repo_path
     assert "node backend, Backend" in called["stdin"] and called["stdin"].rstrip().endswith("Review core/.")
@@ -468,9 +473,12 @@ def test_agents_never_get_the_sub_agent_tools_back_from_a_project_rule(project):
     for rule in ("Agent", "Task", "WebFetch(domain:example.com)"):
         tool_rules.set_rule(project, rule=rule, level="project", by="s")
     assert {"Agent", "Task"} <= set(jobs.AGENT_DISALLOWED)
-    kept = [e["rule"] for e in jobs._agent_tools(project)]
+    job = job_of(project)
+    allowed, disallowed = jobs.run_tools(job, "agent", project)
+    kept = [e["rule"] for e in allowed]
     assert "WebFetch(domain:example.com)" in kept and not {"Agent", "Task"} & set(kept)
-    assert "start no sub-agents" in jobs.AGENT_PROMPT
+    assert {"Agent", "Task"} <= set(disallowed)
+    assert "Start no sub-agents" in jobs.AGENT_PROMPT
 
 
 @pytest.mark.django_db

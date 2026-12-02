@@ -48,18 +48,46 @@ limit stop that ended before it, so every queued run of the station waiting for 
 fresh run; a resume already queued is released, not queued twice). If the window is in fact still closed, the runs
 stop on the limit again: that stop is newer than the word, so the hold comes back by itself.
 
-**Runs** (``queue_job_run``): a manager run works in the project's main checkout (a taken-over terminal job's, where
-that conversation ran), with the fixed tools and the project's rules, and a token (``JSW_TOKEN``) bound to its own
-session and good only for its job's verbs, gone when the run ends (``run_for_token``); an agent run is read-only
-(``AGENT_TOOLS``; ``AGENT_DISALLOWED`` disallowed: the writing tools, and ``Agent`` and ``Task``, since a node is one
-agent and fan-out is the plan's, JSW-65; any other call, a Bash command beyond what Claude Code itself reads
-as read-only included, is a permission card). Neither takes the project's main-checkout lock nor a checkout slot: they
-run beside the project's other runs, in the station's skill-run slots (``pipeline/dagster.yaml``). Their profiles: the
-job's team (``Job.team``, else the station's default), the kind's manager seat (``Job.manager_seat``) for the manager,
-each agent the seat for its node's role (the kind's ``agent_role`` when the plan names none; ``core.teams``).
+**The environment** (``Job.environment``, JSW-101, D1): where the job's runs work, chosen at its start (the kind's
+default, ``JobKind.environment``; New job and ``jsw job start --environment`` override it):
 
-**The report** (``hand_report``): a file in the project's notes folder (``NOTES_DIR``, ``backlog/`` until the file
-store), linked from the job; the app keeps a copy under its data root (``jobs/<id>/report.md``) for the job page.
+| environment | the runs work in | made |
+| -- | -- | -- |
+| ``main`` | the project's main checkout, notes-only: the app never passes a writing tool | nothing to make |
+| ``worktree`` | a dedicated worktree, ``<JSW_JOB_ENVS_ROOT>/<project>/job-<id>`` on a branch ``job/<id>`` cut from the base | at the start, by an ``InstanceOp`` ``make`` (``core.instance_ops``) |
+| ``instance`` | that worktree with its own instance of the stack (its own N, ``instance.sh assign job-<id>``, then ``./stack start``) | the same op, which starts it too |
+
+A dedicated environment is an ``Instance`` of kind ``job`` (``Job.env``), so its make, stop and wipe are instance ops,
+with their liveness, logs and events. The step mover queues nothing until it is made (``environment_wait``); a make
+that failed stops the job, and **Retry** makes it again. When the job ends (done, cancelled) it is **released**
+(``release_environment``): an instance is stopped; the worktree is kept, shown on the job page, until the user wipes it
+(``wipe_environment``, refused while the job runs).
+
+**What a run is given** (``run_tools``, recorded on the run: ``allowed_tools``, ``disallowed_tools``):
+
+| run | allowed | disallowed |
+| -- | -- | -- |
+| manager, any environment (fixed) | ``Read``, ``Grep``, ``Glob``; ``jsw`` (``tool_rules.JSW_RULE``, on the server) | ``Write``, ``Edit``, ``NotebookEdit``, ``Agent``, ``Task``; any other Bash command is refused on the server (``tool_refusal``), never a card |
+| agent, main checkout | ``Read``, ``Grep``, ``Glob``, and the project's read-only rules | ``Bash`` and every writing tool, ``Agent``, ``Task`` |
+| agent, dedicated, by its boxes (``Job.tools``) | the same, plus: ``web`` ``WebFetch``, ``WebSearch``; ``write`` ``Write``, ``Edit``, ``Bash`` | ``NotebookEdit``, ``Agent``, ``Task``; ``Write`` and ``Edit`` without ``write``; ``Bash`` without ``shell`` or ``write`` (``shell``: Claude Code's own read-only commands run, any other is a card) |
+
+``AskUserQuestion`` reaches the human from every run (``core.asks``). The manager hands its plan, a node's brief and its
+report through ``jsw``'s standard input (a quoted here-document), so it needs no Write tool.
+
+**Runs** (``queue_job_run``): a manager run works in the job's environment (a taken-over terminal job's, where that
+conversation ran), and a token (``JSW_TOKEN``) bound to its own session and good only for its job's verbs, gone when
+the run ends (``run_for_token``); an agent run as above, its node's brief as its prompt (``Agent`` and ``Task``
+disallowed, since a node is one agent and fan-out is the plan's, JSW-65). None takes the project's main-checkout lock.
+A run given a writing tool (``Write``, ``Edit``, ``Bash``: only in a dedicated environment) takes the environment's
+one checkout slot (``jsw/checkout`` its path, ``pipeline/setup.py``), so two never write there at once; every other
+job run holds no checkout slot and runs beside the others, in the station's skill-run slots
+(``pipeline/dagster.yaml``). Their profiles: the job's team (``Job.team``, else the station's default), the kind's
+manager seat (``Job.manager_seat``) for the manager, each agent the seat for its node's role (the kind's
+``agent_role`` when the plan names none; ``core.teams``).
+
+**The report** (``hand_report``): handed through ``jsw job report JOB -`` (its text on standard input), kept by the app
+under its data root (``jobs/<id>/report.md``) for the job page; a terminal job's conversation may hand a file in the
+project's notes folder (``NOTES_DIR``, ``backlog/``) instead, which the job links.
 """
 
 from __future__ import annotations
@@ -97,8 +125,18 @@ SKILL_GONE = ("skill: a job starts from a kind or a prompt since JSW-63: add the
               "start it with kind (jsw job start --kind NAME), or write a prompt (--prompt-file F)")
 REPORT_MAX = 2_000_000
 AGENT_TOOLS = ("Read", "Grep", "Glob")
-# An agent is one node of the plan: it writes nothing and starts no sub-agent of its own (JSW-65); fan-out is the plan's.
+# A run of before JSW-101 (no ``disallowed_tools`` recorded): an agent wrote nothing and started no sub-agent (JSW-65).
 AGENT_DISALLOWED = ("Edit", "Write", "NotebookEdit", "Agent", "Task")
+# JSW-101 (D1): where a job's runs work, and the extended boxes a dedicated environment offers (none ticked by default).
+ENVIRONMENTS = ("main", "worktree", "instance")
+DEDICATED = ("worktree", "instance")
+EXTENDED = ("shell", "web", "write")
+BASE_TOOLS = ("Read", "Grep", "Glob")  # every job run's; the manager's are these, fixed, with jsw (on the server)
+WEB_TOOLS = ("WebFetch", "WebSearch")
+WRITE_TOOLS = ("Write", "Edit", "Bash")  # the write box's: passed only in a dedicated environment
+NEVER = ("NotebookEdit", "Agent", "Task")  # no job run's: a node is one agent, fan-out is the plan's
+EDITING = ("Write", "Edit", "NotebookEdit", "MultiEdit")
+ENV_BRANCH = "job/{id}"
 AGENT_ROLES = ("reviewer", "executor", "assigner", "qa")  # an agent's seat: any role but the manager's
 DEFAULT_ROLE = "reviewer"
 TIMEOUTS = {"manager": timedelta(minutes=90), "agent": timedelta(minutes=60)}
@@ -115,28 +153,34 @@ this run is its **{step}** step. Learn the job's state from the app, never from 
 gives the plan, each node's agent run and its report, and the user's edits and notes. `jsw` is already signed in for \
 this run: its token is good for this job's verbs only, and only while this run runs.
 
+You are the job's manager, and you work notes-only: read and search ({where}), ask the user (AskUserQuestion), and \
+call `bash {jsw} …` as a plain command. You have no Write or Edit tool and no other shell command. Whatever you hand \
+the app (a plan, a brief, the report) goes on jsw's standard input, as a quoted here-document: the command's first \
+line ends with <<'EOF', the text follows, and the last line is EOF alone.
+
 """
 STEP_TEXT = {
-    "plan": """Plan the work and propose it. Write the plan to a file as a JSON list of nodes, each \
-{{"id", "title", "size", "brief", "role"}}: role is the team seat its agent takes ({role} by default), and brief is \
-everything that agent needs, since it sees nothing else. Then run `bash {jsw} job plan {id} --propose FILE` and end. \
+    "plan": """Plan the work and propose it: a JSON list of nodes, each {{"id", "title", "size", "brief", "role"}}: \
+role is the team seat its agent takes ({role} by default), and brief is everything that agent needs, since it sees \
+nothing else. Hand it with `bash {jsw} job plan {id} --propose - <<'EOF'`, the JSON, then EOF, and end. \
 The user shapes the plan on the app's plan card (merge, drop and add nodes, or revise it with a note), and the app \
 starts the next step. Start no agents and no sub-agents in this step.""",
     "start": """The user ran the plan: `bash {jsw} job show {id}` gives the plan as run (the nodes kept, merged and \
 added, with their briefs, and the edits that made them). Start each node's agent with \
-`bash {jsw} job agent start {id} --node ID [--brief-file F]`, one call per node. Pass --brief-file only when a merged \
-or added node's brief needs rewriting from the briefs it combines. Never use sub-agents of your own: the app wouldn't \
-see them. Then end. The app runs the agents read-only in this checkout, and starts the report step once every one has \
-ended.""",
+`bash {jsw} job agent start {id} --node ID`, one call per node. Only when a merged or added node's brief needs \
+rewriting from the briefs it combines, hand the new brief: `bash {jsw} job agent start {id} --node ID --brief-file - \
+<<'EOF'`, the brief, then EOF. Never use sub-agents of your own: the app wouldn't see them. Then end. The app runs the \
+agents in the job's environment ({where}), and starts the report step once every one has ended.""",
     "report": """Every agent of the plan has ended: `bash {jsw} job show {id}` lists each node's run and its report, \
-and `bash {jsw} run show RUN` shows one in full. Verify what they found, then write the job's report as a markdown \
-file in the project's notes folder ({notes}/). Hand it over with `bash {jsw} job report {id} FILE`, then end.""",
+and `bash {jsw} run show RUN` shows one in full. Verify what they found, then hand the job's report, in markdown, \
+with `bash {jsw} job report {id} - <<'EOF'`, the report, then EOF. The app keeps it with the job. Then end.""",
 }
 REVISE_TEXT = """The user asked to revise the plan:
 
 {revise_notes}
 
-Propose the revised plan the same way: `bash {jsw} job plan {id} --propose FILE`, then end."""
+Propose the revised plan the same way: `bash {jsw} job plan {id} --propose - <<'EOF'`, the JSON, then EOF, and \
+end."""
 # A prompt job's instruction, and a kind added by a path its run can't invoke by name (JSW-63): each in the place of the
 # skill's invocation, on a manager's first prompt.
 PROMPT_TEXT = """Your instruction for this job, written by {by} when it started (it is this job's skill: follow it in \
@@ -150,8 +194,7 @@ the step's own instructions below.
 
 """
 AGENT_PROMPT = """You are an agent of job {id} of the jira-sdlc web app (project {project}): node {node}, {title}.
-You work read-only in this checkout. Read, search and run read-only commands; never edit, write, commit or push (any \
-other command reaches the user as a permission card), and start no sub-agents: you are one node of the job's plan. \
+You work in {where}. {may} Start no sub-agents: you are one node of the job's plan. \
 Do what your brief asks and nothing else, then end with your output as your final message, which the job's manager \
 reads.
 
@@ -168,7 +211,9 @@ class JobRefused(ValueError):
 
 
 def jsw_path() -> str:
-    return str(Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/scripts/posix/jsw.sh")
+    from .tool_rules import jsw_path as path
+
+    return path()
 
 
 def app_url() -> str:
@@ -507,7 +552,8 @@ def payload(job: Job, *, runs: list[Run] | None = None) -> dict:
         "live_runs": sum(1 for r in runs if r.status in RUN_LIVE), "agents": agents,
         "cost_usd": _cost(runs), "seconds": sum(times) if times else None,
         "stop_reason": job.stop_reason, "paused": paused(job, runs),
-        "report": job.report_path or None,
+        "report": job.report_path or (f"jobs/{job.pk}/report.md" if job.report_copy else None),
+        "environment": environment_payload(job),  # JSW-101
         "epic": epics.brief_of(job.project_id, "job", job.pk),  # JSW-76
     }
 
@@ -542,15 +588,207 @@ def report_text(job: Job) -> str | None:
 
 def across(states: list[str]) -> dict:
     """Every project's jobs in ``states`` (all, when none is named), newest first: the Waiting list's plan cards."""
-    rows = Job.objects.select_related("team", "driver", "project", "kind").order_by("-created", "-pk")
+    rows = Job.objects.select_related("team", "driver", "project", "kind", "env").order_by("-created", "-pk")
     if states:
         rows = rows.filter(state__in=states)
     return {"jobs": [{**payload(j), "project_name": j.project.name} for j in rows[:200]]}
 
 
 def listing(project: Project) -> dict:
-    jobs = list(project.jobs.select_related("team", "driver", "project", "kind").order_by("-created", "-pk")[:200])
+    jobs = list(project.jobs.select_related("team", "driver", "project", "kind", "env").order_by("-created", "-pk")[:200])
     return {"jobs": [payload(j) for j in jobs]}
+
+
+
+# --- the environment (JSW-101) --------------------------------------------------------------------------------------
+
+
+def env_path(job: Job) -> str:
+    return str(Path(settings.JSW_JOB_ENVS_ROOT) / job.project.slug / f"job-{job.pk}")
+
+
+def where(job: Job) -> str:
+    """Where the job's runs work, as their prompts say it."""
+    if job.environment in DEDICATED and job.env_id:
+        what = "worktree" if job.environment == "worktree" else "worktree, with its own instance of the stack"
+        return f"the job's dedicated {what}, {job.env.worktree_path}"
+    return "the project's main checkout, which no job run writes in"
+
+
+def _latest_op(instance, action: str):
+    return instance.ops.filter(action=action).order_by("-pk").first()
+
+
+def environment_wait(job: Job) -> str | None:
+    """None when the job's runs may start (main checkout, or its environment made); ``""`` while it is being made;
+    else why it couldn't be (the job stops on it)."""
+    if job.environment not in DEDICATED:
+        return None
+    instance = job.env
+    if instance is None:
+        return "its environment is gone (its row was removed)"
+    if instance.retired:
+        return f"its environment was {instance.state}"
+    made = _latest_op(instance, "make")
+    if made is None:
+        return "its environment was never asked for"
+    if made.status in RUN_LIVE:
+        return ""
+    if made.status == "failed":
+        return f"its environment couldn't be made: {(made.error or 'no reason given')[:500]}"
+    if not os.path.isdir(instance.worktree_path):
+        return f"its environment's worktree is gone: {instance.worktree_path}"
+    return None
+
+
+def _make_environment(job: Job, *, by: str) -> None:
+    """The job's dedicated environment: its row (an ``Instance`` of kind ``job``), and its make op queued. Called inside
+    the job's transaction; ``core.instance_ops`` runs the op."""
+    from .instance_ops import OpRefused, queue_op
+    from .models import Instance
+
+    instance = job.env
+    if instance is None:
+        instance = Instance.objects.create(project=job.project, kind="job", worktree_path=env_path(job),
+                                           branch=ENV_BRANCH.format(id=job.pk), state="absent",
+                                           checked_at=timezone.now())
+        job.env = instance
+        job.save(update_fields=["env", "updated"])
+    try:
+        queue_op(instance, "make", by=by)
+    except OpRefused as exc:
+        raise JobRefused(f"job {job.pk}'s environment: {exc}", 409) from None
+
+
+def release_environment(job: Job, *, by: str = "job") -> str:
+    """A job that ended releases its environment (the user's choice, JSW-101): an instance running is stopped; the
+    worktree is kept until the user wipes it. ``""``, or what was asked (``stop``). Idempotent: called on every end."""
+    from .instance_ops import OpRefused, live_op, queue_op
+
+    instance = job.env if job.environment in DEDICATED else None
+    if job.state not in ENDED_STATES or instance is None or instance.retired:
+        return ""
+    if instance.state != "running" or live_op(instance) is not None:
+        return ""  # nothing runs; or an op runs (a make), whose end calls this again
+    try:
+        queue_op(instance, "stop", by=by)
+    except OpRefused:
+        log.exception("job %s: stop its instance", job.pk)
+        return ""
+    return "stop"
+
+
+def wipe_environment(job: Job, *, by: str):
+    """**Wipe** on an ended job's environment: its instance torn down, its worktree and branch removed, whatever they
+    hold (the user's confirm says so); the row is kept, ``wiped``. Refused while the job runs."""
+    from .instance_ops import OpRefused, queue_op
+
+    if job.environment not in DEDICATED or job.env_id is None:
+        raise JobRefused(f"job {job.pk} ran in the main checkout: it has no environment of its own", 409)
+    if job.state not in ENDED_STATES:
+        raise JobRefused(f"job {job.pk} is {job.state}: its environment is wiped once the job has ended (done or "
+                         "cancelled)", 409)
+    try:
+        return queue_op(job.env, "wipe", by=by)
+    except OpRefused as exc:
+        raise JobRefused(str(exc), 409) from None
+
+
+def env_op_ended(instance) -> None:
+    """A job environment's op ended (``core.instance_ops.run_op``): the job moves on (its runs start once it is made;
+    an ended job's instance is stopped once its make is over). Best effort."""
+    job = Job.objects.filter(env=instance).first()
+    if job is None:
+        return
+    try:
+        if job.state in ENDED_STATES:
+            release_environment(job)
+        else:
+            advance(job)
+    except Exception:  # noqa: BLE001 - the op's end is kept; the sweep moves the job on
+        log.exception("job %s after its environment's op", job.pk)
+
+
+def environment_payload(job: Job) -> dict:
+    """What the job page shows of its environment: where, its state (making, ready, failed, released, wiped), its
+    instance (N, state, URLs) and its latest op."""
+    from .instance_ops import op_payload
+
+    out = {"kind": job.environment, "tools": list(job.tools or []), "path": None, "branch": None, "state": "main",
+           "instance": None, "op": None, "error": "", "can_wipe": False}
+    if job.environment not in DEDICATED:
+        return out
+    instance = job.env
+    if instance is None:
+        return {**out, "state": "gone"}
+    op = instance.ops.order_by("-pk").first()
+    made = _latest_op(instance, "make")
+    if instance.retired:
+        state = instance.state  # wiped, gone
+    elif made is None or made.status in RUN_LIVE:
+        state = "making"
+    elif made.status == "failed":
+        state = "failed"
+    elif job.state in ENDED_STATES:
+        state = "released"
+    else:
+        state = "ready"
+    return {**out, "path": instance.worktree_path, "branch": instance.branch, "state": state,
+            "error": made.error if made is not None and made.status == "failed" else "",
+            "instance": {"id": instance.pk, "n": instance.n, "state": instance.state, "urls": instance.urls or {}}
+            if job.environment == "instance" else None,
+            "op": op_payload(op), "can_wipe": state in ("released", "failed") and job.state in ENDED_STATES}
+
+
+def run_tools(job: Job, kind: str, project: Project) -> tuple[list[dict], list[str]]:
+    """``(allowed entries, disallowed tools)`` a job's run is queued with (the module's table)."""
+    from . import tool_rules
+
+    fixed = lambda tools: [{"rule": t, "source": "fixed", "id": None} for t in tools]  # noqa: E731
+    allowed = fixed(BASE_TOOLS)
+    if kind == "manager":
+        return allowed, ["Write", "Edit", *NEVER]
+    boxes = set(job.tools or []) if job.environment in DEDICATED else set()
+    # The project's own rules (a WebFetch domain, a Skill), never a Bash, a writing tool's or a sub-agent's.
+    for rule in tool_rules.in_force(project, ""):
+        if rule.rule.split("(", 1)[0].strip() not in ("Bash", *EDITING, *NEVER):
+            allowed.append({"rule": rule.rule, "source": rule.level, "id": rule.pk})
+    if "web" in boxes:
+        allowed += fixed(WEB_TOOLS)
+    if "write" in boxes:
+        allowed += fixed(WRITE_TOOLS)
+    disallowed = [*NEVER]
+    if "write" not in boxes:
+        disallowed = ["Write", "Edit", *disallowed]
+    if not boxes & {"shell", "write"}:
+        disallowed.append("Bash")
+    seen: set[str] = set()
+    return [e for e in allowed if not (e["rule"] in seen or seen.add(e["rule"]))], disallowed
+
+
+def writes(entries: list[dict]) -> bool:
+    """A run given a writing tool: it takes its environment's checkout slot (``pipeline/setup.py``)."""
+    return any(e.get("rule") in WRITE_TOOLS for e in entries or [])
+
+
+def tool_refusal(run: Run, tool_name: str, tool_input: dict) -> str:
+    """Why a job's run may not make this call, refused on the server without a card ("" when it may ask the human):
+    a manager's Bash beyond ``jsw`` (``core.asks.file_ask`` checks ``jsw`` first), and any call of a tool the run's
+    environment never gives it."""
+    if not run.job_id or run.kind not in KINDS:
+        return ""
+    job = run.job
+    boxes = set(job.tools or []) if job.environment in DEDICATED and run.kind == "agent" else set()
+    if tool_name in EDITING and "write" not in boxes:
+        return (f"{tool_name} is never given to this run: a job's manager is notes-only, and its agents write only in a "
+                "dedicated environment, with the write box ticked (JSW-101)")
+    if tool_name == "Bash":
+        if run.kind == "manager":
+            return (f"a job's manager runs no shell command but jsw, as a plain command: bash {jsw_path()} … (a "
+                    "plan, brief or report on its standard input: <<'EOF' on the first line, EOF alone on the last)")
+        if not boxes & {"shell", "write"}:
+            return "this agent was given no shell: the job's environment and boxes don't include one (JSW-101)"
+    return ""
 
 
 # --- starting a job ----------------------------------------------------------------------------------------------------
@@ -569,12 +807,34 @@ def _text(value, field: str, limit: int, *, required: bool = False) -> str:
     return value
 
 
+def _environment(data: dict, default: str) -> tuple[str, list[str]]:
+    """``(environment, extended boxes)`` a start asks for (JSW-101): the kind's environment when the body names none;
+    the boxes only in a dedicated environment, none ticked unless named."""
+    env = data.get("environment") or default
+    if env not in ENVIRONMENTS:
+        raise JobRefused(f"environment must be one of {', '.join(ENVIRONMENTS)}")
+    tools = data.get("tools") or []
+    if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
+        raise JobRefused(f"tools: a list of the extended boxes ({', '.join(EXTENDED)})")
+    unknown = sorted(set(tools) - set(EXTENDED))
+    if unknown:
+        raise JobRefused(f"tools: unknown box(es) {', '.join(unknown)} (the extended ones: {', '.join(EXTENDED)}; "
+                         "Read, Grep, Glob, jsw and AskUserQuestion are every run's)")
+    if tools and env not in DEDICATED:
+        raise JobRefused("tools: the extended boxes go with a dedicated environment (worktree or instance); in the main "
+                         "checkout a job's runs are notes-only")
+    return env, [t for t in EXTENDED if t in tools]
+
+
 def start_job(project: Project, data, *, by: str, actor=None) -> Job:
-    """A new job: ``{kind | prompt, args?, title?, drive?, team?, cwd?}``. A kind (its name or id) fills in what the
-    body leaves out (its arguments, who drives, its team; a key present, even empty, is the caller's); its skill is
-    checked for this project and resolved to how its run invokes it (``job_kinds.check``). A prompt is the job's
-    instruction (``PROMPT_TEXT``). ``fresh`` and ``continue`` start the plan step at once; ``terminal`` is the caller's
-    conversation's (an agent session bound to one), which drives it."""
+    """A new job: ``{kind | prompt, args?, title?, drive?, team?, cwd?, environment?, tools?}``. A kind (its name or
+    id) fills in what the body leaves out (its arguments, who drives, its team, its environment; a key present, even
+    empty, is the caller's); its skill is checked for this project and resolved to how its run invokes it
+    (``job_kinds.check``). A prompt is the job's instruction (``PROMPT_TEXT``). ``fresh`` and ``continue`` start the
+    plan step at once (a dedicated environment first: ``environment_wait``); ``terminal`` is the caller's conversation's
+    (an agent session bound to one), which drives it."""
+    from .instances import has_stack
+
     from . import job_kinds
     from .teams import TeamRefused, pick
 
@@ -604,6 +864,7 @@ def start_job(project: Project, data, *, by: str, actor=None) -> Job:
         title = _text(data.get("title"), "title", TITLE_MAX) or kind.title
         drive = data.get("drive") or kind.drive
         team_value = data["team"] if "team" in data else (kind.team_id or None)
+        environment, tools = _environment(data, kind.environment)
     else:
         prompt = _text(data.get("prompt"), "prompt", PROMPT_MAX, required=True)
         if _text(data.get("args"), "args", ARGS_MAX):
@@ -612,6 +873,7 @@ def start_job(project: Project, data, *, by: str, actor=None) -> Job:
         title = _text(data.get("title"), "title", TITLE_MAX) or _first_line(prompt)
         drive = data.get("drive") or "fresh"
         team_value = data.get("team")
+        environment, tools = _environment(data, "main")
     if drive not in DRIVES:
         raise JobRefused(f"drive must be one of {', '.join(DRIVES)}")
     try:
@@ -632,13 +894,20 @@ def start_job(project: Project, data, *, by: str, actor=None) -> Job:
         guard(project)
         if not os.path.isdir(project.repo_path):
             raise JobRefused(f"the main checkout is missing: {project.repo_path}")
+    if environment in DEDICATED:
+        guard(project)  # the environment is made on this station's main checkout
+    if environment == "instance" and not has_stack(project.repo_path):
+        raise JobRefused(f"project {project.slug} has no ./stack: an instance needs one (pick a worktree instead)", 409)
     with transaction.atomic():
         job = Job.objects.create(project=project, kind=kind, skill=skill, prompt=prompt, args=args, title=title,
                                  drive=drive, team=team, by=by[:40], driver=driver, session_id=session_id, cwd=cwd,
-                                 **seats)
+                                 environment=environment, tools=tools, **seats)
+        if environment in DEDICATED:
+            _make_environment(job, by=by)
         emit("job.created", job, {"by": by, "kind": kind.name if kind else None, "skill": skill,
                                   "prompt": bool(prompt), "drive": drive, "title": title,
-                                  "team": team.name if team else None, "driver": driver.label if driver else None})
+                                  "team": team.name if team else None, "driver": driver.label if driver else None,
+                                  "environment": environment, "tools": tools})
     advance(job)
     return job
 
@@ -872,23 +1141,27 @@ def _notes_roots(job: Job) -> list[Path]:
 
 
 def hand_report(job: Job, path, text, *, by: str) -> Job:
-    """``jsw job report JOB FILE``: the report stays where it is, in the project's notes folder; the job links it and
-    the app keeps a copy. A terminal job is done with it; an app job once its report step's run ends."""
-    if not isinstance(path, str) or not path.strip():
-        raise JobRefused("path: the report's file, an absolute path")
+    """``jsw job report JOB -`` (JSW-101): the report's text, kept by the app with the job. ``jsw job report JOB FILE``
+    (a terminal job's conversation, which may write): the file stays where it is, in the project's notes folder; the
+    job links it and the app keeps a copy. A terminal job is done with it; an app job once its report step's run ends."""
+    if path is not None and not isinstance(path, str):
+        raise JobRefused("path: the report's file, an absolute path, or none (its text alone)")
+    path = (path or "").strip()
     if not isinstance(text, str) or not text.strip():
         raise JobRefused("text: the report's text (jsw reads it from the file)")
     if len(text) > REPORT_MAX:
         raise JobRefused(f"the report is longer than {REPORT_MAX} characters")
     if job.state not in ("running", "reporting"):  # again under the lock, below
         raise JobRefused(f"job {job.pk} is {job.state}: a report is handed once its agents ran", 409)
-    found = Path(path).expanduser().resolve()
-    roots = _notes_roots(job)
-    root = next((r for r in roots if found == r or r in found.parents), None)
-    if root is None:
-        raise JobRefused(f"the report goes in the project's notes folder ({roots[0]}/), not {found}")
-    if not found.is_file():
-        raise JobRefused(f"no file at {found}")
+    found = root = None
+    if path:
+        found = Path(path).expanduser().resolve()
+        roots = _notes_roots(job)
+        root = next((r for r in roots if found == r or r in found.parents), None)
+        if root is None:
+            raise JobRefused(f"the report goes in the project's notes folder ({roots[0]}/), not {found}")
+        if not found.is_file():
+            raise JobRefused(f"no file at {found}")
     copy = data_dir(job) / "report.md"
     copy.parent.mkdir(parents=True, exist_ok=True)
     copy.write_text(text, encoding="utf-8")
@@ -898,10 +1171,10 @@ def hand_report(job: Job, path, text, *, by: str) -> Job:
             raise JobRefused(f"job {job.pk} is {job.state}: a report is handed once its agents ran", 409)
         if job.runs.filter(kind="agent", status__in=RUN_LIVE).exists():
             raise JobRefused(f"job {job.pk} has agents still running: report once every one has ended", 409)
-        job.report_path = str(found.relative_to(root.parent))
+        job.report_path = str(found.relative_to(root.parent)) if found is not None else ""
         job.report_copy, job.report_at = str(copy), timezone.now()
         job.save()
-        emit("job.report", job, {"by": by, "path": job.report_path, "chars": len(text)})
+        emit("job.report", job, {"by": by, "path": job.report_path or None, "chars": len(text)})
         if job.drive == "terminal":
             _set_state(job, "done", "done", {"by": by})
     advance(job)
@@ -925,6 +1198,7 @@ def cancel(job: Job, *, by: str) -> Job:
             cancel_run(run, by=by)
         except RunRefused:
             pass
+    release_environment(job, by=by)
     return job
 
 
@@ -971,6 +1245,12 @@ def retry(job: Job, *, by: str) -> Job:
         state = job.stopped_from or "planning"
         _set_state(job, state, "retried", {"by": by, "run": stopped.pk if stopped else None},
                    stop_reason="", stopped_from="", stop_run=None)
+        if environment_wait(job):  # its environment couldn't be made: made again (JSW-101), its runs wait for it
+            if job.env is None or job.env.retired:
+                raise JobRefused(f"job {job.pk}'s environment is {job.env.state if job.env else 'gone'}: start a new "
+                                 "job", 409)
+            _make_environment(job, by=by)
+            stopped = None
         if stopped is not None and not (job.drive == "terminal" and stopped.kind == "manager"):
             # Fresh: a manager step's prompt made again from the job; an agent's, its node's brief.
             node = next((n for n in job.plan if n.get("id") == stopped.job_node), None)
@@ -987,14 +1267,14 @@ def manager_note(job: Job, step: str, *, first: bool) -> str:
     """A manager step's prompt: the skill's invocation (a fresh run per step, or the conversation's first; a prompt
     job's instruction, or a followed skill's path, in its place), the job's frame and the step's text. Recorded on the
     run as its note."""
-    fmt = {"id": job.pk, "jsw": jsw_path(), "notes": NOTES_DIR, "role": job.agent_role}
+    fmt = {"id": job.pk, "jsw": jsw_path(), "notes": NOTES_DIR, "role": job.agent_role, "where": where(job)}
     text = STEP_TEXT[step].format(**fmt)
     if step == "plan" and job.plan_notes:
         notes = "\n".join(f"- {n['note']} ({n['by']})" for n in job.plan_notes)
         revise = REVISE_TEXT.format(revise_notes=notes, **fmt)
         text = text + "\n\n" + revise if first else revise
     frame = JOB_FRAME.format(id=job.pk, project=job.project.slug, title=f": {job.title}" if job.title else "",
-                             step=step, jsw=jsw_path())
+                             step=step, jsw=jsw_path(), where=where(job))
     return f"{_invocation(job) if first else ''}{frame}{text}"
 
 
@@ -1006,38 +1286,47 @@ def _invocation(job: Job) -> str:
     return f"/{job.skill} {job.args}".strip() + "\n\n"
 
 
+AGENT_MAY = {
+    "": "Read and search; you have no shell and no writing tool, so never edit, write, commit or push.",
+    "shell": "Read, search and run read-only commands (any other command reaches the user as a permission card); you "
+             "have no writing tool, so never edit, write, commit or push.",
+    "write": "You may read, write, edit and run commands here: it is the job's own environment, never the main "
+             "checkout. Never push.",
+}
+
+
 def agent_prompt(run: Run) -> str:
     job = run.job
     node = next((n for n in job.plan if n.get("id") == run.job_node), {"title": run.job_node})
+    boxes = set(job.tools or []) if job.environment in DEDICATED else set()
+    may = AGENT_MAY["write" if "write" in boxes else "shell" if "shell" in boxes else ""]
+    if "web" in boxes:
+        may += " You may search and fetch from the web."
     return AGENT_PROMPT.format(id=job.pk, project=job.project.slug, node=run.job_node, title=node.get("title", ""),
-                               brief=run.note)
-
-
-def _agent_tools(project: Project) -> list[dict]:
-    from . import tool_rules
-
-    entries = [{"rule": tool, "source": "fixed", "id": None} for tool in AGENT_TOOLS]
-    # The project's own rules (a WebFetch domain, a Skill), never a Bash, a writing tool's or a sub-agent's.
-    for rule in tool_rules.in_force(project, ""):
-        if rule.rule.split("(", 1)[0].strip() not in ("Bash", *AGENT_DISALLOWED):
-            entries.append({"rule": rule.rule, "source": rule.level, "id": rule.pk})
-    return entries
+                               brief=run.note, where=where(job), may=may)
 
 
 def queue_job_run(job: Job, kind: str, node: str, *, by: str, note: str = "", role: str = "", revises: Run | None = None,
                   not_before=None, limit_resume: bool = False, lost_resume: bool = False, retry: bool = False,
                   now: bool = False) -> Run:
-    """A job's run, queued: a manager step (``kind`` manager, ``node`` its step) or a node's agent. It takes no
-    checkout lock. A resume (``revises``) keeps its run's profile and session; a new one waits for a usage limit's
-    reset still ahead (``limit_hold``). ``now``: queued by "Resume now" (JSW-65), its event says so. Called inside the
-    job's lock."""
-    from . import profiles, tool_rules
+    """A job's run, queued: a manager step (``kind`` manager, ``node`` its step) or a node's agent, in the job's
+    environment with its tools (``run_tools``). It takes no checkout lock. A resume (``revises``) keeps its run's
+    profile and session; a new one waits for a usage limit's reset still ahead (``limit_hold``). ``now``: queued by
+    "Resume now" (JSW-65), its event says so. Called inside the job's lock."""
+    from . import profiles
     from .setup_runs import event
 
     if kind not in KINDS:
         raise JobRefused(f"kind must be one of {', '.join(KINDS)}")
     project = job.project
-    checkout = job.cwd if kind == "manager" and job.cwd and job.drive != "terminal" else ""
+    # Where it works (JSW-101): a taken-over terminal job's manager where that conversation ran; else the job's
+    # environment (the main checkout: "", the project's repo_path).
+    if kind == "manager" and job.cwd and job.drive != "terminal":
+        checkout = job.cwd
+    elif job.environment in DEDICATED and job.env_id:
+        checkout = job.env.worktree_path
+    else:
+        checkout = ""
     if revises is None and not_before is None and (hold := limit_hold()) is not None:
         not_before = hold[0]
     if revises is None and kind == "manager" and not note:
@@ -1045,11 +1334,11 @@ def queue_job_run(job: Job, kind: str, node: str, *, by: str, note: str = "", ro
         note = manager_note(job, node, first=first)
     seat = job.manager_seat if kind == "manager" else (role or job.agent_role)
     chosen, model, effort, team = profiles.resolve(project, kind, revises=revises, role=seat, team=job.team)
-    allowed = (_agent_tools(project) if kind == "agent" else
-               tool_rules.allowed_for(project, "", revises))
+    allowed, disallowed = run_tools(job, kind, project)
     run = Run.objects.create(
         project=project, kind=kind, requested_by=by[:40], note=note, revises=revises, checkout_path=checkout,
-        profile=chosen, model=model, effort=effort, team=team, allowed_tools=allowed, not_before=not_before,
+        profile=chosen, model=model, effort=effort, team=team, allowed_tools=allowed, disallowed_tools=disallowed,
+        not_before=not_before,
         limit_resume=limit_resume, lost_resume=lost_resume, job=job, job_node=node,
         role=seat)
     emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None, "key": "",
@@ -1124,15 +1413,27 @@ def advance(job: Job) -> Job:
         with transaction.atomic():
             job = _lock(job)
             if job.state not in LIVE_STATES:
-                return job
-            _advance(job)
+                ended = job.state in ENDED_STATES
+            else:
+                ended = False
+                _advance(job)
+                ended = job.state in ENDED_STATES
     except JobRefused:
         log.exception("job %s: advance", job.pk)
+        return job
+    if ended:
+        release_environment(job)  # JSW-101: once ended, its instance is stopped (idempotent)
     return job
 
 
 def _advance(job: Job) -> None:
     now = timezone.now()
+    # 0. A dedicated environment first (JSW-101): nothing is queued until it is made; one that couldn't be stops the job.
+    wait = environment_wait(job)
+    if wait is not None:
+        if wait:
+            _stop(job, None, wait)
+        return
     runs = list(job.runs.order_by("pk"))
     latest = _latest(runs)
     app = job.drive != "terminal"

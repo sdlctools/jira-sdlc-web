@@ -135,7 +135,7 @@ class Instance(models.Model):
     instance-number claims.
     """
 
-    KINDS = [("issue", "issue worktree"), ("playground", "playground")]
+    KINDS = [("issue", "issue worktree"), ("playground", "playground"), ("job", "a job's dedicated environment")]
     STATES = [("running", "running"), ("stopped", "stopped"), ("absent", "absent"), ("stale", "stale"),
               ("no_stack", "no stack"), ("error", "error"), ("wiped", "wiped"), ("gone", "gone")]
     RETIRED = ("wiped", "gone")
@@ -223,7 +223,7 @@ class InstanceOp(models.Model):
     and outlives the home; the others' go with the home when it is wiped.
     """
 
-    ACTIONS = [("start", "start"), ("stop", "stop"), ("teardown", "teardown"), ("wipe", "wipe")]
+    ACTIONS = [("make", "make"), ("start", "start"), ("stop", "stop"), ("teardown", "teardown"), ("wipe", "wipe")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed")]
 
     instance = models.ForeignKey(Instance, on_delete=models.CASCADE, related_name="ops")
@@ -718,6 +718,10 @@ class Run(models.Model):
         default=list, blank=True,
         help_text="the --allowedTools it was queued with (JSW-38): [{rule, source, id}], source fixed, project, issue "
                   "or run (a rule its chain's human allowed for the run); empty = a run from before, the fixed list")
+    disallowed_tools = models.JSONField(
+        default=list, blank=True,
+        help_text="a job's run (JSW-101): the --disallowedTools it was queued with, by its job's environment and "
+                  "boxes; empty = its kind's own list (core.setup_runs.command)")
     rule_uses = models.JSONField(
         default=dict, blank=True,
         help_text="the tool calls each project or issue rule covered in its stream, read at its end (JSW-38): "
@@ -776,6 +780,12 @@ class Run(models.Model):
         return f"{self.project.slug} run {self.pk} {self.kind} {self.status}"
 
 
+# Where a job's runs work (JSW-101, D1): the project's main checkout (notes-only), a dedicated worktree, or a dedicated
+# worktree with its own instance of the stack (an ``Instance`` of kind ``job``).
+JOB_ENVIRONMENTS = [("main", "the main checkout: notes-only"), ("worktree", "a dedicated worktree"),
+                    ("instance", "a dedicated worktree with its own instance")]
+
+
 class JobKind(models.Model):
     """A job kind (JSW-63, ``core.job_kinds``): a skill added on purpose, and its card. The app never scans the machine
     for skills: a kind is added by the skill's reference (``skill``: the name Claude Code invokes it by,
@@ -800,6 +810,8 @@ class JobKind(models.Model):
     team = models.ForeignKey(Team, on_delete=models.SET_NULL, null=True, blank=True, related_name="job_kinds",
                              help_text="the default team; null = the station's default then")
     drive = models.CharField(max_length=10, choices=DRIVES, default="fresh", help_text="the default: who drives")
+    environment = models.CharField(max_length=10, choices=JOB_ENVIRONMENTS, default="main",
+                                   help_text="the default: where its jobs' runs work (JSW-101)")
     args = models.TextField(blank=True, help_text="the default arguments")
     by = models.CharField(max_length=40, help_text="who added it")
     created = models.DateTimeField(auto_now_add=True)
@@ -863,6 +875,15 @@ class Job(models.Model):
         max_length=80, blank=True,
         help_text="the manager's Claude Code session: the terminal conversation's, or (continue) the first step's")
     cwd = models.CharField(max_length=500, blank=True, help_text="a terminal job: where its conversation runs")
+    environment = models.CharField(
+        max_length=10, choices=JOB_ENVIRONMENTS, default="main",
+        help_text="where its runs work (JSW-101): the main checkout, or a dedicated worktree or instance (``env``)")
+    tools = models.JSONField(
+        default=list, blank=True,
+        help_text="the extended boxes ticked at its start (a dedicated environment's only): shell, web, write")
+    env = models.OneToOneField(
+        "Instance", on_delete=models.SET_NULL, null=True, blank=True, related_name="job",
+        help_text="a dedicated environment: its worktree (and instance), made at the start, kept after the end")
     plan_proposed = models.JSONField(
         default=list, blank=True, help_text="the plan the manager proposed: [{id, title, size, brief, role}]")
     plan = models.JSONField(default=list, blank=True, help_text="the plan as run, the same shape; [] before Run")

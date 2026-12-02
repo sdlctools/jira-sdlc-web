@@ -166,9 +166,9 @@ class InstanceSerializer(serializers.ModelSerializer):
         return ops_payload(obj) if obj.retired else None
 
     def get_refusals(self, obj):
-        from .instance_ops import ACTIONS, refusal
+        from .instance_ops import UI_ACTIONS, refusal
 
-        return {action: refusal(obj, action) for action in ACTIONS}
+        return {action: refusal(obj, action) for action in UI_ACTIONS}
 
     def get_read_only(self, obj):
         """Why this app doesn't act on the row ("" = it does): on an instance, every worktree but its own (JSW-29). The

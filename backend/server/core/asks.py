@@ -31,7 +31,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard, tool_rules
+from . import instance_guard, jobs, tool_rules
 from .events import emit
 from .models import RunAsk, Run, ToolRule
 
@@ -194,19 +194,28 @@ def file_ask(run: Run, data) -> RunAsk:
         run = Run.objects.select_for_update(of=("self",)).select_related("project", "revises").get(pk=run.pk)
         if run.status != "running":
             raise RunNotRunning(RUN_ENDED_MESSAGE)
-        # A rule a human set covers it (JSW-38): no card, recorded as allowed by that rule. Never a question.
+        # A rule covers it (JSW-38; a job's manager's jsw, JSW-101): no card, recorded as allowed by that rule. Never a
+        # question.
         rule = tool_rules.rule_for(run, tool_name, tool_input) if kind == "permission" else None
+        # A job's run asking for what its environment never gives it (JSW-101, D1): refused here, never a card.
+        refused = jobs.tool_refusal(run, tool_name, tool_input) if kind == "permission" and rule is None else ""
         now = timezone.now()
+        decided = ({"status": "allowed", "decided_by": tool_rules.decided_by(rule), "decided_at": now,
+                    "rule": rule["rule"], "tool_rule_id": rule["id"] if rule["source"] in tool_rules.LEVELS else None}
+                   if rule else
+                   {"status": "denied", "decided_by": "environment", "decided_at": now, "message": refused[:2000]}
+                   if refused else {})
         ask = RunAsk.objects.create(
             setup_run=run, kind=kind, tool_name=tool_name[:200], input=tool_input, questions=questions,
             tool_use_id=str(data.get("tool_use_id") or "")[:100],
-            expires_at=now + timedelta(seconds=settings.JSW_ASK_TIMEOUT_S),
-            **({"status": "allowed", "decided_by": tool_rules.decided_by(rule), "decided_at": now, "rule": rule["rule"],
-                "tool_rule_id": rule["id"] if rule["source"] in tool_rules.LEVELS else None} if rule else {}))
+            expires_at=now + timedelta(seconds=settings.JSW_ASK_TIMEOUT_S), **decided)
         emit("ask.created", ask, {"run": run.pk, "kind": kind, "tool_name": ask.tool_name})
         if rule:
             emit("ask.answered", ask, {"run": run.pk, "kind": kind, "status": "allowed", "by": ask.decided_by,
                                        "rule": ask.rule})
+        elif refused:
+            emit("ask.answered", ask, {"run": run.pk, "kind": kind, "status": "denied", "by": "environment",
+                                       "message": ask.message})
     return ask
 
 
