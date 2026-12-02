@@ -14,7 +14,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core import asks, instance_ops, instances, landing
-from core.instance_ops import ACTIONS, OpRefused, queue_op, read_log, refusal, wipe_refusal
+from core.instance_ops import UI_ACTIONS as ACTIONS, OpRefused, queue_op, read_log, refusal, wipe_refusal
 from core.issue_work import active_issues, issue_work
 from core.landing import LandingRefused, merge_check, queue_landing
 from core.models import Event, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk

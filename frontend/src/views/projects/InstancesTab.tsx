@@ -16,6 +16,7 @@ import { InlineAlert, StateBadge } from "../../design-system/components/feedback
 import { ExpandableRow } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
+import { jobPath } from "../jobs/jobFormat";
 import AssignerPanel from "./AssignerPanel";
 import ExecutorRunPanel from "./ExecutorRunPanel";
 import InstanceStack from "./InstanceStack";
@@ -301,7 +302,16 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
         when={when}
         onChanged={onChanged}
         afterExplain={reviewable && open && <IssueReviewLine slug={slug} issueKey={instance.issue_key} when={when} testId={`${testId}-issue-review`} />}
-        beforeReport={
+        beforeReport={instance.kind === "job" ? (
+          // JSW-101: a job's environment runs no issue's skill and lands nothing: its job's page is where it is used.
+          <Typography variant="body2" data-testid={`${testId}-job`}>
+            {instance.job ? (
+              <Box component={RouterLink} to={jobPath(slug, instance.job.id)} sx={{ color: "primary.main" }}>
+                <span dir="auto">{t("instances.jobRow", { title: instance.job.title || `#${instance.job.id}` })}</span>
+              </Box>
+            ) : t("instances.jobRow", { title: "—" })}
+          </Typography>
+        ) : (
           <>
             {open && (
               <ExecutorRunPanel key={runKey(instance.last_run)} slug={slug} issueKey={instance.issue_key} instance={instance} latest={instance.last_run} staff={staff} onChanged={onChanged} testId={`${testId}-run`} />
@@ -326,7 +336,7 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
               testId={`${testId}-merge`}
             />
           </>
-        }
+        )}
         testId={testId}
       />
     </ExpandableRow>

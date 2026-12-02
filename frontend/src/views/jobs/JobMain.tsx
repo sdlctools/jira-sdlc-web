@@ -8,7 +8,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
 import { ApiError, refusalText } from "../../api/client";
-import { cancelJob, getJob, resumeJob, retryJob, revisePlan, runPlan, takeOverJob, type JobDetail, type JobRun, type NodeRuns } from "../../api/jobs";
+import { cancelJob, getJob, resumeJob, retryJob, revisePlan, runPlan, takeOverJob, wipeJobEnvironment, type JobDetail, type JobRun, type NodeRuns } from "../../api/jobs";
 import type { RunAsk } from "../../api/setup";
 import { ConversationGrid, type ConversationTile } from "../../blocks/conversations";
 import { BaseDialog, ConfirmDialog } from "../../design-system/components/dialogs";
@@ -30,6 +30,7 @@ import TranscriptView from "../shared/TranscriptView";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import { useNow } from "../shared/useNow";
+import JobEnvironment from "./JobEnvironment";
 import { JOB_STATE, aboutJob, askSummary, isJobLive, costOf, linesOnce, runState, secondsOf, tokensUsed } from "./jobFormat";
 import PlanCard from "./PlanCard";
 import { useJobRuns } from "./useJobRuns";
@@ -44,7 +45,8 @@ const asksRegionId = (runId: number) => `job-run-${runId}-asks-region`;
  * the plan as proposed and as it ran with each node's state, cost and time, the conversation grid (every run of the
  * job, live, its cards answerable in place, each opening into its full transcript) and the report. A run that waits on
  * an ask (JSW-66) is marked on its plan row and its tile, the ask's first line beside it, the row's link leading to the
- * tile's cards, and the header counts them.
+ * tile's cards, and the header counts them. JSW-101: its environment (the main checkout, or a worktree of its own with or
+ * without an instance), wiped from here once the job has ended.
  */
 export default function JobMain() {
   const { t, i18n } = useTranslation();
@@ -247,6 +249,9 @@ export default function JobMain() {
         </Stack>
       )}
 
+      <JobEnvironment jobId={job.id} environment={job.environment} staff={staff} busy={busy}
+        onWipe={() => void act(() => wipeJobEnvironment(id), t("jobs.environment.wiped", { id }))} />
+
       <Stack component="section" aria-labelledby="job-plan-heading" sx={{ gap: 1.5 }}>
         <Typography id="job-plan-heading" variant="h6" component="h2">{t("jobs.planHeading")}</Typography>
         {job.state === "plan_ready" ? (
@@ -320,7 +325,7 @@ export default function JobMain() {
         ) : (
           <>
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="job-report-path">
-              {t("jobs.reportAt", { path: job.report_path, when: job.report_at ? time(job.report_at) : "" })}
+              {t("jobs.reportAt", { path: job.report_path || job.report || "", when: job.report_at ? time(job.report_at) : "" })}
             </Typography>
             <Box dir="auto" data-testid="job-report">
               <MarkdownText markdown={job.report_text} headingOffset={2} testId="job-report-text" />

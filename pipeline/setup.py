@@ -17,8 +17,9 @@ launches one run per row, its ``run_key`` making each launch happen once. Each o
 
 **Side by side** (``dagster.yaml``, JSW-18): skill runs and instance ops don't queue behind one
 another. Each skill run's request carries ``jsw/checkout`` (its worktree, or for a main-checkout
-kind the project's ``repo_path``): one per checkout, 10 on the machine (a job's runs, JSW-62, take no checkout: only
-the 10); a QA run's also ``jsw/browser`` (JSW-51): one
+kind the project's ``repo_path``): one per checkout, 10 on the machine (a job's runs, JSW-62, take no checkout, only
+the 10, but one given a writing tool takes its dedicated environment's, JSW-101; a handover run takes none); a QA run's
+also ``jsw/browser`` (JSW-51): one
 QA run at a time on the station, which has one browser. Each op's carries
 ``jsw/instance`` (the ``Instance`` id): one per instance. Each landing's carries ``jsw/project`` (the
 ``Project`` id): one per project, so a project's landings run one after another (JSW-21). The other jobs
@@ -171,14 +172,22 @@ def landing_request(landing_id: int, project_id: int) -> RunRequest:
     )
 
 
-JOB_KINDS = ("manager", "agent")  # a job's runs (JSW-62): read-only or notes-only, they hold no checkout
+JOB_KINDS = ("manager", "agent")  # a job's runs (JSW-62)
+HANDOVER = "handover"  # a lead's handover run (JSW-56): a fork that reads, holding no checkout (R-17)
+WRITE_TOOLS = ("Write", "Edit", "Bash")  # core.jobs.WRITE_TOOLS: a job's run given one writes in its environment
 
 
-def setup_run_request(run_id: int, checkout: str, kind: str = "") -> RunRequest:
-    """A skill run's request: one per checkout (``CHECKOUT_TAG``); a QA run's also takes the browser (``BROWSER_TAG``);
-    a job's run (JSW-62) no checkout: several of a job's agents read the project's main checkout side by side, in the
-    skill runs' slots only."""
-    tags = {} if kind in JOB_KINDS else {CHECKOUT_TAG: checkout, **({BROWSER_TAG: "chrome"} if kind == "qa" else {})}
+def setup_run_request(run_id: int, checkout: str, kind: str = "", allowed: list | None = None) -> RunRequest:
+    """A skill run's request: one per checkout (``CHECKOUT_TAG``); a QA run's also takes the browser (``BROWSER_TAG``).
+    A handover run takes none: it reads a lead's forked conversation and writes nothing (JSW-101, R-17). A job's run
+    (JSW-62) takes none either, its agents reading side by side in the skill runs' slots only, unless it was given a
+    writing tool (``allowed``, its recorded ``allowed_tools``: only in a dedicated environment, JSW-101): then its
+    environment's checkout (``checkout``, the job's worktree), so two of the job's runs never write there at once."""
+    writes = any(isinstance(e, dict) and e.get("rule") in WRITE_TOOLS for e in allowed or [])
+    if kind == HANDOVER or (kind in JOB_KINDS and not writes):
+        tags = {}
+    else:
+        tags = {CHECKOUT_TAG: checkout, **({BROWSER_TAG: "chrome"} if kind == "qa" else {})}
     return RunRequest(
         run_key=f"{SETUP_RUN_KEY}{run_id}", job_name="setup_run", tags=tags,
         run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},
@@ -282,8 +291,9 @@ def setup_queue(context: SensorEvaluationContext):
 
         queued = (Run.objects.filter(status="queued")
                   .filter(Q(not_before__isnull=True) | Q(not_before__lte=timezone.now())).order_by("id"))
-        for run_id, checkout, repo, kind in queued.values_list("id", "checkout_path", "project__repo_path", "kind"):
-            yield setup_run_request(run_id, checkout or repo, kind)
+        for run_id, checkout, repo, kind, allowed in queued.values_list(
+                "id", "checkout_path", "project__repo_path", "kind", "allowed_tools"):
+            yield setup_run_request(run_id, checkout or repo, kind, allowed)
         for op_id, instance_id in InstanceOp.objects.filter(status="queued").order_by("id").values_list("id", "instance_id"):
             yield instance_op_request(op_id, instance_id)
         # In id order: Dagster's queue keeps it, so a project's landings land in the order they were asked for.

@@ -580,6 +580,8 @@ GUARDED = {
     ("post", "JobRetryView.post"): ("jobs/{job}/retry/", {}),
     ("post", "JobTakeOverView.post"): ("jobs/{job}/take-over/", {}),
     ("post", "JobResumeView.post"): ("jobs/{job}/resume/", {}),
+    # JSW-101: a job's environment is a worktree of the project's main checkout.
+    ("post", "JobWipeEnvironmentView.post"): ("jobs/{job}/environment/wipe/", {}),
 }
 
 

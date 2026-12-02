@@ -17,6 +17,9 @@ exists": a kind whose skill went missing shows so, and a job of it is refused at
 
 ``~/.claude`` is ``JSW_CLAUDE_DIR`` when set (the tests' scratch folder), the runs' user's home otherwise.
 
+A kind's card holds the defaults New job fills in: team, who drives, arguments, and (JSW-101) the environment its jobs' runs
+work in (``main``, ``worktree``, ``instance``; ``core.jobs``).
+
 Writes (``create_kind``, ``update_kind``, ``remove_kind``) emit ``job_kind.created``, ``job_kind.updated``,
 ``job_kind.removed``. Removing one nulls its jobs' ``kind``: each job keeps what it ran (``Job.skill``, ``args``).
 """
@@ -41,7 +44,7 @@ APP_PLUGIN = "jira-sdlc"
 CONTRACT_KEY = "jsw-job"
 CONTRACT_VERSION = "1"
 REF_MAX, TITLE_MAX, PURPOSE_MAX, ARGS_MAX = 500, 200, 4000, 4000
-FIELDS = {"skill", "name", "title", "purpose", "manager_seat", "agent_role", "team", "drive", "args"}
+FIELDS = {"skill", "name", "title", "purpose", "manager_seat", "agent_role", "team", "drive", "args", "environment"}
 DRIVES = [d for d, _ in JobKind.DRIVES]
 
 
@@ -218,7 +221,7 @@ def payload(kind: JobKind, *, checked: bool = True) -> dict:
     return {
         "id": kind.pk, "name": kind.name, "title": kind.title, "purpose": kind.purpose, "skill": kind.skill,
         "manager_seat": kind.manager_seat, "agent_role": kind.agent_role,
-        "defaults": {"team": brief(kind.team), "drive": kind.drive, "args": kind.args},
+        "defaults": {"team": brief(kind.team), "drive": kind.drive, "args": kind.args, "environment": kind.environment},
         "by": kind.by, "created": kind.created, "updated": kind.updated, "jobs": kind.jobs.count(),
         **({"check": check(kind.skill)} if checked else {}),
     }
@@ -229,8 +232,11 @@ def listing() -> dict:
     from .jobs import AGENT_ROLES
 
     kinds = list(JobKind.objects.select_related("team").order_by("name"))
+    from .jobs import ENVIRONMENTS, EXTENDED
+
     return {"kinds": [payload(k) for k in kinds], "seats": list(Team.ROLES), "agent_roles": list(AGENT_ROLES),
-            "drives": DRIVES, "contract": {"key": CONTRACT_KEY, "version": CONTRACT_VERSION}}
+            "drives": DRIVES, "environments": list(ENVIRONMENTS), "tools": list(EXTENDED),
+            "contract": {"key": CONTRACT_KEY, "version": CONTRACT_VERSION}}
 
 
 def find(value) -> JobKind:
@@ -306,6 +312,12 @@ def _checked(data, current: JobKind | None) -> tuple[dict, dict | None]:
         fields["drive"] = data["drive"]
     if "args" in data:
         fields["args"] = _text(data, "args", ARGS_MAX)
+    if "environment" in data:  # JSW-101: where its jobs' runs work by default
+        from .jobs import ENVIRONMENTS
+
+        if data["environment"] not in ENVIRONMENTS:
+            raise KindRefused(f"environment must be one of {', '.join(ENVIRONMENTS)}")
+        fields["environment"] = data["environment"]
     if "team" in data:
         try:
             fields["team"] = pick(data["team"])

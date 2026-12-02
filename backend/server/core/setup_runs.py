@@ -53,11 +53,13 @@ code, a timeout or no result, or anything that went wrong after the claim; ``can
 human stopped it. A row ``core.liveness`` finished meanwhile (lost) is left as it found it.
 
 **A job's runs** (JSW-62, ``core.jobs``): ``manager`` (a step of the job's skill) and ``agent`` (a node of its plan),
-queued by ``core.jobs.queue_job_run``, never here. They hold no checkout (no project lock, no ``jsw/checkout`` slot):
-they run beside the project's other runs in the station's skill-run slots. A manager run's prompt is its note (the
-skill's invocation, the job's frame, the step), its environment carries ``JSW_TOKEN`` (its job token, ``core.jobs``),
-``JSW_URL`` and ``JSW_JOB``; an agent run's prompt is its brief, framed (``jobs.agent_prompt``), read-only (``Read``,
-``Grep``, ``Glob``; ``Edit``, ``Write``, ``NotebookEdit``, ``Agent`` and ``Task`` disallowed, ``jobs.AGENT_DISALLOWED``). Their end moves the job (``jobs.run_ended``).
+queued by ``core.jobs.queue_job_run``, never here, in the job's environment (JSW-101: the main checkout, or its
+dedicated worktree or instance) with the tools it gives them (``jobs.run_tools``: recorded ``allowed_tools`` and
+``disallowed_tools``, passed as they are). They take no project lock; only a run given a writing tool (in a dedicated
+environment) takes a ``jsw/checkout`` slot, its environment's. A manager run's prompt is its note (the skill's
+invocation, the job's frame, the step), its environment carries ``JSW_TOKEN`` (its job token, ``core.jobs``),
+``JSW_URL`` and ``JSW_JOB``; an agent run's prompt is its brief, framed (``jobs.agent_prompt``). Their end moves the job
+(``jobs.run_ended``).
 
 **Live activity and the usage limit** (JSW-47, ``core.run_activity``): each heartbeat keeps on the row what the
 stream last showed (its last line's time, its last tool call, turns, context, cost so far) and emits ``run.activity``.
@@ -365,6 +367,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
     instance_guard.check(instance_guard.instance_refusal(instance))  # before the row's own refusals (JSW-29)
     if instance.retired:
         raise RunRefused(instance.retired_refusal)
+    if instance.kind == "job":  # JSW-101: only its job's runs work there
+        raise RunRefused("this is a job's environment: an issue's skill runs in an issue's worktree, not here")
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
     if kind == "qa" and not any(line.startswith("plan=") for line in (note or "").splitlines()):
@@ -487,9 +491,15 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
         *session,
         "--permission-mode", "default",
+        # A job's run (JSW-101): only the built-in tools its environment gives it are offered at all (no Monitor,
+        # Workflow, CronCreate…); a run of before, whose disallowed list isn't recorded, as it was.
+        *(["--tools", *jobs.tool_names(run.allowed_tools or [], run.disallowed_tools)]
+          if run.kind in JOB_KINDS and run.disallowed_tools else []),
         # A QA run: Claude in Chrome (JSW-51), and never an edit.
         *(["--chrome"] if run.kind == "qa" else []),
+        # A job's run: what its environment and boxes left out, as recorded (JSW-101); one of before, its kind's list.
         "--disallowedTools", *(HANDOVER_DISALLOWED if run.kind == "handover" else
+                               list(run.disallowed_tools) if run.kind in JOB_KINDS and run.disallowed_tools else
                                list(jobs.AGENT_DISALLOWED) if run.kind == "agent" else
                                ["NotebookEdit", *(["Edit"] if run.kind == "qa" else [])]),
         "--mcp-config", str(mcp_config), "--strict-mcp-config",

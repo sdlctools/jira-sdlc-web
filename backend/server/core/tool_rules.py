@@ -16,8 +16,17 @@ issue Bash rules, no prefixes, no wildcards: a prefix rule leaks, since most com
 arguments (``git -c core.pager=…``, ``npm run``, ``sed e``, ``tar --to-command``, ``rsync -e``, ``find -exec``), and
 the shell rewrites the first word before it runs it (``\\bash``, ``$SHELL``). A run's Bash rule matches by exact string
 equality, on the server only: it is never passed to ``--allowedTools``, where Claude Code would read a ``*`` in the
-command as a wildcard. The one exception is **our own commands** (``OWN_COMMANDS``, empty until A0a ships ``jsw``):
-their prefix rules (``Bash(jsw:*)``) may be saved at the project level.
+command as a wildcard.
+
+**jsw, a job's manager's own command** (JSW-101, R-11): a job's manager run calls the app through ``jsw`` as its frame
+tells it, ``bash <the plugin's absolute jsw.sh> …`` (``jsw_path``). No rule a human sets covers it (a ``Bash(jsw:*)``
+prefix could never match that form, and project-level Bash prefixes are gone); ``rule_for`` allows it for a job's
+manager run by the app's own fixed rule (``JSW_RULE``, ``rule:own:jsw``), on the server, and nothing else for that run.
+``is_jsw_call`` takes the command by an allow-list: that script by its absolute path, one of the manager's verbs
+(``JSW_VERBS``), every word plain characters or a quoted string with nothing the shell expands (``shell_words``), no
+option before the verb, no ``--url``, and every file operand ``-`` (``_stdin_only``: a path would carry any readable file
+into the app, past Read's deny rules); optionally fed one quoted here-document (``<<'EOF'`` … ``EOF``: no expansion,
+its delimiter only on its last line), which is how the manager hands a plan, a brief or a report with no Write tool.
 
 **Rows** (``models.ToolRule``) are kept like grants (``core.grants``): a project level, or an issue level for one key,
 allow or deny; for each rule the issue's row wins over the project's. Setting one clears the one it replaces; each set
@@ -56,10 +65,23 @@ RULE_MAX = 300
 HISTORY = 30
 CHAIN_MAX = 50
 PERMIT_TOOL = "mcp__jsw__permit"
-# Our own commands (A0a's ``jsw``, when it ships): the one Bash prefix a project may allow. Empty in this change.
-OWN_COMMANDS: tuple[str, ...] = ()
+# A job's manager run's own command (JSW-101): allowed by the app, never by a rule a human sets (``is_jsw_call``).
+JSW_RULE = {"rule": "jsw", "source": "own", "id": "jsw"}
+# The here-document jsw may be fed (JSW-101): ``<<'DELIM'`` as the first line's own last word, after a space.
+HEREDOC_RE = re.compile(r"^(?P<cmd>.*?)[ \t]+<<'(?P<delim>[A-Za-z_][A-Za-z0-9_]{0,30})'[ \t]*$")
+# A word of a jsw call, by an allow-list (review 1 of JSW-101: a deny-list missed ``#``, ``\<<`` and ``$'…'``): runs of
+# plain characters, single-quoted strings, and double-quoted strings with nothing the shell expands in them. Never a
+# ``$``, a backslash, a backtick, ``#``, ``~``, a glob, a redirection, ``;``, ``&``, ``|`` or a parenthesis.
+WORD_SEGMENT_RE = re.compile(r"[A-Za-z0-9_./:=,@%+-]+|'[^']*'|\"[^\"$`\\!]*\"")
+# The verbs a job's manager calls (its frame and step texts, and JSW-100's ``backlog add``): ``(command, verb)``.
+JSW_VERBS = {("job", "show"), ("job", "plan"), ("job", "agent"), ("job", "report"), ("job", "wait"), ("run", "show"),
+             ("backlog", "add")}
+# The options of those verbs whose operand is a file jsw reads and sends to the app (review 3 of JSW-101: a path there
+# would carry any file the run can read, past Read's deny rules, into the app): a manager's must be ``-``, its stdin.
+# Any ``--…-file`` option is held to the same, whichever verb takes it.
+JSW_FILE_OPTIONS = ("--propose", "--edits", "--brief-file", "--what-file", "--why-file")
 # The tools a rule may name, with the specifier each takes: None (the tool alone), "domain" (WebFetch's
-# ``domain:<host>``), "name" (Skill's skill name), "command" (Bash: a run's exact command, or our own commands' prefix).
+# ``domain:<host>``), "name" (Skill's skill name), "command" (Bash: a run's exact command, by its card only).
 TOOLS: dict[str, str | None] = {
     "Bash": "command", "Read": None, "Grep": None, "Glob": None, "Write": None, "Edit": None,
     "WebFetch": "domain", "WebSearch": None, "Monitor": None, "Skill": "name", "Agent": None, "Task": None,
@@ -78,7 +100,6 @@ BASH_REFUSED = ("a Bash command is allowed once or for this run, by its exact st
 RULE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?:\((.*)\))?$")
 HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 SKILL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
-OWN_WORD_RE = re.compile(r"^[A-Za-z0-9_][\w.-]*$")
 # Only the card's warning reads these: a build or test command, a script of the repository's own (``./x.sh``) or an
 # interpreter given a file runs whatever code the run has written (a Makefile, package.json's scripts, a test file).
 BUILDERS = frozenset({
@@ -112,16 +133,6 @@ def parse(rule: str) -> tuple[str, str | None]:
     return m.group(1), m.group(2)
 
 
-def _own_prefix(spec: str) -> str:
-    """The command an own-command prefix rule (``jsw:*``, ``jsw backlog:*``) covers, or "" for any other Bash rule."""
-    if not spec.endswith(":*"):
-        return ""
-    words = spec[:-2].split()
-    if not words or words[0] not in OWN_COMMANDS or not all(OWN_WORD_RE.match(w) for w in words):
-        return ""
-    return " ".join(words)
-
-
 def check(rule: str, *, level: str = "project") -> str:
     """The rule as it is kept and passed (stripped), at ``level`` (``project``, ``issue``, or ``run`` for a card's "for
     this run"; a Bash call's run rule is ``bash_run_rule``'s, never this); ``RuleRefused`` with the reason otherwise."""
@@ -136,8 +147,6 @@ def check(rule: str, *, level: str = "project") -> str:
     if kind == "command":
         if spec is None:
             raise RuleRefused(f"{name} is allowed for every run already")
-        if level == "project" and (own := _own_prefix(spec.strip())):
-            return f"Bash({own}:*)"
         raise RuleRefused(BASH_REFUSED)
     if spec is None:
         if name in FIXED:
@@ -233,47 +242,108 @@ def _host(url) -> str:
     return host.lower() if HOST_RE.match(host) else ""
 
 
-def _plain(command: str) -> bool:
-    """A command with no second command in it: no ``;``, ``&``, ``|``, redirection, newline or substitution outside
-    single quotes. An own command's prefix rule matches only such a command."""
-    quote = ""
-    i = 0
-    while i < len(command):
-        c = command[i]
-        if quote == "'":
-            if c == "'":
-                quote = ""
-        elif c == "\\":
+def jsw_path() -> str:
+    """The plugin's ``jsw.sh``, by its absolute path: how a job's frame tells its runs to call it."""
+    from pathlib import Path
+
+    from django.conf import settings
+
+    return str(Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/scripts/posix/jsw.sh")
+
+
+def shell_words(text: str) -> list[str] | None:
+    """``text`` as the shell would split it into words, their quotes removed, when every word is made of
+    ``WORD_SEGMENT_RE``'s segments only; None for anything else (a doubt is no)."""
+    words, i = [], 0
+    while i < len(text):
+        if text[i] in " \t":
             i += 1
-        elif c == "`" or command.startswith("$(", i) or c in "\n\r":
+            continue
+        value = ""
+        while i < len(text) and text[i] not in " \t":
+            m = WORD_SEGMENT_RE.match(text, i)
+            if m is None:
+                return None
+            segment = m.group(0)
+            value += segment[1:-1] if segment[0] in "'\"" else segment
+            i = m.end()
+        words.append(value)
+    return words
+
+
+def is_jsw_call(command) -> bool:
+    """Is this Bash command a call of ``jsw`` and nothing else (JSW-101)? ``bash <jsw_path>`` or ``<jsw_path>``, then one
+    of the manager's verbs (``JSW_VERBS``), every word plain (``shell_words``), no option before the verb and no
+    ``--url`` anywhere (the job token goes to the app only), every file operand ``-`` (``_stdin_only``); or that, fed one
+    quoted here-document: the first line ends
+    with ``<<'EOF'`` as its own word (quoted: the shell expands nothing in it), and the delimiter is the last line and no
+    other, so no line of the text can end it early and run what follows. Never a carriage return. A doubt is no."""
+    if not isinstance(command, str) or "\r" in command or "\x00" in command:
+        return False
+    command = command.strip(" \t\n")  # only what the shell itself skips: never \x0b, \xa0 and the like (review 3)
+    head, _, rest = command.partition("\n")
+    if rest:
+        m = HEREDOC_RE.match(head)
+        if m is None:
             return False
-        elif quote == '"':
-            if c == '"':
-                quote = ""
-        elif c in "'\"":
-            quote = c
-        elif c in ";&|<>":
+        lines = rest.split("\n")
+        delim = m.group("delim")
+        if lines[-1] != delim or delim in lines[:-1]:
             return False
-        i += 1
-    return quote == ""
+        head = m.group("cmd")
+    words = shell_words(head)
+    if not words:
+        return False
+    path = jsw_path()
+    if words[:2] == ["bash", path]:
+        words = words[2:]
+    elif words[0] == path:
+        words = words[1:]
+    else:
+        return False
+    if len(words) < 2 or (words[0], words[1]) not in JSW_VERBS:
+        return False
+    if any(w.startswith("--url") for w in words):
+        return False
+    return _stdin_only(words)
+
+
+def _stdin_only(words: list[str]) -> bool:
+    """Whether every file operand of a jsw call (``JSW_FILE_OPTIONS``, any ``--…-file``, ``job report``'s FILE) is
+    ``-``. ``job report``'s FILE is its last positional once ``--project X`` is taken out, wherever it is: ``jsw.sh``
+    takes ``--project`` from anywhere among a job verb's words."""
+    for i, word in enumerate(words):
+        name = word.split("=", 1)[0]
+        if name in JSW_FILE_OPTIONS or (name.startswith("--") and name.endswith("-file")):
+            if "=" in word or i + 1 >= len(words) or words[i + 1] != "-":
+                return False
+    if words[:2] == ["job", "report"]:
+        positional, rest = [], words[2:]
+        while rest:
+            if rest[0] == "--project":
+                rest = rest[2:]
+                continue
+            positional.append(rest[0])
+            rest = rest[1:]
+        if not 1 <= len(positional) <= 2 or positional[-1] != "-":
+            return False
+    return True
 
 
 def matches(rule: str, tool_name: str, tool_input: dict, *, source: str = "project") -> bool:
-    """Does ``rule`` (from ``source``: ``run``, ``project`` or ``issue``) cover this call? Never wider than Claude
-    Code's own reading: a doubt doesn't match. Bash: a run's rule by the exact command string, a project's only as our
-    own command's prefix, nothing else."""
+    """Does ``rule`` (from ``source``: ``run``, ``project``, ``issue`` or ``own``) cover this call? Never wider than
+    Claude Code's own reading: a doubt doesn't match. Bash: a run's rule by the exact command string; the app's own
+    ``jsw`` rule a call of ``jsw`` alone (``is_jsw_call``); nothing else."""
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     if not isinstance(rule, str):
         return False
+    if source == "own":
+        return rule == JSW_RULE["rule"] and tool_name == "Bash" and is_jsw_call(tool_input.get("command"))
     if tool_name == "Bash" or rule.startswith("Bash("):
         command = tool_input.get("command")
         if tool_name != "Bash" or not isinstance(command, str) or not rule.endswith(")"):
             return False
-        if source == "run":
-            return rule == bash_run_rule(command)
-        own = _own_prefix(rule[len("Bash("):-1].strip()) if source == "project" else ""
-        stripped = command.strip()
-        return bool(own) and _plain(stripped) and (stripped == own or stripped.startswith(own + " "))
+        return source == "run" and rule == bash_run_rule(command)
     try:
         name, spec = parse(rule)
     except RuleRefused:
@@ -402,7 +472,14 @@ def allowed_for(project: Project, issue_key: str = "", revises: Run | None = Non
 
 
 def rule_for(run: Run, tool_name: str, tool_input: dict) -> dict | None:
-    """The rule a human set that covers this permission ask of ``run``, ``{rule, source, id}``, or None (a card)."""
+    """The rule that covers this permission ask of ``run``, ``{rule, source, id}``, or None (a card): a job's manager
+    run's call of ``jsw`` (the app's own, ``JSW_RULE``, JSW-101), else one a human set."""
+    if run.job_id and run.kind == "manager":  # fixed (JSW-101): the app's jsw rule, never a rule a human set
+        return dict(JSW_RULE) if matches(JSW_RULE["rule"], tool_name, tool_input, source="own") else None
+    if run.job_id:  # a job's agent: what it was queued with and its own "for this run" answers, never a newer rule
+        entries = [*run_rules(run), *passable([e for e in (run.allowed_tools or []) if e.get("source") != "fixed"])]
+        return next((e for e in entries if e.get("id") is not None and matches(
+            str(e.get("rule") or ""), tool_name, tool_input, source=str(e.get("source")))), None)
     recorded = passable([e for e in (run.allowed_tools or []) if e.get("source") != "fixed"])
     candidates = [*run_rules(run), *recorded,
                   *[{"rule": r.rule, "source": r.level, "id": r.pk} for r in in_force(run.project, run.issue_key)]]
@@ -487,7 +564,7 @@ def payload(row: ToolRule | None, uses: dict[int, dict] | None = None) -> dict |
 
 def rules_payload(project: Project, issue_key: str = "") -> dict:
     """What the Setup tab (and an issue's view, with ``issue_key``) shows: the fixed tools, the project's rules in
-    force, the issue's, what is in force for it, the known tools, our own commands, and the history (newest first)."""
+    force, the issue's, what is in force for it, the known tools, and the history (newest first)."""
     rows = active(project.tool_rules.all())
     history = project.tool_rules.all()
     if issue_key:
@@ -495,7 +572,6 @@ def rules_payload(project: Project, issue_key: str = "") -> dict:
     uses = uses_of(project)
     return {
         "fixed": list(FIXED), "tools": sorted(t for t in TOOLS if t != "Bash"), "levels": list(LEVELS),
-        "own_commands": list(OWN_COMMANDS),
         "project": [payload(r, uses) for r in rows.filter(level="project").order_by("rule")],
         "issue": [payload(r, uses) for r in rows.filter(level="issue", issue_key=issue_key).order_by("rule")] if issue_key else [],
         "effective": [payload(r, uses) for r in sorted(in_force(project, issue_key), key=lambda r: r.rule)],

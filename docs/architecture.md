@@ -133,12 +133,12 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
-| `Instance` | `project`, `kind` (`issue`; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32), the gate's `sensitive=` with a `conflict` (`gate_sensitive`, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
+| `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32), the gate's `sensitive=` with a `conflict` (`gate_sensitive`, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
-| `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51); a job's run (JSW-62, kinds `manager` / `agent`): `job`, `job_node` (a manager's step, an agent's node), `role` (the seat it took), `job_token_hash` (a manager's `JSW_TOKEN`), `lost_resume` | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
+| `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51); a job's run (JSW-62, kinds `manager` / `agent`): `job`, `job_node` (a manager's step, an agent's node), `role` (the seat it took), `job_token_hash` (a manager's `JSW_TOKEN`), `lost_resume`, `disallowed_tools` (JSW-101: what its environment left out) | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile` | `name`, `model`, `effort`, `note`, `retired` | workspace-level worker profiles (JSW-20, §6 *Profiles*) |
 | `Team` | `name`, a profile per role (`assigner`, `executor`, `reviewer`, `qa`, and `manager`, JSW-62: a job's manager runs' seat; null: the built-in default), `is_default` (at most one) | this station's teams (JSW-61, §6 *Teams*), Settings → Teams; a `BacklogRequest`'s `team`, a `Run`'s `team` (its name then, or `built-in`) |
-| `Job` | `project`, `title`, `skill`, `args`, `drive` (`fresh` / `continue` / `terminal`), `state` (`planning` → `plan_ready` → `running` → `reporting` → `done`; `stopped`, `cancelled`), `team`, `by`, `driver` and `session_id`, `cwd` (a terminal job's conversation), `plan_proposed`, `plan` (as run), `plan_edits`, `plan_notes`, `plan_run_by` / `plan_run_at`, `report_path` / `report_copy` / `report_at`, `stop_reason` / `stopped_from` / `stop_run` | work for the system itself (JSW-62, §6 *Jobs*): a skill, its manager's steps and its agents, all `Run`s; the row is the job's whole state, which the step mover reads |
+| `Job` | `project`, `title`, `skill`, `args`, `drive` (`fresh` / `continue` / `terminal`), `environment` (`main` / `worktree` / `instance`, JSW-101), `tools` (its agents' extended boxes), `env` (a dedicated environment: an `Instance` of kind `job`), `state` (`planning` → `plan_ready` → `running` → `reporting` → `done`; `stopped`, `cancelled`), `team`, `by`, `driver` and `session_id`, `cwd` (a terminal job's conversation), `plan_proposed`, `plan` (as run), `plan_edits`, `plan_notes`, `plan_run_by` / `plan_run_at`, `report_path` / `report_copy` / `report_at`, `stop_reason` / `stopped_from` / `stop_run` | work for the system itself (JSW-62, §6 *Jobs*): a skill, its manager's steps and its agents, all `Run`s; the row is the job's whole state, which the step mover reads |
 | `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes`, `policy` (an agent's merge by policy: who, the setting, what was checked; JSW-44) | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
 | `QaSetting` | one row: `enabled` (this station runs QA: Chrome with Claude in Chrome), `updated_by` | this station's QA (JSW-51, §6 *QA*), Settings → QA; its QA runs' profile is a team's (JSW-61) |
@@ -222,8 +222,10 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
     given the right arguments (`git -c core.pager=…`, `npm run`, `sed e`, `tar --to-command`, `rsync -e`,
     `find -exec`), and the shell rewrites the first word before it runs it (`\bash`, `$SHELL`); every list of
     exceptions missed one. A run's Bash rule matches by string equality, on the server only, and is never passed to
-    `--allowedTools` (Claude Code would read a `*` in it as a wildcard). The one exception is our own commands
-    (`OWN_COMMANDS`, empty until A0a ships `jsw`), whose prefix rules a project may set. A Bash rule saved before the
+    `--allowedTools` (Claude Code would read a `*` in it as a wildcard). `jsw` is no exception a project sets: a job's
+    manager calls it as `bash <the plugin's absolute jsw.sh> …`, which the app allows by that path, on the server
+    (`tool_rules.is_jsw_call`, `rule:own:jsw`, JSW-101; the old own-command prefix rule could never match it, and
+    went). A Bash rule saved before the
     decision stays for the record, marked, and is in force nowhere: not in the app's check, and not in the
     `--allowedTools` a run starts with. **A build or test command** (`make`, `npm run`, `pytest`, a script such as
     `./stack`, an interpreter given a file) runs whatever code the run has written: allowing it for the run trusts the
@@ -521,9 +523,10 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   role}`); the user shapes it on the **plan card** (merge, drop, add, a node's seat; nothing runs before **Run**, which
   records the plan as run and the edits that made it; or **Revise with a note**, the plan step again); the **start**
   step starts each node's agent (`jsw job agent start`, never sub-agents of its own); the **agents** (`kind` `agent`,
-  `job_node` the node) run read-only; once every one ended, the **report** step verifies and hands the report
-  (`jsw job report`, a file in the project's notes folder, `backlog/` until the file store; the app keeps a copy under
-  its data root). The skill learns the job's state from `jsw job show`, never from markers the app parses.
+  `job_node` the node) do their node's work; once every one ended, the **report** step verifies and hands the report
+  (`jsw job report JOB -`, its text on stdin, kept under the app's data root, JSW-101; a terminal job's conversation
+  may hand a file in the notes folder instead). The skill learns the job's state from `jsw job show`, never from
+  markers the app parses.
 - **Who drives**, chosen at the start: `fresh` (a fresh manager run per step, each started with the skill's
   invocation, or a prompt job's instruction: slice 2), `continue` (one manager conversation, the first step's session, resumed step by step), or `terminal`
   (the user's own conversation, the lead since starting a job is `plan`, runs the skill and drives the same job
@@ -541,12 +544,56 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   cancelled run, a plan step with no plan, a node left without an agent, a report step with no report) **stop** the
   job (`job.stopped`, which wakes whoever drives: `jsw job wait`, the job page), and **Retry** queues that step or
   node again. A single run's resume after the limit (item 23) can reuse `_resume`.
-- **Runs without a checkout.** A job's runs hold no project lock and no `jsw/checkout` slot, only the station's
-  skill-run slots: several agents read the project's main checkout side by side. An agent is read-only (`Read`,
-  `Grep`, `Glob`; `Edit`, `Write`, `NotebookEdit` disallowed; a Bash command beyond what Claude Code itself reads as
-  read-only is a permission card), its prompt its node's brief. A manager runs with the fixed tools and the project's
-  rules. Profiles: the job's team (else the station's default), the **manager seat** for the manager (a team's fifth
-  role; built-in opus/high; a kind may name another seat), each agent its node's role's seat.
+- **Where the runs work** (JSW-101, review 02's D1; R-4, R-11, R-17). A job's **environment** is chosen at its start
+  (the kind's default, `JobKind.environment`; New job and `jsw job start --environment` override it):
+
+  | environment | the runs work in | made, and after the end |
+  | -- | -- | -- |
+  | `main` | the project's main checkout, **notes-only**: no run is ever passed a writing tool there | nothing to make |
+  | `worktree` | a dedicated worktree, `<JSW_JOB_ENVS_ROOT>/<project>/job-<id>` (default `~/.local/share/jsw/job-envs`, outside any checkout: Claude Code reads a run's parent folders' `CLAUDE.md`), on a branch `job/<id>` cut from the base, its members at their recorded commits | made at the start; kept after the end until the user wipes it |
+  | `instance` | that worktree with its own instance of the stack (its own N, `instance.sh assign job-<id>`, `./stack start`) | the same; the instance is stopped at the end |
+
+  A dedicated environment is an `Instance` of kind `job` (`Job.env`), so making it, stopping it and wiping it are
+  instance ops (`make`, `stop`, `wipe`) with their liveness, logs and events; the instances sync never reads it (it
+  reads issue worktrees), each op's own read keeps it current. The Instances tab lists it as its job's (a link to the
+  job, no issue run or merge panel), never asks for a `make`, and refuses an issue's skill run in it. The step mover
+  queues nothing until it is made; a make that fails stops the job (`its environment couldn't be made: …`), and
+  **Retry** makes it again. **Released** once, as the job ends (`jobs.release_environment`, from the move to `done` or
+  `cancelled`, or at the end of a make the job outlived): an instance holding an N is stopped, however partly it
+  started; the worktree is kept (the user's choice in JSW-101). Nothing else releases it: a stop that fails is shown, not
+  queued again, and an instance the user starts afterwards is left running. **Wipe** (`POST jobs/<id>/environment/wipe/`,
+  `jsw job wipe`, the job page's button, or the Instances tab's) is the user's, or the lead's only under its away mode's
+  Wipe box or the user's `wipe` grant on the project (a deny wins); never another agent or a job's run
+  (`jobs.refusal`'s `wipe_environment`). Refused while the job runs; then `repos.sh remove-check` runs as for an issue's
+  worktree, so uncommitted work or a commit on no remote is never removed (the wipe fails and says why). It stops every
+  service before the teardown, removes the worktree and its branch, and keeps the row, `wiped`; one whose worktree was
+  never made (a make that failed early) is retired with its branch, when that holds nothing of its own.
+
+  **What each run is given** (`jobs.run_tools`, recorded on the run as `allowed_tools` and `disallowed_tools`, passed as
+  they are, and `--tools`: only the built-in tools it is given are offered at all, so no Monitor, Workflow, CronCreate or
+  EnterWorktree): the **manager**, in every environment, `Read`, `Grep`, `Glob`, `jsw` and AskUserQuestion, fixed: no
+  rule a human set reaches it, and any other call is refused by the app on the server without a card
+  (`jobs.tool_refusal`, recorded `denied` by `environment`). `jsw` is allowed by the app's own rule
+  (`tool_rules.is_jsw_call`, an allow-list): the plugin's `jsw.sh` by its absolute path, the manager's verbs only (`job
+  show|plan|agent|report|wait`, `run show`, `backlog add`), plain words and quoted strings, no option before the verb,
+  no `--url` (and `jsw.sh` itself sends `JSW_TOKEN` to `JSW_URL` only), and every file operand `-` (`--propose`,
+  `--edits`, `--brief-file`, `--what-file`, `--why-file`, `job report`'s FILE: a path would carry any file the run can
+  read, past Read's deny rules, into the app). It hands the plan, a brief and the report on
+  `jsw`'s stdin, a quoted here-document, so it needs no file. An **agent** gets `Read`, `Grep`, `Glob` and the project's
+  reading rules (`WebFetch`, `WebSearch`, `Skill`); `Bash`, Monitor and every writing tool are disallowed in the main
+  checkout. In a dedicated environment the extended boxes ticked at the start (`Job.tools`, none by default) add:
+  `shell`, Bash not disallowed (Claude Code's read-only commands run, any other is a card); `web`, `WebFetch` and
+  `WebSearch`; `write`, `Write`, `Edit` and `Bash`. **What the app can't see**: Claude Code runs its own
+  read-only commands (`ls`, `cat`, `git log`, a file outside the working folder included) without asking the app, for
+  the manager too, since jsw is a Bash call; and a `permissions.allow` rule in a Claude Code settings file would also
+  pass without it. The OS sandbox (review 02's D2) is the containment for those.
+
+  **The slots.** A job's runs hold no project lock. A run given a writing tool (only in a dedicated environment) takes
+  its environment's one `jsw/checkout` slot, so two never write there at once; every other job run holds no checkout
+  slot, only the station's skill-run slots, and reads beside the others (`pipeline/setup.py`). A lead's handover run
+  holds none either: it reads a forked conversation (R-17). Profiles: the job's team (else the station's default), the
+  **manager seat** for the manager (a team's fifth role; built-in opus/high; a kind may name another seat), each agent
+  its node's role's seat.
 - **The run token.** A manager run gets `JSW_TOKEN` (with `JSW_URL`, `JSW_JOB`, `JSW_PROJECT`): its hash on the run,
   good only while it runs, only from its own session (`X-Jsw-Conversation`, which a headless run sets from its
   `--session-id`), and only for its own job's verb of its step (`core.jobs.refusal`); every scope in `core.actors`
@@ -584,8 +631,8 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   that project's view of the same list, with the same New job. **Active** lists the jobs in flight first (planning,
   plan waiting, running, reporting, stopped), a row each: project, title, where it is ("Running 3 of 9 agents",
   "Paused, resumes at 20:10", "Plan waits for you", from the row's `agents` and `paused`), cost so far.
-- **jsw**: `jsw job kinds`, `jsw job start --kind NAME | --prompt-file F` (only what is given is sent: the kind's
-  defaults fill the rest on the server).
+- **jsw**: `jsw job kinds`, `jsw job start --kind NAME | --prompt-file F [--environment E] [--tools T]` (only what is
+  given is sent: the kind's defaults fill the rest on the server, its environment included, JSW-101).
 - Later (idea 18): command and connector jobs, workspace jobs, schedules, structured findings, typing to a running
   agent, the file store.
 

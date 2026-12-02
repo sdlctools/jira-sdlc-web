@@ -4,6 +4,7 @@ import { act, screen, within } from "@testing-library/react";
 import type { ProjectJob } from "../../api/jobs";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
+import { MAIN_ENVIRONMENT } from "../../test/runs";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -20,7 +21,7 @@ const row = (over: Partial<ProjectJob>): ProjectJob => ({
   kind: null, manager_seat: "manager", agent_role: "reviewer", drive: "fresh", state: "running", team: null, by: "admin",
   driver: null, session_id: "", created: "2026-11-30T10:00:00Z", updated: "2026-11-30T10:00:00Z", finished: null, nodes: 9,
   runs: 4, live_runs: 3, agents: { total: 9, live: 3, done: 0 }, cost_usd: 2.5, seconds: 600, stop_reason: "", paused: null,
-  report: null, ...over,
+  report: null, environment: MAIN_ENVIRONMENT, ...over,
 });
 
 beforeEach(() => {

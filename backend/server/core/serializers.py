@@ -64,13 +64,14 @@ class InstanceSerializer(serializers.ModelSerializer):
     merge = serializers.SerializerMethodField()
     ops = serializers.SerializerMethodField()
     read_only = serializers.SerializerMethodField()
+    job = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review", "last_qa",
                   "issue", "last_landing", "landing_refusal", "behind", "gate", "merge", "created", "retired_at", "retired_by",
-                  "ops", "read_only"]
+                  "ops", "read_only", "job"]
 
     def _light(self, obj) -> bool:
         """The issue view's read (JSW-23) gives the costly fields to the instance it shows only (``full_ids``)."""
@@ -124,6 +125,15 @@ class InstanceSerializer(serializers.ModelSerializer):
         tips, landed = cache[obj.project_id]
         return behind(obj, tips, landed) if tips else []
 
+    def get_job(self, obj):
+        """A job's environment (``kind`` ``job``, JSW-101): its job, ``{id, title, state}``; null for an issue's row."""
+        if obj.kind != "job":
+            return None
+        from .models import Job
+
+        job = Job.objects.filter(env=obj).values("id", "title", "state").first()
+        return dict(job) if job else None
+
     def get_issue(self, obj):
         """The issue's Jira status as last synced, and whether it is the project's Done (``STATUS_DONE``):
         a wipe's confirm warns when it isn't (JSW-14). ``status`` is "" when the sync hasn't seen the issue."""
@@ -166,9 +176,9 @@ class InstanceSerializer(serializers.ModelSerializer):
         return ops_payload(obj) if obj.retired else None
 
     def get_refusals(self, obj):
-        from .instance_ops import ACTIONS, refusal
+        from .instance_ops import UI_ACTIONS, refusal
 
-        return {action: refusal(obj, action) for action in ACTIONS}
+        return {action: refusal(obj, action) for action in UI_ACTIONS}
 
     def get_read_only(self, obj):
         """Why this app doesn't act on the row ("" = it does): on an instance, every worktree but its own (JSW-29). The

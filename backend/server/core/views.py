@@ -153,6 +153,20 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
                 return refused
             return Response({"error": "body must be {\"action\": \"start\" | \"stop\" | \"teardown\" | \"wipe\"}"}, status=400)
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        if request.data["action"] == "make":  # JSW-101: a job's environment is made by its job, at its start
+            return Response({"error": "a job's environment is made by its job (its start, or Retry)"}, status=400)
+        if instance.kind == "job" and request.data["action"] == "wipe":  # JSW-101: the job's rule, wherever it's asked
+            from .job_views import wipe_denied
+            from .models import Job
+
+            job = Job.objects.filter(env=instance).first()
+            if job is not None and (denied := wipe_denied(request, job)) is not None:
+                return denied
+            try:
+                op = queue_op(instance, "wipe", by=actor_name(request))
+            except OpRefused as exc:
+                return Response({"error": str(exc)}, status=409)
+            return Response(op_payload(op), status=201)
         scope = "wipe" if request.data["action"] == "wipe" else "command"
         if (refused := actor_allows(request, scope, instance.issue_key, project=project)) is not None:
             return refused

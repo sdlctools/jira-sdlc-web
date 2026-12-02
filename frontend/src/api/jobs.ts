@@ -15,6 +15,44 @@ export type JobState = "planning" | "plan_ready" | "running" | "reporting" | "do
 /** An agent's seat: any team role but the manager's. */
 export const AGENT_ROLES = ["reviewer", "executor", "assigner", "qa"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
+/** Where a job runs (JSW-101, D1), chosen at its start: the project's main checkout (notes only), a dedicated worktree
+ * made at its start, or that worktree with its own instance of the project's stack. */
+export const JOB_ENVIRONMENTS = ["main", "worktree", "instance"] as const;
+export type JobEnvironmentKind = (typeof JOB_ENVIRONMENTS)[number];
+/** The extended permission boxes, offered only in a dedicated environment: a read-only shell, the web, writing. */
+export const JOB_TOOLS = ["shell", "web", "write"] as const;
+export type JobTool = (typeof JOB_TOOLS)[number];
+export type JobEnvironmentState = "main" | "making" | "ready" | "failed" | "released" | "wiped" | "gone";
+/** The environment's latest operation (make, start, stop, teardown, wipe). */
+export type JobEnvironmentOp = {
+  id: number;
+  action: "make" | "start" | "stop" | "teardown" | "wipe";
+  status: "queued" | "running" | "done" | "failed";
+  requested_by: string;
+  prior_state: string;
+  created: string;
+  started: string | null;
+  finished: string | null;
+  exit_code: number | null;
+  failed_step: string;
+  error: string;
+  urls: Record<string, string>;
+  left: unknown;
+  has_log: boolean;
+};
+/** A job's environment as its payload gives it: released when the job ends (an instance stopped, the worktree kept),
+ * wiped by the user from the job's page. */
+export type JobEnvironment = {
+  kind: JobEnvironmentKind;
+  tools: string[];
+  path: string | null;
+  branch: string | null;
+  state: JobEnvironmentState;
+  error: string;
+  instance: { id: number; n: number | null; state: string; urls: Record<string, string> } | null;
+  op: JobEnvironmentOp | null;
+  can_wipe: boolean;
+};
 
 /** A node of the plan: its brief is all its agent sees. `merged` / `added` say how the user's edits made it. */
 export type PlanNode = {
@@ -76,6 +114,7 @@ export type Job = {
   report: string | null;
   /** The epic it is on (JSW-76), or null. */
   epic: EpicRef | null;
+  environment: JobEnvironment;
 };
 
 export type JobDetail = Job & {
@@ -102,10 +141,9 @@ export type JobDetail = Job & {
 };
 
 /** A job the app drives, from a kind (its id: what the form left as the kind's default is sent as it shows) or a
- * prompt. */
-export type NewJob =
-  | { kind: number; args: string; title: string; drive: AppDrive; team: number | null }
-  | { prompt: string; title: string; drive: AppDrive; team: number | null };
+ * prompt. Its environment always as the form shows it; the extended tools only with a dedicated one. */
+type NewJobCommon = { title: string; drive: AppDrive; team: number | null; environment: JobEnvironmentKind; tools?: JobTool[] };
+export type NewJob = ({ kind: number; args: string } | { prompt: string }) & NewJobCommon;
 export type AppDrive = Exclude<JobDrive, "terminal">;
 
 const send = (body: unknown = {}): RequestInit => ({
@@ -132,6 +170,8 @@ export const retryJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/retry
 export const takeOverJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/take-over/`, send());
 /** Resume now on a job paused on the usage limit (JSW-65): its held nodes go now, the user's word that the window is open. */
 export const resumeJob = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/resume/`, send({ now: true }));
+/** Wipe an ended job's environment (JSW-101): its worktree and branch `job/<id>` removed, its instance torn down. */
+export const wipeJobEnvironment = (id: number) => apiRequest<JobDetail>(`/jobs/${id}/environment/wipe/`, send());
 
 /** A job as every project's list gives it. */
 export type ProjectJob = Job & { project_name: string };
@@ -167,7 +207,7 @@ export type JobKind = {
   skill: string;
   manager_seat: TeamRole;
   agent_role: AgentRole;
-  defaults: { team: TeamRef | null; drive: AppDrive; args: string };
+  defaults: { team: TeamRef | null; drive: AppDrive; args: string; environment: JobEnvironmentKind };
   by: string;
   created: string;
   updated: string;
@@ -181,6 +221,8 @@ export type JobKinds = {
   seats: TeamRole[];
   agent_roles: AgentRole[];
   drives: AppDrive[];
+  environments: JobEnvironmentKind[];
+  tools: JobTool[];
   /** The frontmatter declaration of the jsw job contract: `metadata: {<key>: "<version>"}`. */
   contract: { key: string; version: string };
 };
@@ -196,6 +238,7 @@ export type KindFields = {
   team?: number | null;
   drive?: AppDrive;
   args?: string;
+  environment?: JobEnvironmentKind;
 };
 
 export const listKinds = () => apiRequest<JobKinds>("/jobs/kinds/");

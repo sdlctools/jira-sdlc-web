@@ -11,7 +11,7 @@ from .credential_views import CredentialProfilesView, CredentialProfileView
 from .epic_views import EpicJiraView, EpicLinksView, EpicView, ProjectEpicsView
 from .job_views import (JobAgentsView, JobCancelView, JobKindCheckView, JobKindsView, JobKindView, JobProposeView,
                         JobReportView, JobRetryView, JobReviseView, JobRunPlanView, JobsView, JobTakeOverView,
-                        JobResumeView, JobView, ProjectJobsView)
+                        JobResumeView, JobView, JobWipeEnvironmentView, ProjectJobsView)
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
@@ -98,6 +98,7 @@ urlpatterns = [
     path("jobs/<int:job_id>/retry/", JobRetryView.as_view(), name="job-retry"),
     path("jobs/<int:job_id>/take-over/", JobTakeOverView.as_view(), name="job-take-over"),
     path("jobs/<int:job_id>/resume/", JobResumeView.as_view(), name="job-resume"),
+    path("jobs/<int:job_id>/environment/wipe/", JobWipeEnvironmentView.as_view(), name="job-environment-wipe"),
     # The hub's stations (JSW-45).
     path("stations/", StationsView.as_view(), name="stations"),
     path("stations/<int:station_id>/", StationView.as_view(), name="station"),
