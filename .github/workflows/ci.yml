@@ -12,7 +12,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [development, main]
+    # feature/**: a story's branch, which its features' PRs target (stories-spec §10, D13: jira-sdlc's own repos run
+    # their CI on feature PRs too, and .jst/'s JST_CI_REQUIRED_FEATURES names this workflow for them)
+    branches: [development, main, 'feature/**']
   push:
     branches: [development, main]
 

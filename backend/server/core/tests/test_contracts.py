@@ -127,6 +127,8 @@ STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile
                "credentials-missing-profile": "error", "credentials-partial": "error",
                "credentials-owner-mismatch": "error", "credentials-open-profile": "error",
                "credentials-team-file": "error"}
+# statuscheck's CI gate rows (JSW-89): each case's two rows and their statuses, never a FAIL
+STATUSCHECK_CI = {"ci-required": ("OK", "INFO"), "ci-required-missing": ("WARN", "WARN")}
 GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "review-status", "api-error"}
 # repos-plan (JSW-72): the story's state, then each feature's, in the order plan prints them; error= cases by exit code.
 PLAN = {
@@ -179,7 +181,7 @@ EXPECTED = {
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "repos-plan": set(PLAN),
     "repos-next": set(NEXT), "repos-story": set(STORY),
     "jira-links": set(LINKS), "instance": set(INSTANCE),
-    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK), "gh": GH,
+    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake"},
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss"},
@@ -193,7 +195,7 @@ EXPECTED = {
     "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
     "lead-start": {"start", "start-first", "handover-late"},
     "stack-verbs": {"urls", "step-failed"},
-    "machine-rules": {"format", "layer1-facts", "layer2-facts"},
+    "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
 }
 
 
@@ -370,12 +372,12 @@ def test_repos_resolutions_are_the_reviewers():
 
 
 def test_machine_rules_are_not_read_yet():
-    """The story machine's declarations (JSW-103): nothing outside the plugin reads them yet. Settle still runs its own
+    """The story machine's declarations (JSW-103; refresh's, JSW-89): nothing outside the plugin reads them yet. Settle still runs its own
     copies (backlog item 192 points it here) and the app's machine (JSW-92) will read them; until then this only holds
     the file's shape: each facts case a list of ``<name>\t<what it means>``, the facts' names the rules' vocabulary."""
     header, found = load("machine-rules")
     assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
-    for name in ("layer1-facts", "layer2-facts"):
+    for name in ("layer1-facts", "layer2-facts", "refresh-facts"):
         lines = [line for line in found[name].lines if line]
         assert lines and all(re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+\t.+", line) for line in lines), name
         assert "read.complete" in {line.split("\t")[0] for line in lines}, f"{name}: the unknown gate's fact"
@@ -458,6 +460,16 @@ def test_statuscheck(name):
     if name in ("credentials-missing-profile", "credentials-owner-mismatch", "credentials-open-profile"):
         assert source["profile"] == {"credentials-missing-profile": "nosuch", "credentials-owner-mismatch": "acme",
                                      "credentials-open-profile": "loose"}[name]
+
+
+@pytest.mark.parametrize("name", STATUSCHECK_CI)
+def test_statuscheck_ci_rows(name):
+    """The Setup tab's checklist reads the CI gate's rows as any row: ``ci_required`` and ``ci_required_features``,
+    OK, INFO or WARN, never a FAIL (so never a remedy)."""
+    report = statuscheck.parse_output(cases("statuscheck")[name].stdout)
+    assert [r["name"] for r in report["rows"]] == ["ci_required", "ci_required_features"]
+    assert tuple(r["status"] for r in report["rows"]) == STATUSCHECK_CI[name]
+    assert not any(r["remedy"] for r in report["rows"])
 
 
 def _gh_from(*named: str):
