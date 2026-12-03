@@ -12,7 +12,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [development, main]
+    # feature/**: a story's branch, which its features' PRs target (stories-spec §10, D13: jira-sdlc's own repos run
+    # their CI on feature PRs too, and .jst/'s JST_CI_REQUIRED_FEATURES names this workflow for them)
+    branches: [development, main, 'feature/**']
   push:
     branches: [development, main]
 
@@ -35,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: 66eca0f9668524ae0533b077fa5b01c78cc79f3a  # JSW-103: the story machine as a declaration, its contracts/machine-rules.txt (the plugin PR's head: it merges first, with a merge commit, so this commit is on development)
+  JSW_PLUGIN_REF: b4d52ce355f866e7b5e11f9ca8fbbea45922125e  # JSW-89 revision 4 (rv_check's diff-tree reads every pointer move; a refresh feature's failed conflict read is unknown; revision 3: development merged in, JSW-104): refresh, rules/refresh.json and its refresh-facts case, statuscheck's CI rows, repos-next single-behind (the plugin PR's head: it merges first, with a merge commit, so this commit is on development)
 
 jobs:
   backend:
