@@ -149,6 +149,7 @@ GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 NEXT = {
     "single-in-review": ("single", "in-review", "review", "model", 0),
     "single-approved": ("single", "approved", "merge", "user", 0),
+    "single-behind": ("single", "approved", "merge", "user", 0),
     "landing": ("single", "landing", "land", "script", 0),
     "merging": ("single", "merging", "merge", "user", 0),
     "merged": ("single", "merged", "-", "-", 0),
@@ -296,6 +297,8 @@ def test_repos_next(name):
         assert got["blocked_by"] == ["XX-42", "XX-43"] and got["branch"] == "feature/XX-44-the-last"
     if name == "conflict":
         assert got["from"] == "in-review" and got["behind"] == "yes"
+    if name == "single-behind":  # JSW-89: development moved, and the branch merges clean with it: information, at gates
+        assert got["behind"] == "yes" and got["refresh"] == "at-gates"
     if name == "stopped":
         assert got["code"] == "half-merged" and [r["state"] for r in got["repos"]] == ["none", "MERGED", "OPEN"]
     if name == "merged":
