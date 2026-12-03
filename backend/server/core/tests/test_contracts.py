@@ -11,6 +11,7 @@ plugin but not built: it is loaded here and read by nothing until the issue that
 """
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -192,6 +193,7 @@ EXPECTED = {
     "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
     "lead-start": {"start", "start-first", "handover-late"},
     "stack-verbs": {"urls", "step-failed"},
+    "machine-rules": {"format", "layer1-facts", "layer2-facts"},
 }
 
 
@@ -365,6 +367,18 @@ def test_repos_resolutions_are_the_reviewers():
     header, found = load("repos-resolutions")
     assert header["parser"][0].startswith("none")  # not run by the app: nothing here may start parsing it unnoticed
     assert all(c.code == 0 for c in found.values())
+
+
+def test_machine_rules_are_not_read_yet():
+    """The story machine's declarations (JSW-103): nothing outside the plugin reads them yet. Settle still runs its own
+    copies (backlog item 192 points it here) and the app's machine (JSW-92) will read them; until then this only holds
+    the file's shape: each facts case a list of ``<name>\t<what it means>``, the facts' names the rules' vocabulary."""
+    header, found = load("machine-rules")
+    assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
+    for name in ("layer1-facts", "layer2-facts"):
+        lines = [line for line in found[name].lines if line]
+        assert lines and all(re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+\t.+", line) for line in lines), name
+        assert "read.complete" in {line.split("\t")[0] for line in lines}, f"{name}: the unknown gate's fact"
 
 
 @pytest.mark.parametrize("name", INSTANCE)

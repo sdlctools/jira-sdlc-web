@@ -11,7 +11,7 @@ The plugin's contracts: ``contract: repos-next`` and ``contract: repos-story`` i
 
 **The records** (JSW-87, step 3a): a verdict the machine gates on is a GitHub commit status a script posts on the exact
 commit (``jsw/review``: ``repos.sh record review``); the lander's (JSW-88, step 3b) is ``jsw/land`` on its commit. ``parse_record`` is the validity rule both members apply, the
-machine in ``decide.jq`` (``review_of``) and the app in ``core/records.py``; its cases are ``record-review.txt``.
+machine in ``machine/facts.jq`` (``review_of``) and the app in ``core/records.py``; its cases are ``record-review.txt``.
 """
 
 import re
