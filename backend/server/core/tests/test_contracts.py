@@ -369,9 +369,10 @@ def test_repos_resolutions_are_the_reviewers():
     assert all(c.code == 0 for c in found.values())
 
 
-def test_machine_rules_are_settles():
-    """The story machine's declarations (JSW-103): Settle reads them, not the app yet (its machine will, JSW-92).
-    Each facts case is a list of ``<name>\t<what it means>``; the facts' names are the rules' vocabulary."""
+def test_machine_rules_are_not_read_yet():
+    """The story machine's declarations (JSW-103): nothing outside the plugin reads them yet. Settle still runs its own
+    copies (backlog item 192 points it here) and the app's machine (JSW-92) will read them; until then this only holds
+    the file's shape: each facts case a list of ``<name>\t<what it means>``, the facts' names the rules' vocabulary."""
     header, found = load("machine-rules")
     assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
     for name in ("layer1-facts", "layer2-facts"):
