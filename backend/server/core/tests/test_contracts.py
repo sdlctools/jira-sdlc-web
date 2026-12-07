@@ -129,6 +129,8 @@ STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile
                "credentials-team-file": "error"}
 # statuscheck's CI gate rows (JSW-89): each case's two rows and their statuses, never a FAIL
 STATUSCHECK_CI = {"ci-required": ("OK", "INFO"), "ci-required-missing": ("WARN", "WARN")}
+# JSW-90: story QA's settings row (JST_QA, JST_STORY_QA_ON_REFRESH, JST_STORY_QA_ROUNDS), INFO or WARN, never FAIL
+STATUSCHECK_QA = {"qa-defaults": "INFO", "qa-set": "INFO", "qa-invalid": "WARN"}
 GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "review-status", "api-error"}
 # repos-plan (JSW-72): the story's state, then each feature's, in the order plan prints them; error= cases by exit code.
 PLAN = {
@@ -182,7 +184,7 @@ EXPECTED = {
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "repos-plan": set(PLAN),
     "repos-next": set(NEXT), "repos-story": set(STORY),
     "jira-links": set(LINKS), "instance": set(INSTANCE),
-    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI), "gh": GH,
+    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake", "mine"},
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss"},
@@ -191,6 +193,9 @@ EXPECTED = {
     "record-review": {"approved", "changes-requested", "headless", "kept-over-refresh", "not-the-bot",
                       "state-disagrees", "unknown-version"},
     "record-land": {"landed", "one-member", "not-the-bot", "failure-state"},
+    "record-qa": {"passed", "failed", "incomplete", "override", "kept-over-refresh", "state-disagrees", "not-the-bot"},
+    "story-findings": {"finding", "finding-by-a-run", "dismissed", "dismissed-by-hand", "taken", "not-a-finding",
+                       "lower-case"},
     "repos-land": set(LAND),
     "qa-markers": {"note", "passed", "failed", "incomplete", "not-needed", "near-miss-count", "near-miss-no-reason"},
     "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
@@ -475,6 +480,15 @@ def test_statuscheck_ci_rows(name):
     assert not any(r["remedy"] for r in report["rows"])
 
 
+@pytest.mark.parametrize("name", STATUSCHECK_QA)
+def test_statuscheck_story_qa_row(name):
+    """The Setup tab reads story QA's settings row (JSW-90) as any row: ``story_qa``, INFO or WARN, never a remedy."""
+    report = statuscheck.parse_output(cases("statuscheck")[name].stdout)
+    assert [r["name"] for r in report["rows"]] == ["story_qa"]
+    assert report["rows"][0]["status"] == STATUSCHECK_QA[name] and not report["rows"][0]["remedy"]
+    assert "JST_QA=" in report["rows"][0]["detail"] and "JST_STORY_QA_ROUNDS=" in report["rows"][0]["detail"]
+
+
 def _gh_from(*named: str):
     """A fake ``landing.gh``: each named case of contracts/gh.txt answers the call it is the answer to."""
     found = cases("gh")
@@ -694,6 +708,38 @@ def test_record_land(name):
     status["creator"] = "acme-bot" if status["creator"] == "bot" else "someone"
     assert machine.parse_record(status, "acme-bot") == case.attrs["reads"]
     assert machine.parse_record({**status, "creator": "acme-bot"}, "") == "invalid"
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["record-qa"]))
+def test_record_qa(name):
+    """Each case of the jsw/qa record (JSW-90: a story's QA round, the user's override included), through the same
+    validity rule; a passed, failed or incomplete record names its run, an override none."""
+    case = cases("record-qa")[name]
+    status = dict(line.split("=", 1) for line in case.lines)
+    status["creator"] = "acme-bot" if status["creator"] == "bot" else "someone"
+    assert machine.parse_record(status, "acme-bot") == case.attrs["reads"]
+    assert machine.parse_record({**status, "creator": "acme-bot"}, "") == "invalid"
+    assert machine.parse_record({**status, "context": "jsw/review"}, "acme-bot") == "invalid"  # a QA text is no review
+    if case.attrs["reads"] in {"passed", "failed", "incomplete"}:
+        assert machine.record_run(status["description"]) in {
+            ("app", "415"), ("session", "4f1c2a9e-0b7d-4c3e-9a51-6d2f8e0b1c47")}
+    if case.attrs["reads"] == "override":
+        assert machine.record_run(status["description"]) is None
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["story-findings"]))
+def test_story_findings(name):
+    """Each case of a story's findings line (JSW-90), as ``parse_finding`` reads it: its kind, or none."""
+    case = cases("story-findings")[name]
+    got = machine.parse_finding(case.lines[0])
+    want = case.attrs["reads"]
+    assert (got or {}).get("kind", "-") == want
+    if name == "dismissed":
+        assert got == {"kind": "dismissed", "id": "10240", "reason": "not this story's: filed as its own issue"}
+    if name == "taken":
+        assert got == {"kind": "taken", "ids": ["10231", "10240"], "into": "XX-46"}
+    if name == "finding":
+        assert got["text"].startswith("QA round 1, plan XX-43 step 4: ")
 
 
 @pytest.mark.parametrize("name", LAND)
