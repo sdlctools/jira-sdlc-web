@@ -248,3 +248,37 @@ def test_a_story_start_not_run_yet_and_a_qa_not_read_yet_are_pending(instance, p
     assert resolver.qa == {}
     # Without live: no pending (a list of runs, not a watch).
     assert "pending" not in mine.get(MINE).json()
+
+
+# --- round 3: the two reads' order ----------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_qa_run_queued_between_the_two_reads_is_never_in_neither(instance, monkeypatch):  # noqa: F811
+    """The view reads ``pending`` before ``runs``: a pending QA run queued between the reads then shows in ``runs``.
+    Read the other way, it is in neither list, and ``jsw wait --mine`` answers idle while a run is queued."""
+    from core import agent_views
+
+    token, session = token_for(scopes=("read", "run"), label="manager-2")
+    run = _ended(queue_executor(instance, by="manager-2 for s", agent=session), report="done.\nQA plan: docs/qa/APP-7.md")
+    plan = Path(instance.worktree_path) / "docs" / "qa" / "APP-7.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# QA plan: APP-7\n")
+    monkeypatch.setattr(qa, "mode", lambda _project, _key: ("on", "project"))
+    monkeypatch.setattr(qa, "station_setting", lambda: type("S", (), {"enabled": True})())
+    queued = []
+
+    def then_queue_the_qa_run(read):  # the read, then the app queues the QA run, before the view's next read
+        def wrapped(*args, **kwargs):
+            answer = read(*args, **kwargs)
+            if not queued:
+                queued.append(qa.executor_ended(Run.objects.get(pk=run.pk)))
+            return answer
+        return wrapped
+
+    monkeypatch.setattr(agent_views, "agent_runs", then_queue_the_qa_run(agent_views.agent_runs))
+    monkeypatch.setattr(agent_views, "agent_pending", then_queue_the_qa_run(agent_views.agent_pending))
+    body = client(token).get(MINE, {"live": 1}).json()
+    assert queued and queued[0] is not None and queued[0].kind == "qa"
+    assert body["pending"] == [{"kind": "qa", "id": run.pk, "issue_key": "APP-7"}]  # read first, before the queue
+    assert [row["id"] for row in body["runs"]] == [queued[0].pk]  # read after it: the queued QA run

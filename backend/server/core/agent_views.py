@@ -128,10 +128,14 @@ class AgentRunsView(APIView):
             return Response({"error": f"after must be an event id (got {after!r})"}, status=400)
         live = request.query_params.get("live") in ("1", "true")
         session = actor.session
+        # Pending first, then the runs: never swap them. A pending run queued between the two reads then shows in
+        # ``runs`` (in both at worst); read the other way it would be in neither, and the watch would answer idle.
+        # ``live``: what it caused that queues a run a moment later: a watch isn't idle while one is pending.
+        pending = agent_pending(session) if live else None
         answer = {"session": {"id": session.pk, "label": session.label},
                   "runs": agent_runs(session, live=live, after=int(after) if after is not None else None)}
-        if live:  # what it caused that queues a run a moment later: a watch isn't idle while one is pending
-            answer["pending"] = agent_pending(session)
+        if live:
+            answer["pending"] = pending
         return Response(answer)
 
 
