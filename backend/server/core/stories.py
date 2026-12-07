@@ -303,7 +303,7 @@ def after_plan(project: Project, story: Story) -> list[StoryAction]:
 # --- steps -----------------------------------------------------------------------------------------------------------
 
 
-def _queue(project: Project, key: str, kind: str, target: str, *, by: str) -> tuple[StoryAction, bool]:
+def _queue(project: Project, key: str, kind: str, target: str, *, by: str, agent=None) -> tuple[StoryAction, bool]:
     """A queued step, or the one already queued or running for the same target and kind (``created`` False)."""
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
@@ -312,13 +312,15 @@ def _queue(project: Project, key: str, kind: str, target: str, *, by: str) -> tu
         if live is not None:
             return live, False
         action = StoryAction.objects.create(project=project, issue_key=key, kind=kind, target=target,
-                                            requested_by=by[:40])
+                                            requested_by=by[:40], agent_session=agent)
         emit("story_action.queued", action, {"key": key, "kind": kind, "target": target, "by": by})
     return action, True
 
 
-def queue_action(project: Project, key: str, kind: str, target: str = "", *, by: str) -> tuple[StoryAction, bool]:
-    """A step on story ``key`` asked for (Read again, Start), or :class:`StoryRefused`."""
+def queue_action(project: Project, key: str, kind: str, target: str = "", *, by: str,
+                 agent=None) -> tuple[StoryAction, bool]:
+    """A step on story ``key`` asked for (Read again, Start), or :class:`StoryRefused`. ``agent``: the agent session
+    asking, whose run a start's executor is (JSW-111)."""
     instance_guard.check(instance_guard.project_refusal(project))  # a cut pushes from the main checkout (JSW-29)
     if not is_story(project, key):
         raise StoryRefused(not_a_story(key), status=404)
@@ -332,7 +334,7 @@ def queue_action(project: Project, key: str, kind: str, target: str = "", *, by:
         if state and state != "ready":
             raise StoryRefused(f"{target} is {state} as the plan last read it: only a ready feature starts (Read "
                                "again if that has changed)")
-        return _queue(project, key, "start", target, by=by)
+        return _queue(project, key, "start", target, by=by, agent=agent)
     if kind == "cut":
         story = kept(project, key)
         state = (story.plan or {}).get("state", "") if story is not None else ""
@@ -405,7 +407,8 @@ def _start(action: StoryAction, steps: _Steps) -> Run:
     _cut(action, steps)
     instance = _instance(action, steps)
     try:
-        run = queue_executor(instance, by=f"story {action.issue_key} for {action.requested_by}"[:40])
+        run = queue_executor(instance, by=f"story {action.issue_key} for {action.requested_by}"[:40],
+                             agent=action.agent_session)
     except (RunRefused, instance_guard.InstanceRefused) as exc:
         steps.step("executor", str(exc), ok=False)
         raise StepFailed(f"the executor couldn't be queued: {exc}") from None

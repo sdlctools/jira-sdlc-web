@@ -337,6 +337,23 @@ def test_start_cuts_a_ready_feature_reads_its_instance_and_queues_its_executor(s
 
 
 @pytest.mark.django_db
+def test_a_feature_a_session_started_runs_as_that_sessions(story, repos):
+    """JSW-111: the executor a session's Start queues is that session's run (its ``wait --mine`` watches it)."""
+    from core.tests.test_agents import token_for
+
+    _, session = token_for(scopes=("read", "run"), label="manager-2")
+    _plan(repos, COLLECTING)
+    stories.read_plan(story, STORY)
+    action, _ = stories.queue_action(story, STORY, "start", C, by="manager-2 for s", agent=session)
+    assert action.agent_session_id == session.pk
+    _plan(repos, COLLECTING.replace(f"{C} ready no branch yet: repos.sh cut {C}", f"{C} in-progress feature/{C}-cut, no PR yet"))
+    stories.run_action(action.pk)
+    action.refresh_from_db()
+    assert action.status == "done", action.error
+    assert Run.objects.get(pk=action.run_id).agent_session_id == session.pk
+
+
+@pytest.mark.django_db
 def test_only_a_ready_feature_of_the_story_starts_and_a_refused_cut_fails_the_step(story, repos):
     _plan(repos, COLLECTING)
     stories.read_plan(story, STORY)

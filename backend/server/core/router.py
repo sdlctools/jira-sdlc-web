@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .agent_views import (AgentExchangeView, AgentMeView, AgentSessionRevokeView, AgentSessionsView, LeadAwayView,
+from .agent_views import (AgentExchangeView, AgentMeView, AgentRunsView, AgentSessionRevokeView, AgentSessionsView, LeadAwayView,
                           LeadBriefView, LeadDetailView, LeadHandoverRunView, LeadHandoverView, LeadInstructionsView, LeadView,
                           RecapView)
 from .ask_views import RunAskView, RunAsksView
@@ -72,6 +72,7 @@ urlpatterns = [
     path("agent/sessions/<int:session_id>/revoke/", AgentSessionRevokeView.as_view(), name="agent-session-revoke"),
     path("agent/exchange/", AgentExchangeView.as_view(), name="agent-exchange"),
     path("agent/me/", AgentMeView.as_view(), name="agent-me"),
+    path("agent/runs/", AgentRunsView.as_view(), name="agent-runs"),  # JSW-111: jsw wait --mine
     path("agent/lead/", LeadView.as_view(), name="agent-lead"),  # JSW-55
     path("agent/lead/away/", LeadAwayView.as_view(), name="agent-lead-away"),
     # JSW-56: the standing instructions, the handover brief, a lead's detail and its late handover, the recap.
