@@ -94,7 +94,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import (asks, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, statuscheck,
+from . import (agents, asks, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, statuscheck,
                tool_rules, transcript, worker_proc)
 from .events import emit
 from .safe_git import safe_git
@@ -230,8 +230,10 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     ``checkout`` where that conversation ran, ``model`` its model; it holds no checkout and waits for none.
     ``agent`` (JSW-111): the agent session asking (``actors.agent_session_of``), None for a staff session or the app. The
     run is that session's (``agent_session``, its ``jsw wait --mine``), except a revision's or a resume's: the run it
-    carries on keeps its session, whoever asks, so a chain is never dropped from the watch of the session that began it
-    (one that began as no session's becomes the asking session's)."""
+    carries on keeps its session while that session is live, whoever asks, so a chain stays in the watch of the session
+    that began it. A chain whose session has ended (a lead handed over) is the asking session's, so the new lead watches
+    the revision it queues; with no asker (the user's resume, the app's) it stays where it was. One that began as no
+    session's becomes the asking session's (``_owner``)."""
     if kind in JOB_KINDS:
         raise RunRefused("a job's runs are queued by its job (core.jobs), not here")
     if kind not in COMMANDS:
@@ -302,7 +304,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             if latest.reply_closed:  # under the project's lock: a Stop that just closed it wins (JSW-35)
                 raise RunRefused(latest.reply_closed)
         key = instance.issue_key if in_worktree else ""
-        owner = revises.agent_session if revises is not None and revises.agent_session_id else agent
+        owner = _owner(revises, agent)
         run = Run.objects.create(
             project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
             issue_key=key, checkout_path=instance.worktree_path if in_worktree else "",
@@ -326,6 +328,14 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
                                          **({"resume": True} if limit_resume else {}),
                                          **({"now": True} if resume_now else {})})
     return run
+
+
+def _owner(revises: Run | None, agent):
+    """The agent session a run is for (JSW-111): the chain's while it is live, else the asker's, else the chain's."""
+    chain = revises.agent_session if revises is not None else None
+    if chain is None or (agent is not None and not agents.is_live(chain)):
+        return agent
+    return chain
 
 
 def _queue_handover(project: Project, *, by: str, lead, checkout: str, model: str) -> Run:
@@ -1074,6 +1084,22 @@ def detail(run: Run) -> dict:
 
 
 AGENT_RUNS_MAX = 100
+# An executor run that ended done gets its QA run in ``after_run``, after the read back: until its ``qa`` is kept, for
+# this long at most (``backlog.KEYS_GRACE``'s reason: after_run may still be reading back, or never ran), it is pending.
+QA_PENDING_GRACE = timedelta(minutes=10)
+
+
+def agent_pending(session) -> list[dict]:
+    """What ``session`` caused that queues its run a moment later (JSW-111), so ``jsw wait --mine`` doesn't answer idle
+    in between: a story's Start not finished (its executor run comes once the feature is cut), and an executor run of
+    its own that ended done whose QA isn't read yet (``qa.executor_ended`` queues its QA run)."""
+    from .models import StoryAction
+
+    starts = StoryAction.objects.filter(agent_session=session, kind="start", status__in=LIVE).order_by("pk")
+    qa_due = Run.objects.filter(agent_session=session, kind="executor", status="done", qa={},
+                                finished__gt=timezone.now() - QA_PENDING_GRACE).order_by("pk")
+    return ([{"kind": "story_start", "id": a.pk, "issue_key": a.target} for a in starts]
+            + [{"kind": "qa", "id": r.pk, "issue_key": r.issue_key} for r in qa_due])
 
 
 def agent_runs(session, *, live: bool = False, after: int | None = None) -> list[dict]:

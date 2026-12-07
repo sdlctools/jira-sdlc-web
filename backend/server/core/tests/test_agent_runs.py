@@ -180,3 +180,65 @@ def test_the_list_is_an_agent_sessions_a_staff_session_and_nobody_are_refused(st
     assert r.status_code == 401 and "agent session" in r.json()["error"]
     r = client("not-a-token").get(MINE, {"live": 1})
     assert r.status_code == 401
+
+
+# --- round 2: a handover, and the gap before a run its call causes is queued ----------------------------------------
+
+
+@pytest.mark.django_db
+def test_after_a_handover_the_new_leads_revision_and_resume_are_its_own(instance, staff):  # noqa: F811
+    lead1, session1 = lead_for("conv-1", label="lead-1")
+    run = _ended(_queue(lead1, instance))
+    assert run.agent_session_id == session1.pk
+    lead2, session2 = lead_for("conv-2", label="lead-2")  # binding lead-2 ends lead-1 (the handover)
+    session1.refresh_from_db()
+    assert session1.revoked_at is not None
+    r = lead2.post(f"/api/v1/projects/app/runs/{run.pk}/revise/", {"note": "carry on"}, format="json")
+    assert r.status_code == 201, r.json()
+    revision = Run.objects.get(pk=r.json()["id"])
+    assert revision.agent_session_id == session2.pk  # the ended lead's chain is the asker's now
+    assert [row["id"] for row in lead2.get(MINE, {"live": 1}).json()["runs"]] == [revision.pk]
+    queued = Event.objects.get(type="run.queued", subject_id=revision.pk).payload
+    assert (queued["agent_session"], queued["by_agent_session"]) == (session2.pk, session2.pk)
+
+    # Stopped on the limit: a resume nobody's session asks for (the user's) keeps the chain where it is now.
+    revision = _ended(revision, status="failed", outcome="limit_stopped")
+    r = staff.post(f"/api/v1/projects/app/runs/{revision.pk}/resume/", {}, format="json")
+    assert r.status_code == 201, r.json()
+    assert Run.objects.get(pk=r.json()["id"]).agent_session_id == session2.pk
+
+
+@pytest.mark.django_db
+def test_a_resume_with_no_asker_keeps_an_ended_sessions_run(instance):  # noqa: F811
+    lead1, session1 = lead_for("conv-1", label="lead-1")
+    run = _ended(_queue(lead1, instance), status="failed", outcome="limit_stopped")
+    lead_for("conv-2", label="lead-2")
+    assert queue_resume(run, by="s").agent_session_id == session1.pk  # no asker: the original's, ended or not
+
+
+@pytest.mark.django_db
+def test_a_story_start_not_run_yet_and_a_qa_not_read_yet_are_pending(instance, project):  # noqa: F811
+    from core.models import StoryAction
+
+    token, session = token_for(scopes=("read", "run"), label="manager-2")
+    mine = client(token)
+    assert mine.get(MINE, {"live": 1}).json() == {"session": {"id": session.pk, "label": "manager-2"}, "runs": [],
+                                                    "pending": []}
+    # A story's Start is queued; its executor run comes once the step cuts the feature.
+    action = StoryAction.objects.create(project=project, issue_key="APP-1", kind="start", target="APP-2",
+                                        requested_by="manager-2 for s", agent_session=session)
+    assert mine.get(MINE, {"live": 1}).json()["pending"] == [
+        {"kind": "story_start", "id": action.pk, "issue_key": "APP-2"}]
+    StoryAction.objects.filter(pk=action.pk).update(status="done")
+    assert mine.get(MINE, {"live": 1}).json()["pending"] == []
+
+    # An executor run of its own ended done: its QA run is queued after the read back, until then pending.
+    run = _ended(queue_executor(instance, by="manager-2 for s", agent=session))
+    assert mine.get(MINE, {"live": 1}).json()["pending"] == [{"kind": "qa", "id": run.pk, "issue_key": "APP-7"}]
+    Run.objects.filter(pk=run.pk).update(qa={"state": "none", "reason": "no UI"})
+    assert mine.get(MINE, {"live": 1}).json()["pending"] == []
+    # One whose read back never came (the app went down) stops being pending after the grace.
+    Run.objects.filter(pk=run.pk).update(qa={}, finished=timezone.now() - timedelta(hours=1))
+    assert mine.get(MINE, {"live": 1}).json()["pending"] == []
+    # Without live: no pending (a list of runs, not a watch).
+    assert "pending" not in mine.get(MINE).json()

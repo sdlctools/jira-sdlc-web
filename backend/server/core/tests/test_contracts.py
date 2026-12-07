@@ -631,7 +631,7 @@ def test_jsw_api_mine(tmp_path):
         return doc
 
     keys = reads.split()[1:]
-    assert at(answer, keys[0]) == session.pk and at(answer, keys[1]) == [run.pk]
+    assert at(answer, keys[0]) == session.pk and at(answer, keys[1]) == [run.pk] and at(answer, keys[2]) == []
     kind, path = event.split()[1:]
     queued = Event.objects.get(type=kind.replace("run.", "setup_run."), subject_id=run.pk)  # a survey is a setup step
     assert at({"payload": queued.payload}, path) == session.pk
