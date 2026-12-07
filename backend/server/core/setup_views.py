@@ -36,7 +36,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from . import credential_profiles, instance_guard, jst_config, registration
-from .actors import AUTH, actor_allows, actor_name, actor_of, signed_in
+from .actors import AUTH, actor_allows, actor_name, actor_of, agent_session_of, signed_in
 from .auth_views import object_body_response
 from .events import emit
 from .jira_board import board_projects, board_statuses
@@ -268,7 +268,8 @@ class ProjectSetupActions:
             return refused
         try:
             run = queue_run(project, request.data.get("kind"), by=actor_name(request),
-                            note=str(request.data.get("note") or ""), profile=profiles.pick(request.data.get("profile")))
+                            note=str(request.data.get("note") or ""), profile=profiles.pick(request.data.get("profile")),
+                            agent=agent_session_of(request))
         except (RunRefused, profiles.ProfileRefused) as exc:
             return _refused(exc)
         return Response(run_payload(run), status=201)
@@ -323,7 +324,8 @@ class ProjectSetupActions:
         if (refused := actor_allows(request, *_run_scope(run))) is not None:
             return refused
         try:
-            revision = queue_revision(run, by=actor_name(request), note=str(request.data.get("note") or ""))
+            revision = queue_revision(run, by=actor_name(request), note=str(request.data.get("note") or ""),
+                                      agent=agent_session_of(request))
         except RunRefused as exc:
             return _refused(exc)
         return Response(run_payload(revision), status=201)
@@ -353,7 +355,7 @@ class ProjectSetupActions:
         elif (refused := actor_allows(request, *_run_scope(run))) is not None:
             return refused
         try:
-            resumed = queue_resume(run, by=actor_name(request), resume_now=now)
+            resumed = queue_resume(run, by=actor_name(request), resume_now=now, agent=agent_session_of(request))
         except RunRefused as exc:
             return _refused(exc)
         return Response(run_payload(resumed), status=201)

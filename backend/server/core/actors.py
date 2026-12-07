@@ -248,6 +248,13 @@ def actor_of(request) -> Actor:
     return Actor("none", user)
 
 
+def agent_session_of(request) -> AgentSession | None:
+    """The agent session a run this request queues is for (JSW-111, ``Run.agent_session``): the caller's own, never a
+    station's (it queues nothing); None for a staff session, nobody or a job's manager run."""
+    actor = actor_of(request)
+    return actor.session if actor.agent and actor.session.role != "station" else None
+
+
 def actor_name(request) -> str:
     """Who a row or an event says did it: the staff user, or ``manager-2 for admin``."""
     return actor_of(request).name

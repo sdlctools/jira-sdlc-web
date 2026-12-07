@@ -184,7 +184,7 @@ EXPECTED = {
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake"},
+    "jsw-api": {"handshake", "mine"},
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
     "reviewer-verdict": {"note-resolution-review", "note-qa-report", "verdict-line"},
@@ -601,6 +601,40 @@ def test_env_template_has_every_key_the_app_reads():
 def test_jsw_api_handshake():
     case = cases("jsw-api")["handshake"]
     assert json.loads(case.stdout) == {"api": version.API_VERSION, "events": events.EVENTS_VERSION}
+
+
+@pytest.mark.django_db
+def test_jsw_api_mine(tmp_path):
+    """JSW-111: ``wait --mine``'s call is served, its keys are in the answer, and run.queued carries the one it reads."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from core.models import Event, Project
+    from core.setup_runs import queue_run
+    from core.tests.test_agents import client, token_for
+
+    route, reads, event = [line for line in cases("jsw-api")["mine"].stdout.splitlines() if line]
+    method, url = route.split()
+    parts = urlsplit(url)
+    query = {k: v[0].replace("<N>", "0") for k, v in parse_qs(parts.query).items()}
+    token, session = token_for(scopes=("read", "run"), label="manager-2")
+    repo = tmp_path / "app"
+    repo.mkdir()
+    project = Project.objects.create(slug="app", name="App", repo_path=str(repo), jira_key="APP")
+    run = queue_run(project, "survey", by="manager-2 for s", agent=session)
+    assert method == "GET"
+    answer = client(token).get(parts.path, query).json()
+
+    def at(doc, path):  # jq's .a.b and .a[].b, as jsw reads them
+        for key in path.lstrip(".").split("."):
+            key = key.removesuffix("[]")
+            doc = [d[key] for d in doc] if isinstance(doc, list) else doc[key]
+        return doc
+
+    keys = reads.split()[1:]
+    assert at(answer, keys[0]) == session.pk and at(answer, keys[1]) == [run.pk]
+    kind, path = event.split()[1:]
+    queued = Event.objects.get(type=kind.replace("run.", "setup_run."), subject_id=run.pk)  # a survey is a setup step
+    assert at({"payload": queued.payload}, path) == session.pk
 
 
 # --- the skills' markers ----------------------------------------------------------------------------------------

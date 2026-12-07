@@ -200,7 +200,9 @@ def executor_ended(run: Run) -> Run | None:
                "detail": f"QA: no browser on {station} (Settings → QA: this station doesn't run QA)"})
         return None
     try:
-        qa_run = queue_executor(instance, by=f"run {run.pk}", kind="qa", note=note_for(instance, plan=value))
+        # JSW-111: on its executor's behalf, so the session that ran it watches its QA too.
+        qa_run = queue_executor(instance, by=f"run {run.pk}", kind="qa", note=note_for(instance, plan=value),
+                                agent=run.agent_session)
     except RunRefused as exc:
         _keep(run, {"state": "refused", "plan": value, "reason": str(exc)[:500]},
               {"key": key, "plan": value, "reason": "refused", "detail": str(exc)[:500]})

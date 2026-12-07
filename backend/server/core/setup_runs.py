@@ -91,6 +91,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import (asks, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, statuscheck,
@@ -215,7 +216,7 @@ def note_held(run_ids: list[int]) -> int:
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
               instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
               lead=None, checkout: str = "", model: str = "", backlog_request=None,
-              resume_now: bool = False) -> Run:
+              resume_now: bool = False, agent=None) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else its team's, ``core.profiles.resolve``: the team of
@@ -226,7 +227,11 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     row not started before then; ``limit_resume``: the run resumes one stopped on the usage limit (JSW-47);
     ``resume_now``: "Resume now" queued it (JSW-65), its event says so.
     A ``handover`` run (JSW-56, ``core.lead_start.queue_handover_run``): ``lead`` the lead whose conversation it forks,
-    ``checkout`` where that conversation ran, ``model`` its model; it holds no checkout and waits for none."""
+    ``checkout`` where that conversation ran, ``model`` its model; it holds no checkout and waits for none.
+    ``agent`` (JSW-111): the agent session asking (``actors.agent_session_of``), None for a staff session or the app. The
+    run is that session's (``agent_session``, its ``jsw wait --mine``), except a revision's or a resume's: the run it
+    carries on keeps its session, whoever asks, so a chain is never dropped from the watch of the session that began it
+    (one that began as no session's becomes the asking session's)."""
     if kind in JOB_KINDS:
         raise RunRefused("a job's runs are queued by its job (core.jobs), not here")
     if kind not in COMMANDS:
@@ -297,13 +302,14 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             if latest.reply_closed:  # under the project's lock: a Stop that just closed it wins (JSW-35)
                 raise RunRefused(latest.reply_closed)
         key = instance.issue_key if in_worktree else ""
+        owner = revises.agent_session if revises is not None and revises.agent_session_id else agent
         run = Run.objects.create(
             project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
             issue_key=key, checkout_path=instance.worktree_path if in_worktree else "",
             instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort, team=team,
             # Recorded like the profile's model (JSW-38): the rules in force now, and a revision's chain's run rules.
             allowed_tools=_allowed(kind, tool_rules.allowed_for(project, key, revises)), not_before=not_before,
-            limit_resume=limit_resume)
+            limit_resume=limit_resume, agent_session=owner)
         if resolution is not None and revises is not None:  # the resume carries the resolution on (JSW-47)
             from .models import Resolution
 
@@ -312,6 +318,10 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
                                          "key": run.issue_key, "profile": chosen.name if chosen else None,
                                          "team": team or None,
+                                         # JSW-111: whose run it is, and the session that queued it (null: not one);
+                                         # the two differ when it is queued on that session's behalf.
+                                         "agent_session": owner.pk if owner else None,
+                                         "by_agent_session": agent.pk if agent else None,
                                          **({"not_before": not_before.isoformat()} if not_before else {}),
                                          **({"resume": True} if limit_resume else {}),
                                          **({"now": True} if resume_now else {})})
@@ -350,16 +360,18 @@ def _allowed(kind: str, entries: list[dict]) -> list[dict]:
                    if all(e["rule"] != rule for e in kept)]
 
 
-def queue_assigner(project: Project, *, by: str, request: str, profile=None, backlog_request=None) -> Run:
+def queue_assigner(project: Project, *, by: str, request: str, profile=None, backlog_request=None, agent=None) -> Run:
     """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees.
     ``backlog_request``: the backlog request it plans, whose team it takes its profile from (JSW-61)."""
     instance_guard.check(instance_guard.assigner_refusal())  # first: an instance says so before anything else (JSW-29)
     if not (request or "").strip():
         raise RunRefused("say what to plan")
-    return queue_run(project, "assigner", by=by, note=request, profile=profile, backlog_request=backlog_request)
+    return queue_run(project, "assigner", by=by, note=request, profile=profile, backlog_request=backlog_request,
+                     agent=agent)
 
 
-def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None, resolution=None) -> Run:
+def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor", profile=None, resolution=None,
+                   agent=None) -> Run:
     """Run the executor (slice 6a), the reviewer (``kind``, slice 6c) or QA (JSW-51) in ``instance``'s worktree:
     the issue's key comes from its branch. A QA run's note is built (``qa.note_for``), a human's added under it."""
     if kind not in WORKTREE_KINDS:
@@ -376,10 +388,10 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
 
         note = "\n".join(part for part in (note_for(instance), (note or "").strip()) if part)
     return queue_run(instance.project, kind, by=by, note=note, instance=instance, profile=profile,
-                     resolution=resolution)
+                     resolution=resolution, agent=agent)
 
 
-def queue_revision(run: Run, *, by: str, note: str) -> Run:
+def queue_revision(run: Run, *, by: str, note: str, agent=None) -> Run:
     """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile."""
     instance_guard.check(instance_guard.run_refusal(run))  # before the run's own refusals (JSW-29)
     if run.job_id:
@@ -392,7 +404,7 @@ def queue_revision(run: Run, *, by: str, note: str) -> Run:
         raise RunRefused(run.reply_closed)
     if run.instance is not None and run.instance.retired:  # a revision resumes in the worktree, which is gone
         raise RunRefused(run.instance.retired_refusal)
-    return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance)
+    return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance, agent=agent)
 
 
 def resumable(run: Run) -> bool:
@@ -401,7 +413,7 @@ def resumable(run: Run) -> bool:
             and not run.reply_closed)
 
 
-def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False) -> Run:
+def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent=None) -> Run:
     """"Resume after the reset" (JSW-47): a revision of ``run``'s session with ``RESUME_NOTE``, at once when its
     window's reset has passed (or isn't known), else not before it. A resolution's resolver or review that stopped is
     carried on by the resume (its run is the resume's now).
@@ -439,7 +451,8 @@ def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False) -> Ru
     resolution = (Resolution.objects.filter(resolver_run=run, status="resolving").first()
                   or Resolution.objects.filter(review_run=run, status="reviewing").first())
     return queue_run(run.project, run.kind, by=by, note=RESUME_NOTE.format(at=at), revises=run, instance=run.instance,
-                     resolution=resolution, not_before=not_before, limit_resume=True, resume_now=resume_now)
+                     resolution=resolution, not_before=not_before, limit_resume=True, resume_now=resume_now,
+                     agent=agent)
 
 
 def cancel_run(run: Run, *, by: str) -> Run:
@@ -1049,12 +1062,37 @@ def payload(run: Run | None) -> dict | None:
 
 def detail(run: Run) -> dict:
     """``GET runs/<id>/`` (JSW-42): the run as ``payload`` gives it (its outcome, marker, cost and own cost, issue keys),
-    with what its end kept (its report, the PRs it lists, its usage), its asks, its project's slug and the id of its
-    limit resume queued now (JSW-65)."""
+    with what its end kept (its report, the PRs it lists, its usage), its asks, its project's slug, the id of its
+    limit resume queued now (JSW-65) and the agent session it is for (JSW-111)."""
     held = jobs.queued_resume(run) if run.outcome == "limit_stopped" else None
     # JSW-65: its project (jsw's resume calls the project's route) and its limit resume queued now, if any.
+    owner = run.agent_session
     return {**payload(run), "report": run.report, "prs": run.prs, "usage": run.usage, "asks": asks.run_asks(run.pk),
-            "project": run.project.slug, "queued_resume": held.pk if held else None}
+            "project": run.project.slug, "queued_resume": held.pk if held else None,
+            # JSW-111: the agent session it is for, or null (a staff session's, the app's own).
+            "agent_session": {"id": owner.pk, "label": owner.label} if owner else None}
+
+
+AGENT_RUNS_MAX = 100
+
+
+def agent_runs(session, *, live: bool = False, after: int | None = None) -> list[dict]:
+    """``GET agent/runs/`` (JSW-111): ``session``'s own runs (``Run.agent_session``), newest first. ``live``: the ones
+    queued or running; ``after`` (an event id: a wait's cursor) adds the ones with an event after it, so a run that ended
+    between two waits is still in the next one's watch, and its end is read. Both: either."""
+    from .models import Event
+
+    runs = Run.objects.filter(agent_session=session)
+    since = Q(pk__in=Event.objects.filter(subject_type="Run", id__gt=after).values("subject_id")) if after is not None \
+        else None
+    if live:
+        runs = runs.filter(Q(status__in=LIVE) | since if since is not None else Q(status__in=LIVE))
+    elif since is not None:
+        runs = runs.filter(since)
+    return [{"id": r.pk, "kind": r.kind, "status": r.status, "outcome": r.outcome, "issue_key": r.issue_key,
+             "project": r.project.slug, "revises": r.revises_id, "limit_resume": r.limit_resume,
+             "not_before": r.not_before, "requested_by": r.requested_by, "created": r.created, "finished": r.finished}
+            for r in runs.select_related("project").order_by("-pk")[:AGENT_RUNS_MAX]]
 
 
 def assigner_runs(project: Project) -> dict:

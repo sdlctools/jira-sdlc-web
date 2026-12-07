@@ -393,7 +393,7 @@ def test_the_lead_views_conversation_is_the_transcript_read_models(project, staf
 
 @pytest.mark.django_db
 def test_the_lead_and_the_user_plan_together_with_no_seat_to_take(project, staff, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("core.backlog.plan", lambda req, by, profile=None, team=None: req)  # the planning itself is tested apart
+    monkeypatch.setattr("core.backlog.plan", lambda req, by, profile=None, team=None, agent=None: req)  # the planning itself is tested apart
     monkeypatch.setattr("core.views.save_edits", lambda project, key, data, by: {"key": key, "by": by})
     lead, session = lead_for(label="lead-1")
     # The lead's plan writes, each recorded as the lead conversation's.

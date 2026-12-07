@@ -42,7 +42,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import backlog, ideas, profiles, teams
-from .actors import AUTH, actor_allows, actor_name, actor_of, refusal
+from .actors import AUTH, actor_allows, actor_name, actor_of, agent_session_of, refusal
 from .models import BacklogItem, BacklogRequest, Idea
 
 FILTERS = [OpenApiParameter(name, str, description=what) for name, what in (
@@ -256,7 +256,7 @@ class ProjectBacklogActions:
         return self._request_action(
             request, request_id, "plan a request",
             lambda req, body, by: backlog.plan(req, by=by, profile=profiles.pick(body.get("profile")),
-                                               team=teams.pick(body.get("team"))))
+                                               team=teams.pick(body.get("team")), agent=agent_session_of(request)))
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["post"], url_path=r"backlog/requests/(?P<request_id>[0-9]+)/team",

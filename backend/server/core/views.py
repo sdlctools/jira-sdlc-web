@@ -48,7 +48,7 @@ from .overview import load_overview
 from .setup_views import ProjectSetupActions
 from .backlog_views import ProjectBacklogActions, ProjectIdeaActions
 from .auth_views import CsrfErrorMixin
-from .actors import AUTH, actor_allows, actor_name, actor_of
+from .actors import AUTH, actor_allows, actor_name, actor_of, agent_session_of
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
@@ -187,7 +187,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
             return Response({"error": "body must be an object"}, status=400)
         try:
             run = queue_assigner(project, by=actor_name(request), request=str(request.data.get("request") or ""),
-                                 profile=profiles.pick(request.data.get("profile")))
+                                 profile=profiles.pick(request.data.get("profile")), agent=agent_session_of(request))
         except (RunRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)
@@ -206,7 +206,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         try:
             run = queue_executor(instance, by=actor_name(request), note=str(request.data.get("note") or ""),
                                  kind=str(request.data.get("kind") or "executor"),
-                                 profile=profiles.pick(request.data.get("profile")))
+                                 profile=profiles.pick(request.data.get("profile")), agent=agent_session_of(request))
         except (RunRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)

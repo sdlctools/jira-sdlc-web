@@ -1,0 +1,182 @@
+"""JSW-111: which agent session a run is for, and that session's own runs (``GET agent/runs/``, ``jsw wait --mine``).
+
+A run is linked to the agent session whose token queued it, on every path that queues one for a request (``jsw run``,
+the assigner, a backlog request's plan, a story's start), and a run queued on its behalf inherits it: a revision or a
+resume of one of its runs (the user's, or one waiting for the reset), and the QA run its executor's report asked for.
+A staff session's runs, and the app's own, are no session's. The list answers the calling session's runs only.
+"""
+
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from core import backlog, qa
+from core.models import Event, Run
+from core.setup_runs import queue_executor, queue_resume, queue_revision
+from core.tests.test_agents import client, lead_for, token_for
+from core.tests.test_backlog import triaged
+from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
+from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
+
+MINE = "/api/v1/agent/runs/"
+
+
+def _queue(api, instance, kind="executor"):  # noqa: F811
+    r = api.post(f"/api/v1/projects/app/instances/{instance.pk}/runs/", {"kind": kind, "note": ""}, format="json")
+    assert r.status_code == 201, r.json()
+    return Run.objects.get(pk=r.json()["id"])
+
+
+def _ended(run, **fields):
+    """The run ended with a session (revisable), as a worker would leave it."""
+    fields = {"status": "done", "session_id": f"s-{run.pk}", "finished": timezone.now(), **fields}
+    Run.objects.filter(pk=run.pk).update(**fields)
+    run.refresh_from_db()
+    return run
+
+
+# --- the link, on every path that queues a run -------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_jsw_run_links_the_run_to_the_session_that_queued_it(instance):  # noqa: F811
+    token, session = token_for(scopes=("read", "run"), label="manager-2")
+    run = _queue(client(token), instance)
+    assert run.agent_session_id == session.pk
+    assert run.requested_by == "manager-2 for s"  # kept as it was
+    shown = client(token).get(f"/api/v1/runs/{run.pk}/").json()
+    assert shown["agent_session"] == {"id": session.pk, "label": "manager-2"}
+    queued = Event.objects.get(type="run.queued", subject_id=run.pk).payload
+    assert (queued["agent_session"], queued["by_agent_session"]) == (session.pk, session.pk)
+
+
+@pytest.mark.django_db
+def test_a_staff_sessions_run_is_no_sessions(instance, staff):  # noqa: F811
+    run = _queue(staff, instance)
+    assert run.agent_session_id is None
+    assert staff.get(f"/api/v1/runs/{run.pk}/").json()["agent_session"] is None
+    queued = Event.objects.get(type="run.queued", subject_id=run.pk).payload
+    assert (queued["agent_session"], queued["by_agent_session"]) == (None, None)
+
+
+@pytest.mark.django_db
+def test_the_leads_assigner_and_a_requests_plan_are_the_leads(project):  # noqa: F811
+    lead, session = lead_for()
+    r = lead.post("/api/v1/projects/app/assigner/", {"request": "plan this"}, format="json")
+    assert r.status_code == 201, r.json()
+    assert Run.objects.get(pk=r.json()["id"]).agent_session_id == session.pk
+    Run.objects.filter(pk=r.json()["id"]).update(status="done", finished=timezone.now())
+
+    items = triaged(project)
+    req = backlog.make_request(project, [i.pk for i in items], title="R", by="s")
+    r = lead.post(f"/api/v1/projects/app/backlog/requests/{req.pk}/plan/", {}, format="json")
+    assert r.status_code == 200, r.json()
+    req.refresh_from_db()
+    assert req.run.kind == "assigner" and req.run.agent_session_id == session.pk
+
+
+@pytest.mark.django_db
+def test_a_revision_and_a_resume_of_its_run_stay_the_sessions_whoever_asks(instance, staff):  # noqa: F811
+    token, session = token_for(scopes=("read", "run"), label="manager-2")
+    run = _ended(_queue(client(token), instance))
+    # The user asks for changes on the session's run: still the session's.
+    r = staff.post(f"/api/v1/projects/app/runs/{run.pk}/revise/", {"note": "fix it"}, format="json")
+    assert r.status_code == 201, r.json()
+    revision = Run.objects.get(pk=r.json()["id"])
+    assert revision.agent_session_id == session.pk
+    queued = Event.objects.get(type="run.queued", subject_id=revision.pk).payload
+    assert (queued["agent_session"], queued["by_agent_session"]) == (session.pk, None)  # on its behalf
+
+    # It stops on the usage limit; the user's "Resume after the reset" waits for it, and is the session's too.
+    revision = _ended(revision, status="failed", outcome="limit_stopped",
+                      limit_resets_at=timezone.now() + timedelta(hours=2))
+    r = staff.post(f"/api/v1/projects/app/runs/{revision.pk}/resume/", {}, format="json")
+    assert r.status_code == 201, r.json()
+    resume = Run.objects.get(pk=r.json()["id"])
+    assert resume.not_before is not None and resume.agent_session_id == session.pk
+
+
+@pytest.mark.django_db
+def test_the_chain_stays_the_sessions_even_when_another_session_carries_it_on(instance):  # noqa: F811
+    token, session = token_for(scopes=("read", "run"), label="manager-2")
+    run = _ended(_queue(client(token), instance))
+    _, other = token_for(scopes=("read", "run"), label="manager-3")
+    revision = queue_revision(run, by="manager-3 for s", note="more", agent=other)
+    assert revision.agent_session_id == session.pk
+    resumed = queue_resume(_ended(revision, status="failed", outcome="limit_stopped"), by="s")
+    assert resumed.agent_session_id == session.pk and resumed.not_before is None
+
+
+@pytest.mark.django_db
+def test_a_session_revising_a_users_run_takes_the_chain_on(instance, staff):  # noqa: F811
+    run = _ended(_queue(staff, instance))
+    token, session = token_for(scopes=("read", "run"), label="manager-2")
+    r = client(token).post(f"/api/v1/projects/app/runs/{run.pk}/revise/", {"note": "fix it"}, format="json")
+    assert r.status_code == 201, r.json()
+    assert Run.objects.get(pk=r.json()["id"]).agent_session_id == session.pk
+
+
+@pytest.mark.django_db
+def test_the_qa_run_an_executors_report_asks_for_is_its_sessions(instance, monkeypatch):  # noqa: F811
+    _, session = token_for(scopes=("read", "run"), label="manager-2")
+    run = queue_executor(instance, by="manager-2 for s", agent=session)
+    run = _ended(run, report="done.\nQA plan: docs/qa/APP-7.md")
+    plan = Path(instance.worktree_path) / "docs" / "qa" / "APP-7.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# QA plan: APP-7\n")
+    monkeypatch.setattr(qa, "mode", lambda _project, _key: ("on", "project"))
+    monkeypatch.setattr(qa, "station_setting", lambda: type("S", (), {"enabled": True})())
+    qa_run = qa.executor_ended(run)
+    assert qa_run is not None, Run.objects.get(pk=run.pk).qa
+    assert qa_run is not None and qa_run.kind == "qa" and qa_run.agent_session_id == session.pk
+
+
+# --- the session's own runs -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_list_answers_the_callers_live_runs_only(instance, tmp_path, staff):  # noqa: F811
+    token, session = token_for(scopes=("read", "run"), label="manager-2")
+    other_token, _ = token_for(scopes=("read", "run"), label="manager-3")
+    mine = _queue(client(token), instance)
+    other_wt = tmp_path / "worktree-APP-8"
+    other_wt.mkdir()
+    other_instance = type(instance).objects.create(
+        project=instance.project, worktree_path=str(other_wt), branch="feature/APP-8-b", issue_key="APP-8", n=13,
+        state="absent", checked_at=timezone.now())
+    theirs = _queue(client(other_token), other_instance)
+
+    r = client(token).get(MINE, {"live": 1})
+    assert r.status_code == 200, r.json()
+    body = r.json()
+    assert body["session"] == {"id": session.pk, "label": "manager-2"}
+    assert [row["id"] for row in body["runs"]] == [mine.pk]
+    assert body["runs"][0]["status"] == "queued" and body["runs"][0]["issue_key"] == "APP-7"
+    assert [row["id"] for row in client(other_token).get(MINE, {"live": 1}).json()["runs"]] == [theirs.pk]
+
+    # Ended: no longer live, unless it has an event after the caller's cursor (a wait's --after).
+    cursor = Event.objects.order_by("-id").first().pk
+    Run.objects.filter(pk=mine.pk).update(status="done", finished=timezone.now())
+    from core.events import emit
+
+    emit("run.finished", Run.objects.get(pk=mine.pk), {"status": "done"})
+    assert client(token).get(MINE, {"live": 1}).json()["runs"] == []
+    since = client(token).get(MINE, {"live": 1, "after": cursor}).json()["runs"]
+    assert [row["id"] for row in since] == [mine.pk]
+    assert client(token).get(MINE, {"live": 1, "after": Event.objects.order_by("-id").first().pk}).json()["runs"] == []
+    # Without live: every run of its own, newest first.
+    assert [row["id"] for row in client(token).get(MINE).json()["runs"]] == [mine.pk]
+    assert client(token).get(MINE, {"after": "x"}).status_code == 400
+
+
+@pytest.mark.django_db
+def test_the_list_is_an_agent_sessions_a_staff_session_and_nobody_are_refused(staff):  # noqa: F811
+    r = staff.get(MINE, {"live": 1})
+    assert r.status_code == 403 and "agent session" in r.json()["error"]
+    r = APIClient().get(MINE, {"live": 1})
+    assert r.status_code == 401 and "agent session" in r.json()["error"]
+    r = client("not-a-token").get(MINE, {"live": 1})
+    assert r.status_code == 401

@@ -446,12 +446,13 @@ def discard_request(req: BacklogRequest, *, by: str) -> BacklogRequest:
 _STATION_DEFAULT = object()
 
 
-def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT) -> BacklogRequest:
+def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT, agent=None) -> BacklogRequest:
     """Queue the assigner with the draft's text: ``planning``, its run kept. A refusal (an instance's, another
     main-checkout run live for the project, the text's length) is the request's: it stays a draft. An instance's is its
     ``InstanceRefused``, raised before anything is read. ``team`` (JSW-61): the team its runs take their profiles from;
     none given (or None), the station's default team, as Plan it presets it (none either: the built-in default).
-    ``profile``: the assigner run's own pick, over its team's."""
+    ``profile``: the assigner run's own pick, over its team's. ``agent``: the agent session planning it, whose run the
+    assigner's is (JSW-111)."""
     from . import instance_guard
     from .profiles import ProfileRefused
     from .setup_runs import RunRefused, queue_assigner
@@ -470,7 +471,7 @@ def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT) -
         try:
             # On an epic (JSW-76): "Epic: <KEY>" first, so the assigner files what it creates under it.
             run = queue_assigner(req.project, by=by[:40], request=assigner_text(req), profile=profile,
-                                 backlog_request=req)
+                                 backlog_request=req, agent=agent)
         except (RunRefused, ProfileRefused) as exc:
             raise BacklogRefused(str(exc)) from None
         req.status, req.run, req.error = "planning", run, ""

@@ -18,7 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import instance_guard, stories
-from .actors import AUTH, actor_allows, actor_name
+from .actors import AUTH, actor_allows, actor_name, agent_session_of
 from .auth_views import CsrfErrorMixin
 from .issue_work import project_of
 
@@ -98,7 +98,8 @@ class StoryStartView(CsrfErrorMixin, APIView):
         if missing is not None:
             return missing
         try:
-            action, created = stories.queue_action(project, key, "start", feature, by=actor_name(request))
+            action, created = stories.queue_action(project, key, "start", feature, by=actor_name(request),
+                                                   agent=agent_session_of(request))
         except stories.StoryRefused as exc:
             return _refused(exc)
         return Response(stories.action_payload(action), status=201 if created else 200)

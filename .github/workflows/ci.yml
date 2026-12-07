@@ -37,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: b4d52ce355f866e7b5e11f9ca8fbbea45922125e  # JSW-89 revision 4 (rv_check's diff-tree reads every pointer move; a refresh feature's failed conflict read is unknown; revision 3: development merged in, JSW-104): refresh, rules/refresh.json and its refresh-facts case, statuscheck's CI rows, repos-next single-behind (the plugin PR's head: it merges first, with a merge commit, so this commit is on development)
+  JSW_PLUGIN_REF: 0beace8c12712d5dad5e91099f448f5e4ed4c067  # JSW-111 (jsw-api's mine case: wait --mine's call, the agent/runs/ answer's keys, run.queued's by_agent_session; the plugin PR's head: it lands with this one, with a merge commit, so this commit is on development)
 
 jobs:
   backend:

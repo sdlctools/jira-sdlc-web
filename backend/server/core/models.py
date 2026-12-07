@@ -757,6 +757,10 @@ class Run(models.Model):
     lead = models.ForeignKey(
         "AgentSession", on_delete=models.SET_NULL, null=True, blank=True, related_name="handover_runs",
         help_text="a handover run (JSW-56): the lead conversation whose brief it makes, forking its conversation")
+    agent_session = models.ForeignKey(
+        "AgentSession", on_delete=models.SET_NULL, null=True, blank=True, related_name="queued_runs",
+        help_text="the agent session it is for (JSW-111): the one whose token queued it, or whose run it carries on (a "
+                  "revision, a resume, its QA run); null = a staff session's, or the app's own. GET agent/runs/")
     # JSW-62: a job's runs (core.jobs).
     job = models.ForeignKey(
         "Job", on_delete=models.CASCADE, null=True, blank=True, related_name="runs",
@@ -993,6 +997,9 @@ class StoryAction(models.Model):
     results = models.JSONField(default=dict, blank=True)
     run = models.ForeignKey("Run", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
                             help_text="a start's executor run, a cut's QA run: what it queued")
+    agent_session = models.ForeignKey(
+        "AgentSession", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+        help_text="the agent session that asked for it (JSW-111): the run it queues is that session's")
     error = models.TextField(blank=True)
 
     class Meta:
