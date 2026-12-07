@@ -1094,12 +1094,14 @@ def agent_pending(session) -> list[dict]:
     in between: a story's Start not finished (its executor run comes once the feature is cut), and an executor run of
     its own that ended done whose QA isn't read yet (``qa.executor_ended`` queues its QA run)."""
     from .models import StoryAction
+    from .resolutions import is_resolver
 
     starts = StoryAction.objects.filter(agent_session=session, kind="start", status__in=LIVE).order_by("pk")
     qa_due = Run.objects.filter(agent_session=session, kind="executor", status="done", qa={},
                                 finished__gt=timezone.now() - QA_PENDING_GRACE).order_by("pk")
     return ([{"kind": "story_start", "id": a.pk, "issue_key": a.target} for a in starts]
-            + [{"kind": "qa", "id": r.pk, "issue_key": r.issue_key} for r in qa_due])
+            + [{"kind": "qa", "id": r.pk, "issue_key": r.issue_key} for r in qa_due
+               if not is_resolver(r)])  # resolve mode gets no QA run (qa.executor_ended)
 
 
 def agent_runs(session, *, live: bool = False, after: int | None = None) -> list[dict]:

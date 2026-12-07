@@ -240,5 +240,11 @@ def test_a_story_start_not_run_yet_and_a_qa_not_read_yet_are_pending(instance, p
     # One whose read back never came (the app went down) stops being pending after the grace.
     Run.objects.filter(pk=run.pk).update(qa={}, finished=timezone.now() - timedelta(hours=1))
     assert mine.get(MINE, {"live": 1}).json()["pending"] == []
+    # A resolver's run never gets a QA run (qa.executor_ended skips resolve mode): it is never pending.
+    from core.resolutions import MODE_LINE
+
+    resolver = _ended(queue_executor(instance, by="manager-2 for s", note=f"{MODE_LINE}\nresolve it", agent=session))
+    assert mine.get(MINE, {"live": 1}).json()["pending"] == []
+    assert resolver.qa == {}
     # Without live: no pending (a list of runs, not a watch).
     assert "pending" not in mine.get(MINE).json()
