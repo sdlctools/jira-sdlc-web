@@ -284,6 +284,55 @@ def test_a_queued_policy_landing_reads_the_setting_again_before_it_merges(projec
     assert landing.steps[-1]["ok"] is False
 
 
+SESSION = "session:0b6a1c1e-7d3f-4a51-9e2b-5c8d0f1a2b3c"
+
+
+@pytest.mark.django_db
+def test_a_policy_landing_checks_the_app_reviewers_record_again_before_each_merge_call(project, gh, settings,  # noqa: F811
+                                                                                        monkeypatch):
+    """Review run 573: the provenance of the approval (an app reviewer run's record on each open head) is checked again
+    when the landing runs, before every ``repos.sh merge`` call, never only when it was asked: a head approved outside
+    the app while the landing waited, in the queue or on CI between calls, is refused unmerged. The root head this
+    landing's own lander made (the call's ``landed``) carries no record of its own: it is the lander's."""
+    import time
+
+    from core.tests.test_landing import _answers, _merge_calls
+
+    _, review, _ = _ready(project, gh)
+    _setting(project, "approved")
+    landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
+    _record(gh, SESSION)  # approved outside the app while the landing was queued
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed" and _merge_calls(gh) == [] and landing.merged == []
+    assert landing.error.startswith("not merged: o/app#11 on aaaaaaaaaaaa: its approval (v1 approved · reviewer · run "
+                                    "session:") and "is no reviewer run of the app for DEM-1" in landing.error
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 30, 1
+    real_sleep = time.sleep
+    for landed, meanwhile, ends, calls in (("e" * 12, SESSION, "failed", 1), ("a" * 12, None, "done", 2)):
+        Landing.objects.all().delete()
+        (gh / "merge-log").unlink(missing_ok=True)
+        _record(gh, f"app:{review.pk}")
+        landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
+        _answers(gh, "DEM-1", (1, f"key=DEM-1\nlanding=1 user\nmerged=web o/web#9 {'d' * 12}\nlanded={landed}\n"
+                                  "ci=pending o/app#11 aaaaaaaaaaaa\nerror=the landing PR's CI is running\n"))
+
+        def on_ci(seconds, meanwhile=meanwhile):  # while it waits on the root's CI
+            if meanwhile:
+                _record(gh, meanwhile)  # a new head approved outside the app
+            else:
+                (gh / f"review-{HEAD}.json").unlink(missing_ok=True)  # the lander's own commit: no record on it
+            real_sleep(seconds)
+
+        monkeypatch.setattr(time, "sleep", on_ci)
+        run_landing(landing.pk)
+        monkeypatch.setattr(time, "sleep", real_sleep)
+        landing.refresh_from_db()
+        assert (landing.status, len(_merge_calls(gh))) == (ends, calls), landing.error
+        if ends == "failed":
+            assert "is no reviewer run of the app for DEM-1" in landing.error and landing.merged == ["o/web#9"]
+
+
 @pytest.mark.django_db
 def test_a_landing_checked_without_ci_stops_once_the_setting_asks_for_green(project, gh):  # noqa: F811
     _ready(project, gh, ci="-")

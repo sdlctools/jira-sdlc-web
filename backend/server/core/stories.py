@@ -35,8 +35,8 @@ starts ready features up to a cap is later work.
 
 **The machine's script steps** (``advance``, review run 571): the story's own ``who=script`` action (``cut``: its branch,
 or its QA worktree, the answer ``qa / cut / script`` while it has none; ``refresh``) and a feature's refresh by the
-script are run by ``repos.sh advance <STORY>`` on the read's answer (``script_due``), once per answer, never on a state
-list of the app's.
+script are run by ``repos.sh advance <STORY>`` on the read's answer (``script_due``), once per answer (again once a
+read of another answer came between, ``_moved_on``), never on a state list of the app's.
 
 **The story's QA**: once the machine asks for it (``action=qa``, its worktree cut by advance; a model run on the story
 with no worktree is cut by ``repos.sh cut <STORY>``, ``needs_worktree``), its QA runs there: one QA run per plan of the round the
@@ -238,20 +238,37 @@ def _seen(answer: dict) -> str:
                      *(f"{n.get('key')}:{n.get('state')}/{n.get('action')}" for n in answer.get("features") or [])])
 
 
+def _moved_on(project: Project, key: str, seen: str) -> None:
+    """A read whose answer differs from what the latest ended steps acted on marks them ``moved``: the story moved on
+    since, so the same ask read again later is a new one (review run 573: ``development`` moving again during QA asks
+    ``refresh`` again; a wiped QA worktree, ``qa / cut`` again)."""
+    for step in (StoryAction.objects.filter(project=project, kind="advance", issue_key=key)
+                 .exclude(status__in=liveness.LIVE).order_by("-pk")[:ADVANCE_ATTEMPTS]):
+        if (step.args or {}).get("moved"):
+            break
+        if (step.args or {}).get("seen") != seen:
+            step.args = {**(step.args or {}), "moved": True}
+            step.save(update_fields=["args"])
+
+
 def _queue_advance(project: Project, key: str, answer: dict, *, by: str = "machine") -> StoryAction | None:
-    """The machine's script step on the story (``script_due``), queued once per answer: never again after one that
-    ended done on the same answer (the machine asks the same after it: the user's Run it on the story page), nor after
-    ``ADVANCE_ATTEMPTS`` that failed on it; the user's click (``by`` not the machine) always queues it."""
+    """The machine's script step on the story (``script_due``), queued once per answer: not again while the answer it
+    acted on is still the one read, after one that ended done on it or ``ADVANCE_ATTEMPTS`` that failed on it (then it
+    is the user's: the story's cut, ``POST stories/<KEY>/cut/``, or ``repos.sh advance``). A read of another answer
+    since (``_moved_on``; an unknown read isn't one) frees the same ask again. The user's click (``by`` not the
+    machine) always queues it."""
+    seen = _seen(answer)
+    if answer.get("state") != "unknown":
+        _moved_on(project, key, seen)
     due = script_due(answer)
     if not due:
         return None
-    seen = _seen(answer)
     if by == "machine":
         tried = (StoryAction.objects.filter(project=project, kind="advance", issue_key=key)
                  .exclude(status__in=liveness.LIVE).order_by("-pk")[:ADVANCE_ATTEMPTS])
         same = []
         for step in tried:
-            if (step.args or {}).get("seen") != seen:
+            if (step.args or {}).get("seen") != seen or (step.args or {}).get("moved"):
                 break
             same.append(step)
         if any(s.status == "done" for s in same) or len(same) >= ADVANCE_ATTEMPTS:

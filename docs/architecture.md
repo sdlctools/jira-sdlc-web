@@ -692,8 +692,13 @@ none of it: each step of the build changes it here.
   only (`stories.startable`).
 - **The machine's script steps** (JSW-92, review run 571): the story's own `who=script` action (`cut`: its branch, or
   its QA worktree while it has none, `qa / cut / script`; `refresh`) and a feature's refresh by the script are an
-  `advance` step, `repos.sh advance <STORY>`, queued by the read whose answer asks for it, once per answer (again only
-  after failures, up to `stories.ADVANCE_ATTEMPTS`; the user's cut on the story page runs it too).
+  `advance` step, `repos.sh advance <STORY>`, queued by the read whose answer asks for it, once per answer: not again
+  while that answer is still the one read, after one done on it or `stories.ADVANCE_ATTEMPTS` failed on it; a read of
+  another answer since frees the same ask again (review run 573: `development` moving again during QA asks `refresh`
+  again). The story's cut, `POST stories/<KEY>/cut/`, runs it too (the page has no button for it).
+- **A merge by policy is checked again when it runs** (review run 573): before each `repos.sh merge` call, the setting,
+  the bases and each open head's app reviewer record (`records.app_approval`), so a head approved outside the app while
+  the landing waited (queued, or on CI) is refused; a root head the landing's own lander made is the lander's.
 - **Features land into the story's branch** through the landing queue as any issue (the gate reads the base from the
   worktree's `parentbranch`; merge by policy already allows a sub-task's parent branch). Landed tips are kept per base,
   so a feature landing in the story's branch doesn't make development's worktrees "behind".

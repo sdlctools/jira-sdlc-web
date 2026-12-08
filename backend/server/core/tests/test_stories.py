@@ -617,6 +617,32 @@ def test_the_machines_script_step_on_the_story_is_run_by_the_app_never_waited_fo
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("ask", ["refresh", "qa-cut"])
+def test_the_machines_script_step_is_queued_again_when_the_story_asks_again_after_it_moved_on(story, repos, ask):
+    """Review run 573: a script step done on an answer holds back the same ask only while no other answer was read
+    since. ``development`` moving again during QA asks ``refresh / refresh / script`` again; a wiped QA worktree asks
+    ``qa / cut / script`` again: each is advanced again (A, advance, B, A)."""
+    asked = story_text("refresh", "refresh", "script", MERGED) if ask == "refresh" else QA_CUT
+    _plan(repos, asked)
+    stories.read_plan(story, STORY)
+    first = StoryAction.objects.get(kind="advance")
+    stories.run_action(first.pk)  # it did nothing here: the read after still says the same
+    first.refresh_from_db()
+    assert first.status == "done", first.error
+    stories.read_plan(story, STORY)
+    assert StoryAction.objects.filter(kind="advance").count() == 1  # the same answer, unmoved: not again
+    _plan(repos, in_qa([(A, "-")]))  # it moved on: the story in QA
+    stories.read_plan(story, STORY)
+    _plan(repos, asked)  # and the machine asks the same again
+    stories.read_plan(story, STORY)
+    again = StoryAction.objects.filter(kind="advance").exclude(pk=first.pk).get()
+    assert (again.status, again.requested_by, again.args["due"]) == ("queued", "machine", first.args["due"])
+    stories.run_action(again.pk)
+    stories.read_plan(story, STORY)
+    assert StoryAction.objects.filter(kind="advance").count() == 2  # done on it, unmoved since: not a third
+
+
+@pytest.mark.django_db
 def test_a_feature_merge_already_cut_starts_its_executor_under_the_grant_or_the_button(story, repos):
     """Review run 571, finding 2: merge (and advance) cut the features a landing unblocked; the machine then reads each
     ``execute`` by the model. Its Start (the ``start-features`` grant, the user's click) queues its executor run in the

@@ -518,12 +518,16 @@ def comment_policy(landing: Landing, merged: list[dict], progress: _Progress) ->
                                  f"{'the record posted' if code == 0 else _said(code, out, err)}", ok=code == 0)
 
 
-def policy_check(landing: Landing, progress: _Progress) -> None:
-    """A merge by policy (JSW-44) checks again what is the app's before merge runs: the setting, read under the row's
-    lock (the app's confirm reads it once more), and, from the machine read now, that no open PR targets the production
-    branch or a base a policy doesn't merge into (always the human's)."""
+def policy_check(landing: Landing, progress: _Progress, landed: list[str] = ()) -> None:
+    """A merge by policy (JSW-44) checks again what is the app's before each merge call runs: the setting, read under
+    the row's lock (the app's confirm reads it once more), and, from the machine read now, that no open PR targets the
+    production branch or a base a policy doesn't merge into (always the human's), and that each open head carries an
+    approval of an app reviewer run of the issue (``records.app_approval``, review run 573: a head approved outside the
+    app while the landing waited, queued or on CI, is refused). A head this landing's lander made (``landed``, an
+    earlier call's) carries no record of its own: the call that made it merged only what was checked before it."""
     from .machine import read_next
     from .merge_policy import _base_refusal, setting_refusal
+    from .records import app_approval
 
     if why := setting_refusal(landing.pk):
         progress.step("merge", why, ok=False)
@@ -531,9 +535,15 @@ def policy_check(landing: Landing, progress: _Progress) -> None:
     row = read_next(landing.project, landing.issue_key, by=f"landing {landing.pk}")
     if row.error:
         raise LandingError(f"not merged: repos.sh next can't be read, so the bases aren't known: {row.error}")
-    rows = [{"slug": r["slug"], "number": r["pr"], "base": r["base"]} for r in (row.answer or {}).get("repos") or []
-            if r["state"] == "OPEN" and r["pr"] is not None]
+    rows = [{"slug": r["slug"], "number": r["pr"], "base": r["base"], "head": r["head"]}
+            for r in (row.answer or {}).get("repos") or [] if r["state"] == "OPEN" and r["pr"] is not None]
     if why := _base_refusal(landing.project, landing.issue_key, rows):
+        progress.step("merge", why, ok=False)
+        raise LandingError(f"not merged: {why}")
+    own = {str(sha)[:12] for sha in landed}
+    why, _ = app_approval(landing.project, landing.issue_key,
+                          [r for r in rows if not (r["head"] and str(r["head"])[:12] in own)])
+    if why:
         progress.step("merge", why, ok=False)
         raise LandingError(f"not merged: {why}")
 
@@ -550,11 +560,12 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
     if reason := refusal(instance):  # asked for a while ago, maybe: a run in the worktree since, a wipe
         raise LandingError(f"not merged: {reason}")
-    if landing.policy:
-        policy_check(landing, progress)
     wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
     deadline, waiting, story = time.monotonic() + wait_s, False, is_land(landing)
+    landed: list[str] = []  # the lander's commits this landing's calls made
     while True:
+        if landing.policy:  # before every call: what waited (in the queue, on CI) is checked again
+            policy_check(landing, progress, landed)
         entry = merge_entry(landing, story)  # one per call: the confirm uses it
         code, out, err = _run(merge_argv(landing, story), merge_cwd(landing), MERGE_TIMEOUT_S, entries.entry_env(entry))
         answer = parse_merge(out)
@@ -565,6 +576,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         if answer["merged"]:
             comment_policy(landing, answer["merged"], progress)
         if answer.get("landed"):
+            landed.append(answer["landed"])
             progress.step("land", f"the lander's commit {answer['landed']}")
         for notice in answer["notices"]:
             progress.step("notice", f"{notice['key']} {notice['notice']}")

@@ -25,7 +25,9 @@ Then it queues the landing the Merge button does (``landing.queue_landing``), wi
 The landing runs ``repos.sh merge``, which reads it all again in full and merges only what an approval covers; before it
 reads anything it asks the app to confirm its entry (``entries.confirm``), which reads the setting again
 (``setting_refusal``): one changed to "You merge" since, or to "approved and green" for a landing checked without CI,
-stops it unmerged. The landing's event and a comment on each PR it merges name the agent and the checks.
+stops it unmerged. Before each merge call the landing also reads the bases and condition 6 again
+(``landing.policy_check``, review run 573): a head approved outside the app while it waited, queued or on CI, stops it.
+The landing's event and a comment on each PR it merges name the agent and the checks.
 
 A staff session's merge stays the Merge button's: this endpoint queues it the same way, under no setting (QA required
 doesn't hold it either).
