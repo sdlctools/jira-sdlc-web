@@ -30,7 +30,7 @@ from django.utils import timezone
 
 from . import instance_guard, machine
 from .instances import issue_key_of
-from .landing import (GATE_TIMEOUT_S, LIVE, LandingError, LandingRefused, _run, _said, merged_by_gate, read_gate,
+from .landing import (GATE_TIMEOUT_S, LIVE, LandingError, LandingRefused, _run, _said, machine_conflict, merged_by_gate, read_gate,
                       remember_gate)
 from .models import Instance
 
@@ -114,8 +114,6 @@ def check_instance(instance: Instance, others: list[Instance], *, gate: bool | N
                                                    merge_checked_at=timezone.now())
     instance.merge_conflicts, instance.merge_error = rows or [], error
     conflicting = any(row["base"] and row["result"] == "conflict" for row in rows or [])
-    from .landing import machine_conflict
-
     read = gate if gate is not None else (conflicting or instance.gate_phase == "conflict"
                                           or bool(machine_conflict(instance)))
     phase = ""
@@ -159,8 +157,7 @@ def check_project(project, *, skip: set[str] = frozenset()) -> dict:
         found = check_instance(instance, _others(instance, singles))
         done["checked"] += 1
         done["failed"] += bool(found["error"] or found["gate_error"])
-        instance.refresh_from_db(fields=["gate_phase"])
-        done["paused"] += instance.gate_phase == "conflict"
+        done["paused"] += bool(machine_conflict(instance))  # the machine's state (JSW-92)
     return done
 
 
@@ -193,7 +190,7 @@ def summary(instance: Instance) -> dict:
     from .landing import paused
 
     rows = instance.merge_conflicts or []
-    conflict = instance.gate_phase == "conflict"
+    conflict = bool(machine_conflict(instance))  # the machine's state (JSW-92)
     latest = resolutions.latest(instance) if not instance.retired else None
     grant = grants.resolve(instance.project, resolutions.SCOPE, instance.issue_key) if instance.issue_key else None
     held = "" if conflict or latest is None else paused(instance)

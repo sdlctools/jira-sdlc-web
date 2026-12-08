@@ -15,7 +15,7 @@ from django.conf import settings as django_settings
 from rest_framework.test import APIClient
 
 from core import landing as landings, merge_screen, resolutions
-from core.models import Event, Instance, Landing, Resolution, Run
+from core.models import Event, Instance, Landing, MachineAnswer, Resolution, Run
 from core.setup_runs import RunRefused, queue_executor
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
 from core.tests.test_landing import _executable, _pr, _prs, _row, gh, project  # noqa: F401 - fixtures
@@ -195,7 +195,7 @@ def test_the_base_moving_again_before_the_push_keeps_the_session_and_merges_agai
     _git(repo, "push", "-q", "origin", "development")
     state = merge_screen.save(screen, by="ada")
     assert state["session"]["status"] == "resolving" and state["pushed"] and not state["can_save"]
-    assert "the gate still reads conflict" in state["error"]
+    assert "the machine still reads conflict" in state["error"]
     state = merge_screen.open_screen(screen, by="ada", again=True)  # the new base: this one merges clean
     assert merge_screen.mid_merge(str(wt)) and state["unresolved"] == 0 and state["can_save"]
     state = merge_screen.save(screen, by="ada")
@@ -346,6 +346,7 @@ def test_the_screen_refuses_what_holds_the_worktree_and_an_issue_not_paused(scre
         merge_screen.open_screen(screen, by="ada")
     _git(screen.worktree_path, "checkout", "--", "a.txt")
     Instance.objects.filter(pk=screen.pk).update(gate_phase="review")
+    MachineAnswer.objects.filter(issue_key=screen.issue_key).update(state="in-review")  # the machine decides (JSW-92)
     screen.refresh_from_db()
     with pytest.raises(merge_screen.MergeRefused, match="isn't paused by a merge conflict"):
         merge_screen.open_screen(screen, by="ada")

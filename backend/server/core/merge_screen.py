@@ -38,7 +38,7 @@ from django.utils import timezone
 
 from . import instance_guard
 from .events import emit
-from .landing import LIVE, _run, _said, submodule_paths
+from .landing import LIVE, _run, _said, machine_conflict, submodule_paths
 from .models import Instance, Resolution
 
 GIT_TIMEOUT_S = 60
@@ -235,8 +235,8 @@ def refusal(instance: Instance) -> str:
         if current.status == "resolving":
             return f"the agent is resolving the merge conflict (resolution {current.pk}, run {current.resolver_run_id})"
         return f"the merge conflict's resolution waits for its review (resolution {current.pk})"
-    if instance.gate_phase != "conflict":
-        return "the issue isn't paused by a merge conflict (Refresh reads the gate again)"
+    if not machine_conflict(instance):  # the machine's state decides (JSW-92)
+        return "the issue isn't paused by a merge conflict (Refresh reads it again)"
     return ""
 
 
@@ -596,9 +596,9 @@ def save(instance: Instance, *, by: str) -> dict:
     if found.get("gate_error"):
         Resolution.objects.filter(pk=res.pk, status="resolving").update(
             error=f"pushed, but the gate couldn't be read: {found['gate_error']}. Refresh reads it again"[:2000])
-    elif instance.gate_phase == "conflict" and res.status == "resolving":
+    elif (still := machine_conflict(instance)) and res.status == "resolving":
         Resolution.objects.filter(pk=res.pk).update(
-            error=f"pushed, but the gate still reads conflict: {instance.gate_reason}. Merge the base again"[:2000])
+            error=f"pushed, but the machine still reads conflict: {still}. Merge the base again"[:2000])
     return state(instance)
 
 

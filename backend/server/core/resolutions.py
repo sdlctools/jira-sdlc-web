@@ -95,6 +95,13 @@ def _limit_stopped(run: Run | None) -> bool:
     return run is not None and run.finished is not None and run.outcome == "limit_stopped"
 
 
+def _conflict(instance: Instance) -> str:
+    """The machine's conflict for the issue (JSW-92: its state decides the pause, ``landing.machine_conflict``)."""
+    from .landing import machine_conflict
+
+    return machine_conflict(instance)
+
+
 def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
     """Why the issue stays paused once the gate no longer reads ``conflict`` ("" when it doesn't): its latest
     resolution is under way, or wasn't approved. ``review_of``: that resolution's own review may start."""
@@ -118,9 +125,7 @@ def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
             return (f"the merge conflict's resolution review stopped on the usage limit{run}: resume it after the "
                     "reset; nothing else starts until it approves")
         return f"the merge conflict's resolution waits for its review{run}: nothing else starts until it approves"
-    from .landing import machine_conflict
-
-    if res.status == "failed" and not machine_conflict(instance):
+    if res.status == "failed" and not _conflict(instance):
         return (f"the merge conflict's resolution wasn't approved: {res.error or 'no reason given'}. Fix it, then "
                 "review the resolution again")
     return ""
@@ -139,8 +144,8 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
         raise ResolutionRefused(instance.retired_refusal)
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
-        if instance.gate_phase != "conflict":
-            raise ResolutionRefused("the issue isn't paused by a merge conflict (Refresh reads the gate again)")
+        if not _conflict(instance):  # the machine's state (JSW-92)
+            raise ResolutionRefused("the issue isn't paused by a merge conflict (Refresh reads it again)")
         current = latest(instance)
         if current is not None and current.status == "resolving" and current.by == "hand":
             raise ResolutionRefused(blocking(instance))
@@ -291,8 +296,8 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
     instance.refresh_from_db(fields=["gate_phase", "gate_reason"])
     if found.get("gate_error"):
         _finish(res, "failed", f"resolved, but the gate couldn't be read after it: {found['gate_error']}")
-    elif instance.gate_phase == "conflict":
-        _finish(res, "failed", f"the resolver said resolved, but the gate still reads conflict: {instance.gate_reason}")
+    elif still := _conflict(instance):
+        _finish(res, "failed", f"the resolver said resolved, but the machine still reads conflict: {still}")
     else:
         with transaction.atomic():
             row = Resolution.objects.select_for_update().get(pk=res.pk)
@@ -366,8 +371,8 @@ def review_again(instance: Instance, *, by: str) -> Resolution:
         last = latest(instance)
         if last is None or last.status != "failed":
             raise ResolutionRefused("there is no resolution that wasn't approved to review again")
-        if instance.gate_phase == "conflict":
-            raise ResolutionRefused("the gate still reads conflict: resolve it first")
+        if _conflict(instance):
+            raise ResolutionRefused("the machine still reads conflict: resolve it first")
         res = Resolution.objects.create(
             project=instance.project, instance=instance, issue_key=instance.issue_key,
             worktree_path=instance.worktree_path, status="reviewing", by=last.by, started_by=by[:40],
