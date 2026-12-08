@@ -16,8 +16,8 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core import conflicts, grants, landing as landings, resolutions
-from core.landing import LandingRefused, queue_landing, refusal, run_landing
-from core.models import Event, Grant, Instance, Landing, Resolution, Run
+from core.landing import queue_landing, refusal, run_landing
+from core.models import Event, Grant, Instance, Landing, Resolution
 from core.serializers import InstanceSerializer
 from core.setup_runs import reviewed_heads
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
@@ -132,9 +132,13 @@ def test_without_a_grant_it_asks_then_the_agent_resolves_it_its_review_runs_and_
     _approve(one)
     queued = queue_landing(one, by="admin")
     _pause(gh)
-    run_landing(queued.pk)  # the base moved while it was queued: the landing pauses, merging nothing
+    # the base moved while it was queued: repos.sh merge refuses the conflict, merging nothing; the landing fails with
+    # its reason and never pauses (JSW-92)
+    (gh / "merge-DEM-1.json").write_text(json.dumps([{"exit": 1, "out": f"key=DEM-1\nerror=DEM-1 is conflict: {REASON}\n"}]))
+    run_landing(queued.pk)
     queued.refresh_from_db()
-    assert queued.status == "paused" and _merges(gh) == []
+    assert queued.status == "failed" and _merges(gh) == [] and REASON in queued.error
+    _read(one)  # the instances' read of the gate shows the pause (the card), as before
     card = _card(one)
     assert card["conflict"] and card["paused"] and card["resolution"] is None  # no grant: the card asks
     assert not one.own_runs().filter(kind="executor").exists()
@@ -160,17 +164,15 @@ def test_without_a_grant_it_asks_then_the_agent_resolves_it_its_review_runs_and_
     assert one.gate_phase == "review" and _card(one)["paused"]  # truly blocking until the review approves
     assert "waits for its review" in landings.paused(one)  # no other review, landing or Merge starts meanwhile
     assert landings.paused(one, review_of=res) == ""  # only its own review may
-    # The resolution review approves: the paused landing is carried on by a new one, and Merge comes back.
+    # The resolution review approves: recorded, and Merge (asked again) lands it; no landing was waiting on it.
     _finish(review, outcome="approved", marker="APPROVED — the resolution keeps both sides")
     res.refresh_from_db()
-    assert res.status == "approved"
-    queued.refresh_from_db()
-    resumed = Landing.objects.get(resumes=queued)
-    assert queued.status == "resumed" and resumed.status == "queued" and resumed.requested_by == "admin"
-    run_landing(resumed.pk)
-    resumed.refresh_from_db()
-    assert resumed.status == "done", resumed.error
-    assert _merges(gh) == ["11 o/app"]
+    assert res.status == "approved" and not Landing.objects.filter(resumes=queued).exists()
+    again = queue_landing(one, by="admin")
+    run_landing(again.pk)
+    again.refresh_from_db()
+    assert again.status == "done", again.error
+    assert json.loads((gh / "state.json").read_text())["o/app#11"] == "MERGED"
     types = [e for e in Event.objects.filter(subject_type="Resolution").values_list("type", flat=True)]
     assert types == ["resolution.started", "resolution.reviewing", "resolution.finished"]
 
@@ -222,8 +224,6 @@ def test_a_hand_resolution_needs_the_resolution_review_before_merge_comes_back(p
     _approve(one)  # approved before the base moved
     _pause(gh)
     _read(one)
-    with pytest.raises(LandingRefused, match="paused by a merge conflict"):
-        queue_landing(one, by="s")
     _resolve(gh)  # merged, resolved and pushed by hand
     _read(one)
     res = resolutions.latest(one)
@@ -234,12 +234,41 @@ def test_a_hand_resolution_needs_the_resolution_review_before_merge_comes_back(p
     _finish(res.review_run, outcome="changes_requested", marker="CHANGES REQUESTED — drops DEM-2's marker")
     res.refresh_from_db()
     assert res.status == "failed" and "drops DEM-2's marker" in res.error
-    assert "wasn't approved" in landings.paused(one) and _card(one)["paused"]  # stays paused, with that reason
+    # The machine no longer reads conflict: the failed attempt is a record, its review's verdict the machine's to read
+    # (changes requested: merge refuses), never a pause of the app's own (review run 571, finding 7).
+    assert landings.paused(one) == "" and not _card(one)["paused"]
     # After a fix, the resolution is reviewed again.
     again = resolutions.review_again(one, by="s")
     assert again.status == "reviewing" and again.review_run is not None and again.pk != res.pk
     _finish(again.review_run, outcome="approved", marker="APPROVED — fixed")
     assert landings.paused(one) == "" and refusal(one) == ""
+
+
+@pytest.mark.django_db
+def test_a_failed_resolution_never_pauses_the_machines_state_decides(project, gh):  # noqa: F811
+    """Review run 571, finding 7 (scope 1: Resolution rows record attempts only): a failed resolution blocks no
+    ordinary reviewer run once the machine no longer reads ``conflict``; while it does, the issue is paused by that.
+    JSW-92, backlog item 150: merged ends a pause, whatever its last resolution recorded."""
+    from core.models import MachineAnswer
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    _pause(gh)
+    _read(one)
+    _resolve(gh)
+    _read(one)
+    res = resolutions.latest(one)
+    _finish(res.review_run, outcome="changes_requested", marker="CHANGES REQUESTED — drops DEM-2's marker")
+    res.refresh_from_db()
+    assert res.status == "failed"
+    MachineAnswer.objects.update_or_create(project=project, issue_key="DEM-1", defaults={
+        "kind": "single", "state": "in-progress", "known": "in-progress"})
+    assert landings.paused(one) == "" and not _card(one)["paused"]  # an ordinary reviewer run may start
+    MachineAnswer.objects.filter(issue_key="DEM-1").update(state="conflict", known="conflict", known_reason="stack")
+    assert landings.paused(one).startswith("paused by a merge conflict: stack")
+    MachineAnswer.objects.filter(issue_key="DEM-1").update(state="merged", known="merged")  # merged by hand
+    assert landings.paused(one) == "" and not _card(one)["paused"]
 
 
 @pytest.mark.django_db
@@ -309,28 +338,6 @@ def test_a_stop_that_couldnt_read_the_state_keeps_a_remembered_conflict(project,
     assert one.gate_phase == "stop"
 
 
-@pytest.mark.django_db
-def test_an_approval_covers_only_the_branch_tips_its_run_ended_on(project, gh):  # noqa: F811
-    one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr(".", 11))
-    wt = one.worktree_path
-    _git(wt, *GIT, "commit", "-q", "--allow-empty", "-m", "the reviewed tip")
-    _git(wt, "update-ref", f"refs/remotes/origin/{one.branch}", "HEAD")
-    review = _approve(one)
-    review.heads = reviewed_heads(review)
-    review.save()
-    tip = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    assert review.heads == {".": tip}
-    assert refusal(one) == ""
-    # A merge resolved by hand and pushed, no run in the app: the fetched tip moves past what the review saw.
-    _git(wt, *GIT, "commit", "-q", "--allow-empty", "-m", "a hand merge")
-    _git(wt, "update-ref", f"refs/remotes/origin/{one.branch}", "HEAD")
-    assert refusal(one).startswith(f"the branch moved since the approval (reviewer run {review.pk}): the root ")
-    # A run from before tips were kept is judged as before.
-    Run.objects.filter(pk=review.pk).update(heads={})
-    assert refusal(one) == ""
-
-
 def _reviewed_tip(one, gh):  # noqa: F811
     """An approval of the worktree's current commit, its tip kept, the PR's head on GitHub that same commit."""
     wt = one.worktree_path
@@ -356,146 +363,8 @@ def _a_push(one):
                           check=True).stdout.strip()
 
 
-@pytest.mark.django_db
-def test_a_push_not_fetched_yet_is_refused_at_merge_with_the_pr_s_head_on_github(project, gh):  # noqa: F811
-    one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr(".", 11))
-    review, tip = _reviewed_tip(one, gh)
-    assert refusal(one) == ""
-    pushed = _a_push(one)
-    _view_head(gh, pushed)  # GitHub has the push; the worktree's origin/<branch> is still the reviewed tip
-    assert refusal(one) == ""  # what the stale ref shows
-    with pytest.raises(LandingRefused, match=rf"^the PR moved since the approval \(reviewer run {review.pk}\): "
-                                             rf"o/app#11 {tip[:12]}→{pushed[:12]}\. Re-run the reviewer"):
-        queue_landing(one, by="s")
-    assert merge_check_refusal(one).startswith("the PR moved since the approval")
-    assert not Landing.objects.exists()
-
-
-@pytest.mark.django_db
-def test_a_root_tip_land_check_cant_tell_about_yet_is_said_so_not_taken_as_moved(project, gh):  # noqa: F811
-    """JSW-102: the two approval checks that use covered_head (the PR's head on GitHub, heads_refusal; the fetched tip,
-    moved_since) read land --check's unknown as "can't tell yet": not covered, and not "moved, re-run the reviewer"."""
-    one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr(".", 11))
-    review, tip = _reviewed_tip(one, gh)
-    lander = _a_push(one)  # stands for the lander's commit on the approved tip
-    (gh / f"check-unknown-{lander}").write_text("99")
-    _view_head(gh, lander)  # on GitHub, not fetched here yet
-    with pytest.raises(LandingRefused, match=rf"^can't tell yet whether the root's new tip is the lander's commit on the "
-                                             rf"approved one: o/app#11 {tip[:12]}→{lander[:12]} \(web {lander[:12]}: "):
-        queue_landing(one, by="s")
-    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)  # fetched
-    assert refusal(one).startswith(f"can't tell yet whether the root's new tip is the lander's commit on the approved "
-                                   f"one: {tip[:7]}→{lander[:7]} (")
-    # A caller that doesn't ask for the unknowns gets the safe reading: moved, never "not moved".
-    assert landings.moved_since(review, one) == [f"the root {tip[:7]}→{lander[:7]}"]
-    (gh / f"check-unknown-{lander}").unlink()  # it answers: not a lander commit
-    assert refusal(one).startswith(f"the branch moved since the approval (reviewer run {review.pk}): the root ")
-    (gh / f"covers-{lander}").write_text(tip)  # it answers: a lander commit on the approved tip
-    assert refusal(one) == ""
-    assert not Landing.objects.exists()
-
-
-class _Steps:
-    def __init__(self):
-        self.steps = []
-
-    def step(self, step, detail, ok=True):
-        self.steps.append((step, ok, detail))
-
-
-@pytest.mark.django_db
-def test_a_landing_reads_an_unknown_check_of_the_root_tip_again_before_it_refuses(project, gh, settings):  # noqa: F811
-    """JSW-102 revision 1: a landing that starts with the root already past the approval (queued again right after a
-    lander whose check hadn't answered) reads land --check's unknown again for a while, as the landing PR's head is:
-    covered once it answers; past the bound, the refusal says what to do."""
-    one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr(".", 11))
-    review, tip = _reviewed_tip(one, gh)
-    lander = _a_push(one)
-    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)
-    (gh / f"covers-{lander}").write_text(tip)
-    (gh / f"check-unknown-{lander}").write_text("2")
-    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 60, 0
-    progress = _Steps()
-    assert landings.refusal_waiting(one, progress, lambda: True) == ""
-    assert [(step, ok) for step, ok, _ in progress.steps] == [("check", True), ("check", True)]
-    assert progress.steps[-1][2].endswith("answered")
-    (gh / f"check-unknown-{lander}").write_text("99")
-    settings.JSW_LANDING_CHECK_WAIT_S = 0
-    reason = landings.refusal_waiting(one, _Steps(), lambda: True)
-    assert reason.startswith("can't tell yet whether the root's new tip") and "re-run the reviewer" in reason
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("unknown, where", [("2", "start"), ("1 2", "review")])
-def test_a_landing_waits_out_an_unknown_check_of_the_root_tip_and_merges(project, gh, settings, unknown, where):  # noqa: F811
-    """JSW-102 revision 2: land() itself reads an unknown land --check on the root's tip again, at its start and before
-    it merges in the review phase (refusal_waiting): it lands once the check answers. Without the bounded retry it
-    would stop at once with "can't tell yet"."""
-    one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr(".", 11))
-    review, tip = _reviewed_tip(one, gh)
-    lander = _a_push(one)  # the lander's commit on the approved tip, fetched here
-    _git(one.worktree_path, "update-ref", f"refs/remotes/origin/{one.branch}", lander)
-    (gh / f"covers-{lander}").write_text(tip)
-    landing = queue_landing(one, by="s")
-    (gh / f"check-unknown-{lander}").write_text(unknown)  # "1 2": the start's read answers, the review phase's don't
-    settings.JSW_LANDING_CHECK_WAIT_S, settings.JSW_LANDING_CHECK_POLL_S = 60, 0
-    run_landing(landing.pk)
-    landing.refresh_from_db()
-    assert landing.status == "done", landing.error
-    assert _merges(gh) == ["11 o/app"]
-    steps = [s["step"] for s in landing.steps]
-    checks = [i for i, step in enumerate(steps) if step == "check"]
-    assert len(checks) == 2 and all(landing.steps[i]["ok"] for i in checks)
-    if where == "start":
-        assert checks == [0, 1] and steps[2] == "gate"
-    else:
-        assert steps[0] == "gate" and checks[0] > 0 and steps[checks[1] + 1] == "merge"
-
-
 def merge_check_refusal(one):
     return landings.merge_check(Instance.objects.get(pk=one.pk))["refusal"]
-
-
-@pytest.mark.django_db
-def test_a_push_after_the_landing_was_queued_is_seen_after_the_gate_s_fetch_and_nothing_merges(project, gh):  # noqa: F811
-    one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr(".", 11))
-    review, tip = _reviewed_tip(one, gh)
-    landing = queue_landing(one, by="s")
-    pushed = _a_push(one)
-    _view_head(gh, pushed)
-    (gh / "fetch-DEM-1").write_text(pushed)  # the gate's fetch brings it
-    run_landing(landing.pk)
-    landing.refresh_from_db()
-    assert landing.status == "failed"
-    assert landing.error.startswith(f"not merged: the branch moved since the approval (reviewer run {review.pk}): the root ")
-    assert _merges(gh) == []
-
-
-@pytest.mark.django_db
-def test_each_merge_is_pinned_to_the_reviewed_head(project, gh):  # noqa: F811
-    one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", _pr(".", 11))
-    review, tip = _reviewed_tip(one, gh)
-    landing = queue_landing(one, by="s")
-    _view_head(gh, _a_push(one))  # pushed after the gate read the branch: only GitHub knows
-    run_landing(landing.pk)
-    landing.refresh_from_db()
-    assert landing.status == "failed" and "Head branch was modified" in landing.error
-    assert f"pr merge 11 -R o/app --merge --match-head-commit {tip} token" in (gh / "log").read_text()
-    assert json.loads((gh / "state.json").read_text())["o/app#11"] == "OPEN"  # GitHub refused it
-    # Unmoved, it merges, still pinned.
-    _view_head(gh, tip)
-    landing = queue_landing(one, by="s")
-    run_landing(landing.pk)
-    landing.refresh_from_db()
-    assert landing.status == "done", landing.error
-    assert json.loads((gh / "state.json").read_text())["o/app#11"] == "MERGED"
-    assert Instance.objects.get(pk=one.pk).gate_sensitive == []
 
 
 @pytest.mark.django_db
@@ -512,26 +381,6 @@ def test_the_sweep_queues_a_waiting_resolution_review_each_minute_without_an_ins
     assert "runs" not in found
     res.refresh_from_db()
     assert res.review_run is not None and res.review_run.note.startswith(resolutions.REVIEW_LINE)
-
-
-@pytest.mark.django_db
-def test_a_review_ending_on_a_resolution_already_ended_resumes_nothing(project, gh):  # noqa: F811
-    one = _row(project, "DEM-1")
-    res = Resolution.objects.create(project=project, instance=one, issue_key=one.issue_key,
-                                    worktree_path=one.worktree_path, status="reviewing", by="hand")
-    held = Landing.objects.create(project=project, instance=one, issue_key=one.issue_key,
-                                  worktree_path=one.worktree_path, branch=one.branch, status="paused")
-    review = _approve(one)
-    Resolution.objects.filter(pk=res.pk).update(status="failed")  # ended meanwhile (cancelled, or another caller)
-    resolutions._review_ended(res, review)
-    held.refresh_from_db()
-    assert held.status == "paused" and not Landing.objects.filter(resumes=held).exists()
-    assert not Event.objects.filter(type="resolution.finished").exists()
-    # The one call that makes the transition resumes it.
-    Resolution.objects.filter(pk=res.pk).update(status="reviewing")
-    resolutions._review_ended(res, review)
-    held.refresh_from_db()
-    assert held.status == "resumed" and Landing.objects.filter(resumes=held).count() == 1
 
 
 # --- JSW-47: a resolution's run stopped on the usage limit -------------------------------------------------------------------

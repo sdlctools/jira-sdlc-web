@@ -152,6 +152,13 @@ PLAN = {
 LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
+# repos.sh merge through the app's landing (JSW-92): each case's exit
+MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1}
+# The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
+ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
+         "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
+         "merge-wrong-secret": (1, None), "merge-conversation": (1, None), "merge-in-app-run": (1, None),
+         "merge-used": (1, None), "dismiss-used": (1, None)}
 # The story machine (JSW-86): repos.sh next — (kind, state, action, who, exit), error= cases by their exit code.
 NEXT = {
     "single-in-review": ("single", "in-review", "review", "model", 0),
@@ -182,6 +189,9 @@ STORY = {
                                 ("XX-45", "refresh", "merged"), ("XX-46", "fixes", "merged")]),
     "unknown": ("unknown", [("XX-41", "feature", "merged"), ("XX-42", "feature", "ready"),
                             ("XX-43", "feature", "unknown"), ("XX-44", "feature", "blocked")]),
+    "qa-round": ("qa", [("XX-61", "feature", "merged"), ("XX-62", "feature", "merged")]),
+    "qa-cut": ("qa", [("XX-61", "feature", "merged"), ("XX-62", "feature", "merged")]),
+    "held": ("qa", [("XX-41", "feature", "merged")]),
     "not-a-story": ("error", 1),
 }
 EXPECTED = {
@@ -191,7 +201,8 @@ EXPECTED = {
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine"},
+    "jsw-api": {"handshake", "mine", "entry-confirm"},
+    "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
     "reviewer-verdict": {"note-resolution-review", "note-qa-report", "verdict-line"},
@@ -330,7 +341,10 @@ def test_repos_story(name):
         return
     state, features = want
     assert case.code == (4 if name == "unknown" else 0) and got["error"] == ""
-    assert got["story"] == "XX-40" and got["branch"] == "feature/XX-40-the-story" and got["state"] == state
+    assert (got["story"], got["branch"]) == (("XX-60", "feature/XX-60-the-qa-story") if name in ("qa-round", "qa-cut")
+                                             else ("XX-40", "feature/XX-40-the-story")) and got["state"] == state
+    # JSW-92: the landing hold, the Release button's word (never read from a reason)
+    assert got["hold"] == ({"state": "held", "since": "2026-12-08T20:00:00Z"} if name == "held" else None)
     assert [(f["key"], f["kind"], f["state"]) for f in got["features"]] == features
     assert all(f["kind"] in machine.FEATURE_KINDS and f["reason"] for f in got["features"])
     assert got["findings"] == len(got["open_findings"])
@@ -341,30 +355,28 @@ def test_repos_story(name):
         assert got["waiting"] == [{"key": "XX-42", "reason": "Done in Jira, nothing merged"},
                                   {"key": "XX-44", "reason": "depends on XX-50, which is not in the story"}]
         assert got["features"][1]["code"] == "done-not-merged" and got["features"][3]["by"] == ["XX-50"]
+    # JSW-92: the story's QA as fields, never its reason: the jsw/qa result on its heads and the round's plans
+    assert got["qa_result"] == {"failed": "failed", "qa-passed": "passed"}.get(name, "")
     if name == "failed":
         assert (got["action"], got["who"], got["qa"], got["round"]) == ("confirm-fixes", "user", "required", 1)
+        assert got["plans"] == [{"plan": "findings", "result": ""}]
     if name == "qa-passed":
-        assert got["round"] == 2 and got["findings"] == 0
+        assert got["round"] == 2 and got["findings"] == 0 and got["plans"] == []
+    if name == "qa-round":
+        assert (got["action"], got["who"]) == ("qa", "model")
+        assert got["plans"] == [{"plan": "XX-61", "result": "passed"}, {"plan": "XX-62", "result": ""}]
+    if name == "qa-cut":  # review run 571: no worktree yet, the script's cut (the app runs advance on it)
+        assert (got["action"], got["who"]) == ("cut", "script")
+        assert stories.script_due(got) == "XX-60 cut" and not stories.needs_worktree(got)
 
 
-@pytest.mark.parametrize("name", PLAN)
-def test_repos_plan(name):
-    case = cases("repos-plan")[name]
-    plan = stories.parse_plan(case.stdout)
-    want = PLAN[name]
-    if want[0] == "error":
-        assert case.code == want[1] and plan["error"] and not plan["features"] and not plan["state"]
-        return
-    state, features = want
-    assert case.code == (4 if name == "unknown" else 0)
-    assert plan["error"] == "" and plan["story"] == case.lines[0][len("story="):]
-    assert plan["state"] == state and plan["state"] in stories.STORY_STATES
-    assert [(f["key"], f["state"]) for f in plan["features"]] == features
-    assert all(f["state"] in stories.FEATURE_STATES and f["reason"] for f in plan["features"])
-    assert (plan["branch"] == "") == (name in ("no-branch", "cycle"))  # branch=- reads as none
-    if name == "collecting":
-        assert plan["features"][3]["reason"] == "by XX-42 XX-43"  # the unmerged features it depends on
-        assert plan["reason"] == "1 of 4 features merged"
+def test_repos_plan_is_no_longer_read():
+    """JSW-92: the app reads a story through ``repos.sh story`` and each issue through ``next``; ``plan`` stays the
+    plugin's until step 6 deletes it, read by nothing here (``core.stories`` has no parser for it any more)."""
+    header, found = load("repos-plan")
+    assert header["parser"][0].startswith("none")
+    assert not hasattr(stories, "parse_plan")
+    assert set(found) == set(PLAN)
 
 
 @pytest.mark.parametrize("name", LINKS)
@@ -578,34 +590,96 @@ def test_gh_pr_view(monkeypatch):
 
 
 def test_gh_base_tip(monkeypatch):
+    from core import machine
+
     monkeypatch.setattr(landing, "gh", _gh_from("base-tip"))
+    monkeypatch.setattr(machine, "answer_of", lambda project, key: SimpleNamespace(
+        answer={"repos": [{"slug": "acme/app", "base": "development"}]}))
     progress = SimpleNamespace(step=lambda *a, **k: None)
-    gate = {"rows": [{"repo": "app", "slug": "acme/app", "state": "MERGED", "base": "development"}]}
-    tips = landing.base_tips(SimpleNamespace(project=None), gate, progress)
+    merged = [{"repo": "app", "slug": "acme/app", "number": 7, "commit": "0123456789ab"}]
+    tips = landing.base_tips(SimpleNamespace(project=None, issue_key="XX-5", instance=None), merged, progress)
     assert tips == [{"repo": "app", "slug": "acme/app", "base": "development",
                      "sha": "89abcdef0123456789abcdef0123456789abcdef"}]
 
 
-@pytest.mark.parametrize("name", GH_MERGE)
-def test_gh_merge(name, monkeypatch):
-    case = cases("gh-merge")[name]
-    seen = {}
+def test_gh_merge_and_the_lander_are_no_longer_the_apps():
+    """JSW-92: the app's landing runs repos.sh merge (contracts/repos-merge.txt), which runs gh.sh pr merge and the
+    lander itself: the app parses neither any more, so nothing here may start reading them unnoticed."""
+    for name in ("gh-merge", "repos-land"):
+        header, _found = load(name)
+        assert header["parser"][0].startswith("none"), name
+    for gone in ("merge", "parse_land", "run_lander", "lander_covers", "land_check"):
+        assert not hasattr(landing, gone), gone
 
-    def gh(project, *args, env=None, **kwargs):
-        seen["env"] = env
-        return case.code, case.stdout, case.stderr
-    monkeypatch.setattr(landing, "gh", gh)
-    progress = SimpleNamespace(step=lambda *a, **k: None, merged=[])
-    row = {"slug": "acme/app", "number": 7, "base": "development", "url": "https://github.com/acme/app/pull/7"}
-    lnd = SimpleNamespace(pk=12, policy={}, project=None)
-    if GH_MERGE[name] == "refused":
-        with pytest.raises(landing.LandingError) as caught:
-            landing.merge(lnd, row, progress)
-        assert "jst-gh: gh pr merge refused" in str(caught.value)  # stderr's first line is the reason
+
+@pytest.mark.parametrize("name", MERGE)
+def test_repos_merge(name):
+    """repos.sh merge's answers as the landing reads them (``parse_merge``): what merged, the CI field its wait reads
+    (never the error's words), advance's notices, and where it stopped."""
+    case = cases("repos-merge")[name]
+    assert case.code == MERGE[name]
+    found = landing.parse_merge(case.stdout)
+    if name == "merge-landing":
+        assert found["entry"] == {"id": 7, "started": "user"} and found["state"] == "merged"
+        assert found["merged"] == [{"repo": ".", "slug": "acme/parent", "number": 31, "commit": "89abcdef0123"}]
+        assert found["notices"] == [{"key": "XX-5", "notice": "ready-for-done"}] and found["landed"] == ""
+        return
+    if name == "merge-landed-ci-pending":  # review run 575: stopped on the landing PR's CI, the lander's commit named
+        assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
+        assert found["landed"] == "89abcdef0123" and found["error"]
+        assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 4, "head": "89abcdef0123"}
+        return
+    assert found["merged"] == [] and found["error"] and not found.get("landed")  # no lander ran
+    if name == "merge-ci-pending":
+        assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 33, "head": "456789abcdef"}
+        assert found["entry"] == {"id": 10, "started": "policy"}
     else:
-        landing.merge(lnd, row, progress)
-        assert progress.merged == [row["url"]]
-    assert seen["env"] == {"JSW_LANDING": "12"}  # the landing queue's merge, and only it
+        assert found["ci"] is None
+    if name == "merge-held":
+        assert "held for XX-40's QA" in found["error"]  # item 250: the story named
+
+
+@pytest.mark.parametrize("name", ENTRY)
+def test_user_entry(name):
+    """A user command through the app's confirmed entry (``core.entries.parse_command``): the entry's line first and
+    the command's own lines when it ran; a refusal's reason, shown as is, and no entry line."""
+    from core import entries
+
+    case = cases("user-entry")[name]
+    code, shows = ENTRY[name]
+    assert case.code == code
+    found = entries.parse_command(case.stdout)
+    if code == 0:
+        assert found["entry"]["started"] == "user" and found["entry"]["id"] and not found["error"]
+        assert found["lines"][shows]
+    else:
+        assert found["entry"] is None and found["error"]
+    if name.startswith("merge"):
+        assert landing.parse_merge(case.stdout)["error"] == found["error"]
+
+
+@pytest.mark.django_db
+def test_jsw_api_entry_confirm(tmp_path, client):
+    """JSW-92: entry check's call is served with the one header it sends, and its answer has the keys repos.sh reads."""
+    from urllib.parse import urlsplit
+
+    from core import entries
+    from core.models import Project, StoryAction
+
+    route, sends, reads = [line for line in cases("jsw-api")["entry-confirm"].stdout.splitlines() if line]
+    method, url = route.split()
+    header = sends.removeprefix("sends ")
+    project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP")
+    action = StoryAction.objects.create(project=project, issue_key="APP-5", kind="dismiss", target="APP-5",
+                                        status="running", requested_by="admin")
+    row = entries.mint(project, "APP-5", "dismiss", by="admin", story_action=action)
+    parts = urlsplit(url.replace("<id>", str(row.pk)).replace("<KEY>", "APP-5").replace("<command>", "dismiss"))
+    meta = {"HTTP_" + header.upper().replace("-", "_"): row.secret}
+    assert method == "GET"
+    answer = client.get(parts.path + "?" + parts.query, **meta).json()
+    for key in reads.removeprefix("reads ").split():
+        assert key.lstrip(".") in answer, key
+    assert (answer["confirmed"], answer["key"], answer["command"], answer["started"]) == (True, "APP-5", "dismiss", "user")
 
 
 @pytest.mark.django_db
@@ -768,41 +842,11 @@ def test_story_findings(name):
 
 
 @pytest.mark.parametrize("name", LAND)
-def test_repos_land(name, monkeypatch, settings):
-    """The lander's answers (``run_lander``) and its rule's (``lander_covers``), as the landing queue reads them."""
+def test_repos_land(name):
+    """The lander's cases, kept as the plugin's (JSW-92: the app runs it only through repos.sh merge, never reads it)."""
     case = cases("repos-land")[name]
-    found = landing.parse_land(case.stdout)
     kind, want = LAND[name]
-    monkeypatch.setattr(landing, "_run", ran(case))
-    if kind == "check":
-        assert found.get("check", "").startswith(want)
-        covers = landing.lander_covers("/nowhere", "a" * 40)
-        if want == "unknown":  # JSW-102: can't tell yet (read again), never "not a lander commit"
-            assert covers is None and landing.land_check("/nowhere", "a" * 40)[1] == found["check"].partition(": ")[2]
-            return
-        assert covers == ("" if want == "not-lander" else found["covers"]) and (want != "lander" or covers)
-        return
-    assert found["result"] == want and found["key"]
-
-    class Row:  # the bits of a Landing run_lander reads
-        issue_key, worktree_path = found["key"], "/nowhere"
-
-    class Progress:
-        steps: list = []
-
-        def step(self, step, detail, ok=True):
-            self.steps.append((step, ok))
-
-    progress = Progress()
-    if want in ("landed", "nothing"):
-        assert landing.run_lander(Row, progress)["result"] == want and progress.steps == [("land", True)]
-        if want == "landed":
-            assert found["pr"].startswith("https://github.com/") and found["record"].startswith("v1 landed · ")
-    else:
-        with pytest.raises(landing.LandingError, match="not landed: the lander"):
-            landing.run_lander(Row, progress)
-        assert progress.steps == [("land", False)]
-
+    assert any(line.startswith(f"{kind}={want}") for line in case.stdout.splitlines()), case.stdout
 
 @pytest.mark.parametrize("name", sorted(EXPECTED["qa-markers"]))
 def test_qa_markers(name):

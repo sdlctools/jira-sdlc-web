@@ -6,6 +6,9 @@ app reads that status on each head the run ended on (``Run.heads``: each repo's 
 worktree), one GraphQL query per head through ``gh.sh`` (the viewer, the PAT's account, comes with it), never
 ``statusCheckRollup``.
 
+**A merge by policy** (``app_approval``, review run 571, the user's decision) asks the same of the approval on each
+open PR's head: it names a reviewer run the app started for the issue. The user's own Merge takes any approval.
+
 A record counts when it is valid (``core.machine.parse_record``: its context, version and shape, the state agreeing
 with the text, posted by the PAT's account) **and**, the app's own check, names a reviewer run the app started for that
 issue (``run app:<id>``): a ``session:`` record, or one naming another issue's run, is a look-alike here. Then, over
@@ -95,13 +98,53 @@ def read_status(project, slug: str, sha: str) -> tuple[str, dict | None]:
                     "creator": str((context.get("creator") or {}).get("login") or "")}
 
 
-def started_here(run: Run, description: str) -> bool:
-    """The record names a reviewer run this app started for ``run``'s issue, in its project."""
+def reviewer_named(project_id: int, key: str, description: str) -> int | None:
+    """The reviewer run this app started for ``key`` (in its project) that the record names (``run app:<id>``), or
+    None: a ``session:`` record, another issue's run, or a run of another kind."""
     named = record_run(description)
     if named is None or named[0] != "app" or not named[1].isdigit():
-        return False
-    return Run.objects.filter(pk=int(named[1]), project_id=run.project_id, kind="reviewer",
-                              issue_key=run.issue_key).exists()
+        return None
+    return Run.objects.filter(pk=int(named[1]), project_id=project_id, kind="reviewer",
+                              issue_key=key).values_list("pk", flat=True).first()
+
+
+def started_here(run: Run, description: str) -> bool:
+    """The record names a reviewer run this app started for ``run``'s issue, in its project."""
+    return reviewer_named(run.project_id, run.issue_key, description) is not None
+
+
+def head_sha(project, slug: str, head: str) -> str:
+    """The full sha of a head ``repos.sh next`` names by its first 12 hex (GitHub's commit read: GraphQL's ``oid``
+    takes a full one). :class:`RecordUnreadable` when GitHub can't say."""
+    code, out, err = landing.gh(project, "api", f"repos/{slug}/commits/{head}", "--jq", ".sha")
+    sha = (out or "").strip()
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha) or not head or not sha.startswith(head):
+        raise RecordUnreadable(f"{slug}@{head or '-'}: {(err or '').strip()[:200] or 'no such commit'}")
+    return sha
+
+
+def app_approval(project, key: str, rows: list[dict]) -> tuple[str, list[int]]:
+    """A merge by policy's approval (review run 571, finding 5, the user's decision): each open PR's head (``rows``:
+    ``slug``, ``number``, ``head`` as ``repos.sh next`` names them) carries a valid ``jsw/review`` approval naming a
+    reviewer run this app started for ``key``. ``("", the runs' ids)``, or ``(why not, [])``. The user's own Merge
+    (and ``user.sh merge``) never asks this: ``repos.sh merge`` takes any approval recorded on the heads."""
+    runs = []
+    for row in rows:
+        pr = f"{row['slug']}#{row['number']}"
+        try:
+            sha = head_sha(project, row["slug"], row.get("head") or "")
+            viewer, status = read_status(project, row["slug"], sha)
+        except RecordUnreadable as exc:
+            return f"{pr}'s jsw/review can't be read, so no approval of the app's reviewer is known: {exc}", []
+        if status is None or parse_record(status, viewer) != "approved":
+            return (f"{pr} on {row['head']} carries no jsw/review approval of its own (a landing PR on lander "
+                    "commits is the user's Merge to finish)"), []
+        run = reviewer_named(project.pk, key, status["description"])
+        if run is None:
+            return (f"{pr} on {row['head']}: its approval ({status['description']}) is no reviewer run of the app for "
+                    f"{key}: a merge by policy needs one (the user's Merge accepts any approval)"), []
+        runs.append(run)
+    return "", sorted(set(runs))
 
 
 def read_heads(run: Run, heads: dict) -> dict:

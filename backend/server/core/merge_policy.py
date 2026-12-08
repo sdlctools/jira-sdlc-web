@@ -12,25 +12,22 @@ an issue's overriding it either way) says whether it may, and under what conditi
 ``check`` reads each condition in this order and refuses with the first that fails, by name:
 
 1. the setting;
-2. the landing's own conditions (``landing.refusal``): the reviewer's latest verdict is APPROVED, no run since it, no
-   push since it as last fetched, never paused by a merge conflict, not merged already, no sub-tasks;
-3. the gate, read now (``repos.sh gate``, which fetches): never ``conflict``, and a phase that merges;
+2. the landing's own conditions (``landing.refusal``): no run or wipe holds the worktree, not merged already;
+3. the machine, read now (``repos.sh next``, JSW-92): a state that merges (approved, merging, landing), else its reason;
 4. each open PR's base: the project's base branch, or the issue's parent branch (a sub-task); never the production
    branch, which is always the human's;
-5. each open PR's head on GitHub is the one the approval's run ended on (``Run.heads``, ``landing.heads_refusal``);
-6. with ``approved-green``, each PR's CI (``landing._checks``, JSW-28): at least one check, none failing, none pending;
-7. with the issue's QA setting at "QA required" (JSW-51, ``core.qa``): the latest QA result for the heads the approval
-   covers is ``QA PASSED`` or ``QA NOT NEEDED`` (or the executor said ``QA: none`` for them) (``qa.merge_refusal``).
+5. with ``approved-green``, each open PR's CI as the machine reads its declared gate (``ci`` green on each head);
+6. each open head's ``jsw/review`` approval names a reviewer run the app started for the issue (``records.app_approval``;
+   review run 571, the user's decision: a session's or an executor run's approval is the user's Merge to take);
+7. with the issue's QA setting at "QA required" (JSW-51, ``core.qa``): ``qa.merge_refusal``.
 
-Then it queues the landing the Merge button does (``landing.queue_landing``), which checks everything again under its
-lock, with what was checked as its ``policy``. Before each merge the landing reads the setting again under its row's
-lock (``setting_refusal``): one changed to "You merge" since, or to "approved and green" for a landing checked without
-CI, stops it unmerged. With member repos the landing merges the member PRs and stops at the workspace's pointers: they
-are the lander's (JSW-87; the plugin's stories-spec step 3b), landed by hand until it exists. The landing's event and a comment on
-each PR it merges name the agent and the checks (``merged by manager-2 for admin under agents when approved and green:
-APPROVED at cd09f85, 3 checks green``). The landing merges with ``JSW_LANDING`` set for its ``gh.sh pr merge`` only:
-the plugin's gh.sh refuses a merge without it, so a run's own ``gh pr merge`` is refused (mistakes, not a hostile
-agent: the threat model).
+Then it queues the landing the Merge button does (``landing.queue_landing``), with what was checked as its ``policy``.
+The landing runs ``repos.sh merge``, which reads it all again in full and merges only what an approval covers; before it
+reads anything it asks the app to confirm its entry (``entries.confirm``), which reads the setting again
+(``setting_refusal``): one changed to "You merge" since, or to "approved and green" for a landing checked without CI,
+stops it unmerged. Before each merge call the landing also reads the bases and condition 6 again
+(``landing.policy_check``, review run 573): a head approved outside the app while it waited, queued or on CI, stops it.
+The landing's event and a comment on each PR it merges name the agent and the checks.
 
 A staff session's merge stays the Merge button's: this endpoint queues it the same way, under no setting (QA required
 doesn't hold it either).
@@ -38,16 +35,12 @@ doesn't hold it either).
 
 from __future__ import annotations
 
-import os
 
 from django.db import transaction
 
-from . import grants, instance_guard, jst_config, landing, qa
+from . import grants, instance_guard, jst_config, landing, qa, records
 from .models import Instance, Landing, Project
 from .statuscheck import base_branch
-
-PHASES = ("review", "land", "review-landing")
-
 
 class MergeRefused(ValueError):
     """The merge isn't queued; the message names the condition that failed. ``status``: the HTTP answer."""
@@ -118,17 +111,6 @@ def ci_refusal(row: dict, checks: dict) -> str:
     return ""
 
 
-def _ci(project: Project, rows: list[dict]) -> tuple[str, int]:
-    """Why CI isn't green on each row's head ("" when it is), and how many checks passed."""
-    green = 0
-    for row in rows:
-        checks = landing._checks(project, row["slug"], row["head"])
-        if reason := ci_refusal(row, checks):
-            return reason, 0
-        green += checks["counts"]["pass"]
-    return "", green
-
-
 def summary(policy: dict) -> str:
     """What a merge by policy's record says (its PR comments, ``policy["summary"]``): who asked, under which setting,
     what was checked."""
@@ -136,7 +118,7 @@ def summary(policy: dict) -> str:
     checked = f"APPROVED at {', '.join(f'`{sha}`' for sha in heads) or 'its reviewed head'}"
     if policy["policy"] == "approved-green":
         green = policy.get("checks_green") or 0
-        checked += f", {green} check{'' if green == 1 else 's'} green"
+        checked += f", CI green on {green} PR{'' if green == 1 else 's'}"
     if policy.get("qa") == "required":
         checked += ", QA cleared"
     return f"merged by {policy['by']} under {grants.MERGE_LABELS[policy['policy']]}: {checked}"
@@ -144,7 +126,11 @@ def summary(policy: dict) -> str:
 
 def check(instance: Instance, *, by: str) -> dict:
     """What an agent's merge of ``instance``'s issue was checked against (the landing's ``policy``), or
-    :class:`MergeRefused` naming the first condition that failed (the module's table)."""
+    :class:`MergeRefused` naming the first condition that failed (the module's table). Whether the PRs may merge is the
+    machine's (``repos.sh next``, read now, JSW-92): the app adds only the setting, the bases a policy merges into, CI
+    under "approved and green", and QA required."""
+    from .machine import read_next
+
     project, key = instance.project, instance.issue_key
     policy, grant = grants.merge_policy(project, key)
     if policy == "you":
@@ -153,45 +139,36 @@ def check(instance: Instance, *, by: str) -> dict:
                            "merges it with the Merge button")
     if reason := landing.refusal(instance):
         raise MergeRefused(f"not merged: {reason}")
-    if instance.retired or not instance.branch or not os.path.isdir(instance.worktree_path):
-        raise MergeRefused("not merged: its worktree is gone")
-    try:
-        gate = landing.read_gate(instance.worktree_path, instance.branch)
-    except landing.LandingError as exc:
-        raise MergeRefused(f"not merged: the gate can't be read, so nothing is known about it: {exc}") from None
-    landing.remember_gate(instance.pk, gate)
-    instance.refresh_from_db()
-    phase, said = gate["phase"], gate.get("reason", "")
-    if phase == "conflict":
-        raise MergeRefused(f"not merged: paused by a merge conflict ({said or 'repos.sh gate reads conflict'})")
-    if reason := landing.refusal(instance):  # the gate's fetch may show a push since the approval
-        raise MergeRefused(f"not merged: {reason}")
-    if phase not in PHASES:
-        raise MergeRefused(f"not merged: repos.sh gate reads {phase} ({said or 'no reason given'})")
-    rows = [row for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
-    if phase == "review" and not rows:
-        raise MergeRefused(f"not merged: repos.sh gate reads review, but no PR is open ({said})")
+    row = read_next(project, key, by=f"merge by policy ({by})")
+    if row.error:
+        raise MergeRefused(f"not merged: repos.sh next can't be read, so nothing is known about it: {row.error}")
+    answer = row.answer or {}
+    if answer.get("state") == "merged" or (reason := landing.machine_refusal(answer)):
+        raise MergeRefused(f"not merged: {reason or 'repos.sh next reads merged'}")
+    rows = [{"repo": r["repo"], "slug": r["slug"], "number": r["pr"], "base": r["base"], "head": r["head"],
+             "ci": r["ci"]} for r in answer.get("repos") or [] if r["state"] == "OPEN" and r["pr"] is not None]
     if reason := _base_refusal(project, key, rows):
         raise MergeRefused(f"not merged: {reason}")
-    rows = [{**row, "head": landing._view(project, row["slug"], row["number"])["head"]} for row in rows]
-    review = landing.latest_review(instance)
-    if reason := landing.heads_refusal(review, rows, instance):
-        raise MergeRefused(f"not merged: {reason}")
-    green = 0
     if policy == "approved-green":
-        reason, green = _ci(project, rows)
-        if reason:
-            raise MergeRefused(f"not merged: {reason}")
+        for r in rows:
+            if r["ci"] != "green":
+                said = "no CI gate is declared for it (JST_CI_REQUIRED)" if r["ci"] == "-" else f"its CI reads {r['ci']}"
+                raise MergeRefused(f"not merged: {r['slug']}#{r['number']} on {r['head']}: {said}; under \"when approved "
+                                   "and checks are green\" every PR needs its CI green (\"when approved\" is the setting "
+                                   "for a project without CI)")
+    why, approvals = records.app_approval(project, key, rows)
+    if why:  # the user's decision on review run 571: a merge by policy needs the app's reviewer
+        raise MergeRefused(f"not merged: {why}")
+    review = landing.latest_review(instance)
     qa_setting, _ = qa.mode(project, key)
     if reason := qa.merge_refusal(instance, review):
         raise MergeRefused(f"not merged: {reason}")
-    heads = sorted({row["head"][:7] for row in rows if row["head"]}) or sorted(
-        sha[:7] for sha in (review.heads or {}).values())
+    heads = sorted({r["head"][:7] for r in rows if r["head"]})
     policy_of = {"by": by, "policy": policy, "grant": grant.pk if grant else None,
-                 "from": grant.level if grant else "", "review_run": review.pk, "phase": phase,
-                 "prs": [{"slug": row["slug"], "number": row["number"], "base": row["base"], "head": row["head"]}
-                         for row in rows],
-                 "heads": heads, "checks_green": green if policy == "approved-green" else None, "qa": qa_setting}
+                 "from": grant.level if grant else "", "review_run": approvals[-1] if approvals else None,
+                 "phase": answer.get("state", ""), "prs": [{k: r[k] for k in ("slug", "number", "base", "head")}
+                                                           for r in rows],
+                 "heads": heads, "checks_green": len(rows) if policy == "approved-green" else None, "qa": qa_setting}
     return {**policy_of, "summary": summary(policy_of)}
 
 

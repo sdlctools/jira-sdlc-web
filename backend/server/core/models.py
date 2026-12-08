@@ -930,15 +930,17 @@ class Job(models.Model):
 
 
 class Story(models.Model):
-    """A story's plan as the plugin last computed it (JSW-73, ``core.stories``): ``repos.sh plan <KEY>``'s answer, parsed
-    (``stories.parse_plan``), kept where it is read anyway (a sync, a step, Read again), never on a page's GET (it calls
-    Jira and GitHub). A cache of the plugin's answer, as ``Instance.gate_*`` is of the gate's: no state of its own."""
+    """A story as the plugin's machine last read it (JSW-73, JSW-92, ``core.machine``): ``repos.sh story <KEY>``'s
+    answer, parsed (``machine.parse_story``), kept where it is read anyway (a sync, a step, Read again), never on a
+    page's GET (it calls Jira and GitHub). A cache of the machine's answer: no state of its own. (The fields keep their
+    old names, ``plan*``, from when it held ``repos.sh plan``'s.)"""
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="stories")
     issue_key = models.CharField(max_length=40, unique=True, help_text="the story's key")
-    plan = models.JSONField(default=dict, blank=True, help_text="parse_plan's answer: story, branch, features, state, …")
-    plan_exit = models.IntegerField(null=True, blank=True, help_text="repos.sh plan's exit code (4: a line is unknown)")
-    plan_error = models.TextField(blank=True, help_text="why the last read gave no plan ('' when it did)")
+    plan = models.JSONField(default=dict, blank=True,
+                            help_text="parse_story's answer: story, branch, state, action, who, features, …")
+    plan_exit = models.IntegerField(null=True, blank=True, help_text="repos.sh story's exit code (4: unknown)")
+    plan_error = models.TextField(blank=True, help_text="why the last read gave no answer ('' when it did)")
     plan_read_at = models.DateTimeField(null=True, blank=True)
     created = models.DateTimeField(auto_now_add=True)
 
@@ -947,6 +949,36 @@ class Story(models.Model):
 
     def __str__(self):
         return self.issue_key
+
+
+class MachineAnswer(models.Model):
+    """One issue's state and next action as the plugin's machine last read them (JSW-92, ``core.machine``):
+    ``repos.sh next <KEY>``'s answer, parsed (``machine.parse_next``), for every kind of issue. The one place the app
+    learns what an issue is (``kind``: single, feature or story), which story a feature is of, its state, its action and
+    who takes it: the app computes none of these itself. Read where it is read anyway (the instances' sync, a run or a
+    landing of it ending, a story read), never on a page's GET (one read calls Jira and GitHub). A cache: no state of
+    its own."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="machine_answers")
+    issue_key = models.CharField(max_length=40)
+    kind = models.CharField(max_length=10, blank=True, help_text="single, feature or story; '' until a read says")
+    story = models.CharField(max_length=40, blank=True, help_text="a feature's story ('' for any other)")
+    state = models.CharField(max_length=20, blank=True)
+    known = models.CharField(max_length=20, blank=True,
+                             help_text="the last state read completely: an unknown read leaves it (what a pause reads)")
+    known_reason = models.CharField(max_length=500, blank=True, help_text="that read's reason")
+    answer = models.JSONField(default=dict, blank=True, help_text="parse_next's answer, the last complete or unknown one")
+    exit_code = models.IntegerField(null=True, blank=True, help_text="repos.sh next's exit (3 blocked, 4 unknown, 5 stopped)")
+    error = models.TextField(blank=True, help_text="why the last read gave no answer ('' when it did)")
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["project", "issue_key"]
+        constraints = [models.UniqueConstraint(fields=["project", "issue_key"], name="machine_answer_once")]
+        indexes = [models.Index(fields=["project", "kind"]), models.Index(fields=["project", "story"])]
+
+    def __str__(self):
+        return f"{self.issue_key} {self.state}"
 
 
 class EpicLink(models.Model):
@@ -982,19 +1014,29 @@ class StoryAction(models.Model):
     - ``read``: ``repos.sh plan`` read again (Read again, an edge edited, a landing into the story's branch);
     - ``start``: a ready feature's branch and worktree (``repos.sh cut <FEATURE>``), its instance read, and its executor
       run queued there (``run``);
-    - ``cut``: the story's own worktree once every feature merged (``repos.sh cut <STORY>``), its instance read, and the
-      story's QA queued there when the project's QA setting is on.
+    - ``cut``: the story's own worktree when the machine asks for a model run on it (``repos.sh cut <STORY>``), its
+      instance read, and the story's QA queued there when the project's QA setting is on;
+    - ``advance``: the machine's script step on the story (``repos.sh advance <STORY>``, JSW-92): its branch or QA
+      worktree cut, a refresh, as the machine's answer asks (``who=script``).
 
     ``issue_key`` is the story's, ``target`` the feature's (a start) or the story's. ``results`` says what happened,
     step by step. Liveness's rule applies (JSW-19)."""
 
-    KINDS = [("read", "read the plan again"), ("start", "start a ready feature"), ("cut", "the story's worktree")]
+    KINDS = [("read", "read the plan again"), ("start", "start a ready feature"), ("cut", "the story's worktree"),
+             ("advance", "the machine's script step"),
+             # JSW-92: the user's commands from the story page, run through the app's confirmed entry (core.entries)
+             ("dismiss", "dismiss a finding"), ("confirm-fixes", "the fixes feature"),
+             ("override", "land without passing QA"), ("release-hold", "release the landing hold"),
+             ("relink", "a dependency added or dropped")]
+    USER_COMMANDS = ("dismiss", "confirm-fixes", "override", "release-hold", "relink")
     STATUSES = StatusCheck.STATUSES
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="story_actions")
     issue_key = models.CharField(max_length=40, help_text="the story's key")
-    kind = models.CharField(max_length=10, choices=KINDS)
-    target = models.CharField(max_length=40, help_text="a start's feature; the story's key otherwise")
+    kind = models.CharField(max_length=20, choices=KINDS)
+    target = models.CharField(max_length=40, help_text="a start's or a relink's feature; the story's key otherwise")
+    args = models.JSONField(default=dict, blank=True,
+                            help_text="a user command's arguments (JSW-92): finding, reason, findings, depends_on, op")
     status = models.CharField(max_length=20, choices=STATUSES, default="queued")
     requested_by = models.CharField(max_length=40, blank=True)
     created = models.DateTimeField(auto_now_add=True)
@@ -1067,6 +1109,36 @@ class Landing(models.Model):
 
     def __str__(self):
         return f"{self.project.slug} landing {self.pk} {self.issue_key} {self.status}"
+
+
+class UserEntry(models.Model):
+    """The app's confirmed entry to one of the user's commands (JSW-92, D16; ``core.entries``, the plugin's
+    contracts/user-entry.txt): who decided (``requested_by``: the user's click, or the agent whose merge by policy runs
+    under the user's away box, ``started`` ``policy``), which command, on which key, when. Made by the job that runs the
+    command, from the row the decision made (a :class:`Landing` for merge and land, a :class:`StoryAction` for the story
+    page's commands), one per ``repos.sh`` call: its ``secret`` is handed to that call alone (``JSW_ENTRY_SECRET``), and
+    the plugin asks the app to confirm it (``GET entries/<id>/confirm/``) before it reads anything; the confirm uses it
+    (``used``), so it confirms once."""
+
+    COMMANDS = ("merge", "land", "relink", "confirm-fixes", "dismiss", "override", "release-hold")
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="user_entries")
+    issue_key = models.CharField(max_length=40, help_text="the key the command names")
+    command = models.CharField(max_length=20, choices=[(c, c) for c in COMMANDS])
+    started = models.CharField(max_length=10, choices=[("user", "user"), ("policy", "policy")], default="user")
+    requested_by = models.CharField(max_length=40, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    secret = models.CharField(max_length=64, help_text="handed to its one repos.sh call; never shown")
+    used = models.DateTimeField(null=True, blank=True, help_text="when the plugin's confirm used it")
+    landing = models.ForeignKey(Landing, on_delete=models.CASCADE, null=True, blank=True, related_name="entries")
+    story_action = models.ForeignKey("StoryAction", on_delete=models.CASCADE, null=True, blank=True,
+                                     related_name="entries")
+
+    class Meta:
+        ordering = ["project", "-created", "-pk"]
+
+    def __str__(self):
+        return f"{self.project.slug} entry {self.pk} {self.command} {self.issue_key}"
 
 
 class Grant(models.Model):

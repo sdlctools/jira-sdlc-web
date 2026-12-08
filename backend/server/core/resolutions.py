@@ -12,11 +12,12 @@ waiting resumes. Each attempt is a ``Resolution`` row:
 | the resolver run ends (``run_ended``) | its marker (``CONFLICT RESOLVED …`` / ``CONFLICT NOT RESOLVED: …``) and the gate read again: resolved and no longer ``conflict`` → its review is queued; anything else fails it | ``reviewing`` / ``failed`` |
 | the gate stops reading ``conflict`` with no resolver running (``gate_moved``: a merge pushed by hand) | the resolution review is queued | ``reviewing`` |
 | "Resolve it myself" opens the three-way merge screen (JSW-34, ``core.merge_screen``) | a ``hand`` resolution with its ``screen``, ``resolving`` while the user works; its save pushes the merge, and the gate's lift (``gate_moved``) queues its review. Abandoned, the card asks again | ``resolving`` → ``reviewing`` / ``abandoned`` |
-| the resolution review ends | APPROVED → the flow resumes: a landing paused on the conflict is queued again (``resume``), and Merge comes back; anything else fails it | ``approved`` / ``failed`` |
+| the resolution review ends | APPROVED → recorded, and Merge comes back (no landing waits on it: a landing never pauses, JSW-92; ``repos.sh merge`` reads the resolved branch); anything else fails it | ``approved`` / ``failed`` |
 
-**Still paused** (``blocking``, read by ``landing.paused``): while a resolution is ``resolving`` or ``reviewing``, and
-after one ``failed`` while the gate no longer reads ``conflict`` (its review wasn't APPROVED: fix it, then "Review the
-resolution again", ``review_again``). Nothing reviews, lands or merges meanwhile, but its own review.
+**Still paused** (``blocking``, read by ``landing.paused``): while a resolution is ``resolving`` or ``reviewing``.
+Nothing reviews, lands or merges meanwhile, but its own review. A ``failed`` one records the attempt only (JSW-92): once
+the machine no longer reads ``conflict`` its state decides (a review that wasn't APPROVED is its ``jsw/review``, which
+merge refuses; fix it, then "Review the resolution again", ``review_again``).
 
 What to resolve, and how, is the plugin's: the app only says "resolve mode" (``MODE_LINE``, the note's first line), and
 for the review "resolution review" (``REVIEW_LINE``); the skills do the rest. A resolution's review that couldn't
@@ -34,7 +35,7 @@ from django.utils import timezone
 
 from . import grants, instance_guard
 from .events import emit
-from .models import Instance, Landing, Resolution, Run
+from .models import Instance, Resolution, Run
 
 log = logging.getLogger(__name__)
 
@@ -95,9 +96,16 @@ def _limit_stopped(run: Run | None) -> bool:
     return run is not None and run.finished is not None and run.outcome == "limit_stopped"
 
 
+def _conflict(instance: Instance) -> str:
+    """The machine's conflict for the issue (JSW-92: its state decides the pause, ``landing.machine_conflict``)."""
+    from .landing import machine_conflict
+
+    return machine_conflict(instance)
+
+
 def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
     """Why the issue stays paused once the gate no longer reads ``conflict`` ("" when it doesn't): its latest
-    resolution is under way, or wasn't approved. ``review_of``: that resolution's own review may start."""
+    resolution is under way (a failed one is a record only: JSW-92). ``review_of``: that resolution's own review may start."""
     res = latest(instance)
     if res is None:
         return ""
@@ -118,9 +126,8 @@ def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
             return (f"the merge conflict's resolution review stopped on the usage limit{run}: resume it after the "
                     "reset; nothing else starts until it approves")
         return f"the merge conflict's resolution waits for its review{run}: nothing else starts until it approves"
-    if res.status == "failed" and instance.gate_phase != "conflict":
-        return (f"the merge conflict's resolution wasn't approved: {res.error or 'no reason given'}. Fix it, then "
-                "review the resolution again")
+    # A failed one is a record of an attempt (JSW-92, review run 571): the machine's state decides what follows (its
+    # conflict pauses; a review that asked for changes is its jsw/review, which merge refuses), never this row.
     return ""
 
 
@@ -137,8 +144,8 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
         raise ResolutionRefused(instance.retired_refusal)
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
-        if instance.gate_phase != "conflict":
-            raise ResolutionRefused("the issue isn't paused by a merge conflict (Refresh reads the gate again)")
+        if not _conflict(instance):  # the machine's state (JSW-92)
+            raise ResolutionRefused("the issue isn't paused by a merge conflict (Refresh reads it again)")
         current = latest(instance)
         if current is not None and current.status == "resolving" and current.by == "hand":
             raise ResolutionRefused(blocking(instance))
@@ -289,8 +296,8 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
     instance.refresh_from_db(fields=["gate_phase", "gate_reason"])
     if found.get("gate_error"):
         _finish(res, "failed", f"resolved, but the gate couldn't be read after it: {found['gate_error']}")
-    elif instance.gate_phase == "conflict":
-        _finish(res, "failed", f"the resolver said resolved, but the gate still reads conflict: {instance.gate_reason}")
+    elif still := _conflict(instance):
+        _finish(res, "failed", f"the resolver said resolved, but the machine still reads conflict: {still}")
     else:
         with transaction.atomic():
             row = Resolution.objects.select_for_update().get(pk=res.pk)
@@ -305,8 +312,9 @@ def _review_ended(res: Resolution, run: Run) -> None:
     if run.outcome == "limit_stopped":  # an interruption, not a verdict (JSW-47): its resume reviews on
         return
     if run.outcome == "approved":
-        if (row := _finish(res, "approved")) is not None:  # only the run that approved it resumes the landings
-            resume(row)
+        # Recorded only (JSW-92): no landing waits on it any more. Merge (or the agent's merge by policy) is asked again,
+        # and repos.sh merge reads the resolved branch in full.
+        _finish(res, "approved")
     else:
         said = run.marker or run.error or f"it ended {run.status} without a verdict"
         _finish(res, "failed", f"the resolution review (run {run.pk}) didn't approve: {said}")
@@ -363,8 +371,8 @@ def review_again(instance: Instance, *, by: str) -> Resolution:
         last = latest(instance)
         if last is None or last.status != "failed":
             raise ResolutionRefused("there is no resolution that wasn't approved to review again")
-        if instance.gate_phase == "conflict":
-            raise ResolutionRefused("the gate still reads conflict: resolve it first")
+        if _conflict(instance):
+            raise ResolutionRefused("the machine still reads conflict: resolve it first")
         res = Resolution.objects.create(
             project=instance.project, instance=instance, issue_key=instance.issue_key,
             worktree_path=instance.worktree_path, status="reviewing", by=last.by, started_by=by[:40],
@@ -378,37 +386,6 @@ def review_again(instance: Instance, *, by: str) -> Resolution:
 
 
 # --- the resume -------------------------------------------------------------------------------------
-
-
-def resume(res: Resolution) -> list[Landing]:
-    """The resolution review approved: each landing of the worktree paused on the conflict is queued again, as a new
-    landing (Dagster runs each landing once) that ``resumes`` it. A Merge that wasn't pressed yet simply comes back.
-    A merge by policy (JSW-44) is cancelled instead: what it checked was the head before the resolution."""
-    queued = []
-    for pk in Landing.objects.filter(project=res.project, worktree_path=res.worktree_path, status="paused") \
-            .values_list("pk", flat=True):
-        with transaction.atomic():
-            old = Landing.objects.select_for_update().get(pk=pk)
-            if old.status != "paused":
-                continue
-            if old.policy:  # its checks were of the head before the resolution: the agent asks again (JSW-44)
-                old.status, old.finished = "cancelled", timezone.now()
-                old.error = (f"{old.error}\nnot carried on after resolution {res.pk}: a merge by policy checked the "
-                             "head before it, so ask again (POST issues/<KEY>/merge)").strip()[:2000]
-                old.save(update_fields=["status", "finished", "error"])
-                emit("landing.cancelled", old, {"key": old.issue_key, "by": "resolution", "resolution": res.pk})
-                continue
-            new = Landing.objects.create(
-                project=old.project, instance=old.instance, issue_key=old.issue_key, worktree_path=old.worktree_path,
-                branch=old.branch, requested_by=old.requested_by, resumes=old,
-                steps=[{"step": "resume", "ok": True, "at": timezone.now().isoformat(),
-                        "detail": f"carries on landing {old.pk} after resolution {res.pk} was approved"}])
-            old.status, old.finished = "resumed", timezone.now()
-            old.save(update_fields=["status", "finished"])
-            emit("landing.resumed", old, {"key": old.issue_key, "by": new.pk, "resolution": res.pk})
-            emit("landing.queued", new, {"key": new.issue_key, "by": new.requested_by, "resumes": old.pk})
-        queued.append(new)
-    return queued
 
 
 # --- reading ----------------------------------------------------------------------------------------

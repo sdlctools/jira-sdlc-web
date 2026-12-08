@@ -45,7 +45,7 @@ from datetime import timezone as dt_timezone
 
 from . import timeline
 from .landing import paused as landing_paused
-from .models import Instance, Project, RunAsk
+from .models import Instance, MachineAnswer, Project, RunAsk
 from .setup_runs import prs_in
 
 LIVE = ("queued", "running")
@@ -358,6 +358,10 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
     if instance is not None and instance.gate_read_at is not None and (
             not builds or instance.gate_read_at > builds[-1]["at"]):
         phase = instance.gate_phase
+    if instance is not None and phase != "merged":  # the story machine's read (JSW-92), on the same terms
+        answer = MachineAnswer.objects.filter(project=project, issue_key=key, state="merged").only("read_at").first()
+        if answer is not None and answer.read_at is not None and (not builds or answer.read_at > builds[-1]["at"]):
+            phase = "merged"
     outside = instance.merged_outside_at if instance is not None and phase == "merged" else None
 
     later = bool(builds or reviews or landings or phase)

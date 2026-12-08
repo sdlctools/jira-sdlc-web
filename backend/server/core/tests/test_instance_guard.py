@@ -536,6 +536,7 @@ GUARDED = {
     # A story's steps (JSW-73): a cut pushes from the project's checkout, an edge writes Jira.
     ("post", "StoryReadView.post"): ("stories/DEM-2/read/", {}),
     ("post", "StoryEdgesView.post"): ("stories/DEM-2/edges/", {"feature": "DEM-3", "depends_on": "DEM-1"}),
+    ("post", "StoryCommandView.post"): ("stories/DEM-2/commands/", {"command": "override", "reason": "r"}),
     ("post", "StoryStartView.post"): ("stories/DEM-2/features/DEM-3/start/", {}),
     ("post", "StoryCutView.post"): ("stories/DEM-2/cut/", {}),
     ("post", "ProjectViewSet.instance_conflicts_refresh"): ("projects/demo/instances/{other}/conflicts/refresh/", {}),
@@ -556,6 +557,7 @@ GUARDED = {
     ("post", "ProjectViewSet.setup_runs"): ("projects/demo/setup/runs/", {"kind": "survey"}),
     ("post", "ProjectViewSet.setup_check"): ("projects/demo/setup/check/", {}),
     ("post", "ProjectViewSet.setup_actions"): ("projects/demo/setup/actions/", {"kind": "base_branch"}),
+    ("put", "ProjectViewSet.story_qa"): ("projects/demo/setup/story-qa/", {"JST_QA": "required"}),  # JSW-92
     ("put", "ProjectViewSet.team_config"): ("projects/demo/setup/team-config/", {
         "PROJECT_KEY": "DEM", "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main"}),
     ("post", "ProjectViewSet.secrets"): ("projects/demo/setup/secrets/", {"JIRA_ACCOUNT_URL": "x.atlassian.net"}),

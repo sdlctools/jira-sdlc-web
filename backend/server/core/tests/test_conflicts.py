@@ -23,8 +23,8 @@ from django.conf import settings as django_settings
 
 from core import conflicts, landing as landings
 from core.instances import sync_project_instances
-from core.landing import LandingRefused, merge_check, queue_landing, refusal
-from core.models import Instance, Landing
+from core.landing import queue_landing, refusal
+from core.models import Landing
 from core.serializers import InstanceSerializer
 from core.setup_runs import RunRefused, queue_executor, queue_revision, run_setup
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
@@ -84,7 +84,29 @@ def test_two_branches_that_conflict_show_a_badge_on_both_and_neither_is_paused(p
     # Each worktree is read against the others' branches; a pairwise conflict is a warning, so no gate is read.
     assert any(f"--branch {DEM1}" in c and f"--against {DEM2}" in c for c in _calls(gh))
     assert one.gate_read_at is None and two.gate_read_at is None
-    assert not InstanceSerializer(one).data["merge"]["paused"] and refusal(one) == "the reviewer hasn't run in this worktree"
+    assert not InstanceSerializer(one).data["merge"]["paused"] and refusal(one) == ""  # JSW-92: approvals are merge's
+
+
+@pytest.mark.django_db
+def test_a_storys_features_are_compared_with_nobody_single_issues_still_are(project, gh):  # noqa: F811
+    """JSW-92 (D10): no early warning between a story's features: the pairwise check compares only the issues the
+    machine reads as single (or hasn't read yet); a feature's own base is still read."""
+    from core.models import MachineAnswer
+
+    _rows(gh, "DEM-1", ".\torigin/development\tclean\t-", f".\t{DEM2}\tconflict\tstack")
+    _rows(gh, "DEM-2", ".\torigin/development\tclean\t-", f".\t{DEM1}\tconflict\tstack")
+    MachineAnswer.objects.create(project=project, issue_key="DEM-1", kind="feature", story="DEM-10")
+    (gh / "conflicts-log").unlink(missing_ok=True)  # the fixture's own sync read them before the machine did
+    conflicts.check_project(project)
+    # Each is read against its base only (the fake prints its rows whatever it is asked: what it was asked is the rule).
+    assert not any(f"--against {DEM1}" in c for c in _calls(gh))  # nobody is compared with the feature
+    assert [c for c in _calls(gh) if f"--branch {DEM1}" in c] and all(  # nor it with anybody; its base still is read
+        "--against" not in c for c in _calls(gh) if f"--branch {DEM1}" in c)
+    assert any(f"--branch {DEM2}" in c and "--against" in c for c in _calls(gh))  # single issues still are
+    (gh / "conflicts-log").unlink()
+    MachineAnswer.objects.filter(issue_key="DEM-1").update(kind="single", story="")
+    conflicts.check_project(project)
+    assert any(f"--branch {DEM1}" in c and f"--against {DEM2}" in c for c in _calls(gh))
 
 
 @pytest.mark.django_db
@@ -109,14 +131,8 @@ def test_landing_one_pauses_the_other_and_its_merge_is_refused_with_the_reason(p
     assert merge["base"] == [{"repo": ".", "against": "origin/development", "files": ["core/landing.py"],
                               "sensitive": [], "recipes": []}]
     assert merge["conflict"] and merge["resolution"] is None and merge["grant"] is None  # no grant: the card asks
-    # 1. Merge is refused, the reason named; the merge check (the row's explanation) says the same.
-    with pytest.raises(LandingRefused, match="paused by a merge conflict: conflicts with origin/development in the root"):
-        queue_landing(two, by="s")
-    r = staff.post(f"/api/v1/projects/demo/instances/{two.pk}/landings/", {}, format="json")
-    assert r.status_code == 409 and "paused by a merge conflict" in r.json()["error"]
-    check = merge_check(two)
-    assert check["phase"] == "conflict" and check["refusal"].startswith("paused by a merge conflict")
-    assert _merges(gh) == ["11 o/app"]
+    # 1. JSW-92: Merge isn't refused by the app's copy of the pause; repos.sh merge reads the conflict itself and
+    # refuses it (test_a_queued_landing_whose_base_moved_fails_with_merges_reason).
     # The landed issue keeps no stale warning: it has nothing left to conflict with.
     one.refresh_from_db()
     assert one.merge_conflicts == [] and InstanceSerializer(one).data["merge"]["pairs"] == []
@@ -127,30 +143,28 @@ def test_landing_one_pauses_the_other_and_its_merge_is_refused_with_the_reason(p
 
 
 @pytest.mark.django_db
-def test_a_queued_landing_whose_gate_turns_conflict_stops_and_merges_nothing(project, gh):  # noqa: F811
+def test_a_queued_landing_whose_base_moved_fails_with_merges_reason(project, gh):  # noqa: F811
+    """JSW-92: the base moved while it was queued (a hand merge on GitHub): repos.sh merge reads the conflict and
+    refuses; the landing fails with that reason, merging nothing, and never pauses (no resume waits on a resolution)."""
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
-    _approve(one)
     queued = queue_landing(one, by="s")
-    _pause(gh, "DEM-1")  # 2. the base moved while it was queued (a hand merge on GitHub)
+    (gh / "merge-DEM-1.json").write_text(json.dumps([{"exit": 1, "out": "key=DEM-1\nerror=DEM-1 is conflict (from "
+                                                      "approved): the base moved under it: resolve it first\n"}]))
     landings.run_landing(queued.pk)
     queued.refresh_from_db()
-    # JSW-33: it waits for the resolution, paused rather than failed, and nothing expires it meanwhile.
-    assert queued.status == "paused" and "paused: repos.sh gate reads conflict" in queued.error
-    assert queued.finished is None and queued.steps[-1]["step"] == "paused"
-    assert _merges(gh) == []
-    one.refresh_from_db()
-    assert one.gate_phase == "conflict"
-    # A second Merge is refused: one landing of the issue waits already.
-    with pytest.raises(LandingRefused, match="is paused on its merge conflict"):
-        queue_landing(one, by="s")
-    from core import liveness
+    assert queued.status == "failed" and queued.finished is not None and _merges(gh) == []
+    assert queued.error == "not merged: DEM-1 is conflict (from approved): the base moved under it: resolve it first"
+    assert not Landing.objects.filter(status="paused").exists()
 
-    assert liveness.expire(project.landings.all()) == {}
-    Landing.objects.create(project=project, instance=one, issue_key="DEM-1", worktree_path=one.worktree_path,
-                           branch=one.branch, status="running")
-    with pytest.raises(landings.LandingPaused, match="paused by a merge conflict"):
-        landings.land(Landing.objects.filter(status="running").first(), landings._Progress(queued), lambda: True)
+
+def machine_reads(project, key, state, reason):  # noqa: F811
+    """The machine's last ``repos.sh next`` read of ``key`` (the pause is its ``conflict``, JSW-92)."""
+    from core.models import MachineAnswer
+
+    MachineAnswer.objects.update_or_create(project=project, issue_key=key, defaults={
+        "kind": "single", "state": state, "answer": {"state": state, "reason": reason},
+        **({} if state == "unknown" else {"known": state, "known_reason": reason})})
 
 
 @pytest.mark.django_db
@@ -159,7 +173,7 @@ def test_no_reviewer_starts_while_paused_but_an_executor_does(project, gh):  # n
     review = _approve(one)
     review.session_id = "s-1"
     review.save()
-    Instance.objects.filter(pk=one.pk).update(gate_phase="conflict", gate_reason="conflicts with origin/development in app: a.py")
+    machine_reads(project, "DEM-1", "conflict", "conflicts with origin/development in app: a.py")  # the machine's (JSW-92)
     one.refresh_from_db()
     # 3. From the issue, and as a revision of its reviewer run.
     with pytest.raises(RunRefused, match="paused by a merge conflict: conflicts with origin/development in app: a.py"):
@@ -167,9 +181,9 @@ def test_no_reviewer_starts_while_paused_but_an_executor_does(project, gh):  # n
     with pytest.raises(RunRefused, match="paused by a merge conflict"):
         queue_revision(review, by="s", note="look again")
     # 3b. A reviewer run queued before the pause doesn't start after it: it fails at its claim, with the reason.
-    Instance.objects.filter(pk=one.pk).update(gate_phase="review", gate_reason="PR open")
+    machine_reads(project, "DEM-1", "in-review", "PR open")
     queued = queue_executor(one, by="s", kind="reviewer")
-    Instance.objects.filter(pk=one.pk).update(gate_phase="conflict", gate_reason="conflicts with origin/development in app: a.py")
+    machine_reads(project, "DEM-1", "conflict", "conflicts with origin/development in app: a.py")
     assert run_setup(queued.pk)["status"] == "failed"
     queued.refresh_from_db()
     assert queued.status == "failed" and queued.error.startswith("paused by a merge conflict")

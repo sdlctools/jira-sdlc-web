@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 
 from core import backlog, epics, ideas, setup_runs
 from core.jira_sync import upsert
-from core.models import BacklogItem, EpicLink, Event, Idea, IdeaQuestion, JiraIssue, Job, Story
+from core.models import BacklogItem, EpicLink, Event, Idea, IdeaQuestion, JiraIssue, Job, MachineAnswer, Story
 from core.tests.test_agents import client, lead_for, token_for
 from core.tests.test_setup_runs import project, staff  # noqa: F401 - fixtures
 
@@ -110,6 +110,7 @@ def test_the_page_has_every_kind_with_its_progress_and_the_epics_done_and_left(e
     _issue(proj, "APP-4", type="Story", parent=EPIC, status="In Progress", category="indeterminate")
     _issue(proj, "APP-5", type="Sub-task", parent="APP-4", status="Done", category="done")
     _issue(proj, "APP-6", type="Sub-task", parent="APP-4")
+    MachineAnswer.objects.create(project=proj, issue_key="APP-4", kind="story", state="collecting")  # JSW-92: the machine's
     Story.objects.create(project=proj, issue_key="APP-4", plan={"state": "collecting", "features": [
         {"key": "APP-5", "state": "merged"}, {"key": "APP-6", "state": "ready"}]})
     _issue(proj, "APP-9", parent=OTHER_EPIC)  # another epic's

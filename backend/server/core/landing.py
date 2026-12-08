@@ -6,52 +6,32 @@ runs a project's landings one at a time, in the order they were queued (the ``la
 ``jsw/project`` tag, ``pipeline/dagster.yaml``), and once one lands, the project's other worktrees show
 whether their branch is behind the new base, with a refresh by an executor run.
 
-**Queue** (``queue_landing``): never for an issue ``repos.sh gate`` last read as ``merged`` since the worktree's latest
-run (JSW-25: its PRs were merged by hand on GitHub, or by an earlier landing), and only while the worktree's latest
-reviewer run is approved
-(``Run.outcome``) and no executor run came after it (it may have pushed code the reviewer didn't see),
-no skill run or wipe holds the worktree, no landing of the issue is live, and the issue has no sub-tasks unless it is a
-story (JSW-73: a Jira Story lands once, from its own worktree, its features having landed into its branch; another
-issue with sub-tasks, an old multistep parent, isn't landed from the app; the sub-tasks are read from the Jira read
-model, ``JiraIssue``). A story's feature lands as any issue: ``repos.sh gate`` reads its base, the story's branch, from
-its worktree's ``parentbranch``.
-``land`` checks all of it again when the landing starts, so a refresh while it was queued is caught too.
+**Queue** (``queue_landing``): only the app's own conditions (``refusal``): the worktree is the issue's and is there, no
+skill run or wipe holds it, no landing of the issue is live, and the machine doesn't read it merged already. Whether its PRs
+may merge is the plugin's, never a copy here (JSW-92): ``land`` checks the app's conditions again when it starts.
 
-**Run** (``run_landing``, the ``landing`` job). What to merge is the plugin's decision, not ours: each
-round reads ``repos.sh gate --branch <issue branch>`` in the worktree and acts on its phase:
+**Run** (``run_landing``, the ``landing`` job): ``repos.sh merge <KEY>`` (``--land`` for a story), the same merge,
+lander and order as the user's ``user.sh merge`` headless (contracts/repos-merge.txt), through the app's confirmed
+entry (``core.entries``, contracts/user-entry.txt: the one rule for every user command): each merge call gets a new
+entry (command ``merge``, or ``land`` for a story), started by the user's Merge or by policy, its id and secret handed
+to that call alone. Before reading anything repos.sh asks this app (``GET entries/<id>/confirm/``) that the entry is
+that command's, for this issue, unused, and its landing still running (a merge by policy: the setting still allows
+it); a session's or a run's call is refused, so an agent can't confirm one (D16). Then it reads the issue in full, merges only what a jsw/review success covers (each
+PR pinned to its head), runs the lander with members and merges the landing PR last, under the landing lock (a story's
+QA hold refuses it, naming the story: item 250), and runs advance once the set has merged (ready for Done at once).
+What is the app's: the queue (one landing at a time per project), the grants (``core.merge_policy``) and the CI wait:
+while merge stops on ``ci=pending`` (a field, never its words), it runs again every ``JSW_LANDING_CI_POLL_S`` up to
+``JSW_LANDING_CI_WAIT_S``. Anything else it refuses fails the landing with merge's reason (``error``); ``steps``
+records what it did. A landing never pauses (JSW-92): a conflict is merge's refusal, and Merge is asked again once it
+is resolved (Resolution rows record the attempts). Once it has landed, ``tips`` holds each merged PR's base tip.
 
-| phase | the landing |
-| -- | -- |
-| ``review`` | merges every OPEN PR of the set, ``gh.sh pr merge N -R <slug> --merge`` (a merge commit), each pinned to the head the approval covers: the issue's PR, or with member repos each OPEN member PR (the root's own PR, open beside them, merges last: JSW-88, item 168) |
-| ``land`` | (member repos) runs the plugin's lander, ``repos.sh land <KEY>`` (``run_lander``, JSW-88): it moves the workspace's member pointers onto the root's branch (the landing PR, opened when there is none), or re-lands a landing PR another landing overtook. No reviewer run lands (JSW-87) |
-| ``review-landing`` | (member repos) merges the landing PR, last: first waits for its checks (``landing_ci``: the workspace's contracts gate on the pair it records, JSW-88), then merges it pinned to its head, which the approval covers directly or through the lander's commits (``land_check``: ``repos.sh land --check``; its ``unknown``, GitHub not caught up with a merge seconds old, is read again for a while, ``lander_wait``, JSW-102) |
-| ``merged`` | done: the set has landed |
-| ``conflict`` | pauses, merging nothing more: the issue is paused (JSW-32), the base moved under it. The row is ``paused``, not ``failed`` (JSW-33): once the conflict's resolution review approves, a new landing carries it on (``core.resolutions.resume``) |
-| ``none``, ``stop`` | stops, with gate's reason |
+**The gate's last answer** (``remember_gate``) is still kept where ``repos.sh gate`` is read (the instances' sync, the
+conflict check): how the app knows an issue merged outside it, until step 6 of the stories build deletes gate.
 
-It stops at the first failure, with its reason (``error``); ``steps`` records each one. A claim that raises
-fails the row at once with its error (JSW-24), rather than leaving it queued for liveness. Once it has landed,
-``tips`` holds each merged PR's base tip (``gh.sh api repos/<slug>/branches/<base>``).
-
-**The gate's last answer** (``remember_gate``) is kept on the instance wherever the gate is read anyway (the merge
-check, each round of a landing), never on a poll (it calls GitHub). It is how the app knows an issue merged outside it.
-
-**The merge-conflict pause** (JSW-32, ``paused``): while the gate's last answer is ``conflict``, Merge is refused (here,
-in ``refusal``, so ``queue_landing``, ``land`` and the merge check all say it), a landing round that reads it stops, and
-so does every reviewer run (``setup_runs.queue_run``, and ``run_setup`` for one queued before the pause). Executor runs aren't: they are the way out. After a landing, the
-project's other live worktrees are checked again (``core.conflicts.check_project``): its base moved. The pause outlives
-the gate's ``conflict`` until the resolution review approves (JSW-33, ``core.resolutions``): only that review runs.
-
-**An approval covers what its reviewer saw** (JSW-33): no executor run after it, and no commit pushed without one (a
-merge resolved by hand): the review's run keeps each repo's ``origin/<branch>`` tip (``Run.heads``, ``branch_heads``)
-and ``refusal`` compares them with the tips as last fetched.
-
-**Before merging** (``merge_check``, read on request when the row asks): what the manager's gate (S4) will
-check, shown, never enforced here: the reviewer's verdict, each open PR's CI (its head commit's
-GitHub Actions runs, then their jobs: ``gh.sh api repos/<slug>/actions/runs?head_sha=…``, JSW-28; a
-fine-grained PAT can't read check runs, so ``gh pr checks`` is refused), whether it changes a sensitive
-path (``SENSITIVE``: ``.jst/``, ``stack``, ``stack.d/``, ``.github/workflows/``, from ``gh.sh pr view
---json files``), and its size as GitHub shows it (additions, deletions, files), information only.
+**Before merging** (``merge_check``, read on request when the row asks): the machine's answer, read now (``repos.sh
+next``), then each open PR's CI (its head commit's GitHub Actions runs, then their jobs: ``gh.sh api
+repos/<slug>/actions/runs?head_sha=…``, JSW-28), whether it changes a sensitive path (``SENSITIVE``), and its size,
+information only: shown, never enforced here.
 
 **Behind its base** (``behind``): another worktree of the project whose branch (its root, or a member
 checked out on a branch) doesn't contain the latest landed tip of that repo on its own base (``base_of``: a story's
@@ -77,19 +57,17 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard, liveness, worker_proc
+from . import entries, instance_guard, liveness, worker_proc
 from .events import emit
 from .instances import stack_env
-from .models import Instance, JiraIssue, Landing, Run
+from .models import Instance, Landing, Run, UserEntry
 from .safe_git import safe_git
 
 LIVE = liveness.LIVE
 GH_TIMEOUT_S = 60
 GATE_TIMEOUT_S = 180
-# A landing reads gate again after each step: review → merged; with members review → land → review-landing → merged,
-# a re-land (another landing moved a pointer meanwhile) one more.
-MAX_ROUNDS = 6
-LAND_TIMEOUT_S = 300
+# repos.sh merge reads, merges, runs the lander and merges the landing PR in one call (JSW-92): minutes with members.
+MERGE_TIMEOUT_S = 900
 WAIT_POLL_S = liveness.HEARTBEAT_S
 PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
 # git over SSH: repos.sh gate and conflicts fetch from the project's remotes (JSW-32), as a skill run does.
@@ -113,10 +91,6 @@ class LandingError(Exception):
     """The landing can't go on; the message is its reason."""
 
 
-class LandingPaused(LandingError):
-    """The landing met the merge-conflict pause (JSW-33): it waits for the resolution, as ``paused``, not ``failed``."""
-
-
 def sensitive(path: str) -> bool:
     return path in SENSITIVE_FILES or path.startswith(SENSITIVE_DIRS)
 
@@ -134,7 +108,11 @@ def _run(argv: list[str], cwd: str, timeout: int, extra_env: dict | None = None)
     """``(exit code, stdout, stderr)``; None on a timeout. Beats the landing's row while it waits. ``extra_env``: for
     this one subprocess only (``JSW_LANDING`` for a landing's merge)."""
     env = _env()
-    env.update(extra_env or {})
+    for key, value in (extra_env or {}).items():  # None: not handed to it at all
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     try:
         done = worker_proc.communicate(argv, timeout_s=timeout, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                        text=True, errors="replace")
@@ -209,12 +187,23 @@ def remember_gate(instance_id: int | None, gate: dict) -> None:
     if phase != "merged":
         fields["merged_outside_at"] = None
     Instance.objects.filter(pk=instance_id).update(**fields)
+    _read_machine(instance_id)  # the pause is the machine's conflict (JSW-92): read it wherever the gate is read
     if phase == "merged" and before["gate_phase"] != "merged":
         merged_outside(instance_id, fields["gate_reason"])
     if phase != before["gate_phase"]:
         from .resolutions import gate_moved
 
         gate_moved(instance_id, before["gate_phase"], before["gate_reason"], phase)
+
+
+def _read_machine(instance_id: int) -> None:
+    """``repos.sh next`` for the instance's issue, kept (``machine.read_next``): best effort, a failed read keeps the
+    last answer."""
+    from .machine import read_next
+
+    row = Instance.objects.select_related("project").filter(pk=instance_id).first()
+    if row is not None and row.issue_key:
+        read_next(row.project, row.issue_key, by="gate")
 
 
 def merged_outside(instance_id: int, reason: str) -> bool:
@@ -235,63 +224,48 @@ def merged_outside(instance_id: int, reason: str) -> bool:
     return True
 
 
-LAND_KEYS = ("result", "key", "branch", "commit", "members", "pr", "record", "reason", "covers", "check")
+def parse_merge(out: str) -> dict:
+    """``repos.sh merge``'s answer (JSW-92): ``key`` (``story`` for a Land), ``entry`` ``{id, started}``, ``refreshed``,
+    ``qa``, ``merged`` ``[{repo, slug, number, commit}]`` (the PRs this call merged), ``ci`` ``{state, slug, number,
+    head}`` or None (the CI gate that stopped it: ``pending`` is waited for, ``red`` stops), ``landed`` ("" for ``-``),
+    ``did`` and ``notices`` ``[{key, notice}]`` (advance's, run once the set merged), ``state``, ``reason``, ``error``.
+    The error's words are shown, never read.
 
-
-def parse_land(out: str) -> dict:
-    """``repos.sh land <KEY>``'s output, or ``land --check``'s: its ``key=value`` lines (``result``, ``key``, ``branch``,
-    ``commit``, ``members``, ``pr``, ``record``, ``reason``; ``covers`` and ``check`` for ``--check``), ``-`` read as "".
-
-    The plugin's contract: ``contract: repos-land`` in repos.sh, its cases in ``skills/_shared/contracts/repos-land.txt``
-    (``core/tests/test_contracts.py``).
+    The plugin's contract: ``contract: repos-merge`` in machine/merge.sh, its cases in
+    ``skills/_shared/contracts/repos-merge.txt`` (``core/tests/test_contracts.py``); its refusals by the entry,
+    ``user-entry.txt``.
     """
-    found: dict = {}
+    found: dict = {"merged": [], "did": [], "notices": [], "ci": None, "entry": None}
+
+    def pr(text: str) -> tuple[str, int | None]:
+        slug, _, n = text.rpartition("#")
+        return slug, int(n) if n.isdigit() else None
+
     for line in out.splitlines():
         key, sep, value = line.partition("=")
-        if sep and key in LAND_KEYS and key not in found:
-            found[key] = "" if value == "-" else value
+        if not sep:
+            continue
+        if key == "merged":
+            repo, _, rest = value.partition(" ")
+            ref, _, commit = rest.partition(" ")
+            slug, number = pr(ref)
+            found["merged"].append({"repo": repo, "slug": slug, "number": number, "commit": commit})
+        elif key == "ci" and found["ci"] is None:
+            state, _, rest = value.partition(" ")
+            ref, _, head = rest.partition(" ")
+            slug, number = pr(ref)
+            found["ci"] = {"state": state, "slug": slug, "number": number, "head": head}
+        elif key == "entry" and found["entry"] is None:  # contracts/user-entry.txt: the entry's line, first
+            ident, _, started = value.partition(" ")
+            found["entry"] = {"id": int(ident) if ident.isdigit() else None, "started": started}
+        elif key == "did":
+            found["did"].append(value)
+        elif key == "notice":
+            issue, _, notice = value.partition(" ")
+            found["notices"].append({"key": issue, "notice": notice})
+        elif key in ("key", "story", "refreshed", "qa", "landed", "state", "reason", "error") and key not in found:
+            found[key] = "" if value == "-" and key == "landed" else value
     return found
-
-
-def run_lander(landing: Landing, progress: "_Progress") -> dict:
-    """The plugin's lander for the landing's issue (JSW-88): ``repos.sh land <KEY> --role <JSW_JIRA_ROLE>`` in its
-    worktree. Landed, or nothing to do, carries on (the next gate read says where the set is); anything else stops the
-    landing with the lander's reason."""
-    code, out, err = _run(["bash", str(settings.JSW_REPOS_SH), "land", landing.issue_key, "--role", settings.JSW_JIRA_ROLE],
-                          landing.worktree_path, LAND_TIMEOUT_S)
-    answer = parse_land(out)
-    result, reason = answer.get("result", ""), answer.get("reason", "")
-    if code == 0 and result in ("landed", "nothing"):
-        detail = (f"{answer.get('members') or 'the pointers'} on {answer.get('branch')} ({answer.get('commit', '')[:12]}), "
-                  f"landing PR {answer.get('pr') or '-'}" if result == "landed" else f"nothing to land: {reason}")
-        progress.step("land", detail)
-        return answer
-    progress.step("land", reason or _said(code, out, err), ok=False)
-    raise LandingError(f"not landed: the lander {'refused' if result == 'refused' else 'failed'}: "
-                       f"{reason or _said(code, out, err)}")
-
-
-def land_check(worktree: str, head: str, base: str = "") -> tuple[str | None, str]:
-    """The plugin's rule on ``head`` (``repos.sh land --check``, JSW-88): ``(covers, why)``. ``covers`` is the commit a
-    review must cover when ``head`` is a lander commit (or a chain of them): its sha, or ``base`` when nothing of the
-    root's own is under them; "" when ``head`` isn't one (exit 1, ``check=not-lander``: a complete read said so); None
-    when the rule couldn't tell (exit 4, ``check=unknown``, or anything else: a read that failed or that GitHub hasn't
-    filled yet, JSW-102). Unknown is never not-lander: read again. ``why``: the check line's reason."""
-    args = ["bash", str(settings.JSW_REPOS_SH), "land", "--check", "--commit", head, *(["--base", base] if base else [])]
-    code, out, err = _run(args, worktree, GATE_TIMEOUT_S)
-    found = parse_land(out)
-    why = found.get("check", "").partition(": ")[2]
-    # Only a proof is "yes": exit 0 with its check=lander line and what it covers. Any other answer is unknown.
-    if code == 0 and found.get("check", "").startswith("lander") and found.get("covers"):
-        return found["covers"], why
-    if code == 1 and found.get("check", "").startswith("not-lander"):
-        return "", why
-    return None, why or _said(code, out, err)
-
-
-def lander_covers(worktree: str, head: str, base: str = "") -> str | None:
-    """``land_check``'s ``covers``: the sha or ``base``, "" when ``head`` isn't a lander commit, None when unknown."""
-    return land_check(worktree, head, base)[0]
 
 
 def team_value(project, key: str) -> str:
@@ -305,42 +279,6 @@ def team_value(project, key: str) -> str:
     return (get_value(text, key) or "").strip()
 
 
-def root_base(instance: Instance) -> str:
-    """The root's base for the issue: its recorded ``parentbranch`` (a story's branch for a feature), else the
-    project's ``DEFAULT_BASE_BRANCH``."""
-    return base_of(instance) or team_value(instance.project, "DEFAULT_BASE_BRANCH") or "development"
-
-
-def covered_head(instance: Instance, approved: str, head: str) -> bool | None:
-    """``head`` (the root's, as fetched now) is the approved tip, or lander commits on top of it: the approval still
-    covers it (invariant 4). With nothing of the root's own under the lander's commits (``covers=base``), it is
-    covered when the approval named no root tip, or named one that is on the base itself: the issue branch the
-    assigner pushed with no commits of its own, the common case (JSW-88 review, finding 5). ``land --check`` proves the
-    chain, its second parents on the base included (finding 1), so this widens nothing a hand-made merge could use.
-
-    None when ``land --check`` can't tell yet (``check=unknown``, JSW-102: GitHub hasn't caught up with a merge seconds
-    old): "can't tell yet", never "not covered"; ``head_cover`` gives its reason too."""
-    return head_cover(instance, approved, head)[0]
-
-
-def head_cover(instance: Instance, approved: str, head: str) -> tuple[bool | None, str]:
-    """``covered_head``'s answer, and ``land --check``'s reason when it is None (unknown) or False (not a lander
-    commit)."""
-    if not head or head == approved:
-        return bool(head), ""
-    base = root_base(instance)
-    covers, why = land_check(instance.worktree_path, head, base)
-    if covers is None:
-        return None, why
-    if not covers:
-        return False, why
-    if covers == approved:
-        return True, ""
-    return covers == "base" and (not approved or safe_git(
-        instance.worktree_path, "merge-base", "--is-ancestor", approved, f"refs/remotes/origin/{base}").returncode == 0), ""
-
-
-
 # --- what an issue allows -----------------------------------------------------------------------
 
 
@@ -352,26 +290,54 @@ def latest_worktree_run(instance: Instance) -> Run | None:
 
 
 def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
-    """The gate last read ``merged`` here, after the worktree's latest run (``latest``, read when not given): the
+    """The gate or the story machine (``repos.sh next``) last read ``merged`` here, after the worktree's latest run (``latest``, read when not given): the
     issue's PRs landed, by a landing of the app or by hand. A read before that run is about earlier work."""
-    if instance.gate_phase != "merged" or instance.gate_read_at is None:
+    from .machine import answer_of
+
+    answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
+    reads = [at for phase, at in ((instance.gate_phase, instance.gate_read_at),
+                                  (answer.state if answer else "", answer.read_at if answer else None))
+             if phase == "merged" and at is not None]  # the gate's, or the machine's (JSW-92: the merge check's read)
+    if not reads:
         return False
     latest = latest if latest is not None else latest_worktree_run(instance)
-    return latest is None or instance.gate_read_at > latest.created
+    return latest is None or max(reads) > latest.created
+
+
+def machine_conflict(instance: Instance) -> str:
+    """The machine's conflict for the issue ("" when the last ``repos.sh next`` read completely isn't ``conflict``):
+    its reason (JSW-92: the pause is decided by the machine's state, never the app's copy of the gate's). An unknown
+    read since keeps it (``MachineAnswer.known``): unknown is never "not conflict"."""
+    from .machine import answer_of
+
+    answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
+    if answer is None or answer.known != "conflict":
+        return ""
+    if answer.state == "unknown":
+        return (f"repos.sh next last read conflict ({answer.known_reason or 'no reason given'}); its latest read is "
+                f"unknown: {(answer.answer or {}).get('reason') or 'read again'}")
+    return answer.known_reason or "repos.sh next reads conflict"
 
 
 def paused(instance: Instance, *, review_of=None) -> str:
-    """Why the issue is paused by a merge conflict ("" when it isn't): the gate's last answer is ``conflict`` (JSW-32),
-    or, once it no longer is, its resolution is under way or wasn't approved (JSW-33, ``resolutions.blocking``):
-    nothing reviews, lands or merges before the resolution review approves. ``review_of``: that resolution's own
-    review may start. The plugin decides the conflict; this only reads what the gate said."""
+    """Why the issue is paused by a merge conflict ("" when it isn't): the machine reads it ``conflict`` (``repos.sh
+    next``, kept per issue; JSW-92), or, once it no longer does, its resolution is under way (JSW-33,
+    ``resolutions.blocking``: a failed one is a record only, the machine's state decides). ``review_of``:
+    that resolution's own review may start. The plugin decides the conflict; this only reads what it said.
+
+    Merged ends a pause (JSW-92, backlog item 150): once the story machine reads the issue ``merged`` (``repos.sh
+    next``, kept per issue), nothing of it is paused, whatever a resolution of it last recorded."""
+    from .machine import answer_of
     from .resolutions import blocking
 
-    if instance.gate_phase == "conflict":
+    answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
+    if answer is not None and answer.state == "merged":
+        return ""
+    if conflict := machine_conflict(instance):
         why = blocking(instance)
         if why:  # the agent, or the merge screen (JSW-34), is resolving it
-            return f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}; {why}"
-        return (f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}. Let the agent "
+            return f"paused by a merge conflict: {conflict}; {why}"
+        return (f"paused by a merge conflict: {conflict}. Let the agent "
                 "resolve it, or resolve it yourself on the merge screen (or in its worktree: merge the base, resolve, push, "
                 "then Refresh)")
     return blocking(instance, review_of=review_of)
@@ -386,22 +352,10 @@ def live_landing(project, worktree_path: str) -> Landing | None:
 
 
 def refusal(instance: Instance) -> str:
-    """Why the issue can't be queued for a landing now ("" when it can)."""
-    return refusal_detail(instance)[0]
-
-
-def refusal_detail(instance: Instance) -> tuple[str, bool]:
-    """``refusal``'s reason, and whether it is only that ``land --check`` can't tell yet whether the root's new tip is
-    the lander's commit (JSW-102): a landing reads that again for a while (``until_known``), never takes it as moved."""
-    reason = _refusal(instance)
-    return reason, isinstance(reason, _Unsure)
-
-
-class _Unsure(str):
-    """A refusal that is only an unknown ``land --check`` (``refusal_detail``)."""
-
-
-def _refusal(instance: Instance) -> str:
+    """Why the issue can't be queued for a landing now ("" when it can): only what is the app's own (JSW-92). Whether
+    its PRs may merge (an approval covering each head, CI, a conflict, a story's QA hold) is ``repos.sh merge``'s,
+    which reads it in full when the landing runs and refuses with its reason; the app keeps no copy of those rules."""
+    from .machine import answer_of
     from .setup_runs import WORKTREE_KINDS
 
     if instance.retired:  # first: nothing below reads a kept row's (missing) worktree (JSW-26)
@@ -418,109 +372,18 @@ def _refusal(instance: Instance) -> str:
         return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
     if instance.ops.filter(action="wipe", status__in=LIVE).exists():
         return "a wipe of this worktree is under way"
-    if JiraIssue.objects.filter(project=instance.project, parent_key=instance.issue_key).exists():
-        from .stories import is_story
+    from .resolutions import latest as latest_resolution
 
-        if not is_story(instance.project, instance.issue_key):  # a story lands once, from its own worktree (JSW-73)
-            return (f"{instance.issue_key} has sub-tasks but isn't a story: landing a multistep issue from the app "
-                    "isn't designed (a story is a Jira Story whose features are its sub-tasks)")
-    if reason := paused(instance):  # before the verdict: an approval doesn't make a conflicting branch mergeable
-        return reason
-    latest = latest_worktree_run(instance)
-    if merged_by_gate(instance, latest):
+    res = latest_resolution(instance)
+    if res is not None and res.status == "resolving" and res.by == "hand":  # the merge screen writes in the worktree
+        return (f"{res.started_by or 'someone'} is resolving the merge conflict on the merge screen (resolution "
+                f"{res.pk}): the worktree is busy until it is saved or abandoned")
+    if merged_by_gate(instance):  # read merged since the worktree's latest run (by the machine, or the gate)
+        answer = answer_of(instance.project, instance.issue_key)
+        if answer is not None and answer.state == "merged":
+            return f"already merged: repos.sh next reads merged ({(answer.answer or {}).get('reason') or 'no reason given'})"
         return f"already merged: repos.sh gate reads merged ({instance.gate_reason or 'no reason given'})"
-    review = latest_review(instance)
-    if review is None:
-        return "the reviewer hasn't run in this worktree"
-    if review.outcome != "approved":
-        verdict = review.get_outcome_display() if review.outcome else f"no verdict, {review.status}"
-        return f"the reviewer's latest verdict isn't APPROVED ({verdict}, run {review.pk})"
-    # The approval covers the code the reviewer saw: any executor run after it (a refresh, a fix) may have
-    # pushed commits it didn't, whatever that run's outcome.
-    if latest is not None and latest.pk != review.pk:
-        return (f"an executor run since the approval (run {latest.pk}, after reviewer run {review.pk}): "
-                "re-run the reviewer")
-    # Nor does it cover commits pushed without a run (JSW-33): a merge resolved by hand, a push from elsewhere. Its
-    # run kept each repo's branch tip as it ended; a tip that moved since (as last fetched here) is code it never saw.
-    unsure: list[str] = []
-    if moved := moved_since(review, instance, unsure):
-        return (f"the branch moved since the approval (reviewer run {review.pk}): {', '.join(moved)}. Re-run the "
-                "reviewer (a conflict-resolving merge gets the resolution review)")
-    if unsure:
-        return _Unsure(unsure_refusal(unsure))
     return ""
-
-
-UNKNOWN_ADVICE = ("If it stays unknown, check the new tip on GitHub: a lander commit's subject is `<KEY>: land "
-                  "<members>`, and each pointer it moves is the merge commit of the merged member PR its body names (or, "
-                  "in a re-land, the base's own pointer). If it is, GitHub hasn't caught up or a fetch is failing: merge "
-                  "again once `repos.sh land --check --commit <sha>` answers in the worktree. If it isn't, the approval "
-                  "doesn't cover it: re-run the reviewer")
-
-
-def unsure_refusal(unsure: list[str]) -> str:
-    """A root tip past the approval that ``land --check`` can't tell yet is a lander commit (JSW-102): not refused as
-    moved (it may well be covered), nor taken as covered. Asked again shortly, GitHub will have caught up; if it never
-    does, what to look at instead (``UNKNOWN_ADVICE``)."""
-    return (f"can't tell yet whether the root's new tip is the lander's commit on the approved one: {', '.join(unsure)}. "
-            f"Try again in a minute (repos.sh land --check reads unknown until GitHub has caught up with the merge). "
-            f"{UNKNOWN_ADVICE}")
-
-
-def moved_since(review: Run, instance: Instance, unsure: list[str] | None = None) -> list[str]:
-    """The repos whose ``origin/<branch>`` tip, as last fetched in the worktree, isn't the one ``review`` ended on:
-    ``["<repo> <old>→<new>"]``. Empty for a run from before tips were kept, and for a tip that can't be read now (a
-    branch deleted on its origin once its PR merged). A root tip ``land --check`` can't tell about yet goes into
-    ``unsure`` (``"<old>→<new> (<why>)"``) when given; without it, it counts as moved, the safe reading."""
-    if not review.heads or not instance.branch:
-        return []
-    now = branch_heads(instance.worktree_path, instance.branch)
-    moved = []
-    for repo, old in sorted(review.heads.items()):
-        if not now.get(repo) or now[repo] == old:
-            continue
-        if repo == ".":  # the lander's commit on the root (JSW-88) is covered by the review of the commit under it
-            covered, why = head_cover(instance, old, now[repo])
-            if covered:
-                continue
-            if covered is None and unsure is not None:
-                unsure.append(f"{old[:7]}→{now[repo][:7]} ({why})")
-                continue
-        moved.append(f"{'the root' if repo == '.' else repo} {old[:7]}→{now[repo][:7]}")
-    return moved
-
-
-def heads_refusal(review: Run | None, prs: list[dict], instance: Instance | None = None) -> str:
-    """Why ``prs`` (rows with each PR's ``head`` on GitHub, its ``headRefOid``) can't merge on ``review``'s approval
-    (JSW-33): a PR whose head isn't the tip the review ended on, a push the worktree may not have fetched yet. "" when
-    each matches, and for a run from before tips were kept. A head that couldn't be read is unknown, never a match. A
-    root head ``land --check`` can't tell about yet (JSW-102) is said as such: try again, not re-run the reviewer."""
-    if review is None or review.outcome != "approved" or not review.heads:
-        return ""
-    moved, unsure = [], []
-    for row in prs:
-        old, now = review.heads.get(row["repo"]), str(row.get("head") or "")
-        if row["repo"] == "." and instance is not None and old != now and now:
-            covered, why = head_cover(instance, old or "", now)
-            if covered:
-                continue  # the lander's commit on the landing PR (JSW-88): covered by the review of the commit under it
-            if covered is None:
-                unsure.append(f"{row['slug']}#{row['number']} {(old or 'not reviewed')[:12]}→{now[:12]} ({why})")
-                continue
-        if old != now:
-            moved.append(f"{row['slug']}#{row['number']} {(old or 'not reviewed')[:12]}→{(now or 'unreadable')[:12]}")
-    if moved:
-        return (f"the PR moved since the approval (reviewer run {review.pk}): {', '.join(moved)}. Re-run the reviewer "
-                "(a conflict-resolving merge gets the resolution review)")
-    return unsure_refusal(unsure) if unsure else ""
-
-
-def _pr_heads(instance: Instance) -> list[dict]:
-    """The gate's open PRs (the gate has just fetched each repo's branch, and is kept), each with its head on GitHub."""
-    gate = read_gate(instance.worktree_path, instance.branch)
-    remember_gate(instance.pk, gate)
-    return [{**row, "head": _view(instance.project, row["slug"], row["number"])["head"]}
-            for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
 
 
 def note_held(landing_ids: list[int]) -> int:
@@ -531,16 +394,6 @@ def note_held(landing_ids: list[int]) -> int:
 def queue_landing(instance: Instance, *, by: str, policy: dict | None = None) -> Landing:
     """A queued landing of ``instance``'s issue, or :class:`LandingRefused`. ``policy``: an agent's merge by policy,
     what ``core.merge_policy`` checked (JSW-44), kept on the row, named in its event and in a comment on each PR."""
-    moved = ""
-    review = latest_review(instance)
-    if review is not None and review.outcome == "approved" and review.heads and not instance.retired \
-            and instance.branch and os.path.isdir(instance.worktree_path):
-        # Outside the lock (gh and git): the PRs' heads on GitHub, and the gate's fetch, so ``refusal`` below compares
-        # the approval with the branch as it is, not as it was last fetched (JSW-33).
-        try:
-            moved = heads_refusal(review, _pr_heads(instance), instance)
-        except LandingError as exc:
-            raise LandingRefused(f"the PRs' heads can't be read, so the approval can't be checked: {exc}") from None
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         project = instance.project
@@ -548,10 +401,7 @@ def queue_landing(instance: Instance, *, by: str, policy: dict | None = None) ->
         liveness.expire(project.landings.all())  # a lost landing never blocks the next one
         if (live := live_landing(project, instance.worktree_path)) is not None:
             raise LandingRefused(f"a landing of {instance.issue_key} is already {live.status} (landing {live.pk})")
-        if (held := project.landings.filter(worktree_path=instance.worktree_path, status="paused").first()) is not None:
-            raise LandingRefused(f"a landing of {instance.issue_key} is paused on its merge conflict (landing {held.pk}): "
-                                 "it carries on once the resolution review approves")
-        if reason := refusal(instance) or moved:
+        if reason := refusal(instance):
             raise LandingRefused(reason)
         ahead = list(project.landings.filter(status__in=LIVE).order_by("created").values_list("issue_key", flat=True))
         landing = Landing.objects.create(project=project, instance=instance, issue_key=instance.issue_key,
@@ -615,6 +465,7 @@ class _Progress:
 
     def __init__(self, landing: Landing):
         self.landing, self.steps, self.merged = landing, [], []
+        self.rows: list[dict] = []  # every merge call's merged rows (parse_merge's), kept across the CI wait's calls
 
     def step(self, step: str, detail: str, ok: bool = True) -> None:
         self.steps.append({"step": step, "ok": ok, "detail": detail[:500], "at": timezone.now().isoformat()})
@@ -625,269 +476,206 @@ class _Progress:
                 emit("landing.step", self.landing, {"key": self.landing.issue_key, "step": step, "ok": ok})
 
 
-def merge(landing: Landing, row: dict, progress: _Progress, head: str = "") -> None:
-    """Merge the PR of ``row``; with ``head``, only while the PR's head is that commit (the one reviewed, JSW-33).
-
-    ``JSW_LANDING`` is set for this one subprocess (JSW-44): the plugin's ``gh.sh`` refuses ``pr merge`` without it, so
-    only the landing queue merges. A merge by policy (``landing.policy``) merges only while the merge setting still
-    allows it (read again under the row's lock), never into the production branch, and says on the PR who asked and
-    what was checked.
-
-    The plugin's contract: ``contract: gh-merge`` in gh.sh, its cases in
-    ``skills/_shared/contracts/gh-merge.txt`` (``core/tests/test_contracts.py``).
-    """
-    slug, n = row["slug"], row["number"]
-    if landing.policy:
-        from .merge_policy import production_branch, setting_refusal
-
-        if why := setting_refusal(landing.pk):  # the setting, read again under the row's lock: it may have changed
-            progress.step("merge", f"{slug}#{n}: {why}", ok=False)
-            raise LandingError(f"not merged: {why}")
-        if row["base"] == production_branch(landing.project):
-            progress.step("merge", f"{slug}#{n}: its base is {row['base']}", ok=False)
-            raise LandingError(f"not merged: {slug}#{n} targets {row['base']}, and into {row['base']} it is always "
-                               "the human, never a merge by policy")
-    pin = ["--match-head-commit", head] if head else []
-    code, out, err = gh(landing.project, "pr", "merge", str(n), "-R", slug, "--merge", *pin,
-                        env={"JSW_LANDING": str(landing.pk)})
-    if code != 0:
-        progress.step("merge", f"{slug}#{n}: {_said(code, out, err)}", ok=False)
-        raise LandingError(f"gh pr merge {slug}#{n} failed: {_said(code, out, err)}")
-    progress.merged.append(row["url"] or f"{slug}#{n}")
-    progress.step("merge", f"{slug}#{n} merged into {row['base']}")
-    if landing.policy.get("summary"):
-        body = f"{landing.policy['summary']} (landing {landing.pk}, jira-sdlc-web)"
-        code, out, err = gh(landing.project, "pr", "comment", str(n), "-R", slug, "--body", body)
-        # The PR has merged: a comment that couldn't be posted is said, never a failed landing.
-        progress.step("comment", f"{slug}#{n}: {'the record posted' if code == 0 else _said(code, out, err)}",
-                      ok=code == 0)
+def merge_entry(landing: Landing, story: bool) -> UserEntry:
+    """A new entry for one ``repos.sh merge`` call (JSW-92, ``core.entries``): command ``merge`` (``land`` for a
+    story's Land), started by the user's Merge or by policy (``policy``), its landing the row that runs it."""
+    return entries.mint(landing.project, landing.issue_key, "land" if story else "merge",
+                        by=(landing.policy or {}).get("by") or landing.requested_by,
+                        started="policy" if landing.policy else "user", landing=landing)
 
 
-def declared_workflows(project, base: str) -> list[str]:
-    """The workflows the project's root declares a PR into ``base`` must pass, in its committed ``.jst/`` (stories-spec
-    §10, D13): ``JST_CI_REQUIRED`` into the base branch (an issue's or a story's landing PR),
-    ``JST_CI_REQUIRED_FEATURES`` into a story's branch (a feature's), as the plugin's ``mc_ci_for`` reads them. Its
-    items with no repo, or ``.``; the members' (``<repo>:<workflow>``) aren't the landing PR's. Empty: no gate."""
-    key = "JST_CI_REQUIRED_FEATURES" if ISSUE_BRANCH_RE.match(base or "") else "JST_CI_REQUIRED"
-    out = []
-    for item in team_value(project, key).split():
-        repo, sep, name = item.rpartition(":")
-        if not sep or repo == ".":
-            out.append(name)
-    return out
+def is_land(landing: Landing) -> bool:
+    """A story's merge is its Land (the machine's kind)."""
+    from .machine import answer_of
+
+    answer = answer_of(landing.project, landing.issue_key)
+    return answer is not None and answer.kind == "story"
 
 
-def workflow_states(project, slug: str, sha: str, names: list[str]) -> tuple[dict[str, str] | None, str]:
-    """Each declared workflow's state on ``sha``, by its file name or its name: ``green``, ``red``, ``pending`` (running,
-    or no run yet: never "no gate", stories-spec §10), as the plugin's ``mc_ci`` reads it; None and why on a read that
-    failed. The newest run per event counts; ``skipped`` and ``neutral`` pass."""
-    runs, why = _api_json(project, f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100")
-    if runs is None:
-        return None, f"actions runs: {why}"
-    listed = [r for r in runs.get("workflow_runs") or [] if isinstance(r, dict)]
-    states = {}
-    for name in names:
-        mine = [r for r in listed if r.get("name") == name or str(r.get("path") or "").rsplit("/", 1)[-1] == name]
-        newest: dict = {}
-        for run in mine:
-            key = run.get("event")
-            if key not in newest or (run.get("run_number") or 0, run.get("run_attempt") or 0, run.get("id") or 0) > \
-                    (newest[key].get("run_number") or 0, newest[key].get("run_attempt") or 0, newest[key].get("id") or 0):
-                newest[key] = run
-        each = ["pending" if r.get("status") != "completed" else
-                "green" if r.get("conclusion") in ("success", "skipped", "neutral") else "red" for r in newest.values()]
-        states[name] = "red" if "red" in each else "pending" if "pending" in each or not each else "green"
-    return states, ""
+def merge_argv(landing: Landing, story: bool | None = None) -> list[str]:
+    """``repos.sh merge <KEY>``, ``--land`` for a story."""
+    land = ["--land"] if (is_land(landing) if story is None else story) else []
+    return ["bash", str(settings.JSW_REPOS_SH), "merge", landing.issue_key, *land, "--role", settings.JSW_JIRA_ROLE]
 
 
-def landing_ci(landing: Landing, row: dict, progress: _Progress, beat) -> None:
-    """The landing PR's checks on ``row["head"]`` before it merges (JSW-88): the workspace's contracts gate runs there on
-    the pair of member commits the PR records, so the pointers reach the base only once it is green.
+def merge_cwd(landing: Landing) -> str:
+    """Where it runs: the issue's worktree (the lander commits there, as before), else the project's main checkout."""
+    return landing.worktree_path if landing.worktree_path and os.path.isdir(landing.worktree_path) \
+        else landing.project.repo_path
 
-    The workflows the root declares (``JST_CI_REQUIRED``) must each have a run on the head, and pass: one with no run
-    yet is pending (GitHub creates it seconds after the lander's push), never read as no gate (JSW-88 review, finding
-    7). Every other check must not fail. Waits while anything is pending (re-reading every ``JSW_LANDING_CI_POLL_S``,
-    up to ``JSW_LANDING_CI_WAIT_S``, beating meanwhile); a failing check, a declared workflow red, still running or
-    never started past the bound, or checks that can't be read stop the landing unmerged (:class:`LandingError`). With
-    nothing declared and no checks at all, there is no gate, except under a merge by policy "when approved and checks
-    are green" (``merge_policy.ci_refusal``)."""
-    from . import merge_policy
 
-    project, slug, n, head = landing.project, row["slug"], row["number"], row["head"]
-    declared = declared_workflows(project, row.get("base", ""))
-    wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
-    deadline, waiting = time.monotonic() + wait_s, False
-    while True:
-        checks = _checks(project, slug, head)
-        states, why = workflow_states(project, slug, head, declared) if declared else ({}, "")
-        if states is None:
-            progress.step("ci", f"{slug}#{n}: {why}", ok=False)
-            raise LandingError(f"not merged: {slug}#{n}'s declared checks can't be read: {why}")
-        waiting_on = [name for name, state in states.items() if state == "pending"]
-        pending = (checks["counts"] or {}).get("pending", 0)
-        red = [name for name, state in states.items() if state == "red"]
-        if checks["error"] or checks["failing"] or red or not (pending or waiting_on) or time.monotonic() >= deadline:
-            break
-        if not waiting:
-            progress.step("ci", f"{slug}#{n}: waiting on {', '.join(waiting_on) or f'{pending} check(s)'} on {head[:7]}, "
-                                f"up to {max(1, wait_s // 60)} min")
-            waiting = True
-        until = min(time.monotonic() + poll_s, deadline)
-        while (left := until - time.monotonic()) > 0:  # beats meanwhile: liveness loses a row quiet for 45 s
-            if not beat():
-                raise LandingError("the landing ended elsewhere while it waited for the landing PR's checks")
-            time.sleep(min(WAIT_POLL_S, left))
-    # What stopped the wait, in that order: a declared workflow red, another check failing (named at once, never a
-    # timeout on the declared one still running), a declared workflow with no finished run past the bound.
-    why = ""
-    if red:
-        why = f"{slug}#{n}: {', '.join(red)} failed on {head[:7]}"
-    elif checks["failing"] and not checks["error"]:
-        why = merge_policy.ci_refusal(row, {**checks, "counts": {**(checks["counts"] or {}), "pending": 0}})
-    elif waiting_on:
-        why = f"{slug}#{n}: no finished run of {', '.join(waiting_on)} on {head[:7]} after {max(1, wait_s // 60)} min"
-    if why:
-        progress.step("ci", why, ok=False)
-        raise LandingError(f"not merged: {why}")
-    if not declared and not checks["error"] and not checks["total"] and landing.policy.get("policy") != "approved-green":
-        progress.step("ci", f"{slug}#{n}: no checks on {head[:7]}, none declared")
+def comment_policy(landing: Landing, merged: list[dict], progress: _Progress) -> None:
+    """A merge by policy says on each PR it merged who asked and what was checked (JSW-44). The PR has merged: a comment
+    that couldn't be posted is said, never a failed landing."""
+    if not landing.policy.get("summary"):
         return
-    if why := merge_policy.ci_refusal(row, checks):
-        progress.step("ci", why, ok=False)
+    body = f"{landing.policy['summary']} (landing {landing.pk}, jira-sdlc-web)"
+    for row in merged:
+        if row["number"] is None:
+            continue
+        code, out, err = gh(landing.project, "pr", "comment", str(row["number"]), "-R", row["slug"], "--body", body)
+        progress.step("comment", f"{row['slug']}#{row['number']}: "
+                                 f"{'the record posted' if code == 0 else _said(code, out, err)}", ok=code == 0)
+
+
+def _parents(cwd: str, sha: str) -> list[str] | None:
+    """A commit's parents (40 hex each), read in the checkout the landing's merge ran in (its lander made the commit
+    there); None when git can't say."""
+    try:
+        done = safe_git(cwd, "rev-list", "--parents", "-n", "1", f"{sha}^{{commit}}")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    words = done.stdout.split()
+    if done.returncode != 0 or not words or not words[0].startswith(sha.lower()) or \
+            not all(SHA_RE.match(w) for w in words):
+        return None
+    return words[1:]
+
+
+def lander_vouched(cwd: str, head: str, checked: set[str], base: str) -> bool:
+    """Review run 575: the root head this landing's lander made carries no record of its own, and stands in for one
+    only when each of its parents is a head this landing checked before (``checked``, 12 hex) or is already on the base
+    (``origin/<base>``: a root branch with no commits of its own, or the base merged in). A commit pushed under the
+    lander's, or one git can't read, vouches for nothing: the head is then checked as any other (no record: refused)."""
+    parents = _parents(cwd, head)
+    if not parents:
+        return False
+    for parent in parents:
+        if parent[:12] in checked:
+            continue
+        if base in ("", "-") or safe_git(cwd, "merge-base", "--is-ancestor", parent,
+                                         f"refs/remotes/origin/{base}").returncode != 0:
+            return False
+    return True
+
+
+def policy_check(landing: Landing, progress: _Progress, landed: list[str] = (), checked: set[str] | None = None) -> None:
+    """A merge by policy (JSW-44) checks again what is the app's before each merge call runs: the setting, read under
+    the row's lock (the app's confirm reads it once more), and, from the machine read now (complete: an unknown read
+    names only the repos it could read, review run 575), that no open PR targets the production branch or a base a
+    policy doesn't merge into (always the human's), and that each open head carries an approval of an app reviewer run
+    of the issue (``records.app_approval``, review run 573: a head approved outside the app while the landing waited,
+    queued or on CI, is refused). A head this landing's lander made (``landed``, an earlier call's) carries no record
+    of its own: it passes when it stands on what an earlier check passed (``checked``, which this one adds to) or the
+    base (``lander_vouched``)."""
+    from .machine import read_next
+    from .merge_policy import _base_refusal, setting_refusal
+    from .records import app_approval
+
+    checked = set() if checked is None else checked
+    if why := setting_refusal(landing.pk):
+        progress.step("merge", why, ok=False)
         raise LandingError(f"not merged: {why}")
-    progress.step("ci", f"{slug}#{n}: {checks['counts']['pass']} check(s) green on {head[:7]}"
-                        + (f" ({', '.join(declared)} among them)" if declared else ""))
-
-
-def until_known(read, what: str, progress: _Progress, beat):
-    """``read()`` (``(answer, unknown, why)``) again while it is unknown (JSW-102): right after the queue merges the
-    member PRs and lands, GitHub may not have caught up, and ``land --check`` says ``check=unknown`` rather than a
-    verdict. Re-read every ``JSW_LANDING_CHECK_POLL_S`` up to ``JSW_LANDING_CHECK_WAIT_S``, beating meanwhile; an
-    answer ends the wait at once. Its last ``(answer, unknown, why)``: still unknown past the bound."""
-    wait_s, poll_s = max(0, settings.JSW_LANDING_CHECK_WAIT_S), max(0, settings.JSW_LANDING_CHECK_POLL_S)
-    deadline, waiting = time.monotonic() + wait_s, False
-    while True:
-        answer, unknown, why = read()
-        if not unknown or time.monotonic() >= deadline:
-            if waiting:
-                progress.step("check", f"{what}: " + (f"still unknown: {why}" if unknown else "answered"), ok=not unknown)
-            return answer, unknown, why
-        if not waiting:
-            progress.step("check", f"{what} reads unknown ({why}): reading it again, up to {max(1, wait_s // 60)} min")
-            waiting = True
-        until = min(time.monotonic() + poll_s, deadline)
-        while (left := until - time.monotonic()) > 0:  # beats meanwhile: liveness loses a row quiet for 45 s
-            if not beat():
-                raise LandingError("the landing ended elsewhere while it waited for land --check")
-            time.sleep(min(WAIT_POLL_S, left))
-
-
-def lander_wait(instance: Instance, root: dict, approved: str, head: str, progress: _Progress,
-                beat) -> tuple[bool | None, str]:
-    """``head_cover`` for the landing PR's head, read ``until_known``: None past the bound."""
-    def read():
-        covered, why = head_cover(instance, approved, head)
-        return covered, covered is None, why
-
-    covered, _unknown, why = until_known(read, f"{root['slug']}#{root['number']}: land --check on {head[:7]}",
-                                         progress, beat)
-    return covered, why
-
-
-def refusal_waiting(instance: Instance, progress: _Progress, beat) -> str:
-    """``refusal`` inside a landing, an unknown ``land --check`` on the root's new tip read ``until_known`` (JSW-102:
-    a landing queued again right after a lander whose check had not answered yet), never failed on at once."""
-    def read():
-        instance.refresh_from_db()
-        reason, unsure = refusal_detail(instance)
-        return reason, unsure, reason
-
-    reason, _unknown, _why = until_known(read, "the approval's check of the root's tip", progress, beat)
-    return reason
+    row = read_next(landing.project, landing.issue_key, by=f"landing {landing.pk}")
+    if row.error:
+        raise LandingError(f"not merged: repos.sh next can't be read, so the bases aren't known: {row.error}")
+    answer = row.answer or {}
+    if answer.get("state") == "unknown":
+        why = (f"repos.sh next reads unknown ({answer.get('reason') or 'no reason given'}), so not every open head "
+               "is known")
+        progress.step("merge", why, ok=False)
+        raise LandingError(f"not merged: {why}")
+    rows = [{"slug": r["slug"], "number": r["pr"], "base": r["base"], "head": r["head"]}
+            for r in answer.get("repos") or [] if r["state"] == "OPEN" and r["pr"] is not None]
+    if why := _base_refusal(landing.project, landing.issue_key, rows):
+        progress.step("merge", why, ok=False)
+        raise LandingError(f"not merged: {why}")
+    own, cwd = {str(sha)[:12] for sha in landed}, merge_cwd(landing)
+    lander = [r for r in rows if r["head"] and str(r["head"])[:12] in own
+              and lander_vouched(cwd, str(r["head"]), checked, r["base"])]
+    why, _ = app_approval(landing.project, landing.issue_key, [r for r in rows if r not in lander])
+    if why:
+        progress.step("merge", why, ok=False)
+        raise LandingError(f"not merged: {why}")
+    checked.update(str(r["head"])[:12] for r in rows if r["head"])
 
 
 def land(landing: Landing, progress: _Progress, beat) -> dict:
-    """The rounds of the module's table; the last gate read (phase ``merged``)."""
-    # Asked for a while ago, maybe: what held then must hold now (a new verdict, a run in the worktree).
+    """The landing (JSW-92): ``repos.sh merge`` with a new entry per call (``merge_entry``), the same merge, lander and order
+    as the user's ``user.sh merge``: it confirms the landing with the app, reads the issue in full, and merges what an
+    approval covers or refuses with its reason. What is the app's: the queue (one landing at a time per project), the
+    grants (``merge_policy``), and the CI wait: while merge stops on ``ci=pending`` (the field, never its words) it is
+    run again every ``JSW_LANDING_CI_POLL_S``, up to ``JSW_LANDING_CI_WAIT_S``, beating meanwhile. Its answer, once
+    merged, its ``merged`` every call's (``progress.rows``)."""
     instance = Instance.objects.filter(pk=landing.instance_id).select_related("project").first()
     if instance is None:
         raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
-    if reason := paused(instance):  # it waits for the resolution rather than failing (JSW-33)
-        raise LandingPaused(reason)
-    if reason := refusal_waiting(instance, progress, beat):
+    if reason := refusal(instance):  # asked for a while ago, maybe: a run in the worktree since, a wipe
         raise LandingError(f"not merged: {reason}")
-    nothing = ""  # the lander's reason when it last had nothing to land
-    for _ in range(MAX_ROUNDS):
-        gate = read_gate(landing.worktree_path, landing.branch)
-        remember_gate(landing.instance_id, gate)
-        phase, reason = gate["phase"], gate.get("reason", "")
-        progress.step("gate", f"{phase}: {reason}")
-        if phase == "land" and nothing:  # the gate hasn't moved since the lander had nothing to do: say why, stop
-            raise LandingError(f"not landed: repos.sh gate still reads land, but the lander has nothing to land: {nothing}")
-        opens = [row for row in gate["rows"] if row["state"] == "OPEN" and row["number"] is not None]
-        if phase == "merged":
-            return gate
-        if phase == "conflict":  # the base moved under the landing (a hand merge on GitHub, say): nothing more merges
-            raise LandingPaused(f"paused: repos.sh gate reads conflict ({reason}); it carries on once the conflict's "
-                                "resolution is reviewed")
-        if phase == "review":
-            if not opens:
-                raise LandingError(f"repos.sh gate reads {phase}, but no PR is open: {reason}")
-            # The gate has just fetched each branch: what held before it read the refs as last fetched, and a push
-            # since shows only now (JSW-33). Then each merge is pinned to the tip the approval ended on.
-            if why := refusal_waiting(instance, progress, beat):
-                raise LandingError(f"not merged: {why}")
-            approval = latest_review(instance)
-            heads = approval.heads if approval is not None and approval.heads else {}
-            # With member repos, the member PRs merge here; the root's own PR merges last, after the lander (JSW-88).
-            members = [row for row in opens if row["repo"] != "."]
-            for row in members or opens:
-                if heads and row["repo"] not in heads:
-                    raise LandingError(f"not merged: reviewer run {approval.pk} kept no tip for {row['slug']}#"
-                                       f"{row['number']}, so its approval doesn't cover it: re-run the reviewer")
-                merge(landing, row, progress, heads.get(row["repo"], ""))
-        elif phase == "land":
-            answer = run_lander(landing, progress)
-            nothing = answer.get("reason", "") or "no reason given" if answer.get("result") == "nothing" else ""
-        elif phase == "review-landing":
-            root = next((row for row in opens if row["repo"] == "."), None)
-            if root is None:
-                raise LandingError(f"repos.sh gate reads {phase}, but the landing PR isn't open: {reason}")
-            approval = latest_review(instance)
-            approved = (approval.heads or {}).get(".", "") if approval is not None else ""
-            head = _view(landing.project, root["slug"], root["number"])["head"]
-            covered, why = lander_wait(instance, root, approved, head, progress, beat)
-            if covered is None:
-                raise LandingError(f"not merged: whether the landing PR {root['slug']}#{root['number']}'s head "
-                                   f"{head[:12]} is a lander commit on the approved {approved[:12] or 'root'} stayed "
-                                   f"unknown for {max(1, settings.JSW_LANDING_CHECK_WAIT_S // 60)} min "
-                                   f"(repos.sh land --check: {why}). {UNKNOWN_ADVICE}")
-            if not covered:
-                raise LandingError(f"not merged: the landing PR {root['slug']}#{root['number']}'s head {head[:12]} isn't "
-                                   f"the approved {approved[:12] or 'root'} nor a lander commit on it: re-run the reviewer")
-            landing_ci(landing, {**root, "head": head}, progress, beat)
-            merge(landing, root, progress, head)
-        else:
-            raise LandingError(f"repos.sh gate stops the landing ({phase}): {reason}")
-    raise LandingError(f"not landed after {MAX_ROUNDS} rounds of repos.sh gate")
+    wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
+    deadline, waiting, story = time.monotonic() + wait_s, False, is_land(landing)
+    landed: list[str] = []  # the lander's commits this landing's calls made
+    checked: set[str] = set()  # the heads a policy check passed (12 hex): what a lander's commit may stand on
+    while True:
+        if landing.policy:  # before every call: what waited (in the queue, on CI) is checked again
+            policy_check(landing, progress, landed, checked)
+        entry = merge_entry(landing, story)  # one per call: the confirm uses it
+        code, out, err = _run(merge_argv(landing, story), merge_cwd(landing), MERGE_TIMEOUT_S, entries.entry_env(entry))
+        answer = parse_merge(out)
+        progress.rows.extend(answer["merged"])
+        for row in answer["merged"]:
+            progress.merged.append(f"{row['slug']}#{row['number']}")
+            progress.step("merge", f"{row['slug']}#{row['number']} merged ({row['commit']})")
+        if answer["merged"]:
+            comment_policy(landing, answer["merged"], progress)
+        if answer.get("landed"):
+            landed.append(answer["landed"])
+            progress.step("land", f"the lander's commit {answer['landed']}")
+        for notice in answer["notices"]:
+            progress.step("notice", f"{notice['key']} {notice['notice']}")
+        if code == 0 and answer.get("state") == "merged":
+            progress.step("merged", "repos.sh merge reads merged" + (f": {'; '.join(answer['did'])}" if answer["did"] else ""))
+            return {**answer, "merged": list(progress.rows)}  # every call's: the members merged before a CI wait too
+        if code == 0:  # a Land whose refresh asks QA again: nothing more merges now
+            raise LandingError(f"not landed: repos.sh merge stopped at {answer.get('state') or '?'}: "
+                               f"{answer.get('reason') or 'no reason given'}")
+        ci = answer["ci"]
+        if code == 1 and ci is not None and ci["state"] == "pending" and time.monotonic() < deadline:
+            if not waiting:
+                progress.step("ci", f"{ci['slug']}#{ci['number']}: waiting on its CI on {ci['head']}, up to "
+                                    f"{max(1, wait_s // 60)} min")
+                waiting = True
+            until = min(time.monotonic() + poll_s, deadline)
+            while (left := until - time.monotonic()) > 0:  # beats meanwhile: liveness loses a row quiet for 45 s
+                if not beat():
+                    raise LandingError("the landing ended elsewhere while it waited for CI")
+                time.sleep(min(WAIT_POLL_S, left))
+            continue
+        why = answer.get("error") or _said(code, out, err)
+        if ci is not None and ci["state"] == "pending":
+            why = f"{ci['slug']}#{ci['number']}: no finished CI on {ci['head']} after {max(1, wait_s // 60)} min ({why})"
+        progress.step("merge", why, ok=False)
+        raise LandingError(f"not merged: {why}")
 
 
-def base_tips(landing: Landing, gate: dict, progress: _Progress) -> list[dict]:
-    """Each merged PR's base tip, as GitHub has it now.
+def base_tips(landing: Landing, merged: list[dict], progress: _Progress) -> list[dict]:
+    """Each merged PR's base tip, as GitHub has it now. Its base is the machine's last read of the issue (``repos.sh
+    next``'s rows), else the worktree's recorded base, else the project's default.
 
     The plugin's contract: ``contract: gh`` in gh.sh, its cases in ``skills/_shared/contracts/gh.txt``
     (``core/tests/test_contracts.py``).
     """
-    tips = []
-    for row in gate["rows"]:
-        if row["state"] != "MERGED" or not row["base"] or row["base"] == "-":
+    from .machine import answer_of
+
+    answer = answer_of(landing.project, landing.issue_key)
+    bases = {r["slug"]: r["base"] for r in ((answer.answer or {}).get("repos") or [] if answer else [])
+             if r.get("base") not in (None, "", "-")}
+    def fallback() -> str:
+        return (base_of(landing.instance) if landing.instance else "") or team_value(
+            landing.project, "DEFAULT_BASE_BRANCH") or "development"
+
+    tips, seen = [], set()
+    for row in merged:
+        base = bases.get(row["slug"]) or fallback()
+        if (row["slug"], base) in seen:
             continue
-        code, out, err = gh(landing.project, "api", f"repos/{row['slug']}/branches/{row['base']}", "--jq", ".commit.sha")
+        seen.add((row["slug"], base))
+        code, out, err = gh(landing.project, "api", f"repos/{row['slug']}/branches/{base}", "--jq", ".commit.sha")
         sha = out.strip()
         if code == 0 and SHA_RE.match(sha):
-            tips.append({"repo": row["repo"], "slug": row["slug"], "base": row["base"], "sha": sha})
+            tips.append({"repo": row["repo"], "slug": row["slug"], "base": base, "sha": sha})
         else:
-            progress.step("tip", f"{row['slug']} {row['base']}: {_said(code, out, err)}", ok=False)
+            progress.step("tip", f"{row['slug']} {base}: {_said(code, out, err)}", ok=False)
     return tips
 
 
@@ -918,37 +706,49 @@ def run_landing(landing_id: int) -> dict:
     if landing is None:
         return {"landing": landing_id, "skipped": "not queued"}
     beat = liveness.beat(Landing, landing.pk)
-    progress, tips, error, held = _Progress(landing), [], "", False
+    progress, tips, error = _Progress(landing), [], ""
     with worker_proc.beating(beat):
         try:
-            gate = land(landing, progress, beat)
-            tips = base_tips(landing, gate, progress)
-            recheck(landing, progress)
-        except LandingPaused as exc:
-            error, held = str(exc), True
-            progress.step("paused", error, ok=False)
+            land(landing, progress, beat)
         except LandingError as exc:
             error = str(exc)
         except Exception as exc:  # noqa: BLE001 - the row must finish
             error = f"{type(exc).__name__}: {exc}"
+        try:  # what every call merged, a landing that stopped after a merge included: those bases moved
+            tips = base_tips(landing, progress.rows, progress)
+            if progress.rows:
+                read_after(landing)  # before the recheck: the landed issue is merged, it conflicts with nobody
+                recheck(landing, progress)
+        except Exception as exc:  # noqa: BLE001 - the row must finish
+            error = error or f"{type(exc).__name__}: {exc}"
     with transaction.atomic():
         row = Landing.objects.select_for_update().get(pk=landing.pk)
         if row.status != "running":  # core.liveness found it lost meanwhile: kept as it finished it
             return {"landing": row.pk, "status": row.status, "skipped": "ended elsewhere"}
-        row.status = "paused" if held else "failed" if error else "done"
-        row.finished, row.error = (None if held else timezone.now()), error[:2000]
+        row.status = "failed" if error else "done"
+        row.finished, row.error = timezone.now(), error[:2000]
         row.steps, row.merged, row.tips = progress.steps, progress.merged, tips
         row.save()
         summary = {"key": row.issue_key, "status": row.status, "error": row.error, "merged": row.merged}
-        emit("landing.paused" if held else "landing.finished", row, summary)
-    if row.merged:  # a feature landed into its story's branch, or the story into its base: the plan moved (JSW-73)
+        emit("landing.finished", row, summary)
+    if row.merged:  # a feature landed into its story's branch, or the story into its base: the story moved (JSW-73)
         from .stories import moved
 
         try:
             moved(row.project, row.issue_key, by=f"landing {row.pk}")
-        except Exception:  # noqa: BLE001 - the landing has ended; the next sync reads the plan anyway
+        except Exception:  # noqa: BLE001 - the landing has ended; the next sync reads it anyway
             pass
     return {"landing": row.pk, **summary}
+
+
+def read_after(landing: Landing) -> None:
+    """The issue read again once its landing merged (``repos.sh next``): merged is known at once, never a sync later."""
+    from .machine import read_next
+
+    try:
+        read_next(landing.project, landing.issue_key, by=f"landing {landing.pk}")
+    except Exception:  # noqa: BLE001 - the landing has merged; the next sync reads it anyway
+        pass
 
 
 # --- before merging: what the gate will check ---------------------------------------------------
@@ -985,10 +785,17 @@ def _ci_rows(project, slug: str, sha: str) -> tuple[list[dict] | None, str]:
     if runs is None:
         return None, f"actions runs: {why}"
     latest: dict = {}
+
+    def order(run: dict) -> tuple:
+        return run.get("run_number") or 0, run.get("run_attempt") or 0, run["id"]
+
     for run in runs.get("workflow_runs") or []:
         if isinstance(run, dict) and isinstance(run.get("id"), int):
-            key = run.get("workflow_id") or run.get("name")
-            if key not in latest or run["id"] > latest[key]["id"]:
+            # Per workflow and event (item 162, as the plugin's mc_ci reads it): a workflow that runs on both push and
+            # pull_request for one commit has two runs that count, and a failing one is never hidden by a passing one.
+            # Newest by run number, then attempt: a re-run (same id, run_attempt up) is that run, pending again.
+            key = (run.get("workflow_id") or run.get("name"), run.get("event") or "")
+            if key not in latest or order(run) > order(latest[key]):
                 latest[key] = run  # a re-trigger is a new run: the older one no longer counts, as on GitHub
     rows = []
     for run in sorted(latest.values(), key=lambda r: r["id"]):
@@ -1051,37 +858,43 @@ def _view(project, slug: str, n: int) -> dict:
     }
 
 
+MERGEABLE = {"approved", "merging", "landing"}
+
+
+def machine_refusal(answer: dict) -> str:
+    """Why the machine's answer (``repos.sh next``) doesn't merge now ("" when it does): its state, and its reason."""
+    state = answer.get("state", "")
+    if state in MERGEABLE or (state == "merged"):
+        return ""
+    return f"repos.sh next reads {state or 'nothing'}: {answer.get('reason') or answer.get('error') or 'no reason given'}"
+
+
 def merge_check(instance: Instance) -> dict:
-    """What the row shows before a merge: the verdict, then each open PR's checks, sensitive paths and size."""
+    """What the row shows before a merge (read on request): the machine's answer, read now (``repos.sh next``, JSW-92),
+    then each open PR's checks, sensitive paths and size. Shown, never enforced here: ``repos.sh merge`` decides."""
+    from .machine import read_next
     from .setup_runs import payload
 
-    review_run = latest_review(instance)
-    answer = {"refusal": "", "review": payload(review_run), "phase": "", "reason": "", "prs": [], "error": ""}
-    if instance.retired:  # never repos.sh gate in a worktree that is gone (JSW-26)
+    answer = {"refusal": "", "review": payload(latest_review(instance)), "phase": "", "reason": "", "prs": [], "error": ""}
+    if instance.retired:  # never a read in a worktree that is gone (JSW-26)
         answer["refusal"] = answer["error"] = instance.retired_refusal
         return answer
-    if not instance.branch or not os.path.isdir(instance.worktree_path):
+    if not instance.issue_key or not instance.branch or not os.path.isdir(instance.worktree_path):
         answer["refusal"], answer["error"] = refusal(instance), "its worktree is gone"
         return answer
-    try:
-        gate = read_gate(instance.worktree_path, instance.branch)
-    except LandingError as exc:
-        answer["refusal"], answer["error"] = refusal(instance), str(exc)
-        return answer
-    # Kept (JSW-25): a ``merged`` here is how the app learns the issue merged outside it, and the refusal says so.
-    remember_gate(instance.pk, gate)
-    instance.refresh_from_db(fields=["gate_phase", "gate_reason", "gate_read_at"])
-    answer["refusal"] = refusal(instance)
-    answer["phase"], answer["reason"] = gate["phase"], gate.get("reason", "")
-    for row in gate["rows"]:
-        if row["state"] != "OPEN" or row["number"] is None:
+    row = read_next(instance.project, instance.issue_key, by="merge check")
+    read = row.answer or {}
+    answer["refusal"] = refusal(instance) or (row.error and f"repos.sh next can't be read: {row.error}") \
+        or machine_refusal(read)
+    answer["phase"], answer["reason"], answer["error"] = read.get("state", ""), read.get("reason", ""), row.error
+    project = instance.project
+    for repo in read.get("repos") or []:
+        if repo["state"] != "OPEN" or repo["pr"] is None:
             continue
-        project = instance.project
-        view = _view(project, row["slug"], row["number"])  # its head commit is what CI ran on
-        answer["prs"].append({"repo": row["repo"], "slug": row["slug"], "number": row["number"], "url": row["url"],
-                              "base": row["base"], "checks": _checks(project, row["slug"], view["head"]), **view})
-    if not answer["refusal"]:  # the PRs' heads on GitHub, past the worktree's fetch (JSW-33)
-        answer["refusal"] = heads_refusal(review_run, answer["prs"], instance)
+        view = _view(project, repo["slug"], repo["pr"])  # its head commit is what CI ran on
+        answer["prs"].append({"repo": repo["repo"], "slug": repo["slug"], "number": repo["pr"], "base": repo["base"],
+                              "url": f"https://github.com/{repo['slug']}/pull/{repo['pr']}", "review": repo["review"],
+                              "ci": repo["ci"], "checks": _checks(project, repo["slug"], view["head"]), **view})
     return answer
 
 
@@ -1239,7 +1052,7 @@ def behind(instance: Instance, tips: dict[str, dict] | None = None, landed: set[
         return []
     landed = landed if landed is not None else set(
         project.landings.filter(status="done").values_list("issue_key", flat=True))
-    if instance.issue_key in landed or (instance.gate_phase == "merged" and merged_by_gate(instance)):
+    if instance.issue_key in landed or merged_by_gate(instance):
         return []
     tips = tips if tips is not None else latest_tips(project)
     key = _behind_key(instance, tips)

@@ -17,7 +17,9 @@ for one worktree and so lifts a pause the gate no longer reads. A worktree a liv
 **What shows** (``summary``): ``paused`` with the gate's reason and the base rows that conflict, and the pairwise
 warnings: another live issue's branch this one conflicts with, by its key ("conflicts with JSW-29 in ``stack``"). A
 pairwise conflict is never a pause: neither base has moved yet (P9). Each worktree is read against all the others, so
-the warning shows on both issues.
+the warning shows on both issues. **Only single issues are compared** (JSW-92, the plugin's ``stories-spec.md`` D10): a
+story's features get no early warning from each other, the machine refreshes each open sibling after each landing
+instead; which issues are features or stories is the machine's (``core.machine``), never read here from Jira.
 """
 
 from __future__ import annotations
@@ -26,9 +28,9 @@ import os
 
 from django.utils import timezone
 
-from . import instance_guard
+from . import instance_guard, machine
 from .instances import issue_key_of
-from .landing import (GATE_TIMEOUT_S, LIVE, LandingError, LandingRefused, _run, _said, merged_by_gate, read_gate,
+from .landing import (GATE_TIMEOUT_S, LIVE, LandingError, LandingRefused, _run, _said, machine_conflict, merged_by_gate, read_gate,
                       remember_gate)
 from .models import Instance
 
@@ -112,7 +114,8 @@ def check_instance(instance: Instance, others: list[Instance], *, gate: bool | N
                                                    merge_checked_at=timezone.now())
     instance.merge_conflicts, instance.merge_error = rows or [], error
     conflicting = any(row["base"] and row["result"] == "conflict" for row in rows or [])
-    read = gate if gate is not None else (conflicting or instance.gate_phase == "conflict")
+    read = gate if gate is not None else (conflicting or instance.gate_phase == "conflict"
+                                          or bool(machine_conflict(instance)))
     phase = ""
     if read and not instance.project.landings.filter(worktree_path=instance.worktree_path, status__in=LIVE).exists():
         try:
@@ -124,6 +127,20 @@ def check_instance(instance: Instance, others: list[Instance], *, gate: bool | N
     return {"rows": rows, "error": error, "gate": phase, "gate_error": ""}
 
 
+def pairwise(project, instances: list[Instance]) -> list[Instance]:
+    """The instances a pairwise check compares: those the machine reads as single issues, or hasn't read yet. A story's
+    feature, or the story itself, is compared with nobody (D10)."""
+    kinds = machine.kinds(project, [i.issue_key for i in instances])
+    return [i for i in instances if kinds.get(i.issue_key, "single") == "single"]
+
+
+def _others(instance: Instance, among: list[Instance]) -> list[Instance]:
+    """What ``instance`` is compared with: the other single issues, or none when it is a story's or a feature."""
+    if instance not in among:
+        return []
+    return [o for o in among if o.pk != instance.pk]
+
+
 def check_project(project, *, skip: set[str] = frozenset()) -> dict:
     """Every live issue worktree of ``project`` (but ``skip``'s paths), each against its base and the others:
     ``{checked, paused, failed}``."""
@@ -133,14 +150,14 @@ def check_project(project, *, skip: set[str] = frozenset()) -> dict:
         if row.merge_conflicts or row.merge_error:
             Instance.objects.filter(pk=row.pk).update(merge_conflicts=[], merge_error="")
     done = {"checked": 0, "paused": 0, "failed": 0}
+    singles = pairwise(project, rows)
     for instance in rows:
         if instance.worktree_path in skip:
             continue
-        found = check_instance(instance, [o for o in rows if o.pk != instance.pk])
+        found = check_instance(instance, _others(instance, singles))
         done["checked"] += 1
         done["failed"] += bool(found["error"] or found["gate_error"])
-        instance.refresh_from_db(fields=["gate_phase"])
-        done["paused"] += instance.gate_phase == "conflict"
+        done["paused"] += bool(machine_conflict(instance))  # the machine's state (JSW-92)
     return done
 
 
@@ -154,7 +171,8 @@ def refresh(instance: Instance) -> Instance:
         raise LandingRefused("its worktree is gone")
     if instance.project.landings.filter(worktree_path=instance.worktree_path, status__in=LIVE).exists():
         raise LandingRefused("a landing of this issue is reading it now")
-    found = check_instance(instance, [o for o in live_instances(instance.project) if o.pk != instance.pk], gate=True)
+    found = check_instance(instance, _others(instance, pairwise(instance.project, live_instances(instance.project))),
+                           gate=True)
     if found["gate_error"]:
         raise LandingRefused(found["gate_error"])
     from .merge_screen import lift_pushed
@@ -172,7 +190,7 @@ def summary(instance: Instance) -> dict:
     from .landing import paused
 
     rows = instance.merge_conflicts or []
-    conflict = instance.gate_phase == "conflict"
+    conflict = bool(machine_conflict(instance))  # the machine's state (JSW-92)
     latest = resolutions.latest(instance) if not instance.retired else None
     grant = grants.resolve(instance.project, resolutions.SCOPE, instance.issue_key) if instance.issue_key else None
     held = "" if conflict or latest is None else paused(instance)

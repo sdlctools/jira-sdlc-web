@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core import landing
-from core.models import ClaudeConversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
+from core.models import ClaudeConversation, Instance, InstanceOp, JiraIssue, Landing, MachineAnswer, Project, Run, RunAsk
 
 
 @pytest.fixture
@@ -115,6 +115,7 @@ def test_the_active_page_groups_what_waits_on_you_first_then_what_runs(project, 
     # APP-2: approved by the reviewer, not merged yet.
     _instance(project, "APP-2", "/w/worktree-APP-2", state="stopped")
     _run(project, "reviewer", "APP-2", outcome="approved")
+    machine_says(project, "APP-2", "approved", "merge", "user")  # the machine's answer: the user merges
     # APP-3: an op running; APP-5: an instance and nothing going.
     three = _instance(project, "APP-3", "/w/worktree-APP-3")
     InstanceOp.objects.create(instance=three, action="start", status="running")
@@ -135,17 +136,47 @@ def test_the_active_page_groups_what_waits_on_you_first_then_what_runs(project, 
     assert rows["APP-2"]["stack"] == {"n": 7, "state": "stopped"} and rows["APP-6"]["stack"] is None
     assert rows["APP-1"]["project"] == {"slug": "app", "name": "App", "jira_key": "APP"}
     assert body["live"] is True
-    # JSW-96: each row's kind, the page its link opens; APP-3 is a story once it is a Story with a sub-task.
+    # JSW-96: each row's kind, the page its link opens; APP-3 is a story once the machine reads it one (JSW-92).
     assert {r["kind"] for r in body["rows"]} == {"issue"}
     JiraIssue.objects.filter(key="APP-3").update(type="Story")
     JiraIssue.objects.create(project=project, key="APP-30", type="Subtask", parent_key="APP-3")
+    assert {r["key"]: r["kind"] for r in _get("/api/v1/active/").json()["rows"]}["APP-3"] == "issue"  # not read yet
+    MachineAnswer.objects.create(project=project, issue_key="APP-3", kind="story")
     assert {r["key"]: r["kind"] for r in _get("/api/v1/active/").json()["rows"]}["APP-3"] == "story"
     assert git_calls == []  # the list reads no git
 
-    # Merged since the approval: no longer waiting.
+    # Merged since the approval (the machine reads it merged): no longer waiting.
     Landing.objects.create(project=project, issue_key="APP-2", worktree_path="/w/worktree-APP-2", branch="b", status="done")
+    machine_says(project, "APP-2", "merged", "-", "-")
     rows = {r["key"]: r for r in _get("/api/v1/active/").json()["rows"]}
     assert rows["APP-2"]["group"] == "rest"
+
+
+def machine_says(project, key, state, action, who):
+    """The machine's kept ``repos.sh next`` answer for ``key`` (JSW-92: what waits on the user is its ``who=user``)."""
+    MachineAnswer.objects.update_or_create(project=project, issue_key=key, defaults={
+        "kind": "single", "state": state, "known": state, "answer": {"state": state, "action": action, "who": who}})
+
+
+@pytest.mark.django_db
+def test_waiting_on_you_approved_is_the_machines_merge_by_the_user_never_the_run_history(project):
+    """Review run 571, finding 6: "Waiting on you: approved" reads the machine's answer (``action=merge``,
+    ``who=user``: approved, or merging the landing PR), never the app's own rule from its runs and landings. An app
+    approval the machine doesn't read approved (an old one with no record) waits on nobody; an approval recorded
+    outside the app does."""
+    JiraIssue.objects.create(project=project, key="APP-24", status="In Review")
+    _instance(project, "APP-24", "/w/worktree-APP-24", state="stopped")
+    _run(project, "reviewer", "APP-24", outcome="approved")
+    machine_says(project, "APP-24", "in-review", "review", "model")  # no jsw/review record on its head
+    assert _get("/api/v1/issues/APP-24/work/").json()["waiting_on"] == ""
+    Run.objects.filter(issue_key="APP-24").delete()
+    machine_says(project, "APP-24", "approved", "merge", "user")  # a session's recorded approval
+    body = _get("/api/v1/issues/APP-24/work/").json()
+    assert (body["live"], body["waiting_on"]) == ("waiting", "approved")
+    machine_says(project, "APP-24", "merging", "merge", "user")
+    assert _get("/api/v1/issues/APP-24/work/").json()["waiting_on"] == "approved"
+    machine_says(project, "APP-24", "unknown", "retry", "-")
+    assert _get("/api/v1/issues/APP-24/work/").json()["waiting_on"] == ""
 
 
 @pytest.mark.django_db
@@ -162,6 +193,7 @@ def test_a_landing_whose_own_review_comes_after_it_ends_the_wait_for_a_merge(pro
     assert own.created > landed.created
     Run.objects.filter(pk=own.pk).update(requested_by=f"landing {landed.pk}")  # the run names its landing
     Landing.objects.filter(pk=landed.pk).update(status="done", finished=timezone.now())
+    machine_says(project, "APP-23", "merged", "-", "-")  # what waits is the machine's answer (JSW-92)
 
     body = _get("/api/v1/issues/APP-23/work/").json()
     assert (body["live"], body["waiting_on"]) == ("", "")
@@ -170,6 +202,7 @@ def test_a_landing_whose_own_review_comes_after_it_ends_the_wait_for_a_merge(pro
 
     # Another approval after that landing (a new review of new work) waits for a merge again.
     _run(project, "reviewer", "APP-23", outcome="approved")
+    machine_says(project, "APP-23", "approved", "merge", "user")
     assert _get("/api/v1/issues/APP-23/work/").json()["waiting_on"] == "approved"
 
 

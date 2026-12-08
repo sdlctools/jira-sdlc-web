@@ -175,6 +175,27 @@ class ProjectSetupActions:
             emit("project.team_config_written", project, {"by": actor_name(request), "created": made})
         return Response(team_config_payload(project))
 
+    @action(detail=True, methods=["get", "put"], url_path="setup/story-qa", authentication_classes=AUTH)
+    def story_qa(self, request, slug=None):
+        """JSW-92: the project's story QA settings, the team file's keys the plugin's story machine reads (``JST_QA``,
+        ``JST_STORY_QA_ON_REFRESH``, ``JST_STORY_QA_ROUNDS``, ``JST_QA_HOLD_TTL``): ``{values, defaults, choices}``, ""
+        for unset (the plugin's default). PUT sets the keys given (staff), "" removes one."""
+        project = self.get_object()
+        if request.method == "PUT":
+            if (refused := _guard(request)) is not None:
+                return refused
+            instance_guard.check(instance_guard.project_refusal(project))
+            body = request.data if isinstance(request.data, dict) else {}
+            try:
+                jst_config.write_story_qa(project.repo_path, body)
+            except jst_config.ConfigError as exc:
+                return _refused(exc)
+            with transaction.atomic():
+                emit("project.team_config_written", project, {"by": actor_name(request), "story_qa": body})
+        return Response({"values": jst_config.read_story_qa(project.repo_path),
+                         "defaults": jst_config.STORY_QA_DEFAULTS,
+                         "choices": {k: list(v) for k, v in jst_config.STORY_QA_KEYS.items() if v is not None}})
+
     @action(detail=True, methods=["post"], url_path="setup/secrets", authentication_classes=AUTH)
     @sensitive_variables("updates")
     def secrets(self, request, slug=None):

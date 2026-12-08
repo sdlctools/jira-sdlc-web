@@ -391,7 +391,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
         raise RunRefused("this is a job's environment: an issue's skill runs in an issue's worktree, not here")
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
-    if kind == "qa" and not any(line.startswith("plan=") for line in (note or "").splitlines()):
+    # a note naming its plan (a story's round: a feature's plan, or its findings, JSW-92) is the QA run's note already
+    if kind == "qa" and not any(line.startswith(("plan=", "findings=")) for line in (note or "").splitlines()):
         from .qa import note_for
 
         note = "\n".join(part for part in (note_for(instance), (note or "").strip()) if part)
