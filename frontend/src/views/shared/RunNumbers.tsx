@@ -15,6 +15,8 @@ import { liveContext, profileText, secondsSince, tokensOf, toolName, type Number
 /** How often a live row reads the clock again ("Read · 20 s ago"); the elapsed time ticks on its own. */
 const LIVE_TICK_MS = 5_000;
 const IDLE_TICK_MS = 60_000;
+/** A live run this close to its deadline (minutes) shows its limit in amber (JSW-114). */
+const LIMIT_WARN_MIN = 10;
 
 /** A dash for what the profilers couldn't measure: titled "not measured", and read so; never 0. */
 function Unmeasured() {
@@ -53,7 +55,8 @@ function Figure({ name, value, title, color, words, testId }: { name: string; va
  * **A run's numbers on its collapsed row** (JSW-58): compact chips on one line that wrap. Live: its profile, the time
  * and its team (JSW-61), the time it has run (ticking), turns, a context meter out of its window (neutral, then amber from the warning, red from the
  * high mark; the exact numbers in its tooltip), the cost so far, its last activity ("Read · 20 s ago", quiet, or
- * waiting on you) and its station. Ended: its outcome, how long it took, turns, tokens in and out with the cache's
+ * waiting on you), its time limit and the time left to its deadline (JSW-114: paused while a card waits, amber near
+ * the end) and its station. Ended: its outcome, how long it took, turns, tokens in and out with the cache's
  * share, its own cost (and a revision's session total), its PRs as links. Queued: its profile and a scheduled resume.
  * What wasn't measured is a dash titled "not measured", never 0.
  */
@@ -90,6 +93,17 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
         value={run.started === null ? null : <DurationText start={new Date(run.started).getTime()} end={null} testId={`${testId}-elapsed-time`} />} />,
       <Figure key="turns" name={t("runNumbers.turns")} value={activity === null ? null : grouped(activity.turns)} testId={`${testId}-turns`} />,
     );
+    if (run.timeLimitMin !== null) {
+      // JSW-114: its limit and the time left to its deadline, which a card's wait moves later (paused meanwhile).
+      const left = run.deadline === null ? null : Math.max(0, Math.floor((new Date(run.deadline).getTime() - now) / 60_000));
+      const value = run.waiting > 0 ? t("runNumbers.limitPaused", { min: run.timeLimitMin })
+        : left === null ? t("runNumbers.limitValue", { min: run.timeLimitMin })
+          : t("runNumbers.limitLeft", { min: run.timeLimitMin, left });
+      figures.push(
+        <Figure key="limit" name={t("runNumbers.limit")} value={value} words color={left !== null && left <= LIMIT_WARN_MIN && run.waiting === 0 ? "warning" : undefined}
+          title={run.deadline === null ? t("runNumbers.limitHelp") : t("runNumbers.limitEnds", { when: when(run.deadline) })} testId={`${testId}-limit`} />,
+      );
+    }
     if (context === null) {
       figures.push(<Figure key="context" name={t("runNumbers.context")} value={null} testId={`${testId}-context`} />);
     } else {
@@ -151,6 +165,9 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
         })} />,
       <Figure key="own" name={t("runNumbers.ownCost")} value={own} words={run.revision} title={t("runNumbers.ownCostHelp")} testId={`${testId}-own`} />,
     );
+    if (run.timeLimitMin !== null) {
+      figures.push(<Figure key="limit" name={t("runNumbers.limit")} value={t("runNumbers.limitValue", { min: run.timeLimitMin })} words title={t("runNumbers.limitHelp")} testId={`${testId}-limit`} />);
+    }
     if (run.prs.length > 0) {
       figures.push(
         <Box key="prs" component="span" sx={{ display: "inline-flex", gap: 0.75, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-prs`}>

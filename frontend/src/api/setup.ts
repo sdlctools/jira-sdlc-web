@@ -236,6 +236,11 @@ export type SetupRun = {
   station?: string;
   /** The PRs its report lists (JSW-42), kept at its end. */
   prs?: RunPr[];
+  /** JSW-114: its time limit in minutes, fixed when it started (its project's for its kind); null before it starts,
+   * and for a run from before. */
+  time_limit_min?: number | null;
+  /** When its limit runs out: as at its start, moved later by the time a card held it (as at its last beat). */
+  deadline?: string | null;
 };
 
 export type ContextLevels = { warn: number; high: number };
