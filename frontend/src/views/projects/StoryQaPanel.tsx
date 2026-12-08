@@ -41,7 +41,7 @@ function StoryQaForm({ slug, staff, initial, testId }: Props & { initial: StoryQ
     setBusy(true);
     setRefused(null);
     setStoryQa(slug, Object.fromEntries(KEYS.filter((k) => values[k] !== saved.values[k]).map((k) => [k, values[k]])))
-      .then((next) => { setSaved(next); setValues(next.values); snackbar.show(t("storyQa.saved")); },
+      .then((next) => { setSaved(next); setValues(next.values); snackbar.show({ message: t("storyQa.saved"), severity: "success", testId: `${testId}-saved` }); },
         (cause: unknown) => setRefused(refusalText(cause)))
       .finally(() => setBusy(false));
   };
