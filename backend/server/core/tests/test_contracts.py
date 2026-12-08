@@ -131,6 +131,11 @@ STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile
 STATUSCHECK_CI = {"ci-required": ("OK", "INFO"), "ci-required-missing": ("WARN", "WARN")}
 # JSW-90: story QA's settings row (JST_QA, JST_STORY_QA_ON_REFRESH, JST_STORY_QA_ROUNDS), INFO or WARN, never FAIL
 STATUSCHECK_QA = {"qa-defaults": "INFO", "qa-set": "INFO", "qa-invalid": "WARN"}
+# The user's commands' ask rule row (JSW-91): user_ask, OK or WARN, never FAIL.
+STATUSCHECK_ASK = {"ask-missing": "WARN", "ask-present": "OK", "ask-unreadable": "WARN"}
+# user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
+USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
+                 "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
 GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "review-status", "api-error"}
 # repos-plan (JSW-72): the story's state, then each feature's, in the order plan prints them; error= cases by exit code.
 PLAN = {
@@ -184,7 +189,7 @@ EXPECTED = {
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "repos-plan": set(PLAN),
     "repos-next": set(NEXT), "repos-story": set(STORY),
     "jira-links": set(LINKS), "instance": set(INSTANCE),
-    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA), "gh": GH,
+    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake", "mine"},
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss"},
@@ -202,6 +207,7 @@ EXPECTED = {
     "lead-start": {"start", "start-first", "handover-late"},
     "stack-verbs": {"urls", "step-failed"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
+    "user-commands": set(USER_COMMANDS),
 }
 
 
@@ -379,6 +385,16 @@ def test_repos_resolutions_are_the_reviewers():
     assert all(c.code == 0 for c in found.values())
 
 
+def test_user_commands_are_the_users():
+    """user.sh (JSW-91, stories-spec §11): the user's merge, Land and story decisions. The app never runs or parses it:
+    inside an app run it refuses (``merge-in-app-run``), and the app's own landing queue and buttons are the route."""
+    header, found = load("user-commands")
+    assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
+    for name, code in USER_COMMANDS.items():
+        assert found[name].code == code, name
+    assert found["merge-in-app-run"].stdout.startswith("error=inside an app run: ")
+
+
 def test_machine_rules_are_not_read_yet():
     """The story machine's declarations (JSW-103; refresh's, JSW-89): nothing outside the plugin reads them yet. Settle still runs its own
     copies (backlog item 192 points it here) and the app's machine (JSW-92) will read them; until then this only holds
@@ -487,6 +503,15 @@ def test_statuscheck_story_qa_row(name):
     assert [r["name"] for r in report["rows"]] == ["story_qa"]
     assert report["rows"][0]["status"] == STATUSCHECK_QA[name] and not report["rows"][0]["remedy"]
     assert "JST_QA=" in report["rows"][0]["detail"] and "JST_STORY_QA_ROUNDS=" in report["rows"][0]["detail"]
+
+
+@pytest.mark.parametrize("name", STATUSCHECK_ASK)
+def test_statuscheck_user_ask_row(name):
+    """The Setup tab reads the user's commands' ask rule row (JSW-91) as any row: ``user_ask``, OK or WARN, no remedy."""
+    report = statuscheck.parse_output(cases("statuscheck")[name].stdout)
+    assert [r["name"] for r in report["rows"]] == ["user_ask"]
+    assert report["rows"][0]["status"] == STATUSCHECK_ASK[name] and not report["rows"][0]["remedy"]
+    assert "Bash(*user.sh*)" in report["rows"][0]["detail"]
 
 
 def _gh_from(*named: str):
