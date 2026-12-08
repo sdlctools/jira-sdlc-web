@@ -9,6 +9,7 @@ from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
 from .credential_views import CredentialProfilesView, CredentialProfileView
 from .epic_views import EpicJiraView, EpicLinksView, EpicView, ProjectEpicsView
+from .landing_views import LandingConfirmView
 from .job_views import (JobAgentsView, JobCancelView, JobKindCheckView, JobKindsView, JobKindView, JobProposeView,
                         JobReportView, JobRetryView, JobReviseView, JobRunPlanView, JobsView, JobTakeOverView,
                         JobResumeView, JobView, JobWipeEnvironmentView, ProjectJobsView)
@@ -46,6 +47,7 @@ urlpatterns = [
     path("issues/<str:key>/work/", IssueWorkView.as_view(), name="issue-work"),
     path("issues/<str:key>/merge/", IssueMergeView.as_view(), name="issue-merge"),
     path("issues/<str:key>/timeline/", IssueTimelineView.as_view(), name="issue-timeline"),
+    path("landings/<int:landing_id>/confirm/", LandingConfirmView.as_view(), name="landing-confirm"),  # JSW-92
     path("stories/<str:key>/", StoryView.as_view(), name="story"),  # JSW-73
     path("stories/<str:key>/read/", StoryReadView.as_view(), name="story-read"),
     path("stories/<str:key>/edges/", StoryEdgesView.as_view(), name="story-edges"),

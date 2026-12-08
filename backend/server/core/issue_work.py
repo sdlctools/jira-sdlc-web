@@ -38,7 +38,7 @@ from .conflicts import summary as conflict_summary
 from .landing import landing_payload
 from .landing import paused as landing_paused
 from .qa import issue_state as qa_state
-from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
+from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, MachineAnswer, Project, Run, RunAsk
 from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
 from .setup_runs import CHANGE_KINDS, LIVE, WORKTREE_KINDS, payload
 
@@ -111,7 +111,10 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
                 and not project.landings.filter(issue_key=key, status="done")
                 .filter(Q(created__gt=latest.created) | Q(pk=int(own.group(1)) if own else None)).exists()
                 and not Instance.objects.filter(pk__in=instance_ids, gate_phase="merged",
-                                                gate_read_at__gt=latest.created).exists())
+                                                gate_read_at__gt=latest.created).exists()
+                # the story machine's read (JSW-92): merged since that approval
+                and not MachineAnswer.objects.filter(project=project, issue_key=key, state="merged",
+                                                     read_at__gt=latest.created).exists())
     # Paused by a merge conflict (JSW-32): the gate's ``conflict`` waits on a human, before any approval does; so does
     # a resolution whose review didn't approve (JSW-33, ``landing.paused``).
     paused = any(landing_paused(i) for i in Instance.objects.filter(pk__in=instance_ids)

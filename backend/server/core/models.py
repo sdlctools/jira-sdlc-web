@@ -1089,6 +1089,9 @@ class Landing(models.Model):
                                 help_text="the paused landing this one carries on, after a conflict's resolution")
     policy = models.JSONField(default=dict, blank=True,
                               help_text="merge by policy (JSW-44): the agent that asked, the setting and what was checked")
+    secret = models.CharField(max_length=64, blank=True,
+                              help_text="JSW-92: set while it runs, handed to its repos.sh merge alone (JSW_LANDING_SECRET); "
+                                        "the plugin's landing check sends it back (core.landing.confirm). Never shown")
 
     class Meta:
         ordering = ["project", "-created"]

@@ -12,7 +12,7 @@ waiting resumes. Each attempt is a ``Resolution`` row:
 | the resolver run ends (``run_ended``) | its marker (``CONFLICT RESOLVED …`` / ``CONFLICT NOT RESOLVED: …``) and the gate read again: resolved and no longer ``conflict`` → its review is queued; anything else fails it | ``reviewing`` / ``failed`` |
 | the gate stops reading ``conflict`` with no resolver running (``gate_moved``: a merge pushed by hand) | the resolution review is queued | ``reviewing`` |
 | "Resolve it myself" opens the three-way merge screen (JSW-34, ``core.merge_screen``) | a ``hand`` resolution with its ``screen``, ``resolving`` while the user works; its save pushes the merge, and the gate's lift (``gate_moved``) queues its review. Abandoned, the card asks again | ``resolving`` → ``reviewing`` / ``abandoned`` |
-| the resolution review ends | APPROVED → the flow resumes: a landing paused on the conflict is queued again (``resume``), and Merge comes back; anything else fails it | ``approved`` / ``failed`` |
+| the resolution review ends | APPROVED → recorded, and Merge comes back (no landing waits on it: a landing never pauses, JSW-92; ``repos.sh merge`` reads the resolved branch); anything else fails it | ``approved`` / ``failed`` |
 
 **Still paused** (``blocking``, read by ``landing.paused``): while a resolution is ``resolving`` or ``reviewing``, and
 after one ``failed`` while the gate no longer reads ``conflict`` (its review wasn't APPROVED: fix it, then "Review the
@@ -34,7 +34,7 @@ from django.utils import timezone
 
 from . import grants, instance_guard
 from .events import emit
-from .models import Instance, Landing, Resolution, Run
+from .models import Instance, Resolution, Run
 
 log = logging.getLogger(__name__)
 
@@ -305,8 +305,9 @@ def _review_ended(res: Resolution, run: Run) -> None:
     if run.outcome == "limit_stopped":  # an interruption, not a verdict (JSW-47): its resume reviews on
         return
     if run.outcome == "approved":
-        if (row := _finish(res, "approved")) is not None:  # only the run that approved it resumes the landings
-            resume(row)
+        # Recorded only (JSW-92): no landing waits on it any more. Merge (or the agent's merge by policy) is asked again,
+        # and repos.sh merge reads the resolved branch in full.
+        _finish(res, "approved")
     else:
         said = run.marker or run.error or f"it ended {run.status} without a verdict"
         _finish(res, "failed", f"the resolution review (run {run.pk}) didn't approve: {said}")
@@ -378,37 +379,6 @@ def review_again(instance: Instance, *, by: str) -> Resolution:
 
 
 # --- the resume -------------------------------------------------------------------------------------
-
-
-def resume(res: Resolution) -> list[Landing]:
-    """The resolution review approved: each landing of the worktree paused on the conflict is queued again, as a new
-    landing (Dagster runs each landing once) that ``resumes`` it. A Merge that wasn't pressed yet simply comes back.
-    A merge by policy (JSW-44) is cancelled instead: what it checked was the head before the resolution."""
-    queued = []
-    for pk in Landing.objects.filter(project=res.project, worktree_path=res.worktree_path, status="paused") \
-            .values_list("pk", flat=True):
-        with transaction.atomic():
-            old = Landing.objects.select_for_update().get(pk=pk)
-            if old.status != "paused":
-                continue
-            if old.policy:  # its checks were of the head before the resolution: the agent asks again (JSW-44)
-                old.status, old.finished = "cancelled", timezone.now()
-                old.error = (f"{old.error}\nnot carried on after resolution {res.pk}: a merge by policy checked the "
-                             "head before it, so ask again (POST issues/<KEY>/merge)").strip()[:2000]
-                old.save(update_fields=["status", "finished", "error"])
-                emit("landing.cancelled", old, {"key": old.issue_key, "by": "resolution", "resolution": res.pk})
-                continue
-            new = Landing.objects.create(
-                project=old.project, instance=old.instance, issue_key=old.issue_key, worktree_path=old.worktree_path,
-                branch=old.branch, requested_by=old.requested_by, resumes=old,
-                steps=[{"step": "resume", "ok": True, "at": timezone.now().isoformat(),
-                        "detail": f"carries on landing {old.pk} after resolution {res.pk} was approved"}])
-            old.status, old.finished = "resumed", timezone.now()
-            old.save(update_fields=["status", "finished"])
-            emit("landing.resumed", old, {"key": old.issue_key, "by": new.pk, "resolution": res.pk})
-            emit("landing.queued", new, {"key": new.issue_key, "by": new.requested_by, "resumes": old.pk})
-        queued.append(new)
-    return queued
 
 
 # --- reading ----------------------------------------------------------------------------------------
