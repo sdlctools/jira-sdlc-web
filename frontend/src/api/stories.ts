@@ -104,6 +104,8 @@ export type Story = {
   /** JSW-115: the features with no QA plan in the story's round, which its QA doesn't test, and why; `owed`: the
    *  executor said `QA: owed` (it holds the story under "QA required"). */
   qa_untested: { feature: string; why: string; owed: boolean }[];
+  /** JSW-92: the story and features the machine says are ready for Done (merged; Done stays the user's to set). */
+  notices: string[];
   /** `auto`: the project's (or the story's) start-features grant starts ready features; `button`: the user's Start. */
   start_policy: "auto" | "button";
   reading: StoryAction | null;

@@ -808,6 +808,9 @@ def story_payload(project: Project, key: str) -> dict | None:
         "qa_plans": [{"feature": p["plan"], "plan": "" if p["plan"] == "findings" or own is None
                       else plan_path(own, p["plan"]), "result": p["result"]} for p in plan.get("plans") or []],
         "qa_result": plan.get("qa_result", ""),
+        # JSW-92: what the machine says is ready for Done (repos.sh next's notice, kept per issue): the story and its
+        # features merged, Done still the user's to set (D9: nothing moves it there).
+        "notices": ready_for_done(project, [key, *(r["key"] for r in rows)]),
         # JSW-115: the features the story's QA doesn't test (no plan in its worktree), and why.
         "qa_untested": qa_untested(own) if own is not None else [],
         "start_policy": "auto" if found is not None and found.allow else "button",
@@ -816,6 +819,15 @@ def story_payload(project: Project, key: str) -> dict | None:
         "actions": [action_payload(a) for a in actions[:ACTIONS_SHOWN]],
         "request": _request(project, key),
     }
+
+
+def ready_for_done(project: Project, keys: list[str]) -> list[str]:
+    """The keys among ``keys`` whose kept ``repos.sh next`` answer says ``notice=ready-for-done``, in ``keys``' order."""
+    from .models import MachineAnswer
+
+    ready = {row.issue_key for row in MachineAnswer.objects.filter(project=project, issue_key__in=keys)
+             if (row.answer or {}).get("notice") == "ready-for-done"}
+    return [k for k in keys if k in ready]
 
 
 def _request(project: Project, key: str) -> dict | None:

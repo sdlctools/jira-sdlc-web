@@ -38,13 +38,30 @@ const story = (over: Partial<Story> = {}): Story => ({
   features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "ready", "The page", ["JSW-11"]),
     feature("JSW-13", "blocked", "דוקומנטציה", ["JSW-12"])],
   edges: [{ from: "JSW-11", to: "JSW-12" }, { from: "JSW-12", to: "JSW-13" }],
-  instance: null, landing: null, land_refusal: "the story has no worktree yet", qa_plans: [], qa_result: "", qa_untested: [], start_policy: "button",
+  instance: null, landing: null, land_refusal: "the story has no worktree yet", qa_plans: [], qa_result: "", qa_untested: [], notices: [], start_policy: "button",
   reading: null, cutting: null, actions: [],
   request: { id: 4, title: "Stories in the app", status: "planned", project: "jsw", text: "Why: **order** matters." },
   ...over,
 });
 
 describe("StoryMain", () => {
+  it("says which of the story and its features are ready for Done, and only then (JSW-92)", async () => {
+    signIn(false);
+    vi.mocked(api.getStory).mockResolvedValue(story({ notices: ["JSW-10", "JSW-11"] }));
+    renderApp("/stories/JSW-10");
+    const notice = await screen.findByTestId("story-ready-for-done");
+    expect(notice).toHaveTextContent("Ready for Done");
+    expect(notice).toHaveTextContent("JSW-10, JSW-11 merged: move them to Done in Jira");
+  });
+
+  it("shows no ready-for-Done notice when the machine gives none", async () => {
+    signIn(false);
+    vi.mocked(api.getStory).mockResolvedValue(story());
+    renderApp("/stories/JSW-10");
+    await screen.findByRole("heading", { level: 1, name: "Story JSW-10" });
+    expect(screen.queryByTestId("story-ready-for-done")).not.toBeInTheDocument();
+  });
+
   it("shows the story's plan as a graph, each feature's state, its order and the request beside it", async () => {
     signIn(false);
     vi.mocked(api.getStory).mockResolvedValue(story());

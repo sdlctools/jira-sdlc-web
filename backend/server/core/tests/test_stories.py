@@ -965,3 +965,16 @@ def test_a_lost_step_is_finished_by_the_sweep(story, repos):
     action.refresh_from_db()
     assert action.status == "failed" and action.error.startswith(liveness.NEVER_STARTED)
     assert Event.objects.get(type="story_action.finished").payload["lost"] is True
+
+
+@pytest.mark.django_db
+def test_the_story_page_says_what_the_machine_reads_ready_for_done(story):
+    """JSW-92: a ``notice=ready-for-done`` on the kept ``repos.sh next`` answers of the story and its features is said on
+    the page, in the story's order; Done stays the user's (D9)."""
+    from rest_framework.test import APIClient
+
+    MachineAnswer.objects.filter(issue_key=A).update(answer={"notice": "ready-for-done", "state": "merged"})
+    MachineAnswer.objects.filter(issue_key=B).update(answer={"notice": "-", "state": "in-review"})
+    assert APIClient().get(f"/api/v1/stories/{STORY}/").json()["notices"] == [A]
+    MachineAnswer.objects.filter(issue_key=STORY).update(answer={"notice": "ready-for-done", "state": "merged"})
+    assert stories.ready_for_done(story, [STORY, A, B]) == [STORY, A]

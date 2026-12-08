@@ -342,6 +342,8 @@ const en = {
     worktree: "Story worktree",
     qaRuns: "its QA runs",
     qaPlans: "QA plans: {{plans}}",
+    readyForDone: "Ready for Done",
+    readyForDoneHint: "merged: move them to Done in Jira (nothing moves them for you).",
     qaUntested: "Not tested by the story's QA: {{feature}} ({{why}})",
     land: "Land into development",
     steps: "Steps",

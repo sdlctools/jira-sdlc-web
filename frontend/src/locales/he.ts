@@ -333,6 +333,8 @@ const he: typeof en = {
     worktree: "worktree של הסיפור",
     qaRuns: "הרצות ה-QA שלו",
     qaPlans: "תוכניות QA: {{plans}}",
+    readyForDone: "מוכן ל-Done",
+    readyForDoneHint: "מוזגו: העבירו אותם ל-Done ב-Jira (שום דבר לא מעביר אותם בשבילכם).",
     qaUntested: "לא נבדק ב-QA של הסיפור: {{feature}} ({{why}})",
     land: "הנחתה ל-development",
     steps: "צעדים",

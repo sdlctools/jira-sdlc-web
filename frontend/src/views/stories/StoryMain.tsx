@@ -149,6 +149,11 @@ export default function StoryMain() {
         {story.branch !== "" && (
           <Typography variant="body2" data-testid="story-branch">{t("story.branch")} <Box component="code" dir="ltr">{story.branch}</Box></Typography>
         )}
+        {story.notices.length > 0 && (
+          <InlineAlert severity="info" title={t("story.readyForDone")} testId="story-ready-for-done">
+            <span dir="ltr">{story.notices.join(", ")}</span>{" "}{t("story.readyForDoneHint")}
+          </InlineAlert>
+        )}
         {story.plan_error !== "" && (
           <InlineAlert severity="warning" title={t("story.planError")} testId="story-plan-error"><span dir="auto">{story.plan_error}</span></InlineAlert>
         )}
