@@ -10,8 +10,12 @@ The plugin's contracts: ``contract: repos-next`` and ``contract: repos-story`` i
 ``skills/_shared/contracts/repos-next.txt`` and ``repos-story.txt`` (``core/tests/test_contracts.py``).
 
 **The records** (JSW-87, step 3a): a verdict the machine gates on is a GitHub commit status a script posts on the exact
-commit (``jsw/review``: ``repos.sh record review``); the lander's (JSW-88, step 3b) is ``jsw/land`` on its commit. ``parse_record`` is the validity rule both members apply, the
-machine in ``machine/facts.jq`` (``review_of``) and the app in ``core/records.py``; its cases are ``record-review.txt``.
+commit (``jsw/review``: ``repos.sh record review``); the lander's (JSW-88, step 3b) is ``jsw/land`` on its commit; a
+story's QA round (JSW-90, step 3d) is ``jsw/qa`` on each head of the story (``repos.sh record qa``), the user's QA
+override included. ``parse_record`` is the validity rule both members apply, the machine in ``machine/facts.jq``
+(``review_of``, ``qa_of``) and the app in ``core/records.py``; its cases are ``record-review.txt``, ``record-land.txt``
+and ``record-qa.txt``. A story's findings are comments on it, read by their first line (``parse_finding``,
+``story-findings.txt``); ``parse_story`` lists the open ones.
 """
 
 import re
@@ -114,21 +118,38 @@ LAND_CONTEXT = "jsw/land"
 LAND_RE = re.compile(r"^v1 landed · [A-Z][A-Z0-9]*-[0-9]+ · [^ ·]+( [^ ·]+)*$")
 
 
+QA_CONTEXT = "jsw/qa"
+# contract: record-qa — v1 <passed|failed|incomplete> · round <n> · run <app:<id> | session:<id>>[ · kept over a clean
+# refresh of <sha12>], or the user's override: v1 passed · round <n> · override by the user: <reason>
+QA_RE = re.compile(r"^v1 (passed|failed|incomplete) · round [0-9]+ · (?:run (app:[0-9]+|session:[0-9a-f-]{36})"
+                   r"( · kept over a clean refresh of [0-9a-f]{12})?|(override by the user: .+))$")
+QA_STATES = {"passed": "success", "failed": "failure", "incomplete": "error"}
+
+
 def parse_record(status: dict, bot: str) -> str:
     """A record the machine posts, as the validity rules read it (the plugin's stories-spec.md §10): a ``jsw/review``
     commit status (``context``, ``state``, ``description``, ``creator``: the poster's login) reads ``approved``,
     ``changes-requested`` or ``invalid``; a ``jsw/land`` one (JSW-88: the lander's, on its commit) ``landed`` or
-    ``invalid``. ``invalid`` is a look-alike: another context, an unknown version or shape, a state that disagrees with
-    its text, or posted by any account but ``bot`` (the project's PAT account, which every role shares). States are
-    GitHub's, either case.
+    ``invalid``; a ``jsw/qa`` one (JSW-90: a story's QA round) ``passed``, ``failed``, ``incomplete``, ``override`` (the
+    user's "Land without passing QA") or ``invalid``. ``invalid`` is a look-alike: another context, an unknown version or
+    shape, a state that disagrees with its text, or posted by any account but ``bot`` (the project's PAT account, which
+    every role shares). States are GitHub's, either case. A QA record kept over a clean refresh reads as the record it
+    keeps: whether that refresh still verifies is the machine's to say (``repos.sh story``), not this rule's.
 
-    The plugin's contracts: ``contract: record-review`` and ``contract: record-land`` in repos.sh, their cases in
-    ``skills/_shared/contracts/record-review.txt`` and ``record-land.txt`` (``core/tests/test_contracts.py``).
+    The plugin's contracts: ``contract: record-review``, ``contract: record-land`` and ``contract: record-qa`` in
+    repos.sh, their cases in ``skills/_shared/contracts/record-review.txt``, ``record-land.txt`` and ``record-qa.txt``
+    (``core/tests/test_contracts.py``).
     """
     if status.get("context") == LAND_CONTEXT:
         ok = (bot and status.get("creator") == bot and str(status.get("state") or "").lower() == "success"
               and LAND_RE.match(str(status.get("description") or "")))
         return "landed" if ok else "invalid"
+    if status.get("context") == QA_CONTEXT:
+        m = QA_RE.match(str(status.get("description") or ""))
+        if (not bot or status.get("creator") != bot or m is None
+                or str(status.get("state") or "").lower() != QA_STATES[m.group(1)]):
+            return "invalid"
+        return "override" if m.group(4) else m.group(1)
     m = REVIEW_RE.match(str(status.get("description") or ""))
     if (status.get("context") != REVIEW_CONTEXT or not bot or status.get("creator") != bot or m is None
             or str(status.get("state") or "").lower() != RECORD_STATES[m.group(1)]):
@@ -138,9 +159,40 @@ def parse_record(status: dict, bot: str) -> str:
 
 def record_run(description: str) -> tuple[str, str] | None:
     """The run a record names: ``("app", "<run id>")`` (a run the app started) or ``("session", "<session id>")``
-    (headless); None when it names none."""
+    (headless); None when it names none (a QA override names the user, no run)."""
     m = REVIEW_RE.match(description or "")
+    run = m.group(2) if m else None
     if m is None:
+        q = QA_RE.match(description or "")
+        run = q.group(2) if q else None
+    if run is None:
         return None
-    kind, _, ident = m.group(2).partition(":")
+    kind, _, ident = run.partition(":")
     return kind, ident
+
+
+# contract: story-findings — a story comment's first line: a finding, a dismissal of one, or findings taken into a
+# fixes feature
+FINDING_RE = re.compile(r"^Finding: (\S.*)$")
+DISMISSED_RE = re.compile(r"^Finding dismissed: ([0-9]+)(?: · (.+)| (.+))?$")
+TAKEN_RE = re.compile(r"^Findings taken: ([0-9]+(?:,[0-9]+)*) · into ([A-Za-z][A-Za-z0-9]*-[0-9]+)(?: .+)?$")
+
+
+def parse_finding(first: str) -> dict | None:
+    """A story comment's first line, as the plugin's story machine reads it (stories-spec.md §9, JSW-90):
+    ``{"kind": "finding", "text"}`` (a problem a run recorded outside its own feature; the comment's id is the
+    finding's), ``{"kind": "dismissed", "id", "reason"}`` (the user dismissed that finding), ``{"kind": "taken", "ids",
+    "into"}`` (the user's confirm-fixes took them into the fixes feature ``into``), or None: no finding line. A finding
+    is open until a dismissal or a taking names it; ``parse_story``'s ``open_findings`` are the machine's own count.
+
+    The plugin's contract: ``contract: story-findings`` (machine/qa.sh, machine/facts.jq), its cases in
+    ``skills/_shared/contracts/story-findings.txt``.
+    """
+    line = (first or "").strip()
+    if m := FINDING_RE.match(line):
+        return {"kind": "finding", "text": m.group(1)}
+    if m := DISMISSED_RE.match(line):
+        return {"kind": "dismissed", "id": m.group(1), "reason": m.group(2) or m.group(3) or ""}
+    if m := TAKEN_RE.match(line):
+        return {"kind": "taken", "ids": m.group(1).split(","), "into": m.group(2)}
+    return None
