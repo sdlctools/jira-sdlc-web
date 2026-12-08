@@ -518,34 +518,76 @@ def comment_policy(landing: Landing, merged: list[dict], progress: _Progress) ->
                                  f"{'the record posted' if code == 0 else _said(code, out, err)}", ok=code == 0)
 
 
-def policy_check(landing: Landing, progress: _Progress, landed: list[str] = ()) -> None:
+def _parents(cwd: str, sha: str) -> list[str] | None:
+    """A commit's parents (40 hex each), read in the checkout the landing's merge ran in (its lander made the commit
+    there); None when git can't say."""
+    try:
+        done = safe_git(cwd, "rev-list", "--parents", "-n", "1", f"{sha}^{{commit}}")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    words = done.stdout.split()
+    if done.returncode != 0 or not words or not words[0].startswith(sha.lower()) or \
+            not all(SHA_RE.match(w) for w in words):
+        return None
+    return words[1:]
+
+
+def lander_vouched(cwd: str, head: str, checked: set[str], base: str) -> bool:
+    """Review run 575: the root head this landing's lander made carries no record of its own, and stands in for one
+    only when each of its parents is a head this landing checked before (``checked``, 12 hex) or is already on the base
+    (``origin/<base>``: a root branch with no commits of its own, or the base merged in). A commit pushed under the
+    lander's, or one git can't read, vouches for nothing: the head is then checked as any other (no record: refused)."""
+    parents = _parents(cwd, head)
+    if not parents:
+        return False
+    for parent in parents:
+        if parent[:12] in checked:
+            continue
+        if base in ("", "-") or safe_git(cwd, "merge-base", "--is-ancestor", parent,
+                                         f"refs/remotes/origin/{base}").returncode != 0:
+            return False
+    return True
+
+
+def policy_check(landing: Landing, progress: _Progress, landed: list[str] = (), checked: set[str] | None = None) -> None:
     """A merge by policy (JSW-44) checks again what is the app's before each merge call runs: the setting, read under
-    the row's lock (the app's confirm reads it once more), and, from the machine read now, that no open PR targets the
-    production branch or a base a policy doesn't merge into (always the human's), and that each open head carries an
-    approval of an app reviewer run of the issue (``records.app_approval``, review run 573: a head approved outside the
-    app while the landing waited, queued or on CI, is refused). A head this landing's lander made (``landed``, an
-    earlier call's) carries no record of its own: the call that made it merged only what was checked before it."""
+    the row's lock (the app's confirm reads it once more), and, from the machine read now (complete: an unknown read
+    names only the repos it could read, review run 575), that no open PR targets the production branch or a base a
+    policy doesn't merge into (always the human's), and that each open head carries an approval of an app reviewer run
+    of the issue (``records.app_approval``, review run 573: a head approved outside the app while the landing waited,
+    queued or on CI, is refused). A head this landing's lander made (``landed``, an earlier call's) carries no record
+    of its own: it passes when it stands on what an earlier check passed (``checked``, which this one adds to) or the
+    base (``lander_vouched``)."""
     from .machine import read_next
     from .merge_policy import _base_refusal, setting_refusal
     from .records import app_approval
 
+    checked = set() if checked is None else checked
     if why := setting_refusal(landing.pk):
         progress.step("merge", why, ok=False)
         raise LandingError(f"not merged: {why}")
     row = read_next(landing.project, landing.issue_key, by=f"landing {landing.pk}")
     if row.error:
         raise LandingError(f"not merged: repos.sh next can't be read, so the bases aren't known: {row.error}")
+    answer = row.answer or {}
+    if answer.get("state") == "unknown":
+        why = (f"repos.sh next reads unknown ({answer.get('reason') or 'no reason given'}), so not every open head "
+               "is known")
+        progress.step("merge", why, ok=False)
+        raise LandingError(f"not merged: {why}")
     rows = [{"slug": r["slug"], "number": r["pr"], "base": r["base"], "head": r["head"]}
-            for r in (row.answer or {}).get("repos") or [] if r["state"] == "OPEN" and r["pr"] is not None]
+            for r in answer.get("repos") or [] if r["state"] == "OPEN" and r["pr"] is not None]
     if why := _base_refusal(landing.project, landing.issue_key, rows):
         progress.step("merge", why, ok=False)
         raise LandingError(f"not merged: {why}")
-    own = {str(sha)[:12] for sha in landed}
-    why, _ = app_approval(landing.project, landing.issue_key,
-                          [r for r in rows if not (r["head"] and str(r["head"])[:12] in own)])
+    own, cwd = {str(sha)[:12] for sha in landed}, merge_cwd(landing)
+    lander = [r for r in rows if r["head"] and str(r["head"])[:12] in own
+              and lander_vouched(cwd, str(r["head"]), checked, r["base"])]
+    why, _ = app_approval(landing.project, landing.issue_key, [r for r in rows if r not in lander])
     if why:
         progress.step("merge", why, ok=False)
         raise LandingError(f"not merged: {why}")
+    checked.update(str(r["head"])[:12] for r in rows if r["head"])
 
 
 def land(landing: Landing, progress: _Progress, beat) -> dict:
@@ -563,9 +605,10 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
     wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
     deadline, waiting, story = time.monotonic() + wait_s, False, is_land(landing)
     landed: list[str] = []  # the lander's commits this landing's calls made
+    checked: set[str] = set()  # the heads a policy check passed (12 hex): what a lander's commit may stand on
     while True:
         if landing.policy:  # before every call: what waited (in the queue, on CI) is checked again
-            policy_check(landing, progress, landed)
+            policy_check(landing, progress, landed, checked)
         entry = merge_entry(landing, story)  # one per call: the confirm uses it
         code, out, err = _run(merge_argv(landing, story), merge_cwd(landing), MERGE_TIMEOUT_S, entries.entry_env(entry))
         answer = parse_merge(out)

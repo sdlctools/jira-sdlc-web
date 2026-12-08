@@ -698,7 +698,10 @@ none of it: each step of the build changes it here.
   again). The story's cut, `POST stories/<KEY>/cut/`, runs it too (the page has no button for it).
 - **A merge by policy is checked again when it runs** (review run 573): before each `repos.sh merge` call, the setting,
   the bases and each open head's app reviewer record (`records.app_approval`), so a head approved outside the app while
-  the landing waited (queued, or on CI) is refused; a root head the landing's own lander made is the lander's.
+  the landing waited (queued, or on CI) is refused, and so is a read that isn't complete (`unknown`: it names only the
+  repos it could read). A root head the landing's own lander made (`landed=`, which merge prints on the stop for the
+  landing PR's CI too: review run 575) needs no record when each of its parents is a head an earlier check passed or
+  is on the base (`lander_vouched`, read with git in the checkout the merge ran in); one pushed under it is refused.
 - **Features land into the story's branch** through the landing queue as any issue (the gate reads the base from the
   worktree's `parentbranch`; merge by policy already allows a sub-task's parent branch). Landed tips are kept per base,
   so a feature landing in the story's branch doesn't make development's worktrees "behind".

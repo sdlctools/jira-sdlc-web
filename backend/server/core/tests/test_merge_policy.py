@@ -292,10 +292,14 @@ def test_a_policy_landing_checks_the_app_reviewers_record_again_before_each_merg
                                                                                         monkeypatch):
     """Review run 573: the provenance of the approval (an app reviewer run's record on each open head) is checked again
     when the landing runs, before every ``repos.sh merge`` call, never only when it was asked: a head approved outside
-    the app while the landing waited, in the queue or on CI between calls, is refused unmerged. The root head this
-    landing's own lander made (the call's ``landed``) carries no record of its own: it is the lander's."""
+    the app while the landing waited, in the queue or on CI between calls, is refused unmerged. Review run 575: the root
+    head this landing's own lander made carries no record of its own. The call that stops on the landing PR's CI names
+    it (``landed=``, the contract's ``merge-landed-ci-pending``: what the real script prints there), and it is the
+    lander's only when its parents are what this landing checked (or the base): a commit pushed under it isn't."""
     import time
 
+    from core import landing as landing_mod
+    from core.tests.test_contracts import cases
     from core.tests.test_landing import _answers, _merge_calls
 
     _, review, _ = _ready(project, gh)
@@ -309,28 +313,94 @@ def test_a_policy_landing_checks_the_app_reviewers_record_again_before_each_merg
                                     "session:") and "is no reviewer run of the app for DEM-1" in landing.error
     settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 30, 1
     real_sleep = time.sleep
-    for landed, meanwhile, ends, calls in (("e" * 12, SESSION, "failed", 1), ("a" * 12, None, "done", 2)):
+    merge = cases("repos-merge")
+    stopped, landed = merge["merge-ci-pending"], merge["merge-landed-ci-pending"]
+    lander = next(line[7:] for line in landed.stdout.splitlines() if line.startswith("landed="))
+    for case, meanwhile, under, ends, calls in (
+            (stopped, SESSION, None, "failed", 1),  # the same head, approved outside the app meanwhile
+            (landed, None, "f" * 40, "failed", 1),  # the lander's commit on one pushed under it, never checked
+            (landed, None, HEAD, "done", 2)):  # the lander's commit on the head this landing checked
         Landing.objects.all().delete()
-        (gh / "merge-log").unlink(missing_ok=True)
+        for name in ("merge-log", "head-o_app-11"):
+            (gh / name).unlink(missing_ok=True)
         _record(gh, f"app:{review.pk}")
         landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
-        _answers(gh, "DEM-1", (1, f"key=DEM-1\nlanding=1 user\nmerged=web o/web#9 {'d' * 12}\nlanded={landed}\n"
-                                  "ci=pending o/app#11 aaaaaaaaaaaa\nerror=the landing PR's CI is running\n"))
+        _answers(gh, "DEM-1", (case.code, case.stdout))
 
-        def on_ci(seconds, meanwhile=meanwhile):  # while it waits on the root's CI
+        def on_ci(seconds, meanwhile=meanwhile, case=case):  # while it waits on the root's CI
             if meanwhile:
-                _record(gh, meanwhile)  # a new head approved outside the app
-            else:
-                (gh / f"review-{HEAD}.json").unlink(missing_ok=True)  # the lander's own commit: no record on it
+                _record(gh, meanwhile)  # a new approval outside the app
+            if case is landed:
+                (gh / "head-o_app-11").write_text(lander)  # the landing PR's head is the lander's commit now
             real_sleep(seconds)
 
         monkeypatch.setattr(time, "sleep", on_ci)
+        monkeypatch.setattr(landing_mod, "_parents", lambda cwd, sha, under=under: [under] if sha == lander else None)
         run_landing(landing.pk)
         monkeypatch.setattr(time, "sleep", real_sleep)
         landing.refresh_from_db()
         assert (landing.status, len(_merge_calls(gh))) == (ends, calls), landing.error
-        if ends == "failed":
-            assert "is no reviewer run of the app for DEM-1" in landing.error and landing.merged == ["o/web#9"]
+        if case is landed:
+            assert "acme/app#11" in landing.merged and any(s["step"] == "land" and lander in s["detail"]
+                                                           for s in landing.steps)
+        if meanwhile:
+            assert "is no reviewer run of the app for DEM-1" in landing.error
+        elif ends == "failed":
+            assert landing.error.startswith(f"not merged: o/app#11 on {lander} carries no jsw/review approval")
+
+
+@pytest.mark.django_db
+def test_a_policy_landing_refuses_on_an_unknown_read(project, gh):  # noqa: F811
+    """Review run 575: a read of ``repos.sh next`` that wasn't complete (``state=unknown``) names only the repos it could
+    read, so a check on its rows would cover only those: the landing refuses, nothing merged."""
+    from core.tests.test_landing import _merge_calls
+
+    _ready(project, gh)
+    _setting(project, "approved")
+    landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
+    (gh / "next-DEM-1.txt").write_text(
+        "key=DEM-1\nkind=single\nstory=-\nbranch=feature/DEM-1-x\nbase=development\nstate=unknown\naction=-\nwho=-\n"
+        "code=-\nfrom=-\nrefresh=at-gates\nbehind=no\nblocked_by=-\nnotice=-\nreason=GitHub couldn't list web's PRs\n"
+        "repo\tslug\tpr\tstate\tbase\thead\treview\tci\n.\to/app\t11\tOPEN\tdevelopment\taaaaaaaaaaaa\tsuccess\tgreen\n")
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    assert landing.status == "failed" and _merge_calls(gh) == []
+    assert landing.error == ("not merged: repos.sh next reads unknown (GitHub couldn't list web's PRs), so not every "
+                             "open head is known")
+
+
+def test_the_lander_vouches_for_its_commit_only_on_what_was_checked_or_the_base(tmp_path):
+    """Review run 575: the lander's commit stands in for a record only when each parent is a head this landing checked,
+    or already on the base (no root work of its own, the base merged in): never on a commit pushed under it, nor when
+    git can't read it."""
+    from core.landing import lander_vouched
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    git("init", "-q", "-b", "development")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/development", base)
+    tree = git("rev-parse", "HEAD^{tree}")
+
+    def commit(message, *parents):
+        ps = [a for p in parents for a in ("-p", p)]
+        return git("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, *ps, "-m", message)
+
+    checked = commit("checked", base)  # the root's head this landing checked
+    pushed = commit("pushed", checked)  # a push under the lander's
+    on_checked, on_pushed, on_base = commit("land", checked), commit("land", pushed), commit("land", base)
+    two = commit("land two", checked, base)  # the lander merged the base in
+    seen = {checked[:12]}
+    assert lander_vouched(str(tmp_path), on_checked[:12], seen, "development")
+    assert lander_vouched(str(tmp_path), two[:12], seen, "development")
+    assert lander_vouched(str(tmp_path), on_base[:12], set(), "development")  # no root work of its own
+    assert not lander_vouched(str(tmp_path), on_pushed[:12], seen, "development")
+    assert not lander_vouched(str(tmp_path), on_checked[:12], set(), "development")  # its parent never checked
+    assert not lander_vouched(str(tmp_path), "0123456789ab", seen, "development")  # git can't read it
+    assert not lander_vouched(str(tmp_path), on_base[:12], set(), "-")  # no base to read
 
 
 @pytest.mark.django_db

@@ -172,8 +172,9 @@ if sys.argv[1] == "next":  # the machine's read (JSW-92): next-<KEY>.txt, else o
           f"who={act[1]}\ncode=-\nfrom=-\nrefresh=at-gates\nbehind=no\nblocked_by=-\nnotice=-\nreason={why}")
     print("repo\tslug\tpr\tstate\tbase\thead\treview\tci")
     for p, s in zip(prs, states):
-        print("\t".join([p["repo"], p["slug"], str(p["n"]), s, p.get("base", "development"), "a" * 12, "success",
-                         p.get("ci", "-")]))
+        head = os.path.join(d, "head-" + p["slug"].replace("/", "_") + "-" + str(p["n"]))  # a push since (a lander's)
+        print("\t".join([p["repo"], p["slug"], str(p["n"]), s, p.get("base", "development"),
+                         open(head).read().strip() if os.path.exists(head) else "a" * 12, "success", p.get("ci", "-")]))
     sys.exit(0)
 if sys.argv[1] == "merge":  # repos.sh merge through the app's entry (JSW-92: contracts/repos-merge.txt, user-entry.txt)
     key = sys.argv[2]

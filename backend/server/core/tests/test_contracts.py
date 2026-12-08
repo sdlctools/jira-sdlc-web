@@ -153,7 +153,7 @@ LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "a
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
-MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-held": 1}
+MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1}
 # The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
 ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
          "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
@@ -624,7 +624,12 @@ def test_repos_merge(name):
         assert found["merged"] == [{"repo": ".", "slug": "acme/parent", "number": 31, "commit": "89abcdef0123"}]
         assert found["notices"] == [{"key": "XX-5", "notice": "ready-for-done"}] and found["landed"] == ""
         return
-    assert found["merged"] == [] and found["error"]
+    if name == "merge-landed-ci-pending":  # review run 575: stopped on the landing PR's CI, the lander's commit named
+        assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
+        assert found["landed"] == "89abcdef0123" and found["error"]
+        assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 4, "head": "89abcdef0123"}
+        return
+    assert found["merged"] == [] and found["error"] and not found.get("landed")  # no lander ran
     if name == "merge-ci-pending":
         assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 33, "head": "456789abcdef"}
         assert found["entry"] == {"id": 10, "started": "policy"}
