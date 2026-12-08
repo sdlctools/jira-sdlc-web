@@ -42,6 +42,16 @@ if args[0] in ("story", "next"):
     sys.stdout.write(open(path).read())
     code = os.path.join(d, f"{args[0]}-{key}.exit")
     sys.exit(int(open(code).read()) if os.path.exists(code) else 0)
+if args[0] in ("dismiss", "fixes", "record", "release-hold", "relink"):  # the user's commands (JSW-92): the entry's
+    import json                                                               # call, as the app's job makes it
+    with open(os.path.join(d, "command-log"), "a") as log:
+        log.write(json.dumps({"argv": args, "entry": os.environ.get("JSW_ENTRY"),
+                              "secret": os.environ.get("JSW_ENTRY_SECRET"), "url": os.environ.get("JSW_URL"),
+                              "run": os.environ.get("JSW_RUN"), "user_sh": os.environ.get("JSW_USER_SH")}) + "\n")
+    canned = os.path.join(d, "command-out.txt")
+    out = open(canned).read() if os.path.exists(canned) else f"story={args[1]}\ndone=yes\n"
+    sys.stdout.write(f"entry={os.environ.get('JSW_ENTRY')} user\n" + out)
+    sys.exit(1 if "error=" in out else 0)
 if args[0] == "cut":
     key = args[1]
     refuse = os.path.join(d, f"cut-refuse-{key}")
@@ -770,66 +780,7 @@ def test_a_newer_qa_owed_wins_over_an_earlier_rounds_plan_in_the_storys_round(st
 
 
 # --- the edges -----------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.django_db
-def test_an_edge_is_written_to_jira_then_the_read_model_with_its_event_and_a_plan_read(story, repos):
-    _plan(repos, COLLECTING)
-    stories.read_plan(story, STORY)
-    done = stories.edit_edge(story, STORY, feature=C, depends_on=A, add=True, by="s")
-    assert done["added"] is True
-    assert _jira_calls(repos) == [["--role", "assigner", "issue", "link", "add", C, "--blocked-by", A]]
-    assert JiraIssue.objects.get(key=C).blocked_by == [A] and JiraIssue.objects.get(key=A).blocks == [C, B]  # sorted as text
-    event = Event.objects.get(type="story.edge_added")
-    assert event.payload == {"key": STORY, "feature": C, "depends_on": A, "by": "s"} and event.issue_key == STORY
-    assert StoryAction.objects.filter(kind="read", status="queued").count() == 1
-
-    stories.edit_edge(story, STORY, feature=C, depends_on=A, add=False, by="s")
-    assert _jira_calls(repos)[-1] == ["--role", "assigner", "issue", "link", "remove", C, "--blocked-by", A]
-    assert JiraIssue.objects.get(key=C).blocked_by == [] and JiraIssue.objects.get(key=A).blocks == [B]
-    assert Event.objects.filter(type="story.edge_removed").count() == 1
-
-
-@pytest.mark.django_db
-def test_an_edge_that_holds_a_started_or_unread_feature_is_refused_before_jira(story, repos):
-    """A cycle is the machine's to show (its features wait, naming it, JSW-92), so it isn't refused here."""
-    with pytest.raises(stories.StoryRefused, match="isn't read by the story machine yet"):
-        stories.edit_edge(story, STORY, feature=C, depends_on=A, add=True, by="s")
-    _plan(repos, COLLECTING)
-    stories.read_plan(story, STORY)
-    with pytest.raises(stories.StoryRefused, match="depends on DEM-1 already"):
-        stories.edit_edge(story, STORY, feature=B, depends_on=A, add=True, by="s")
-    with pytest.raises(stories.StoryRefused, match="can't depend on itself"):
-        stories.edit_edge(story, STORY, feature=B, depends_on=B, add=True, by="s")
-    with pytest.raises(stories.StoryRefused, match="isn't a feature of DEM-10"):
-        stories.edit_edge(story, STORY, feature=B, depends_on="DEM-3", add=True, by="s")
-    with pytest.raises(stories.StoryRefused, match="doesn't depend on DEM-11"):
-        stories.edit_edge(story, STORY, feature=B, depends_on=C, add=False, by="s")
-    with pytest.raises(stories.StoryRefused, match=r"DEM-1 has started \(in-review\)"):
-        stories.edit_edge(story, STORY, feature=A, depends_on=C, add=True, by="s")
-    assert _jira_calls(repos) == []
-    (repos / "jira-refuse").write_text("jira: HTTP 404 — not found\n")
-    with pytest.raises(stories.StoryRefused, match="HTTP 404"):
-        stories.edit_edge(story, STORY, feature=B, depends_on=A, add=False, by="s")
-    assert JiraIssue.objects.get(key=B).blocked_by == [A]  # Jira refused: the read model didn't move
-
-
-@pytest.mark.django_db
-def test_editing_edges_is_the_users_or_the_leads_never_a_managers(story, repos, staff):  # noqa: F811
-    _plan(repos, COLLECTING)
-    stories.read_plan(story, STORY)
-    url = f"/api/v1/stories/{STORY}/edges/"
-    body = {"feature": C, "depends_on": A, "op": "add"}
-    token, _ = token_for(scopes=("read", "run", "merge"))  # a manager never holds plan (core.agents)
-    r = client(token).post(url, body, format="json")
-    assert r.status_code == 403 and "has no plan scope" in r.json()["error"]
-    lead, _ = lead_for()
-    r = lead.post(url, body, format="json")
-    assert r.status_code == 201, r.json()
-    assert Event.objects.get(type="story.edge_added").payload["by"].startswith("lead-")
-    r = staff.post(url, {**body, "op": "remove"}, format="json")
-    assert r.status_code == 200 and r.json()["story"]["edges"] == [{"from": A, "to": B}]
-    assert staff.post(url, {"feature": C}, format="json").status_code == 400
+# An edge is the user's relink, run by the plugin through the app's confirmed entry (JSW-92): core/tests/test_entries.py.
 
 
 # --- reading -------------------------------------------------------------------------------------------------------

@@ -10,16 +10,15 @@ says to cut with ``repos.sh cut``), never computes any of it from the read model
 | -- | -- |
 | the edges | Jira's "Blocks" links, read by the Jira sync into ``JiraIssue.blocks`` / ``blocked_by`` |
 | the story's answer | ``repos.sh story <KEY>``, kept on the ``Story`` row as last read (``read_plan``, ``machine.read_story``): by the instances' sync (every 15 min, ``machine.read_project``), a ``read`` step (Read again, an edge edited, a run or a landing of the story's ended), never on a page's GET |
-| a step | a ``StoryAction`` (``read``, ``start``, ``cut``), queued here and run by Dagster (``run_action``) |
+| a step | a ``StoryAction`` (``read``, ``start``, ``cut``, and the user's commands), queued here and run by Dagster (``run_action``) |
 
-**Editing an edge** (``edit_edge``, the story page; the ``plan`` scope: the user's, or the lead's): "B depends on A" is
-``jira.sh issue link add <B> --blocked-by <A>`` (``remove`` deletes it), as ``JSW_REVIEW_ROLE`` (the assigner, who
-made the story). Refused: an issue that isn't one of the story's features, a feature depending on itself, an edge that
-exists already (or, to remove, doesn't), a feature the machine hasn't read yet, and a new dependency of a feature
-already started (the machine reads it past ``ready``: its branch was cut from code that lacks what it would wait
-for). A cycle isn't refused here: the machine shows it (its features wait, naming it). Each change is an event
-(``story.edge_added`` / ``story.edge_removed``, with its actor), the read model follows at once, and the story is
-read again.
+**The user's commands** (JSW-92, the user's decision "Same app-confirmed entry"; D12, D16): dismiss a finding (with a
+reason), confirm the failed round's fixes feature, Land without passing QA (the override, with a reason), release a
+landing hold (with a reason), and a dependency added or dropped ("B depends on A": ``relink``) are the plugin's
+(``repos.sh``), never written here. The story page's click (``queue_command``: staff only, never an agent's session or a
+run) queues a step with the command's arguments; its job makes the app's confirmed entry (``core.entries``) and runs
+the command with it, so the plugin confirms the click with the app before it reads anything. What the command says is
+the step's result; the story is read again after it.
 
 **A ready feature starts** (``start``): ``repos.sh cut <FEATURE>`` cuts its branch from the latest story branch and adds
 its worktree, the instances are read, and its executor run is queued in its own instance (its hook assigns it N).
@@ -59,10 +58,9 @@ from .models import Instance, JiraIssue, Project, Run, Story, StoryAction
 
 STORY_TYPE = "story"
 EPIC_TYPE = "epic"
-# A feature a new dependency may still go onto, as the machine reads it: its branch isn't cut yet.
-NOT_STARTED = ("blocked", "ready")
 PLAN_TIMEOUT_S = 240
 CUT_TIMEOUT_S = 300
+COMMAND_TIMEOUT_S = 300
 START_SCOPE = "start-features"
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[0-9]+$")
 ACTIONS_SHOWN = 10
@@ -423,7 +421,9 @@ def run_action(action_id: int) -> dict:
                 run = _start(action, steps)
             elif action.kind == "cut":
                 run = _story_cut(action, steps)
-            if action.kind == "read" or action.kind in ("start", "cut"):
+            elif action.kind in StoryAction.USER_COMMANDS:
+                error = _command(action, steps)
+            if action.kind in ("read", "start", "cut") or action.kind in StoryAction.USER_COMMANDS:
                 story = read_plan(action.project, action.issue_key, by=action.requested_by)
                 answer = story.plan or {}
                 steps.step("read", story.plan_error or f"{answer.get('state', '?')}, next: {answer.get('action', '-')} "
@@ -662,65 +662,123 @@ def story_clearance(instance: Instance, heads: dict) -> str | None:
     return "no QA is recorded on the story's heads yet"
 
 
-# --- the edges -------------------------------------------------------------------------------------------------------
+# --- the user's commands (JSW-92) -----------------------------------------------------------------------------------
 
 
-def _jira_link(project: Project, verb: str, feature: str, depends_on: str) -> None:
-    from .jira_sync import JiraError, run_jira
-
-    try:
-        out = run_jira(project, settings.JSW_REVIEW_ROLE, "issue", "link", verb, feature, "--blocked-by", depends_on)
-    except JiraError as exc:
-        raise StoryRefused(str(exc), status=502) from None
-    if out.returncode != 0:
-        said = next((ln.strip() for ln in (out.stderr or "").splitlines() if ln.strip()), f"exit {out.returncode}")
-        raise StoryRefused(f"jira.sh issue link {verb}: {said[:400]}", status=404 if out.returncode == 4 else 502)
+REASON_MAX = 500
 
 
-def edit_edge(project: Project, key: str, *, feature: str, depends_on: str, add: bool, by: str) -> dict:
-    """``feature`` depends on ``depends_on`` (``add``), or no longer does: written to Jira, then the read model, an
-    event and a plan read. :class:`StoryRefused` says why not (the module's list)."""
+def _reason(args: dict) -> str:
+    reason = str(args.get("reason") or "").strip()
+    if not reason:
+        raise StoryRefused("a reason is required: it is written on the story", status=400)
+    return reason[:REASON_MAX]
+
+
+def _ids(value, name: str) -> list[str]:
+    ids = [str(v).strip() for v in (value or [])] if isinstance(value, list) else []
+    if not isinstance(value, (list, type(None))) or any(not i.isdigit() for i in ids):
+        raise StoryRefused(f"{name} is a list of finding ids (comment ids)", status=400)
+    return ids
+
+
+def command_args(project: Project, key: str, command: str, body: dict) -> tuple[str, dict]:
+    """The command's target and arguments from the page's body, checked for their shape only (what the plugin may do
+    with them is its own): :class:`StoryRefused` (400) says what is missing."""
+    if command == "dismiss":
+        finding = str(body.get("finding") or "").strip()
+        if not finding.isdigit():
+            raise StoryRefused("finding is the finding's id (its comment id)", status=400)
+        return key, {"finding": finding, "reason": _reason(body)}
+    if command in ("override", "release-hold"):
+        return key, {"reason": _reason(body)}
+    if command == "confirm-fixes":
+        args: dict = {"findings": _ids(body.get("findings"), "findings"),
+                      "leave_out": _ids(body.get("leave_out"), "leave_out")}
+        part = body.get("part")
+        if part not in (None, ""):
+            if not str(part).isdigit():
+                raise StoryRefused("part is a number", status=400)
+            args["part"] = str(part)
+        return key, args
+    if command == "relink":
+        feature, depends_on = str(body.get("feature") or "").strip(), str(body.get("depends_on") or "").strip()
+        op = body.get("op", "add")
+        if op not in ("add", "drop", "remove"):
+            raise StoryRefused("op is add or drop", status=400)
+        for k in (feature, depends_on):
+            if not KEY_RE.match(k):
+                raise StoryRefused(f"{k or 'an empty key'} isn't an issue key", status=400)
+        if feature == depends_on:
+            raise StoryRefused(f"{feature} can't depend on itself", status=400)
+        mine = {f.key for f in features(project, key)}
+        for k in (feature, depends_on):
+            if k not in mine:
+                raise StoryRefused(f"{k} isn't a feature of {key}", status=404)
+        return feature, {"depends_on": depends_on, "op": "add" if op == "add" else "drop"}
+    raise StoryRefused(f"command must be one of {', '.join(StoryAction.USER_COMMANDS)}, not {command}", status=400)
+
+
+def command_argv(action: StoryAction) -> list[str]:
+    """The plugin's verb for the step (contracts/user-entry.txt; user-commands.txt names them as user.sh's)."""
+    a, key = action.args or {}, action.issue_key
+    if action.kind == "dismiss":
+        return ["dismiss", key, "--finding", a["finding"], "--reason", a["reason"]]
+    if action.kind == "override":
+        return ["record", "qa", "override", key, "--reason", a["reason"]]
+    if action.kind == "release-hold":
+        return ["release-hold", key, "--reason", a["reason"]]
+    if action.kind == "confirm-fixes":
+        argv = ["fixes", key]
+        if a.get("findings"):
+            argv += ["--findings", ",".join(a["findings"])]
+        if a.get("leave_out"):
+            argv += ["--leave-out", ",".join(a["leave_out"])]
+        if a.get("part"):
+            argv += ["--part", a["part"]]
+        return argv
+    if action.kind == "relink":
+        return ["relink", action.target, f"--{a['op']}", a["depends_on"]]
+    raise ValueError(action.kind)
+
+
+def queue_command(project: Project, key: str, command: str, body: dict, *, by: str) -> tuple[StoryAction, bool]:
+    """The user's click on the story page: a step that runs ``command`` through the app's confirmed entry. The same
+    command with the same arguments, still queued or running, is that one (``created`` False)."""
     instance_guard.check(instance_guard.project_refusal(project))
-    for k in (feature, depends_on):
-        if not KEY_RE.match(k or ""):
-            raise StoryRefused(f"{k or 'an empty key'} isn't an issue key", status=400)
     if not is_story(project, key):
-        raise StoryRefused(f"{key} isn't a story here", status=404)
-    mine = {f.key: f for f in features(project, key)}
-    for k in (feature, depends_on):
-        if k not in mine:
-            raise StoryRefused(f"{k} isn't a feature of {key}", status=404)
-    if feature == depends_on:
-        raise StoryRefused(f"{feature} can't depend on itself", status=400)
-    exists = depends_on in (mine[feature].blocked_by or [])
-    if add:
-        if exists:
-            raise StoryRefused(f"{feature} depends on {depends_on} already")
-        state = feature_state(kept(project, key), feature)
-        if not state:
-            raise StoryRefused(f"{feature} isn't read by the story machine yet: Read again, then add the dependency")
-        if state not in NOT_STARTED:
-            raise StoryRefused(f"{feature} has started ({state}): its branch was cut without {depends_on}'s code, so "
-                               "a new dependency can't hold it any more")
-        # A cycle is the machine's to show (its features wait, "a cycle: remove one of its links"), not refused here.
-    elif not exists:
-        raise StoryRefused(f"{feature} doesn't depend on {depends_on} (as the Jira sync last read it)", status=404)
-    _jira_link(project, "add" if add else "remove", feature, depends_on)
+        raise StoryRefused(not_a_story(key), status=404)
+    target, args = command_args(project, key, command, body)
     with transaction.atomic():
-        rows = {r.key: r for r in JiraIssue.objects.select_for_update().filter(key__in=(feature, depends_on))}
-        a, b = rows[feature], rows[depends_on]
-        if add:
-            a.blocked_by, b.blocks = sorted({*a.blocked_by, depends_on}), sorted({*b.blocks, feature})
-        else:
-            a.blocked_by = [k for k in a.blocked_by if k != depends_on]
-            b.blocks = [k for k in b.blocks if k != feature]
-        a.save(update_fields=["blocked_by"])
-        b.save(update_fields=["blocks"])
-        story_row, _ = Story.objects.get_or_create(project=project, issue_key=key)
-        emit("story.edge_added" if add else "story.edge_removed", story_row,
-             {"key": key, "feature": feature, "depends_on": depends_on, "by": by})
-    read, _ = _queue(project, key, "read", key, by=by)
-    return {"key": key, "feature": feature, "depends_on": depends_on, "added": add, "read": read.pk}
+        Project.objects.select_for_update().filter(pk=project.pk).first()
+        liveness.expire(project.story_actions.filter(issue_key=key))
+        live = project.story_actions.filter(issue_key=key, kind=command, target=target, args=args,
+                                            status__in=liveness.LIVE).first()
+        if live is not None:
+            return live, False
+        action = StoryAction.objects.create(project=project, issue_key=key, kind=command, target=target, args=args,
+                                            requested_by=by[:40])
+        emit("story_action.queued", action, {"key": key, "kind": command, "target": target, "by": by})
+    return action, True
+
+
+def _command(action: StoryAction, steps: _Steps) -> str:
+    """The step's command, through a new entry (``core.entries``): the plugin confirms it with the app first. Its
+    lines are the step's result; an error, the step's."""
+    from . import entries
+    from .landing import _run
+
+    entry = entries.mint(action.project, action.target, action.kind, by=action.requested_by, story_action=action)
+    argv = ["bash", str(settings.JSW_REPOS_SH), *command_argv(action), "--role", settings.JSW_JIRA_ROLE]
+    code, out, err = _run(argv, action.project.repo_path, COMMAND_TIMEOUT_S, entries.entry_env(entry))
+    answer = entries.parse_command(out)
+    detail = " · ".join(f"{k}={v if isinstance(v, str) else ', '.join(v)}" for k, v in answer["lines"].items())
+    if code == 0 and not answer["error"]:
+        steps.step(action.kind, detail or "done")
+        return ""
+    why = answer["error"] or _said(code, out, err)
+    steps.step(action.kind, why, ok=False)
+    return f"{action.kind}: {why}"
 
 
 # --- reading ---------------------------------------------------------------------------------------------------------
@@ -736,7 +794,7 @@ def _run_brief(run: Run | None) -> dict | None:
 def action_payload(action: StoryAction | None) -> dict | None:
     if action is None:
         return None
-    return {"id": action.pk, "kind": action.kind, "target": action.target, "status": action.status,
+    return {"id": action.pk, "kind": action.kind, "target": action.target, "args": action.args, "status": action.status,
             "requested_by": action.requested_by, "created": action.created, "started": action.started,
             "finished": action.finished, "steps": (action.results or {}).get("steps", []), "error": action.error,
             "run": action.run_id}

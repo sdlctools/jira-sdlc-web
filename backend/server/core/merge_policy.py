@@ -21,7 +21,7 @@ an issue's overriding it either way) says whether it may, and under what conditi
 
 Then it queues the landing the Merge button does (``landing.queue_landing``), with what was checked as its ``policy``.
 The landing runs ``repos.sh merge``, which reads it all again in full and merges only what an approval covers; before it
-reads anything it asks the app to confirm the landing (``landing.confirm``), which reads the setting again
+reads anything it asks the app to confirm its entry (``entries.confirm``), which reads the setting again
 (``setting_refusal``): one changed to "You merge" since, or to "approved and green" for a landing checked without CI,
 stops it unmerged. The landing's event and a comment on each PR it merges name the agent and the checks.
 

@@ -153,8 +153,12 @@ LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "a
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
-MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-held": 1, "landing-unknown": 1, "landing-finished": 1,
-         "landing-other-issue": 1, "landing-in-app-run": 1}
+MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-held": 1}
+# The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
+ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
+         "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
+         "merge-wrong-secret": (1, None), "merge-conversation": (1, None), "merge-in-app-run": (1, None),
+         "merge-used": (1, None), "dismiss-used": (1, None)}
 # The story machine (JSW-86): repos.sh next — (kind, state, action, who, exit), error= cases by their exit code.
 NEXT = {
     "single-in-review": ("single", "in-review", "review", "model", 0),
@@ -195,8 +199,8 @@ EXPECTED = {
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing-confirm"},
-    "repos-merge": set(MERGE),
+    "jsw-api": {"handshake", "mine", "entry-confirm"},
+    "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
     "reviewer-verdict": {"note-resolution-review", "note-qa-report", "verdict-line"},
@@ -609,40 +613,61 @@ def test_repos_merge(name):
     assert case.code == MERGE[name]
     found = landing.parse_merge(case.stdout)
     if name == "merge-landing":
-        assert found["landing"] == {"id": 7, "started": "user"} and found["state"] == "merged"
+        assert found["entry"] == {"id": 7, "started": "user"} and found["state"] == "merged"
         assert found["merged"] == [{"repo": ".", "slug": "acme/parent", "number": 31, "commit": "89abcdef0123"}]
         assert found["notices"] == [{"key": "XX-5", "notice": "ready-for-done"}] and found["landed"] == ""
         return
     assert found["merged"] == [] and found["error"]
     if name == "merge-ci-pending":
         assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 33, "head": "456789abcdef"}
-        assert found["landing"] == {"id": 9, "started": "policy"}
+        assert found["entry"] == {"id": 10, "started": "policy"}
     else:
         assert found["ci"] is None
     if name == "merge-held":
         assert "held for XX-40's QA" in found["error"]  # item 250: the story named
 
 
+@pytest.mark.parametrize("name", ENTRY)
+def test_user_entry(name):
+    """A user command through the app's confirmed entry (``core.entries.parse_command``): the entry's line first and
+    the command's own lines when it ran; a refusal's reason, shown as is, and no entry line."""
+    from core import entries
+
+    case = cases("user-entry")[name]
+    code, shows = ENTRY[name]
+    assert case.code == code
+    found = entries.parse_command(case.stdout)
+    if code == 0:
+        assert found["entry"]["started"] == "user" and found["entry"]["id"] and not found["error"]
+        assert found["lines"][shows]
+    else:
+        assert found["entry"] is None and found["error"]
+    if name.startswith("merge"):
+        assert landing.parse_merge(case.stdout)["error"] == found["error"]
+
+
 @pytest.mark.django_db
-def test_jsw_api_landing_confirm(tmp_path, client):
-    """JSW-92: landing check's call is served with the one header it sends, and its answer has the keys merge.sh reads."""
+def test_jsw_api_entry_confirm(tmp_path, client):
+    """JSW-92: entry check's call is served with the one header it sends, and its answer has the keys repos.sh reads."""
     from urllib.parse import urlsplit
 
-    from core.models import Landing, Project
+    from core import entries
+    from core.models import Project, StoryAction
 
-    route, sends, reads = [line for line in cases("jsw-api")["landing-confirm"].stdout.splitlines() if line]
+    route, sends, reads = [line for line in cases("jsw-api")["entry-confirm"].stdout.splitlines() if line]
     method, url = route.split()
     header = sends.removeprefix("sends ")
     project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP")
-    row = Landing.objects.create(project=project, issue_key="APP-5", worktree_path=str(tmp_path), branch="b",
-                                 status="running", secret="s3cret", requested_by="admin")
-    parts = urlsplit(url.replace("<id>", str(row.pk)).replace("<KEY>", "APP-5"))
-    meta = {"HTTP_" + header.upper().replace("-", "_"): "s3cret"}
+    action = StoryAction.objects.create(project=project, issue_key="APP-5", kind="dismiss", target="APP-5",
+                                        status="running", requested_by="admin")
+    row = entries.mint(project, "APP-5", "dismiss", by="admin", story_action=action)
+    parts = urlsplit(url.replace("<id>", str(row.pk)).replace("<KEY>", "APP-5").replace("<command>", "dismiss"))
+    meta = {"HTTP_" + header.upper().replace("-", "_"): row.secret}
     assert method == "GET"
     answer = client.get(parts.path + "?" + parts.query, **meta).json()
     for key in reads.removeprefix("reads ").split():
         assert key.lstrip(".") in answer, key
-    assert (answer["confirmed"], answer["key"], answer["started"]) == (True, "APP-5", "user")
+    assert (answer["confirmed"], answer["key"], answer["command"], answer["started"]) == (True, "APP-5", "dismiss", "user")
 
 
 @pytest.mark.django_db

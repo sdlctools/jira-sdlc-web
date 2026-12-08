@@ -160,9 +160,9 @@ if sys.argv[1] == "next":  # the machine's read (JSW-92): next-<KEY>.txt, else o
         print("\t".join([p["repo"], p["slug"], str(p["n"]), s, p.get("base", "development"), "a" * 12, "success",
                          p.get("ci", "-")]))
     sys.exit(0)
-if sys.argv[1] == "merge":  # repos.sh merge, the landing's entry (JSW-92: contracts/repos-merge.txt)
+if sys.argv[1] == "merge":  # repos.sh merge through the app's entry (JSW-92: contracts/repos-merge.txt, user-entry.txt)
     key = sys.argv[2]
-    names = ("JSW_LANDING", "JSW_LANDING_SECRET", "JSW_URL", "JSW_RUN", "JSW_USER_SH", "JSW_TOKEN", "CLAUDE_CODE_SESSION_ID")
+    names = ("JSW_ENTRY", "JSW_ENTRY_SECRET", "JSW_URL", "JSW_RUN", "JSW_USER_SH", "JSW_TOKEN", "CLAUDE_CODE_SESSION_ID")
     with open(os.path.join(d, "merge-log"), "a") as log:
         log.write(json.dumps({"argv": sys.argv[1:], "env": {k: os.environ.get(k) for k in names}, "cwd": os.getcwd()}) + "\n")
     answers = os.path.join(d, f"merge-{key}.json")  # [{exit, out}]: each call takes the first; none left, it merges
@@ -173,7 +173,7 @@ if sys.argv[1] == "merge":  # repos.sh merge, the landing's entry (JSW-92: contr
         print(first["out"], end="")
         sys.exit(first["exit"])
     prs = json.load(open(os.path.join(d, f"prs-{key}.json")))
-    out = [f"key={key}", f"landing={os.environ.get('JSW_LANDING')} user"]
+    out = [f"entry={os.environ.get('JSW_ENTRY')} user", f"key={key}"]
     for p in sorted(prs, key=lambda p: p["repo"] == "."):  # the members first, the root's last
         if state.get(f"{p['slug']}#{p['n']}") == "OPEN":
             state[f"{p['slug']}#{p['n']}"] = "MERGED"
@@ -316,23 +316,22 @@ def test_a_landing_runs_repos_sh_merge_with_its_own_entry_and_records_what_it_me
     monkeypatch.setenv("JSW_RUN", "77")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "a-conversation")
     monkeypatch.setenv("JSW_USER_SH", "1")
+    from core.models import UserEntry
+
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
     (gh / "tip").write_text("a" * 40)
-    seen = []
-    real = landings._run
-    monkeypatch.setattr(landings, "_run", lambda argv, cwd, timeout, extra_env=None: (
-        seen.append(Landing.objects.get(issue_key="DEM-1").secret) if "merge" in argv else None)
-        or real(argv, cwd, timeout, extra_env))
     landing = _land(one)
     assert landing.status == "done", landing.error
     [call] = _merge_calls(gh)
     assert call["argv"][:2] == ["merge", "DEM-1"] and "--land" not in call["argv"] and call["cwd"] == one.worktree_path
     env = call["env"]
-    assert env["JSW_LANDING"] == str(landing.pk) and env["JSW_LANDING_SECRET"] == seen[0] and len(seen[0]) >= 32
+    [entry] = UserEntry.objects.filter(landing=landing)  # the app's confirmed entry, one per merge call
+    assert (entry.command, entry.issue_key, entry.started, entry.requested_by) == ("merge", "DEM-1", "user", "s")
+    assert env["JSW_ENTRY"] == str(entry.pk) and env["JSW_ENTRY_SECRET"] == entry.secret and len(entry.secret) >= 32
     assert env["JSW_URL"].startswith("http")
     assert (env["JSW_RUN"], env["JSW_USER_SH"], env["JSW_TOKEN"], env["CLAUDE_CODE_SESSION_ID"]) == (None,) * 4
-    assert landing.merged == ["o/app#11"] and landing.secret == ""  # the secret ends with the landing
+    assert landing.merged == ["o/app#11"]
     assert [s["step"] for s in landing.steps] == ["merge", "notice", "merged", "conflicts"]
     assert landing.tips == [{"repo": ".", "slug": "o/app", "base": "development", "sha": "a" * 40}]
     assert [e.type for e in Event.objects.filter(subject_type="Landing")] == [
@@ -446,43 +445,6 @@ def test_merge_needs_only_a_free_worktree_and_the_app_keeps_no_approval_rules(pr
     for gone in ("moved_since", "heads_refusal", "refusal_detail", "LandingPaused", "run_lander", "land_check",
                  "landing_ci", "MAX_ROUNDS"):
         assert not hasattr(landings, gone), gone
-
-
-@pytest.mark.django_db
-def test_the_app_confirms_only_its_own_running_landing_to_the_plugin(project, gh, client, monkeypatch):  # noqa: F811
-    """JSW-92, the user's decision: merge.sh's landing entry asks the app (``GET landings/<id>/confirm/?key=``, jsw.sh
-    landing check) and merges only a landing the app confirms: running, this issue's, the user's Merge or a merge by
-    policy the setting still allows, asked with the landing's secret and by no session or conversation."""
-    from core import merge_policy
-    from core.tests.test_agents import token_for
-
-    one = _row(project, "DEM-1")
-    row = queue_landing(one, by="admin")
-    url = f"/api/v1/landings/{row.pk}/confirm/?key=DEM-1"
-
-    def ask(path=url, secret="s3cret", **headers):
-        return client.get(path, HTTP_X_JSW_LANDING_SECRET=secret, **headers)
-
-    assert ask().status_code == 409 and "secret" in ask().json()["error"]  # queued: no secret yet
-    Landing.objects.filter(pk=row.pk).update(status="running", secret="s3cret")
-    got = ask()
-    assert got.status_code == 200 and got.json() == {"confirmed": True, "landing": row.pk, "key": "DEM-1",
-                                                     "started": "user", "by": "admin"}
-    assert ask(f"/api/v1/landings/{row.pk + 99}/confirm/?key=DEM-1").status_code == 404
-    assert "DEM-1's, not DEM-2's" in ask(url.replace("DEM-1", "DEM-2")).json()["error"]
-    assert ask(secret="guessed").status_code == 409
-    conv = ask(HTTP_X_JSW_CONVERSATION="a-conversation")
-    assert conv.status_code == 409 and "only the landing's own job" in conv.json()["error"]
-    token, _session = token_for("manager")  # an agent's session, even one that may merge by policy: never
-    agent = ask(HTTP_AUTHORIZATION=f"Bearer {token}")
-    assert agent.status_code == 409 and "only the landing's own job" in agent.json()["error"]
-    Landing.objects.filter(pk=row.pk).update(policy={"by": "manager-2", "policy": "approved"})
-    refused = ask()  # the setting, read again now: "You merge" (no grant) refuses the agent's merge
-    assert refused.status_code == 409 and "You merge" in refused.json()["error"]
-    monkeypatch.setattr(merge_policy.grants, "merge_policy", lambda project, key: ("approved", None))
-    assert ask().json()["started"] == "policy"
-    Landing.objects.filter(pk=row.pk).update(status="done")
-    assert "is done, not running" in ask().json()["error"]
 
 
 @pytest.mark.django_db

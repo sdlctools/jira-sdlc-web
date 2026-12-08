@@ -1017,13 +1017,20 @@ class StoryAction(models.Model):
     ``issue_key`` is the story's, ``target`` the feature's (a start) or the story's. ``results`` says what happened,
     step by step. Liveness's rule applies (JSW-19)."""
 
-    KINDS = [("read", "read the plan again"), ("start", "start a ready feature"), ("cut", "the story's worktree")]
+    KINDS = [("read", "read the plan again"), ("start", "start a ready feature"), ("cut", "the story's worktree"),
+             # JSW-92: the user's commands from the story page, run through the app's confirmed entry (core.entries)
+             ("dismiss", "dismiss a finding"), ("confirm-fixes", "the fixes feature"),
+             ("override", "land without passing QA"), ("release-hold", "release the landing hold"),
+             ("relink", "a dependency added or dropped")]
+    USER_COMMANDS = ("dismiss", "confirm-fixes", "override", "release-hold", "relink")
     STATUSES = StatusCheck.STATUSES
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="story_actions")
     issue_key = models.CharField(max_length=40, help_text="the story's key")
-    kind = models.CharField(max_length=10, choices=KINDS)
-    target = models.CharField(max_length=40, help_text="a start's feature; the story's key otherwise")
+    kind = models.CharField(max_length=20, choices=KINDS)
+    target = models.CharField(max_length=40, help_text="a start's or a relink's feature; the story's key otherwise")
+    args = models.JSONField(default=dict, blank=True,
+                            help_text="a user command's arguments (JSW-92): finding, reason, findings, depends_on, op")
     status = models.CharField(max_length=20, choices=STATUSES, default="queued")
     requested_by = models.CharField(max_length=40, blank=True)
     created = models.DateTimeField(auto_now_add=True)
@@ -1089,9 +1096,6 @@ class Landing(models.Model):
                                 help_text="the paused landing this one carries on, after a conflict's resolution")
     policy = models.JSONField(default=dict, blank=True,
                               help_text="merge by policy (JSW-44): the agent that asked, the setting and what was checked")
-    secret = models.CharField(max_length=64, blank=True,
-                              help_text="JSW-92: set while it runs, handed to its repos.sh merge alone (JSW_LANDING_SECRET); "
-                                        "the plugin's landing check sends it back (core.landing.confirm). Never shown")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -1099,6 +1103,36 @@ class Landing(models.Model):
 
     def __str__(self):
         return f"{self.project.slug} landing {self.pk} {self.issue_key} {self.status}"
+
+
+class UserEntry(models.Model):
+    """The app's confirmed entry to one of the user's commands (JSW-92, D16; ``core.entries``, the plugin's
+    contracts/user-entry.txt): who decided (``requested_by``: the user's click, or the agent whose merge by policy runs
+    under the user's away box, ``started`` ``policy``), which command, on which key, when. Made by the job that runs the
+    command, from the row the decision made (a :class:`Landing` for merge and land, a :class:`StoryAction` for the story
+    page's commands), one per ``repos.sh`` call: its ``secret`` is handed to that call alone (``JSW_ENTRY_SECRET``), and
+    the plugin asks the app to confirm it (``GET entries/<id>/confirm/``) before it reads anything; the confirm uses it
+    (``used``), so it confirms once."""
+
+    COMMANDS = ("merge", "land", "relink", "confirm-fixes", "dismiss", "override", "release-hold")
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="user_entries")
+    issue_key = models.CharField(max_length=40, help_text="the key the command names")
+    command = models.CharField(max_length=20, choices=[(c, c) for c in COMMANDS])
+    started = models.CharField(max_length=10, choices=[("user", "user"), ("policy", "policy")], default="user")
+    requested_by = models.CharField(max_length=40, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    secret = models.CharField(max_length=64, help_text="handed to its one repos.sh call; never shown")
+    used = models.DateTimeField(null=True, blank=True, help_text="when the plugin's confirm used it")
+    landing = models.ForeignKey(Landing, on_delete=models.CASCADE, null=True, blank=True, related_name="entries")
+    story_action = models.ForeignKey("StoryAction", on_delete=models.CASCADE, null=True, blank=True,
+                                     related_name="entries")
+
+    class Meta:
+        ordering = ["project", "-created", "-pk"]
+
+    def __str__(self):
+        return f"{self.project.slug} entry {self.pk} {self.command} {self.issue_key}"
 
 
 class Grant(models.Model):

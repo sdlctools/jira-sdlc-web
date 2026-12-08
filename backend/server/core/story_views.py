@@ -4,7 +4,8 @@
 | -- | -- | -- |
 | ``GET stories/<KEY>/`` | anyone who reads | the story: its plan as last read, its features, edges, steps, own worktree and landing |
 | ``POST stories/<KEY>/read/`` | ``sync`` | read the plan again (a ``read`` step) |
-| ``POST stories/<KEY>/edges/`` ``{feature, depends_on, op: add\\|remove}`` | ``plan`` (the user, the lead) | "feature depends on depends_on", written to Jira |
+| ``POST stories/<KEY>/edges/`` ``{feature, depends_on, op: add\\|remove}`` | the user (staff) | "feature depends on depends_on": the ``relink`` command (below) |
+| ``POST stories/<KEY>/commands/`` ``{command, …}`` | the user (staff), never an agent's session or a run | the user's command (JSW-92): ``dismiss`` ``{finding, reason}``, ``confirm-fixes`` ``{findings?, leave_out?, part?}``, ``override`` ``{reason}`` (Land without passing QA), ``release-hold`` ``{reason}``, ``relink`` ``{feature, depends_on, op: add\\|drop}``: a step run through the app's confirmed entry (``core.entries``) |
 | ``POST stories/<KEY>/features/<F>/start/`` | ``run`` (on F) | a ready feature's branch, worktree and executor run (a ``start`` step) |
 | ``POST stories/<KEY>/cut/`` | ``run`` (on the story) | the story's own worktree and its QA, when the plan reads ``qa`` (a ``cut`` step; the plan's read queues it too) |
 
@@ -18,7 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import instance_guard, stories
-from .actors import AUTH, actor_allows, actor_name, agent_session_of
+from .actors import AUTH, actor_allows, actor_name, actor_of, agent_session_of
 from .auth_views import CsrfErrorMixin
 from .issue_work import project_of
 
@@ -64,27 +65,47 @@ class StoryReadView(CsrfErrorMixin, APIView):
         return Response(stories.action_payload(action), status=201 if created else 200)
 
 
+def _users(request) -> Response | None:
+    """The user's commands are the user's click (JSW-92, D16): a staff session, never an agent's token or a run's."""
+    if actor_of(request).kind != "staff":
+        return Response({"error": "the user's command: only the user's click on the story page runs it (D16)"},
+                        status=403)
+    return None
+
+
+def _command(request, key: str, command: str, body: dict) -> Response:
+    if (refused := _users(request)) is not None:
+        return refused
+    project, missing = _project(key)
+    if missing is not None:
+        return missing
+    try:
+        action, created = stories.queue_command(project, key, command, body, by=actor_name(request))
+    except stories.StoryRefused as exc:
+        return _refused(exc)
+    return Response(stories.action_payload(action), status=201 if created else 200)
+
+
 class StoryEdgesView(CsrfErrorMixin, APIView):
     authentication_classes = AUTH
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
     def post(self, request, key):
-        if (refused := actor_allows(request, "plan", key)) is not None:
-            return refused
-        project, missing = _project(key)
-        if missing is not None:
-            return missing
         body = request.data if isinstance(request.data, dict) else {}
         op = body.get("op", "add")
-        feature, depends_on = body.get("feature"), body.get("depends_on")
-        if op not in ("add", "remove") or not isinstance(feature, str) or not isinstance(depends_on, str):
+        if op not in ("add", "remove") or not isinstance(body.get("feature"), str) \
+                or not isinstance(body.get("depends_on"), str):
             return Response({"error": "body: {feature, depends_on, op: add|remove}"}, status=400)
-        try:
-            done = stories.edit_edge(project, key, feature=feature.strip(), depends_on=depends_on.strip(),
-                                     add=op == "add", by=actor_name(request))
-        except stories.StoryRefused as exc:
-            return _refused(exc)
-        return Response({**done, "story": stories.story_payload(project, key)}, status=201 if op == "add" else 200)
+        return _command(request, key, "relink", {**body, "op": "add" if op == "add" else "drop"})
+
+
+class StoryCommandView(CsrfErrorMixin, APIView):
+    authentication_classes = AUTH
+
+    @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+    def post(self, request, key):
+        body = request.data if isinstance(request.data, dict) else {}
+        return _command(request, key, str(body.get("command") or ""), body)
 
 
 class StoryStartView(CsrfErrorMixin, APIView):

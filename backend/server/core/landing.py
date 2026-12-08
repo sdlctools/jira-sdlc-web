@@ -11,11 +11,12 @@ skill run or wipe holds it, no landing of the issue is live, and the machine doe
 may merge is the plugin's, never a copy here (JSW-92): ``land`` checks the app's conditions again when it starts.
 
 **Run** (``run_landing``, the ``landing`` job): ``repos.sh merge <KEY>`` (``--land`` for a story), the same merge,
-lander and order as the user's ``user.sh merge`` headless (contracts/repos-merge.txt), through its landing entry:
-``JSW_LANDING`` and the row's ``secret`` (set when it is claimed, cleared when it ends) and ``JSW_URL``. Before reading
-anything merge.sh asks this app (``confirm``, ``GET landings/<id>/confirm/``) that the landing is running, for this
-issue, and was the user's Merge or a merge by policy the setting still allows; a session's or a run's call is refused,
-so an agent can't confirm one (D16). Then it reads the issue in full, merges only what a jsw/review success covers (each
+lander and order as the user's ``user.sh merge`` headless (contracts/repos-merge.txt), through the app's confirmed
+entry (``core.entries``, contracts/user-entry.txt: the one rule for every user command): each merge call gets a new
+entry (command ``merge``, or ``land`` for a story), started by the user's Merge or by policy, its id and secret handed
+to that call alone. Before reading anything repos.sh asks this app (``GET entries/<id>/confirm/``) that the entry is
+that command's, for this issue, unused, and its landing still running (a merge by policy: the setting still allows
+it); a session's or a run's call is refused, so an agent can't confirm one (D16). Then it reads the issue in full, merges only what a jsw/review success covers (each
 PR pinned to its head), runs the lander with members and merges the landing PR last, under the landing lock (a story's
 QA hold refuses it, naming the story: item 250), and runs advance once the set has merged (ready for Done at once).
 What is the app's: the queue (one landing at a time per project), the grants (``core.merge_policy``) and the CI wait:
@@ -49,7 +50,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import subprocess
 import time
 
@@ -57,10 +57,10 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard, liveness, worker_proc
+from . import entries, instance_guard, liveness, worker_proc
 from .events import emit
 from .instances import stack_env
-from .models import Instance, Landing, Run
+from .models import Instance, Landing, Run, UserEntry
 from .safe_git import safe_git
 
 LIVE = liveness.LIVE
@@ -214,16 +214,17 @@ def merged_outside(instance_id: int, reason: str) -> bool:
 
 
 def parse_merge(out: str) -> dict:
-    """``repos.sh merge``'s answer (JSW-92): ``key`` (``story`` for a Land), ``landing`` ``{id, started}``, ``refreshed``,
+    """``repos.sh merge``'s answer (JSW-92): ``key`` (``story`` for a Land), ``entry`` ``{id, started}``, ``refreshed``,
     ``qa``, ``merged`` ``[{repo, slug, number, commit}]`` (the PRs this call merged), ``ci`` ``{state, slug, number,
     head}`` or None (the CI gate that stopped it: ``pending`` is waited for, ``red`` stops), ``landed`` ("" for ``-``),
     ``did`` and ``notices`` ``[{key, notice}]`` (advance's, run once the set merged), ``state``, ``reason``, ``error``.
     The error's words are shown, never read.
 
     The plugin's contract: ``contract: repos-merge`` in machine/merge.sh, its cases in
-    ``skills/_shared/contracts/repos-merge.txt`` (``core/tests/test_contracts.py``).
+    ``skills/_shared/contracts/repos-merge.txt`` (``core/tests/test_contracts.py``); its refusals by the entry,
+    ``user-entry.txt``.
     """
-    found: dict = {"merged": [], "did": [], "notices": [], "ci": None, "landing": None}
+    found: dict = {"merged": [], "did": [], "notices": [], "ci": None, "entry": None}
 
     def pr(text: str) -> tuple[str, int | None]:
         slug, _, n = text.rpartition("#")
@@ -243,9 +244,9 @@ def parse_merge(out: str) -> dict:
             ref, _, head = rest.partition(" ")
             slug, number = pr(ref)
             found["ci"] = {"state": state, "slug": slug, "number": number, "head": head}
-        elif key == "landing" and found["landing"] is None:
+        elif key == "entry" and found["entry"] is None:  # contracts/user-entry.txt: the entry's line, first
             ident, _, started = value.partition(" ")
-            found["landing"] = {"id": int(ident) if ident.isdigit() else None, "started": started}
+            found["entry"] = {"id": int(ident) if ident.isdigit() else None, "started": started}
         elif key == "did":
             found["did"].append(value)
         elif key == "notice":
@@ -400,44 +401,6 @@ def cancel_landing(landing: Landing, *, by: str) -> Landing:
     return landing
 
 
-# --- the plugin asks: is this landing the user's? (JSW-92) -------------------------------------------
-
-
-class NotConfirmed(Exception):
-    """``confirm`` refuses: the message says why; ``status`` the HTTP answer (404 for no such landing)."""
-
-    def __init__(self, message: str, status: int = 409):
-        super().__init__(message)
-        self.status = status
-
-
-def confirm(landing_id: int, key: str, *, secret: str, caller: str = "", conversation: str = "") -> dict:
-    """The plugin's ``repos.sh merge`` landing entry asks this before it reads anything (``jsw.sh landing check``,
-    contracts/jsw-api.txt ``landing-confirm``): landing ``landing_id`` is running now, for ``key``, and was started by the
-    user (Merge: no ``policy``) or by policy under the user's setting, read again now (``merge_policy.setting_refusal``).
-    Only the landing's own job can ask: it alone was handed the row's ``secret`` (set when it was claimed, cleared when
-    it ends), and a call that carries a session's or a run's token (``caller``, the actor's kind) or a Claude Code
-    conversation is refused, so an agent's run can't confirm one, by its id or otherwise (D16). :class:`NotConfirmed`
-    says why not."""
-    from .merge_policy import setting_refusal
-
-    row = Landing.objects.filter(pk=landing_id).first()
-    if row is None:
-        raise NotConfirmed(f"no landing {landing_id}", status=404)
-    if caller in ("agent", "run") or conversation:
-        raise NotConfirmed("a session's or a run's call can't confirm a landing: only the landing's own job can")
-    if not row.secret or not secrets.compare_digest(row.secret, secret or ""):
-        raise NotConfirmed(f"landing {row.pk}'s secret doesn't match")
-    if row.status != "running":
-        raise NotConfirmed(f"landing {row.pk} is {row.status}, not running")
-    if row.issue_key != key:
-        raise NotConfirmed(f"landing {row.pk} is {row.issue_key}'s, not {key}'s")
-    if row.policy and (why := setting_refusal(row.pk)):
-        raise NotConfirmed(why)
-    return {"confirmed": True, "landing": row.pk, "key": row.issue_key, "started": "policy" if row.policy else "user",
-            "by": row.requested_by}
-
-
 # --- running it ---------------------------------------------------------------------------------
 
 
@@ -451,8 +414,7 @@ def _claim(landing_id: int) -> Landing | None:
             return None
         landing.status = "running"
         landing.started = landing.heartbeat_at = timezone.now()
-        landing.secret = secrets.token_urlsafe(32)  # handed to its repos.sh merge alone (merge_env, confirm)
-        landing.save(update_fields=["status", "started", "heartbeat_at", "secret"])
+        landing.save(update_fields=["status", "started", "heartbeat_at"])
         emit("landing.started", landing, {"key": landing.issue_key})
     return landing
 
@@ -487,26 +449,25 @@ class _Progress:
                 emit("landing.step", self.landing, {"key": self.landing.issue_key, "step": step, "ok": ok})
 
 
-# What a landing's repos.sh merge must never inherit from the app's own environment: it is neither a run nor the user's
-# command, and it asks the app as no session and no conversation (core.landing.confirm refuses those).
-NOT_HANDED = ("JSW_RUN", "JSW_USER_SH", "JSW_TOKEN", "JSW_JOB", "CLAUDE_CODE_SESSION_ID")
+def merge_entry(landing: Landing, story: bool) -> UserEntry:
+    """A new entry for one ``repos.sh merge`` call (JSW-92, ``core.entries``): command ``merge`` (``land`` for a
+    story's Land), started by the user's Merge or by policy (``policy``), its landing the row that runs it."""
+    return entries.mint(landing.project, landing.issue_key, "land" if story else "merge",
+                        by=(landing.policy or {}).get("by") or landing.requested_by,
+                        started="policy" if landing.policy else "user", landing=landing)
 
 
-def merge_env(landing: Landing) -> dict:
-    """The landing's entry into ``repos.sh merge`` (JSW-92): its id and secret, and where the app is, so merge.sh asks
-    this app (``confirm``) before it reads anything. ``None`` drops a key from the subprocess's environment."""
-    from .jobs import app_url
-
-    return {"JSW_LANDING": str(landing.pk), "JSW_LANDING_SECRET": landing.secret, "JSW_URL": app_url(),
-            **{key: None for key in NOT_HANDED}}
-
-
-def merge_argv(landing: Landing) -> list[str]:
-    """``repos.sh merge <KEY>``, ``--land`` for a story (the machine's kind: a story's merge is its Land)."""
+def is_land(landing: Landing) -> bool:
+    """A story's merge is its Land (the machine's kind)."""
     from .machine import answer_of
 
     answer = answer_of(landing.project, landing.issue_key)
-    land = ["--land"] if answer is not None and answer.kind == "story" else []
+    return answer is not None and answer.kind == "story"
+
+
+def merge_argv(landing: Landing, story: bool | None = None) -> list[str]:
+    """``repos.sh merge <KEY>``, ``--land`` for a story."""
+    land = ["--land"] if (is_land(landing) if story is None else story) else []
     return ["bash", str(settings.JSW_REPOS_SH), "merge", landing.issue_key, *land, "--role", settings.JSW_JIRA_ROLE]
 
 
@@ -551,7 +512,7 @@ def policy_check(landing: Landing, progress: _Progress) -> None:
 
 
 def land(landing: Landing, progress: _Progress, beat) -> dict:
-    """The landing (JSW-92): ``repos.sh merge`` with the landing's entry (``merge_env``), the same merge, lander and order
+    """The landing (JSW-92): ``repos.sh merge`` with a new entry per call (``merge_entry``), the same merge, lander and order
     as the user's ``user.sh merge``: it confirms the landing with the app, reads the issue in full, and merges what an
     approval covers or refuses with its reason. What is the app's: the queue (one landing at a time per project), the
     grants (``merge_policy``), and the CI wait: while merge stops on ``ci=pending`` (the field, never its words) it is
@@ -565,9 +526,10 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
     if landing.policy:
         policy_check(landing, progress)
     wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
-    deadline, waiting = time.monotonic() + wait_s, False
+    deadline, waiting, story = time.monotonic() + wait_s, False, is_land(landing)
     while True:
-        code, out, err = _run(merge_argv(landing), merge_cwd(landing), MERGE_TIMEOUT_S, merge_env(landing))
+        entry = merge_entry(landing, story)  # one per call: the confirm uses it
+        code, out, err = _run(merge_argv(landing, story), merge_cwd(landing), MERGE_TIMEOUT_S, entries.entry_env(entry))
         answer = parse_merge(out)
         for row in answer["merged"]:
             progress.merged.append(f"{row['slug']}#{row['number']}")
@@ -650,7 +612,7 @@ def recheck(landing: Landing, progress: _Progress) -> None:
 
 def run_landing(landing_id: int) -> dict:
     """Dagster's op: claim the landing, land it, record how it ended. The row finishes whatever goes wrong,
-    the claim included; its secret ends with it."""
+    the claim included."""
     try:
         landing = _claim(landing_id)
     except Exception as exc:  # noqa: BLE001 - the row must finish, with the claim's own error
@@ -676,10 +638,9 @@ def run_landing(landing_id: int) -> dict:
     with transaction.atomic():
         row = Landing.objects.select_for_update().get(pk=landing.pk)
         if row.status != "running":  # core.liveness found it lost meanwhile: kept as it finished it
-            Landing.objects.filter(pk=row.pk).update(secret="")
             return {"landing": row.pk, "status": row.status, "skipped": "ended elsewhere"}
         row.status = "failed" if error else "done"
-        row.finished, row.error, row.secret = timezone.now(), error[:2000], ""
+        row.finished, row.error = timezone.now(), error[:2000]
         row.steps, row.merged, row.tips = progress.steps, progress.merged, tips
         row.save()
         summary = {"key": row.issue_key, "status": row.status, "error": row.error, "merged": row.merged}

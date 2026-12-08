@@ -536,6 +536,7 @@ GUARDED = {
     # A story's steps (JSW-73): a cut pushes from the project's checkout, an edge writes Jira.
     ("post", "StoryReadView.post"): ("stories/DEM-2/read/", {}),
     ("post", "StoryEdgesView.post"): ("stories/DEM-2/edges/", {"feature": "DEM-3", "depends_on": "DEM-1"}),
+    ("post", "StoryCommandView.post"): ("stories/DEM-2/commands/", {"command": "override", "reason": "r"}),
     ("post", "StoryStartView.post"): ("stories/DEM-2/features/DEM-3/start/", {}),
     ("post", "StoryCutView.post"): ("stories/DEM-2/cut/", {}),
     ("post", "ProjectViewSet.instance_conflicts_refresh"): ("projects/demo/instances/{other}/conflicts/refresh/", {}),
