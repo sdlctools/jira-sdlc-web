@@ -327,6 +327,7 @@ const en = {
     worktree: "Story worktree",
     qaRuns: "its QA runs",
     qaPlans: "QA plans: {{plans}}",
+    qaUntested: "Not tested by the story's QA: {{feature}} ({{why}})",
     land: "Land into development",
     steps: "Steps",
     step: {

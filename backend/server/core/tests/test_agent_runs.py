@@ -3,7 +3,8 @@
 A run is linked to the agent session whose token queued it, on every path that queues one for a request (``jsw run``,
 the assigner, a backlog request's plan, a story's start), and a run queued on its behalf inherits it: a revision or a
 resume of one of its runs (the user's, or one waiting for the reset), and the QA run its executor's report asked for.
-A staff session's runs, and the app's own, are no session's. The list answers the calling session's runs only.
+A staff session's runs, and the app's own, are no session's. The list answers the calling session's runs only; a
+lead's are the seat's, every lead session's (JSW-115).
 """
 
 from datetime import timedelta
@@ -282,3 +283,47 @@ def test_a_qa_run_queued_between_the_two_reads_is_never_in_neither(instance, mon
     assert queued and queued[0] is not None and queued[0].kind == "qa"
     assert body["pending"] == [{"kind": "qa", "id": run.pk, "issue_key": "APP-7"}]  # read first, before the queue
     assert [row["id"] for row in body["runs"]] == [queued[0].pk]  # read after it: the queued QA run
+
+
+# --- JSW-115: the lead's watch is the seat's ------------------------------------------------------------------------
+
+
+def _other_instance(instance, tmp_path, key="APP-8"):  # noqa: F811
+    wt = tmp_path / f"worktree-{key}"
+    wt.mkdir()
+    return type(instance).objects.create(
+        project=instance.project, worktree_path=str(wt), branch=f"feature/{key}-b", issue_key=key, n=13,
+        state="absent", checked_at=timezone.now())
+
+
+@pytest.mark.django_db
+def test_a_new_lead_watches_the_live_runs_an_earlier_lead_started(instance, project, tmp_path):  # noqa: F811
+    """A lead's ``--mine`` is the seat's: every live run any lead session started, its limit-resumes the app queues
+    for an ended lead included, and what any lead caused that queues a run. Nothing is written at the handover."""
+    from core.models import StoryAction
+
+    lead1, session1 = lead_for("conv-1", label="lead-1")
+    live = _queue(lead1, instance)
+    stopped = _ended(_queue(lead1, _other_instance(instance, tmp_path)), status="failed", outcome="limit_stopped")
+    start = StoryAction.objects.create(project=project, issue_key="APP-1", kind="start", target="APP-2",
+                                       requested_by="lead-1 for s", agent_session=session1)
+    lead2, session2 = lead_for("conv-2", label="lead-2")  # the handover ends lead-1, with no brief
+    session1.refresh_from_db()
+    assert session1.revoked_at is not None
+    resumed = queue_resume(stopped, by="s")  # the app's resume after the reset: no asker, so lead-1's
+    assert resumed.agent_session_id == session1.pk
+
+    body = lead2.get(MINE, {"live": 1}).json()
+    assert body["session"] == {"id": session2.pk, "label": "lead-2"}
+    assert [row["id"] for row in body["runs"]] == [resumed.pk, live.pk]
+    assert body["pending"] == [{"kind": "story_start", "id": start.pk, "issue_key": "APP-2"}]
+
+
+@pytest.mark.django_db
+def test_a_non_lead_session_watches_its_own_runs_only_never_the_seats(instance, tmp_path):  # noqa: F811
+    lead, _ = lead_for("conv-1", label="lead-1")
+    leads = _queue(lead, instance)
+    token, _ = token_for(scopes=("read", "run"), label="manager-2")
+    mine = _queue(client(token), _other_instance(instance, tmp_path))
+    assert [row["id"] for row in client(token).get(MINE, {"live": 1}).json()["runs"]] == [mine.pk]
+    assert [row["id"] for row in lead.get(MINE, {"live": 1}).json()["runs"]] == [leads.pk]  # the seat's, not a manager's
