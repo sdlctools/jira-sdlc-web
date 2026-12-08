@@ -551,7 +551,7 @@ def qa_untested(instance: Instance) -> list[dict]:
     for row in _qa_features(instance):
         key, planned, owed, runs = row["feature"], row["planned"], row["owed"], row["runs"]
         if owed is not None:
-            why = owed["reason"] + (f"; its plan in the story's QA round is from before that" if planned else "")
+            why = owed["reason"] + ("; its plan in the story's QA round is from before that" if planned else "")
         elif planned:
             continue
         elif not runs:
