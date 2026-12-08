@@ -192,7 +192,7 @@ EXPECTED = {
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake", "mine"},
-    "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss"},
+    "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
     "reviewer-verdict": {"note-resolution-review", "note-qa-report", "verdict-line"},
     "record-review": {"approved", "changes-requested", "headless", "kept-over-refresh", "not-the-bot",

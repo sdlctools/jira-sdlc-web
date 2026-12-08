@@ -8,7 +8,7 @@ evidence, and holds the reviewer and an agent's merge on it when the project req
 
 | line | where | read here |
 | -- | -- | -- |
-| ``QA plan: <path from the worktree root>`` / ``QA: none, because <reason>`` | the executor's run report, a line of its own | ``plan_line`` |
+| ``QA plan: <path from the worktree root>`` / ``QA: none, because <reason>`` / ``QA: owed, because <reason>`` | the executor's run report, a line of its own | ``plan_line`` |
 | ``plan=``, ``issue=``, ``evidence=``, ``previous=``, ``since=`` | the QA run's note, one ``key=value`` a line (``issue=``: a story's QA run, the feature whose plan it follows, JSW-73) | ``note_for``, ``stories.qa_note``, ``setup_runs.prompt`` |
 | ``QA PASSED <n>/<n>``, ``QA FAILED <f>/<n>: …``, ``QA INCOMPLETE <d>/<n>: …``, ``QA NOT NEEDED: …`` | the QA run's last line | ``marker_of`` |
 | ``qa-report=<absolute path to report.md>`` | the reviewer run's note, when a report covers the head under review | ``report_line`` |
@@ -17,7 +17,7 @@ evidence, and holds the reviewer and an agent's merge on it when the project req
 ``done`` with a ``QA plan:`` line, the project's QA setting isn't off, and this station runs QA (``QaSetting``). It runs
 in the same worktree, one run at a time there with the executor and the reviewer, and one QA run at a time on the
 station (one browser: the ``jsw/browser`` tag in ``pipeline/dagster.yaml``). What the executor's end said is kept on its
-run (``Run.qa``): ``queued`` (``run``), ``none`` (``reason``), ``no_plan`` (neither line, or a plan the app can't use),
+run (``Run.qa``): ``queued`` (``run``), ``none`` (``reason``), ``no_plan`` (neither line, a ``QA: owed`` line, or a plan the app can't use),
 ``off`` (the project's setting), ``no_browser`` (``station``: an event, ``run.qa_skipped``, says why), ``refused``.
 
 **The project's setting** is the ``qa`` grant (``core.grants``): off (no grant, or a deny: the default), ``reported``
@@ -51,6 +51,8 @@ COMMAND = "/jira-sdlc:jira-task-qa"
 # The executor's line (a line of its own; markdown around it aside: a list marker, bold, code).
 PLAN_RE = re.compile(r"^QA plan: (?P<plan>\S+)$")
 NONE_RE = re.compile(r"^QA: none, because (?P<reason>\S.*)$")
+# JSW-114: a run that stopped before its plan (out of time, failing tests) says QA is still owed: never cleared.
+OWED_RE = re.compile(r"^QA: owed, because (?P<reason>\S.*)$")
 # Exactly the four markers. PASSED is every step (n/n); a near-miss (no count, a count that doesn't add up, FAILED
 # with no reason) is no marker, never an outcome.
 MARKER_RE = re.compile(r"^QA PASSED (?P<done>\d+)/(?P<n>\d+)$|^QA (?P<word>FAILED|INCOMPLETE) \d+/\d+: \S.*$"
@@ -131,7 +133,8 @@ def _bare(line: str) -> str:
 
 
 def plan_line(text: str) -> tuple[str, str]:
-    """``("plan", path)``, ``("none", reason)`` or ``("", "")`` from an executor's report: its last such line.
+    """``("plan", path)``, ``("none", reason)``, ``("owed", reason)`` or ``("", "")`` from an executor's report: its
+    last such line. ``owed`` (JSW-114): the run stopped before writing its plan, so QA is still owed, never cleared.
 
     The plugin's contract: ``contract: qa-plan-line`` in jira-task-executor/SKILL.md, its cases in
     ``skills/_shared/contracts/qa-plan-line.txt`` (``core/tests/test_contracts.py``).
@@ -142,6 +145,8 @@ def plan_line(text: str) -> tuple[str, str]:
             return "plan", m["plan"].strip("`")
         if m := NONE_RE.match(line):
             return "none", m["reason"].strip()
+        if m := OWED_RE.match(line):
+            return "owed", m["reason"].strip()
     return "", ""
 
 
@@ -182,6 +187,9 @@ def executor_ended(run: Run) -> Run | None:
     key = run.issue_key
     if said == "none":
         _keep(run, {"state": "none", "reason": value[:500]})
+        return None
+    if said == "owed":  # no plan yet, and the executor said why: kept as no plan, which clears nothing
+        _keep(run, {"state": "no_plan", "reason": f"QA owed: {value}"[:500]})
         return None
     if said == "":
         _keep(run, {"state": "no_plan", "reason": "the executor named no QA plan"})

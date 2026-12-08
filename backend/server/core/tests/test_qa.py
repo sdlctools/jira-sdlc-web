@@ -91,6 +91,7 @@ def test_the_qa_marker_is_exactly_one_of_four_on_the_last_line(text, expected):
     ("- **QA plan: `docs/qa/APP-7.md`**", ("plan", "docs/qa/APP-7.md")),
     ("QA: none, because backend only (no UI)", ("none", "backend only (no UI)")),
     ("QA plan: a.md\nQA: none, because it changed its mind", ("none", "it changed its mind")),  # the last one
+    ("- **QA: owed, because the run stopped before its plan**", ("owed", "the run stopped before its plan")),  # JSW-114
     ("The QA plan: is somewhere", ("", "")),
     ("no line", ("", "")),
 ])
@@ -152,6 +153,7 @@ def test_without_a_browser_on_the_station_no_qa_run_is_queued_and_the_issue_says
 @pytest.mark.parametrize("result, state", [
     ("QA: none, because the change is a script", {"state": "none", "reason": "the change is a script"}),
     ("PR: https://github.com/o/r/pull/9", {"state": "no_plan", "reason": "the executor named no QA plan"}),
+    ("QA: owed, because the run ran out of time", {"state": "no_plan", "reason": "QA owed: the run ran out of time"}),
     ("QA plan: ../elsewhere.md", {"state": "no_plan", "plan": "../elsewhere.md",
                                   "reason": "the QA plan ../elsewhere.md isn't a path inside the worktree"}),
     ("QA plan: docs/qa/APP-8.md", {"state": "no_plan", "plan": "docs/qa/APP-8.md",
@@ -260,6 +262,18 @@ def test_under_qa_required_the_executors_qa_none_for_the_current_heads_lets_the_
     heads["."] = "d" * 40
     with pytest.raises(RunRefused, match="the executor's QA: none was for other code"):
         queue_executor(instance, by="s", kind="reviewer")
+
+
+@pytest.mark.django_db
+def test_under_qa_required_an_executor_that_stopped_before_its_plan_holds_the_review_and_the_merge(
+        project, instance, qa_on, fake_claude, monkeypatch, synced, heads):  # noqa: F811
+    """JSW-114: a run out of time (or stopped on failing tests) before its QA plan says QA is still owed: never cleared,
+    as a ``QA: none`` would be, so unfinished work can't reach the review or an agent's merge past "QA required"."""
+    grants.set_grant(project, scope="qa", level="project", allow=True, value="required", by="s")
+    _executor(instance, monkeypatch, "QA: owed, because the run stopped at its time limit before its plan")
+    with pytest.raises(RunRefused, match="QA required for APP-7: QA owed: the run stopped at its time limit"):
+        queue_executor(instance, by="s", kind="reviewer")
+    assert not Run.objects.filter(kind__in=("reviewer", "qa")).exists()
 
 
 @pytest.mark.django_db
