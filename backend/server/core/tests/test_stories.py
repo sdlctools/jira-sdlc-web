@@ -500,6 +500,68 @@ def in_qa(plans, qa_result="-", **kw):
 
 
 @pytest.mark.django_db
+def test_a_failed_start_is_retried_while_the_machine_still_asks_for_the_cut(story, repos):
+    """JSW-92 (scope 2): a Start that failed (a refused cut, a push that didn't go) is queued again by the next read
+    that still answers ``action=cut`` for it, up to ``START_ATTEMPTS`` in all, whoever asked first; then it is the
+    user's Start again."""
+    _plan(repos, COLLECTING)
+    stories.read_plan(story, STORY)
+    (repos / f"cut-refuse-{C}").write_text("origin answered 502")
+    first, _ = stories.queue_action(story, STORY, "start", C, by="s")
+    stories.run_action(first.pk)
+    for attempt in range(2, stories.START_ATTEMPTS + 1):
+        stories.read_plan(story, STORY)  # still cut: queued again
+        retry = StoryAction.objects.filter(kind="start", target=C, status="queued").get()
+        assert retry.requested_by == f"retry {attempt} of {stories.START_ATTEMPTS} (s)"
+        stories.run_action(retry.pk)
+    stories.read_plan(story, STORY)
+    assert StoryAction.objects.filter(kind="start", target=C).count() == stories.START_ATTEMPTS  # no more by itself
+    assert not StoryAction.objects.filter(kind="start", status="queued").exists()
+    (repos / f"cut-refuse-{C}").unlink()
+    again, created = stories.queue_action(story, STORY, "start", C, by="s")  # the user's Start still works
+    assert created
+    stories.run_action(again.pk)
+    again.refresh_from_db()
+    assert again.status == "done", again.error
+    _plan(repos, COLLECTING)  # a stale read still saying cut after a start that worked: never again
+    stories.read_plan(story, STORY)
+    assert not StoryAction.objects.filter(kind="start", status="queued").exists()
+
+
+@pytest.mark.django_db
+def test_the_storys_reviewer_is_queued_after_its_qa_once_per_head(story, repos, monkeypatch):
+    """JSW-92 (scope 2): past its QA gate the machine asks for the story's review (``action=review``, ``who=model``):
+    the read queues the reviewer in the story's worktree, never twice on the same heads, and not again after a
+    reviewer run that didn't end done (that one is the user's to run again)."""
+    instance = _story_worktree(story)
+    heads = {".": "c" * 40}
+    monkeypatch.setattr(landings, "branch_heads", lambda *a: heads)
+    reviewing = story_text("in-review", "review", "model", MERGED, plans=[(A, "passed")], qa_result="passed",
+                           round_=1)
+    _plan(repos, reviewing)
+    stories.read_plan(story, STORY)
+    review = Run.objects.get(kind="reviewer")
+    assert review.instance_id == instance.pk and review.requested_by == "machine" and review.issue_key == STORY
+    stories.read_plan(story, STORY)
+    assert Run.objects.filter(kind="reviewer").count() == 1  # live: not twice
+    Run.objects.filter(pk=review.pk).update(status="done", outcome="changes_requested", heads=heads,
+                                            finished=timezone.now())
+    stories.read_plan(story, STORY)
+    assert Run.objects.filter(kind="reviewer").count() == 1  # done on these heads
+    heads["."] = "d" * 40  # the story's branch moved (a fix merged): review again
+    stories.read_plan(story, STORY)
+    second = Run.objects.filter(kind="reviewer").exclude(pk=review.pk).get()
+    Run.objects.filter(pk=second.pk).update(status="failed", finished=timezone.now())
+    heads["."] = "e" * 40
+    stories.read_plan(story, STORY)
+    assert Run.objects.filter(kind="reviewer").count() == 2  # after a failed one: the user's
+    _plan(repos, in_qa([(A, "-")]))  # before its QA gate: no review
+    Run.objects.filter(kind="reviewer").delete()
+    stories.read_plan(story, STORY)
+    assert not Run.objects.filter(kind="reviewer").exists()
+
+
+@pytest.mark.django_db
 def test_a_story_in_qa_gets_its_worktree_and_its_qa_runs_the_plans_the_machine_names_left(story, repos, monkeypatch):
     """JSW-92: the round's plans are the machine's (``plan=`` lines, never its reason): each read after a QA run ends
     queues the next plan left; the result each run records is the machine's to show."""

@@ -206,29 +206,83 @@ def needs_worktree(answer: dict) -> bool:
 
 
 def after_read(project: Project, story: Story) -> list[StoryAction]:
-    """What the machine's answer asks for, queued: each feature it would cut (``action=cut``) with no start of it yet,
-    when the ``start-features`` grant allows (the story's, else the project's); the story's worktree when it asks for one
-    (``needs_worktree``) and it has none (and no cut of it is live or done)."""
+    """What the machine's answer asks for, queued (JSW-92: who=script and who=model; who=user stays the story page's
+    buttons): each feature it would cut (``action=cut``) with no start of it yet, when the ``start-features`` grant
+    allows (the story's, else the project's), and a start that failed again while it still would (``_retry_start``);
+    the story's worktree when it asks for one (``needs_worktree``) and it has none (and no cut of it is live or done);
+    then in that worktree its QA (``action=qa``: the next plan left, ``queue_qa``) and, past its QA gate, its review
+    (``action=review`` by the model: ``queue_review``). A model run the machine asks for again after one that didn't
+    end done is the user's to run again, never queued here in a loop."""
     from . import grants
 
     queued = []
     answer = story.plan or {}
     found = grants.resolve(project, START_SCOPE, story.issue_key)
-    if found is not None and found.allow:
-        for node in answer.get("features") or []:
-            if node.get("action") == "cut" and not StoryAction.objects.filter(
-                    project=project, kind="start", target=node["key"]).exists():
+    for node in answer.get("features") or []:
+        if node.get("action") != "cut":
+            continue
+        starts = list(StoryAction.objects.filter(project=project, kind="start", target=node["key"]).order_by("pk"))
+        if not starts:
+            if found is not None and found.allow:
                 queued.append(_queue(project, story.issue_key, "start", node["key"],
                                      by=f"{START_SCOPE} grant ({found.set_by})")[0])
+        elif (retry := _retry_start(project, story.issue_key, node["key"], starts)) is not None:
+            queued.append(retry)
     own = live_instance(project, story.issue_key)
     if needs_worktree(answer) and own is None \
             and not StoryAction.objects.filter(project=project, issue_key=story.issue_key, kind="cut",
                                                status__in=(*liveness.LIVE, "done")).exists():
         queued.append(_queue(project, story.issue_key, "cut", story.issue_key, by="machine")[0])
-    # Its QA (who=model): the next plan the machine names left, in the story's worktree (JSW-92).
-    if answer.get("action") == "qa" and own is not None and not own.retired:
+    if own is None or own.retired:
+        return queued
+    if answer.get("action") == "qa" and _ended_done(own, "qa"):
         queue_qa(own, by="machine")
+    if answer.get("action") == "review" and answer.get("who") == "model" and answer.get("state") not in machine.BEFORE_QA:
+        queue_review(own)
     return queued
+
+
+START_ATTEMPTS = 3
+
+
+def _retry_start(project: Project, key: str, feature: str, starts: list[StoryAction]) -> StoryAction | None:
+    """A feature's start that failed, queued again (JSW-92): only while none is live or done (a stale read after a
+    start that worked asks for nothing), up to ``START_ATTEMPTS`` in all; it keeps the first asker's name."""
+    if any(a.status in (*liveness.LIVE, "done") for a in starts) or len(starts) >= START_ATTEMPTS:
+        return None
+    return _queue(project, key, "start", feature, agent=starts[0].agent_session,
+                  by=f"retry {len(starts) + 1} of {START_ATTEMPTS} ({starts[0].requested_by})")[0]
+
+
+def _ended_done(instance: Instance, kind: str) -> bool:
+    """The worktree's latest ``kind`` run ended done, or there is none: the machine's next ask of that kind is queued.
+    One that failed, was cancelled or stopped leaves it to the user (no loop of a run failing at once)."""
+    from .setup_runs import LIVE
+
+    latest = instance.own_runs().filter(kind=kind).exclude(status__in=LIVE).order_by("-created", "-pk").first()
+    return latest is None or latest.status == "done"
+
+
+def queue_review(instance: Instance) -> tuple[Run | None, str]:
+    """The story's reviewer in its own worktree, the machine asking for it past its QA gate (JSW-92, spec §17 step 18):
+    ``(run, "")``, or ``(None, why not)``: a reviewer run live, or done on the story's heads now, or the latest one not
+    ended done (the user's); a refusal (QA required and not cleared, a run in the worktree) starts with ``!``."""
+    from .landing import branch_heads
+    from .qa import covers
+    from .setup_runs import LIVE, RunRefused, queue_executor
+
+    runs = instance.own_runs().filter(kind="reviewer")
+    if runs.filter(status__in=LIVE).exists():
+        return None, "a reviewer run is live in the story's worktree"
+    if not _ended_done(instance, "reviewer"):
+        return None, "the story's last reviewer run didn't end done: run it again from the story's page"
+    heads = branch_heads(instance.worktree_path, instance.branch) if instance.branch else {}
+    if any(covers(r.heads, heads) for r in runs.filter(status="done").order_by("-created", "-pk")[:20]):
+        return None, "the reviewer has run on the story's heads"
+    try:
+        return queue_executor(instance, by="machine", kind="reviewer"), ""
+    except (RunRefused, instance_guard.InstanceRefused) as exc:
+        return None, f"!{exc}"
 
 
 # --- steps -----------------------------------------------------------------------------------------------------------
