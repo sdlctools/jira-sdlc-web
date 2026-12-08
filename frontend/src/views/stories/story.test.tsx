@@ -35,7 +35,7 @@ const story = (over: Partial<Story> = {}): Story => ({
   features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "ready", "The page", ["JSW-11"]),
     feature("JSW-13", "blocked", "דוקומנטציה", ["JSW-12"])],
   edges: [{ from: "JSW-11", to: "JSW-12" }, { from: "JSW-12", to: "JSW-13" }],
-  instance: null, landing: null, land_refusal: "the story has no worktree yet", qa_plans: [], start_policy: "button",
+  instance: null, landing: null, land_refusal: "the story has no worktree yet", qa_plans: [], qa_untested: [], start_policy: "button",
   reading: null, cutting: null, actions: [],
   request: { id: 4, title: "Stories in the app", status: "planned", project: "jsw", text: "Why: **order** matters." },
   ...over,
@@ -144,6 +144,21 @@ describe("StoryMain", () => {
     expect(screen.getByTestId("story-qa-plans")).toHaveTextContent("JSW-11");
     await user.click(screen.getByRole("button", { name: "Land into development" }));
     expect(api.landStory).toHaveBeenCalledWith("JSW-10");
+    expect(screen.queryByTestId("story-qa-untested")).toBeNull();
+  });
+
+  it("names each feature its QA doesn't test, and why (JSW-115)", async () => {
+    signIn(true);
+    vi.mocked(api.getStory).mockResolvedValue(story({
+      state: "qa", features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "merged", "The view")], edges: [],
+      instance: { id: 7, worktree_path: "/w/worktree-JSW-10", branch: "feature/JSW-10-the-story", state: "running", n: 3 },
+      qa_plans: [{ feature: "JSW-11", plan: "docs/qa/JSW-11.md" }],
+      qa_untested: [{ feature: "JSW-12", why: "QA owed: out of time", owed: true }],
+    }));
+    renderApp("/stories/JSW-10");
+    const rows = await screen.findAllByTestId("story-qa-untested");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Not tested by the story's QA: JSW-12 (QA owed: out of time)");
   });
 
   it("says when the key isn't a story", async () => {

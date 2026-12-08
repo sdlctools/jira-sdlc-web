@@ -111,7 +111,8 @@ class AgentMeView(APIView):
 
 @extend_schema_view(get=JSON)
 class AgentRunsView(APIView):
-    """The calling agent session's own runs (JSW-111): what ``jsw wait --mine`` watches."""
+    """The calling agent session's own runs (JSW-111; a lead's: the seat's, JSW-115): what ``jsw wait --mine``
+    watches."""
 
     authentication_classes = AUTH
 

@@ -65,6 +65,9 @@ export type Story = {
   /** Why "Land into development" can't queue now ("" when it can). */
   land_refusal: string;
   qa_plans: { feature: string; plan: string }[];
+  /** JSW-115: the features with no QA plan in the story's worktree, which its QA doesn't test, and why; `owed`: the
+   *  executor said `QA: owed` (it holds the story under "QA required"). */
+  qa_untested: { feature: string; why: string; owed: boolean }[];
   /** `auto`: the project's (or the story's) start-features grant starts ready features; `button`: the user's Start. */
   start_policy: "auto" | "button";
   reading: StoryAction | null;

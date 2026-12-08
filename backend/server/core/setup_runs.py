@@ -1132,15 +1132,23 @@ AGENT_RUNS_MAX = 100
 QA_PENDING_GRACE = timedelta(minutes=10)
 
 
+def _mine(session) -> Q:
+    """Whose runs are ``session``'s for ``jsw wait --mine`` (JSW-115): a lead's are the seat's, every lead session's
+    (an earlier lead's live runs, and the app's limit-resumes of them, are the new lead's to watch; nothing is written
+    at the handover); any other session's are its own."""
+    return Q(agent_session__role="lead") if session.role == "lead" else Q(agent_session=session)
+
+
 def agent_pending(session) -> list[dict]:
     """What ``session`` caused that queues its run a moment later (JSW-111), so ``jsw wait --mine`` doesn't answer idle
     in between: a story's Start not finished (its executor run comes once the feature is cut), and an executor run of
-    its own that ended done whose QA isn't read yet (``qa.executor_ended`` queues its QA run)."""
+    its own that ended done whose QA isn't read yet (``qa.executor_ended`` queues its QA run). A lead's: the seat's
+    (``_mine``)."""
     from .models import StoryAction
     from .resolutions import is_resolver
 
-    starts = StoryAction.objects.filter(agent_session=session, kind="start", status__in=LIVE).order_by("pk")
-    qa_due = Run.objects.filter(agent_session=session, kind="executor", status="done", qa={},
+    starts = StoryAction.objects.filter(_mine(session), kind="start", status__in=LIVE).order_by("pk")
+    qa_due = Run.objects.filter(_mine(session), kind="executor", status="done", qa={},
                                 finished__gt=timezone.now() - QA_PENDING_GRACE).order_by("pk")
     return ([{"kind": "story_start", "id": a.pk, "issue_key": a.target} for a in starts]
             + [{"kind": "qa", "id": r.pk, "issue_key": r.issue_key} for r in qa_due
@@ -1148,12 +1156,13 @@ def agent_pending(session) -> list[dict]:
 
 
 def agent_runs(session, *, live: bool = False, after: int | None = None) -> list[dict]:
-    """``GET agent/runs/`` (JSW-111): ``session``'s own runs (``Run.agent_session``), newest first. ``live``: the ones
-    queued or running; ``after`` (an event id: a wait's cursor) adds the ones with an event after it, so a run that ended
-    between two waits is still in the next one's watch, and its end is read. Both: either."""
+    """``GET agent/runs/`` (JSW-111): ``session``'s own runs (``Run.agent_session``), newest first; a lead's are the
+    seat's, every lead session's (``_mine``, JSW-115). ``live``: the ones queued or running; ``after`` (an event id: a
+    wait's cursor) adds the ones with an event after it, so a run that ended between two waits is still in the next
+    one's watch, and its end is read. Both: either."""
     from .models import Event
 
-    runs = Run.objects.filter(agent_session=session)
+    runs = Run.objects.filter(_mine(session))
     since = Q(pk__in=Event.objects.filter(subject_type="Run", id__gt=after).values("subject_id")) if after is not None \
         else None
     if live:

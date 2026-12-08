@@ -292,6 +292,12 @@ function LandSection({ story, staff, busy, act, when }: SectionProps & { when: (
               {t("story.qaPlans", { plans: story.qa_plans.map((p) => p.feature).join(", ") })}
             </Typography>
           )}
+          {story.qa_untested.map((u) => (
+            <Typography key={u.feature} variant="body2" dir="auto" sx={{ color: u.owed ? "warning.main" : "text.secondary" }}
+              data-testid="story-qa-untested">
+              {t("story.qaUntested", { feature: u.feature, why: u.why })}
+            </Typography>
+          ))}
         </Stack>
       )}
       {story.landing !== null && <LandingLine landing={story.landing} when={when} testId="story-landing" />}

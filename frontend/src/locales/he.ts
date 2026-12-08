@@ -318,6 +318,7 @@ const he: typeof en = {
     worktree: "worktree של הסיפור",
     qaRuns: "הרצות ה-QA שלו",
     qaPlans: "תוכניות QA: {{plans}}",
+    qaUntested: "לא נבדק ב-QA של הסיפור: {{feature}} ({{why}})",
     land: "הנחתה ל-development",
     steps: "צעדים",
     step: {

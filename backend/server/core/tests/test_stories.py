@@ -422,6 +422,47 @@ def test_a_story_in_qa_gets_its_worktree_and_its_qa_runs_one_feature_plan_after_
     assert stories.story_clearance(Instance.objects.get(project=story, issue_key=A), heads) is None  # not a story's
 
 
+
+@pytest.mark.django_db
+def test_a_feature_with_no_qa_plan_is_named_untested_and_why_and_owed_qa_never_clears(story, repos, monkeypatch):
+    """JSW-115: the story's QA follows the plans in its worktree; a feature with none (its executor stopped with
+    ``QA: owed``, then it was merged by hand) is named untested with why, and under "QA required" owed QA holds the
+    story: it never becomes a skipped QA."""
+    from rest_framework.test import APIClient
+
+    _plan(repos, f"story={STORY}\nbranch=feature/DEM-10-story\n{A} merged x\n{C} merged x\n{B} merged x\n"
+                 f"{STORY} qa every feature merged; no PR into its base yet\n")
+    stories.read_plan(story, STORY)
+    instance = _story_worktree(story)
+    (Path(instance.worktree_path) / "docs" / "qa").mkdir(parents=True)
+    (Path(instance.worktree_path) / "docs" / "qa" / f"{A}.md").write_text("# plan\n")
+
+    def executor(key, qa):
+        return Run.objects.create(project=story, kind="executor", issue_key=key, status="done", qa=qa,
+                                  finished=timezone.now(), requested_by="s")
+
+    executor(C, {"state": "no_plan", "reason": "QA owed: out of time"})
+    executor(C, {"state": "none", "reason": "nothing a browser shows"})  # its latest word wins
+    owed = executor(B, {"state": "no_plan", "reason": "QA owed: out of time"})
+    assert stories.qa_plans(instance) == [(A, f"docs/qa/{A}.md")]
+    assert stories.qa_untested(instance) == [
+        {"feature": C, "why": "QA: none, because nothing a browser shows", "owed": False},
+        {"feature": B, "why": "QA owed: out of time", "owed": True}]
+    assert APIClient().get(f"/api/v1/stories/{STORY}/").json()["qa_untested"] == stories.qa_untested(instance)
+
+    heads = {".": "c" * 40}
+    Run.objects.create(project=story, kind="qa", issue_key=STORY, instance=instance, status="done",
+                       outcome="qa_passed", heads=heads, note=stories.qa_note(A, f"docs/qa/{A}.md"), requested_by="t",
+                       checkout_path=instance.worktree_path)
+    assert stories.story_clearance(instance, heads) == (
+        f"{B}'s QA is owed (QA owed: out of time) and the story's worktree has no QA plan of it: nothing tested it")
+    Run.objects.filter(pk=owed.pk).update(qa={"state": "none", "reason": "a script only"})
+    assert stories.story_clearance(instance, heads) == ""  # QA: none is the executor's word: no hold
+    Run.objects.filter(issue_key=B).delete()  # merged by hand, no run of the app's
+    assert stories.qa_untested(instance)[-1] == {
+        "feature": B, "why": "no executor run here said what its QA is", "owed": False}
+
+
 # --- the edges -----------------------------------------------------------------------------------------------------
 
 
