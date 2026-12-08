@@ -495,56 +495,77 @@ def assigner_ended(run: Run) -> None:
 # --- the story's QA --------------------------------------------------------------------------------------------------
 
 
-def _qa_split(instance: Instance) -> tuple[list[tuple[str, str]], list[str]]:
-    """The story's features in the plan's order, split: ``(feature, plan path)`` for each with a QA plan
-    (``docs/qa/<FEATURE>.md``) in the story's worktree, at its root or in a member; the keys of those with none."""
+def _qa_owed(instance: Instance, runs: list[Run]) -> dict | None:
+    """The ``QA: owed`` word still standing among a feature's executor runs (``runs``: those whose QA line was read,
+    newest first), or None. Owed QA is never skipped QA (JSW-115): only a later run that said ``QA: none``, or named a
+    plan that is in the story's worktree, clears it; a run that named nothing, or a plan the story doesn't have yet,
+    leaves it standing."""
+    from .qa import plan_refusal
+
+    for run in runs:
+        said = run.qa
+        if said["state"] == "none" or (said.get("plan") and not plan_refusal(instance.worktree_path, said["plan"])):
+            return None
+        if said["state"] == "no_plan" and said.get("reason", "").startswith("QA owed:"):
+            return said
+    return None
+
+
+def _qa_features(instance: Instance) -> list[dict]:
+    """The story's features in the plan's order: ``{feature, plan, owed, runs}``: its QA plan
+    (``docs/qa/<FEATURE>.md``) in the story's worktree, at its root or in a member ("" when none); the ``QA: owed`` word
+    still standing (``_qa_owed``); its executor runs whose QA line was read (``Run.qa`` with a state), newest first,
+    and how many runs it has at all (``ran``). A run that didn't end done (queued, running, failed, cancelled, stopped
+    at a limit) had nothing read, so it says nothing either way."""
     from .landing import submodule_paths
+    from .resolutions import is_resolver
 
     story = kept(instance.project, instance.issue_key)
     order = [n["key"] for n in ((story.plan or {}).get("features") or [])] if story is not None else []
     keys = order + [f.key for f in features(instance.project, instance.issue_key) if f.key not in order]
-    found, missing = [], []
+    rows = []
     for key in keys:
+        plan = ""
         for repo in ("", *submodule_paths(instance.worktree_path)):
             path = f"{repo}/docs/qa/{key}.md" if repo else f"docs/qa/{key}.md"
             if os.path.isfile(os.path.join(instance.worktree_path, path)):
-                found.append((key, path))
+                plan = path
                 break
-        else:
-            missing.append(key)
-    return found, missing
+        ran = [r for r in instance.project.runs.filter(issue_key=key, kind="executor").order_by("-created", "-pk")
+               if not is_resolver(r)]
+        runs = [r for r in ran if (r.qa or {}).get("state")]
+        rows.append({"feature": key, "plan": plan, "owed": _qa_owed(instance, runs), "runs": runs, "ran": ran})
+    return rows
 
 
 def qa_plans(instance: Instance) -> list[tuple[str, str]]:
     """``[(feature, plan path from the worktree root)]``: each feature's QA plan (``docs/qa/<FEATURE>.md``) in the
-    story's worktree, at its root or in a member, in the plan's order."""
-    return _qa_split(instance)[0]
+    story's worktree, at its root or in a member, in the plan's order; never a plan its feature's later ``QA: owed``
+    made stale (JSW-115: that one is untested, ``qa_untested``)."""
+    return [(row["feature"], row["plan"]) for row in _qa_features(instance) if row["plan"] and row["owed"] is None]
 
 
 def qa_untested(instance: Instance) -> list[dict]:
-    """``[{feature, why, owed}]`` (JSW-115): each feature with no QA plan in the story's worktree, which the story's QA
-    therefore doesn't test, and why, from its latest executor run's word (``Run.qa``); ``owed``: it said ``QA: owed``
-    (a run that stopped before its plan), which never clears (``story_clearance``)."""
-    from .resolutions import is_resolver
-
+    """``[{feature, why, owed}]`` (JSW-115): each feature the story's QA doesn't test, and why: no QA plan in the
+    story's worktree (why from its latest executor run whose QA line was read, ``Run.qa``), or a plan from before its
+    ``QA: owed``; ``owed``: a ``QA: owed`` still stands (``_qa_owed``), which holds the story (``story_clearance``)."""
     untested = []
-    for key in _qa_split(instance)[1]:
-        runs = instance.project.runs.filter(issue_key=key, kind="executor").order_by("-created", "-pk")[:20]
-        run = next((r for r in runs if not is_resolver(r)), None)
-        said = (run.qa or {}) if run is not None else {}
-        state, reason = said.get("state", ""), said.get("reason", "")
-        if run is None:
-            why = "no executor run here said what its QA is"
-        elif state == "none":
-            why = f"QA: none, because {reason}"
-        elif state == "no_plan":
-            why = reason or "its executor named no QA plan"
-        elif said.get("plan"):
-            why = f"its plan {said['plan']} isn't in the story's worktree"
+    for row in _qa_features(instance):
+        key, plan, owed, runs = row["feature"], row["plan"], row["owed"], row["runs"]
+        if owed is not None:
+            why = owed["reason"] + (f"; its plan {plan} in the story's worktree is from before that" if plan else "")
+        elif plan:
+            continue
+        elif not runs:
+            why = (f"its executor's QA line wasn't read (run {row['ran'][0].pk})" if row["ran"]
+                   else "no executor run here said what its QA is")
+        elif (said := runs[0].qa)["state"] == "none":
+            why = f"QA: none, because {said.get('reason', '')}"
+        elif said["state"] == "no_plan":
+            why = said.get("reason") or "its executor named no QA plan"
         else:
-            why = f"its executor's QA line wasn't read (run {run.pk})"
-        untested.append({"feature": key, "why": why,
-                         "owed": state == "no_plan" and reason.startswith("QA owed:")})
+            why = f"its plan {said.get('plan', '')} isn't in the story's worktree"
+        untested.append({"feature": key, "why": why, "owed": owed is not None})
     return untested
 
 
@@ -604,14 +625,20 @@ def queue_qa(instance: Instance, *, by: str) -> tuple[Run | None, str]:
 
 def story_clearance(instance: Instance, heads: dict) -> str | None:
     """For a story's own worktree (None for any other): why QA doesn't clear ``heads`` ("" when it does): every feature
-    plan's latest QA run done on them passed, and no feature without a plan owes its QA (JSW-115: ``QA: owed`` never
-    becomes a skipped QA). A feature whose executor said ``QA: none`` has nothing to QA."""
+    plan's latest QA run done on them passed, and no feature owes its QA (JSW-115: ``QA: owed`` never becomes a skipped
+    QA, ``_qa_owed``; the refusal says how to clear it). A feature whose executor said ``QA: none`` has nothing to QA."""
     from .qa import PASSING, covers
 
     if not is_story(instance.project, instance.issue_key):
         return None
     if not heads:
         return "the branch's heads can't be read, so no QA result can be matched to them"
+    for row in qa_untested(instance):  # first: no QA run of the story's can clear it
+        if row["owed"]:
+            return f"{row['feature']}'s QA is owed ({row['why']}): nothing has tested its latest revision. To clear " \
+                   f"it, run {row['feature']}'s executor again: one that writes its QA plan and ends `QA plan: " \
+                   f"<path>` (then the story's QA runs it, once it is merged into the story), or ends `QA: none, " \
+                   "because …` when nothing a browser shows changed"
     runs = list(instance.own_runs().filter(kind="qa", status="done").order_by("-created", "-pk")[:50])
     for feature, path in qa_plans(instance):
         matched = next((r for r in runs if plan_of(r) == path and covers(r.heads, heads)), None)
@@ -619,10 +646,6 @@ def story_clearance(instance: Instance, heads: dict) -> str | None:
             return f"{feature}'s QA plan ({path}) has no QA run on these heads yet"
         if matched.outcome not in PASSING:
             return f"{feature}'s QA: {matched.marker or matched.outcome or 'no marker'} (run {matched.pk})"
-    for row in qa_untested(instance):
-        if row["owed"]:
-            return f"{row['feature']}'s QA is owed ({row['why']}) and the story's worktree has no QA plan of it: " \
-                   "nothing tested it"
     return ""
 
 
