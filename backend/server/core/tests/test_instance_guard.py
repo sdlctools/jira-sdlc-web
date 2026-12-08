@@ -557,6 +557,7 @@ GUARDED = {
     ("post", "ProjectViewSet.setup_runs"): ("projects/demo/setup/runs/", {"kind": "survey"}),
     ("post", "ProjectViewSet.setup_check"): ("projects/demo/setup/check/", {}),
     ("post", "ProjectViewSet.setup_actions"): ("projects/demo/setup/actions/", {"kind": "base_branch"}),
+    ("put", "ProjectViewSet.story_qa"): ("projects/demo/setup/story-qa/", {"JST_QA": "required"}),  # JSW-92
     ("put", "ProjectViewSet.team_config"): ("projects/demo/setup/team-config/", {
         "PROJECT_KEY": "DEM", "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main"}),
     ("post", "ProjectViewSet.secrets"): ("projects/demo/setup/secrets/", {"JIRA_ACCOUNT_URL": "x.atlassian.net"}),
