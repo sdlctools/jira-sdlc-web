@@ -37,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: d2caedc0c5560f7ce590d6b7a68b660994efe74a  # JSW-91 (user-commands live, statuscheck's user_ask row; the plugin PR's head: it lands with this one, with a merge commit, so this commit is on development)
+  JSW_PLUGIN_REF: d70fa2b495ff2a0ecc2bbbbb055efe1bbd861878  # JSW-91 (user-commands live, statuscheck's user_ask row; the plugin PR's head: it lands with this one, with a merge commit, so this commit is on development)
 
 jobs:
   backend:
