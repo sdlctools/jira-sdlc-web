@@ -190,6 +190,7 @@ STORY = {
     "unknown": ("unknown", [("XX-41", "feature", "merged"), ("XX-42", "feature", "ready"),
                             ("XX-43", "feature", "unknown"), ("XX-44", "feature", "blocked")]),
     "qa-round": ("qa", [("XX-61", "feature", "merged"), ("XX-62", "feature", "merged")]),
+    "held": ("qa", [("XX-41", "feature", "merged")]),
     "not-a-story": ("error", 1),
 }
 EXPECTED = {
@@ -341,6 +342,8 @@ def test_repos_story(name):
     assert case.code == (4 if name == "unknown" else 0) and got["error"] == ""
     assert (got["story"], got["branch"]) == (("XX-60", "feature/XX-60-the-qa-story") if name == "qa-round"
                                              else ("XX-40", "feature/XX-40-the-story")) and got["state"] == state
+    # JSW-92: the landing hold, the Release button's word (never read from a reason)
+    assert got["hold"] == ({"state": "held", "since": "2026-12-08T20:00:00Z"} if name == "held" else None)
     assert [(f["key"], f["kind"], f["state"]) for f in got["features"]] == features
     assert all(f["kind"] in machine.FEATURE_KINDS and f["reason"] for f in got["features"])
     assert got["findings"] == len(got["open_findings"])

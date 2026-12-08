@@ -361,6 +361,16 @@ const en = {
     readyForDone: "Ready for Done",
     readyForDoneHint: "merged: move them to Done in Jira (nothing moves them for you).",
     qaUntested: "Not tested by the story's QA: {{feature}} ({{why}})",
+    hold: {
+      held: "The landing lock is held for this story's QA since {{since}}: nothing else lands into development until it lands.",
+      heldNoTime: "The landing lock is held for this story's QA: nothing else lands into development until it lands.",
+      expired: "The landing lock still names this story (since {{since}}), past its time limit (JST_QA_HOLD_TTL): other landings no longer wait for it.",
+      expiredNoTime: "The landing lock still names this story, past its time limit (JST_QA_HOLD_TTL): other landings no longer wait for it.",
+      release: "Release the hold",
+      reason: "Why the hold is released (a stopped or abandoned story; written on the story)",
+      releaseConfirm: "Release",
+      cancel: "Cancel",
+    },
     land: "Land into development",
     steps: "Steps",
     qa: {

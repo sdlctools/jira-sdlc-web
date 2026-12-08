@@ -37,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: a9f8dfd07dc47354f6e94f6197b51355fbe33cdb  # JSW-92 (the app's confirmed entry for every user command, user-entry and repos-merge; the story QA round as fields; repos-plan no longer read by the app; the plugin PR's head: it lands with this one, with a merge commit, so this commit is on development)
+  JSW_PLUGIN_REF: 3f1bc90e52f119df8335c4160e3ba97c803f0622  # JSW-92 (repos-story's hold= line, jsw story depends the lead's again; the app's confirmed entry for every user command, user-entry and repos-merge; the story QA round as fields; repos-plan no longer read by the app; the plugin PR's head: it lands with this one, with a merge commit, so this commit is on development)
 
 jobs:
   backend:

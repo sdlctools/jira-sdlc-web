@@ -20,6 +20,11 @@ run) queues a step with the command's arguments; its job makes the app's confirm
 the command with it, so the plugin confirms the click with the app before it reads anything. What the command says is
 the step's result; the story is read again after it.
 
+**The lead edits a dependency** (``edit_edge``, the ``plan`` scope; the user's decision "Lead can edit": dependencies are
+planning): the app writes Jira's "Blocks" link itself, then the read model, an event and a story read. Refused before
+Jira (``_edge_refused``, which the user's ``relink`` is checked by too): an issue not one of the story's features, an
+edge that closes a cycle, and a new dependency of a feature the machine reads started (past ``ready``) or hasn't read.
+
 **A ready feature starts** (``start``): ``repos.sh cut <FEATURE>`` cuts its branch from the latest story branch and adds
 its worktree, the instances are read, and its executor run is queued in its own instance (its hook assigns it N).
 Who starts it: the user's **Start** (or an agent with ``run``), or the project's ``start-features`` grant (the issue's
@@ -735,10 +740,7 @@ def command_args(project: Project, key: str, command: str, body: dict) -> tuple[
                 raise StoryRefused(f"{k or 'an empty key'} isn't an issue key", status=400)
         if feature == depends_on:
             raise StoryRefused(f"{feature} can't depend on itself", status=400)
-        mine = {f.key for f in features(project, key)}
-        for k in (feature, depends_on):
-            if k not in mine:
-                raise StoryRefused(f"{k} isn't a feature of {key}", status=404)
+        _edge_refused(project, key, feature, depends_on, add=op == "add", exists_checked=False)
         return feature, {"depends_on": depends_on, "op": "add" if op == "add" else "drop"}
     raise StoryRefused(f"command must be one of {', '.join(StoryAction.USER_COMMANDS)}, not {command}", status=400)
 
@@ -803,6 +805,100 @@ def _command(action: StoryAction, steps: _Steps) -> str:
     why = answer["error"] or _said(code, out, err)
     steps.step(action.kind, why, ok=False)
     return f"{action.kind}: {why}"
+
+
+# --- the edges: the lead's planning (the user's decision "Lead can edit", round 4's point 2) -------------------------
+# The machine's states of a feature whose branch isn't cut yet: a new dependency can still hold it.
+UNCUT = ("blocked", "ready")
+
+
+def _path(graph: dict[str, set[str]], start: str, goal: str) -> list[str]:
+    """A path ``start → … → goal`` following "depends on" (``graph[k]``: what k depends on), or []. The edit's guard
+    only: what a cycle does to the story's features is the machine's (its features wait, naming it)."""
+    seen, stack = {start}, [[start]]
+    while stack:
+        path = stack.pop()
+        for nxt in sorted(graph.get(path[-1], ())):
+            if nxt == goal:
+                return [*path, nxt]
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append([*path, nxt])
+    return []
+
+
+def _edge_refused(project: Project, key: str, feature: str, depends_on: str, *, add: bool,
+                  exists_checked: bool = True) -> None:
+    """:class:`StoryRefused` when the edit can't be made: an issue that isn't one of the story's features, a feature
+    depending on itself, an edge that exists already (or, to remove, doesn't: ``exists_checked``), a new dependency
+    that closes a cycle (read from the read model's links), or one of a feature the machine reads started (past
+    ``ready``: its branch was cut without the other's code) or hasn't read yet. Both the lead's write and the user's
+    relink are checked by it."""
+    for k in (feature, depends_on):
+        if not KEY_RE.match(k or ""):
+            raise StoryRefused(f"{k or 'an empty key'} isn't an issue key", status=400)
+    if feature == depends_on:
+        raise StoryRefused(f"{feature} can't depend on itself", status=400)
+    mine = {f.key: f for f in features(project, key)}
+    for k in (feature, depends_on):
+        if k not in mine:
+            raise StoryRefused(f"{k} isn't a feature of {key}", status=404)
+    exists = depends_on in (mine[feature].blocked_by or [])
+    if not add:
+        if exists_checked and not exists:
+            raise StoryRefused(f"{feature} doesn't depend on {depends_on} (as the Jira sync last read it)", status=404)
+        return
+    if exists_checked and exists:
+        raise StoryRefused(f"{feature} depends on {depends_on} already")
+    state = feature_state(kept(project, key), feature)
+    if not state:
+        raise StoryRefused(f"{feature} isn't read by the story machine yet: Read again, then add the dependency")
+    if state not in UNCUT:
+        raise StoryRefused(f"{feature} has started ({state}): its branch was cut without {depends_on}'s code, so "
+                           "a new dependency can't hold it any more")
+    graph = {k: set(f.blocked_by or []) & set(mine) for k, f in mine.items()}
+    if cycle := _path(graph, depends_on, feature):
+        raise StoryRefused(f"{feature} can't depend on {depends_on}: that closes a cycle "
+                           f"({' → '.join([feature, *cycle])}, each depending on the next)")
+
+
+def _jira_link(project: Project, verb: str, feature: str, depends_on: str) -> None:
+    from .jira_sync import JiraError, run_jira
+
+    try:
+        out = run_jira(project, settings.JSW_REVIEW_ROLE, "issue", "link", verb, feature, "--blocked-by", depends_on)
+    except JiraError as exc:
+        raise StoryRefused(str(exc), status=502) from None
+    if out.returncode != 0:
+        said = next((ln.strip() for ln in (out.stderr or "").splitlines() if ln.strip()), f"exit {out.returncode}")
+        raise StoryRefused(f"jira.sh issue link {verb}: {said[:400]}", status=404 if out.returncode == 4 else 502)
+
+
+def edit_edge(project: Project, key: str, *, feature: str, depends_on: str, add: bool, by: str) -> dict:
+    """The lead's edit (the ``plan`` scope): ``feature`` depends on ``depends_on`` (``add``), or no longer does,
+    written to Jira's "Blocks" link as ``JSW_REVIEW_ROLE`` (the assigner, who made the story), then the read model, an
+    event (``story.edge_added`` / ``story.edge_removed``) and a story read. The user's click is the ``relink`` command
+    instead (``queue_command``, through the confirmed entry). :class:`StoryRefused` says why not (``_edge_refused``)."""
+    instance_guard.check(instance_guard.project_refusal(project))
+    if not is_story(project, key):
+        raise StoryRefused(not_a_story(key), status=404)
+    _edge_refused(project, key, feature, depends_on, add=add)
+    _jira_link(project, "add" if add else "remove", feature, depends_on)
+    with transaction.atomic():
+        rows = {r.key: r for r in JiraIssue.objects.select_for_update().filter(key__in=(feature, depends_on))}
+        a, b = rows[feature], rows[depends_on]
+        if add:
+            a.blocked_by, b.blocks = sorted({*a.blocked_by, depends_on}), sorted({*b.blocks, feature})
+        else:
+            a.blocked_by = [k for k in a.blocked_by if k != depends_on]
+            b.blocks = [k for k in b.blocks if k != feature]
+        a.save(update_fields=["blocked_by"])
+        b.save(update_fields=["blocks"])
+        story_row, _ = Story.objects.get_or_create(project=project, issue_key=key)
+        emit("story.edge_added" if add else "story.edge_removed", story_row,
+             {"key": key, "feature": feature, "depends_on": depends_on, "by": by})
+    read, _ = _queue(project, key, "read", key, by=by)
+    return {"key": key, "feature": feature, "depends_on": depends_on, "added": add, "read": read.pk}
 
 
 # --- reading ---------------------------------------------------------------------------------------------------------
@@ -890,6 +986,9 @@ def story_payload(project: Project, key: str) -> dict | None:
         "qa_plans": [{"feature": p["plan"], "plan": "" if p["plan"] == "findings" or own is None
                       else plan_path(own, p["plan"]), "result": p["result"]} for p in plan.get("plans") or []],
         "qa_result": plan.get("qa_result", ""),
+        # JSW-92: the landing lock held for this story ({state: held|expired, since}, or null), as the machine read it:
+        # the page's hold and its Release button (the user's release-hold, through the confirmed entry).
+        "hold": plan.get("hold"),
         # JSW-92: what the machine says is ready for Done (repos.sh next's notice, kept per issue): the story and its
         # features merged, Done still the user's to set (D9: nothing moves it there).
         "notices": ready_for_done(project, [key, *(r["key"] for r in rows)]),

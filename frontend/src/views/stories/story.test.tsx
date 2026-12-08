@@ -39,7 +39,7 @@ const story = (over: Partial<Story> = {}): Story => ({
   features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "ready", "The page", ["JSW-11"]),
     feature("JSW-13", "blocked", "דוקומנטציה", ["JSW-12"])],
   edges: [{ from: "JSW-11", to: "JSW-12" }, { from: "JSW-12", to: "JSW-13" }],
-  instance: null, landing: null, land_refusal: "the story has no worktree yet", qa_plans: [], qa_result: "", qa_untested: [], qa_runs: [], notices: [], start_policy: "button",
+  instance: null, landing: null, land_refusal: "the story has no worktree yet", qa_plans: [], qa_result: "", hold: null, qa_untested: [], qa_runs: [], notices: [], start_policy: "button",
   reading: null, cutting: null, actions: [],
   request: { id: 4, title: "Stories in the app", status: "planned", project: "jsw", text: "Why: **order** matters." },
   ...over,
@@ -238,6 +238,43 @@ describe("StoryMain", () => {
     expect(screen.queryByRole("button", { name: "Confirm fixes" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Land without passing QA" })).not.toBeInTheDocument();
     expect(screen.getByTestId("story-qa-runs-none")).toHaveTextContent("No QA run of the story yet.");
+  });
+
+  it("shows the landing hold as the machine read it, and releases it with a reason (JSW-92)", async () => {
+    signIn(true);
+    vi.mocked(api.getStory).mockResolvedValue(story({ state: "qa", action: "qa", who: "model", qa: "required",
+      hold: { state: "held", since: "2026-12-08T20:00:00Z" } }));
+    vi.mocked(api.storyCommand).mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    renderApp("/stories/JSW-10");
+    const hold = await screen.findByTestId("story-hold");
+    expect(hold).toHaveAttribute("data-state", "held");
+    expect(hold).toHaveTextContent("The landing lock is held for this story's QA since");
+    await user.click(within(hold).getByRole("button", { name: "Release the hold" }));
+    const confirm = within(hold).getByRole("button", { name: "Release" });
+    expect(confirm).toBeDisabled();  // a reason first
+    await user.type(within(hold).getByRole("textbox", { name: /Why the hold is released/ }), "abandoned");
+    await user.click(confirm);
+    expect(api.storyCommand).toHaveBeenCalledWith("JSW-10", "release-hold", { reason: "abandoned" });
+    await waitFor(() => expect(within(hold).queryByRole("button", { name: "Release" })).not.toBeInTheDocument());
+    await expectNoAxeViolations(hold);
+  });
+
+  it("says an expired hold, offers no Release to a reader, and shows nothing without a hold", async () => {
+    signIn(false);
+    vi.mocked(api.getStory).mockResolvedValue(story({ hold: { state: "expired", since: "" } }));
+    renderApp("/stories/JSW-10");
+    const hold = await screen.findByTestId("story-hold");
+    expect(hold).toHaveTextContent("past its time limit (JST_QA_HOLD_TTL)");
+    expect(within(hold).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("shows no hold when the lock holds for none", async () => {
+    signIn(true);
+    vi.mocked(api.getStory).mockResolvedValue(story());
+    renderApp("/stories/JSW-10");
+    await screen.findByTestId("story-land");
+    expect(screen.queryByTestId("story-hold")).not.toBeInTheDocument();
   });
 
   it("says when the key isn't a story", async () => {

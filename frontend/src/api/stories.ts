@@ -108,6 +108,9 @@ export type Story = {
   qa_plans: { feature: string; plan: string; result: string }[];
   /** JSW-92: the jsw/qa result on the story's heads: passed, failed, incomplete, invalid, or "" when none. */
   qa_result: string;
+  /** JSW-92: the landing lock held for this story (JST_STORY_QA_ON_REFRESH=hold) as the machine read it: `held`, or
+   *  `expired` (past JST_QA_HOLD_TTL), `since` its start (UTC ISO 8601, "" when the lock doesn't say); null when none. */
+  hold: { state: "held" | "expired"; since: string } | null;
   /** JSW-115: the features with no QA plan in the story's round, which its QA doesn't test, and why; `owed`: the
    *  executor said `QA: owed` (it holds the story under "QA required"). */
   qa_untested: { feature: string; why: string; owed: boolean }[];

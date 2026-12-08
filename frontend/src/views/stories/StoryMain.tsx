@@ -403,6 +403,43 @@ function QaSection({ story, staff, busy, act, when }: SectionProps & { when: (v:
   );
 }
 
+/**
+ * The landing lock held for the story (JSW-92: `repos.sh story`'s hold= line, never a reason): since when, and the
+ * user's Release with a reason (a stopped or abandoned story), the plugin's release-hold through the confirmed entry.
+ */
+function HoldLine({ story, staff, busy, act, when }: SectionProps & { when: (v: string) => string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const hold = story.hold;
+  if (hold === null) return null;
+  const text = hold.since === ""
+    ? t(hold.state === "held" ? "story.hold.heldNoTime" : "story.hold.expiredNoTime")
+    : t(hold.state === "held" ? "story.hold.held" : "story.hold.expired", { since: when(hold.since) });
+  return (
+    <Box sx={{ mt: 1 }} data-testid="story-hold" data-state={hold.state}>
+      <Typography variant="body2" sx={{ color: hold.state === "held" ? "warning.main" : "text.secondary" }} data-testid="story-hold-text">{text}</Typography>
+      {staff && (!open ? (
+        <Button size="small" variant="outlined" disabled={busy} onClick={() => { setOpen(true); setReason(""); }} sx={{ mt: 0.5 }} data-testid="story-hold-release">
+          {t("story.hold.release")}
+        </Button>
+      ) : (
+        <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap", mt: 0.5 }}>
+          <Box sx={{ minWidth: 360 }}>
+            <TextInputField label={t("story.hold.reason")} value={reason} onChange={setReason} testId="story-hold-reason" />
+          </Box>
+          <Button size="small" variant="contained" disabled={busy || reason.trim() === ""}
+            onClick={() => void act(() => storyCommand(story.key, "release-hold", { reason: reason.trim() })).then((ok) => { if (ok) setOpen(false); })}
+            data-testid="story-hold-release-confirm">
+            {t("story.hold.releaseConfirm")}
+          </Button>
+          <Button size="small" disabled={busy} onClick={() => setOpen(false)}>{t("story.hold.cancel")}</Button>
+        </Stack>
+      ))}
+    </Box>
+  );
+}
+
 /** The story's own worktree, its QA, and Land into development (the user's; an agent's only under its grant). */
 function LandSection({ story, staff, busy, act, when }: SectionProps & { when: (v: string) => string }) {
   const { t } = useTranslation();
@@ -433,6 +470,7 @@ function LandSection({ story, staff, busy, act, when }: SectionProps & { when: (
         </Stack>
       )}
       {story.landing !== null && <LandingLine landing={story.landing} when={when} testId="story-landing" />}
+      {story.hold !== null && <HoldLine story={story} staff={staff} busy={busy} act={act} when={when} />}
       <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap", mt: 1 }}>
         {staff && (
           <Button variant="contained" disabled={busy || story.land_refusal !== ""} onClick={() => void act(() => landStory(story.key))} data-testid="story-land-button">

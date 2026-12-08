@@ -91,6 +91,10 @@ def parse_story(out: str) -> dict:
     reason): ``qa_result``, the ``jsw/qa`` result on the story's heads now (``passed``, ``failed``, ``incomplete``,
     ``invalid``, ``""`` for ``-``); ``plans``: ``{plan, result}`` per plan of its round, in order (``plan`` a feature's
     key or ``findings``; ``result`` what its run recorded on these heads, ``""`` while none has: the plans left).
+    ``hold``: the project's landing lock held for this story (JST_STORY_QA_ON_REFRESH=hold), ``{state, since}``:
+    ``state`` ``held`` or ``expired`` (past JST_QA_HOLD_TTL: other landings no longer wait, the user's release-hold
+    still releases it), ``since`` its start as given (UTC ISO 8601, ``""`` when the lock doesn't say); ``None`` for
+    ``-`` (free, or another story's or a landing's).
     """
     fields, rows = _split(out, FEATURE_COLUMNS)
     one = {k: v[0] for k, v in fields.items()}
@@ -112,8 +116,16 @@ def parse_story(out: str) -> dict:
         "qa_result": "" if one.get("qa_result", "-") == "-" else one["qa_result"],
         "plans": [{"plan": p["plan"], "result": "" if p["result"] in ("", "-") else p["result"]}
                   for p in (pair(v, "plan", "result") for v in fields.get("plan", []))],
+        "hold": _hold(one.get("hold", "-")),
         "features": [{**r, "by": _list(r["by"])} for r in rows],
     }
+
+
+def _hold(value: str) -> dict | None:
+    state, _, since = value.partition(" ")
+    if state not in ("held", "expired"):
+        return None
+    return {"state": state, "since": "" if since in ("", "-") else since}
 
 
 REVIEW_CONTEXT = "jsw/review"

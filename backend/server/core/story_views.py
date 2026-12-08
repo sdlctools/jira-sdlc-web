@@ -4,7 +4,7 @@
 | -- | -- | -- |
 | ``GET stories/<KEY>/`` | anyone who reads | the story: its plan as last read, its features, edges, steps, own worktree and landing |
 | ``POST stories/<KEY>/read/`` | ``sync`` | read the plan again (a ``read`` step) |
-| ``POST stories/<KEY>/edges/`` ``{feature, depends_on, op: add\\|remove}`` | the user (staff) | "feature depends on depends_on": the ``relink`` command (below) |
+| ``POST stories/<KEY>/edges/`` ``{feature, depends_on, op: add\\|remove}`` | ``plan`` (the user, the lead) | "feature depends on depends_on": the user's click is the ``relink`` command (below, through the confirmed entry); the lead's is written to Jira by the app (``stories.edit_edge``) |
 | ``POST stories/<KEY>/commands/`` ``{command, …}`` | the user (staff), never an agent's session or a run | the user's command (JSW-92): ``dismiss`` ``{finding, reason}``, ``confirm-fixes`` ``{findings?, leave_out?, part?}``, ``override`` ``{reason}`` (Land without passing QA), ``release-hold`` ``{reason}``, ``relink`` ``{feature, depends_on, op: add\\|drop}``: a step run through the app's confirmed entry (``core.entries``) |
 | ``POST stories/<KEY>/features/<F>/start/`` | ``run`` (on F) | a ready feature's branch, worktree and executor run (a ``start`` step) |
 | ``POST stories/<KEY>/cut/`` | ``run`` (on the story) | the story's own worktree and its QA, when the plan reads ``qa`` (a ``cut`` step; the plan's read queues it too) |
@@ -96,7 +96,20 @@ class StoryEdgesView(CsrfErrorMixin, APIView):
         if op not in ("add", "remove") or not isinstance(body.get("feature"), str) \
                 or not isinstance(body.get("depends_on"), str):
             return Response({"error": "body: {feature, depends_on, op: add|remove}"}, status=400)
-        return _command(request, key, "relink", {**body, "op": "add" if op == "add" else "drop"})
+        if actor_of(request).kind == "staff":   # the user's click: the relink command, through the confirmed entry
+            return _command(request, key, "relink", {**body, "op": "add" if op == "add" else "drop"})
+        # the lead's planning (the plan scope: never a manager's, a station's or a run's), written to Jira here
+        if (refused := actor_allows(request, "plan", key)) is not None:
+            return refused
+        project, missing = _project(key)
+        if missing is not None:
+            return missing
+        try:
+            done = stories.edit_edge(project, key, feature=body["feature"].strip(), depends_on=body["depends_on"].strip(),
+                                     add=op == "add", by=actor_name(request))
+        except stories.StoryRefused as exc:
+            return _refused(exc)
+        return Response({**done, "story": stories.story_payload(project, key)}, status=201 if op == "add" else 200)
 
 
 class StoryCommandView(CsrfErrorMixin, APIView):

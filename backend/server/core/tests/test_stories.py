@@ -134,11 +134,11 @@ ROW = "{}\t{}\t{}\t{}\t{}\t-\t{}\t{}"
 
 
 def story_text(state="collecting", action="-", who="-", rows=(), qa="reported", plans=(), qa_result="-",
-               findings=(), round_=0):
+               findings=(), round_=0, hold="-"):
     """A ``repos.sh story`` answer (contracts/repos-story.txt): ``rows`` are ``(key, state, action, who, by, reason)``;
     ``plans`` the round's ``(plan, result)`` (``-`` for none yet); ``findings`` the open ``(id, first line)``."""
     head = (f"story={STORY}\nbranch=feature/DEM-10-story\nstate={state}\naction={action}\nwho={who}\ncode=-\n"
-            f"qa={qa}\nround={round_}\nrounds=3\nfindings={len(findings)}\nqa_result={qa_result}\n"
+            f"qa={qa}\nround={round_}\nrounds=3\nfindings={len(findings)}\nqa_result={qa_result}\nhold={hold}\n"
             + "".join(f"finding={i} {first}\n" for i, first in findings)
             + "".join(f"plan={p} {r}\n" for p, r in plans)
             + "key\tkind\tstate\taction\twho\tcode\tby\treason\n")
@@ -811,10 +811,106 @@ def test_a_runs_plan_is_on_the_storys_branch_only_once_its_head_is(tmp_path):
 
 
 # --- the edges -----------------------------------------------------------------------------------------------------
-# An edge is the user's relink, run by the plugin through the app's confirmed entry (JSW-92): core/tests/test_entries.py.
+# The user's click is the relink command, run by the plugin through the app's confirmed entry (core/tests/test_entries.py);
+# the lead's edit is written to Jira here (the user's decision "Lead can edit", JSW-92 round 5).
+
+
+@pytest.mark.django_db
+def test_the_leads_edge_is_written_to_jira_then_the_read_model_with_its_event_and_a_story_read(story, repos):
+    _plan(repos, COLLECTING)
+    stories.read_plan(story, STORY)
+    done = stories.edit_edge(story, STORY, feature=C, depends_on=A, add=True, by="s")
+    assert done["added"] is True
+    assert _jira_calls(repos) == [["--role", "assigner", "issue", "link", "add", C, "--blocked-by", A]]
+    assert JiraIssue.objects.get(key=C).blocked_by == [A] and JiraIssue.objects.get(key=A).blocks == [C, B]  # as text
+    event = Event.objects.get(type="story.edge_added")
+    assert event.payload == {"key": STORY, "feature": C, "depends_on": A, "by": "s"} and event.issue_key == STORY
+    assert StoryAction.objects.filter(kind="read", status="queued").count() == 1
+
+    stories.edit_edge(story, STORY, feature=C, depends_on=A, add=False, by="s")
+    assert _jira_calls(repos)[-1] == ["--role", "assigner", "issue", "link", "remove", C, "--blocked-by", A]
+    assert JiraIssue.objects.get(key=C).blocked_by == [] and JiraIssue.objects.get(key=A).blocks == [B]
+    assert Event.objects.filter(type="story.edge_removed").count() == 1
+
+
+@pytest.mark.django_db
+def test_an_edge_that_closes_a_cycle_or_holds_a_started_feature_is_refused_before_jira(story, repos):
+    _plan(repos, COLLECTING)
+    stories.read_plan(story, STORY)
+    JiraIssue.objects.filter(key=C).update(blocked_by=[B])
+    with pytest.raises(stories.StoryRefused, match=r"DEM-2 can't depend on DEM-11: that closes a cycle "
+                                                   r"\(DEM-2 → DEM-11 → DEM-2, each depending on the next\)"):
+        stories.edit_edge(story, STORY, feature=B, depends_on=C, add=True, by="s")
+    with pytest.raises(stories.StoryRefused, match="depends on DEM-1 already"):
+        stories.edit_edge(story, STORY, feature=B, depends_on=A, add=True, by="s")
+    with pytest.raises(stories.StoryRefused, match="can't depend on itself"):
+        stories.edit_edge(story, STORY, feature=B, depends_on=B, add=True, by="s")
+    with pytest.raises(stories.StoryRefused, match="isn't a feature of DEM-10"):
+        stories.edit_edge(story, STORY, feature=B, depends_on="DEM-3", add=True, by="s")
+    with pytest.raises(stories.StoryRefused, match="doesn't depend on DEM-11"):
+        stories.edit_edge(story, STORY, feature=B, depends_on=C, add=False, by="s")
+    with pytest.raises(stories.StoryRefused, match=r"DEM-1 has started \(in-review\)"):
+        stories.edit_edge(story, STORY, feature=A, depends_on=C, add=True, by="s")
+    assert _jira_calls(repos) == []
+    (repos / "jira-refuse").write_text("jira: HTTP 404 — not found\n")
+    with pytest.raises(stories.StoryRefused, match="HTTP 404"):
+        stories.edit_edge(story, STORY, feature=B, depends_on=A, add=False, by="s")
+    assert JiraIssue.objects.get(key=B).blocked_by == [A]  # Jira refused: the read model didn't move
+
+
+@pytest.mark.django_db
+def test_a_feature_the_machine_hasnt_read_takes_no_new_dependency(story, repos):
+    with pytest.raises(stories.StoryRefused, match="isn't read by the story machine yet"):
+        stories.edit_edge(story, STORY, feature=C, depends_on=A, add=True, by="s")
+    assert _jira_calls(repos) == []
+
+
+@pytest.mark.django_db
+def test_editing_edges_is_the_users_click_or_the_leads_plan_never_a_managers(story, repos, staff):  # noqa: F811
+    _plan(repos, COLLECTING)
+    stories.read_plan(story, STORY)
+    url = f"/api/v1/stories/{STORY}/edges/"
+    body = {"feature": C, "depends_on": A, "op": "add"}
+    token, _ = token_for(scopes=("read", "run", "merge"))  # a manager never holds plan (core.agents)
+    r = client(token).post(url, body, format="json")
+    assert r.status_code == 403 and "has no plan scope" in r.json()["error"]
+    lead, _ = lead_for()
+    r = lead.post(url, body, format="json")
+    assert r.status_code == 201, r.json()
+    assert Event.objects.get(type="story.edge_added").payload["by"].startswith("lead-")
+    assert {"from": A, "to": C} in r.json()["story"]["edges"]
+    r = lead.post(url, {**body, "op": "remove"}, format="json")
+    assert r.status_code == 200 and r.json()["story"]["edges"] == [{"from": A, "to": B}]
+    r = lead.post(url, {"feature": B, "depends_on": C, "op": "add"}, format="json")  # B is blocked: uncut, but…
+    assert r.status_code == 201  # …no cycle (C depends on nothing now)
+    r = lead.post(url, {"feature": C, "depends_on": B, "op": "add"}, format="json")
+    assert r.status_code == 409 and "closes a cycle" in r.json()["error"]
+    assert lead.post(url, {"feature": C}, format="json").status_code == 400
+    # the user's click is the relink command, through the confirmed entry (never written here)
+    jira_before = len(_jira_calls(repos))
+    r = staff.post(url, {"feature": A, "depends_on": C, "op": "add"}, format="json")
+    assert r.status_code == 409 and "has started" in r.json()["error"]  # the same guard as the lead's
+    r = staff.post(url, {"feature": C, "depends_on": B, "op": "remove"}, format="json")
+    assert r.status_code == 201 and r.json()["kind"] == "relink" and len(_jira_calls(repos)) == jira_before
 
 
 # --- reading -------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_story_page_shows_the_landing_hold_as_the_machine_read_it(story, repos):  # noqa: F811
+    """JSW-92: the hold and its start come from repos.sh story's hold= line, never from a reason; the Release button
+    is the user's release-hold command."""
+    from rest_framework.test import APIClient
+
+    _plan(repos, story_text("qa", "qa", "model", [(k, "merged", "-", "-", "-", "merged") for k in (A, C, B)],
+                            hold="held 2026-12-08T20:00:00Z"))
+    stories.read_plan(story, STORY)
+    assert APIClient().get(f"/api/v1/stories/{STORY}/").json()["hold"] == {"state": "held",
+                                                                           "since": "2026-12-08T20:00:00Z"}
+    _plan(repos, IN_QA)
+    stories.read_plan(story, STORY)
+    assert APIClient().get(f"/api/v1/stories/{STORY}/").json()["hold"] is None
 
 
 @pytest.mark.django_db

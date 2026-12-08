@@ -145,13 +145,19 @@ def test_a_refused_command_fails_its_step_with_the_plugins_reason(story, repos, 
 @pytest.mark.django_db
 def test_the_users_commands_are_the_users_click_never_an_agents(story, repos, staff):  # noqa: F811
     """D16: an agent's session (a manager, the lead) or a run never queues one; the shape is checked (a reason)."""
+    from core.tests.test_stories import COLLECTING, _plan
+
+    _plan(repos, COLLECTING)
+    stories.read_plan(story, STORY)  # a relink's new dependency needs its feature read by the machine (uncut)
     url = f"/api/v1/stories/{STORY}/commands/"
     token, _ = token_for(scopes=("read", "run", "merge"))
     r = agent_client(token).post(url, {"command": "override", "reason": "r"}, format="json")
     assert r.status_code == 403 and "the user's click" in r.json()["error"]
     lead, _ = lead_for()
     assert lead.post(url, {"command": "override", "reason": "r"}, format="json").status_code == 403
-    assert lead.post(f"/api/v1/stories/{STORY}/edges/", {"feature": C, "depends_on": A}, format="json").status_code == 403
+    # the lead's edge is its planning, written by the app (test_stories), never a relink command
+    lead.post(f"/api/v1/stories/{STORY}/edges/", {"feature": C, "depends_on": A}, format="json")
+    assert not StoryAction.objects.filter(kind="relink").exists()
     assert staff.post(url, {"command": "override"}, format="json").json()["error"].startswith("a reason is required")
     assert staff.post(url, {"command": "dismiss", "reason": "r"}, format="json").status_code == 400
     assert staff.post(url, {"command": "cut"}, format="json").status_code == 400
