@@ -347,24 +347,13 @@ def test_repos_story(name):
         assert got["round"] == 2 and got["findings"] == 0
 
 
-@pytest.mark.parametrize("name", PLAN)
-def test_repos_plan(name):
-    case = cases("repos-plan")[name]
-    plan = stories.parse_plan(case.stdout)
-    want = PLAN[name]
-    if want[0] == "error":
-        assert case.code == want[1] and plan["error"] and not plan["features"] and not plan["state"]
-        return
-    state, features = want
-    assert case.code == (4 if name == "unknown" else 0)
-    assert plan["error"] == "" and plan["story"] == case.lines[0][len("story="):]
-    assert plan["state"] == state and plan["state"] in stories.STORY_STATES
-    assert [(f["key"], f["state"]) for f in plan["features"]] == features
-    assert all(f["state"] in stories.FEATURE_STATES and f["reason"] for f in plan["features"])
-    assert (plan["branch"] == "") == (name in ("no-branch", "cycle"))  # branch=- reads as none
-    if name == "collecting":
-        assert plan["features"][3]["reason"] == "by XX-42 XX-43"  # the unmerged features it depends on
-        assert plan["reason"] == "1 of 4 features merged"
+def test_repos_plan_is_no_longer_read():
+    """JSW-92: the app reads a story through ``repos.sh story`` and each issue through ``next``; ``plan`` stays the
+    plugin's until step 6 deletes it, read by nothing here (``core.stories`` has no parser for it any more)."""
+    header, found = load("repos-plan")
+    assert header["parser"][0].startswith("none")
+    assert not hasattr(stories, "parse_plan")
+    assert set(found) == set(PLAN)
 
 
 @pytest.mark.parametrize("name", LINKS)

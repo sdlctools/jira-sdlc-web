@@ -1,33 +1,33 @@
 """Stories (JSW-72, JSW-73): a story's page, its edges edited here, its features started as they become ready, its QA
 and its landing.
 
-A story is a Jira ``Story`` (under an Epic or not: an Epic parent is its epic, JSW-75) whose features are its Sub-tasks
-(at least one: a Story with none is ordinary single-issue work, ``stories_among``), ordered by Jira's "Blocks" links ("B depends
-on A": A blocks B; the plugin's ``_shared/stories.md``). **The plugin computes everything about it** in ``repos.sh
-plan`` (readiness, each feature's state, the story's: ``parse_plan``), and cuts what is due with ``repos.sh cut``; the
-app reads the one and runs the other, never the graph's process itself (AGENTS.md: the plugin holds the process logic).
+**The plugin's story machine decides everything about a story** (JSW-92, the plugin's ``stories-spec.md`` §5, §9): what is
+a story (``repos.sh next``'s ``kind``, kept per issue by ``core.machine``), each feature's state and next action, the
+story's state, what it waits for, its QA. The app reads ``repos.sh story <KEY>`` and acts on its actions (cuts what it
+says to cut with ``repos.sh cut``), never computes any of it from the read model.
 
 | what | where |
 | -- | -- |
 | the edges | Jira's "Blocks" links, read by the Jira sync into ``JiraIssue.blocks`` / ``blocked_by`` |
-| the plan | ``repos.sh plan <KEY>``, kept on the ``Story`` row as last read (``read_plan``): by a sync of the instances (every 15 min), a ``read`` step (Read again, an edge edited, a run or a landing of the story's ended), never on a page's GET |
+| the story's answer | ``repos.sh story <KEY>``, kept on the ``Story`` row as last read (``read_plan``, ``machine.read_story``): by the instances' sync (every 15 min, ``machine.read_project``), a ``read`` step (Read again, an edge edited, a run or a landing of the story's ended), never on a page's GET |
 | a step | a ``StoryAction`` (``read``, ``start``, ``cut``), queued here and run by Dagster (``run_action``) |
 
 **Editing an edge** (``edit_edge``, the story page; the ``plan`` scope: the user's, or the lead's): "B depends on A" is
 ``jira.sh issue link add <B> --blocked-by <A>`` (``remove`` deletes it), as ``JSW_REVIEW_ROLE`` (the assigner, who
 made the story). Refused: an issue that isn't one of the story's features, a feature depending on itself, an edge that
-exists already (or, to remove, doesn't), an edge that would close a cycle (read from the read model's links), and a
-new dependency of a feature already started (the plan reads it past ``ready``: its branch was cut from code that lacks
-what it would wait for). Each change is an event (``story.edge_added`` / ``story.edge_removed``, with its actor), the
-read model follows at once, and the plan is read again.
+exists already (or, to remove, doesn't), a feature the machine hasn't read yet, and a new dependency of a feature
+already started (the machine reads it past ``ready``: its branch was cut from code that lacks what it would wait
+for). A cycle isn't refused here: the machine shows it (its features wait, naming it). Each change is an event
+(``story.edge_added`` / ``story.edge_removed``, with its actor), the read model follows at once, and the story is
+read again.
 
 **A ready feature starts** (``start``): ``repos.sh cut <FEATURE>`` cuts its branch from the latest story branch and adds
 its worktree, the instances are read, and its executor run is queued in its own instance (its hook assigns it N).
 Who starts it: the user's **Start** (or an agent with ``run``), or the project's ``start-features`` grant (the issue's
-overriding the project's, ``core.grants``): with it allowed, each plan read that finds a feature ``ready`` with no start
-of it yet queues one (``after_plan``). The manager's sensor that starts ready features up to a cap is later work.
+overriding the project's, ``core.grants``): with it allowed, each story read whose answer has a feature to cut
+(``action=cut``) with no start of it yet queues one (``after_read``). The manager's sensor that starts ready features up to a cap is later work.
 
-**The story's QA** (``cut``): once the plan reads ``qa`` (every feature merged), ``repos.sh cut <STORY>`` adds the
+**The story's QA** (``cut``): once the machine asks for it (``action=qa``, ``needs_worktree``), ``repos.sh cut <STORY>`` adds the
 story's worktree on its branch, its instance is read, and its QA runs there: one QA run per feature's QA plan
 (``docs/qa/<FEATURE>.md``, at the worktree's root or in a member), one after another (``next_qa``), each told which
 feature's criteria its plan covers (the note's ``issue=``), under the project's QA setting as for an issue
@@ -50,15 +50,13 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard, liveness, worker_proc
+from . import instance_guard, liveness, machine, worker_proc
 from .events import emit
 from .models import Instance, JiraIssue, Project, Run, Story, StoryAction
 
-FEATURE_STATES = ("blocked", "ready", "in-progress", "in-review", "approved", "merged", "unknown")
-STORY_STATES = ("collecting", "qa", "landing", "merged", "unknown")
 STORY_TYPE = "story"
 EPIC_TYPE = "epic"
-# A feature a new dependency may still go onto: its branch isn't cut yet.
+# A feature a new dependency may still go onto, as the machine reads it: its branch isn't cut yet.
 NOT_STARTED = ("blocked", "ready")
 PLAN_TIMEOUT_S = 240
 CUT_TIMEOUT_S = 300
@@ -78,35 +76,6 @@ class StoryRefused(ValueError):
 # --- the plugin's answers --------------------------------------------------------------------------------------------
 
 
-def parse_plan(out: str) -> dict:
-    """``repos.sh plan <STORY> --role <role>``'s output.
-
-    ``story=`` and ``branch=`` (``-`` when the story has no branch on origin: ``""`` here), one
-    ``<KEY> <state> <reason>`` line per feature in dependency order, then the story's own line, its key the
-    ``story=`` one. ``error=<reason>`` instead when the key is a feature or Jira couldn't read the story. A line this
-    can't read is left out rather than guessed at.
-
-    The plugin's contract: ``contract: repos-plan`` in repos.sh, its cases in
-    ``skills/_shared/contracts/repos-plan.txt`` (``core/tests/test_contracts.py``).
-    """
-    plan: dict = {"story": "", "branch": "", "features": [], "state": "", "reason": "", "error": ""}
-    nodes = []
-    for line in out.splitlines():
-        key, sep, value = line.partition("=")
-        if sep and key in ("story", "branch", "error") and " " not in key:
-            plan[key] = "" if (key == "branch" and value == "-") else value
-            continue
-        parts = line.split(" ", 2)
-        if len(parts) >= 2 and parts[0]:
-            nodes.append({"key": parts[0], "state": parts[1], "reason": parts[2] if len(parts) == 3 else ""})
-    for node in nodes:
-        if node["key"] == plan["story"]:
-            plan["state"], plan["reason"] = node["state"], node["reason"]
-        elif node["state"] in FEATURE_STATES:
-            plan["features"].append(node)
-    return plan
-
-
 def parse_links(out: str) -> dict:
     """``jira.sh issue link list <KEY>``: ``{key, blocks, blocked_by}``, the issue's "Blocks" links.
 
@@ -120,46 +89,22 @@ def parse_links(out: str) -> dict:
 
 
 def _said(code, out: str, err: str) -> str:
-    """What a refused ``repos.sh`` step says: its ``error=`` line, else stderr's first line, else its exit."""
-    for line in (out or "").splitlines():
-        if line.startswith("error="):
-            return line[len("error="):][:500]
-    first = next((ln.strip() for ln in (err or out or "").splitlines() if ln.strip()), "")
-    return first[:500] or ("timed out" if code is None else f"exit {code}")
+    return machine.said(code, out, err)
 
 
 def repos(project: Project, *args: str, timeout: int) -> tuple[int | None, str, str]:
-    """``repos.sh <args> --role <JSW_JIRA_ROLE>`` in the project's main checkout, with the landing's environment
-    (``stack_env``, the proxy and SSH agent: ``cut`` pushes), beating the row it runs for."""
-    from .landing import _run
-
-    return _run(["bash", str(settings.JSW_REPOS_SH), *args, "--role", settings.JSW_JIRA_ROLE], project.repo_path,
-                timeout)
+    """``repos.sh <args> --role <JSW_JIRA_ROLE>`` in the project's main checkout (``machine.repos``)."""
+    return machine.repos(project, *args, timeout=timeout)
 
 
 # --- what the read model knows ---------------------------------------------------------------------------------------
 
 
 def stories_among(project: Project | int, keys=None) -> set[str]:
-    """The stories among ``keys`` (every issue of the project when None): a Jira Story that has at least one sub-task
-    (a feature) in the read model. The one place this rule lives: everything asks ``is_story``, ``story_of`` or this.
-
-    A Story with no sub-tasks is an ordinary single-issue piece of work (JSW-52…65 were planned so), never a story:
-    the QA gate holds it like a Task, it has no plan to read and no story page.
-
-    **An Epic parent is never a story** (JSW-75): a Story, Task or Bug filed under an Epic has the epic as its Jira
-    parent, which is its epic, never its story or its PR base. So a Story under an Epic is still a story, and a Task
-    under one is single-issue work (``story_of`` is "": an Epic isn't a Story). Only a Story's own parent rules it out,
-    a sub-task Jira would never type Story."""
-    every_story = JiraIssue.objects.filter(project=project, type__iexact=STORY_TYPE)
-    typed = every_story.exclude(parent_key__in=every_story.values("key"))
-    if keys is not None:
-        typed = typed.filter(key__in=list(keys))
-    candidates = set(typed.values_list("key", flat=True))
-    if not candidates:
-        return set()
-    return set(JiraIssue.objects.filter(project=project, parent_key__in=candidates)
-               .values_list("parent_key", flat=True).distinct())
+    """The stories among ``keys`` (every one the app knows when None), as the plugin's machine last read them
+    (``repos.sh next``'s ``kind=story``, ``core.machine``, JSW-92). The app keeps no rule of its own for what a story is:
+    an issue the machine hasn't read yet is no story here until it has."""
+    return machine.stories(project, keys)
 
 
 def is_story(project: Project, key: str) -> bool:
@@ -167,9 +112,9 @@ def is_story(project: Project, key: str) -> bool:
 
 
 def kinds_of(issues) -> dict[int, str]:
-    """Each issue's kind, by its row's pk: ``"epic"`` (a Jira Epic, its page ``/epics/<KEY>``), ``"story"``
-    (``stories_among``, ``/stories/<KEY>``) or ``"issue"`` (``/issues/<KEY>``), the page every link to it opens
-    (JSW-96). One ``stories_among`` read per project among ``issues``."""
+    """Each issue's kind, by its row's pk: ``"epic"`` (a Jira Epic, its page ``/epics/<KEY>``), ``"story"`` (the
+    machine read it a story, ``stories_among``: ``/stories/<KEY>``) or ``"issue"`` (``/issues/<KEY>``), the page every
+    link to it opens (JSW-96). One read per project among ``issues``."""
     issues = list(issues)
     keys: dict[int, list[str]] = {}
     for issue in issues:
@@ -186,7 +131,7 @@ def kind_of(project: Project, key: str) -> str:
 
 
 def not_a_story(key: str) -> str:
-    return f"{key} isn't a story here (a Jira Story with sub-tasks, as the Jira sync last read it)"
+    return f"{key} isn't a story here (as the story machine last read it: repos.sh next's kind)"
 
 
 def story_issue(project: Project, key: str) -> JiraIssue | None:
@@ -205,9 +150,8 @@ def parent_of(project: Project, key: str) -> str:
 
 
 def story_of(project: Project, key: str) -> str:
-    """The story ``key`` is a feature of ("" when it isn't one: no parent, an Epic's, ``stories_among``)."""
-    parent = parent_of(project, key)
-    return parent if parent and is_story(project, parent) else ""
+    """The story ``key`` is a feature of, as the machine last read it ("" when it isn't one)."""
+    return machine.story_of(project, key)
 
 
 def features(project: Project, key: str) -> list[JiraIssue]:
@@ -218,12 +162,18 @@ def kept(project: Project, key: str) -> Story | None:
     return Story.objects.filter(project=project, issue_key=key).first()
 
 
-def feature_state(story: Story | None, key: str) -> str:
-    """The feature's state as the kept plan reads it ("" when it isn't read yet, or isn't in it)."""
+def feature_node(story: Story | None, key: str) -> dict:
+    """The feature's row as the machine last read the story (``{key, kind, state, action, who, code, by, reason}``),
+    {} when it isn't read yet, or isn't in it."""
     for node in ((story.plan or {}).get("features") or []) if story is not None else []:
         if node.get("key") == key:
-            return node.get("state", "")
-    return ""
+            return node
+    return {}
+
+
+def feature_state(story: Story | None, key: str) -> str:
+    """The feature's state as the machine last read the story ("" when it isn't read yet, or isn't in it)."""
+    return feature_node(story, key).get("state", "")
 
 
 def live_instance(project: Project, key: str) -> Instance | None:
@@ -235,68 +185,42 @@ def live_instance(project: Project, key: str) -> Instance | None:
 # --- the plan --------------------------------------------------------------------------------------------------------
 
 
-def _states(plan: dict) -> dict:
-    return {"state": plan.get("state", ""), "features": {n["key"]: n["state"] for n in plan.get("features") or []},
-            "branch": plan.get("branch", "")}
-
-
 def read_plan(project: Project, key: str, *, by: str = "") -> Story:
-    """``repos.sh plan <KEY>``, kept on the story's row. An event (``story.plan``) when what it reads moved: the story's
-    state, a feature's, its branch, or a read that now fails or reads again. Then what the plan makes due
-    (``after_plan``)."""
-    code, out, err = repos(project, "plan", key, timeout=PLAN_TIMEOUT_S)
-    plan = parse_plan(out)
-    error = ""
-    if plan["error"]:
-        error = plan["error"]
-    elif not plan["story"]:
-        error = f"repos.sh plan printed no plan: {_said(code, out, err)}"
-    with transaction.atomic():
-        story, _ = Story.objects.select_for_update().get_or_create(project=project, issue_key=key)
-        before = (_states(story.plan or {}), bool(story.plan_error))
-        if not error:
-            story.plan = plan
-        story.plan_exit, story.plan_error, story.plan_read_at = code, error[:2000], timezone.now()
-        story.save()
-        if (_states(story.plan or {}), bool(story.plan_error)) != before:
-            emit("story.plan", story, {"key": key, **_states(story.plan or {}), "exit": code, "error": error[:300],
-                                       "by": by})
-    if not error:
-        after_plan(project, story)
+    """The story read again (``machine.read_story``: ``repos.sh story <KEY>``, kept on its row), then what its answer
+    asks for (``after_read``)."""
+    story = machine.read_story(project, key, by=by)
+    if not story.plan_error:
+        after_read(project, story)
     return story
 
 
-def read_live_plans(project: Project) -> dict:
-    """Every story of the project not merged yet, its plan read again (the instances' sync, every 15 minutes): how the
-    app learns a PR opened, a verdict, a merge done by hand."""
-    read, failed = [], []
-    keys = stories_among(project)
-    done = set(Story.objects.filter(project=project, plan__state="merged").values_list("issue_key", flat=True))
-    for key in sorted(keys - done):
-        story = read_plan(project, key, by="sync")
-        (failed if story.plan_error else read).append(key)
-    return {"read": read, "failed": failed}
+def needs_worktree(answer: dict) -> bool:
+    """The machine asks for the story's own worktree: its QA is due (``action=qa``), or it is past its QA gate (its own
+    branch's layer-1 state: reviewed, merged and landed from there)."""
+    state = answer.get("state", "")
+    return answer.get("action") == "qa" or (
+        bool(state) and state not in machine.BEFORE_QA and state not in ("unknown", "stopped", "planned"))
 
 
-def after_plan(project: Project, story: Story) -> list[StoryAction]:
-    """What a plan read makes due, queued: each ``ready`` feature with no start of it yet, when the ``start-features``
-    grant allows (the story's, else the project's); the story's worktree once the plan reads ``qa`` or ``landing`` and
-    it has none (and no cut of it is live or done)."""
+def after_read(project: Project, story: Story) -> list[StoryAction]:
+    """What the machine's answer asks for, queued: each feature it would cut (``action=cut``) with no start of it yet,
+    when the ``start-features`` grant allows (the story's, else the project's); the story's worktree when it asks for one
+    (``needs_worktree``) and it has none (and no cut of it is live or done)."""
     from . import grants
 
     queued = []
-    plan = story.plan or {}
+    answer = story.plan or {}
     found = grants.resolve(project, START_SCOPE, story.issue_key)
     if found is not None and found.allow:
-        for node in plan.get("features") or []:
-            if node.get("state") == "ready" and not StoryAction.objects.filter(
+        for node in answer.get("features") or []:
+            if node.get("action") == "cut" and not StoryAction.objects.filter(
                     project=project, kind="start", target=node["key"]).exists():
                 queued.append(_queue(project, story.issue_key, "start", node["key"],
                                      by=f"{START_SCOPE} grant ({found.set_by})")[0])
-    if plan.get("state") in ("qa", "landing") and live_instance(project, story.issue_key) is None \
+    if needs_worktree(answer) and live_instance(project, story.issue_key) is None \
             and not StoryAction.objects.filter(project=project, issue_key=story.issue_key, kind="cut",
                                                status__in=(*liveness.LIVE, "done")).exists():
-        queued.append(_queue(project, story.issue_key, "cut", story.issue_key, by="plan")[0])
+        queued.append(_queue(project, story.issue_key, "cut", story.issue_key, by="machine")[0])
     return queued
 
 
@@ -330,16 +254,17 @@ def queue_action(project: Project, key: str, kind: str, target: str = "", *, by:
     if kind == "start":
         if target not in {f.key for f in features(project, key)}:
             raise StoryRefused(f"{target} isn't a feature of {key}", status=404)
-        state = feature_state(kept(project, key), target)
-        if state and state != "ready":
-            raise StoryRefused(f"{target} is {state} as the plan last read it: only a ready feature starts (Read "
-                               "again if that has changed)")
+        node = feature_node(kept(project, key), target)
+        if node and node.get("action") != "cut":
+            raise StoryRefused(f"{target} is {node.get('state') or 'not read'} as the machine last read it: only a "
+                               "feature it would cut starts (Read again if that has changed)")
         return _queue(project, key, "start", target, by=by, agent=agent)
     if kind == "cut":
         story = kept(project, key)
-        state = (story.plan or {}).get("state", "") if story is not None else ""
-        if state not in ("qa", "landing"):
-            raise StoryRefused(f"{key} is {state or 'not read yet'}: its worktree comes once every feature merged")
+        answer = (story.plan or {}) if story is not None else {}
+        if not needs_worktree(answer):
+            raise StoryRefused(f"{key} is {answer.get('state') or 'not read yet'}: its worktree comes once the machine "
+                               "asks for its QA")
         return _queue(project, key, "cut", key, by=by)
     raise StoryRefused(f"kind must be read, start or cut, not {kind}", status=400)
 
@@ -439,8 +364,9 @@ def run_action(action_id: int) -> dict:
                 run = _story_cut(action, steps)
             if action.kind == "read" or action.kind in ("start", "cut"):
                 story = read_plan(action.project, action.issue_key, by=action.requested_by)
-                steps.step("plan", story.plan_error or f"{(story.plan or {}).get('state', '?')}: "
-                                                       f"{(story.plan or {}).get('reason', '')}", ok=not story.plan_error)
+                answer = story.plan or {}
+                steps.step("read", story.plan_error or f"{answer.get('state', '?')}, next: {answer.get('action', '-')} "
+                                                       f"({answer.get('who', '-')})", ok=not story.plan_error)
                 if action.kind == "read" and story.plan_error:
                     error = story.plan_error
         except StepFailed as exc:
@@ -652,20 +578,6 @@ def story_clearance(instance: Instance, heads: dict) -> str | None:
 # --- the edges -------------------------------------------------------------------------------------------------------
 
 
-def _depends(graph: dict[str, set[str]], start: str, goal: str) -> list[str]:
-    """A path ``start → … → goal`` following "depends on" (``graph[k]``: what k depends on), or []."""
-    seen, stack = {start}, [[start]]
-    while stack:
-        path = stack.pop()
-        for nxt in sorted(graph.get(path[-1], ())):
-            if nxt == goal:
-                return [*path, nxt]
-            if nxt not in seen:
-                seen.add(nxt)
-                stack.append([*path, nxt])
-    return []
-
-
 def _jira_link(project: Project, verb: str, feature: str, depends_on: str) -> None:
     from .jira_sync import JiraError, run_jira
 
@@ -698,15 +610,12 @@ def edit_edge(project: Project, key: str, *, feature: str, depends_on: str, add:
         if exists:
             raise StoryRefused(f"{feature} depends on {depends_on} already")
         state = feature_state(kept(project, key), feature)
-        if state and state not in NOT_STARTED:
+        if not state:
+            raise StoryRefused(f"{feature} isn't read by the story machine yet: Read again, then add the dependency")
+        if state not in NOT_STARTED:
             raise StoryRefused(f"{feature} has started ({state}): its branch was cut without {depends_on}'s code, so "
                                "a new dependency can't hold it any more")
-        if not state and project.branches.filter(name__startswith=f"feature/{feature}-").exists():
-            raise StoryRefused(f"{feature} has started (its branch exists): a new dependency can't hold it any more")
-        graph = {k: set(f.blocked_by or []) & set(mine) for k, f in mine.items()}
-        if cycle := _depends(graph, depends_on, feature):
-            raise StoryRefused(f"{feature} can't depend on {depends_on}: that closes a cycle "
-                               f"({' → '.join([feature, *cycle])}, each depending on the next)")
+        # A cycle is the machine's to show (its features wait, "a cycle: remove one of its links"), not refused here.
     elif not exists:
         raise StoryRefused(f"{feature} doesn't depend on {depends_on} (as the Jira sync last read it)", status=404)
     _jira_link(project, "add" if add else "remove", feature, depends_on)
@@ -754,8 +663,8 @@ def _instance_brief(instance: Instance | None) -> dict | None:
 
 
 def story_payload(project: Project, key: str) -> dict | None:
-    """The story page's read: the story, its plan as last read, each feature (its Jira row, its edges, its state and
-    reason from the plan, its instance, latest run and landing, a live start), the edges, the story's own worktree and
+    """The story page's read: the story as the machine last read it, each feature (its Jira row, its edges, its state,
+    action and reason from that read, its instance, latest run and landing, a live start), the edges, the story's own worktree and
     landing, the steps. Never runs the plugin (a GET only reads)."""
     from . import grants
     from .landing import landing_payload
@@ -782,6 +691,9 @@ def story_payload(project: Project, key: str) -> dict | None:
             "key": k, "summary": f.summary, "status": f.status,
             "depends_on": [d for d in f.blocked_by or [] if d in keys],
             "state": node.get("state", ""), "reason": node.get("reason", ""),
+            # JSW-92: the machine's next action for it, and what it waits for.
+            "kind": node.get("kind", ""), "action": node.get("action", ""), "who": node.get("who", ""),
+            "code": node.get("code", ""), "by": node.get("by", []),
             "instance": _instance_brief(instance), "run": _run_brief(run),
             "landing": landing_payload(project.landings.filter(issue_key=k).order_by("-created").first()),
             "starting": action_payload(live.get(("start", k))),
@@ -790,7 +702,12 @@ def story_payload(project: Project, key: str) -> dict | None:
     found = grants.resolve(project, START_SCOPE, key)
     return {
         "key": key, "summary": issue.summary, "status": issue.status, "project": project.slug,
-        "branch": plan.get("branch", ""), "state": plan.get("state", ""), "reason": plan.get("reason", ""),
+        "branch": plan.get("branch", ""), "state": plan.get("state", ""),
+        # The machine's answer for the story (JSW-92): its next action and who takes it, why it stopped, its QA.
+        "action": plan.get("action", ""), "who": plan.get("who", ""), "code": plan.get("code", ""),
+        "qa": plan.get("qa", ""), "round": plan.get("round", 0), "rounds": plan.get("rounds", 0),
+        "waiting": plan.get("waiting", []), "findings": plan.get("open_findings", []),
+        "reason": "; ".join(f"{w['key']}: {w['reason']}" for w in plan.get("waiting", [])),
         "read_at": story.plan_read_at if story is not None else None,
         "plan_error": story.plan_error if story is not None else "",
         "plan_exit": story.plan_exit if story is not None else None,

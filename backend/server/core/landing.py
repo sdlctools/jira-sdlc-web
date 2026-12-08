@@ -80,7 +80,7 @@ from django.utils import timezone
 from . import instance_guard, liveness, worker_proc
 from .events import emit
 from .instances import stack_env
-from .models import Instance, JiraIssue, Landing, Run
+from .models import Instance, Landing, Run
 from .safe_git import safe_git
 
 LIVE = liveness.LIVE
@@ -418,12 +418,6 @@ def _refusal(instance: Instance) -> str:
         return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
     if instance.ops.filter(action="wipe", status__in=LIVE).exists():
         return "a wipe of this worktree is under way"
-    if JiraIssue.objects.filter(project=instance.project, parent_key=instance.issue_key).exists():
-        from .stories import is_story
-
-        if not is_story(instance.project, instance.issue_key):  # a story lands once, from its own worktree (JSW-73)
-            return (f"{instance.issue_key} has sub-tasks but isn't a story: landing a multistep issue from the app "
-                    "isn't designed (a story is a Jira Story whose features are its sub-tasks)")
     if reason := paused(instance):  # before the verdict: an approval doesn't make a conflicting branch mergeable
         return reason
     latest = latest_worktree_run(instance)

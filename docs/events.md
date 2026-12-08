@@ -170,7 +170,8 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | `landing.resumed` | Landing | `key`, `by` (the new landing's id), `resolution` |
 | `landing.finished` | Landing | `key`, `status`, `error`, `merged` (the PRs it merged); `lost: true` when liveness finished it |
 | `landing.cancelled` | Landing | `key`, `by`; `resolution` when a merge by policy paused on a conflict isn't carried on (`by` is `resolution`) |
-| `story.plan` | Story | JSW-73: a read of `repos.sh plan` moved what it reads: `key` (the story), `state` (`collecting` / `qa` / `landing` / `merged` / `unknown`), `features` (`{key: state}`), `branch`, `exit`, `error` (why the read gave no plan, `""` when it did), `by` (what read it: `sync`, a step's asker, `run N`, `landing N`) |
+| `story.read` | Story | JSW-92: a read of `repos.sh story` (the story machine) moved what it shows: `key` (the story), `state` (layer 2: `planned` / `collecting` / `refresh` / `qa` / `failed` / `stopped` / `unknown`, then its branch's layer-1 state), `action`, `who`, `branch`, `features` (`{key: state}`), `exit`, `error` (why the read gave no answer, `""` when it did), `by` (what read it: `sync`, a step's asker, `run N`, `landing N`) |
+| `machine.answer` | MachineAnswer | JSW-92: a read of `repos.sh next <KEY>` (the story machine, for every kind of issue) moved what it shows: `key`, `kind` (`single` / `feature` / `story`), `story` (a feature's), `branch`, `state`, `action`, `who`, `code`, `notice` (`ready-for-done`), `exit`, `error` (why the read gave no answer), `by` |
 | `story.edge_added` | Story | `key` (the story), `feature`, `depends_on` (feature depends on depends_on: Jira's "Blocks" link, written by the app), `by` |
 | `story.edge_removed` | Story | `key`, `feature`, `depends_on`, `by` |
 | `story_action.queued` | StoryAction | `key` (the story), `kind` (`read` / `start` / `cut`), `target` (a start's feature, else the story), `by` |

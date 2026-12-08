@@ -20,6 +20,10 @@ and ``record-qa.txt``. A story's findings are comments on it, read by their firs
 
 import re
 
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
 # Layer 1 (a branch), the feature's blocked, and layer 2 (a story, until its QA gate is passed).
 BRANCH_STATES = {"ready", "in-progress", "in-review", "approved", "merging", "landing", "merged", "conflict",
                  "stopped", "unknown", "blocked"}
@@ -196,3 +200,160 @@ def parse_finding(first: str) -> dict | None:
     if m := TAKEN_RE.match(line):
         return {"kind": "taken", "ids": m.group(1).split(","), "into": m.group(2)}
     return None
+
+
+# --- reading the machine (JSW-92) -------------------------------------------------------------------------------------
+
+READ_TIMEOUT_S = 240
+# What an answer's change is told by: a read that moves none of these emits nothing.
+SHOWN = ("kind", "story", "branch", "state", "action", "who", "code", "notice")
+# Story states before its QA gate is passed (layer 2): any other is its own branch's layer-1 state.
+BEFORE_QA = {"planned", "collecting", "refresh", "qa", "failed"}
+
+
+def said(code, out: str, err: str) -> str:
+    """What a refused ``repos.sh`` verb says: its ``error=`` line, else stderr's first line, else its exit."""
+    for line in (out or "").splitlines():
+        if line.startswith("error="):
+            return line[len("error="):][:500]
+    first = next((ln.strip() for ln in (err or out or "").splitlines() if ln.strip()), "")
+    return first[:500] or ("timed out" if code is None else f"exit {code}")
+
+
+def repos(project, *args: str, timeout: int = READ_TIMEOUT_S) -> tuple[int | None, str, str]:
+    """``repos.sh <args> --role <JSW_JIRA_ROLE>`` in the project's main checkout, with the landing's environment
+    (``stack_env``, the proxy and SSH agent), beating the row it runs for."""
+    from .landing import _run
+
+    return _run(["bash", str(settings.JSW_REPOS_SH), *args, "--role", settings.JSW_JIRA_ROLE], project.repo_path,
+                timeout)
+
+
+def _shown(answer: dict) -> dict:
+    return {k: answer.get(k, "") for k in SHOWN}
+
+
+def read_next(project, key: str, *, by: str = ""):
+    """``repos.sh next <KEY>``, kept on the issue's ``MachineAnswer``: the one read every kind of issue's state and next
+    action come from. An unknown read (exit 4) is kept as it was read (``state=unknown``: the app shows it and acts on
+    nothing), its kind and story kept from before when it couldn't say; a refusal (exit 1) or no answer keeps the last
+    answer and says why in ``error``. An event (``machine.answer``) when what it shows moved, or a read now fails or reads
+    again."""
+    from .events import emit
+    from .models import MachineAnswer
+
+    code, out, err = repos(project, "next", key)
+    answer = parse_next(out)
+    error = answer["error"] or ("" if answer["key"] == key else f"repos.sh next printed no answer: {said(code, out, err)}")
+    with transaction.atomic():
+        row, _ = MachineAnswer.objects.select_for_update().get_or_create(project=project, issue_key=key)
+        before = (_shown(row.answer), bool(row.error))
+        if not error:
+            row.answer = answer
+            row.kind = answer["kind"] if answer["kind"] not in ("", "-") else row.kind
+            row.story = (answer["story"] if answer["story"] not in ("", "-") else
+                         row.story if answer["kind"] in ("", "-") else "")
+            row.state = answer["state"]
+        row.exit_code, row.error, row.read_at = code, error[:2000], timezone.now()
+        row.save()
+        if (_shown(row.answer), bool(row.error)) != before:
+            emit("machine.answer", row, {"key": key, **_shown(row.answer), "exit": code, "error": error[:300],
+                                         "by": by})
+    return row
+
+
+def read_story(project, key: str, *, by: str = ""):
+    """``repos.sh story <STORY>``, kept on the story's ``Story`` row (``plan``: ``parse_story``'s answer). Same rules
+    as ``read_next``: an unknown read is kept as read, a refusal keeps the last answer. An event (``story.read``) when
+    the story's state, action or a feature's state moved, or a read now fails or reads again."""
+    from .events import emit
+    from .models import Story
+
+    code, out, err = repos(project, "story", key)
+    answer = parse_story(out)
+    error = answer["error"] or ("" if answer["story"] == key else f"repos.sh story printed no answer: "
+                                                                   f"{said(code, out, err)}")
+
+    def states(a: dict) -> dict:
+        return {"state": a.get("state", ""), "action": a.get("action", ""), "who": a.get("who", ""),
+                "branch": a.get("branch", ""), "features": {f["key"]: f["state"] for f in a.get("features") or []}}
+
+    with transaction.atomic():
+        story, _ = Story.objects.select_for_update().get_or_create(project=project, issue_key=key)
+        before = (states(story.plan or {}), bool(story.plan_error))
+        if not error:
+            story.plan = answer
+        story.plan_exit, story.plan_error, story.plan_read_at = code, error[:2000], timezone.now()
+        story.save()
+        if (states(story.plan or {}), bool(story.plan_error)) != before:
+            emit("story.read", story, {"key": key, **states(story.plan or {}), "exit": code, "error": error[:300],
+                                       "by": by})
+    return story
+
+
+def answer_of(project, key: str):
+    """``key``'s kept ``MachineAnswer``, or None (never read)."""
+    from .models import MachineAnswer
+
+    return MachineAnswer.objects.filter(project=project, issue_key=key).first()
+
+
+def kinds(project, keys) -> dict[str, str]:
+    """``{key: kind}`` for the keys among ``keys`` the machine has read (single, feature or story)."""
+    from .models import MachineAnswer
+
+    return dict(MachineAnswer.objects.filter(project=project, issue_key__in=list(keys)).exclude(kind="")
+                .values_list("issue_key", "kind"))
+
+
+def stories(project, keys=None) -> set[str]:
+    """The stories among ``keys`` (every one the machine read when None), as the machine last read them."""
+    from .models import MachineAnswer
+
+    found = MachineAnswer.objects.filter(project=project, kind="story")
+    if keys is not None:
+        found = found.filter(issue_key__in=list(keys))
+    return set(found.values_list("issue_key", flat=True))
+
+
+def story_of(project, key: str) -> str:
+    """The story the machine last read ``key`` a feature of ("" for any other)."""
+    from .models import MachineAnswer
+
+    return MachineAnswer.objects.filter(project=project, issue_key=key, kind="feature").values_list(
+        "story", flat=True).first() or ""
+
+
+def tracked(project) -> list[str]:
+    """The issues the app reads the machine for: each live issue worktree's, each issue an assigner run made, and each
+    story a read named, while the machine doesn't read them merged (a merged one is read again when something of it
+    moves: ``moved``)."""
+    from .models import Instance, MachineAnswer, Run
+
+    keys = set(project.instances.filter(kind="issue").exclude(state__in=Instance.RETIRED).exclude(issue_key="")
+               .values_list("issue_key", flat=True))
+    for issue_keys in Run.objects.filter(project=project, kind="assigner").values_list("issue_keys", flat=True):
+        keys.update(issue_keys or [])
+    keys.update(MachineAnswer.objects.filter(project=project).exclude(story="").values_list("story", flat=True))
+    merged = set(MachineAnswer.objects.filter(project=project, issue_key__in=keys, state="merged", error="")
+                 .values_list("issue_key", flat=True))
+    return sorted(keys - merged)
+
+
+def read_project(project) -> dict:
+    """Every tracked issue's ``next`` read again, then each story's ``story`` (the instances' sync, every 15 minutes):
+    how the app learns a PR opened, a verdict, a merge done by hand. Then what the stories' answers ask for
+    (``core.stories.after_read``). ``{read, failed, stories}``."""
+    from . import stories as story_steps
+
+    read, failed = [], []
+    for key in tracked(project):
+        row = read_next(project, key, by="sync")
+        (failed if row.error else read).append(key)
+    found = []
+    for key in sorted(stories(project, read)):
+        story = read_story(project, key, by="sync")
+        found.append(key)
+        if not story.plan_error:
+            story_steps.after_read(project, story)
+    return {"read": read, "failed": failed, "stories": found}

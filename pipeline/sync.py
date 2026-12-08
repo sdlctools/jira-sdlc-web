@@ -10,7 +10,7 @@ fails at the end if any project failed, so the Dagster UI shows it.
 | ``sync_jira`` | every 15 min | issues updated since the last sync (``core.jira_sync``) |
 | ``sync_jira_full`` | 03:30 daily | every issue; drops what Jira no longer has |
 | ``sync_conversations`` | every 15 min | new or grown Claude Code transcripts (``core.conversation_sync``), then the Muse Code store (``core.muse_sync``) |
-| ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``), then each story's plan not merged yet (``core.stories.read_live_plans``, JSW-73); beside it, the hub's stations checked (``core.stations.check_all``, JSW-45) |
+| ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``), then the story machine read for every tracked issue not merged yet and each story among them (``core.machine.read_project``, JSW-92); beside it, the hub's stations checked (``core.stations.check_all``, JSW-45) |
 | ``liveness`` | every minute, skipped while one is still in progress | away grants past their end switched off (``core.agents.expire_away``); then per project the lost runs, ops, checks and actions finished (``core.liveness.sweep``): work that died is cleaned up without anything new being queued, and what only moves on each minute moves (asks past their time, a lost refresh request, resolutions, backlog requests, jobs; JSW-68: never on a read) |
 
 The liveness sweep is one of a kind like the syncs (``pipeline/dagster.yaml``), outside the skill
@@ -91,12 +91,13 @@ def sync_instances_all(context: OpExecutionContext) -> dict:
 
 @op
 def read_stories_all(context: OpExecutionContext, _instances: dict) -> dict:
-    """After the instances: every story not merged yet gets its plan read again (JSW-73, ``core.stories``): a PR
-    opened, a verdict, a merge done by hand show on its page within the sync's period."""
+    """After the instances: the story machine read again for every tracked issue not merged yet, and each story among
+    them (JSW-92, ``core.machine.read_project``): a PR opened, a verdict, a merge done by hand show within the sync's
+    period, and what the machine asks for is queued."""
     django_env.setup()
-    from core.stories import read_live_plans
+    from core.machine import read_project
 
-    return _each_project(context, read_live_plans, (OSError,))
+    return _each_project(context, read_project, (OSError,))
 
 
 @op

@@ -1,9 +1,9 @@
-"""JSW-73: the story in the app — its plan read from the plugin, its edges edited here, its features started as they
-become ready, its QA, and its landing.
+"""JSW-73, JSW-92: the story in the app — read from the plugin's story machine (``repos.sh story`` and ``next``), its
+edges edited here, its features started when the machine says to cut them, its QA, and its landing.
 
 The fakes are ``test_landing``'s (the plugin's real ``gh.sh`` over a fake ``gh``, a fake ``repos.sh gate``), with a fake
-``repos.sh`` in front of the gate: ``plan <KEY>`` prints ``$HOME/gh/plan-<KEY>.txt`` (its exit code from
-``plan-<KEY>.exit``, else 0; no file: Jira can't read it, exit 4), ``cut <KEY>`` adds a worktree ``wts/worktree-<KEY>``
+``repos.sh`` in front of the gate: ``story <KEY>`` and ``next <KEY>`` print ``$HOME/gh/story-<KEY>.txt`` /
+``next-<KEY>.txt`` (the exit code from the same name's ``.exit``, else 0; no file: Jira can't read it, exit 4), ``cut <KEY>`` adds a worktree ``wts/worktree-<KEY>``
 on ``feature/<KEY>-cut`` (refused, exit 1, when ``cut-refuse-<KEY>`` holds the reason), and each call is logged in
 ``repos-log``. A fake ``jira.sh`` logs its calls and answers ``issue link add|remove``.
 """
@@ -20,7 +20,7 @@ from core.git_sync import sync_project_git
 from core.instances import sync_project_instances
 from core.jira_sync import blocks_links
 from core.landing import queue_landing, run_landing
-from core.models import Event, Instance, JiraIssue, Landing, QaSetting, Run, Story, StoryAction
+from core.models import Event, Instance, JiraIssue, Landing, MachineAnswer, QaSetting, Run, StoryAction
 from core.tests.test_agents import away, client, lead_for, token_for
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
 from core.tests.test_landing import FAKE_GATE, _approve, _executable, _pr, _prs, gh, project  # noqa: F401 - fixtures
@@ -32,14 +32,14 @@ d = os.path.join(os.environ["HOME"], "gh")
 args = sys.argv[1:]
 with open(os.path.join(d, "repos-log"), "a") as log:
     log.write(" ".join(args) + "\n")
-if args[0] == "plan":
+if args[0] in ("story", "next"):
     key = args[1]
-    path = os.path.join(d, f"plan-{key}.txt")
+    path = os.path.join(d, f"{args[0]}-{key}.txt")
     if not os.path.exists(path):
         print(f"error=Jira can't read {key}: jira: HTTP 404")
         sys.exit(4)
     sys.stdout.write(open(path).read())
-    code = os.path.join(d, f"plan-{key}.exit")
+    code = os.path.join(d, f"{args[0]}-{key}.exit")
     sys.exit(int(open(code).read()) if os.path.exists(code) else 0)
 if args[0] == "cut":
     key = args[1]
@@ -74,7 +74,7 @@ STORY, A, B, C = "DEM-10", "DEM-1", "DEM-2", "DEM-11"
 
 @pytest.fixture
 def repos(project, gh, tmp_path, settings):  # noqa: F811
-    """The fake repos.sh (plan and cut, the gate behind them) and jira.sh."""
+    """The fake repos.sh (story, next and cut, the gate behind them) and jira.sh."""
     gate = _executable(tmp_path / "fake-gate.sh", FAKE_GATE)
     (gh / "gate-path").write_text(str(gate))
     settings.JSW_REPOS_SH = _executable(tmp_path / "fake-repos.sh", FAKE_REPOS)
@@ -83,30 +83,51 @@ def repos(project, gh, tmp_path, settings):  # noqa: F811
     return gh
 
 
+def read_by_machine(project, key, kind, story=""):  # noqa: F811
+    """The machine's ``next`` read ``key`` as ``kind`` (the app keeps no rule of its own for it, JSW-92)."""
+    MachineAnswer.objects.update_or_create(project=project, issue_key=key,
+                                           defaults={"kind": kind, "story": story, "state": "in-progress"})
+
+
 @pytest.fixture
 def story(project, repos):  # noqa: F811
     """DEM-10, a Jira Story; its features DEM-1 and DEM-2 (cut: they have worktrees) and DEM-11 (not cut), DEM-2
-    depending on DEM-1. DEM-12 is another project's issue's sub-task, never a feature of it."""
+    depending on DEM-1, each read by the machine so. DEM-12 is another project's issue's sub-task, never a feature of
+    it."""
     JiraIssue.objects.create(project=project, key=STORY, summary="The story", type="Story", status="In Progress")
     JiraIssue.objects.create(project=project, key=A, summary="One", type="Subtask", parent_key=STORY, blocks=[B])
     JiraIssue.objects.create(project=project, key=B, summary="Two", type="Subtask", parent_key=STORY, blocked_by=[A])
     JiraIssue.objects.create(project=project, key=C, summary="Three", type="Subtask", parent_key=STORY)
+    read_by_machine(project, STORY, "story")
+    for key in (A, B, C):
+        read_by_machine(project, key, "feature", STORY)
     return project
 
 
 def _plan(gh, text, key=STORY, code=None):  # noqa: F811
-    (gh / f"plan-{key}.txt").write_text(text)
+    """What ``repos.sh story <key>`` answers next."""
+    (gh / f"story-{key}.txt").write_text(text)
     if code is not None:
-        (gh / f"plan-{key}.exit").write_text(str(code))
+        (gh / f"story-{key}.exit").write_text(str(code))
 
 
-COLLECTING = f"""story={STORY}
-branch=feature/DEM-10-story
-{A} in-review o/app#11 open
-{C} ready no branch yet: repos.sh cut {C}
-{B} blocked by {A}
-{STORY} collecting 0 of 3 features merged
-"""
+ROW = "{}\t{}\t{}\t{}\t{}\t-\t{}\t{}"
+
+
+def story_text(state="collecting", action="-", who="-", rows=(), qa="reported"):
+    """A ``repos.sh story`` answer (contracts/repos-story.txt): ``rows`` are ``(key, state, action, who, by, reason)``."""
+    head = (f"story={STORY}\nbranch=feature/DEM-10-story\nstate={state}\naction={action}\nwho={who}\ncode=-\n"
+            f"qa={qa}\nround=0\nrounds=3\nfindings=0\nkey\tkind\tstate\taction\twho\tcode\tby\treason\n")
+    return head + "".join(ROW.format(k, "feature", st, act, w, by, why) + "\n" for k, st, act, w, by, why in rows)
+
+
+COLLECTING_ROWS = [(A, "in-review", "review", "model", "-", "o/app#11 open"),
+                   (C, "ready", "cut", "script", "-", "every feature it depends on has merged"),
+                   (B, "blocked", "-", "-", A, f"waits for {A}")]
+COLLECTING = story_text(rows=COLLECTING_ROWS)
+C_STARTED = story_text(rows=[COLLECTING_ROWS[0], (C, "in-progress", "execute", "model", "-", "no PR yet"),
+                             COLLECTING_ROWS[2]])
+IN_QA = story_text("qa", "qa", "model", [(k, "merged", "-", "-", "-", "merged") for k in (A, C, B)])
 
 
 def _jira_calls(gh):  # noqa: F811
@@ -134,15 +155,84 @@ def test_the_jira_sync_keeps_each_issues_blocks_links_both_ways_and_no_other_kin
     assert blocks_links({}) == ([], [])
 
 
+def next_text(key, kind="single", story="-", state="in-progress", action="execute", who="model", code=0):
+    """A ``repos.sh next`` answer (contracts/repos-next.txt), one repo."""
+    return (f"key={key}\nkind={kind}\nstory={story}\nbranch=feature/{key}-x\nbase=development\nstate={state}\n"
+            f"action={action}\nwho={who}\ncode=-\nfrom=-\nrefresh=at-gates\nbehind=no\nblocked_by=-\nnotice=-\n"
+            f"reason=as read\nrepo\tslug\tpr\tstate\tbase\thead\treview\tci\n"
+            f".\to/app\t-\tnone\t-\t-\t-\t-\nexit={code}\n")
+
+
+def _next(gh, key, text, code=None):  # noqa: F811
+    (gh / f"next-{key}.txt").write_text(text)
+    if code is not None:
+        (gh / f"next-{key}.exit").write_text(str(code))
+
+
 @pytest.mark.django_db
-def test_a_story_is_a_jira_story_and_its_features_are_its_sub_tasks(story):
-    assert stories.is_story(story, STORY) and not stories.is_story(story, A)
-    assert stories.story_of(story, B) == STORY and stories.story_of(story, STORY) == ""
-    JiraIssue.objects.create(project=story, key="DEM-20", type="Task")
-    JiraIssue.objects.create(project=story, key="DEM-21", type="Subtask", parent_key="DEM-20")
-    assert not stories.is_story(story, "DEM-20") and stories.story_of(story, "DEM-21") == ""
-    assert {f.key for f in stories.features(story, STORY)} == {A, B, C}
-    assert stories.stories_among(story) == {STORY} and stories.stories_among(story.pk, [A, STORY]) == {STORY}
+def test_what_a_story_is_is_the_machines_never_the_read_models(project, repos):  # noqa: F811
+    """JSW-92: a Jira Story with sub-tasks is no story here until the machine's ``next`` reads it ``kind=story``; a
+    feature's story is the one ``next`` names. The app keeps no rule of its own (``stories_among`` reads the answers)."""
+    from core import machine
+
+    JiraIssue.objects.create(project=project, key=STORY, summary="The story", type="Story")
+    JiraIssue.objects.create(project=project, key=A, summary="One", type="Subtask", parent_key=STORY)
+    assert not stories.is_story(project, STORY) and stories.story_of(project, A) == ""  # not read yet
+    _next(repos, STORY, next_text(STORY, kind="story", state="collecting", action="-", who="-"))
+    _next(repos, A, next_text(A, kind="feature", story=STORY, state="in-review", action="review"))
+    row = machine.read_next(project, STORY, by="s")
+    assert (row.kind, row.story, row.state, row.error) == ("story", "", "collecting", "")
+    assert f"next {STORY} --role executor" in (repos / "repos-log").read_text()
+    machine.read_next(project, A)
+    assert stories.is_story(project, STORY) and not stories.is_story(project, A)
+    assert stories.story_of(project, A) == STORY and stories.story_of(project, STORY) == ""
+    assert stories.stories_among(project) == {STORY} and stories.stories_among(project.pk, [A, STORY]) == {STORY}
+    # A Task the machine reads a story (its rules, not the app's) is one here; the Jira type isn't asked.
+    JiraIssue.objects.create(project=project, key="DEM-20", type="Task")
+    _next(repos, "DEM-20", next_text("DEM-20", kind="story", state="planned", action="-", who="-"))
+    machine.read_next(project, "DEM-20")
+    assert stories.is_story(project, "DEM-20")
+
+
+@pytest.mark.django_db
+def test_a_next_read_is_kept_with_an_event_only_when_it_moved_and_unknown_keeps_the_kind(project, repos):  # noqa: F811
+    from core import machine
+
+    _next(repos, A, next_text(A, kind="feature", story=STORY, state="in-review", action="review"))
+    machine.read_next(project, A, by="s")
+    machine.read_next(project, A)
+    assert Event.objects.filter(type="machine.answer").count() == 1  # the same answer again: no event
+    event = Event.objects.get(type="machine.answer")
+    assert event.issue_key == A and event.payload["state"] == "in-review" and event.payload["action"] == "review"
+    # Unknown (exit 4): kept as read, its kind and story from before (the read couldn't say them).
+    _next(repos, A, next_text(A, kind="-", story="-", state="unknown", action="retry", who="-", code=4), code=4)
+    row = machine.read_next(project, A)
+    assert (row.kind, row.story, row.state, row.exit_code, row.error) == ("feature", STORY, "unknown", 4, "")
+    # A read that gives no answer keeps the last one and says why.
+    (repos / f"next-{A}.txt").unlink()
+    row = machine.read_next(project, A)
+    assert "Jira can't read" in row.error and row.state == "unknown" and row.kind == "feature"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("case", ["single-in-review", "feature-ready", "story-collecting", "unknown", "not-an-issue"])
+def test_the_kept_answer_is_the_contract_cases(project, repos, case):  # noqa: F811
+    """JSW-92 (gap 23): the app's reads of ``next`` run against the plugin's own contract cases, through the kept row."""
+    from core import machine
+    from core.tests.test_contracts import cases
+
+    found = cases("repos-next")[case]
+    parsed = machine.parse_next(found.stdout)
+    key = parsed["key"] or "XX-5"
+    _next(repos, key, found.stdout, code=found.code)
+    row = machine.read_next(project, key)
+    code = found.code
+    if parsed["error"]:
+        assert row.error == parsed["error"] and row.kind == "" and row.answer == {}
+    else:
+        assert row.answer == parsed and row.state == parsed["state"] and row.exit_code == code
+        assert row.kind == ("" if parsed["kind"] == "-" else parsed["kind"])
+        assert row.story == ("" if parsed["story"] == "-" else parsed["story"])
 
 
 EPIC = "DEM-40"
@@ -159,28 +249,25 @@ def epic(story):
 
 
 @pytest.mark.django_db
-def test_an_epic_parent_is_never_a_story_and_a_story_under_an_epic_is_still_one(epic):
-    """JSW-75: an Epic parent is the issue's epic, never its story. A Task under an Epic is single-issue work, as is a
-    Story with no sub-tasks; a Story with sub-tasks under an Epic is a story, its features its own."""
-    assert not stories.is_story(epic, EPIC)  # it has children, but an Epic isn't a Story
-    assert stories.story_of(epic, "DEM-41") == "" and stories.story_of(epic, "DEM-42") == ""
-    assert stories.story_of(epic, STORY) == ""  # the story's epic isn't its story
+def test_an_epic_parent_is_never_the_issues_parent_and_its_kind_is_the_machines(epic):
+    """JSW-75: an Epic parent is the issue's epic, never its story (``parent_of``). Which issues are stories is the
+    machine's (JSW-92): a lone Story or a Task the machine read ``single`` is no story, whatever Jira types it."""
+    read_by_machine(epic, "DEM-41", "single")
+    read_by_machine(epic, "DEM-42", "single")
+    assert not stories.is_story(epic, EPIC) and not stories.is_story(epic, "DEM-42")
+    assert stories.story_of(epic, "DEM-41") == "" and stories.story_of(epic, STORY) == ""
     assert stories.parent_of(epic, STORY) == "" and stories.parent_of(epic, "DEM-41") == ""
     assert stories.parent_of(epic, A) == STORY
     assert stories.is_story(epic, STORY) and stories.story_of(epic, A) == STORY
-    assert not stories.is_story(epic, "DEM-42")  # no sub-tasks: an ordinary issue
     assert stories.stories_among(epic) == {STORY}
     assert {f.key for f in stories.features(epic, STORY)} == {A, B, C}
-    # A Story-typed issue under a Story is no story of its own (Jira never types a sub-task Story).
-    JiraIssue.objects.create(project=epic, key="DEM-43", type="Story", parent_key=STORY)
-    JiraIssue.objects.create(project=epic, key="DEM-44", type="Subtask", parent_key="DEM-43")
-    assert stories.stories_among(epic) == {STORY}
 
 
 @pytest.mark.django_db
 def test_each_issues_kind_is_the_page_its_links_open(epic, staff):  # noqa: F811
-    """JSW-96: an Epic's kind is "epic", a story's (``stories_among``) "story", anything else "issue": a lone Story,
-    a Task under the Epic, a feature. The issues list carries it on every row, from one read per project."""
+    """JSW-96: an Epic's kind is "epic", a story's (the machine read it one, ``stories_among``) "story", anything else
+    "issue": a lone Story, a Task under the Epic, a feature. The issues list carries it on every row, from one read per
+    project."""
     by_key = {i.key: i for i in JiraIssue.objects.filter(project=epic)}
     kinds = stories.kinds_of(by_key.values())
     assert {key: kinds[i.pk] for key, i in by_key.items()} == {
@@ -226,20 +313,17 @@ SOLO = "DEM-30"
 
 @pytest.mark.django_db
 def test_a_single_issue_story_is_an_ordinary_issue_never_a_story(story, repos, staff):  # noqa: F811
-    """A Jira Story with no sub-tasks (JSW-52…65 were planned so) is single-issue work: the QA gate holds it as it holds
-    a Task, the sync reads no plan of it, nothing links it to a story page, and landing it is a plain merge."""
+    """A Jira Story the machine reads ``single`` (no sub-tasks: JSW-52…65 were planned so) is single-issue work: the QA
+    gate holds it as it holds a Task, nothing links it to a story page, and landing it is a plain merge."""
     from rest_framework.test import APIClient
 
     from core import backlog, qa
     from core.issue_work import issue_work
 
     JiraIssue.objects.create(project=story, key=SOLO, summary="Alone", type="Story", status="In Review")
+    read_by_machine(story, SOLO, "single")
     assert not stories.is_story(story, SOLO) and stories.story_issue(story, SOLO) is None
     assert stories.stories_among(story) == {STORY}
-    # No story sync: the instances' sync reads the real story's plan only.
-    _plan(repos, COLLECTING)
-    assert stories.read_live_plans(story) == {"read": [STORY], "failed": []}
-    assert f"plan {SOLO}" not in (repos / "repos-log").read_text()
     # No story link, no story page.
     assert [i["story"] for i in backlog.issues(story.pk, [STORY, SOLO])] == [True, False]
     assert issue_work(SOLO)["story"] is False and issue_work(STORY)["story"] is True
@@ -267,50 +351,66 @@ def test_a_single_issue_story_is_an_ordinary_issue_never_a_story(story, repos, s
     assert r.status_code == 201, r.json()
 
 
-# --- the plan ------------------------------------------------------------------------------------------------------
+# --- the story read ------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.django_db
-def test_the_plan_is_the_plugins_kept_with_an_event_only_when_it_moved(story, repos):
+def test_the_story_is_the_machines_answer_kept_with_an_event_only_when_it_moved(story, repos):
     _plan(repos, COLLECTING)
     row = stories.read_plan(story, STORY, by="s")
     assert row.plan_error == "", row.plan_error
-    assert row.plan["state"] == "collecting" and row.plan_exit == 0 and row.plan_error == ""
-    assert [n["key"] for n in row.plan["features"]] == [A, C, B]
-    assert "plan DEM-10 --role executor" in (repos / "repos-log").read_text()
+    assert row.plan["state"] == "collecting" and row.plan_exit == 0
+    assert [(n["key"], n["action"], n["who"]) for n in row.plan["features"]] == [
+        (A, "review", "model"), (C, "cut", "script"), (B, "-", "-")]
+    assert "story DEM-10 --role executor" in (repos / "repos-log").read_text()
     stories.read_plan(story, STORY)
-    assert Event.objects.filter(type="story.plan").count() == 1  # the same answer again: no event
-    _plan(repos, COLLECTING.replace(f"{A} in-review", f"{A} approved"))
+    assert Event.objects.filter(type="story.read").count() == 1  # the same answer again: no event
+    _plan(repos, COLLECTING.replace(f"{A}\tfeature\tin-review\treview", f"{A}\tfeature\tapproved\tmerge"))
     stories.read_plan(story, STORY)
-    moved = Event.objects.filter(type="story.plan").last()
+    moved = Event.objects.filter(type="story.read").last()
     assert moved.payload["features"][A] == "approved" and moved.issue_key == STORY
 
 
 @pytest.mark.django_db
-def test_a_failed_read_says_why_and_keeps_the_last_plan(story, repos):
+def test_a_failed_read_says_why_and_keeps_the_last_answer(story, repos):
     _plan(repos, COLLECTING)
     stories.read_plan(story, STORY)
-    (repos / f"plan-{STORY}.txt").unlink()
+    (repos / f"story-{STORY}.txt").unlink()
     row = stories.read_plan(story, STORY)
     assert "Jira can't read" in row.plan_error and row.plan_exit == 4
     assert row.plan["state"] == "collecting"  # what was known stays shown
-    assert Event.objects.filter(type="story.plan").last().payload["error"].startswith("Jira can't read")
+    assert Event.objects.filter(type="story.read").last().payload["error"].startswith("Jira can't read")
 
 
 @pytest.mark.django_db
-def test_an_unknown_line_is_kept_as_the_plugin_says_it_exit_4_included(story, repos):
-    _plan(repos, COLLECTING.replace(f"{A} in-review o/app#11 open", f"{A} unknown o/app: gh: HTTP 502"), code=4)
+def test_an_unknown_read_is_kept_as_the_machine_says_it_exit_4_included(story, repos):
+    _plan(repos, story_text("unknown", "retry", "-", [(A, "unknown", "retry", "-", "-", "o/app: gh: HTTP 502")]), code=4)
     row = stories.read_plan(story, STORY)
-    assert row.plan_error == "" and row.plan_exit == 4
+    assert row.plan_error == "" and row.plan_exit == 4 and row.plan["state"] == "unknown"
     assert stories.feature_state(row, A) == "unknown"
 
 
 @pytest.mark.django_db
-def test_the_sync_reads_every_story_not_merged_yet(story, repos):
+def test_the_sync_reads_next_for_every_tracked_issue_then_each_story(story, repos):
+    """JSW-92: the instances' sync reads the machine for the issues the app tracks (each live worktree's, each an
+    assigner run made, each story a read named), never one it last read merged; then ``story`` for each story among
+    them, and what its answer asks for is queued."""
+    from core import machine
+
+    _next(repos, STORY, next_text(STORY, kind="story", state="collecting", action="-", who="-"))
+    for key in (A, B):
+        _next(repos, key, next_text(key, kind="feature", story=STORY))
+    _next(repos, "DEM-3", next_text("DEM-3"))
     _plan(repos, COLLECTING)
-    assert stories.read_live_plans(story) == {"read": [STORY], "failed": []}
-    Story.objects.filter(issue_key=STORY).update(plan={"state": "merged"})  # a merged story isn't read again
-    assert stories.read_live_plans(story) == {"read": [], "failed": []}
+    # The worktrees' issues, and STORY, the one the fixture's reads named.
+    assert machine.tracked(story) == sorted([A, B, "DEM-3", STORY])
+    Run.objects.create(project=story, kind="assigner", status="done", issue_keys=[C], requested_by="s")
+    _next(repos, C, next_text(C, kind="feature", story=STORY, state="ready", action="cut", who="script"))
+    assert machine.read_project(story) == {"read": sorted([A, B, C, "DEM-3", STORY]), "failed": [],
+                                           "stories": [STORY]}
+    assert "story DEM-10 --role executor" in (repos / "repos-log").read_text()
+    MachineAnswer.objects.filter(issue_key=A).update(state="merged")  # a merged one isn't read again
+    assert A not in machine.tracked(story)
 
 
 # --- starting a ready feature --------------------------------------------------------------------------------------
@@ -323,7 +423,7 @@ def test_start_cuts_a_ready_feature_reads_its_instance_and_queues_its_executor(s
     action, created = stories.queue_action(story, STORY, "start", C, by="s")
     assert created and action.kind == "start" and action.target == C
     assert stories.queue_action(story, STORY, "start", C, by="s") == (action, False)  # one at a time
-    _plan(repos, COLLECTING.replace(f"{C} ready no branch yet: repos.sh cut {C}", f"{C} in-progress feature/{C}-cut, no PR yet"))
+    _plan(repos, C_STARTED)
     stories.run_action(action.pk)
     action.refresh_from_db()
     assert action.status == "done", action.error
@@ -331,7 +431,7 @@ def test_start_cuts_a_ready_feature_reads_its_instance_and_queues_its_executor(s
     instance = Instance.objects.get(project=story, issue_key=C)
     run = Run.objects.get(pk=action.run_id)
     assert run.kind == "executor" and run.status == "queued" and run.instance_id == instance.pk
-    assert [s["step"] for s in action.results["steps"]] == ["cut", "instance", "executor", "plan"]
+    assert [s["step"] for s in action.results["steps"]] == ["cut", "instance", "executor", "read"]
     assert [e.type for e in Event.objects.filter(subject_type="StoryAction")] == [
         "story_action.queued", "story_action.started", "story_action.finished"]
     assert Event.objects.get(type="story_action.finished").payload["run"] == run.pk
@@ -347,7 +447,7 @@ def test_a_feature_a_session_started_runs_as_that_sessions(story, repos):
     stories.read_plan(story, STORY)
     action, _ = stories.queue_action(story, STORY, "start", C, by="manager-2 for s", agent=session)
     assert action.agent_session_id == session.pk
-    _plan(repos, COLLECTING.replace(f"{C} ready no branch yet: repos.sh cut {C}", f"{C} in-progress feature/{C}-cut, no PR yet"))
+    _plan(repos, C_STARTED)
     stories.run_action(action.pk)
     action.refresh_from_db()
     assert action.status == "done", action.error
@@ -358,7 +458,7 @@ def test_a_feature_a_session_started_runs_as_that_sessions(story, repos):
 def test_only_a_ready_feature_of_the_story_starts_and_a_refused_cut_fails_the_step(story, repos):
     _plan(repos, COLLECTING)
     stories.read_plan(story, STORY)
-    with pytest.raises(stories.StoryRefused, match="blocked as the plan last read it"):
+    with pytest.raises(stories.StoryRefused, match="blocked as the machine last read it"):
         stories.queue_action(story, STORY, "start", B, by="s")
     with pytest.raises(stories.StoryRefused, match="isn't a feature of DEM-10"):
         stories.queue_action(story, STORY, "start", "DEM-3", by="s")
@@ -389,11 +489,10 @@ def test_the_start_features_grant_starts_each_ready_feature_once(story, repos):
 def test_a_story_in_qa_gets_its_worktree_and_its_qa_runs_one_feature_plan_after_another(story, repos, monkeypatch):
     QaSetting.objects.update_or_create(pk=1, defaults={"enabled": True})
     grants.set_grant(story, scope="qa", level="project", allow=True, value="reported", by="s")
-    _plan(repos, f"story={STORY}\nbranch=feature/DEM-10-story\n{A} merged x\n{C} merged x\n{B} merged x\n"
-                 f"{STORY} qa every feature merged; no PR into its base yet\n")
+    _plan(repos, IN_QA)
     stories.read_plan(story, STORY)
     cut = StoryAction.objects.get(kind="cut")  # the plan read made it due: the story's worktree
-    assert cut.target == STORY and cut.requested_by == "plan"
+    assert cut.target == STORY and cut.requested_by == "machine"
     stories.read_plan(story, STORY)
     assert StoryAction.objects.filter(kind="cut").count() == 1
     # The cut, as repos.sh does it; two of the three features wrote a QA plan, merged into the story's branch.
@@ -431,8 +530,7 @@ def test_a_feature_with_no_qa_plan_is_named_untested_and_why_and_owed_qa_never_c
     story: it never becomes a skipped QA."""
     from rest_framework.test import APIClient
 
-    _plan(repos, f"story={STORY}\nbranch=feature/DEM-10-story\n{A} merged x\n{C} merged x\n{B} merged x\n"
-                 f"{STORY} qa every feature merged; no PR into its base yet\n")
+    _plan(repos, IN_QA)
     stories.read_plan(story, STORY)
     instance = _story_worktree(story)
     (Path(instance.worktree_path) / "docs" / "qa").mkdir(parents=True)
@@ -469,8 +567,7 @@ def test_a_feature_with_no_qa_plan_is_named_untested_and_why_and_owed_qa_never_c
 def _owed_story(story, repos):
     """A story whose feature A has a plan and a passing QA run on ``heads``, and B an executor run that said
     ``QA: owed``: (its worktree, the heads, B's owed run)."""
-    _plan(repos, f"story={STORY}\nbranch=feature/DEM-10-story\n{A} merged x\n{B} merged x\n"
-                 f"{STORY} qa every feature merged; no PR into its base yet\n")
+    _plan(repos, story_text("qa", "qa", "model", [(k, "merged", "-", "-", "-", "merged") for k in (A, B)]))
     stories.read_plan(story, STORY)
     instance = _story_worktree(story)
     (Path(instance.worktree_path) / "docs" / "qa").mkdir(parents=True)
@@ -575,13 +672,12 @@ def test_an_edge_is_written_to_jira_then_the_read_model_with_its_event_and_a_pla
 
 
 @pytest.mark.django_db
-def test_an_edge_that_closes_a_cycle_or_holds_a_started_feature_is_refused_before_jira(story, repos):
+def test_an_edge_that_holds_a_started_or_unread_feature_is_refused_before_jira(story, repos):
+    """A cycle is the machine's to show (its features wait, naming it, JSW-92), so it isn't refused here."""
+    with pytest.raises(stories.StoryRefused, match="isn't read by the story machine yet"):
+        stories.edit_edge(story, STORY, feature=C, depends_on=A, add=True, by="s")
     _plan(repos, COLLECTING)
     stories.read_plan(story, STORY)
-    JiraIssue.objects.filter(key=C).update(blocked_by=[B])
-    with pytest.raises(stories.StoryRefused, match=r"DEM-2 can't depend on DEM-11: that closes a cycle "
-                                                   r"\(DEM-2 → DEM-11 → DEM-2, each depending on the next\)"):
-        stories.edit_edge(story, STORY, feature=B, depends_on=C, add=True, by="s")
     with pytest.raises(stories.StoryRefused, match="depends on DEM-1 already"):
         stories.edit_edge(story, STORY, feature=B, depends_on=A, add=True, by="s")
     with pytest.raises(stories.StoryRefused, match="can't depend on itself"):
@@ -669,7 +765,7 @@ def _story_worktree(project):  # noqa: F811
 
 
 @pytest.mark.django_db
-def test_a_story_lands_from_its_own_worktree_an_old_multistep_parent_still_doesnt(story, repos):
+def test_a_story_lands_from_its_own_worktree(story, repos):
     own = _story_worktree(story)
     _prs(repos, STORY, _pr(".", 21))
     _approve(own)
@@ -677,10 +773,7 @@ def test_a_story_lands_from_its_own_worktree_an_old_multistep_parent_still_doesn
     run_landing(landing.pk)
     landing.refresh_from_db()
     assert landing.status == "done", landing.error
-    assert StoryAction.objects.filter(kind="read", requested_by=f"landing {landing.pk}").exists()  # the plan moved
-    JiraIssue.objects.filter(key=STORY).update(type="Task")
-    own.refresh_from_db()
-    assert "has sub-tasks but isn't a story" in landings.refusal(own)
+    assert StoryAction.objects.filter(kind="read", requested_by=f"landing {landing.pk}").exists()  # the story moved
 
 
 @pytest.mark.django_db

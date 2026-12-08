@@ -930,15 +930,17 @@ class Job(models.Model):
 
 
 class Story(models.Model):
-    """A story's plan as the plugin last computed it (JSW-73, ``core.stories``): ``repos.sh plan <KEY>``'s answer, parsed
-    (``stories.parse_plan``), kept where it is read anyway (a sync, a step, Read again), never on a page's GET (it calls
-    Jira and GitHub). A cache of the plugin's answer, as ``Instance.gate_*`` is of the gate's: no state of its own."""
+    """A story as the plugin's machine last read it (JSW-73, JSW-92, ``core.machine``): ``repos.sh story <KEY>``'s
+    answer, parsed (``machine.parse_story``), kept where it is read anyway (a sync, a step, Read again), never on a
+    page's GET (it calls Jira and GitHub). A cache of the machine's answer: no state of its own. (The fields keep their
+    old names, ``plan*``, from when it held ``repos.sh plan``'s.)"""
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="stories")
     issue_key = models.CharField(max_length=40, unique=True, help_text="the story's key")
-    plan = models.JSONField(default=dict, blank=True, help_text="parse_plan's answer: story, branch, features, state, …")
-    plan_exit = models.IntegerField(null=True, blank=True, help_text="repos.sh plan's exit code (4: a line is unknown)")
-    plan_error = models.TextField(blank=True, help_text="why the last read gave no plan ('' when it did)")
+    plan = models.JSONField(default=dict, blank=True,
+                            help_text="parse_story's answer: story, branch, state, action, who, features, …")
+    plan_exit = models.IntegerField(null=True, blank=True, help_text="repos.sh story's exit code (4: unknown)")
+    plan_error = models.TextField(blank=True, help_text="why the last read gave no answer ('' when it did)")
     plan_read_at = models.DateTimeField(null=True, blank=True)
     created = models.DateTimeField(auto_now_add=True)
 
@@ -947,6 +949,33 @@ class Story(models.Model):
 
     def __str__(self):
         return self.issue_key
+
+
+class MachineAnswer(models.Model):
+    """One issue's state and next action as the plugin's machine last read them (JSW-92, ``core.machine``):
+    ``repos.sh next <KEY>``'s answer, parsed (``machine.parse_next``), for every kind of issue. The one place the app
+    learns what an issue is (``kind``: single, feature or story), which story a feature is of, its state, its action and
+    who takes it: the app computes none of these itself. Read where it is read anyway (the instances' sync, a run or a
+    landing of it ending, a story read), never on a page's GET (one read calls Jira and GitHub). A cache: no state of
+    its own."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="machine_answers")
+    issue_key = models.CharField(max_length=40)
+    kind = models.CharField(max_length=10, blank=True, help_text="single, feature or story; '' until a read says")
+    story = models.CharField(max_length=40, blank=True, help_text="a feature's story ('' for any other)")
+    state = models.CharField(max_length=20, blank=True)
+    answer = models.JSONField(default=dict, blank=True, help_text="parse_next's answer, the last complete or unknown one")
+    exit_code = models.IntegerField(null=True, blank=True, help_text="repos.sh next's exit (3 blocked, 4 unknown, 5 stopped)")
+    error = models.TextField(blank=True, help_text="why the last read gave no answer ('' when it did)")
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["project", "issue_key"]
+        constraints = [models.UniqueConstraint(fields=["project", "issue_key"], name="machine_answer_once")]
+        indexes = [models.Index(fields=["project", "kind"]), models.Index(fields=["project", "story"])]
+
+    def __str__(self):
+        return f"{self.issue_key} {self.state}"
 
 
 class EpicLink(models.Model):
