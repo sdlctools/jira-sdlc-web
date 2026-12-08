@@ -12,7 +12,8 @@
 1. From the worktree root, make a scratch project `qa-story` in the instance's own database: a Jira Story `QST-10`
    with features `QST-11` (merged) and `QST-12` (ready, depending on `QST-11`), the story machine's answers for them as
    the sync would keep them (`MachineAnswer`, `Story.plan`): its QA required, round 1 failed with one open finding
-   (`10231`), the machine asking you to confirm fixes; one finished QA run of the story. It prints `ready`:
+   (`10231`), the machine asking you to confirm fixes, the landing lock held for the story
+   (`JST_STORY_QA_ON_REFRESH=hold`); one finished QA run of the story. It prints `ready`:
 
    ```bash
    N=$(bash jira-sdlc-plugin/plugins/jira-sdlc/skills/_shared/scripts/posix/instance.sh lookup --checkout "$PWD" | sed -n 's/^instance=//p')
@@ -34,7 +35,7 @@
        'story': 'QST-10', 'branch': 'feature/QST-10-the-qa-story', 'state': 'failed', 'action': 'confirm-fixes', 'who': 'user', 'code': '-',
        'qa': 'required', 'round': 1, 'rounds': 3, 'findings': 1, 'waiting': [{'key': 'QST-12', 'reason': 'waits for its Start'}],
        'open_findings': [{'id': '10231', 'first': 'Finding: the total is wrong'}], 'qa_result': 'failed',
-       'plans': [{'plan': 'QST-11', 'result': 'failure'}],
+       'plans': [{'plan': 'QST-11', 'result': 'failure'}], 'hold': {'state': 'held', 'since': '2026-12-08T20:00:00Z'},
        'features': [
          {'key': 'QST-11', 'kind': 'feature', 'state': 'merged', 'action': '-', 'who': '-', 'code': '-', 'by': [], 'reason': 'merged into the story'},
          {'key': 'QST-12', 'kind': 'feature', 'state': 'ready', 'action': 'cut', 'who': 'user', 'code': '-', 'by': [], 'reason': 'ready: cut it'}]}})
@@ -58,6 +59,8 @@
 | 8 | back on the story, click Dismiss on the finding | a "Why (written on the story)" field appears and "Dismiss the finding" stays disabled while it is empty | screenshot | `frontend/src/views/stories/StoryMain.tsx` |
 | 9 | type `not this story's` and click "Dismiss the finding" | no error box; under "Steps" a new row "Dismiss finding 10231 · queued" (or running / failed: the scratch project has no plugin set-up, so the plugin's command can't finish; it never reads done) | screenshot | `backend/server/core/story_views.py`, `backend/server/core/stories.py` |
 | 10 | click "Land without passing QA" | a field "Why it lands without passing QA (written on the story)" and a disabled "Record the override"; type `staging is down` and click it: a Steps row "Land without passing QA · queued" (or running / failed, as in 9) | screenshot | `frontend/src/views/stories/StoryMain.tsx` |
+| 10a | scroll to "QA and landing" | under the landing it reads "The landing lock is held for this story's QA since <a date and time>: nothing else lands into development until it lands." with a "Release the hold" button | screenshot | `frontend/src/views/stories/StoryMain.tsx`, `backend/server/core/machine.py` |
+| 10b | click "Release the hold" | a field "Why it is released (written on the story)" and a disabled "Release"; type `abandoned` and click it: the field closes, no error box, and a Steps row "Release the landing hold · queued" (or running / failed, as in 9) | screenshot | `frontend/src/views/stories/StoryMain.tsx`, `backend/server/core/stories.py` |
 | 11 | click "the project's story QA settings" | `/projects/qa-story/setup/merging` opens; a "Story QA" section with four fields: "QA on a story (JST_QA)", "When development moved before the Land (JST_STORY_QA_ON_REFRESH)", "Failed rounds before it stops (JST_STORY_QA_ROUNDS)", "A landing hold's backstop, in seconds (JST_QA_HOLD_TTL)"; Save disabled | screenshot | `frontend/src/views/projects/StoryQaPanel.tsx` |
 | 12 | type `2` into "Failed rounds before it stops" and click Save | a "Story QA settings saved" message; the field keeps `2` after a reload | screenshot | `backend/server/core/setup_views.py`, `backend/server/core/jst_config.py` |
 | 13 | type `0` into the same field and click Save | an error box naming the field ("a whole number, 1 or more"); after a reload it still reads `2` | screenshot | `backend/server/core/jst_config.py` |
@@ -73,10 +76,12 @@
 | findings with dismiss (a reason), confirm-fixes, Land without passing QA with a reason (scope 3) | 6, 8, 9, 10 |
 | the QA section with every round: each run's plan, result and report line, opening in the QA tab (its steps, screenshots, report, findings checked) (scope 3) | 6, 7 |
 | the project's QA settings, the .jst/ keys of step 3d, edited in project settings (scope 3) | 11, 12, 13 |
+| the landing hold and its Release button, the user's release-hold through the confirmed entry (round 5) | 10a, 10b |
+| the lead edits a story's dependencies (`jsw story KEY depends`, the plan scope; the user's decision, round 5) | none in a browser: covered by core/tests/test_stories.py (the lead's write, its refusals: a cycle, a started feature, a feature not read) and jsw.test.sh |
 | the waits with their reasons (scope 3) | 5 |
 | the story page works on a real story in the dev stack, with screenshots in the PR | 1 to 15 on the scratch story; a real story's run is the reviewer's |
 | the app's landing calls the same merge and lander as headless (scope 2) | none: no UI. Covered by core/tests/test_landing.py, test_merge_policy.py, test_contracts.py (repos-merge) and check-machine.sh section 14 |
 | one app-confirmed entry for every user-gated command (the user's decision, round 4) | none in a browser (9 and 10 show the click queues the command's step): covered by core/tests/test_entries.py (the sweep per command: confirmed, unknown, used, another key's, another command's, a wrong secret, an agent's session, the lead, a conversation, its step or landing ended) and check-machine section 14 (each refusal per command, each confirmed command run) |
-| cutover for work in flight (scope 4) | none: migration 0057; decisions in docs/architecture.md |
+| cutover for work in flight (scope 4) | none: migration 0057; decisions in docs/architecture.md (round 5: no backfill of story QA clearance) |
 | item 162 | none: covered by test_landing.py `test_a_workflow_run_on_push_and_on_pull_request_counts_twice_and_a_rerun_is_pending` |
 | the issue-level conflict pause decided by the machine's state | none: covered by test_conflicts.py, test_resolutions.py, test_issue_stages.py |

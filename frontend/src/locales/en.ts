@@ -367,7 +367,7 @@ const en = {
       expired: "The landing lock still names this story (since {{since}}), past its time limit (JST_QA_HOLD_TTL): other landings no longer wait for it.",
       expiredNoTime: "The landing lock still names this story, past its time limit (JST_QA_HOLD_TTL): other landings no longer wait for it.",
       release: "Release the hold",
-      reason: "Why the hold is released (a stopped or abandoned story; written on the story)",
+      reason: "Why it is released (written on the story)",
       releaseConfirm: "Release",
       cancel: "Cancel",
     },

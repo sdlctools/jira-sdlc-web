@@ -253,7 +253,7 @@ describe("StoryMain", () => {
     await user.click(within(hold).getByRole("button", { name: "Release the hold" }));
     const confirm = within(hold).getByRole("button", { name: "Release" });
     expect(confirm).toBeDisabled();  // a reason first
-    await user.type(within(hold).getByRole("textbox", { name: /Why the hold is released/ }), "abandoned");
+    await user.type(within(hold).getByRole("textbox", { name: "Why it is released (written on the story)" }), "abandoned");
     await user.click(confirm);
     expect(api.storyCommand).toHaveBeenCalledWith("JSW-10", "release-hold", { reason: "abandoned" });
     await waitFor(() => expect(within(hold).queryByRole("button", { name: "Release" })).not.toBeInTheDocument());
