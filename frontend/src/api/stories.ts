@@ -1,14 +1,23 @@
 /**
  * A story (JSW-73, `backend/server/core/stories.py`): a Jira Story whose features are its sub-tasks, ordered by
- * "depends on" (Jira's Blocks links). Its states are the plugin's (`repos.sh plan`), read in the background and kept;
- * reading the page never runs the plugin. Editing an edge is the user's (or the lead's); Start and Read again a run's;
+ * "depends on" (Jira's Blocks links). Its states and next actions are the plugin's story machine's (`repos.sh story`,
+ * JSW-92), read in the background and kept; reading the page never runs the plugin. Editing an edge is the user's (or the lead's); Start and Read again a run's;
  * landing the story is `POST issues/<KEY>/merge/` (the user's button, an agent's only under its grant).
  */
 import { apiRequest } from "./client";
 import type { Landing } from "./types";
 
-export type FeatureState = "blocked" | "ready" | "in-progress" | "in-review" | "approved" | "merged" | "unknown";
-export type StoryState = "collecting" | "qa" | "landing" | "merged" | "unknown";
+/** Layer 1 (a branch), and a feature's `blocked` (the machine's contract, repos-next.txt). */
+export type FeatureState =
+  | "blocked" | "ready" | "in-progress" | "in-review" | "approved" | "merging" | "landing" | "merged" | "conflict"
+  | "stopped" | "unknown";
+/** Layer 2 until the story's QA gate is passed, then its own branch's layer-1 state (repos-story.txt). */
+export type StoryState = "planned" | "collecting" | "refresh" | "qa" | "failed" | FeatureState;
+/** The machine's next action, and who takes it. */
+export type MachineAction =
+  | "cut" | "execute" | "review" | "merge" | "land" | "resolve" | "refresh" | "qa" | "confirm-fixes" | "decide"
+  | "retry" | "-" | "";
+export type MachineWho = "script" | "model" | "user" | "-" | "";
 
 export type StoryAction = {
   id: number;
@@ -36,9 +45,17 @@ export type StoryFeature = {
   status: string;
   /** The features it depends on (the read model's Blocks links). */
   depends_on: string[];
-  /** The plan's word for it, "" before a plan was read. */
+  /** The machine's word for it, "" before the story was read. */
   state: FeatureState | "";
   reason: string;
+  /** feature, refresh (a refresh feature) or fixes (a QA round's fixes feature). */
+  kind: "feature" | "refresh" | "fixes" | "";
+  action: MachineAction;
+  who: MachineWho;
+  /** Why it stopped ("-" when it didn't). */
+  code: string;
+  /** What it waits for. */
+  by: string[];
   instance: StoryInstance | null;
   run: StoryRun | null;
   landing: Landing | null;
@@ -53,6 +70,21 @@ export type Story = {
   project: string;
   branch: string;
   state: StoryState | "";
+  /** The machine's next action for the story, and who takes it (JSW-92). */
+  action: MachineAction;
+  who: MachineWho;
+  code: string;
+  /** The project's QA setting as the machine read it (JST_QA), its round and the round limit. */
+  qa: "off" | "reported" | "required" | "";
+  round: number;
+  rounds: number;
+  /** The features it waits on that no rule will move, and why. */
+  waiting: { key: string; reason: string }[];
+  /** Its open findings: the comment's id and its first line. */
+  findings: { id: string; first: string }[];
+  /** The machine asks for the story's own worktree: its QA is due, or it is past its QA gate. */
+  worktree_due: boolean;
+  /** The waiting reasons, joined ("" when none). */
   reason: string;
   read_at: string | null;
   plan_error: string;

@@ -364,9 +364,16 @@ def paused(instance: Instance, *, review_of=None) -> str:
     """Why the issue is paused by a merge conflict ("" when it isn't): the gate's last answer is ``conflict`` (JSW-32),
     or, once it no longer is, its resolution is under way or wasn't approved (JSW-33, ``resolutions.blocking``):
     nothing reviews, lands or merges before the resolution review approves. ``review_of``: that resolution's own
-    review may start. The plugin decides the conflict; this only reads what the gate said."""
+    review may start. The plugin decides the conflict; this only reads what the gate said.
+
+    Merged ends a pause (JSW-92, backlog item 150): once the story machine reads the issue ``merged`` (``repos.sh
+    next``, kept per issue), nothing of it is paused, whatever a resolution of it last recorded."""
+    from .machine import answer_of
     from .resolutions import blocking
 
+    answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
+    if answer is not None and answer.state == "merged":
+        return ""
     if instance.gate_phase == "conflict":
         why = blocking(instance)
         if why:  # the agent, or the merge screen (JSW-34), is resolving it

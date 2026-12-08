@@ -34,25 +34,27 @@ import { useLoad } from "../shared/useLoad";
 
 /** Each feature state's bar, a palette key (`DagGraph`'s tone). */
 const FEATURE_TONE: Record<FeatureState, string> = {
-  merged: "success.main", approved: "success.light", "in-review": "secondary.main", "in-progress": "info.main",
-  ready: "warning.main", blocked: "text.disabled", unknown: "error.main",
+  merged: "success.main", approved: "success.light", merging: "success.light", landing: "success.light",
+  "in-review": "secondary.main", "in-progress": "info.main", ready: "warning.main", blocked: "text.disabled",
+  conflict: "error.main", stopped: "error.main", unknown: "error.main",
 };
 
 const FEATURE_BADGE: Record<FeatureState, StateBadgeState> = {
-  merged: "done", approved: "done", "in-review": "waiting", "in-progress": "running", ready: "idle", blocked: "cancelled",
-  unknown: "failed",
+  merged: "done", approved: "done", merging: "running", landing: "running", "in-review": "waiting",
+  "in-progress": "running", ready: "idle", blocked: "cancelled", conflict: "failed", stopped: "failed", unknown: "failed",
 };
 
+/** The story's state (the machine's layer 2, then its branch's layer-1 state) as a badge. */
 const STORY_BADGE: Record<string, StateBadgeState> = {
-  collecting: "running", qa: "waiting", landing: "waiting", merged: "done", unknown: "failed", "": "idle",
+  ...FEATURE_BADGE, planned: "idle", collecting: "running", refresh: "running", qa: "waiting", failed: "failed", "": "idle",
 };
 
 const live = (action: StoryAction | null) => action !== null && (action.status === "queued" || action.status === "running");
 
 /**
  * `/stories/:key` — **a story's page** (JSW-73): the request planned as a story, its features as a graph in their
- * "depends on" order (Jira's Blocks links), each with its state as the plugin's `repos.sh plan` last read it, its
- * latest run and a Start once it is ready; the order edited here (written to Jira); the story's own worktree and QA
+ * "depends on" order (Jira's Blocks links), each with its state as the plugin's story machine (`repos.sh story`, JSW-92)
+ * last read it, its latest run and a Start once the machine would cut it; the order edited here (written to Jira); the story's own worktree and QA
  * once every feature merged; and **Land into development**, the user's, like the landing screen's Merge. The plan is
  * read in the background (a sync, Read again, a run or a landing of the story's ending): this page only reads what was
  * kept. Its events make it read again.
@@ -107,7 +109,7 @@ export default function StoryMain() {
         : f.reason,
     action: f.starting !== null
       ? <StateBadge state="running" label={t("story.starting")} variant="text" testId={`story-feature-${f.key}-starting`} />
-      : f.state === "ready" && staff
+      : f.action === "cut" && staff
         ? <Button size="small" variant="contained" disabled={busy} onClick={() => void act(() => startFeature(key, f.key))} data-testid={`story-feature-${f.key}-start`}>{t("story.start")}</Button>
         : undefined,
   }));
@@ -157,7 +159,7 @@ export default function StoryMain() {
           dependsText={(ids) => (ids.length > 0 ? t("story.dependsOn", { keys: ids.join(", ") }) : "")}
           emptyLabel={t("story.noFeatures")}
           start={{ title: t("story.cap.start"), caption: t("story.cap.startCaption") }}
-          end={{ title: t("story.cap.end"), caption: t("story.cap.endCaption"), waiting: !["qa", "landing", "merged"].includes(story.state) }}
+          end={{ title: t("story.cap.end"), caption: t("story.cap.endCaption"), waiting: !story.worktree_due }}
           testId="story-dag"
         />
       </Paper>

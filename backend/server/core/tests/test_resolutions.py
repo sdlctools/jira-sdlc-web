@@ -243,6 +243,28 @@ def test_a_hand_resolution_needs_the_resolution_review_before_merge_comes_back(p
 
 
 @pytest.mark.django_db
+def test_a_merged_issue_is_never_paused_by_a_failed_resolution(project, gh):  # noqa: F811
+    """JSW-92, backlog item 150: merged ends a pause because the story machine reads it merged (``repos.sh next``),
+    whatever its last resolution recorded; until it does, the failed resolution holds it."""
+    from core.models import MachineAnswer
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _approve(one)
+    _pause(gh)
+    _read(one)
+    _resolve(gh)
+    _read(one)
+    res = resolutions.latest(one)
+    _finish(res.review_run, outcome="changes_requested", marker="CHANGES REQUESTED — drops DEM-2's marker")
+    assert "wasn't approved" in landings.paused(one)
+    MachineAnswer.objects.create(project=project, issue_key="DEM-1", kind="single", state="in-review")
+    assert "wasn't approved" in landings.paused(one)  # not merged: still held
+    MachineAnswer.objects.filter(issue_key="DEM-1").update(state="merged")  # merged by hand, the machine read it
+    assert landings.paused(one) == "" and not _card(one)["paused"]
+
+
+@pytest.mark.django_db
 def test_a_resolver_that_didnt_resolve_fails_and_the_card_asks_again(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))

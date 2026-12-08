@@ -26,12 +26,15 @@ const signIn = (staff: boolean) =>
 
 const feature = (key: string, state: StoryFeature["state"], summary: string, depends_on: string[] = []): StoryFeature => ({
   key, summary, status: "In Progress", depends_on, state, reason: state === "blocked" ? `by ${depends_on.join(" ")}` : "",
+  kind: "feature", action: state === "ready" ? "cut" : "-", who: state === "ready" ? "script" : "-", code: "-",
+  by: state === "blocked" ? depends_on : [],
   instance: null, run: null, landing: null, starting: null,
 });
 
 const story = (over: Partial<Story> = {}): Story => ({
   key: "JSW-10", summary: "The story", status: "In Progress", project: "jsw", branch: "feature/JSW-10-the-story",
-  state: "collecting", reason: "1 of 3 features merged", read_at: "2026-12-01T10:00:00Z", plan_error: "", plan_exit: 0,
+  state: "collecting", action: "-", who: "-", code: "-", qa: "reported", round: 0, rounds: 3, waiting: [], findings: [],
+  worktree_due: false, reason: "", read_at: "2026-12-01T10:00:00Z", plan_error: "", plan_exit: 0,
   features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "ready", "The page", ["JSW-11"]),
     feature("JSW-13", "blocked", "דוקומנטציה", ["JSW-12"])],
   edges: [{ from: "JSW-11", to: "JSW-12" }, { from: "JSW-12", to: "JSW-13" }],
@@ -131,7 +134,7 @@ describe("StoryMain", () => {
   it("lands the story into development once its landing can queue", async () => {
     signIn(true);
     const ready = story({
-      state: "landing", reason: "o/app#9 open", land_refusal: "",
+      state: "approved", action: "merge", who: "user", worktree_due: true, reason: "o/app#9 open", land_refusal: "",
       features: [feature("JSW-11", "merged", "The model")], edges: [],
       instance: { id: 7, worktree_path: "/w/worktree-JSW-10", branch: "feature/JSW-10-the-story", state: "running", n: 3 },
       qa_plans: [{ feature: "JSW-11", plan: "docs/qa/JSW-11.md" }],
@@ -150,7 +153,7 @@ describe("StoryMain", () => {
   it("names each feature its QA doesn't test, and why (JSW-115)", async () => {
     signIn(true);
     vi.mocked(api.getStory).mockResolvedValue(story({
-      state: "qa", features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "merged", "The view")], edges: [],
+      state: "qa", action: "qa", who: "model", worktree_due: true, features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "merged", "The view")], edges: [],
       instance: { id: 7, worktree_path: "/w/worktree-JSW-10", branch: "feature/JSW-10-the-story", state: "running", n: 3 },
       qa_plans: [{ feature: "JSW-11", plan: "docs/qa/JSW-11.md" }],
       qa_untested: [{ feature: "JSW-12", why: "QA owed: out of time", owed: true }],

@@ -609,16 +609,13 @@ def test_an_executor_run_since_the_approval_refuses_merge_until_the_reviewer_run
 
 
 @pytest.mark.django_db
-def test_an_issue_with_sub_tasks_isnt_merged_from_the_app(project, gh, staff):  # noqa: F811
+def test_sub_tasks_in_the_read_model_decide_nothing_about_a_landing(project, gh, staff):  # noqa: F811
+    """JSW-92: the app's own rule ("has sub-tasks but isn't a story") is gone: what an issue is is the story machine's
+    (``repos.sh next``: a sub-task whose parent isn't a Story is refused there), never read here from Jira's rows."""
     one = _row(project, "DEM-1")
     _approve(one)  # the reviewer's M-ALL-APPROVED verdict starts APPROVED too
     JiraIssue.objects.create(project=project, key="DEM-9", type="Sub-task", parent_key="DEM-1")
-    with pytest.raises(LandingRefused, match="DEM-1 has sub-tasks but isn't a story: landing a multistep issue from "
-                                             "the app isn't designed"):
-        queue_landing(one, by="s")
-    refused = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/landings/", {}, format="json")
-    assert refused.status_code == 409 and "has sub-tasks" in refused.json()["error"]
-    assert Landing.objects.count() == 0
+    assert "sub-tasks" not in landings.refusal(one)
 
 
 @pytest.mark.django_db

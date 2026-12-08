@@ -153,7 +153,8 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `added_kind` / `added_session` / `added_run` (who added it, from the token, JSW-100), `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep for a run that ended unseen (never a read, JSW-68); a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
-| `Story`, `StoryAction` | a story's plan as `repos.sh plan` last read it (`plan`, `plan_exit`, `plan_error`, `plan_read_at`); a step on it (`read`, `start`, `cut`), run by Dagster | stories (JSW-73, `core/stories.py`, §6 *Stories*): the plan is a cache of the plugin's answer, as `Instance.gate_*` is of the gate's, never a lifecycle; `JiraIssue.blocks` / `blocked_by` are the "depends on" edges (Jira's Blocks links), written by the Jira sync and by an edge edited on the story page |
+| `MachineAnswer` | one issue's `repos.sh next` answer as last read (`kind`, `story`, `state`, `answer`, `exit_code`, `error`, `read_at`) | the story machine (JSW-92, `core/machine.py`): the one place the app learns an issue's kind, state and next action; a cache, read by the sync, never on a GET |
+| `Story`, `StoryAction` | a story as `repos.sh story` last read it (`plan`, `plan_exit`, `plan_error`, `plan_read_at`: the names from when it held `repos.sh plan`'s answer); a step on it (`read`, `start`, `cut`), run by Dagster | stories (JSW-73, `core/stories.py`, §6 *Stories*): the plan is a cache of the plugin's answer, as `Instance.gate_*` is of the gate's, never a lifecycle; `JiraIssue.blocks` / `blocked_by` are the "depends on" edges (Jira's Blocks links), written by the Jira sync and by an edge edited on the story page |
 | `Event` | as in ControlFreak, plus `issue_key` (JSW-42) | the UI's live feed and the agents' data channel: a contract, [events.md](events.md) (types, subjects, payloads, `EVENTS_VERSION`), read by cursor, long-poll or stream; the screens follow it instead of polling (one `EventSource` per tab, `api/events.ts`) |
 
 ## 6. Runs
@@ -640,11 +641,14 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
 
 A request the assigner plans as a story (the plugin's JSW-72: a Jira Story whose features are its sub-tasks, ordered
 by "depends on", Jira's Blocks links) gets a page, `/stories/<KEY>`, linked from the request and from the story's issue
-view. A story has at least one sub-task in the read model: a Jira Story without any (the single-issue Stories planned
-before JSW-72) is an ordinary issue, held by QA as a Task is, never read with `plan` and landed by a plain merge. The
-rule lives in `stories.is_story` / `stories_among` only. Everything about its process is the plugin's: `repos.sh plan`
-says each feature's state and the story's, `repos.sh cut` cuts what is due; the app runs them and keeps what `plan`
-said (`core/stories.py`).
+view. **What a story is, and everything about its process, is the plugin's story machine's** (JSW-92): `repos.sh next
+<KEY>` reads every kind of issue (single, feature, story: its `kind`, a feature's `story`, the state, the next action
+and who takes it), kept per issue on a `MachineAnswer` row (`core/machine.py`); `repos.sh story <KEY>` reads a story
+with its features, what it waits for and its open findings, kept on the `Story` row; `repos.sh cut` cuts what it says
+to cut. The app keeps no rule of its own for any of it: `stories.is_story` / `stories_among` read the kept answers, so an
+issue the machine hasn't read yet is no story here until it has. Both are read by the instances' sync for every
+tracked issue (each live worktree's, each an assigner run made, each story a read named; never one last read merged:
+`machine.read_project`), never on a GET (one read calls Jira and GitHub, ~15 s).
 
 **The target design** of stories, and of every issue's lifecycle with them, is the plugin's normative document,
 `jira-sdlc-plugin/plugins/jira-sdlc/skills/_shared/stories-spec.md` (the epic JSW-80 builds it in the order of its
@@ -652,12 +656,15 @@ said (`core/stories.py`).
 none of it: each step of the build changes it here.
 
 - **The page** draws the features as a graph (`DagGraph`, left to right, each feature in the column after the deepest
-  it depends on), each with its state, its latest run and, once ready, **Start**; the story's state (`collecting`,
-  `qa`, `landing`, `merged`); its own worktree, QA and **Land into development**; and the request's text beside it.
-  It only reads: the plan is read by the instances' sync (every 15 min), by **Read again**, after an edge is edited,
-  and when a run or a landing of the story or a feature ends (`stories.moved`).
+  it depends on), each with its state, its latest run and, once the machine would cut it (`action=cut`), **Start**; the
+  story's state (the machine's layer 2, `planned`, `collecting`, `refresh`, `qa`, `failed`, `stopped`, then its own
+  branch's layer-1 state) with its next action; its own worktree (cut once the machine asks for its QA), QA and **Land
+  into development**; and the request's text beside it. It only reads: the story is read by the instances' sync (every
+  15 min), by **Read again**, after an edge is edited, and when a run or a landing of the story or a feature ends
+  (`stories.moved`).
 - **The order is edited there** (the user's, or the lead's `plan` scope): an edge added or removed is `jira.sh issue
-  link add|remove` as the assigner, refused for a cycle or a feature already started, and an event (`story.edge_*`).
+  link add|remove` as the assigner, refused for a feature the machine hasn't read or reads started, and an event
+  (`story.edge_*`). A cycle isn't refused here: the machine shows it (its features wait, naming it).
 - **A ready feature starts** with Start, or by itself under the `start-features` grant (the story's or the project's):
   a `start` step cuts its branch from the latest story branch and its worktree (`repos.sh cut`), reads the instances,
   and queues its executor in its own instance.
@@ -1030,3 +1037,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-12-01 | Stories in the app (JSW-73, §6 *Stories*): the story's page reads the plugin's `repos.sh plan`, kept on a `Story` row as last read (in the background, never on a GET), and steps on it are `StoryAction` rows run by Dagster; the order is Jira's Blocks links, edited in the app through `jira.sh`; a story lands from its own worktree through the landing queue under its own scope (`land-story`) and away box, so the Merge box never covers a whole story |
 | 2026-12-01 | Epics in the app (JSW-76, §6 *Epics*): the epic is Jira's Epic and its children are Jira's; the app keeps only typed links from an epic's key to its own things (an idea, an item, a request, a job, a ref), one row per link, a new kind a new value, never a field; done and left derived on each read from Jira's status category and each thing's own state; a new epic is made in Jira by the app as the assigner, never a Django-only epic |
 | 2026-12-01 | Which page an issue opens is decided once (JSW-96, §6 *Epics*): the server gives each issue its kind (epic, story, issue) from the one rule (`stories_among`), the frontend maps it to a path in one helper, and no screen re-derives it from Jira's type; an Epic's issue view redirects to its epic page and the API refuses to approve an Epic, a gate rather than a hidden button |
+| 2026-12-08 | The app on the story machine, round 1 (JSW-92, §6 *Stories*): `repos.sh next` kept per issue (`MachineAnswer`) and `repos.sh story` kept per story, both read by the instances' sync; deleted: the app's rule for what a story is (Jira Story with sub-tasks), `parse_plan` and the `plan` read, the edge editor's cycle walk and its branch-name check, landing's "has sub-tasks but isn't a story"; the pairwise conflict check compares single issues only (the plugin's D10). Still the app's, for the next rounds: QA sequencing and clearance, landing's approval rules, the `land()` rounds, the pause lifecycle |

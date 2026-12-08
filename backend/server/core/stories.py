@@ -707,6 +707,7 @@ def story_payload(project: Project, key: str) -> dict | None:
         "action": plan.get("action", ""), "who": plan.get("who", ""), "code": plan.get("code", ""),
         "qa": plan.get("qa", ""), "round": plan.get("round", 0), "rounds": plan.get("rounds", 0),
         "waiting": plan.get("waiting", []), "findings": plan.get("open_findings", []),
+        "worktree_due": needs_worktree(plan),
         "reason": "; ".join(f"{w['key']}: {w['reason']}" for w in plan.get("waiting", [])),
         "read_at": story.plan_read_at if story is not None else None,
         "plan_error": story.plan_error if story is not None else "",

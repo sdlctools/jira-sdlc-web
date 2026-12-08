@@ -88,6 +88,28 @@ def test_two_branches_that_conflict_show_a_badge_on_both_and_neither_is_paused(p
 
 
 @pytest.mark.django_db
+def test_a_storys_features_are_compared_with_nobody_single_issues_still_are(project, gh):  # noqa: F811
+    """JSW-92 (D10): no early warning between a story's features: the pairwise check compares only the issues the
+    machine reads as single (or hasn't read yet); a feature's own base is still read."""
+    from core.models import MachineAnswer
+
+    _rows(gh, "DEM-1", ".\torigin/development\tclean\t-", f".\t{DEM2}\tconflict\tstack")
+    _rows(gh, "DEM-2", ".\torigin/development\tclean\t-", f".\t{DEM1}\tconflict\tstack")
+    MachineAnswer.objects.create(project=project, issue_key="DEM-1", kind="feature", story="DEM-10")
+    (gh / "conflicts-log").unlink(missing_ok=True)  # the fixture's own sync read them before the machine did
+    conflicts.check_project(project)
+    # Each is read against its base only (the fake prints its rows whatever it is asked: what it was asked is the rule).
+    assert not any(f"--against {DEM1}" in c for c in _calls(gh))  # nobody is compared with the feature
+    assert [c for c in _calls(gh) if f"--branch {DEM1}" in c] and all(  # nor it with anybody; its base still is read
+        "--against" not in c for c in _calls(gh) if f"--branch {DEM1}" in c)
+    assert any(f"--branch {DEM2}" in c and "--against" in c for c in _calls(gh))  # single issues still are
+    (gh / "conflicts-log").unlink()
+    MachineAnswer.objects.filter(issue_key="DEM-1").update(kind="single", story="")
+    conflicts.check_project(project)
+    assert any(f"--branch {DEM1}" in c and f"--against {DEM2}" in c for c in _calls(gh))
+
+
+@pytest.mark.django_db
 def test_landing_one_pauses_the_other_and_its_merge_is_refused_with_the_reason(project, gh, staff):  # noqa: F811
     one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
     _prs(gh, "DEM-1", _pr(".", 11))
