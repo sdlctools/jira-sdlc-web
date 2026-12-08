@@ -34,7 +34,8 @@ FAKE = r'''#!PYTHON
 import json, os, sys, time
 mode = os.environ.get("FAKE_CLAUDE", "ok")
 open(os.environ["FAKE_ARGS"], "w").write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd(),
-                                                   "claudecode": os.environ.get("CLAUDECODE"), "env": sorted(os.environ)}))
+                                                   "claudecode": os.environ.get("CLAUDECODE"), "env": sorted(os.environ),
+                                                   "run_env": {k: v for k, v in os.environ.items() if k.startswith("JSW_RUN")}}))
 def say(event):
     print(json.dumps(event), flush=True)
 flag = "--resume" if "--resume" in sys.argv else "--session-id"

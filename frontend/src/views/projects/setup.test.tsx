@@ -1161,6 +1161,17 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
     expect(screen.getByTestId("setup-run-stack-cancel")).toBeEnabled();
   });
 
+  it("shows a running run's limit and the minutes left to its deadline (JSW-114)", async () => {
+    const live = run({
+      kind: "stack", time_limit_min: 90, deadline: new Date(Date.now() + (40 * 60 + 30) * 1000).toISOString(),
+      last_line_at: new Date().toISOString(), activity: { at: null, tool: "", turns: 3, context: null, cost_usd: null },
+    });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(live, []));
+    renderApp("/projects/demo/setup/stack");
+    expect(await screen.findByTestId("setup-run-stack-activity")).toHaveTextContent("limit 90 min, 40 min left");
+  });
+
   it("shows what a running run is doing, quiet once its stream is, and waiting on you rather than quiet", async () => {
     const quiet = run({
       kind: "stack", quiet_after_min: 10, last_line_at: new Date(Date.now() - 12 * 60_000).toISOString(),

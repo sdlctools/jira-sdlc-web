@@ -147,7 +147,6 @@ EDITING = ("Write", "Edit", "NotebookEdit", "MultiEdit")
 ENV_BRANCH = "job/{id}"
 AGENT_ROLES = ("reviewer", "executor", "assigner", "qa")  # an agent's seat: any role but the manager's
 DEFAULT_ROLE = "reviewer"
-TIMEOUTS = {"manager": timedelta(minutes=90), "agent": timedelta(minutes=60)}
 # Take over: the terminal conversation's session quiet for this long (no jsw call), or ended.
 TAKE_OVER_QUIET = timedelta(minutes=5)
 LOST_NOTE = "Your run stopped when the app lost it (a restart, or its worker died) at {at}; continue where you stopped."

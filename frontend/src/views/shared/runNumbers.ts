@@ -34,6 +34,9 @@ export type NumbersRun = {
   revision: boolean;
   /** Its PRs' URLs, in order, each once. */
   prs: string[];
+  /** Its time limit in minutes and its live deadline (JSW-114); null = not known (not started, a run from before, a copy). */
+  timeLimitMin: number | null;
+  deadline: string | null;
   /** The station's name to show; null where the row already says it. */
   station: string | null;
 };
@@ -50,6 +53,7 @@ export function fromSetupRun(run: SetupRun): NumbersRun {
     summary: run.summary ?? null, levels: run.context_levels ?? CONTEXT_LEVELS_DEFAULT,
     own_cost_usd: run.own_cost_usd, session_cost_usd: run.session_cost_usd, revision: run.revises !== null,
     prs: prsOf(run.prs, run.pr_url), station: run.station ?? null,
+    timeLimitMin: run.time_limit_min ?? null, deadline: run.deadline ?? null,
   };
 }
 
@@ -64,7 +68,7 @@ export function fromStationRun(run: StationRun): NumbersRun {
     own_cost_usd: own, session_cost_usd: run.cost_usd,
     // A copy names no revised run: a session total above its own share says it resumed one.
     revision: own !== null && run.cost_usd !== null && run.cost_usd > own,
-    prs: prsOf(run.prs, run.pr_url), station: null,
+    prs: prsOf(run.prs, run.pr_url), station: null, timeLimitMin: null, deadline: null,
   };
 }
 

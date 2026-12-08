@@ -12,6 +12,7 @@ import { useIsStaff } from "../auth/AuthProvider";
 import MergePolicyPanel from "../shared/MergePolicyPanel";
 import QaPolicyPanel from "../shared/QaPolicyPanel";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
+import RunLimitsPanel from "../shared/RunLimitsPanel";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
 import { useLoad } from "../shared/useLoad";
 import SecretsForm from "./SecretsForm";
@@ -160,6 +161,8 @@ function SetupBody({ slug, section, setup, staff, profilesStaff, onReload }: Bod
         <StationTeamLine testId="setup-workers-team" />
         {/* The tools its runs may use without asking, beyond the fixed ones (JSW-38): the app's own rows, as the grants. */}
         <ToolRulesPanel slug={slug} staff={profilesStaff} testId="setup-tool-rules" />
+        {/* How long its runs may take, per kind (JSW-114): the app's own rows, beside the tool rules. */}
+        <RunLimitsPanel slug={slug} staff={profilesStaff} testId="setup-run-limits" />
       </Box>
       <Box {...panel("merging")}>
         {/* The project's standing answer to the merge-conflict question (JSW-33): the app's own rows, as the profiles. */}

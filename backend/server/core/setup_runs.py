@@ -94,8 +94,8 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import (agents, asks, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, statuscheck,
-               tool_rules, transcript, worker_proc)
+from . import (agents, asks, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, run_limits,
+               statuscheck, tool_rules, transcript, worker_proc)
 from .events import emit
 from .safe_git import safe_git
 from .models import JiraIssue, Project, Run
@@ -112,9 +112,7 @@ MAIN_CHECKOUT_KINDS = (*SETUP_KINDS, "assigner")
 WORKTREE_KINDS = ("executor", "reviewer", "qa")
 # Of those, the ones whose order decides what an approval covers: a QA run after it (it never pushes) changes nothing.
 CHANGE_KINDS = ("executor", "reviewer")
-TIMEOUTS = {"survey": timedelta(minutes=45), "stack": timedelta(minutes=90), "executor": timedelta(minutes=120),
-            "assigner": timedelta(minutes=60), "reviewer": timedelta(minutes=60), "qa": timedelta(minutes=45),
-            "handover": timedelta(minutes=20), "manager": timedelta(minutes=90), "agent": timedelta(minutes=60)}
+# A run's time limit is its project's for its kind, else its default: core.run_limits (JSW-114).
 JOB_KINDS = ("manager", "agent")  # a job's (JSW-62): queued by core.jobs, never by queue_run
 # A handover run (JSW-56, ``core.lead_start``): an ended lead's conversation forked where it ran, holding no checkout.
 # It writes nothing and runs nothing: it reads, and its final message is the brief.
@@ -583,12 +581,16 @@ def _env(run: Run | None = None, job_token: str = "") -> dict:
     secrets, and never a parent Claude Code session's markers (a stack started from inside one
     must not make the run look nested). Every run gets ``JSW_RUN``, its id, which a record it posts names (JSW-87). A
     job's manager run (JSW-62) also gets its job token and where the app is, for ``jsw``: ``JSW_TOKEN``, ``JSW_URL``,
-    ``JSW_JOB``, ``JSW_PROJECT``."""
+    ``JSW_JOB``, ``JSW_PROJECT``. A started run is told its budget (JSW-114): ``JSW_RUN_LIMIT_MIN``, its limit in minutes,
+    and ``JSW_RUN_DEADLINE``, its deadline as at its start (``start_deadline``), a lower bound: card waits only move the
+    real one later."""
     env = instances.stack_env()
     extra = set(RUN_ENV_EXTRA) | {k.strip() for k in settings.JSW_RUN_ENV_PASS.split(",") if k.strip()}
     env.update({k: v for k, v in os.environ.items() if k in extra or k.startswith("ANTHROPIC_")})
     if run is not None and run.pk:
         env["JSW_RUN"] = str(run.pk)  # the run a record names (repos.sh record review: run app:<id>, JSW-87)
+    if run is not None and run.time_limit_min and run.started is not None:
+        env["JSW_RUN_LIMIT_MIN"], env["JSW_RUN_DEADLINE"] = str(run.time_limit_min), start_deadline(run)
     if run is not None and run.job_id and job_token:
         env.update({"JSW_TOKEN": job_token, "JSW_URL": jobs.app_url(), "JSW_JOB": str(run.job_id),
                     "JSW_PROJECT": run.project.slug})
@@ -603,6 +605,9 @@ def _claim(run_id: int) -> tuple[Run, str] | None:
         if run is None or run.status != "queued":
             return None
         run.status, run.started, run.heartbeat_at = "running", timezone.now(), timezone.now()
+        # JSW-114: its limit, its project's for its kind now; a change after this moves nothing.
+        run.time_limit_min = run_limits.limit_for(run.project, run.kind)
+        run.deadline_at = run.started + timedelta(minutes=run.time_limit_min)
         run.resume_session = False
         if run.job_id:
             run.session_id, run.resume_session = jobs.claim_session(run)
@@ -610,9 +615,39 @@ def _claim(run_id: int) -> tuple[Run, str] | None:
             run.session_id = run.revises.session_id if run.revises_id else str(uuid.uuid4())
         token = asks.new_token(run)
         run.job_token = jobs.new_token(run) if run.kind == "manager" else ""
-        run.save(update_fields=["status", "started", "heartbeat_at", "session_id", "ask_token_hash", "job_token_hash"])
-        emit(event(run, "started"), run, {"session_id": run.session_id})
+        run.save(update_fields=["status", "started", "heartbeat_at", "session_id", "ask_token_hash", "job_token_hash",
+                                "time_limit_min", "deadline_at"])
+        emit(event(run, "started"), run, {"session_id": run.session_id, "time_limit_min": run.time_limit_min,
+                                          "deadline": start_deadline(run)})
     return run, token
+
+
+def start_deadline(run: Run) -> str:
+    """The run's deadline as at its start (JSW-114): started + its limit, ISO 8601 in UTC to the second, rounded down,
+    so never later than the real one, which card waits only move later. What ``JSW_RUN_DEADLINE`` says."""
+    at = run.started + timedelta(minutes=run.time_limit_min)
+    return at.astimezone(dt_timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class DeadlineClock:
+    """A running run's deadline as ``worker_proc.run_in_group`` keeps it (JSW-114): its start's, moved later by each
+    step a card held it. The worker says by how much (``moved``, the seconds exactly as it added them), so the deadline
+    saved here never reads later than the worker's, whatever beat failed meanwhile; ``beat`` saves it on the row
+    (``Run.deadline_at``) when it moved."""
+
+    def __init__(self, run: Run):
+        self.run_id, self.start = run.pk, run.deadline_at
+        self.total, self.saved = 0.0, 0.0
+
+    def moved(self, seconds: float) -> None:
+        self.total += max(seconds, 0.0)
+
+    def beat(self) -> None:
+        if self.start is None or self.total <= self.saved:
+            return
+        total = self.total
+        Run.objects.filter(pk=self.run_id, status="running").update(deadline_at=self.start + timedelta(seconds=total))
+        self.saved = total
 
 
 def _heartbeat(run_id: int) -> bool:
@@ -723,6 +758,9 @@ def _run_claimed(run: Run, token: str) -> dict:
     stream, stderr, mcp_config = folder / "stream.jsonl", folder / "stderr.txt", folder / "mcp.json"
     write_mcp_config(mcp_config, run, token)
 
+    limit_min = run.time_limit_min or run_limits.DEFAULTS[run.kind]  # fixed at its claim (JSW-114)
+    clock = DeadlineClock(run)  # its deadline, moved later by card waits as the worker moves it
+
     def on_start(pid: int) -> None:
         Run.objects.filter(pk=run.pk).update(pid=pid)
 
@@ -731,6 +769,7 @@ def _run_claimed(run: Run, token: str) -> dict:
     def beat() -> bool:
         wanted = _heartbeat(run.pk)
         if wanted:
+            clock.beat()
             tail.update(run)
         return wanted
 
@@ -746,13 +785,14 @@ def _run_claimed(run: Run, token: str) -> dict:
     try:
         with open(folder / "prompt.md", "rb") as stdin, open(stream, "wb") as out, open(stderr, "wb") as err:
             result = worker_proc.run_in_group(
-                command(run, mcp_config), timeout_s=TIMEOUTS[run.kind].total_seconds(),
+                command(run, mcp_config), timeout_s=limit_min * 60,
                 heartbeat=beat, heartbeat_s=HEARTBEAT_S, on_start=on_start,
-                paused=lambda: asks.paused(run.pk),  # its due asks expire here, never on a read (JSW-68)
+                paused=lambda: asks.paused(run.pk), moved=clock.moved,  # due asks expire here, never on a read (JSW-68)
                 cwd=run.checkout_path or run.project.repo_path, env=_env(run, getattr(run, "job_token", "")),
                 stdin=stdin, stdout=out, stderr=err,
             )
-        exit_code, why = result.exit_code, ("timed out" if result.timed_out else "cancelled" if result.stopped else "")
+        timed_out = f"timed out at its {limit_min} min {run.kind} limit"  # which limit it hit (JSW-114)
+        exit_code, why = result.exit_code, (timed_out if result.timed_out else "cancelled" if result.stopped else "")
     except OSError as exc:
         exit_code, why, result = None, f"could not start {settings.JSW_CLAUDE_BIN}: {exc}", None
     finally:
@@ -1067,6 +1107,9 @@ def payload(run: Run | None) -> dict | None:
         "prs": run.prs,  # the PRs its report lists (JSW-42), for its row's links
         # JSW-62: a job's run: its job, its part in it (a manager's step, an agent's node), the seat it took.
         "job": run.job_id, "job_node": run.job_node, "role": run.role,
+        # JSW-114: its time limit in minutes, fixed at its start, and its deadline, moved later by card waits while it
+        # runs (as at its last beat); both null before it starts and for a run from before.
+        "time_limit_min": run.time_limit_min, "deadline": run.deadline_at,
     }
 
 

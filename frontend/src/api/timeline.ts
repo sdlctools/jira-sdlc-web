@@ -48,6 +48,10 @@ export type TimelineRun = {
   waiting: number;
   quiet_min: number | null;
   quiet_after_min: number;
+  /** JSW-114: its time limit in minutes, fixed when it started, and its deadline, moved later by card waits (as at its
+   * last beat); null before it starts and for a run from before. */
+  time_limit_min?: number | null;
+  deadline?: string | null;
   /** A run another station ran (JSW-46, its read-only copy; the entry's `station` names it): `<station>:<id>` (`run` is
    * its id there), and its issue on that station's own UI (`""` when this hub doesn't know its web address). */
   station_run?: string;

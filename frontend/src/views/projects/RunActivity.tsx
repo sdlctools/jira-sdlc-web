@@ -24,14 +24,14 @@ function useFormats() {
 }
 
 /** What the line reads of a run: a panel's `SetupRun`, or a timeline's run (JSW-48). */
-export type ActivityRun = Pick<SetupRun, "status" | "activity" | "last_line_at" | "waiting" | "started" | "quiet_after_min">;
+export type ActivityRun = Pick<SetupRun, "status" | "activity" | "last_line_at" | "waiting" | "started" | "quiet_after_min" | "time_limit_min" | "deadline">;
 
 /**
  * **What a live run is doing** (JSW-47): its stream's last line's time, its last tool call (name and description),
  * turns, context (out of its model's window and its share, JSW-58; "window unknown" without one) and cost so far, as
  * `run.activity` keeps them live; and, beside them, "Waiting on you" (a card is
- * pending) or "Quiet for N min" (no line for the threshold: a hung run shows without reading files). Unmeasured shows
- * as unknown, never 0. Nothing while the run isn't running.
+ * pending) or "Quiet for N min" (no line for the threshold: a hung run shows without reading files), and its time
+ * limit with the minutes left to its deadline (JSW-114; paused while a card waits). Unmeasured shows as unknown, never 0. Nothing while the run isn't running.
  */
 export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: string }) {
   const { t, time, tokens, usd, percent } = useFormats();
@@ -53,6 +53,12 @@ export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: str
       t("setup.runs.activity.turns", { count: activity.turns }),
       contextText(activity),
       activity.cost_usd === null ? t("setup.runs.activity.costUnknown") : t("setup.runs.activity.cost", { cost: usd(activity.cost_usd) }),
+    ]),
+    // JSW-114: its limit and the time left to its deadline, which a card's wait moves later (paused meanwhile).
+    ...(run.time_limit_min == null ? [] : [
+      run.waiting > 0 ? t("setup.runs.activity.limitPaused", { min: run.time_limit_min })
+        : run.deadline == null ? t("setup.runs.activity.limit", { min: run.time_limit_min })
+          : t("setup.runs.activity.limitLeft", { min: run.time_limit_min, left: Math.max(0, Math.floor((new Date(run.deadline).getTime() - now) / 60_000)) }),
     ]),
   ];
   return (

@@ -86,6 +86,27 @@ describe("a run's numbers on its row (JSW-58)", () => {
     await expectNoAxeViolations(screen.getByTestId("n").parentElement!);
   });
 
+  it("shows a live run's limit and the time left to its deadline, paused while a card waits (JSW-114)", () => {
+    const live = run({ time_limit_min: 120, deadline: "2026-11-30T12:00:00Z" });
+    const { rerender } = wrap(<RunNumbers run={fromSetupRun(live)} testId="n" />);
+    expect(screen.getByTestId("n-limit")).toHaveTextContent("Limit 120 min · 100 min left");
+    expect(screen.getByTestId("n-limit")).toHaveAttribute("title", expect.stringMatching(/^Its deadline: Nov 30, 2026.*a card moves it later\.$/));
+    expect(screen.getByTestId("n-limit")).not.toHaveClass("MuiChip-colorWarning");
+    rerender(<AppThemeWithLang><RunNumbers run={fromSetupRun({ ...live, deadline: "2026-11-30T10:25:00Z" })} testId="n" /></AppThemeWithLang>);
+    expect(screen.getByTestId("n-limit")).toHaveTextContent("Limit 120 min · 5 min left");
+    expect(screen.getByTestId("n-limit")).toHaveClass("MuiChip-colorWarning");  // near its end
+    rerender(<AppThemeWithLang><RunNumbers run={fromSetupRun({ ...live, waiting: 1 })} testId="n" /></AppThemeWithLang>);
+    expect(screen.getByTestId("n-limit")).toHaveTextContent("Limit 120 min · paused while it waits on you");
+  });
+
+  it("shows an ended run's limit, and none for a run from before or another station's copy (JSW-114)", () => {
+    const ended = { status: "failed" as const, finished: "2026-11-30T12:00:00Z", error: "timed out at its 120 min executor limit" };
+    const { rerender } = wrap(<RunNumbers run={fromSetupRun(run({ ...ended, time_limit_min: 120, deadline: "2026-11-30T12:00:00Z" }))} testId="n" />);
+    expect(screen.getByTestId("n-limit")).toHaveTextContent("Limit 120 min");
+    rerender(<AppThemeWithLang><RunNumbers run={fromSetupRun(run(ended))} testId="n" /></AppThemeWithLang>);
+    expect(screen.queryByTestId("n-limit")).toBeNull();  // a run from before: no limit recorded, none shown
+  });
+
   it("shows what wasn't measured as a dash titled not measured, never 0", () => {
     wrap(<RunNumbers run={fromSetupRun(run({ status: "failed", finished: "2026-11-30T10:05:00Z", started: null, summary: null, own_cost_usd: null }))} testId="n" />);
     for (const id of ["n-duration", "n-turns", "n-tokens", "n-own"]) {

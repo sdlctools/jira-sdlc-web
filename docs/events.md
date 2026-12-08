@@ -98,7 +98,7 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 | type | subject | payload |
 | -- | -- | -- |
 | `run.queued` | Run | `kind`, `by`, `revises` (the run it resumes, or null), `key` (its issue), `profile` (its worker profile's name, or null), `team` (JSW-61: the team it took its profile from, `built-in`, or null when a profile was picked for it), `agent_session` (JSW-111: the id of the agent session it is for, `Run.agent_session`, or null) and `by_agent_session` (the agent session that queued it, or null: a staff session, the app); the two differ when it is queued on that session's behalf (a revision or a resume of its run asked by someone else, its executor's QA run) |
-| `run.started` | Run | `session_id` |
+| `run.started` | Run | `session_id`, `time_limit_min` (JSW-114: its limit, fixed now), `deadline` (its deadline as at its start, ISO 8601 UTC: what `JSW_RUN_DEADLINE` says; card waits only move it later) |
 | `run.queued` (a resume) | Run | as above, and `resume: true` when it resumes a run stopped on the usage limit; `not_before` (ISO 8601) when it waits for the reset (JSW-47); `now: true` when "Resume now" queued it (JSW-65: `by` is who pressed it) |
 | `run.activity` | Run | left out unless `include=activity` (JSW-47). What the stream last showed, emitted on a heartbeat (every 10 s at most) when it changed: `at` (when the stream last grew, ISO 8601), `tool` (the main session's last tool call: its name and its `description`, `Bash: Run the suite`; `""` before one), `turns` (its requests so far), `context` (the last request's input + cache read + cache write; null before one), `model` (the last request's, as the stream names it; `""` before one), `window` (that model's context window from Settings → Prices, a `[1m]` suffix stripped; null when unknown), `share` (`context` / `window`, 0–1; null when either is unknown, never a guess; JSW-58), `cost_usd` (its tokens at its model's prices; null without prices). No transcript text beyond the tool's name and description |
 | `run.context_high` | Run | never left out (JSW-58), so `jsw wait RUN` wakes on it: a live run's context first reached a warning level of its window, once per level per run (kept on the run as `context_warned`, so a restarted heartbeat doesn't warn twice; a beat past both levels warns `high` only). `key`, `level` (`warn`, at `CostSetting.context_warn_pct`, default 70; `high`, at `context_high_pct`, default 85), `threshold` (that percent), `context`, `window`, `share` (0–1). Near a full window Claude Code compacts the conversation: the warning is the time to decide |
@@ -184,6 +184,8 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | `grant.cleared` | Grant | `scope`, `level`, `key`, `allow`, `value`, `by`; `replaced_by` when a new grant took its place |
 | `tool_rule.set` | ToolRule | `rule`, `level`, `key`, `allow`, `by`, `ask` (the ask it was allowed from, or null) |
 | `tool_rule.cleared` | ToolRule | `rule`, `level`, `key`, `allow`, `by`; `replaced_by` |
+| `run_limit.set` | RunLimit | JSW-114: a project's time limit for a kind of run: `kind`, `minutes`, `default` (the kind's default), `by` |
+| `run_limit.cleared` | RunLimit | `kind`, `minutes`, `default`, `by`; `replaced_by` when a new limit took its place (cleared alone: its runs take the default) |
 
 ### Issues
 
