@@ -667,13 +667,21 @@ none of it: each step of the build changes it here.
   (`story.edge_*`). A cycle isn't refused here: the machine shows it (its features wait, naming it).
 - **A ready feature starts** with Start, or by itself under the `start-features` grant (the story's or the project's):
   a `start` step cuts its branch from the latest story branch and its worktree (`repos.sh cut`), reads the instances,
-  and queues its executor in its own instance.
+  and queues its executor in its own instance. A start that failed is queued again by each read that still asks for
+  the cut (`stories.START_ATTEMPTS` in all, JSW-92); after that it is the user's Start.
 - **Features land into the story's branch** through the landing queue as any issue (the gate reads the base from the
   worktree's `parentbranch`; merge by policy already allows a sub-task's parent branch). Landed tips are kept per base,
   so a feature landing in the story's branch doesn't make development's worktrees "behind".
-- **The story's QA**: once `plan` reads `qa`, a `cut` step adds the story's worktree and, under the project's QA
-  setting, queues one QA run per feature plan there, one after another (the QA skill's `issue=` note line says which
-  feature's criteria a plan covers); under "QA required" each plan must pass on the story's heads.
+- **The story's QA** is the machine's (JSW-92): once it asks for QA, a `cut` step adds the story's worktree and, under
+  the project's QA setting, each read queues the next plan of the round the machine names left (`repos.sh story`'s
+  `plan=<KEY|findings> <result>` lines: a feature's plan, with the QA skill's `issue=` note line, or the open findings'
+  `findings=` run), never one the app has already run on the story's heads; each run records its result with the
+  machine (`repos.sh record qa … --plan`). Under "QA required" the story clears when the machine's `qa_result` (the
+  `jsw/qa` result on its heads, the user's override included) is passed. One thing stays the app's: a feature whose
+  latest executor said `QA: owed` (JSW-115) holds the story and its plan doesn't run, so the round can't complete
+  without it: owed QA is never skipped QA. Past its QA gate, a read whose answer is `review` by the model queues the
+  story's reviewer in its worktree, once per head. A model run the machine asks for again after one that didn't end
+  done is left to the user (no loop of runs failing at once).
 - **Landing the story** is the story instance's landing (`POST issues/<KEY>/merge/`): the user's button; an agent's
   under the `land-story` scope (its merge scope, the lead's own away box "Land a story", and the project's merge
   setting, as a merge by policy). An issue with sub-tasks that isn't a Story is still never landed from the app.
@@ -1038,3 +1046,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-12-01 | Epics in the app (JSW-76, §6 *Epics*): the epic is Jira's Epic and its children are Jira's; the app keeps only typed links from an epic's key to its own things (an idea, an item, a request, a job, a ref), one row per link, a new kind a new value, never a field; done and left derived on each read from Jira's status category and each thing's own state; a new epic is made in Jira by the app as the assigner, never a Django-only epic |
 | 2026-12-01 | Which page an issue opens is decided once (JSW-96, §6 *Epics*): the server gives each issue its kind (epic, story, issue) from the one rule (`stories_among`), the frontend maps it to a path in one helper, and no screen re-derives it from Jira's type; an Epic's issue view redirects to its epic page and the API refuses to approve an Epic, a gate rather than a hidden button |
 | 2026-12-08 | The app on the story machine, round 1 (JSW-92, §6 *Stories*): `repos.sh next` kept per issue (`MachineAnswer`) and `repos.sh story` kept per story, both read by the instances' sync; deleted: the app's rule for what a story is (Jira Story with sub-tasks), `parse_plan` and the `plan` read, the edge editor's cycle walk and its branch-name check, landing's "has sub-tasks but isn't a story"; the pairwise conflict check compares single issues only (the plugin's D10). Still the app's, for the next rounds: QA sequencing and clearance, landing's approval rules, the `land()` rounds, the pause lifecycle |
+| 2026-12-08 | The app on the story machine, round 2 (JSW-92): the story's QA sequencing and clearance read `repos.sh story`'s new fields (`qa_result`, one `plan=` line per plan of the round with its result; the plugin's contract `repos-story`), never its reason; deleted: the app's plan-file lookup per feature, its per-plan run matching and its clearance rule. Kept: `QA: owed` (JSW-115), which the machine can't see. The app queues the story's reviewer after QA and retries a failed Start. Still the app's, for the next round: landing's approval rules, the `land()` rounds, the pause lifecycle, which move together onto `repos.sh merge` (it needs an app route past `user.sh`, and a contract for its output) |
