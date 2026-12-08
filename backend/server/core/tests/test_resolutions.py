@@ -258,7 +258,7 @@ def test_a_merged_issue_is_never_paused_by_a_failed_resolution(project, gh):  # 
     res = resolutions.latest(one)
     _finish(res.review_run, outcome="changes_requested", marker="CHANGES REQUESTED — drops DEM-2's marker")
     assert "wasn't approved" in landings.paused(one)
-    MachineAnswer.objects.create(project=project, issue_key="DEM-1", kind="single", state="in-review")
+    MachineAnswer.objects.update_or_create(project=project, issue_key="DEM-1", defaults={"kind": "single", "state": "in-review"})
     assert "wasn't approved" in landings.paused(one)  # not merged: still held
     MachineAnswer.objects.filter(issue_key="DEM-1").update(state="merged")  # merged by hand, the machine read it
     assert landings.paused(one) == "" and not _card(one)["paused"]

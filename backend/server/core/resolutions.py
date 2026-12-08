@@ -118,7 +118,9 @@ def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
             return (f"the merge conflict's resolution review stopped on the usage limit{run}: resume it after the "
                     "reset; nothing else starts until it approves")
         return f"the merge conflict's resolution waits for its review{run}: nothing else starts until it approves"
-    if res.status == "failed" and instance.gate_phase != "conflict":
+    from .landing import machine_conflict
+
+    if res.status == "failed" and not machine_conflict(instance):
         return (f"the merge conflict's resolution wasn't approved: {res.error or 'no reason given'}. Fix it, then "
                 "review the resolution again")
     return ""

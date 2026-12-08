@@ -153,8 +153,12 @@ if sys.argv[1] == "next":  # the machine's read (JSW-92): next-<KEY>.txt, else o
     states = [state.get(f"{p['slug']}#{p['n']}", "none") for p in prs]
     st = "merged" if states and all(s == "MERGED" for s in states) else "approved" if "OPEN" in states else "in-progress"
     act = ("merge", "user") if st == "approved" else ("-", "-")
+    why = f"fake next reads {st}"
+    paused = os.path.join(d, f"paused-{key}")  # the pause is the machine's conflict too (JSW-92)
+    if st != "merged" and os.path.exists(paused):
+        st, act, why = "conflict", ("resolve", "model"), open(paused).read().strip()
     print(f"key={key}\nkind=single\nstory=-\nbranch=feature/{key}-x\nbase=development\nstate={st}\naction={act[0]}\n"
-          f"who={act[1]}\ncode=-\nfrom=-\nrefresh=at-gates\nbehind=no\nblocked_by=-\nnotice=-\nreason=fake next reads {st}")
+          f"who={act[1]}\ncode=-\nfrom=-\nrefresh=at-gates\nbehind=no\nblocked_by=-\nnotice=-\nreason={why}")
     print("repo\tslug\tpr\tstate\tbase\thead\treview\tci")
     for p, s in zip(prs, states):
         print("\t".join([p["repo"], p["slug"], str(p["n"]), s, p.get("base", "development"), "a" * 12, "success",

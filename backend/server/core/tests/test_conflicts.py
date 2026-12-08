@@ -158,13 +158,21 @@ def test_a_queued_landing_whose_base_moved_fails_with_merges_reason(project, gh)
     assert not Landing.objects.filter(status="paused").exists()
 
 
+def machine_reads(project, key, state, reason):  # noqa: F811
+    """The machine's last ``repos.sh next`` read of ``key`` (the pause is its ``conflict``, JSW-92)."""
+    from core.models import MachineAnswer
+
+    MachineAnswer.objects.update_or_create(project=project, issue_key=key, defaults={
+        "kind": "single", "state": state, "answer": {"state": state, "reason": reason}})
+
+
 @pytest.mark.django_db
 def test_no_reviewer_starts_while_paused_but_an_executor_does(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")
     review = _approve(one)
     review.session_id = "s-1"
     review.save()
-    Instance.objects.filter(pk=one.pk).update(gate_phase="conflict", gate_reason="conflicts with origin/development in app: a.py")
+    machine_reads(project, "DEM-1", "conflict", "conflicts with origin/development in app: a.py")  # the machine's (JSW-92)
     one.refresh_from_db()
     # 3. From the issue, and as a revision of its reviewer run.
     with pytest.raises(RunRefused, match="paused by a merge conflict: conflicts with origin/development in app: a.py"):
@@ -172,9 +180,9 @@ def test_no_reviewer_starts_while_paused_but_an_executor_does(project, gh):  # n
     with pytest.raises(RunRefused, match="paused by a merge conflict"):
         queue_revision(review, by="s", note="look again")
     # 3b. A reviewer run queued before the pause doesn't start after it: it fails at its claim, with the reason.
-    Instance.objects.filter(pk=one.pk).update(gate_phase="review", gate_reason="PR open")
+    machine_reads(project, "DEM-1", "in-review", "PR open")
     queued = queue_executor(one, by="s", kind="reviewer")
-    Instance.objects.filter(pk=one.pk).update(gate_phase="conflict", gate_reason="conflicts with origin/development in app: a.py")
+    machine_reads(project, "DEM-1", "conflict", "conflicts with origin/development in app: a.py")
     assert run_setup(queued.pk)["status"] == "failed"
     queued.refresh_from_db()
     assert queued.status == "failed" and queued.error.startswith("paused by a merge conflict")

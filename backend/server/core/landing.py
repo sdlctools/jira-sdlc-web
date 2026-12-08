@@ -187,12 +187,23 @@ def remember_gate(instance_id: int | None, gate: dict) -> None:
     if phase != "merged":
         fields["merged_outside_at"] = None
     Instance.objects.filter(pk=instance_id).update(**fields)
+    _read_machine(instance_id)  # the pause is the machine's conflict (JSW-92): read it wherever the gate is read
     if phase == "merged" and before["gate_phase"] != "merged":
         merged_outside(instance_id, fields["gate_reason"])
     if phase != before["gate_phase"]:
         from .resolutions import gate_moved
 
         gate_moved(instance_id, before["gate_phase"], before["gate_reason"], phase)
+
+
+def _read_machine(instance_id: int) -> None:
+    """``repos.sh next`` for the instance's issue, kept (``machine.read_next``): best effort, a failed read keeps the
+    last answer."""
+    from .machine import read_next
+
+    row = Instance.objects.select_related("project").filter(pk=instance_id).first()
+    if row is not None and row.issue_key:
+        read_next(row.project, row.issue_key, by="gate")
 
 
 def merged_outside(instance_id: int, reason: str) -> bool:
@@ -293,11 +304,22 @@ def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
     return latest is None or max(reads) > latest.created
 
 
+def machine_conflict(instance: Instance) -> str:
+    """The machine's conflict for the issue ("" when its last ``repos.sh next`` read isn't ``conflict``): its reason
+    (JSW-92: the pause is decided by the machine's state, never the app's copy of the gate's)."""
+    from .machine import answer_of
+
+    answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
+    if answer is None or answer.state != "conflict":
+        return ""
+    return (answer.answer or {}).get("reason") or "repos.sh next reads conflict"
+
+
 def paused(instance: Instance, *, review_of=None) -> str:
-    """Why the issue is paused by a merge conflict ("" when it isn't): the gate's last answer is ``conflict`` (JSW-32),
-    or, once it no longer is, its resolution is under way or wasn't approved (JSW-33, ``resolutions.blocking``):
-    nothing reviews, lands or merges before the resolution review approves. ``review_of``: that resolution's own
-    review may start. The plugin decides the conflict; this only reads what the gate said.
+    """Why the issue is paused by a merge conflict ("" when it isn't): the machine reads it ``conflict`` (``repos.sh
+    next``, kept per issue; JSW-92), or, once it no longer does, its resolution is under way or wasn't approved (JSW-33,
+    ``resolutions.blocking``): nothing reviews, lands or merges before the resolution review approves. ``review_of``:
+    that resolution's own review may start. The plugin decides the conflict; this only reads what it said.
 
     Merged ends a pause (JSW-92, backlog item 150): once the story machine reads the issue ``merged`` (``repos.sh
     next``, kept per issue), nothing of it is paused, whatever a resolution of it last recorded."""
@@ -307,11 +329,11 @@ def paused(instance: Instance, *, review_of=None) -> str:
     answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
     if answer is not None and answer.state == "merged":
         return ""
-    if instance.gate_phase == "conflict":
+    if conflict := machine_conflict(instance):
         why = blocking(instance)
         if why:  # the agent, or the merge screen (JSW-34), is resolving it
-            return f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}; {why}"
-        return (f"paused by a merge conflict: {instance.gate_reason or 'repos.sh gate reads conflict'}. Let the agent "
+            return f"paused by a merge conflict: {conflict}; {why}"
+        return (f"paused by a merge conflict: {conflict}. Let the agent "
                 "resolve it, or resolve it yourself on the merge screen (or in its worktree: merge the base, resolve, push, "
                 "then Refresh)")
     return blocking(instance, review_of=review_of)

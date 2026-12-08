@@ -114,7 +114,10 @@ def check_instance(instance: Instance, others: list[Instance], *, gate: bool | N
                                                    merge_checked_at=timezone.now())
     instance.merge_conflicts, instance.merge_error = rows or [], error
     conflicting = any(row["base"] and row["result"] == "conflict" for row in rows or [])
-    read = gate if gate is not None else (conflicting or instance.gate_phase == "conflict")
+    from .landing import machine_conflict
+
+    read = gate if gate is not None else (conflicting or instance.gate_phase == "conflict"
+                                          or bool(machine_conflict(instance)))
     phase = ""
     if read and not instance.project.landings.filter(worktree_path=instance.worktree_path, status__in=LIVE).exists():
         try:
