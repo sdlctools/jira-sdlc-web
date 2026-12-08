@@ -84,6 +84,14 @@ def repos(project, gh, tmp_path, settings):  # noqa: F811
     return gh
 
 
+def approved_by_machine(repos, key, n, kind="single"):  # noqa: F811
+    """``repos.sh next`` reads ``key`` approved, its PR ``n`` open: what an agent's merge by policy reads (JSW-92)."""
+    (repos / f"next-{key}.txt").write_text(
+        f"key={key}\nkind={kind}\nstory=-\nbranch=feature/{key}-x\nbase=development\nstate=approved\naction=merge\n"
+        f"who=user\ncode=-\nreason=approved\nrepo\tslug\tpr\tstate\tbase\thead\treview\tci\n"
+        f".\to/app\t{n}\tOPEN\tdevelopment\taaaaaaaaaaaa\tsuccess\t-\n")
+
+
 def read_by_machine(project, key, kind, story=""):  # noqa: F811
     """The machine's ``next`` read ``key`` as ``kind`` (the app keeps no rule of its own for it, JSW-92)."""
     MachineAnswer.objects.update_or_create(project=project, issue_key=key,
@@ -350,6 +358,7 @@ def test_a_single_issue_story_is_an_ordinary_issue_never_a_story(story, repos, s
     # Landing it is the merge scope, not land-story's: the lead's Merge box is enough.
     _approve(instance)
     _prs(repos, SOLO, _pr(".", 31))
+    approved_by_machine(repos, SOLO, 31)
     lead, _ = lead_for()
     away(boxes=("merge",))
     grants.set_grant(story, scope="merge", level="project", allow=True, value="approved", by="s")
@@ -920,6 +929,7 @@ def test_landing_a_story_is_the_land_story_scope_the_leads_own_away_box(story, r
     own = _story_worktree(story)
     _prs(repos, STORY, _pr(".", 21))
     _approve(own)
+    approved_by_machine(repos, STORY, 21, kind="story")
     url = f"/api/v1/issues/{STORY}/merge/"
     lead, _ = lead_for()
     away(boxes=("merge",))

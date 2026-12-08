@@ -139,7 +139,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `WorkerProfile` | `name`, `model`, `effort`, `note`, `retired` | workspace-level worker profiles (JSW-20, §6 *Profiles*) |
 | `Team` | `name`, a profile per role (`assigner`, `executor`, `reviewer`, `qa`, and `manager`, JSW-62: a job's manager runs' seat; null: the built-in default), `is_default` (at most one) | this station's teams (JSW-61, §6 *Teams*), Settings → Teams; a `BacklogRequest`'s `team`, a `Run`'s `team` (its name then, or `built-in`) |
 | `Job` | `project`, `title`, `skill`, `args`, `drive` (`fresh` / `continue` / `terminal`), `environment` (`main` / `worktree` / `instance`, JSW-101), `tools` (its agents' extended boxes), `env` (a dedicated environment: an `Instance` of kind `job`), `state` (`planning` → `plan_ready` → `running` → `reporting` → `done`; `stopped`, `cancelled`), `team`, `by`, `driver` and `session_id`, `cwd` (a terminal job's conversation), `plan_proposed`, `plan` (as run), `plan_edits`, `plan_notes`, `plan_run_by` / `plan_run_at`, `report_path` / `report_copy` / `report_at`, `stop_reason` / `stopped_from` / `stop_run` | work for the system itself (JSW-62, §6 *Jobs*): a skill, its manager's steps and its agents, all `Run`s; the row is the job's whole state, which the step mover reads |
-| `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` too, JSW-33), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes`, `policy` (an agent's merge by policy: who, the setting, what was checked; JSW-44) | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
+| `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` only on rows from before JSW-92), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes`, `policy` (an agent's merge by policy: who, the setting, what was checked; JSW-44), `secret` (JSW-92: while it runs, handed to its `repos.sh merge` alone, never shown) | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
 | `QaSetting` | one row: `enabled` (this station runs QA: Chrome with Claude in Chrome), `updated_by` | this station's QA (JSW-51, §6 *QA*), Settings → QA; its QA runs' profile is a team's (JSW-61) |
 | `ModelPrice`, `CostSetting` | `model`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output` (per MTok), `updated_by`; one row: `window_k_usd` (K), `resume_short_max_tokens`, `resume_long_max_tokens` (the badge's session sizes) | the prices that make a run's tokens API-equivalent dollars, and K, dollars per 1% of the 5-hour window (JSW-38, §6 *Costs*) |
@@ -320,24 +320,31 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   executor run in its worktree came after it (a refresh or a fix pushes code the approval didn't cover: re-run the
   reviewer), staff press **Merge** on its row (not for an issue with sub-tasks: multistep landings aren't designed yet): a `Landing` is queued, and the `landing` job runs a project's landings one at a time, in the
   order they were asked for (`jsw/project`), so the second never lands on a base its approval didn't see without
-  waiting for the first. What to merge is `repos.sh gate`'s phase in the worktree, read each round: `review` → every
-  open PR is merged (`gh.sh pr merge --merge`, a merge commit; with member repos the member PRs only: the workspace's
-  own PR, part of the set, merges last); `land` → the plugin's lander, `repos.sh land <KEY>` (JSW-88: the members'
-  pointers as one commit on the workspace's issue branch, the landing PR opened when there is none; no reviewer run
-  lands since JSW-87); `review-landing` → the landing PR, after its checks are green (the workspace's contracts gate on
-  the pair it records), merged pinned to its head, which the approval covers directly or through the lander's commits
-  (`repos.sh land --check`); `merged` → done; anything else stops it with gate's reason. It stops at
-  the first failure, with its reason, and records each step. Before a merge the row shows what the manager's gate
-  (S4) will check, read live from GitHub, information only: the verdict, each open PR's CI (its head commit's GitHub Actions runs and their jobs, `gh.sh api …/actions/runs?head_sha=`: a
-  fine-grained PAT can't read check runs, so not `gh pr checks`, JSW-28),
-  whether it changes `.jst/`, `stack`, `stack.d/` or `.github/workflows/` (`gh.sh pr view --json files`), and its size.
-  Once landed, each merged PR's base tip is recorded; another worktree whose branch (root, or a member on a branch)
-  doesn't contain the latest tip shows **behind**, with a refresh by an executor run. A queued landing can be
-  cancelled; one that has started merging runs to its end. "Merged" is the gate's word, not only the app's (JSW-25):
-  the gate's last phase is kept on the instance wherever it is read anyway (the merge check when the row opens, each
-  round of a landing; never on a poll, it calls GitHub), and a `merged` read since the worktree's latest run means
-  the PRs landed, through the app or by hand on GitHub: no Merge is offered (a landing is refused with that reason),
-  and the issue isn't "approved, not merged yet".
+  waiting for the first. **The landing is the plugin's merge** (JSW-92): the `landing` job runs `repos.sh merge <KEY>`
+  (`--land` for a story), the same merge, lander and order as the user's `user.sh merge` headless, through its second
+  entry, `JSW_LANDING=<landing id>` with the row's `secret` (set when it is claimed, cleared when it ends) and `JSW_URL`.
+  Before reading anything merge.sh asks the app (`jsw.sh landing check` → `GET landings/<id>/confirm/?key=`,
+  `landing.confirm`) that this landing is running, for this issue, and was the user's Merge or a merge by policy the
+  setting still allows; a call carrying a session's or a run's token, or a Claude Code conversation, is refused, so an
+  agent can't confirm one (D16: every merge traces to the user's decision in the app). Then merge reads the issue in
+  full, merges only what a `jsw/review` success covers (each PR pinned to its head), the member PRs first, the lander,
+  the landing PR last, under the landing lock (a story's QA hold refuses it, naming the story: item 250), and runs
+  `advance` once the set has merged (ready for Done, a hold released and the next features cut at once). The app keeps
+  only the queue, the grants and the **CI wait**: while merge stops with `ci=pending` (a field, never the error's words)
+  the landing runs it again every `JSW_LANDING_CI_POLL_S`, up to `JSW_LANDING_CI_WAIT_S`. Anything else merge refuses
+  (no approval on a head, a push since, a conflict) fails the landing with merge's reason; **a landing never pauses**
+  (the app's approval rules, its `land()` rounds over `repos.sh gate` and the landing pause are gone). The plugin's
+  contract is `repos-merge`. The queue refuses only what is the app's (`landing.refusal`): the worktree gone or busy (a
+  run, a wipe), a landing of it live, or merged since the worktree's latest run. Before a merge the row shows the
+  machine's answer read now (`repos.sh next`), and per open PR its CI (its head commit's GitHub Actions runs and their
+  jobs, `gh.sh api …/actions/runs?head_sha=`: a fine-grained PAT can't read check runs, JSW-28; runs kept per workflow
+  and event, newest by run number then attempt, item 162), whether it changes `.jst/`, `stack`, `stack.d/` or
+  `.github/workflows/`, and its size: information only. Once landed, each merged PR's base tip is recorded; another
+  worktree whose branch doesn't contain the latest tip shows **behind**, with a refresh by an executor run. A queued
+  landing can be cancelled; one that has started runs to its end. "Merged" is the machine's or the gate's word: a
+  `merged` read (`repos.sh next`, kept per issue; or the gate, still read by the instances' sync until step 6 deletes
+  it) since the worktree's latest run means the PRs landed, through the app or by hand: no Merge is offered, and the
+  issue isn't "approved, not merged yet".
 - **QA** (JSW-51, `core/qa.py`): a `qa` run is the plugin's `/jira-sdlc:jira-task-qa` run headless with Claude in
   Chrome (`--chrome`, its tools allowed, `Edit` disallowed), between the executor and the reviewer. An executor run
   that ends naming its QA plan (`QA plan: <path>`) queues one in its worktree when the project's QA setting (the `qa`
@@ -355,16 +362,17 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   merge** (the default: no grant, or a deny), **Agents, when approved and checks are green** (`approved-green`), or
   **Agents, when approved** (`approved`, a project without CI); an issue's setting overrides it either way. Into the
   production branch it is always the human: not a setting. The app checks, and refuses naming the first that fails:
-  the setting, the landing's own conditions (`landing.refusal`), the gate read now (never `conflict`), each open PR's
-  base (the base branch or the issue's parent branch, never production), each PR's head against the approval's
-  `Run.heads`, and with `approved-green` each PR's CI (at least one check, none failing or pending). Then it queues
-  the Merge button's landing, with what was checked as `Landing.policy`: the `landing.queued` event and a comment on
-  each PR it merges say who and what ("merged by manager-2 for admin under agents when approved and green: APPROVED
-  at `cd09f85`, 3 checks green"). The human's Merge isn't held by it. A policy landing paused on a conflict is cancelled, not carried on, once the
-  resolution is approved: its checks were of the old head. A staff session's call queues the Merge button's landing,
-  under no setting. **Only the landing queue merges**: the landing runs `gh.sh pr merge` with `JSW_LANDING=<landing
-  id>` for that subprocess only, and the plugin's `gh.sh` refuses `pr merge` without it (exit 5, "merges go through the
-  app (jsw merge)"), so a run's own merge is refused; the threat model is mistakes, not a hostile agent. When the gate
+  the setting, the landing's own conditions (`landing.refusal`), the machine read now (`repos.sh next`: a state that
+  merges, else its reason), each open PR's base (the base branch or the issue's parent branch, never production), and
+  with `approved-green` each open PR's CI as the machine reads its declared gate (`ci` green). Then it queues the Merge
+  button's landing, with what was checked as `Landing.policy`: the `landing.queued` event and a comment on each PR it
+  merges say who and what ("merged by manager-2 for admin under agents when approved and green: APPROVED at `cd09f85`,
+  CI green on 1 PR"). When it runs, the setting is read again and the bases from a fresh machine read, and the app's
+  confirm reads the setting once more. The human's Merge isn't held by it. A staff session's call queues the Merge
+  button's landing,
+  under no setting. **Only the landing queue merges**: its `repos.sh merge` runs `gh.sh pr merge` with `JSW_LANDING`
+  set, and the plugin's `gh.sh` refuses `pr merge` without it (exit 5, "merges go through the app (jsw merge)"), so a
+  run's own merge is refused; the threat model is mistakes, not a hostile agent. When the gate
   starts reading `merged` for an issue no landing merged (none running or done, none that merged a PR), the instance
   keeps `merged_outside_at` and an `instance.merged_outside` event is emitted: the merge panel's card **Merged outside
   the app**, until the gate reads anything else.
@@ -401,9 +409,9 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   one review the pause lets start. The pause stays truly blocking until it approves: `landing.paused` reads the latest
   resolution too, so Merge, a landing round and every other reviewer run are refused while one is `resolving` or
   `reviewing`, and after one `failed` (a resolver that didn't resolve, a review that wasn't APPROVED), with that
-  reason, until a new resolution or "Review the resolution again" approves. Then the step that was waiting resumes:
-  a landing that met the conflict was left `paused` (not `failed`; liveness never expires it, no Dagster run holds
-  it), and a new landing that `resumes` it is queued (Dagster runs each landing once), while a Merge not pressed yet
+  reason, until a new resolution or "Review the resolution again" approves. Then Merge comes back: no landing waits on
+  it (since JSW-92 a landing never pauses; `repos.sh merge` refuses a conflict and the landing fails with that reason,
+  and the 0057 migration cancelled the landings left `paused`), and Resolution rows record the attempts. Merge
   simply comes back. A review that couldn't start (the worktree busy) and a resolution whose run was lost are moved on
   by `resolutions.advance` (after every worktree run, and on the liveness sweep's minute; JSW-68: no longer in the instance
   sync).
@@ -1047,3 +1055,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-12-01 | Which page an issue opens is decided once (JSW-96, §6 *Epics*): the server gives each issue its kind (epic, story, issue) from the one rule (`stories_among`), the frontend maps it to a path in one helper, and no screen re-derives it from Jira's type; an Epic's issue view redirects to its epic page and the API refuses to approve an Epic, a gate rather than a hidden button |
 | 2026-12-08 | The app on the story machine, round 1 (JSW-92, §6 *Stories*): `repos.sh next` kept per issue (`MachineAnswer`) and `repos.sh story` kept per story, both read by the instances' sync; deleted: the app's rule for what a story is (Jira Story with sub-tasks), `parse_plan` and the `plan` read, the edge editor's cycle walk and its branch-name check, landing's "has sub-tasks but isn't a story"; the pairwise conflict check compares single issues only (the plugin's D10). Still the app's, for the next rounds: QA sequencing and clearance, landing's approval rules, the `land()` rounds, the pause lifecycle |
 | 2026-12-08 | The app on the story machine, round 2 (JSW-92): the story's QA sequencing and clearance read `repos.sh story`'s new fields (`qa_result`, one `plan=` line per plan of the round with its result; the plugin's contract `repos-story`), never its reason; deleted: the app's plan-file lookup per feature, its per-plan run matching and its clearance rule. Kept: `QA: owed` (JSW-115), which the machine can't see. The app queues the story's reviewer after QA and retries a failed Start. Still the app's, for the next round: landing's approval rules, the `land()` rounds, the pause lifecycle, which move together onto `repos.sh merge` (it needs an app route past `user.sh`, and a contract for its output) |
+| 2026-12-08 | The app on the story machine, round 3 (JSW-92): the landing is `repos.sh merge` through its landing entry (`JSW_LANDING` and the landing's secret), which asks the app to confirm the landing before it reads anything (`GET landings/<id>/confirm/`: running, this issue's, the user's Merge or policy under the setting; never a session's or a run's call), the user's decision of 2026-12-08 ("Landing verified by app"; rejected: trusting `JSW_LANDING` alone, keeping the app's own merge). Deleted: landing's approval rules (verdict, executor run since, `Run.heads` moved, the land-check waits), the `land()` rounds over `repos.sh gate`, the lander and land-check calls, the landing pause and its resume. Kept: the queue, the grants, the CI wait (on merge's `ci=` field). Cutover: landings left `paused` are cancelled (0057). Item 162 absorbed: "CI green" is the machine's `ci`, and the merge check's own CI read keeps runs per workflow and event |

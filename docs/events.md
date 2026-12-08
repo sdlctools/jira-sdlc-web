@@ -166,8 +166,6 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | `landing.queued` | Landing | `key`, `by`; `after` (the landings ahead of it) or `resumes` (the paused landing it carries on); `policy` for an agent's merge by policy (JSW-44): `by`, `policy` (`approved-green` / `approved`), `grant`, `from` (`project` / `issue`), `review_run`, `phase`, `prs` (`slug`, `number`, `base`, `head`), `heads` (the short shas the summary names), `checks_green`, `qa`, `summary` (what its PR comments say) |
 | `landing.started` | Landing | `key` |
 | `landing.step` | Landing | `key`, `step` (`merge`, `review`, `gate`, `tip`, `conflicts`, `paused`; `comment`, a merge by policy's record on the PR; `ci`, its landing PR's checks under "approved and green", JSW-60), `ok` |
-| `landing.paused` | Landing | `key`, `status`, `error` (why), `merged` |
-| `landing.resumed` | Landing | `key`, `by` (the new landing's id), `resolution` |
 | `landing.finished` | Landing | `key`, `status`, `error`, `merged` (the PRs it merged); `lost: true` when liveness finished it |
 | `landing.cancelled` | Landing | `key`, `by`; `resolution` when a merge by policy paused on a conflict isn't carried on (`by` is `resolution`) |
 | `story.read` | Story | JSW-92: a read of `repos.sh story` (the story machine) moved what it shows: `key` (the story), `state` (layer 2: `planned` / `collecting` / `refresh` / `qa` / `failed` / `stopped` / `unknown`, then its branch's layer-1 state), `action`, `who`, `branch`, `features` (`{key: state}`), `exit`, `error` (why the read gave no answer, `""` when it did), `by` (what read it: `sync`, a step's asker, `run N`, `landing N`) |

@@ -23,7 +23,7 @@ from django.conf import settings as django_settings
 
 from core import conflicts, landing as landings
 from core.instances import sync_project_instances
-from core.landing import LandingRefused, merge_check, queue_landing, refusal
+from core.landing import queue_landing, refusal
 from core.models import Instance, Landing
 from core.serializers import InstanceSerializer
 from core.setup_runs import RunRefused, queue_executor, queue_revision, run_setup
@@ -84,7 +84,7 @@ def test_two_branches_that_conflict_show_a_badge_on_both_and_neither_is_paused(p
     # Each worktree is read against the others' branches; a pairwise conflict is a warning, so no gate is read.
     assert any(f"--branch {DEM1}" in c and f"--against {DEM2}" in c for c in _calls(gh))
     assert one.gate_read_at is None and two.gate_read_at is None
-    assert not InstanceSerializer(one).data["merge"]["paused"] and refusal(one) == "the reviewer hasn't run in this worktree"
+    assert not InstanceSerializer(one).data["merge"]["paused"] and refusal(one) == ""  # JSW-92: approvals are merge's
 
 
 @pytest.mark.django_db
@@ -131,14 +131,8 @@ def test_landing_one_pauses_the_other_and_its_merge_is_refused_with_the_reason(p
     assert merge["base"] == [{"repo": ".", "against": "origin/development", "files": ["core/landing.py"],
                               "sensitive": [], "recipes": []}]
     assert merge["conflict"] and merge["resolution"] is None and merge["grant"] is None  # no grant: the card asks
-    # 1. Merge is refused, the reason named; the merge check (the row's explanation) says the same.
-    with pytest.raises(LandingRefused, match="paused by a merge conflict: conflicts with origin/development in the root"):
-        queue_landing(two, by="s")
-    r = staff.post(f"/api/v1/projects/demo/instances/{two.pk}/landings/", {}, format="json")
-    assert r.status_code == 409 and "paused by a merge conflict" in r.json()["error"]
-    check = merge_check(two)
-    assert check["phase"] == "conflict" and check["refusal"].startswith("paused by a merge conflict")
-    assert _merges(gh) == ["11 o/app"]
+    # 1. JSW-92: Merge isn't refused by the app's copy of the pause; repos.sh merge reads the conflict itself and
+    # refuses it (test_a_queued_landing_whose_base_moved_fails_with_merges_reason).
     # The landed issue keeps no stale warning: it has nothing left to conflict with.
     one.refresh_from_db()
     assert one.merge_conflicts == [] and InstanceSerializer(one).data["merge"]["pairs"] == []
@@ -149,30 +143,19 @@ def test_landing_one_pauses_the_other_and_its_merge_is_refused_with_the_reason(p
 
 
 @pytest.mark.django_db
-def test_a_queued_landing_whose_gate_turns_conflict_stops_and_merges_nothing(project, gh):  # noqa: F811
+def test_a_queued_landing_whose_base_moved_fails_with_merges_reason(project, gh):  # noqa: F811
+    """JSW-92: the base moved while it was queued (a hand merge on GitHub): repos.sh merge reads the conflict and
+    refuses; the landing fails with that reason, merging nothing, and never pauses (no resume waits on a resolution)."""
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
-    _approve(one)
     queued = queue_landing(one, by="s")
-    _pause(gh, "DEM-1")  # 2. the base moved while it was queued (a hand merge on GitHub)
+    (gh / "merge-DEM-1.json").write_text(json.dumps([{"exit": 1, "out": "key=DEM-1\nerror=DEM-1 is conflict (from "
+                                                      "approved): the base moved under it: resolve it first\n"}]))
     landings.run_landing(queued.pk)
     queued.refresh_from_db()
-    # JSW-33: it waits for the resolution, paused rather than failed, and nothing expires it meanwhile.
-    assert queued.status == "paused" and "paused: repos.sh gate reads conflict" in queued.error
-    assert queued.finished is None and queued.steps[-1]["step"] == "paused"
-    assert _merges(gh) == []
-    one.refresh_from_db()
-    assert one.gate_phase == "conflict"
-    # A second Merge is refused: one landing of the issue waits already.
-    with pytest.raises(LandingRefused, match="is paused on its merge conflict"):
-        queue_landing(one, by="s")
-    from core import liveness
-
-    assert liveness.expire(project.landings.all()) == {}
-    Landing.objects.create(project=project, instance=one, issue_key="DEM-1", worktree_path=one.worktree_path,
-                           branch=one.branch, status="running")
-    with pytest.raises(landings.LandingPaused, match="paused by a merge conflict"):
-        landings.land(Landing.objects.filter(status="running").first(), landings._Progress(queued), lambda: True)
+    assert queued.status == "failed" and queued.finished is not None and _merges(gh) == []
+    assert queued.error == "not merged: DEM-1 is conflict (from approved): the base moved under it: resolve it first"
+    assert not Landing.objects.filter(status="paused").exists()
 
 
 @pytest.mark.django_db

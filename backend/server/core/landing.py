@@ -345,6 +345,12 @@ def refusal(instance: Instance) -> str:
         return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
     if instance.ops.filter(action="wipe", status__in=LIVE).exists():
         return "a wipe of this worktree is under way"
+    from .resolutions import latest as latest_resolution
+
+    res = latest_resolution(instance)
+    if res is not None and res.status == "resolving" and res.by == "hand":  # the merge screen writes in the worktree
+        return (f"{res.started_by or 'someone'} is resolving the merge conflict on the merge screen (resolution "
+                f"{res.pk}): the worktree is busy until it is saved or abandoned")
     if merged_by_gate(instance):  # read merged since the worktree's latest run (by the machine, or the gate)
         answer = answer_of(instance.project, instance.issue_key)
         if answer is not None and answer.state == "merged":
@@ -524,6 +530,26 @@ def comment_policy(landing: Landing, merged: list[dict], progress: _Progress) ->
                                  f"{'the record posted' if code == 0 else _said(code, out, err)}", ok=code == 0)
 
 
+def policy_check(landing: Landing, progress: _Progress) -> None:
+    """A merge by policy (JSW-44) checks again what is the app's before merge runs: the setting, read under the row's
+    lock (the app's confirm reads it once more), and, from the machine read now, that no open PR targets the production
+    branch or a base a policy doesn't merge into (always the human's)."""
+    from .machine import read_next
+    from .merge_policy import _base_refusal, setting_refusal
+
+    if why := setting_refusal(landing.pk):
+        progress.step("merge", why, ok=False)
+        raise LandingError(f"not merged: {why}")
+    row = read_next(landing.project, landing.issue_key, by=f"landing {landing.pk}")
+    if row.error:
+        raise LandingError(f"not merged: repos.sh next can't be read, so the bases aren't known: {row.error}")
+    rows = [{"slug": r["slug"], "number": r["pr"], "base": r["base"]} for r in (row.answer or {}).get("repos") or []
+            if r["state"] == "OPEN" and r["pr"] is not None]
+    if why := _base_refusal(landing.project, landing.issue_key, rows):
+        progress.step("merge", why, ok=False)
+        raise LandingError(f"not merged: {why}")
+
+
 def land(landing: Landing, progress: _Progress, beat) -> dict:
     """The landing (JSW-92): ``repos.sh merge`` with the landing's entry (``merge_env``), the same merge, lander and order
     as the user's ``user.sh merge``: it confirms the landing with the app, reads the issue in full, and merges what an
@@ -536,6 +562,8 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
     if reason := refusal(instance):  # asked for a while ago, maybe: a run in the worktree since, a wipe
         raise LandingError(f"not merged: {reason}")
+    if landing.policy:
+        policy_check(landing, progress)
     wait_s, poll_s = max(0, settings.JSW_LANDING_CI_WAIT_S), max(1, settings.JSW_LANDING_CI_POLL_S)
     deadline, waiting = time.monotonic() + wait_s, False
     while True:
@@ -639,6 +667,7 @@ def run_landing(landing_id: int) -> dict:
             answer = land(landing, progress, beat)
             tips = base_tips(landing, answer["merged"], progress)
             if answer["merged"]:
+                read_after(landing)  # before the recheck: the landed issue is merged, it conflicts with nobody
                 recheck(landing, progress)
         except LandingError as exc:
             error = str(exc)
@@ -655,17 +684,24 @@ def run_landing(landing_id: int) -> dict:
         row.save()
         summary = {"key": row.issue_key, "status": row.status, "error": row.error, "merged": row.merged}
         emit("landing.finished", row, summary)
-    if row.merged:  # the machine moved: read the issue again, and the story it lands in or is (JSW-73)
-        from .machine import read_next
+    if row.merged:  # a feature landed into its story's branch, or the story into its base: the story moved (JSW-73)
         from .stories import moved
 
-        for step in (lambda: read_next(row.project, row.issue_key, by=f"landing {row.pk}"),
-                     lambda: moved(row.project, row.issue_key, by=f"landing {row.pk}")):
-            try:
-                step()
-            except Exception:  # noqa: BLE001 - the landing has ended; the next sync reads it anyway
-                pass
+        try:
+            moved(row.project, row.issue_key, by=f"landing {row.pk}")
+        except Exception:  # noqa: BLE001 - the landing has ended; the next sync reads it anyway
+            pass
     return {"landing": row.pk, **summary}
+
+
+def read_after(landing: Landing) -> None:
+    """The issue read again once its landing merged (``repos.sh next``): merged is known at once, never a sync later."""
+    from .machine import read_next
+
+    try:
+        read_next(landing.project, landing.issue_key, by=f"landing {landing.pk}")
+    except Exception:  # noqa: BLE001 - the landing has merged; the next sync reads it anyway
+        pass
 
 
 # --- before merging: what the gate will check ---------------------------------------------------
@@ -702,10 +738,17 @@ def _ci_rows(project, slug: str, sha: str) -> tuple[list[dict] | None, str]:
     if runs is None:
         return None, f"actions runs: {why}"
     latest: dict = {}
+
+    def order(run: dict) -> tuple:
+        return run.get("run_number") or 0, run.get("run_attempt") or 0, run["id"]
+
     for run in runs.get("workflow_runs") or []:
         if isinstance(run, dict) and isinstance(run.get("id"), int):
-            key = run.get("workflow_id") or run.get("name")
-            if key not in latest or run["id"] > latest[key]["id"]:
+            # Per workflow and event (item 162, as the plugin's mc_ci reads it): a workflow that runs on both push and
+            # pull_request for one commit has two runs that count, and a failing one is never hidden by a passing one.
+            # Newest by run number, then attempt: a re-run (same id, run_attempt up) is that run, pending again.
+            key = (run.get("workflow_id") or run.get("name"), run.get("event") or "")
+            if key not in latest or order(run) > order(latest[key]):
                 latest[key] = run  # a re-trigger is a new run: the older one no longer counts, as on GitHub
     rows = []
     for run in sorted(latest.values(), key=lambda r: r["id"]):

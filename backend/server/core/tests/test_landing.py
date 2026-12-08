@@ -556,6 +556,28 @@ def test_the_check_before_a_merge_shows_red_checks_sensitive_paths_and_the_size(
 
 
 @pytest.mark.django_db
+def test_a_workflow_run_on_push_and_on_pull_request_counts_twice_and_a_rerun_is_pending(project, gh):  # noqa: F811
+    """Item 162 (absorbed by JSW-92): runs are kept per workflow and event, newest by run number then attempt, as the
+    plugin's machine reads CI: a failing pull_request run is never hidden by a passing push run of the same workflow."""
+    head = "c" * 40
+    (gh / f"runs-{head}.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
+        {"id": 21, "workflow_id": 5, "name": "md", "event": "push", "run_number": 3, "run_attempt": 1,
+         "status": "completed", "conclusion": "success"},
+        {"id": 22, "workflow_id": 5, "name": "md", "event": "pull_request", "run_number": 4, "run_attempt": 1,
+         "status": "completed", "conclusion": "failure", "html_url": "https://ci/22"}]}))
+    checks = landings._checks(project, "o/app", head)
+    assert checks["counts"]["pass"] == 1 and checks["counts"]["fail"] == 1
+    # the failing run re-run: same id, its attempt up, running again: pending, not the old failure
+    (gh / f"runs-{head}.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
+        {"id": 21, "workflow_id": 5, "name": "md", "event": "push", "run_number": 3, "run_attempt": 1,
+         "status": "completed", "conclusion": "success"},
+        {"id": 22, "workflow_id": 5, "name": "md", "event": "pull_request", "run_number": 4, "run_attempt": 2,
+         "status": "in_progress", "conclusion": None}]}))
+    checks = landings._checks(project, "o/app", head)
+    assert (checks["counts"]["pass"], checks["counts"]["fail"], checks["counts"]["pending"]) == (1, 0, 1)
+
+
+@pytest.mark.django_db
 def test_the_checks_are_an_error_when_a_runs_jobs_or_the_head_commit_cant_be_read(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))

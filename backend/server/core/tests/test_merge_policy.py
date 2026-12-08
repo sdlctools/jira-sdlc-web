@@ -12,16 +12,15 @@ import subprocess
 
 import pytest
 from django.conf import settings
-from django.utils import timezone
 
-from core import grants, merge_policy, resolutions
+from core import grants, merge_policy
 from core.landing import queue_landing as landings_queue_landing, remember_gate, run_landing
-from core.models import Event, Grant, Instance, Landing, Resolution
+from core.models import Event, Grant, Instance, Landing
 from core.serializers import InstanceSerializer
 from core.tests.test_agents import client, token_for
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
 from core.tests.test_landing import _merges, _pr, _prs, _row, gh, project  # noqa: F401 - fixtures
-from core.tests.test_resolutions import _a_push, _reviewed_tip, _view_head
+from core.tests.test_resolutions import _reviewed_tip
 
 URL = "/api/v1/issues/DEM-1/merge/"
 
@@ -62,10 +61,11 @@ def _ci(gh, sha, *conclusions):  # noqa: F811
          "html_url": f"https://github.com/o/app/actions/runs/7/job/{i}"} for i, c in enumerate(conclusions)]}))
 
 
-def _ready(project, gh, *, base="development"):  # noqa: F811
-    """DEM-1 approved on its tip, its PR open on that head into ``base``."""
+def _ready(project, gh, *, base="development", ci="green"):  # noqa: F811
+    """DEM-1 approved on its tip, its PR open on that head into ``base``; ``ci`` the machine's reading of its CI gate
+    (``repos.sh next``'s ci column, JSW-92)."""
     one = _row(project, "DEM-1")
-    _prs(gh, "DEM-1", {**_pr(".", 11), "base": base})
+    _prs(gh, "DEM-1", {**_pr(".", 11), "base": base, "ci": ci})
     review, tip = _reviewed_tip(one, gh)
     return one, review, tip
 
@@ -143,13 +143,11 @@ def test_the_setting_is_a_grant_with_a_value(project, staff):  # noqa: F811
 @pytest.mark.django_db
 def test_an_approved_green_issue_lands_and_the_record_names_the_agent_and_the_checks(project, gh):  # noqa: F811
     one, review, tip = _ready(project, gh)
-    _ci(gh, tip, "success", "success", "skipped")
     _setting(project, "approved-green")
     r = _agent().post(URL, {}, format="json")
     assert r.status_code == 201, r.json()
     landing = Landing.objects.get(pk=r.json()["id"])
-    summary = (f"merged by manager-2 for s under agents when approved and green: APPROVED at `{tip[:7]}`, "
-               "2 checks green")
+    summary = "merged by manager-2 for s under agents when approved and green: APPROVED at `aaaaaaa`, CI green on 1 PR"
     assert landing.requested_by == "manager-2 for s" and landing.policy["summary"] == summary
     assert landing.policy["policy"] == "approved-green" and landing.policy["review_run"] == review.pk
     queued = Event.objects.get(type="landing.queued", subject_id=landing.pk).payload
@@ -157,70 +155,52 @@ def test_an_approved_green_issue_lands_and_the_record_names_the_agent_and_the_ch
     run_landing(landing.pk)
     landing.refresh_from_db()
     assert landing.status == "done", landing.error
+    assert json.loads((gh / "state.json").read_text())["o/app#11"] == "MERGED"  # by repos.sh merge, its landing entry
     log = (gh / "log").read_text()
-    assert f"pr merge 11 -R o/app --merge --match-head-commit {tip} token landing={landing.pk}" in log
     assert f"pr comment 11 -R o/app --body {summary} (landing {landing.pk}, jira-sdlc-web) token" in log
     assert [s["step"] for s in landing.steps if s["step"] == "comment"] == ["comment"]
     # Merged by the app's landing: never "merged outside the app".
     assert Instance.objects.get(pk=one.pk).merged_outside_at is None
     assert not Event.objects.filter(type="instance.merged_outside").exists()
 
-
 @pytest.mark.django_db
 def test_a_comment_that_cant_be_posted_doesnt_fail_a_landing_that_merged(project, gh):  # noqa: F811
-    _, _, tip = _ready(project, gh)
-    _ci(gh, tip, "success")
+    _ready(project, gh)
     _setting(project, "approved-green")
     (gh / "fail-comment").touch()
     landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
     run_landing(landing.pk)
     landing.refresh_from_db()
-    assert landing.status == "done" and _merges(gh) == ["11 o/app"]
+    assert landing.status == "done" and landing.merged == ["o/app#11"]
     comment, = [s for s in landing.steps if s["step"] == "comment"]
     assert comment["ok"] is False and "addComment" in comment["detail"]
 
-
 @pytest.mark.django_db
 def test_a_failing_a_running_or_no_check_is_refused_and_when_approved_needs_none(project, gh):  # noqa: F811
-    _, _, tip = _ready(project, gh)
+    """JSW-92: "CI green" is the machine's reading of the declared CI gate on each open head (``repos.sh next``'s ci,
+    which keeps runs per workflow and event, item 162), never a count of the app's own."""
+    _ready(project, gh, ci="red")
     _setting(project, "approved-green")
     agent = _agent()
-    _ci(gh, tip, "success", "failure")
-    assert _refused(agent.post(URL, {}, format="json")) == (
-        f"not merged: o/app#11 has failing checks on {tip[:7]}: job-1")
-    _ci(gh, tip, "success", None)
-    assert "1 check(s) still running" in _refused(agent.post(URL, {}, format="json"))
-    (gh / f"runs-{tip}.json").unlink()
-    assert f"o/app#11 has no checks on {tip[:7]}" in _refused(agent.post(URL, {}, format="json"))
-    (gh / "actions-error").write_text("HTTP 403: Resource not accessible by personal access token\n")
-    assert "checks can't be read, so they aren't known green" in _refused(agent.post(URL, {}, format="json"))
+    assert "o/app#11 on aaaaaaaaaaaa: its CI reads red" in _refused(agent.post(URL, {}, format="json"))
+    _ready(project, gh, ci="pending")
+    assert "its CI reads pending" in _refused(agent.post(URL, {}, format="json"))
+    _ready(project, gh, ci="-")
+    assert "no CI gate is declared for it" in _refused(agent.post(URL, {}, format="json"))
     _setting(project, "approved")  # a project without CI
     r = agent.post(URL, {}, format="json")
     assert r.status_code == 201, r.json()
     assert Landing.objects.get().policy["summary"] == (
-        f"merged by manager-2 for s under agents when approved: APPROVED at `{tip[:7]}`")
-
-
-@pytest.mark.django_db
-def test_a_pr_moved_past_the_reviewed_head_is_refused(project, gh):  # noqa: F811
-    one, review, tip = _ready(project, gh)
-    _setting(project, "approved-green")
-    pushed = _a_push(one)
-    _view_head(gh, pushed)  # GitHub has a push the reviewer never saw
-    _ci(gh, pushed, "success")
-    assert _refused(_agent().post(URL, {}, format="json")).startswith(
-        f"not merged: the PR moved since the approval (reviewer run {review.pk})")
-
+        "merged by manager-2 for s under agents when approved: APPROVED at `aaaaaaa`")
 
 @pytest.mark.django_db
-def test_an_issue_paused_on_a_conflict_is_refused(project, gh):  # noqa: F811
-    _, _, tip = _ready(project, gh)
-    _ci(gh, tip, "success")
+def test_an_issue_the_machine_reads_in_conflict_is_refused_with_its_reason(project, gh):  # noqa: F811
+    _ready(project, gh)
     _setting(project, "approved-green")
-    (gh / "paused-DEM-1").write_text("conflicts with origin/development in .: app.py")
+    (gh / "next-DEM-1.txt").write_text("key=DEM-1\nkind=single\nstate=conflict\naction=resolve\nwho=model\n"
+                                       "reason=conflicts with origin/development in .: app.py\n")
     assert _refused(_agent().post(URL, {}, format="json")) == (
-        "not merged: paused by a merge conflict (conflicts with origin/development in .: app.py)")
-
+        "not merged: repos.sh next reads conflict: conflicts with origin/development in .: app.py")
 
 @pytest.mark.django_db
 def test_a_base_of_main_or_anything_but_the_base_is_refused(project, gh):  # noqa: F811
@@ -235,8 +215,7 @@ def test_a_base_of_main_or_anything_but_the_base_is_refused(project, gh):  # noq
 
 @pytest.mark.django_db
 def test_a_policy_landing_never_merges_into_main_even_when_the_base_moved_after_it_was_asked(project, gh):  # noqa: F811
-    _, _, tip = _ready(project, gh)
-    _ci(gh, tip, "success")
+    _ready(project, gh)
     _setting(project, "approved-green")
     landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
     _prs(gh, "DEM-1", {**_pr(".", 11), "base": "main"})  # retargeted on GitHub while it was queued
@@ -247,8 +226,7 @@ def test_a_policy_landing_never_merges_into_main_even_when_the_base_moved_after_
 
 @pytest.mark.django_db
 def test_a_queued_policy_landing_reads_the_setting_again_before_it_merges(project, gh):  # noqa: F811
-    _, _, tip = _ready(project, gh)
-    _ci(gh, tip, "success")
+    _ready(project, gh)
     _setting(project, "approved-green")
     landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
     _setting(project, "you", level="issue", key="DEM-1")  # the user takes it back while it waits
@@ -261,7 +239,7 @@ def test_a_queued_policy_landing_reads_the_setting_again_before_it_merges(projec
 
 @pytest.mark.django_db
 def test_a_landing_checked_without_ci_stops_once_the_setting_asks_for_green(project, gh):  # noqa: F811
-    _ready(project, gh)
+    _ready(project, gh, ci="-")
     _setting(project, "approved")
     landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
     _setting(project, "approved-green")
@@ -293,12 +271,14 @@ def test_the_landings_own_conditions_are_named(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
     _setting(project, "approved")
-    assert _refused(_agent().post(URL, {}, format="json")) == "not merged: the reviewer hasn't run in this worktree"
+    (gh / "next-DEM-1.txt").write_text("key=DEM-1\nkind=single\nstate=in-review\naction=review\nwho=model\n"
+                                       "reason=no jsw/review success covers o/app#11's head\n")
+    assert _refused(_agent().post(URL, {}, format="json")) == (
+        "not merged: repos.sh next reads in-review: no jsw/review success covers o/app#11's head")
     assert _refused(_agent().post("/api/v1/issues/DEM-9/merge/", {}, format="json"), 404) == (
         "DEM-9 has no live worktree in demo")
     assert _refused(_agent().post(URL, {"instance": "x"}, format="json"), 400) == "instance must be an instance id"
     assert one.pk  # the row the refusals were about
-
 
 @pytest.mark.django_db
 def test_a_staff_sessions_merge_is_the_merge_buttons(project, gh, staff):  # noqa: F811
@@ -359,20 +339,6 @@ def test_the_instance_sync_finds_a_hand_merge_of_an_approved_issue(project, gh):
     assert read_approved_gates(project)["read"] >= 1
     one.refresh_from_db()
     assert one.gate_phase == "merged" and one.merged_outside_at is not None
-
-
-@pytest.mark.django_db
-def test_a_paused_policy_landing_isnt_carried_on_after_the_resolution(project, gh):  # noqa: F811
-    one = _row(project, "DEM-1")
-    paused = Landing.objects.create(project=project, instance=one, issue_key="DEM-1", worktree_path=one.worktree_path,
-                                    branch=one.branch, status="paused", requested_by="manager-2 for s",
-                                    policy={"summary": "merged by manager-2 for s under agents when approved"})
-    res = Resolution.objects.create(project=project, instance=one, issue_key="DEM-1", worktree_path=one.worktree_path,
-                                    status="approved", by="agent")
-    assert resolutions.resume(res) == []
-    paused.refresh_from_db()
-    assert paused.status == "cancelled" and "ask again" in paused.error and paused.finished <= timezone.now()
-    assert Landing.objects.count() == 1
 
 
 def test_the_policies_are_labelled():
