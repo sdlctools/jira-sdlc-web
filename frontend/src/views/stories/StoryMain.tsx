@@ -13,12 +13,12 @@ import { ApiError, refusalText } from "../../api/client";
 import { isActivity } from "../../api/events";
 import { setGrant } from "../../api/grants";
 import {
-  editStoryEdge, getStory, landStory, readStory, START_SCOPE, startFeature,
+  editStoryEdge, getStory, landStory, readStory, START_SCOPE, startFeature, storyCommand,
   type FeatureState, type Story, type StoryAction, type StoryFeature,
 } from "../../api/stories";
 import { IssueStatusChip } from "../../blocks/status";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
-import { RadioGroupField, SelectField } from "../../design-system/components/forms";
+import { RadioGroupField, SelectField, TextInputField } from "../../design-system/components/forms";
 import { LoadingLine } from "../../design-system/components/states";
 import { IconAction } from "../../design-system/components/toolbars";
 import { MarkdownText } from "../../design-system/patterns/content";
@@ -171,6 +171,7 @@ export default function StoryMain() {
 
       <OrderSection story={story} staff={staff} busy={busy} act={act} />
       <StartPolicy story={story} staff={staff} busy={busy} act={act} />
+      <QaSection story={story} staff={staff} busy={busy} act={act} when={when} />
       <LandSection story={story} staff={staff} busy={busy} act={act} when={when} />
 
       {story.actions.length > 0 && (
@@ -180,7 +181,7 @@ export default function StoryMain() {
             {story.actions.map((a) => (
               <li key={a.id} data-testid={`story-step-${a.id}`}>
                 <Typography variant="body2">
-                  {t(`story.step.${a.kind}`, { target: a.target })} · {t(`story.stepStatus.${a.status}`)} · {when(a.created)}
+                  {t(`story.step.${a.kind}`, { target: a.target, ...(a.args ?? {}) })} · {t(`story.stepStatus.${a.status}`)} · {when(a.created)}
                   {a.error !== "" && <Box component="span" dir="auto" sx={{ color: "error.main" }}> · {a.error}</Box>}
                 </Typography>
               </li>
@@ -274,6 +275,130 @@ function StartPolicy({ story, staff, busy, act }: SectionProps) {
         disabled={!staff || busy}
         testId="story-start-policy-choice"
       />
+    </Box>
+  );
+}
+
+/**
+ * **The story's QA** (JSW-92): the project's setting as the machine read it and the round; the open findings, each
+ * dismissable with a reason; the failed round's fixes feature (Confirm fixes) and the fixes features it produced; Land
+ * without passing QA, with a reason; every QA run of the story, each opening in its QA tab (its steps, screenshots,
+ * report and the findings it checked). The buttons are the user's: each runs the plugin's command through the app's
+ * confirmed entry, so it is the user's click the plugin confirms (D16).
+ */
+function QaSection({ story, staff, busy, act, when }: SectionProps & { when: (v: string) => string }) {
+  const { t } = useTranslation();
+  const [dismissing, setDismissing] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [overriding, setOverriding] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
+  const fixes = story.features.filter((f) => f.kind === "fixes");
+  const passed = story.qa_result === "passed";
+  const run = (command: Parameters<typeof storyCommand>[1], args: Record<string, unknown>, done: () => void) =>
+    void act(() => storyCommand(story.key, command, args)).then((ok) => { if (ok) done(); });
+  return (
+    <Box data-testid="story-qa">
+      <Typography variant="subtitle2" component="h2">{t("story.qa.title")}</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="story-qa-setting">
+        {story.qa === "" ? t("story.qa.notRead") : t("story.qa.setting", { qa: t(`story.qa.mode.${story.qa}`), round: story.round, rounds: story.rounds })}
+        {story.qa_result !== "" && <> · {t("story.qa.result", { result: story.qa_result })}</>}
+        {" · "}<Link component={RouterLink} to={`/projects/${story.project}/setup/merging#setup-story-qa`} data-testid="story-qa-settings-link">{t("story.qa.settings")}</Link>
+      </Typography>
+
+      <Box sx={{ mt: 1 }} data-testid="story-findings">
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>{t("story.qa.findings", { count: story.findings.length })}</Typography>
+        {story.findings.length > 0 && (
+          <Box component="ul" sx={{ m: 0, paddingInlineStart: 3 }}>
+            {story.findings.map((f) => (
+              <Box component="li" key={f.id} data-testid={`story-finding-${f.id}`}>
+                <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+                  <Typography variant="body2" dir="auto">{f.first}</Typography>
+                  {staff && dismissing !== f.id && (
+                    <Button size="small" disabled={busy} onClick={() => { setDismissing(f.id); setReason(""); }} data-testid={`story-finding-${f.id}-dismiss`}>
+                      {t("story.qa.dismiss")}
+                    </Button>
+                  )}
+                </Stack>
+                {staff && dismissing === f.id && (
+                  <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap", mt: 0.5 }}>
+                    <Box sx={{ minWidth: 320 }}>
+                      <TextInputField label={t("story.qa.reason")} value={reason} onChange={setReason} testId={`story-finding-${f.id}-reason`} />
+                    </Box>
+                    <Button size="small" variant="contained" disabled={busy || reason.trim() === ""}
+                      onClick={() => run("dismiss", { finding: f.id, reason: reason.trim() }, () => setDismissing(null))}
+                      data-testid={`story-finding-${f.id}-dismiss-confirm`}>
+                      {t("story.qa.dismissConfirm")}
+                    </Button>
+                    <Button size="small" disabled={busy} onClick={() => setDismissing(null)}>{t("story.qa.cancel")}</Button>
+                  </Stack>
+                )}
+              </Box>
+            ))}
+          </Box>
+        )}
+      </Box>
+
+      {(story.action === "confirm-fixes" || fixes.length > 0) && (
+        <Box sx={{ mt: 1 }} data-testid="story-fixes">
+          {story.action === "confirm-fixes" && (
+            <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+              <Typography variant="body2">{t("story.qa.fixesDue")}</Typography>
+              {staff && (
+                <Button size="small" variant="contained" disabled={busy} onClick={() => run("confirm-fixes", {}, () => undefined)} data-testid="story-confirm-fixes">
+                  {t("story.qa.confirmFixes")}
+                </Button>
+              )}
+            </Stack>
+          )}
+          {fixes.map((f) => (
+            <Typography key={f.key} variant="body2" data-testid={`story-fixes-${f.key}`}>
+              {t("story.qa.fixesFeature")}{" "}
+              <Link component={RouterLink} to={`/issues/${f.key}`} dir="ltr">{f.key}</Link> · {f.state === "" ? t("story.notRead") : t(`story.feature.${f.state}`)}
+            </Typography>
+          ))}
+        </Box>
+      )}
+
+      {staff && story.qa !== "" && story.qa !== "off" && !passed && story.state !== "merged" && (
+        <Box sx={{ mt: 1 }} data-testid="story-override">
+          {!overriding ? (
+            <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={() => { setOverriding(true); setOverrideReason(""); }} data-testid="story-override-open">
+              {t("story.qa.override")}
+            </Button>
+          ) : (
+            <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+              <Box sx={{ minWidth: 360 }}>
+                <TextInputField label={t("story.qa.overrideReason")} value={overrideReason} onChange={setOverrideReason} testId="story-override-reason" />
+              </Box>
+              <Button size="small" variant="contained" color="warning" disabled={busy || overrideReason.trim() === ""}
+                onClick={() => run("override", { reason: overrideReason.trim() }, () => setOverriding(false))} data-testid="story-override-confirm">
+                {t("story.qa.overrideConfirm")}
+              </Button>
+              <Button size="small" disabled={busy} onClick={() => setOverriding(false)}>{t("story.qa.cancel")}</Button>
+            </Stack>
+          )}
+        </Box>
+      )}
+
+      <Box sx={{ mt: 1 }} data-testid="story-qa-runs">
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>{t("story.qa.runs")}</Typography>
+        {story.qa_runs.length === 0 ? (
+          <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="story-qa-runs-none">{t("story.qa.noRuns")}</Typography>
+        ) : (
+          <Box component="ul" sx={{ m: 0, paddingInlineStart: 3 }}>
+            {story.qa_runs.map((r) => (
+              <li key={r.id} data-testid={`story-qa-run-${r.id}`}>
+                <Typography variant="body2">
+                  <Link component={RouterLink} to={`/issues/${story.key}/qa`}>{t("story.qa.run", { id: r.id })}</Link>
+                  {" · "}{r.plan === "findings" ? t("story.qa.planFindings") : r.plan !== "" ? t("story.qa.planOf", { feature: r.plan }) : t("story.qa.planNone")}
+                  {" · "}{r.outcome || r.status} · {when(r.created)}
+                  {r.marker !== "" && <Box component="span" dir="auto" sx={{ color: "text.secondary" }}> · {r.marker}</Box>}
+                </Typography>
+              </li>
+            ))}
+          </Box>
+        )}
+      </Box>
     </Box>
   );
 }

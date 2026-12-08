@@ -51,10 +51,15 @@ vi.mock("../../api/grants", async (importOriginal) => ({
   setGrant: vi.fn(),
   clearGrant: vi.fn(),
 }));
+vi.mock("../../api/stories", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/stories")>()),
+  getStoryQa: vi.fn(), setStoryQa: vi.fn(),
+}));
 vi.mock("mermaid", () => ({
   default: { initialize: vi.fn(), parse: vi.fn(async () => ({})), render: vi.fn(async () => ({ svg: '<svg data-drawn="yes"></svg>' })) },
 }));
 import * as authApi from "../../api/auth";
+import * as storiesApi from "../../api/stories";
 import * as credentialApi from "../../api/credentialProfiles";
 import * as grantsApi from "../../api/grants";
 import * as profilesApi from "../../api/profiles";
@@ -131,6 +136,11 @@ function arrange(session = STAFF, setup: Setup = SETUP) {
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(setupApi.getSetup).mockResolvedValue(setup);
+  vi.mocked(storiesApi.getStoryQa).mockResolvedValue({  // JSW-92: the Merging section's story QA panel
+    values: { JST_QA: "", JST_STORY_QA_ON_REFRESH: "", JST_STORY_QA_ROUNDS: "", JST_QA_HOLD_TTL: "" },
+    defaults: { JST_QA: "reported", JST_STORY_QA_ON_REFRESH: "keep-if-clean", JST_STORY_QA_ROUNDS: "3", JST_QA_HOLD_TTL: "86400" },
+    choices: {},
+  });
   vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
   vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS);
   vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload());
@@ -1408,5 +1418,36 @@ describe("the Setup tab's sections (JSW-49)", () => {
     expect(screen.getByRole("tab", { name: "עובדים" })).toBeInTheDocument();
     expect(screen.getByRole("link", { hidden: true, name: "לתיקון בלשונית תצורה ואישורי גישה" })).toBeInTheDocument();
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
+  });
+});
+
+describe("the project's story QA settings (JSW-92)", () => {
+  const settings = (values: Partial<Record<string, string>> = {}) => ({
+    values: { JST_QA: "", JST_STORY_QA_ON_REFRESH: "", JST_STORY_QA_ROUNDS: "", JST_QA_HOLD_TTL: "", ...values },
+    defaults: { JST_QA: "reported", JST_STORY_QA_ON_REFRESH: "keep-if-clean", JST_STORY_QA_ROUNDS: "3", JST_QA_HOLD_TTL: "86400" },
+    choices: { JST_QA: ["off", "reported", "required"], JST_STORY_QA_ON_REFRESH: ["keep-if-clean", "hold", "ask"] },
+  });
+
+  it("edits the team file's story QA keys, saving only what changed", async () => {
+    arrange();
+    vi.mocked(storiesApi.getStoryQa).mockResolvedValue(settings());
+    vi.mocked(storiesApi.setStoryQa).mockResolvedValue(settings({ JST_STORY_QA_ROUNDS: "2" }));
+    renderApp("/projects/demo/setup/merging");
+    const panel = await screen.findByTestId("setup-story-qa");
+    expect(within(panel).getByRole("combobox", { name: "QA on a story (JST_QA)" })).toBeInTheDocument();
+    const save = within(panel).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    await userEvent.type(within(panel).getByRole("textbox", { name: "Failed rounds before it stops (JST_STORY_QA_ROUNDS)" }), "2");
+    await userEvent.click(save);
+    expect(storiesApi.setStoryQa).toHaveBeenCalledWith("demo", { JST_STORY_QA_ROUNDS: "2" });
+    await expectNoAxeViolations(panel);
+  });
+
+  it("is read only without staff", async () => {
+    arrange(ANON);
+    vi.mocked(storiesApi.getStoryQa).mockResolvedValue(settings({ JST_QA: "required" }));
+    renderApp("/projects/demo/setup/merging");
+    const panel = await screen.findByTestId("setup-story-qa");
+    expect(within(panel).queryByRole("button", { name: "Save" })).toBeNull();
   });
 });

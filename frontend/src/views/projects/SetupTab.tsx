@@ -10,6 +10,7 @@ import { LoadingLine } from "../../design-system/components/states";
 import { PanelTabs, tabPanelProps } from "../../design-system/components/tabs";
 import { useIsStaff } from "../auth/AuthProvider";
 import MergePolicyPanel from "../shared/MergePolicyPanel";
+import StoryQaPanel from "./StoryQaPanel";
 import QaPolicyPanel from "../shared/QaPolicyPanel";
 import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import RunLimitsPanel from "../shared/RunLimitsPanel";
@@ -171,6 +172,8 @@ function SetupBody({ slug, section, setup, staff, profilesStaff, onReload }: Bod
         <MergePolicyPanel slug={slug} staff={profilesStaff} testId="setup-merge-policy" />
         {/* Whether QA runs after the executor, and whether the reviewer waits for it (JSW-51): the qa grant, beside it. */}
         <QaPolicyPanel slug={slug} staff={profilesStaff} testId="setup-qa-policy" />
+        {/* A story's QA (JSW-92): the team file's keys the plugin's story machine reads, beside the issue's QA setting. */}
+        <StoryQaPanel slug={slug} staff={profilesStaff} testId="setup-story-qa" />
       </Box>
     </Box>
   );
