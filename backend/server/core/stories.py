@@ -47,6 +47,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 
 from django.conf import settings
 from django.db import transaction
@@ -490,18 +491,40 @@ def round_plans(project: Project, key: str) -> list[dict]:
     return list(((story.plan or {}) if story is not None else {}).get("plans") or [])
 
 
-def _qa_owed(planned: set[str], runs: list[Run]) -> dict | None:
+def _qa_owed(planned: set[str], runs: list[Run], on_story=None) -> dict | None:
     """The ``QA: owed`` word still standing among a feature's executor runs (``runs``: those whose QA line was read,
     newest first), or None. Owed QA is never skipped QA (JSW-115): only a later run that said ``QA: none``, or named a
-    plan the story's QA round has (``planned``: the machine's plans), clears it; a run that named nothing, or a plan
-    the story doesn't have yet, leaves it standing."""
+    plan the story's QA round has (``planned``: the machine's plans) in code the story's branch has (``on_story(run)``,
+    item 283: else the round's file is an earlier revision's, and that same path would clear it against a stale file),
+    clears it; a run that named nothing, or a plan the story doesn't have yet, leaves it standing."""
     for run in runs:
         said = run.qa
-        if said["state"] == "none" or (said.get("plan") and _plan_key(said["plan"]) in planned):
+        if said["state"] == "none" or (said.get("plan") and _plan_key(said["plan"]) in planned
+                                       and (on_story is None or on_story(run))):
             return None
         if said["state"] == "no_plan" and said.get("reason", "").startswith("QA owed:"):
             return said
     return None
+
+
+def on_story_branch(instance: Instance, run: Run) -> bool:
+    """Item 283: the head ``run`` ended on, in the repo its plan is in (``Run.heads``), is on the story's branch as the
+    story's worktree last fetched it (``git merge-base --is-ancestor``): the round's plan file is then that run's. A run
+    with no head recorded, or a read that fails, says no (unknown is not yes)."""
+    from .qa import plan_repo
+    from .safe_git import safe_git
+
+    heads = run.heads or {}
+    repo = plan_repo((run.qa or {}).get("plan", ""), heads)
+    sha = heads.get(repo)
+    if not sha or not instance.branch:
+        return False
+    path = instance.worktree_path if repo == "." else os.path.join(instance.worktree_path, repo)
+    try:
+        done = safe_git(path, "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{instance.branch}")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
 
 
 def _plan_key(path: str) -> str:
@@ -537,7 +560,8 @@ def _qa_features(instance: Instance) -> list[dict]:
         ran = [r for r in instance.project.runs.filter(issue_key=key, kind="executor").order_by("-created", "-pk")
                if not is_resolver(r)]
         runs = [r for r in ran if (r.qa or {}).get("state")]
-        rows.append({"feature": key, "planned": key in planned, "owed": _qa_owed(planned, runs), "runs": runs,
+        owed = _qa_owed(planned, runs, lambda run: on_story_branch(instance, run))
+        rows.append({"feature": key, "planned": key in planned, "owed": owed, "runs": runs,
                      "ran": ran})
     return rows
 

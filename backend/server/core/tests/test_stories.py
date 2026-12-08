@@ -733,9 +733,10 @@ def test_owed_qa_outlives_a_later_executor_run_whose_qa_line_wasnt_read(story, r
 
 
 @pytest.mark.django_db
-def test_owed_qa_is_cleared_only_by_qa_none_or_a_plan_the_storys_round_has(story, repos):
+def test_owed_qa_is_cleared_only_by_qa_none_or_a_plan_the_storys_round_has(story, repos, monkeypatch):
     """JSW-115: a later run that named no plan, or a plan the story's QA round doesn't have yet, leaves owed QA
-    standing; ``QA: none`` clears it, and so does a plan the machine names in the round."""
+    standing; ``QA: none`` clears it, and so does a plan the machine names in the round, once the code that run ended on
+    is on the story's branch (item 283: until then the round's file of that path is an earlier revision's)."""
     instance, heads, owed = _owed_story(story, repos)
 
     def said(qa):
@@ -747,8 +748,10 @@ def test_owed_qa_is_cleared_only_by_qa_none_or_a_plan_the_storys_round_has(story
     assert stories.story_clearance(instance, heads).startswith(OWED_B)
     said({"state": "queued", "plan": f"docs/qa/{B}.md", "run": 1})  # its plan, not merged into the story yet
     assert stories.story_clearance(instance, heads).startswith(OWED_B)
-    _plan(repos, in_qa([(A, "passed"), (B, "-")]))  # now it is: merged, the round has it, its result not in
+    _plan(repos, in_qa([(A, "passed"), (B, "-")]))  # the round has the path now
     stories.read_plan(story, STORY)
+    assert _untested(instance, B)["owed"]  # item 283: but not that run's code yet (its head isn't on the story's branch)
+    monkeypatch.setattr(stories, "on_story_branch", lambda instance, run: True)  # merged: the round's file is its
     assert _untested(instance, B) is None
     assert stories.story_clearance(instance, heads) == f"the story's QA plans {B} have no result on its heads yet"
 
@@ -772,11 +775,39 @@ def test_a_newer_qa_owed_wins_over_an_earlier_rounds_plan_in_the_storys_round(st
         "why": "QA owed: out of time; its plan in the story's QA round is from before that"}
     assert stories.story_clearance(instance, heads).startswith(
         f"{B}'s QA is owed (QA owed: out of time; its plan in the story's QA round is from before that): ")
-    # A revision that rewrote the plan clears it: the plan it named is in the round.
+    # A revision that rewrote the plan clears it: the plan it named is in the round, in that revision's code (item 283:
+    # the same path from a revision not on the story's branch yet would clear it against the earlier round's file).
     Run.objects.create(project=story, kind="executor", issue_key=B, status="done",
                        qa={"state": "queued", "plan": plan, "run": 2}, requested_by="s")
+    assert stories.next_qa(instance) is None
+    monkeypatch.setattr(stories, "on_story_branch", lambda instance, run: True)
     assert stories.next_qa(instance) == B
     assert stories.story_clearance(instance, heads) == f"the story's QA plans {B} have no result on its heads yet"
+
+
+@pytest.mark.django_db
+def test_a_runs_plan_is_on_the_storys_branch_only_once_its_head_is(tmp_path):
+    """Item 283: ``on_story_branch`` asks git whether the head the run ended on (in its plan's repo) is on the story's
+    branch as the worktree fetched it; no head recorded, or one git doesn't know, says no."""
+    import subprocess as sp
+
+    wt = tmp_path / "wt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-C", str(wt)]
+    sp.run(["git", "init", "-q", "-b", "main", str(wt)], check=True)
+    sp.run([*git, "commit", "-q", "--allow-empty", "-m", "one"], check=True)
+    on = sp.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    sp.run([*git, "update-ref", "refs/remotes/origin/feature/DEM-10-story", on], check=True)
+    sp.run([*git, "commit", "-q", "--allow-empty", "-m", "two"], check=True)
+    off = sp.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    instance = Instance(worktree_path=str(wt), branch="feature/DEM-10-story")
+    run = Run(qa={"plan": f"docs/qa/{B}.md"}, heads={".": on})
+    assert stories.on_story_branch(instance, run)
+    run.heads = {".": off}  # pushed after what the story's branch has
+    assert not stories.on_story_branch(instance, run)
+    run.heads = {}
+    assert not stories.on_story_branch(instance, run)
+    run.heads = {".": "f" * 40}
+    assert not stories.on_story_branch(instance, run)
 
 
 # --- the edges -----------------------------------------------------------------------------------------------------
