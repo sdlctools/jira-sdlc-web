@@ -131,6 +131,7 @@ def run_in_group(
     heartbeat_s: float = 30.0,
     on_start: Callable[[int], None] | None = None,
     paused: Callable[[], bool] | None = None,
+    moved: Callable[[float], None] | None = None,
     **popen_kwargs,
 ) -> ProcResult:
     """Run ``command`` in its own process group; kill the group on timeout or stop.
@@ -155,7 +156,9 @@ def run_in_group(
     still runs (before the timeout check); when truthy, the deadline moves later
     by that step's length, so time spent paused (a worker waiting on a
     permission answer) doesn't count toward ``timeout_s``. Heartbeats go on
-    while paused.
+    while paused. ``moved``, when given, is then called with the seconds the
+    deadline moved by, exactly as added (JSW-114: a run's shown deadline follows
+    this one, so it can never read later than it).
 
     **A callback that raises never stops the group** (JSW-70, R-1): the exception
     (an ``Exception``; a ``BaseException`` such as ``KeyboardInterrupt`` still kills
@@ -173,6 +176,7 @@ def run_in_group(
     on_start = _carrying_on(on_start, None)
     paused = _carrying_on(paused, False)
     heartbeat = _carrying_on(heartbeat, True)
+    moved = _carrying_on(moved, None)
     try:
         if on_start is not None:
             on_start(proc.pid)
@@ -191,7 +195,10 @@ def run_in_group(
             if returncode is not None:
                 return ProcResult(exit_code=returncode, timed_out=False, stopped=False)
             if paused is not None and paused():
-                deadline += time.monotonic() - step_start
+                held = time.monotonic() - step_start
+                deadline += held
+                if moved is not None:
+                    moved(held)
             if time.monotonic() >= deadline:
                 kill_group(proc.pid)
                 proc.wait()

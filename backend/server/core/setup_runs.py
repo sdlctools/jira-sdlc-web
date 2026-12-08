@@ -631,35 +631,23 @@ def start_deadline(run: Run) -> str:
 
 class DeadlineClock:
     """A running run's deadline as ``worker_proc.run_in_group`` keeps it (JSW-114): its start's, moved later by each
-    step a card held it. ``paused`` wraps the worker's ``paused`` and adds the step's length when it is truthy, as the
-    worker does; ``step_started`` marks where a step begins (the process's start, the end of each beat); ``beat``
-    saves the moved deadline on the row (``Run.deadline_at``) when it moved."""
+    step a card held it. The worker says by how much (``moved``, the seconds exactly as it added them), so the deadline
+    saved here never reads later than the worker's, whatever beat failed meanwhile; ``beat`` saves it on the row
+    (``Run.deadline_at``) when it moved."""
 
-    def __init__(self, run: Run, *, monotonic=None):
-        import time
-
+    def __init__(self, run: Run):
         self.run_id, self.start = run.pk, run.deadline_at
-        self.monotonic = monotonic or time.monotonic
-        self.step, self.moved, self.saved = self.monotonic(), 0.0, 0.0
+        self.total, self.saved = 0.0, 0.0
 
-    def step_started(self) -> None:
-        self.step = self.monotonic()
-
-    def paused(self, inner):
-        def call() -> bool:
-            held = inner()
-            if held:
-                self.moved += self.monotonic() - self.step
-            return held
-
-        return call
+    def moved(self, seconds: float) -> None:
+        self.total += max(seconds, 0.0)
 
     def beat(self) -> None:
-        if self.start is None or self.moved <= self.saved:
+        if self.start is None or self.total <= self.saved:
             return
-        Run.objects.filter(pk=self.run_id, status="running").update(
-            deadline_at=self.start + timedelta(seconds=self.moved))
-        self.saved = self.moved
+        total = self.total
+        Run.objects.filter(pk=self.run_id, status="running").update(deadline_at=self.start + timedelta(seconds=total))
+        self.saved = total
 
 
 def _heartbeat(run_id: int) -> bool:
@@ -774,7 +762,6 @@ def _run_claimed(run: Run, token: str) -> dict:
     clock = DeadlineClock(run)  # its deadline, moved later by card waits as the worker moves it
 
     def on_start(pid: int) -> None:
-        clock.step_started()
         Run.objects.filter(pk=run.pk).update(pid=pid)
 
     tail = run_activity.Tail(stream, run.model)  # its activity, read on each beat (JSW-47)
@@ -784,7 +771,6 @@ def _run_claimed(run: Run, token: str) -> dict:
         if wanted:
             clock.beat()
             tail.update(run)
-        clock.step_started()  # the worker's next step starts as this returns
         return wanted
 
     def ending() -> None:
@@ -801,7 +787,7 @@ def _run_claimed(run: Run, token: str) -> dict:
             result = worker_proc.run_in_group(
                 command(run, mcp_config), timeout_s=limit_min * 60,
                 heartbeat=beat, heartbeat_s=HEARTBEAT_S, on_start=on_start,
-                paused=clock.paused(lambda: asks.paused(run.pk)),  # its due asks expire here, never on a read (JSW-68)
+                paused=lambda: asks.paused(run.pk), moved=clock.moved,  # due asks expire here, never on a read (JSW-68)
                 cwd=run.checkout_path or run.project.repo_path, env=_env(run, getattr(run, "job_token", "")),
                 stdin=stdin, stdout=out, stderr=err,
             )

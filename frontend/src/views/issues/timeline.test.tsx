@@ -121,6 +121,19 @@ describe("an issue's timeline (JSW-48)", () => {
     expect(await screen.findByTestId("issue-timeline-empty")).toHaveTextContent("Nothing recorded yet.");
   });
 
+  it("shows the live run's time limit and the minutes left, as the run panel does (JSW-114)", async () => {
+    installEventSource();
+    const live = run(171, new Date(Date.now() - 600_000).toISOString(), {
+      status: "running", finished: null, started: new Date(Date.now() - 600_000).toISOString(),
+      last_line_at: new Date().toISOString(), time_limit_min: 60,
+      deadline: new Date(Date.now() + 50 * 60_000 + 30_000).toISOString(),
+    }, null);
+    vi.mocked(timelineApi.getIssueTimeline).mockResolvedValue(page([live, ...STEPS]));
+    renderApp("/issues/JSW-44/timeline");
+    const activity = await screen.findByTestId("issue-timeline-list-run-171-detail-activity");
+    expect(activity).toHaveTextContent("limit 60 min, 50 min left");
+  });
+
   it("shows the live run's activity, quiet and waiting on you, a beat patched in and a change read again", async () => {
     installEventSource();
     const live = run(170, new Date(Date.now() - 3600_000).toISOString(), {

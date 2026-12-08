@@ -34,7 +34,7 @@ class LimitRefused(ValueError):
 
 
 def _kind(kind) -> str:
-    if kind not in DEFAULTS:
+    if not isinstance(kind, str) or kind not in DEFAULTS:  # a list or an object can't be looked up: a 400, never a 500
         raise LimitRefused(f"kind must be one of {', '.join(KINDS)}")
     return kind
 

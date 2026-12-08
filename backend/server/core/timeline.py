@@ -153,6 +153,8 @@ def _run_entry(run: Run, *, landing_reviews: set[int], landing_of: dict[int, int
         "activity": run.activity or {}, "last_line_at": run.last_line_at, "waiting": asking,
         "quiet_min": run_activity.quiet_min(run, waiting=asking > 0) if run.status == "running" else None,
         "quiet_after_min": settings.JSW_RUN_QUIET_MIN,
+        # JSW-114: its time limit and live deadline, as the run panel's payload has them (null: not known).
+        "time_limit_min": run.time_limit_min, "deadline": run.deadline_at,
     }
     keys = run.issue_keys if run.kind == "assigner" else [run.issue_key] if run.issue_key else []
     return _entry(("Run", run.pk), run.created, "run", groups, keys, detail, by=run.requested_by,
