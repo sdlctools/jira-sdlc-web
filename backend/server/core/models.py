@@ -964,6 +964,9 @@ class MachineAnswer(models.Model):
     kind = models.CharField(max_length=10, blank=True, help_text="single, feature or story; '' until a read says")
     story = models.CharField(max_length=40, blank=True, help_text="a feature's story ('' for any other)")
     state = models.CharField(max_length=20, blank=True)
+    known = models.CharField(max_length=20, blank=True,
+                             help_text="the last state read completely: an unknown read leaves it (what a pause reads)")
+    known_reason = models.CharField(max_length=500, blank=True, help_text="that read's reason")
     answer = models.JSONField(default=dict, blank=True, help_text="parse_next's answer, the last complete or unknown one")
     exit_code = models.IntegerField(null=True, blank=True, help_text="repos.sh next's exit (3 blocked, 4 unknown, 5 stopped)")
     error = models.TextField(blank=True, help_text="why the last read gave no answer ('' when it did)")
@@ -1011,13 +1014,16 @@ class StoryAction(models.Model):
     - ``read``: ``repos.sh plan`` read again (Read again, an edge edited, a landing into the story's branch);
     - ``start``: a ready feature's branch and worktree (``repos.sh cut <FEATURE>``), its instance read, and its executor
       run queued there (``run``);
-    - ``cut``: the story's own worktree once every feature merged (``repos.sh cut <STORY>``), its instance read, and the
-      story's QA queued there when the project's QA setting is on.
+    - ``cut``: the story's own worktree when the machine asks for a model run on it (``repos.sh cut <STORY>``), its
+      instance read, and the story's QA queued there when the project's QA setting is on;
+    - ``advance``: the machine's script step on the story (``repos.sh advance <STORY>``, JSW-92): its branch or QA
+      worktree cut, a refresh, as the machine's answer asks (``who=script``).
 
     ``issue_key`` is the story's, ``target`` the feature's (a start) or the story's. ``results`` says what happened,
     step by step. Liveness's rule applies (JSW-19)."""
 
     KINDS = [("read", "read the plan again"), ("start", "start a ready feature"), ("cut", "the story's worktree"),
+             ("advance", "the machine's script step"),
              # JSW-92: the user's commands from the story page, run through the app's confirmed entry (core.entries)
              ("dismiss", "dismiss a finding"), ("confirm-fixes", "the fixes feature"),
              ("override", "land without passing QA"), ("release-hold", "release the landing hold"),

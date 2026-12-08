@@ -4,7 +4,8 @@ edges edited here, its features started when the machine says to cut them, its Q
 The fakes are ``test_landing``'s (the plugin's real ``gh.sh`` over a fake ``gh``, a fake ``repos.sh gate``), with a fake
 ``repos.sh`` in front of the gate: ``story <KEY>`` and ``next <KEY>`` print ``$HOME/gh/story-<KEY>.txt`` /
 ``next-<KEY>.txt`` (the exit code from the same name's ``.exit``, else 0; no file: Jira can't read it, exit 4), ``cut <KEY>`` adds a worktree ``wts/worktree-<KEY>``
-on ``feature/<KEY>-cut`` (refused, exit 1, when ``cut-refuse-<KEY>`` holds the reason), and each call is logged in
+on ``feature/<KEY>-cut`` (refused, exit 1, when ``cut-refuse-<KEY>`` holds the reason), ``advance <KEY>`` cuts the
+worktrees ``advance-cuts-<KEY>`` names (refused when ``advance-refuse`` holds a reason), and each call is logged in
 ``repos-log``. A fake ``jira.sh`` logs its calls and answers ``issue link add|remove``.
 """
 
@@ -52,6 +53,23 @@ if args[0] in ("dismiss", "fixes", "record", "release-hold", "relink"):  # the u
     out = open(canned).read() if os.path.exists(canned) else f"story={args[1]}\ndone=yes\n"
     sys.stdout.write(f"entry={os.environ.get('JSW_ENTRY')} user\n" + out)
     sys.exit(1 if "error=" in out else 0)
+if args[0] == "advance":  # the machine's script step (JSW-92): advance-refuse holds a refusal; advance-cuts-<KEY> the
+    key = args[1]          # keys it cuts a worktree for; advance-then-<KEY> what story <KEY> answers after it
+    refuse = os.path.join(d, "advance-refuse")
+    if os.path.exists(refuse):
+        print("error=" + open(refuse).read().strip())
+        sys.exit(1)
+    cuts = os.path.join(d, f"advance-cuts-{key}")
+    for cut in (open(cuts).read().split() if os.path.exists(cuts) else []):
+        wt = os.path.join(os.path.dirname(os.getcwd()), "wts", f"worktree-{cut}")
+        if not os.path.exists(wt):
+            subprocess.run(["git", "worktree", "add", "-q", wt, "-b", f"feature/{cut}-cut"], check=True, capture_output=True)
+        print(f"did=cut {cut} worktree {wt}")
+    then = os.path.join(d, f"advance-then-{key}")
+    if os.path.exists(then):
+        os.replace(then, os.path.join(d, f"story-{key}.txt"))
+    print("state=qa")
+    sys.exit(0)
 if args[0] == "cut":
     key = args[1]
     refuse = os.path.join(d, f"cut-refuse-{key}")
@@ -94,8 +112,13 @@ def repos(project, gh, tmp_path, settings):  # noqa: F811
     return gh
 
 
-def approved_by_machine(repos, key, n, kind="single"):  # noqa: F811
-    """``repos.sh next`` reads ``key`` approved, its PR ``n`` open: what an agent's merge by policy reads (JSW-92)."""
+def approved_by_machine(repos, key, n, kind="single", review=None):  # noqa: F811
+    """``repos.sh next`` reads ``key`` approved, its PR ``n`` open: what an agent's merge by policy reads (JSW-92);
+    ``review``, the app's reviewer run whose ``jsw/review`` approval is on the head (a merge by policy needs one)."""
+    if review is not None:
+        from core.tests.test_merge_policy import _record
+
+        _record(repos, f"app:{review.pk}")
     (repos / f"next-{key}.txt").write_text(
         f"key={key}\nkind={kind}\nstory=-\nbranch=feature/{key}-x\nbase=development\nstate=approved\naction=merge\n"
         f"who=user\ncode=-\nreason=approved\nrepo\tslug\tpr\tstate\tbase\thead\treview\tci\n"
@@ -239,6 +262,27 @@ def test_a_next_read_is_kept_with_an_event_only_when_it_moved_and_unknown_keeps_
 
 
 @pytest.mark.django_db
+def test_an_unknown_read_is_kept_as_read_and_never_lifts_a_conflict_pause(project, repos):  # noqa: F811
+    """Review run 571, finding 4: one failed read (unknown, exit 4) is kept as it was read, but the pause stays on the
+    last state the machine read completely (``known``): a GitHub error never lets a reviewer start, nor reads as the
+    conflict resolved. A complete read that no longer says conflict lifts it."""
+    from core import machine
+
+    instance = Instance.objects.get(project=project, issue_key=A)
+    _next(repos, A, next_text(A, state="conflict", action="resolve", who="model"))
+    machine.read_next(project, A)
+    assert landings.machine_conflict(instance) == "as read"
+    _next(repos, A, next_text(A, state="unknown", action="retry", who="-", code=4), code=4)
+    row = machine.read_next(project, A)
+    assert (row.state, row.known, row.exit_code, row.answer["state"]) == ("unknown", "conflict", 4, "unknown")
+    assert landings.machine_conflict(instance).startswith("repos.sh next last read conflict")
+    assert landings.paused(instance).startswith("paused by a merge conflict")
+    _next(repos, A, next_text(A, state="in-review", action="review"))
+    row = machine.read_next(project, A)
+    assert (row.state, row.known) == ("in-review", "in-review") and landings.paused(instance) == ""
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("case", ["single-in-review", "feature-ready", "story-collecting", "unknown", "not-an-issue"])
 def test_the_kept_answer_is_the_contract_cases(project, repos, case):  # noqa: F811
     """JSW-92 (gap 23): the app's reads of ``next`` run against the plugin's own contract cases, through the kept row."""
@@ -366,9 +410,9 @@ def test_a_single_issue_story_is_an_ordinary_issue_never_a_story(story, repos, s
     assert qa.clearance(instance, heads) == held
     JiraIssue.objects.filter(key=SOLO).update(type="Story")
     # Landing it is the merge scope, not land-story's: the lead's Merge box is enough.
-    _approve(instance)
+    review = _approve(instance)
     _prs(repos, SOLO, _pr(".", 31))
-    approved_by_machine(repos, SOLO, 31)
+    approved_by_machine(repos, SOLO, 31, review=review)
     lead, _ = lead_for()
     away(boxes=("merge",))
     grants.set_grant(story, scope="merge", level="project", allow=True, value="approved", by="s")
@@ -513,9 +557,92 @@ def test_the_start_features_grant_starts_each_ready_feature_once(story, repos):
 MERGED = [(k, "merged", "-", "-", "-", "merged") for k in (A, C, B)]
 
 
+QA_CUT = story_text("qa", "cut", "script", MERGED)  # contracts/repos-story.txt's qa-cut: the QA worktree not cut yet
+
+
+@pytest.mark.django_db
+def test_the_contracts_qa_cut_answer_queues_the_machines_script_step(story, repos):
+    """The plugin's own case (contracts/repos-story.txt, qa-cut) through the app's read: an advance, no cut, no QA."""
+    from core.tests.test_contracts import cases
+
+    text = cases("repos-story")["qa-cut"].stdout.replace("XX-60", STORY).replace("XX-61", A).replace("XX-62", C)
+    _plan(repos, text)
+    stories.read_plan(story, STORY)
+    assert [(a.kind, a.args["due"]) for a in StoryAction.objects.all()] == [("advance", f"{STORY} cut")]
+    assert not Run.objects.filter(kind="qa").exists()
+
+
 def in_qa(plans, qa_result="-", **kw):
     """The story at its QA gate, its round's ``plans`` as the machine reads them."""
     return story_text("qa", "qa", "model", MERGED, plans=plans, qa_result=qa_result, **kw)
+
+
+@pytest.mark.django_db
+def test_the_machines_script_step_on_the_story_is_run_by_the_app_never_waited_for(story, repos, staff):  # noqa: F811
+    """Review run 571, finding 1: a story with no worktree reads ``qa / cut / script`` (``action=qa`` only once it
+    exists), and a story behind development ``refresh / refresh / script``: the app runs the machine's script step
+    (``repos.sh advance``) on the read's answer, never on a state list of its own. Once per answer: not again after one
+    that ended done on it, up to ``ADVANCE_ATTEMPTS`` after failures; the user's click (the story's cut) runs it too."""
+    _plan(repos, QA_CUT)
+    stories.read_plan(story, STORY)
+    step = StoryAction.objects.get(kind="advance")
+    assert (step.target, step.requested_by, step.args["due"]) == (STORY, "machine", f"{STORY} cut")
+    assert not StoryAction.objects.filter(kind="cut").exists()
+    stories.run_action(step.pk)  # it cut nothing here: the read after still says the same
+    step.refresh_from_db()
+    assert step.status == "done", step.error
+    assert f"advance {STORY} --role executor" in (repos / "repos-log").read_text()
+    stories.read_plan(story, STORY)
+    assert StoryAction.objects.filter(kind="advance").count() == 1  # done on this answer: the user's now
+    response = staff.post(f"/api/v1/stories/{STORY}/cut/")  # the user's click: the same step, run again
+    assert response.status_code == 201, response.content
+    assert StoryAction.objects.filter(kind="advance").count() == 2
+    StoryAction.objects.all().delete()
+    (repos / "advance-refuse").write_text("refs/jsw/lock/DEM-10 is held by another writer")
+    _plan(repos, story_text("refresh", "refresh", "script", MERGED))  # every feature merged, development moved
+    for _ in range(stories.ADVANCE_ATTEMPTS + 1):
+        stories.read_plan(story, STORY)
+        for pk in StoryAction.objects.filter(kind="advance", status="queued").values_list("pk", flat=True):
+            stories.run_action(pk)
+    steps = list(StoryAction.objects.filter(kind="advance"))
+    assert len(steps) == stories.ADVANCE_ATTEMPTS and {s.status for s in steps} == {"failed"}
+    assert steps[0].args["due"] == f"{STORY} refresh" and "is held by another writer" in steps[0].error
+    _plan(repos, story_text(rows=[(A, "in-progress", "refresh", "script", "-", "behind the story's branch")]))
+    stories.read_plan(story, STORY)  # a feature's refresh by the script (R2): a new answer, advanced again
+    assert StoryAction.objects.get(kind="advance", status="queued").args["due"] == f"{A} refresh"
+    _plan(repos, story_text("collecting", rows=[(C, "ready", "cut", "script", "-", "ready")]))
+    StoryAction.objects.all().delete()
+    stories.read_plan(story, STORY)  # a feature's cut is its Start's (the grant, the button), never advance's
+    assert not StoryAction.objects.exists()
+
+
+@pytest.mark.django_db
+def test_a_feature_merge_already_cut_starts_its_executor_under_the_grant_or_the_button(story, repos):
+    """Review run 571, finding 2: merge (and advance) cut the features a landing unblocked; the machine then reads each
+    ``execute`` by the model. Its Start (the ``start-features`` grant, the user's click) queues its executor run in the
+    worktree that exists, with no cut; a feature that has an executor run is past its start."""
+    cut = story_text(rows=[(C, "in-progress", "execute", "model", "-", "no PR yet"),
+                           (A, "in-review", "execute", "model", "-", "changes requested")])
+    _plan(repos, cut)
+    instance = _worktree(story, C)
+    Run.objects.create(project=story, kind="executor", issue_key=A, status="done", checkout_path="/x")
+    stories.read_plan(story, STORY)
+    assert not StoryAction.objects.filter(kind="start").exists()  # no grant: the Start button
+    grants.set_grant(story, scope="start-features", level="issue", issue_key=STORY, allow=True, by="s")
+    stories.read_plan(story, STORY)
+    start = StoryAction.objects.get(kind="start")
+    assert (start.target, start.requested_by) == (C, "start-features grant (s)")  # A has run: never started again
+    stories.run_action(start.pk)
+    start.refresh_from_db()
+    assert start.status == "done", start.error
+    assert f"cut {C}" not in (repos / "repos-log").read_text()
+    run = Run.objects.get(pk=start.run_id)
+    assert run.kind == "executor" and run.instance_id == instance.pk
+    assert [s["step"] for s in start.results["steps"]] == ["cut", "instance", "executor", "read"]
+    with pytest.raises(stories.StoryRefused, match="no executor run yet"):
+        stories.queue_action(story, STORY, "start", A, by="s")
+    payload = APIClient().get(f"/api/v1/stories/{STORY}/").json()
+    assert {f["key"]: f["startable"] for f in payload["features"]} == {C: False, A: False, B: False}
 
 
 @pytest.mark.django_db
@@ -586,17 +713,20 @@ def test_a_story_in_qa_gets_its_worktree_and_its_qa_runs_the_plans_the_machine_n
     queues the next plan left; the result each run records is the machine's to show."""
     QaSetting.objects.update_or_create(pk=1, defaults={"enabled": True})
     grants.set_grant(story, scope="qa", level="project", allow=True, value="reported", by="s")
-    _plan(repos, in_qa([(A, "-"), (C, "-")]))
-    stories.read_plan(story, STORY)
-    cut = StoryAction.objects.get(kind="cut")  # the plan read made it due: the story's worktree
-    assert cut.target == STORY and cut.requested_by == "machine"
-    assert not Run.objects.filter(kind="qa").exists()  # no worktree yet: no QA
-    stories.read_plan(story, STORY)
-    assert StoryAction.objects.filter(kind="cut").count() == 1
-    instance = _story_worktree(story)
     heads = {".": "c" * 40}
     monkeypatch.setattr(landings, "branch_heads", lambda *a: heads)  # the story branch's tip, as last fetched
-    stories.read_plan(story, STORY)  # the read queues the first plan left
+    _plan(repos, QA_CUT)  # no worktree yet: the machine asks its script for the cut (rules/layer2.json, qa-cut)
+    stories.read_plan(story, STORY)
+    step = StoryAction.objects.get(kind="advance")  # the plan read made it due: repos.sh advance cuts the worktree
+    assert step.target == STORY and step.requested_by == "machine" and not Run.objects.filter(kind="qa").exists()
+    stories.read_plan(story, STORY)
+    assert StoryAction.objects.filter(kind="advance").count() == 1  # live: not twice
+    (repos / f"advance-cuts-{STORY}").write_text(STORY)
+    (repos / f"advance-then-{STORY}").write_text(in_qa([(A, "-"), (C, "-")]))  # once it exists: qa by the model
+    stories.run_action(step.pk)  # advance, the instances read, the story read again: it queues the first plan left
+    step.refresh_from_db()
+    assert step.status == "done", step.error
+    instance = Instance.objects.get(project=story, issue_key=STORY)
     first = Run.objects.get(kind="qa")
     assert first.note == f"plan=docs/qa/{A}.md\nissue={A}" and first.requested_by == "machine"
     assert stories.queue_qa(instance, by="t") == (None, "a QA run is live in the story's worktree")
@@ -1006,8 +1136,8 @@ def test_a_features_landing_into_the_story_branch_leaves_development_worktrees_n
 def test_landing_a_story_is_the_land_story_scope_the_leads_own_away_box(story, repos):
     own = _story_worktree(story)
     _prs(repos, STORY, _pr(".", 21))
-    _approve(own)
-    approved_by_machine(repos, STORY, 21, kind="story")
+    review = _approve(own)
+    approved_by_machine(repos, STORY, 21, kind="story", review=review)
     url = f"/api/v1/issues/{STORY}/merge/"
     lead, _ = lead_for()
     away(boxes=("merge",))

@@ -10,7 +10,7 @@ says to cut with ``repos.sh cut``), never computes any of it from the read model
 | -- | -- |
 | the edges | Jira's "Blocks" links, read by the Jira sync into ``JiraIssue.blocks`` / ``blocked_by`` |
 | the story's answer | ``repos.sh story <KEY>``, kept on the ``Story`` row as last read (``read_plan``, ``machine.read_story``): by the instances' sync (every 15 min, ``machine.read_project``), a ``read`` step (Read again, an edge edited, a run or a landing of the story's ended), never on a page's GET |
-| a step | a ``StoryAction`` (``read``, ``start``, ``cut``, and the user's commands), queued here and run by Dagster (``run_action``) |
+| a step | a ``StoryAction`` (``read``, ``start``, ``cut``, ``advance``, and the user's commands), queued here and run by Dagster (``run_action``) |
 
 **The user's commands** (JSW-92, the user's decision "Same app-confirmed entry"; D12, D16): dismiss a finding (with a
 reason), confirm the failed round's fixes feature, Land without passing QA (the override, with a reason), release a
@@ -28,11 +28,18 @@ edge that closes a cycle, and a new dependency of a feature the machine reads st
 **A ready feature starts** (``start``): ``repos.sh cut <FEATURE>`` cuts its branch from the latest story branch and adds
 its worktree, the instances are read, and its executor run is queued in its own instance (its hook assigns it N).
 Who starts it: the user's **Start** (or an agent with ``run``), or the project's ``start-features`` grant (the issue's
-overriding the project's, ``core.grants``): with it allowed, each story read whose answer has a feature to cut
-(``action=cut``) with no start of it yet queues one (``after_read``). The manager's sensor that starts ready features up to a cap is later work.
+overriding the project's, ``core.grants``): with it allowed, each story read whose answer has a feature to start
+(``startable``: ``action=cut``, or one merge or advance already cut, ``action=execute`` with no executor run yet) with no
+start of it yet queues one (``after_read``); a feature cut already gets its executor run only. The manager's sensor that
+starts ready features up to a cap is later work.
 
-**The story's QA** (``cut``): once the machine asks for it (``action=qa``, ``needs_worktree``), ``repos.sh cut <STORY>`` adds the
-story's worktree on its branch, its instance is read, and its QA runs there: one QA run per plan of the round the
+**The machine's script steps** (``advance``, review run 571): the story's own ``who=script`` action (``cut``: its branch,
+or its QA worktree, the answer ``qa / cut / script`` while it has none; ``refresh``) and a feature's refresh by the
+script are run by ``repos.sh advance <STORY>`` on the read's answer (``script_due``), once per answer, never on a state
+list of the app's.
+
+**The story's QA**: once the machine asks for it (``action=qa``, its worktree cut by advance; a model run on the story
+with no worktree is cut by ``repos.sh cut <STORY>``, ``needs_worktree``), its QA runs there: one QA run per plan of the round the
 machine names left (``repos.sh story``'s ``plan=`` lines: a feature's ``docs/qa/<FEATURE>.md``, or the open
 ``findings``), one after another (``next_qa``: each read after a run ends queues the next), each told which feature's
 criteria its plan covers (the note's ``issue=``), under the project's QA setting as for an issue (``core.qa``). Each
@@ -202,28 +209,85 @@ def read_plan(project: Project, key: str, *, by: str = "") -> Story:
 
 
 def needs_worktree(answer: dict) -> bool:
-    """The machine asks for the story's own worktree: its QA is due (``action=qa``), or it is past its QA gate (its own
-    branch's layer-1 state: reviewed, merged and landed from there)."""
-    state = answer.get("state", "")
-    return answer.get("action") == "qa" or (
-        bool(state) and state not in machine.BEFORE_QA and state not in ("unknown", "stopped", "planned"))
+    """The machine asks for a model run on the story's own branch (``who=model``: its QA, its review, a resolve), which
+    runs in the story's worktree. Its QA worktree before the QA round is the script's (``action=cut``, ``script_due``)."""
+    return answer.get("who") == "model"
+
+
+SCRIPT_ACTIONS = ("cut", "refresh")
+ADVANCE_ATTEMPTS = 3
+ADVANCE_TIMEOUT_S = 600
+
+
+def script_due(answer: dict) -> str:
+    """What the machine asks its script to do on the story now, which the caller runs (``repos.sh advance``, the
+    plugin's stories-spec §12): the story's own ``who=script`` action (``cut``: its branch, or its QA worktree;
+    ``refresh``) and each feature's ``refresh`` by the script (R1, R2). "" when nothing. A feature's ``cut`` is its
+    Start's (``repos.sh cut``, under the ``start-features`` grant or the user's click), never this."""
+    asks = []
+    if answer.get("who") == "script" and answer.get("action") in SCRIPT_ACTIONS:
+        asks.append(f"{answer.get('story') or 'story'} {answer['action']}")
+    asks += [f"{n['key']} refresh" for n in answer.get("features") or []
+             if n.get("who") == "script" and n.get("action") == "refresh"]
+    return ", ".join(asks)
+
+
+def _seen(answer: dict) -> str:
+    """The answer an advance acted on: the story's state and action and each feature's (what moves once it worked)."""
+    return " ".join([f"{answer.get('state', '')}/{answer.get('action', '')}",
+                     *(f"{n.get('key')}:{n.get('state')}/{n.get('action')}" for n in answer.get("features") or [])])
+
+
+def _queue_advance(project: Project, key: str, answer: dict, *, by: str = "machine") -> StoryAction | None:
+    """The machine's script step on the story (``script_due``), queued once per answer: never again after one that
+    ended done on the same answer (the machine asks the same after it: the user's Run it on the story page), nor after
+    ``ADVANCE_ATTEMPTS`` that failed on it; the user's click (``by`` not the machine) always queues it."""
+    due = script_due(answer)
+    if not due:
+        return None
+    seen = _seen(answer)
+    if by == "machine":
+        tried = (StoryAction.objects.filter(project=project, kind="advance", issue_key=key)
+                 .exclude(status__in=liveness.LIVE).order_by("-pk")[:ADVANCE_ATTEMPTS])
+        same = []
+        for step in tried:
+            if (step.args or {}).get("seen") != seen:
+                break
+            same.append(step)
+        if any(s.status == "done" for s in same) or len(same) >= ADVANCE_ATTEMPTS:
+            return None
+    return _queue(project, key, "advance", key, by=by, args={"due": due, "seen": seen})[0]
+
+
+def startable(project: Project, story_key: str, node: dict) -> bool:
+    """A feature its Start (the ``start-features`` grant, or the user's click) may start, as the machine reads it: one it
+    would cut (``action=cut``), or one already cut with its executor run due (``action=execute`` by the model: merge's
+    and advance's cuts, JSW-92) that no executor run of the app has run yet. A feature with runs is past its start."""
+    if node.get("action") == "cut":
+        return True
+    return (node.get("action") == "execute" and node.get("who") == "model"
+            and not project.runs.filter(kind="executor", issue_key=node.get("key", "")).exists())
 
 
 def after_read(project: Project, story: Story) -> list[StoryAction]:
     """What the machine's answer asks for, queued (JSW-92: who=script and who=model; who=user stays the story page's
-    buttons): each feature it would cut (``action=cut``) with no start of it yet, when the ``start-features`` grant
-    allows (the story's, else the project's), and a start that failed again while it still would (``_retry_start``);
-    the story's worktree when it asks for one (``needs_worktree``) and it has none (and no cut of it is live or done);
-    then in that worktree its QA (``action=qa``: the next plan left, ``queue_qa``) and, past its QA gate, its review
-    (``action=review`` by the model: ``queue_review``). A model run the machine asks for again after one that didn't
-    end done is the user's to run again, never queued here in a loop."""
+    buttons): the story's script step (``script_due``: its cut, its refresh, a feature's refresh) as one ``repos.sh
+    advance`` (``_queue_advance``); each feature its Start may start (``startable``: one it would cut, or one cut with
+    its executor due) with no start of it yet, when the ``start-features`` grant allows (the story's, else the
+    project's), and a start that failed again while it still may (``_retry_start``); the story's worktree when the
+    machine asks for a model run on it (``needs_worktree``) and it has none (and no cut of it is live or done); then in
+    that worktree its QA (``action=qa``: the next plan left, ``queue_qa``) and its review (``action=review`` by the
+    model: ``queue_review``). A model run the machine asks for again after one that didn't end done is the user's to
+    run again, never queued here in a loop."""
     from . import grants
 
     queued = []
     answer = story.plan or {}
+    if (step := _queue_advance(project, story.issue_key, answer)) is not None:
+        queued.append(step)
     found = grants.resolve(project, START_SCOPE, story.issue_key)
     for node in answer.get("features") or []:
-        if node.get("action") != "cut":
+        if not startable(project, story.issue_key, node):
             continue
         starts = list(StoryAction.objects.filter(project=project, kind="start", target=node["key"]).order_by("pk"))
         if not starts:
@@ -241,7 +305,7 @@ def after_read(project: Project, story: Story) -> list[StoryAction]:
         return queued
     if answer.get("action") == "qa" and _ended_done(own, "qa"):
         queue_qa(own, by="machine")
-    if answer.get("action") == "review" and answer.get("who") == "model" and answer.get("state") not in machine.BEFORE_QA:
+    if answer.get("action") == "review" and answer.get("who") == "model":
         queue_review(own)
     return queued
 
@@ -292,7 +356,8 @@ def queue_review(instance: Instance) -> tuple[Run | None, str]:
 # --- steps -----------------------------------------------------------------------------------------------------------
 
 
-def _queue(project: Project, key: str, kind: str, target: str, *, by: str, agent=None) -> tuple[StoryAction, bool]:
+def _queue(project: Project, key: str, kind: str, target: str, *, by: str, agent=None,
+           args: dict | None = None) -> tuple[StoryAction, bool]:
     """A queued step, or the one already queued or running for the same target and kind (``created`` False)."""
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
@@ -301,7 +366,7 @@ def _queue(project: Project, key: str, kind: str, target: str, *, by: str, agent
         if live is not None:
             return live, False
         action = StoryAction.objects.create(project=project, issue_key=key, kind=kind, target=target,
-                                            requested_by=by[:40], agent_session=agent)
+                                            requested_by=by[:40], agent_session=agent, args=args or {})
         emit("story_action.queued", action, {"key": key, "kind": kind, "target": target, "by": by})
     return action, True
 
@@ -320,16 +385,20 @@ def queue_action(project: Project, key: str, kind: str, target: str = "", *, by:
         if target not in {f.key for f in features(project, key)}:
             raise StoryRefused(f"{target} isn't a feature of {key}", status=404)
         node = feature_node(kept(project, key), target)
-        if node and node.get("action") != "cut":
+        if node and not startable(project, key, node):
             raise StoryRefused(f"{target} is {node.get('state') or 'not read'} as the machine last read it: only a "
-                               "feature it would cut starts (Read again if that has changed)")
+                               "feature it would cut, or one cut with no executor run yet, starts (Read again if that "
+                               "has changed)")
         return _queue(project, key, "start", target, by=by, agent=agent)
     if kind == "cut":
         story = kept(project, key)
         answer = (story.plan or {}) if story is not None else {}
+        if script_due(answer):  # the machine's script step: cut the story's branch or QA worktree, refresh (advance)
+            return _queue(project, key, "advance", key, by=by,
+                          args={"due": script_due(answer), "seen": _seen(answer)})
         if not needs_worktree(answer):
-            raise StoryRefused(f"{key} is {answer.get('state') or 'not read yet'}: its worktree comes once the machine "
-                               "asks for its QA")
+            raise StoryRefused(f"{key} is {answer.get('state') or 'not read yet'}, next: {answer.get('action') or '-'} "
+                               f"({answer.get('who') or '-'}): the machine asks for no cut, nor a run in its worktree")
         return _queue(project, key, "cut", key, by=by)
     raise StoryRefused(f"kind must be read, start or cut, not {kind}", status=400)
 
@@ -394,7 +463,11 @@ def _instance(action: StoryAction, steps: _Steps) -> Instance:
 def _start(action: StoryAction, steps: _Steps) -> Run:
     from .setup_runs import RunRefused, queue_executor
 
-    _cut(action, steps)
+    node = feature_node(kept(action.project, action.issue_key), action.target)
+    if node.get("action") == "execute":  # cut already (merge's or advance's): its executor run is what is due
+        steps.step("cut", f"{action.target}: cut already ({node.get('state') or '?'}, next: execute)")
+    else:
+        _cut(action, steps)
     instance = _instance(action, steps)
     try:
         run = queue_executor(instance, by=f"story {action.issue_key} for {action.requested_by}"[:40],
@@ -404,6 +477,26 @@ def _start(action: StoryAction, steps: _Steps) -> Run:
         raise StepFailed(f"the executor couldn't be queued: {exc}") from None
     steps.step("executor", f"run {run.pk} queued")
     return run
+
+
+def _advance(action: StoryAction, steps: _Steps) -> None:
+    """``repos.sh advance <STORY>``: every ``who=script`` action the machine has due on the story (its branch, its QA
+    worktree, a ready feature's cut, a refresh), under the story's lock; what it did is shown (its ``did=`` and
+    ``remains=`` lines, never read for a decision), then the worktrees it cut are read (the git and instance syncs). The
+    read after the step queues what the machine asks next (its QA, a feature's executor)."""
+    from .git_sync import sync_project_git
+    from .instances import sync_project_instances
+
+    code, out, err = repos(action.project, "advance", action.target, timeout=ADVANCE_TIMEOUT_S)
+    for line in out.splitlines()[:20]:
+        if line.startswith(("did=", "remains=", "notice=")):
+            steps.step("advance", line)
+    if code != 0:
+        steps.step("advance", _said(code, out, err), ok=False)
+        raise StepFailed(f"repos.sh advance {action.target}: {_said(code, out, err)}")
+    sync_project_git(action.project)
+    sync_project_instances(action.project)
+    steps.step("instances", "read again")
 
 
 def _story_cut(action: StoryAction, steps: _Steps) -> Run | None:
@@ -427,9 +520,11 @@ def run_action(action_id: int) -> dict:
                 run = _start(action, steps)
             elif action.kind == "cut":
                 run = _story_cut(action, steps)
+            elif action.kind == "advance":
+                _advance(action, steps)
             elif action.kind in StoryAction.USER_COMMANDS:
                 error = _command(action, steps)
-            if action.kind in ("read", "start", "cut") or action.kind in StoryAction.USER_COMMANDS:
+            if action.kind in ("read", "start", "cut", "advance") or action.kind in StoryAction.USER_COMMANDS:
                 story = read_plan(action.project, action.issue_key, by=action.requested_by)
                 answer = story.plan or {}
                 steps.step("read", story.plan_error or f"{answer.get('state', '?')}, next: {answer.get('action', '-')} "
@@ -962,6 +1057,8 @@ def story_payload(project: Project, key: str) -> dict | None:
             "instance": _instance_brief(instance), "run": _run_brief(run),
             "landing": landing_payload(project.landings.filter(issue_key=k).order_by("-created").first()),
             "starting": action_payload(live.get(("start", k))),
+            # JSW-92: its Start may start it (``startable``: the machine would cut it, or it is cut with its executor due)
+            "startable": startable(project, key, node),
         })
     own = live_instance(project, key)
     found = grants.resolve(project, START_SCOPE, key)
@@ -1002,7 +1099,7 @@ def story_payload(project: Project, key: str) -> dict | None:
                     for r in project.runs.filter(issue_key=key, kind="qa").order_by("-created", "-pk")[:50]],
         "start_policy": "auto" if found is not None and found.allow else "button",
         "reading": action_payload(live.get(("read", key))),
-        "cutting": action_payload(live.get(("cut", key))),
+        "cutting": action_payload(live.get(("cut", key)) or live.get(("advance", key))),
         "actions": [action_payload(a) for a in actions[:ACTIONS_SHOWN]],
         "request": _request(project, key),
     }

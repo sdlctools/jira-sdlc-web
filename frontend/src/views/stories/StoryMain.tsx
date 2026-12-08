@@ -54,7 +54,7 @@ const live = (action: StoryAction | null) => action !== null && (action.status =
 /**
  * `/stories/:key` — **a story's page** (JSW-73): the request planned as a story, its features as a graph in their
  * "depends on" order (Jira's Blocks links), each with its state as the plugin's story machine (`repos.sh story`, JSW-92)
- * last read it, its latest run and a Start once the machine would cut it; the order edited here (written to Jira); the story's own worktree and QA
+ * last read it, its latest run and a Start once the machine would cut it (or it is cut with no executor run yet); the order edited here (written to Jira); the story's own worktree and QA
  * once every feature merged; and **Land into development**, the user's, like the landing screen's Merge. The plan is
  * read in the background (a sync, Read again, a run or a landing of the story's ending): this page only reads what was
  * kept. Its events make it read again.
@@ -109,7 +109,7 @@ export default function StoryMain() {
         : f.reason,
     action: f.starting !== null
       ? <StateBadge state="running" label={t("story.starting")} variant="text" testId={`story-feature-${f.key}-starting`} />
-      : f.action === "cut" && staff
+      : f.startable && staff
         ? <Button size="small" variant="contained" disabled={busy} onClick={() => void act(() => startFeature(key, f.key))} data-testid={`story-feature-${f.key}-start`}>{t("story.start")}</Button>
         : undefined,
   }));

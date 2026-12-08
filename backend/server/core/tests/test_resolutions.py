@@ -234,7 +234,9 @@ def test_a_hand_resolution_needs_the_resolution_review_before_merge_comes_back(p
     _finish(res.review_run, outcome="changes_requested", marker="CHANGES REQUESTED — drops DEM-2's marker")
     res.refresh_from_db()
     assert res.status == "failed" and "drops DEM-2's marker" in res.error
-    assert "wasn't approved" in landings.paused(one) and _card(one)["paused"]  # stays paused, with that reason
+    # The machine no longer reads conflict: the failed attempt is a record, its review's verdict the machine's to read
+    # (changes requested: merge refuses), never a pause of the app's own (review run 571, finding 7).
+    assert landings.paused(one) == "" and not _card(one)["paused"]
     # After a fix, the resolution is reviewed again.
     again = resolutions.review_again(one, by="s")
     assert again.status == "reviewing" and again.review_run is not None and again.pk != res.pk
@@ -243,9 +245,10 @@ def test_a_hand_resolution_needs_the_resolution_review_before_merge_comes_back(p
 
 
 @pytest.mark.django_db
-def test_a_merged_issue_is_never_paused_by_a_failed_resolution(project, gh):  # noqa: F811
-    """JSW-92, backlog item 150: merged ends a pause because the story machine reads it merged (``repos.sh next``),
-    whatever its last resolution recorded; until it does, the failed resolution holds it."""
+def test_a_failed_resolution_never_pauses_the_machines_state_decides(project, gh):  # noqa: F811
+    """Review run 571, finding 7 (scope 1: Resolution rows record attempts only): a failed resolution blocks no
+    ordinary reviewer run once the machine no longer reads ``conflict``; while it does, the issue is paused by that.
+    JSW-92, backlog item 150: merged ends a pause, whatever its last resolution recorded."""
     from core.models import MachineAnswer
 
     one = _row(project, "DEM-1")
@@ -257,10 +260,14 @@ def test_a_merged_issue_is_never_paused_by_a_failed_resolution(project, gh):  # 
     _read(one)
     res = resolutions.latest(one)
     _finish(res.review_run, outcome="changes_requested", marker="CHANGES REQUESTED — drops DEM-2's marker")
-    assert "wasn't approved" in landings.paused(one)
-    MachineAnswer.objects.update_or_create(project=project, issue_key="DEM-1", defaults={"kind": "single", "state": "in-review"})
-    assert "wasn't approved" in landings.paused(one)  # not merged: still held
-    MachineAnswer.objects.filter(issue_key="DEM-1").update(state="merged")  # merged by hand, the machine read it
+    res.refresh_from_db()
+    assert res.status == "failed"
+    MachineAnswer.objects.update_or_create(project=project, issue_key="DEM-1", defaults={
+        "kind": "single", "state": "in-progress", "known": "in-progress"})
+    assert landings.paused(one) == "" and not _card(one)["paused"]  # an ordinary reviewer run may start
+    MachineAnswer.objects.filter(issue_key="DEM-1").update(state="conflict", known="conflict", known_reason="stack")
+    assert landings.paused(one).startswith("paused by a merge conflict: stack")
+    MachineAnswer.objects.filter(issue_key="DEM-1").update(state="merged", known="merged")  # merged by hand
     assert landings.paused(one) == "" and not _card(one)["paused"]
 
 

@@ -17,7 +17,9 @@ an issue's overriding it either way) says whether it may, and under what conditi
 4. each open PR's base: the project's base branch, or the issue's parent branch (a sub-task); never the production
    branch, which is always the human's;
 5. with ``approved-green``, each open PR's CI as the machine reads its declared gate (``ci`` green on each head);
-6. with the issue's QA setting at "QA required" (JSW-51, ``core.qa``): ``qa.merge_refusal``.
+6. each open head's ``jsw/review`` approval names a reviewer run the app started for the issue (``records.app_approval``;
+   review run 571, the user's decision: a session's or an executor run's approval is the user's Merge to take);
+7. with the issue's QA setting at "QA required" (JSW-51, ``core.qa``): ``qa.merge_refusal``.
 
 Then it queues the landing the Merge button does (``landing.queue_landing``), with what was checked as its ``policy``.
 The landing runs ``repos.sh merge``, which reads it all again in full and merges only what an approval covers; before it
@@ -34,7 +36,7 @@ from __future__ import annotations
 
 from django.db import transaction
 
-from . import grants, instance_guard, jst_config, landing, qa
+from . import grants, instance_guard, jst_config, landing, qa, records
 from .models import Instance, Landing, Project
 from .statuscheck import base_branch
 
@@ -152,13 +154,16 @@ def check(instance: Instance, *, by: str) -> dict:
                 raise MergeRefused(f"not merged: {r['slug']}#{r['number']} on {r['head']}: {said}; under \"when approved "
                                    "and checks are green\" every PR needs its CI green (\"when approved\" is the setting "
                                    "for a project without CI)")
+    why, approvals = records.app_approval(project, key, rows)
+    if why:  # the user's decision on review run 571: a merge by policy needs the app's reviewer
+        raise MergeRefused(f"not merged: {why}")
     review = landing.latest_review(instance)
     qa_setting, _ = qa.mode(project, key)
     if reason := qa.merge_refusal(instance, review):
         raise MergeRefused(f"not merged: {reason}")
     heads = sorted({r["head"][:7] for r in rows if r["head"]})
     policy_of = {"by": by, "policy": policy, "grant": grant.pk if grant else None,
-                 "from": grant.level if grant else "", "review_run": review.pk if review else None,
+                 "from": grant.level if grant else "", "review_run": approvals[-1] if approvals else None,
                  "phase": answer.get("state", ""), "prs": [{k: r[k] for k in ("slug", "number", "base", "head")}
                                                            for r in rows],
                  "heads": heads, "checks_green": len(rows) if policy == "approved-green" else None, "qa": qa_setting}

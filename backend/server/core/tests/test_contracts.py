@@ -190,6 +190,7 @@ STORY = {
     "unknown": ("unknown", [("XX-41", "feature", "merged"), ("XX-42", "feature", "ready"),
                             ("XX-43", "feature", "unknown"), ("XX-44", "feature", "blocked")]),
     "qa-round": ("qa", [("XX-61", "feature", "merged"), ("XX-62", "feature", "merged")]),
+    "qa-cut": ("qa", [("XX-61", "feature", "merged"), ("XX-62", "feature", "merged")]),
     "held": ("qa", [("XX-41", "feature", "merged")]),
     "not-a-story": ("error", 1),
 }
@@ -340,7 +341,7 @@ def test_repos_story(name):
         return
     state, features = want
     assert case.code == (4 if name == "unknown" else 0) and got["error"] == ""
-    assert (got["story"], got["branch"]) == (("XX-60", "feature/XX-60-the-qa-story") if name == "qa-round"
+    assert (got["story"], got["branch"]) == (("XX-60", "feature/XX-60-the-qa-story") if name in ("qa-round", "qa-cut")
                                              else ("XX-40", "feature/XX-40-the-story")) and got["state"] == state
     # JSW-92: the landing hold, the Release button's word (never read from a reason)
     assert got["hold"] == ({"state": "held", "since": "2026-12-08T20:00:00Z"} if name == "held" else None)
@@ -364,6 +365,9 @@ def test_repos_story(name):
     if name == "qa-round":
         assert (got["action"], got["who"]) == ("qa", "model")
         assert got["plans"] == [{"plan": "XX-61", "result": "passed"}, {"plan": "XX-62", "result": ""}]
+    if name == "qa-cut":  # review run 571: no worktree yet, the script's cut (the app runs advance on it)
+        assert (got["action"], got["who"]) == ("cut", "script")
+        assert stories.script_due(got) == "XX-60 cut" and not stories.needs_worktree(got)
 
 
 def test_repos_plan_is_no_longer_read():

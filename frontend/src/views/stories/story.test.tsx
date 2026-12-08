@@ -29,7 +29,7 @@ const feature = (key: string, state: StoryFeature["state"], summary: string, dep
   key, summary, status: "In Progress", depends_on, state, reason: state === "blocked" ? `by ${depends_on.join(" ")}` : "",
   kind: "feature", action: state === "ready" ? "cut" : "-", who: state === "ready" ? "script" : "-", code: "-",
   by: state === "blocked" ? depends_on : [],
-  instance: null, run: null, landing: null, starting: null,
+  instance: null, run: null, landing: null, starting: null, startable: state === "ready",
 });
 
 const story = (over: Partial<Story> = {}): Story => ({
@@ -103,6 +103,19 @@ describe("StoryMain", () => {
     await user.click(screen.getByRole("button", { name: "Read again" }));
     expect(api.readStory).toHaveBeenCalledWith("JSW-10");
     await waitFor(() => expect(vi.mocked(api.getStory).mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("offers Start for a feature merge already cut with no executor run yet, never for one past its start", async () => {
+    signIn(true);
+    const cut: StoryFeature = { ...feature("JSW-12", "in-progress", "The page"), action: "execute", who: "model", startable: true };
+    const going: StoryFeature = { ...feature("JSW-13", "in-progress", "The docs"), action: "execute", who: "model" };
+    vi.mocked(api.getStory).mockResolvedValue(story({ features: [feature("JSW-11", "merged", "The model"), cut, going], edges: [] }));
+    vi.mocked(api.startFeature).mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    renderApp("/stories/JSW-10");
+    await user.click(await screen.findByTestId("story-feature-JSW-12-start"));
+    expect(api.startFeature).toHaveBeenCalledWith("JSW-10", "JSW-12");
+    expect(screen.queryByTestId("story-feature-JSW-13-start")).toBeNull();
   });
 
   it("says why an edge was refused", async () => {

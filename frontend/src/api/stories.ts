@@ -68,6 +68,8 @@ export type StoryFeature = {
   landing: Landing | null;
   /** A start of it, queued or running. */
   starting: StoryAction | null;
+  /** Its Start may start it: the machine would cut it, or it is cut with its executor run due and none run yet. */
+  startable: boolean;
 };
 
 export type Story = {

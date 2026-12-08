@@ -87,6 +87,17 @@ if args[:1] == ["api"] and "/actions/" in args[1]:
         path, empty = os.path.join(d, "jobs-" + args[1].split("/runs/")[1].split("/")[0] + ".json"), {"jobs": []}
     print(open(path).read() if os.path.exists(path) else json.dumps(empty))
     sys.exit(0)
+if args[:1] == ["api"] and "/commits/" in args[1]:  # a head's full sha (merge by policy's record read, JSW-92)
+    short = args[1].split("/commits/")[1]
+    print((short * 4)[:40])
+    sys.exit(0)
+if args[:2] == ["api", "graphql"]:  # a commit's jsw/review (contracts/gh.txt, review-status): review-<sha>.json, else none
+    import re
+    oid = re.search(r'oid: "([0-9a-f]{40})"', flag("-f")).group(1)
+    path = os.path.join(d, "review-" + oid + ".json")
+    context = json.load(open(path)) if os.path.exists(path) else None
+    print(json.dumps({"data": {"viewer": {"login": "bot"}, "repository": {"object": {"status": {"context": context}}}}}))
+    sys.exit(0)
 if args[:1] == ["api"] and "/branches/" in args[1]:
     print(open(os.path.join(d, "tip")).read().strip() if os.path.exists(os.path.join(d, "tip")) else "0" * 40)
     sys.exit(0)
@@ -416,6 +427,25 @@ def test_ci_still_running_is_waited_for_by_its_field_then_the_merge_runs_again(p
 
 
 @pytest.mark.django_db
+def test_every_members_base_tip_is_kept_across_the_ci_waits_calls(project, gh, settings):  # noqa: F811
+    """Review run 571, finding 3: the members merge on the first call, the landing PR's CI is pending after the
+    lander's push, and the call after the wait merges only the root. What every call merged is the landing's: its
+    tips (each base, the members' too), the read after it and the other worktrees' recheck."""
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 30, 1
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    (gh / "tip").write_text("a" * 40)
+    _answers(gh, "DEM-1", (1, f"key=DEM-1\nlanding=1 user\nmerged=lib o/lib#7 {'c' * 12}\n"
+                              f"merged=web o/web#9 {'d' * 12}\nlanded=eeeeeeeeeeee\n"
+                              "ci=pending o/app#11 0123456789ab\nerror=the landing PR's CI is running\n"))
+    landing = _land(one)
+    assert landing.status == "done", landing.error
+    assert landing.merged == ["o/lib#7", "o/web#9", "o/app#11"]
+    assert sorted((t["repo"], t["slug"]) for t in landing.tips) == [(".", "o/app"), ("lib", "o/lib"), ("web", "o/web")]
+    assert [s["step"] for s in landing.steps][-1] == "conflicts"  # the recheck ran
+
+
+@pytest.mark.django_db
 def test_a_story_lands_with_land_and_a_lands_qa_stop_is_said(project, gh):  # noqa: F811
     from core.models import MachineAnswer
 
@@ -727,8 +757,8 @@ def test_an_issue_merged_outside_the_app_isnt_offered_merge_once_the_gate_says_m
     _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # merged on GitHub, by hand
     _approve(one)
     base = f"/api/v1/projects/demo/instances/{one.pk}"
-    # Before the gate is read, the app can't know: the approval waits for a merge.
-    assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == "approved"
+    # Before the machine reads it, the app can't know: nothing waits on its runs alone (JSW-92, review run 571).
+    assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == ""
     row = next(i for i in staff.get("/api/v1/projects/demo/instances/").json()["instances"] if i["issue_key"] == "DEM-1")
     assert (row["gate"], row["landing_refusal"]) == (None, "")
     calls = len((gh / "log").read_text().splitlines()) if (gh / "log").exists() else 0
@@ -759,7 +789,6 @@ def test_an_issue_merged_outside_the_app_isnt_offered_merge_once_the_gate_says_m
     _approve(one)
     one.refresh_from_db()
     assert landings.merged_by_gate(one) is False and landings.refusal(one) == ""
-    assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == "approved"
 
 
 @pytest.mark.django_db
@@ -767,12 +796,16 @@ def test_the_instance_sync_learns_an_approved_issue_merged_by_hand_and_reads_onl
                                                                                         monkeypatch):
     """JSW-27: until someone opened its merge row, an issue merged by hand on GitHub still read "Approved, not merged
     yet". The instance sync reads the gate for the approved instances not known merged, and only for them."""
+    from core.tests.test_issue_work import machine_says
+
     one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
     JiraIssue.objects.create(project=project, key="DEM-1", status="In Review")
     _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # merged on GitHub, by hand
     _approve(one)
+    machine_says(project, "DEM-1", "approved", "merge", "user")  # its last read, before the merge by hand
     Run.objects.create(project=project, kind="reviewer", status="done", outcome="changes_requested", instance=two,
                        checkout_path=two.worktree_path, issue_key="DEM-2", finished=timezone.now())
+    machine_says(project, "DEM-2", "in-progress", "execute", "model")
     assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == "approved"
     read = []
     real = landings.read_gate
@@ -790,6 +823,7 @@ def test_the_instance_sync_learns_an_approved_issue_merged_by_hand_and_reads_onl
     assert sync_project_instances(project)["gates"] == {"read": 0, "failed": 0} and read == []
     # A gate that fails is counted, and read again at the next sync.
     _approve(two)
+    machine_says(project, "DEM-2", "approved", "merge", "user")
     assert sync_project_instances(project)["gates"] == {"read": 0, "failed": 1}  # no PRs file for DEM-2: gate fails
     assert read == [two.branch] and Instance.objects.get(pk=two.pk).gate_phase == ""
 

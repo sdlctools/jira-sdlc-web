@@ -66,6 +66,7 @@ def _gate(instance, phase, at, reason=""):
         # the pause is the machine's conflict (JSW-92): its read moves with the gate's here
         MachineAnswer.objects.update_or_create(project=instance.project, issue_key=instance.issue_key, defaults={
             "kind": "single", "state": "conflict" if phase == "conflict" else "in-review",
+            "known": "conflict" if phase == "conflict" else "in-review", "known_reason": reason,
             "answer": {"reason": reason}, "read_at": _at(at)})
     instance.refresh_from_db()
 

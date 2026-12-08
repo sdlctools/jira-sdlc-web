@@ -61,12 +61,24 @@ def _ci(gh, sha, *conclusions):  # noqa: F811
          "html_url": f"https://github.com/o/app/actions/runs/7/job/{i}"} for i, c in enumerate(conclusions)]}))
 
 
+HEAD = "a" * 40  # the fake next's head (12 hex) as GitHub resolves it
+
+
+def _record(gh, run: str, verdict="approved", creator="bot"):  # noqa: F811
+    """The ``jsw/review`` record on the PR's head (contracts/record-review.txt), naming ``run`` (``app:<id>`` or
+    ``session:<id>``)."""
+    (gh / f"review-{HEAD}.json").write_text(json.dumps({
+        "state": "SUCCESS" if verdict == "approved" else "FAILURE", "createdAt": "2026-12-08T20:00:00Z",
+        "description": f"v1 {verdict} · reviewer · run {run}", "creator": {"login": creator}}))
+
+
 def _ready(project, gh, *, base="development", ci="green"):  # noqa: F811
-    """DEM-1 approved on its tip, its PR open on that head into ``base``; ``ci`` the machine's reading of its CI gate
-    (``repos.sh next``'s ci column, JSW-92)."""
+    """DEM-1 approved on its tip by the app's reviewer run (its jsw/review record on the head names it), its PR open on
+    that head into ``base``; ``ci`` the machine's reading of its CI gate (``repos.sh next``'s ci column, JSW-92)."""
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", {**_pr(".", 11), "base": base, "ci": ci})
     review, tip = _reviewed_tip(one, gh)
+    _record(gh, f"app:{review.pk}")
     return one, review, tip
 
 
@@ -174,6 +186,41 @@ def test_a_comment_that_cant_be_posted_doesnt_fail_a_landing_that_merged(project
     assert landing.status == "done" and landing.merged == ["o/app#11"]
     comment, = [s for s in landing.steps if s["step"] == "comment"]
     assert comment["ok"] is False and "addComment" in comment["detail"]
+
+@pytest.mark.django_db
+def test_a_merge_by_policy_needs_an_app_reviewer_runs_record_the_users_merge_takes_any(project, gh, staff):  # noqa: F811
+    """Review run 571, finding 5, the user's decision ("Yours accepts any"): an agent's merge by policy requires each
+    open head's jsw/review approval to name a reviewer run the app started for the issue; one a session or an executor
+    run recorded, or another issue's run, is refused. The user's own Merge (and user.sh merge) takes any approval
+    recorded on the heads: repos.sh merge reads it."""
+    from core.models import Run
+
+    one, review, _ = _ready(project, gh)
+    _setting(project, "approved")
+    agent = _agent()
+    _record(gh, "session:0b6a1c1e-7d3f-4a51-9e2b-5c8d0f1a2b3c")
+    assert "is no reviewer run of the app for DEM-1" in _refused(agent.post(URL, {}, format="json"))
+    executor = Run.objects.create(project=project, kind="executor", status="done", issue_key="DEM-1", checkout_path="/x")
+    _record(gh, f"app:{executor.pk}")
+    assert "is no reviewer run of the app for DEM-1" in _refused(agent.post(URL, {}, format="json"))
+    other = Run.objects.create(project=project, kind="reviewer", status="done", issue_key="DEM-2", checkout_path="/x")
+    _record(gh, f"app:{other.pk}")
+    assert "is no reviewer run of the app for DEM-1" in _refused(agent.post(URL, {}, format="json"))
+    _record(gh, f"app:{review.pk}", creator="someone")  # a look-alike: not the PAT's account
+    assert "carries no jsw/review approval" in _refused(agent.post(URL, {}, format="json"))
+    (gh / f"review-{HEAD}.json").unlink()
+    assert "carries no jsw/review approval" in _refused(agent.post(URL, {}, format="json"))
+    _record(gh, f"app:{review.pk}")
+    r = agent.post(URL, {}, format="json")
+    assert r.status_code == 201, r.json()
+    assert Landing.objects.get().policy["review_run"] == review.pk
+    Landing.objects.all().delete()
+    _record(gh, "session:0b6a1c1e-7d3f-4a51-9e2b-5c8d0f1a2b3c")  # the user's Merge: any approval on the heads
+    r = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/landings/", {}, format="json")
+    assert r.status_code == 201, r.json()
+    run_landing(r.json()["id"])
+    assert Landing.objects.get().status == "done"
+
 
 @pytest.mark.django_db
 def test_a_failing_a_running_or_no_check_is_refused_and_when_approved_needs_none(project, gh):  # noqa: F811
@@ -333,8 +380,10 @@ def test_a_landing_of_the_app_that_merged_isnt_outside(project, gh):  # noqa: F8
 @pytest.mark.django_db
 def test_the_instance_sync_finds_a_hand_merge_of_an_approved_issue(project, gh):  # noqa: F811
     from core.instances import read_approved_gates
+    from core.tests.test_issue_work import machine_says
 
     one, _, _ = _ready(project, gh)
+    machine_says(project, "DEM-1", "approved", "merge", "user")  # the machine's last read, before the hand merge
     _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # merged on GitHub by hand
     assert read_approved_gates(project)["read"] >= 1
     one.refresh_from_db()

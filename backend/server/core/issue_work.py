@@ -31,16 +31,17 @@ records: done, now (and what the user does), still to come, skipped (and why), u
 
 import re
 
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Sum
 
 from . import instance_guard, station_copies
 from .conflicts import summary as conflict_summary
 from .landing import landing_payload
 from .landing import paused as landing_paused
 from .qa import issue_state as qa_state
-from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, MachineAnswer, Project, Run, RunAsk
+from .machine import answer_of, waits_for_merge
+from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
 from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
-from .setup_runs import CHANGE_KINDS, LIVE, WORKTREE_KINDS, payload
+from .setup_runs import LIVE, WORKTREE_KINDS, payload
 
 KEY_RE = re.compile(r"^(?P<project>[A-Z][A-Z0-9_]*)-[0-9]+$")
 HISTORY = 20  # runs of each kind, and landings, the read lists (newest first)
@@ -98,23 +99,9 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
     running = (bool(live_runs)
                or InstanceOp.objects.filter(instance_id__in=instance_ids, status__in=OP_LIVE).exists()
                or project.landings.filter(issue_key=key, status__in=LIVE).exists())
-    # Approved and not merged yet: the issue's latest worktree run is an approving review, and no landing of it is
-    # done since (an executor run after the approval needs the reviewer again first: that isn't a merge waiting). A
-    # landing's own review (of its landing PR) is queued after the landing, so that landing counts too (JSW-25). Nor
-    # is it waiting when repos.sh gate, read since the approval, says merged: merged by hand, outside the app.
-    # A QA run after the approval (JSW-51) pushes nothing: it leaves the approval waiting as it was.
-    latest = (project.runs.filter(kind__in=CHANGE_KINDS, issue_key=key).order_by("-created", "-pk")
-              .only("pk", "kind", "outcome", "created", "requested_by").first())
-    # a landing's own reviewer run (before JSW-87) names it: "landing <pk>"
-    own = re.match(r"^landing (\d+)$", latest.requested_by or "") if latest is not None else None
-    approved = (not done and latest is not None and latest.kind == "reviewer" and latest.outcome == "approved"
-                and not project.landings.filter(issue_key=key, status="done")
-                .filter(Q(created__gt=latest.created) | Q(pk=int(own.group(1)) if own else None)).exists()
-                and not Instance.objects.filter(pk__in=instance_ids, gate_phase="merged",
-                                                gate_read_at__gt=latest.created).exists()
-                # the story machine's read (JSW-92): merged since that approval
-                and not MachineAnswer.objects.filter(project=project, issue_key=key, state="merged",
-                                                     read_at__gt=latest.created).exists())
+    # Approved and not merged yet: the machine asks the user to merge (its kept ``repos.sh next``: ``action=merge``,
+    # ``who=user``; JSW-92, review run 571), never a rule of the app's own from its runs and landings.
+    approved = not done and waits_for_merge(answer_of(project, key))
     # Paused by a merge conflict (JSW-32): the gate's ``conflict`` waits on a human, before any approval does; so does
     # a resolution whose review didn't approve (JSW-33, ``landing.paused``).
     paused = any(landing_paused(i) for i in Instance.objects.filter(pk__in=instance_ids)

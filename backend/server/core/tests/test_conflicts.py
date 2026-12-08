@@ -163,7 +163,8 @@ def machine_reads(project, key, state, reason):  # noqa: F811
     from core.models import MachineAnswer
 
     MachineAnswer.objects.update_or_create(project=project, issue_key=key, defaults={
-        "kind": "single", "state": state, "answer": {"state": state, "reason": reason}})
+        "kind": "single", "state": state, "answer": {"state": state, "reason": reason},
+        **({} if state == "unknown" else {"known": state, "known_reason": reason})})
 
 
 @pytest.mark.django_db

@@ -225,8 +225,6 @@ def parse_finding(first: str) -> dict | None:
 READ_TIMEOUT_S = 240
 # What an answer's change is told by: a read that moves none of these emits nothing.
 SHOWN = ("kind", "story", "branch", "state", "action", "who", "code", "notice")
-# Story states before its QA gate is passed (layer 2): any other is its own branch's layer-1 state.
-BEFORE_QA = {"planned", "collecting", "refresh", "qa", "failed"}
 
 
 def said(code, out: str, err: str) -> str:
@@ -254,8 +252,9 @@ def _shown(answer: dict) -> dict:
 def read_next(project, key: str, *, by: str = ""):
     """``repos.sh next <KEY>``, kept on the issue's ``MachineAnswer``: the one read every kind of issue's state and next
     action come from. An unknown read (exit 4) is kept as it was read (``state=unknown``: the app shows it and acts on
-    nothing), its kind and story kept from before when it couldn't say; a refusal (exit 1) or no answer keeps the last
-    answer and says why in ``error``. An event (``machine.answer``) when what it shows moved, or a read now fails or reads
+    nothing), its kind and story kept from before when it couldn't say, and ``known`` (with ``known_reason``) the last
+    state read completely, which it never replaces: a pause reads that (review run 571: one failed read never lifts a
+    conflict). A refusal (exit 1) or no answer keeps the last answer and says why in ``error``. An event (``machine.answer``) when what it shows moved, or a read now fails or reads
     again."""
     from .events import emit
     from .models import MachineAnswer
@@ -272,6 +271,8 @@ def read_next(project, key: str, *, by: str = ""):
             row.story = (answer["story"] if answer["story"] not in ("", "-") else
                          row.story if answer["kind"] in ("", "-") else "")
             row.state = answer["state"]
+            if answer["state"] != "unknown":
+                row.known, row.known_reason = answer["state"], answer["reason"][:500]
         row.exit_code, row.error, row.read_at = code, error[:2000], timezone.now()
         row.save()
         if (_shown(row.answer), bool(row.error)) != before:
@@ -314,6 +315,13 @@ def answer_of(project, key: str):
     from .models import MachineAnswer
 
     return MachineAnswer.objects.filter(project=project, issue_key=key).first()
+
+
+def waits_for_merge(row) -> bool:
+    """The kept answer asks the user to merge (``action=merge``, ``who=user``: approved, or merging the landing PR):
+    "Waiting on you: approved" (review run 571: never the app's own rule from its runs)."""
+    answer = (row.answer or {}) if row is not None else {}
+    return answer.get("action") == "merge" and answer.get("who") == "user"
 
 
 def kinds(project, keys) -> dict[str, str]:

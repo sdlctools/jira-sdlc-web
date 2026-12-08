@@ -14,9 +14,10 @@ waiting resumes. Each attempt is a ``Resolution`` row:
 | "Resolve it myself" opens the three-way merge screen (JSW-34, ``core.merge_screen``) | a ``hand`` resolution with its ``screen``, ``resolving`` while the user works; its save pushes the merge, and the gate's lift (``gate_moved``) queues its review. Abandoned, the card asks again | ``resolving`` → ``reviewing`` / ``abandoned`` |
 | the resolution review ends | APPROVED → recorded, and Merge comes back (no landing waits on it: a landing never pauses, JSW-92; ``repos.sh merge`` reads the resolved branch); anything else fails it | ``approved`` / ``failed`` |
 
-**Still paused** (``blocking``, read by ``landing.paused``): while a resolution is ``resolving`` or ``reviewing``, and
-after one ``failed`` while the gate no longer reads ``conflict`` (its review wasn't APPROVED: fix it, then "Review the
-resolution again", ``review_again``). Nothing reviews, lands or merges meanwhile, but its own review.
+**Still paused** (``blocking``, read by ``landing.paused``): while a resolution is ``resolving`` or ``reviewing``.
+Nothing reviews, lands or merges meanwhile, but its own review. A ``failed`` one records the attempt only (JSW-92): once
+the machine no longer reads ``conflict`` its state decides (a review that wasn't APPROVED is its ``jsw/review``, which
+merge refuses; fix it, then "Review the resolution again", ``review_again``).
 
 What to resolve, and how, is the plugin's: the app only says "resolve mode" (``MODE_LINE``, the note's first line), and
 for the review "resolution review" (``REVIEW_LINE``); the skills do the rest. A resolution's review that couldn't
@@ -104,7 +105,7 @@ def _conflict(instance: Instance) -> str:
 
 def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
     """Why the issue stays paused once the gate no longer reads ``conflict`` ("" when it doesn't): its latest
-    resolution is under way, or wasn't approved. ``review_of``: that resolution's own review may start."""
+    resolution is under way (a failed one is a record only: JSW-92). ``review_of``: that resolution's own review may start."""
     res = latest(instance)
     if res is None:
         return ""
@@ -125,9 +126,8 @@ def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
             return (f"the merge conflict's resolution review stopped on the usage limit{run}: resume it after the "
                     "reset; nothing else starts until it approves")
         return f"the merge conflict's resolution waits for its review{run}: nothing else starts until it approves"
-    if res.status == "failed" and not _conflict(instance):
-        return (f"the merge conflict's resolution wasn't approved: {res.error or 'no reason given'}. Fix it, then "
-                "review the resolution again")
+    # A failed one is a record of an attempt (JSW-92, review run 571): the machine's state decides what follows (its
+    # conflict pauses; a review that asked for changes is its jsw/review, which merge refuses), never this row.
     return ""
 
 

@@ -7,7 +7,7 @@
 | ``POST stories/<KEY>/edges/`` ``{feature, depends_on, op: add\\|remove}`` | ``plan`` (the user, the lead) | "feature depends on depends_on": the user's click is the ``relink`` command (below, through the confirmed entry); the lead's is written to Jira by the app (``stories.edit_edge``) |
 | ``POST stories/<KEY>/commands/`` ``{command, …}`` | the user (staff), never an agent's session or a run | the user's command (JSW-92): ``dismiss`` ``{finding, reason}``, ``confirm-fixes`` ``{findings?, leave_out?, part?}``, ``override`` ``{reason}`` (Land without passing QA), ``release-hold`` ``{reason}``, ``relink`` ``{feature, depends_on, op: add\\|drop}``: a step run through the app's confirmed entry (``core.entries``) |
 | ``POST stories/<KEY>/features/<F>/start/`` | ``run`` (on F) | a ready feature's branch, worktree and executor run (a ``start`` step) |
-| ``POST stories/<KEY>/cut/`` | ``run`` (on the story) | the story's own worktree and its QA, when the plan reads ``qa`` (a ``cut`` step; the plan's read queues it too) |
+| ``POST stories/<KEY>/cut/`` | ``run`` (on the story) | the machine's script step when its answer asks for one (``who=script``: an ``advance`` step, ``repos.sh advance``), else the story's own worktree when it asks for a model run on it (a ``cut`` step); the plan's read queues either too |
 
 Landing the story into its base is ``POST issues/<KEY>/merge/`` (``core.views.IssueMergeView``: the ``land-story``
 scope for a story).

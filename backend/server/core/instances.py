@@ -335,9 +335,11 @@ def sync_project_instances(project: Project) -> dict:
 def read_approved_gates(project: Project) -> dict:
     """``repos.sh gate`` for each live instance whose issue is approved and not known merged (JSW-27), kept on it as
     the merge check keeps it (``landing.remember_gate``): an issue merged by hand on GitHub then shows merged after the
-    next sync, without anyone opening its merge row. Approved: the worktree's latest run is an approving review. Only
-    those, because the gate calls GitHub; never one a live landing is reading itself. ``{read, failed}``."""
-    from .landing import LIVE, LandingError, latest_worktree_run, merged_by_gate, read_gate, remember_gate
+    next sync, without anyone opening its merge row. Approved: the machine's kept answer asks the user to merge
+    (``machine.waits_for_merge``; JSW-92, review run 571: never the app's own rule from its runs). Only those, because
+    the gate calls GitHub; never one a live landing is reading itself. ``{read, failed}``."""
+    from .landing import LIVE, LandingError, merged_by_gate, read_gate, remember_gate
+    from .machine import answer_of, waits_for_merge
 
     done = {"read": 0, "failed": 0}
     landing = set(project.landings.filter(status__in=LIVE).values_list("worktree_path", flat=True))
@@ -345,8 +347,7 @@ def read_approved_gates(project: Project) -> dict:
                 .exclude(branch="")):
         if row.worktree_path in landing or not os.path.isdir(row.worktree_path):
             continue
-        latest = latest_worktree_run(row)
-        if latest is None or latest.kind != "reviewer" or latest.outcome != "approved" or merged_by_gate(row, latest):
+        if not row.issue_key or not waits_for_merge(answer_of(project, row.issue_key)) or merged_by_gate(row):
             continue
         try:
             gate = read_gate(row.worktree_path, row.branch)

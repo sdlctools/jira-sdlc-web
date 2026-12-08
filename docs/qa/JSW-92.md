@@ -10,7 +10,8 @@
 ## Setup
 
 1. From the worktree root, make a scratch project `qa-story` in the instance's own database: a Jira Story `QST-10`
-   with features `QST-11` (merged) and `QST-12` (ready, depending on `QST-11`), the story machine's answers for them as
+   with features `QST-11` (merged), `QST-12` (ready, depending on `QST-11`) and `QST-13` (cut already by a landing's
+   advance, its executor due, no run of it yet), the story machine's answers for them as
    the sync would keep them (`MachineAnswer`, `Story.plan`): its QA required, round 1 failed with one open finding
    (`10231`), the machine asking you to confirm fixes, the landing lock held for the story
    (`JST_STORY_QA_ON_REFRESH=hold`); one finished QA run of the story. It prints `ready`:
@@ -27,10 +28,12 @@
    JiraIssue.objects.update_or_create(project=p, key='QST-10', defaults={'summary': 'The QA story', 'type': 'Story', 'status': 'In Progress'})
    JiraIssue.objects.update_or_create(project=p, key='QST-11', defaults={'summary': 'The model', 'type': 'Subtask', 'parent_key': 'QST-10', 'status': 'In Review'})
    JiraIssue.objects.update_or_create(project=p, key='QST-12', defaults={'summary': 'The page', 'type': 'Subtask', 'parent_key': 'QST-10', 'status': 'To Do', 'blocked_by': ['QST-11']})
+   JiraIssue.objects.update_or_create(project=p, key='QST-13', defaults={'summary': 'The docs', 'type': 'Subtask', 'parent_key': 'QST-10', 'status': 'In Progress'})
    now = timezone.now()
    MachineAnswer.objects.update_or_create(project=p, issue_key='QST-10', defaults={'kind': 'story', 'state': 'collecting', 'read_at': now, 'answer': {'state': 'collecting', 'notice': '-'}})
    MachineAnswer.objects.update_or_create(project=p, issue_key='QST-11', defaults={'kind': 'feature', 'story': 'QST-10', 'state': 'merged', 'read_at': now, 'answer': {'state': 'merged', 'notice': 'ready-for-done'}})
    MachineAnswer.objects.update_or_create(project=p, issue_key='QST-12', defaults={'kind': 'feature', 'story': 'QST-10', 'state': 'ready', 'read_at': now, 'answer': {'state': 'ready', 'notice': '-'}})
+   MachineAnswer.objects.update_or_create(project=p, issue_key='QST-13', defaults={'kind': 'feature', 'story': 'QST-10', 'state': 'in-progress', 'read_at': now, 'answer': {'state': 'in-progress', 'notice': '-'}})
    Story.objects.update_or_create(project=p, issue_key='QST-10', defaults={'plan_read_at': now, 'plan_exit': 0, 'plan_error': '', 'plan': {
        'story': 'QST-10', 'branch': 'feature/QST-10-the-qa-story', 'state': 'failed', 'action': 'confirm-fixes', 'who': 'user', 'code': '-',
        'qa': 'required', 'round': 1, 'rounds': 3, 'findings': 1, 'waiting': [{'key': 'QST-12', 'reason': 'waits for its Start'}],
@@ -38,7 +41,8 @@
        'plans': [{'plan': 'QST-11', 'result': 'failure'}], 'hold': {'state': 'held', 'since': '2026-12-08T20:00:00Z'},
        'features': [
          {'key': 'QST-11', 'kind': 'feature', 'state': 'merged', 'action': '-', 'who': '-', 'code': '-', 'by': [], 'reason': 'merged into the story'},
-         {'key': 'QST-12', 'kind': 'feature', 'state': 'ready', 'action': 'cut', 'who': 'user', 'code': '-', 'by': [], 'reason': 'ready: cut it'}]}})
+         {'key': 'QST-12', 'kind': 'feature', 'state': 'ready', 'action': 'cut', 'who': 'user', 'code': '-', 'by': [], 'reason': 'ready: cut it'},
+         {'key': 'QST-13', 'kind': 'feature', 'state': 'in-progress', 'action': 'execute', 'who': 'model', 'code': '-', 'by': [], 'reason': 'cut, no PR yet'}]}})
    Run.objects.get_or_create(project=p, kind='qa', issue_key='QST-10', defaults={'status': 'done', 'outcome': 'failed',
        'marker': 'QA FAILED 1/3: the total is wrong', 'note': 'issue=QST-11\n', 'requested_by': 'qa'})
    print('ready')
@@ -52,7 +56,8 @@
 | 1 | sign in, then open `<frontend>/stories/QST-10` | the heading reads "Story QST-10"; the page shows the branch `feature/QST-10-the-qa-story` | screenshot, console | `frontend/src/views/stories/StoryMain.tsx` |
 | 2 | look at the story's state line | it reads the machine's layer-2 state for `failed` ("QA failed") | screenshot | `frontend/src/views/stories/StoryMain.tsx`, `backend/server/core/stories.py` |
 | 3 | look under the branch line | an info box titled "Ready for Done" reads "QST-11 merged: move them to Done in Jira (nothing moves them for you)." | screenshot | `frontend/src/views/stories/StoryMain.tsx`, `frontend/src/locales/en.ts`, `backend/server/core/stories.py` |
-| 4 | look at the features graph | two features: `QST-11` merged, `QST-12` ready, and `QST-12` "depends on QST-11" | screenshot | `frontend/src/views/stories/StoryMain.tsx` |
+| 4 | look at the features graph | three features: `QST-11` merged, `QST-12` ready, `QST-13` in progress, and `QST-12` "depends on QST-11" | screenshot | `frontend/src/views/stories/StoryMain.tsx` |
+| 4a | look at `QST-12`'s and `QST-13`'s rows | each has a "Start" button (`QST-13` is cut already, its executor not run: its Start queues the executor only); `QST-11` has none. Don't click them | screenshot | `frontend/src/views/stories/StoryMain.tsx`, `backend/server/core/stories.py` (`startable`) |
 | 5 | look at the story's reason line | it reads "QST-12: waits for its Start" | screenshot | `backend/server/core/stories.py` |
 | 6 | scroll to "Story QA" | it reads "QA required · round 1 of 3 · on the story's heads: failed" and a link "the project's story QA settings"; "Open findings: 1" lists "Finding: the total is wrong" with a Dismiss button; "QA failed: its open findings go into a fixes feature, once you confirm it." with a "Confirm fixes" button; a "Land without passing QA" button; under "QA runs, every round" one run: "run <id> · QST-11's plan · failed · <date> · QA FAILED 1/3: the total is wrong" | screenshot | `frontend/src/views/stories/StoryMain.tsx`, `backend/server/core/stories.py` |
 | 7 | click the run's "run <id>" link | the story's issue page opens on its QA tab (`/issues/QST-10/qa`), the run's panel shown | screenshot | `frontend/src/views/stories/StoryMain.tsx` |
@@ -79,6 +84,7 @@
 | the landing hold and its Release button, the user's release-hold through the confirmed entry (round 5) | 10a, 10b |
 | the lead edits a story's dependencies (`jsw story KEY depends`, the plan scope; the user's decision, round 5) | none in a browser: covered by core/tests/test_stories.py (the lead's write, its refusals: a cycle, a started feature, a feature not read) and jsw.test.sh |
 | the waits with their reasons (scope 3) | 5 |
+| a feature merge or advance already cut starts its executor under the grant or Start (review run 571, finding 2) | 4a; the grant, the executor queued with no cut, and the story's script step (`advance`, finding 1): core/tests/test_stories.py |
 | the story page works on a real story in the dev stack, with screenshots in the PR | 1 to 15 on the scratch story; a real story's run is the reviewer's |
 | the app's landing calls the same merge and lander as headless (scope 2) | none: no UI. Covered by core/tests/test_landing.py, test_merge_policy.py, test_contracts.py (repos-merge) and check-machine.sh section 14 |
 | one app-confirmed entry for every user-gated command (the user's decision, round 4) | none in a browser (9 and 10 show the click queues the command's step): covered by core/tests/test_entries.py (the sweep per command: confirmed, unknown, used, another key's, another command's, a wrong secret, an agent's session, the lead, a conversation, its step or landing ended) and check-machine section 14 (each refusal per command, each confirmed command run) |

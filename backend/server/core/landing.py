@@ -305,20 +305,24 @@ def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
 
 
 def machine_conflict(instance: Instance) -> str:
-    """The machine's conflict for the issue ("" when its last ``repos.sh next`` read isn't ``conflict``): its reason
-    (JSW-92: the pause is decided by the machine's state, never the app's copy of the gate's)."""
+    """The machine's conflict for the issue ("" when the last ``repos.sh next`` read completely isn't ``conflict``):
+    its reason (JSW-92: the pause is decided by the machine's state, never the app's copy of the gate's). An unknown
+    read since keeps it (``MachineAnswer.known``): unknown is never "not conflict"."""
     from .machine import answer_of
 
     answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
-    if answer is None or answer.state != "conflict":
+    if answer is None or answer.known != "conflict":
         return ""
-    return (answer.answer or {}).get("reason") or "repos.sh next reads conflict"
+    if answer.state == "unknown":
+        return (f"repos.sh next last read conflict ({answer.known_reason or 'no reason given'}); its latest read is "
+                f"unknown: {(answer.answer or {}).get('reason') or 'read again'}")
+    return answer.known_reason or "repos.sh next reads conflict"
 
 
 def paused(instance: Instance, *, review_of=None) -> str:
     """Why the issue is paused by a merge conflict ("" when it isn't): the machine reads it ``conflict`` (``repos.sh
-    next``, kept per issue; JSW-92), or, once it no longer does, its resolution is under way or wasn't approved (JSW-33,
-    ``resolutions.blocking``): nothing reviews, lands or merges before the resolution review approves. ``review_of``:
+    next``, kept per issue; JSW-92), or, once it no longer does, its resolution is under way (JSW-33,
+    ``resolutions.blocking``: a failed one is a record only, the machine's state decides). ``review_of``:
     that resolution's own review may start. The plugin decides the conflict; this only reads what it said.
 
     Merged ends a pause (JSW-92, backlog item 150): once the story machine reads the issue ``merged`` (``repos.sh
@@ -461,6 +465,7 @@ class _Progress:
 
     def __init__(self, landing: Landing):
         self.landing, self.steps, self.merged = landing, [], []
+        self.rows: list[dict] = []  # every merge call's merged rows (parse_merge's), kept across the CI wait's calls
 
     def step(self, step: str, detail: str, ok: bool = True) -> None:
         self.steps.append({"step": step, "ok": ok, "detail": detail[:500], "at": timezone.now().isoformat()})
@@ -539,7 +544,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
     approval covers or refuses with its reason. What is the app's: the queue (one landing at a time per project), the
     grants (``merge_policy``), and the CI wait: while merge stops on ``ci=pending`` (the field, never its words) it is
     run again every ``JSW_LANDING_CI_POLL_S``, up to ``JSW_LANDING_CI_WAIT_S``, beating meanwhile. Its answer, once
-    merged."""
+    merged, its ``merged`` every call's (``progress.rows``)."""
     instance = Instance.objects.filter(pk=landing.instance_id).select_related("project").first()
     if instance is None:
         raise LandingError("the worktree's instance row is gone: refresh the instances and merge again")
@@ -553,6 +558,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         entry = merge_entry(landing, story)  # one per call: the confirm uses it
         code, out, err = _run(merge_argv(landing, story), merge_cwd(landing), MERGE_TIMEOUT_S, entries.entry_env(entry))
         answer = parse_merge(out)
+        progress.rows.extend(answer["merged"])
         for row in answer["merged"]:
             progress.merged.append(f"{row['slug']}#{row['number']}")
             progress.step("merge", f"{row['slug']}#{row['number']} merged ({row['commit']})")
@@ -564,7 +570,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
             progress.step("notice", f"{notice['key']} {notice['notice']}")
         if code == 0 and answer.get("state") == "merged":
             progress.step("merged", "repos.sh merge reads merged" + (f": {'; '.join(answer['did'])}" if answer["did"] else ""))
-            return answer
+            return {**answer, "merged": list(progress.rows)}  # every call's: the members merged before a CI wait too
         if code == 0:  # a Land whose refresh asks QA again: nothing more merges now
             raise LandingError(f"not landed: repos.sh merge stopped at {answer.get('state') or '?'}: "
                                f"{answer.get('reason') or 'no reason given'}")
@@ -648,15 +654,18 @@ def run_landing(landing_id: int) -> dict:
     progress, tips, error = _Progress(landing), [], ""
     with worker_proc.beating(beat):
         try:
-            answer = land(landing, progress, beat)
-            tips = base_tips(landing, answer["merged"], progress)
-            if answer["merged"]:
-                read_after(landing)  # before the recheck: the landed issue is merged, it conflicts with nobody
-                recheck(landing, progress)
+            land(landing, progress, beat)
         except LandingError as exc:
             error = str(exc)
         except Exception as exc:  # noqa: BLE001 - the row must finish
             error = f"{type(exc).__name__}: {exc}"
+        try:  # what every call merged, a landing that stopped after a merge included: those bases moved
+            tips = base_tips(landing, progress.rows, progress)
+            if progress.rows:
+                read_after(landing)  # before the recheck: the landed issue is merged, it conflicts with nobody
+                recheck(landing, progress)
+        except Exception as exc:  # noqa: BLE001 - the row must finish
+            error = error or f"{type(exc).__name__}: {exc}"
     with transaction.atomic():
         row = Landing.objects.select_for_update().get(pk=landing.pk)
         if row.status != "running":  # core.liveness found it lost meanwhile: kept as it finished it
