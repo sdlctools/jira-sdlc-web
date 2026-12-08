@@ -436,6 +436,8 @@ ALLOWED = {
     # JSW-38: a project's allowed tools and the prices: rows in the instance's own database, read by the runs it queues.
     ("post", "ProjectViewSet.tool_rules"): "a tool rule: a row in the instance's own database",
     ("post", "ProjectViewSet.tool_rule_clear"): "clears a tool rule: a row in the instance's own database",
+    ("post", "ProjectViewSet.run_limits"): "a run time limit (JSW-114): a row in the instance's own database",
+    ("post", "ProjectViewSet.run_limit_clear"): "clears a run time limit: a row in the instance's own database",
     ("put", "PricesView.put"): "the prices and K: rows in the instance's own database",
     ("put", "QaSettingView.put"): "this station's QA setting (JSW-51): a row in the instance's own database",
     ("post", "ProfilesView.post"): "a new profile: a row in the instance's own database",

@@ -6,8 +6,11 @@
 import { apiRequest } from "./client";
 import type { RunKind } from "./setup";
 
+/** Every kind of run a limit applies to: the panels' kinds and the lead's handover run (JSW-56). */
+export type LimitKind = RunKind | "handover";
+
 export type RunLimitKind = {
-  kind: RunKind;
+  kind: LimitKind;
   /** Its default, minutes: what it runs with when the project has no row for it. */
   default_min: number;
   /** The project's own limit, minutes; null = none, the default applies. */
@@ -22,7 +25,7 @@ export type RunLimitKind = {
 
 export type RunLimitRow = {
   id: number;
-  kind: RunKind;
+  kind: LimitKind;
   minutes: number;
   set_by: string;
   set_at: string;
@@ -46,9 +49,9 @@ const path = (slug: string) => `/projects/${encodeURIComponent(slug)}/run-limits
 export const getRunLimits = (slug: string) => apiRequest<RunLimits>(path(slug));
 
 /** Set a kind's limit (staff), replacing the one in force. 400 says why not (out of range, not whole minutes…). */
-export const setRunLimit = (slug: string, kind: RunKind, minutes: number) =>
+export const setRunLimit = (slug: string, kind: LimitKind, minutes: number) =>
   apiRequest<RunLimits & { run_limit: RunLimitRow }>(path(slug), post({ kind, minutes }));
 
 /** Clear a kind's limit (staff): its runs take the default again; the row is kept. 409 when it had none. */
-export const clearRunLimit = (slug: string, kind: RunKind) =>
+export const clearRunLimit = (slug: string, kind: LimitKind) =>
   apiRequest<RunLimits & { run_limit: RunLimitRow }>(`${path(slug)}${encodeURIComponent(kind)}/clear/`, post({}));

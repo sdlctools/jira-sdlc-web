@@ -6,8 +6,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
 import { refusalText } from "../../api/client";
-import { clearRunLimit, getRunLimits, setRunLimit, type RunLimitKind, type RunLimits } from "../../api/runLimits";
-import type { RunKind } from "../../api/setup";
+import { clearRunLimit, getRunLimits, setRunLimit, type LimitKind, type RunLimitKind, type RunLimits } from "../../api/runLimits";
 import { InlineAlert, useSnackbar } from "../../design-system/components/feedback";
 import { SettingsSection, TextInputField } from "../../design-system/components/forms";
 import { ExpandableRow } from "../../design-system/components/lists";
@@ -41,14 +40,14 @@ function LimitsBody({ slug, staff, initial, testId }: Props & { initial: RunLimi
   const snackbar = useSnackbar();
   const [data, setData] = useState(initial);
   // What each kind's field holds while it is edited; absent, the project's limit (or empty: the default applies).
-  const [drafts, setDrafts] = useState<Partial<Record<RunKind, string>>>({});
+  const [drafts, setDrafts] = useState<Partial<Record<LimitKind, string>>>({});
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
-  const kindName = (kind: RunKind) => t(`runLimits.kinds.${kind}`, { defaultValue: kind });
+  const kindName = (kind: LimitKind) => t(`runLimits.kinds.${kind}`, { defaultValue: kind });
 
-  const act = async (kind: RunKind, call: () => Promise<RunLimits>, done: string, doneId: string) => {
+  const act = async (kind: LimitKind, call: () => Promise<RunLimits>, done: string, doneId: string) => {
     setBusy(true);
     setRefused(null);
     try {
