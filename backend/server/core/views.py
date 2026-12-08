@@ -18,6 +18,8 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/grants/<id>/clear/`` | staff | clear a grant (kept for the record): 200, or 409 when it was cleared already |
 | ``GET/POST projects/<slug>/tool-rules/`` ``?issue=<KEY>`` / ``{rule, level, issue_key?, allow}`` | anyone / staff | the tools its runs may use beyond the fixed ones (JSW-38): the project's rules, the issue's, what is in force, the history; set one: 201, 400 with the reason |
 | ``POST projects/<slug>/tool-rules/<id>/clear/`` | staff | clear a rule (kept for the record): 200, or 409 when it was cleared already |
+| ``GET/POST projects/<slug>/run-limits/`` / ``{kind, minutes}`` | anyone / staff | its runs' time limits per kind (JSW-114): each kind's default, the project's row and the limit in force, the range, the history; set one (whole minutes, 5 to 480): 201, 400 with the reason |
+| ``POST projects/<slug>/run-limits/<kind>/clear/`` | staff | clear a kind's limit, back to its default (kept for the record): 200, 409 when it has none, 400 for an unknown kind |
 | ``GET/POST projects/<slug>/assigner/`` ``{request, profile?}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
@@ -52,7 +54,7 @@ from .actors import AUTH, actor_allows, actor_name, actor_of, agent_session_of
 from .instance_ops import OpRefused, op_payload, queue_op, read_log
 from .instances import has_stack, refreshing, request_refresh
 from .landing import LandingRefused, cancel_landing, landing_payload, merge_check, queue_landing
-from . import conflicts, events, grants, merge_policy, merge_screen, resolutions, timeline, tool_rules
+from . import conflicts, events, grants, merge_policy, merge_screen, resolutions, run_limits, timeline, tool_rules
 from .issue_work import active_issues, issue_work, project_of
 from .issue_review import ReviewError, approve, read_issue, reviewable_keys, save_edits
 from .resources import clash_rows, conf_path, workspace_payload
@@ -392,6 +394,35 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         except tool_rules.RuleRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response({"tool_rule": tool_rules.payload(row), **tool_rules.rules_payload(project, row.issue_key)})
+
+    @action(detail=True, methods=["get", "post"], url_path="run-limits", authentication_classes=AUTH)
+    def run_limits(self, request, slug=None):
+        project = self.get_object()
+        if request.method == "GET":
+            return Response(run_limits.limits_payload(project))
+        if (refused := actor_allows(request, "settings")) is not None:
+            return refused
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            row = run_limits.set_limit(project, kind=body.get("kind"), minutes=body.get("minutes"),
+                                       by=actor_name(request))
+        except run_limits.LimitRefused as exc:
+            return Response({"error": str(exc)}, status=400)
+        return Response({"run_limit": run_limits.payload(row), **run_limits.limits_payload(project)}, status=201)
+
+    @action(detail=True, methods=["post"], url_path=r"run-limits/(?P<kind>[a-z_]+)/clear",
+            authentication_classes=AUTH)
+    def run_limit_clear(self, request, slug=None, kind=None):
+        project = self.get_object()
+        if (refused := actor_allows(request, "settings")) is not None:
+            return refused
+        if kind not in run_limits.DEFAULTS:
+            return Response({"error": f"kind must be one of {', '.join(run_limits.KINDS)}"}, status=400)
+        try:
+            row = run_limits.clear_limit(project, kind=kind, by=actor_name(request))
+        except run_limits.LimitRefused as exc:
+            return Response({"error": str(exc)}, status=409)
+        return Response({"run_limit": run_limits.payload(row), **run_limits.limits_payload(project)})
 
     @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/landings",
             authentication_classes=AUTH)

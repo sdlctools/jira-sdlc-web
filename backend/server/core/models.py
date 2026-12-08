@@ -775,6 +775,15 @@ class Run(models.Model):
         help_text="a manager run: sha256 of its JSW_TOKEN, good for its job's verbs while it runs (core.jobs)")
     lost_resume = models.BooleanField(
         default=False, help_text="a job's run that resumes one lost (a restart, a dead worker): once only (JSW-62)")
+    # JSW-114: its time limit, fixed at its claim from its project's table (core.run_limits), and its deadline.
+    time_limit_min = models.PositiveSmallIntegerField(
+        null=True, blank=True,
+        help_text="its time limit in minutes, taken at its claim (core.run_limits, JSW-114); null = not started, or a "
+                  "run from before")
+    deadline_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text="when its limit runs out: started + time_limit_min, moved later on its beats by the time a card held "
+                  "it (worker_proc's pause, JSW-114); null = not started, or a run from before")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -1129,6 +1138,27 @@ class ToolRule(models.Model):
     def __str__(self):
         where = self.issue_key if self.level == "issue" else "project"
         return f"{self.project.slug} {self.rule} {where} {'allow' if self.allow else 'deny'}"
+
+
+class RunLimit(models.Model):
+    """A project's time limit for one kind of run (JSW-114; ``core.run_limits``), over its default. Kept like a tool
+    rule: setting one clears the one it replaces, clearing one restores the default, and a cleared row is kept for the
+    record. A run takes the one in force when it starts (``Run.time_limit_min``)."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="run_limits")
+    kind = models.CharField(max_length=20, choices=Run.KINDS)
+    minutes = models.PositiveSmallIntegerField()
+    set_by = models.CharField(max_length=40)
+    set_at = models.DateTimeField()
+    cleared_by = models.CharField(max_length=40, blank=True)
+    cleared_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["project", "-set_at", "-pk"]
+        indexes = [models.Index(fields=["project", "kind"])]
+
+    def __str__(self):
+        return f"{self.project.slug} {self.kind} {self.minutes} min"
 
 
 class ModelPrice(models.Model):
