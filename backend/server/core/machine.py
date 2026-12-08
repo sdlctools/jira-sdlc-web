@@ -87,7 +87,10 @@ def parse_story(out: str) -> dict:
     ``rounds`` and ``findings`` (how many are open) as ints; ``waiting``: ``{key, reason}`` per feature the story
     waits on that no rule will move; ``open_findings``: ``{id, first}`` per open finding (the comment's id and its
     first line), oldest first; ``features``: one dict per feature row, in dependency order, ``by`` a list. ``error``
-    is set instead when the key isn't a Story with sub-tasks (exit 1).
+    is set instead when the key isn't a Story with sub-tasks (exit 1). JSW-92, the story's QA as fields (never its
+    reason): ``qa_result``, the ``jsw/qa`` result on the story's heads now (``passed``, ``failed``, ``incomplete``,
+    ``invalid``, ``""`` for ``-``); ``plans``: ``{plan, result}`` per plan of its round, in order (``plan`` a feature's
+    key or ``findings``; ``result`` what its run recorded on these heads, ``""`` while none has: the plans left).
     """
     fields, rows = _split(out, FEATURE_COLUMNS)
     one = {k: v[0] for k, v in fields.items()}
@@ -106,6 +109,9 @@ def parse_story(out: str) -> dict:
         "round": number("round"), "rounds": number("rounds"), "findings": number("findings"),
         "waiting": [pair(v, "key", "reason") for v in fields.get("waiting", [])],
         "open_findings": [pair(v, "id", "first") for v in fields.get("finding", [])],
+        "qa_result": "" if one.get("qa_result", "-") == "-" else one["qa_result"],
+        "plans": [{"plan": p["plan"], "result": "" if p["result"] in ("", "-") else p["result"]}
+                  for p in (pair(v, "plan", "result") for v in fields.get("plan", []))],
         "features": [{**r, "by": _list(r["by"])} for r in rows],
     }
 

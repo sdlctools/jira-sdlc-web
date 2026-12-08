@@ -38,7 +38,7 @@ const story = (over: Partial<Story> = {}): Story => ({
   features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "ready", "The page", ["JSW-11"]),
     feature("JSW-13", "blocked", "דוקומנטציה", ["JSW-12"])],
   edges: [{ from: "JSW-11", to: "JSW-12" }, { from: "JSW-12", to: "JSW-13" }],
-  instance: null, landing: null, land_refusal: "the story has no worktree yet", qa_plans: [], qa_untested: [], start_policy: "button",
+  instance: null, landing: null, land_refusal: "the story has no worktree yet", qa_plans: [], qa_result: "", qa_untested: [], start_policy: "button",
   reading: null, cutting: null, actions: [],
   request: { id: 4, title: "Stories in the app", status: "planned", project: "jsw", text: "Why: **order** matters." },
   ...over,
@@ -137,7 +137,7 @@ describe("StoryMain", () => {
       state: "approved", action: "merge", who: "user", worktree_due: true, reason: "o/app#9 open", land_refusal: "",
       features: [feature("JSW-11", "merged", "The model")], edges: [],
       instance: { id: 7, worktree_path: "/w/worktree-JSW-10", branch: "feature/JSW-10-the-story", state: "running", n: 3 },
-      qa_plans: [{ feature: "JSW-11", plan: "docs/qa/JSW-11.md" }],
+      qa_plans: [{ feature: "JSW-11", plan: "docs/qa/JSW-11.md", result: "" }],
     });
     vi.mocked(api.getStory).mockResolvedValue(ready);
     vi.mocked(api.landStory).mockResolvedValue({} as never);
@@ -155,7 +155,7 @@ describe("StoryMain", () => {
     vi.mocked(api.getStory).mockResolvedValue(story({
       state: "qa", action: "qa", who: "model", worktree_due: true, features: [feature("JSW-11", "merged", "The model"), feature("JSW-12", "merged", "The view")], edges: [],
       instance: { id: 7, worktree_path: "/w/worktree-JSW-10", branch: "feature/JSW-10-the-story", state: "running", n: 3 },
-      qa_plans: [{ feature: "JSW-11", plan: "docs/qa/JSW-11.md" }],
+      qa_plans: [{ feature: "JSW-11", plan: "docs/qa/JSW-11.md", result: "" }],
       qa_untested: [{ feature: "JSW-12", why: "QA owed: out of time", owed: true }],
     }));
     renderApp("/stories/JSW-10");

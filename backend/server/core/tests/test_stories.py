@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 from django.utils import timezone
+from rest_framework.test import APIClient
 
-from core import agents, grants, landing as landings, liveness, stories
+from core import agents, grants, landing as landings, liveness, qa, stories
 from core.git_sync import sync_project_git
 from core.instances import sync_project_instances
 from core.jira_sync import blocks_links
@@ -114,10 +115,15 @@ def _plan(gh, text, key=STORY, code=None):  # noqa: F811
 ROW = "{}\t{}\t{}\t{}\t{}\t-\t{}\t{}"
 
 
-def story_text(state="collecting", action="-", who="-", rows=(), qa="reported"):
-    """A ``repos.sh story`` answer (contracts/repos-story.txt): ``rows`` are ``(key, state, action, who, by, reason)``."""
+def story_text(state="collecting", action="-", who="-", rows=(), qa="reported", plans=(), qa_result="-",
+               findings=(), round_=0):
+    """A ``repos.sh story`` answer (contracts/repos-story.txt): ``rows`` are ``(key, state, action, who, by, reason)``;
+    ``plans`` the round's ``(plan, result)`` (``-`` for none yet); ``findings`` the open ``(id, first line)``."""
     head = (f"story={STORY}\nbranch=feature/DEM-10-story\nstate={state}\naction={action}\nwho={who}\ncode=-\n"
-            f"qa={qa}\nround=0\nrounds=3\nfindings=0\nkey\tkind\tstate\taction\twho\tcode\tby\treason\n")
+            f"qa={qa}\nround={round_}\nrounds=3\nfindings={len(findings)}\nqa_result={qa_result}\n"
+            + "".join(f"finding={i} {first}\n" for i, first in findings)
+            + "".join(f"plan={p} {r}\n" for p, r in plans)
+            + "key\tkind\tstate\taction\twho\tcode\tby\treason\n")
     return head + "".join(ROW.format(k, "feature", st, act, w, by, why) + "\n" for k, st, act, w, by, why in rows)
 
 
@@ -485,56 +491,106 @@ def test_the_start_features_grant_starts_each_ready_feature_once(story, repos):
     assert StoryAction.objects.filter(kind="start").count() == 1  # never twice
 
 
+MERGED = [(k, "merged", "-", "-", "-", "merged") for k in (A, C, B)]
+
+
+def in_qa(plans, qa_result="-", **kw):
+    """The story at its QA gate, its round's ``plans`` as the machine reads them."""
+    return story_text("qa", "qa", "model", MERGED, plans=plans, qa_result=qa_result, **kw)
+
+
 @pytest.mark.django_db
-def test_a_story_in_qa_gets_its_worktree_and_its_qa_runs_one_feature_plan_after_another(story, repos, monkeypatch):
+def test_a_story_in_qa_gets_its_worktree_and_its_qa_runs_the_plans_the_machine_names_left(story, repos, monkeypatch):
+    """JSW-92: the round's plans are the machine's (``plan=`` lines, never its reason): each read after a QA run ends
+    queues the next plan left; the result each run records is the machine's to show."""
     QaSetting.objects.update_or_create(pk=1, defaults={"enabled": True})
     grants.set_grant(story, scope="qa", level="project", allow=True, value="reported", by="s")
-    _plan(repos, IN_QA)
+    _plan(repos, in_qa([(A, "-"), (C, "-")]))
     stories.read_plan(story, STORY)
     cut = StoryAction.objects.get(kind="cut")  # the plan read made it due: the story's worktree
     assert cut.target == STORY and cut.requested_by == "machine"
+    assert not Run.objects.filter(kind="qa").exists()  # no worktree yet: no QA
     stories.read_plan(story, STORY)
     assert StoryAction.objects.filter(kind="cut").count() == 1
-    # The cut, as repos.sh does it; two of the three features wrote a QA plan, merged into the story's branch.
     instance = _story_worktree(story)
-    for key in (A, C):
-        (Path(instance.worktree_path) / "docs" / "qa").mkdir(parents=True, exist_ok=True)
-        (Path(instance.worktree_path) / "docs" / "qa" / f"{key}.md").write_text("# plan\n")
-    assert stories.qa_plans(instance) == [(A, f"docs/qa/{A}.md"), (C, f"docs/qa/{C}.md")]
-    first, why = stories.queue_qa(instance, by="t")
-    assert why == "" and first.kind == "qa" and first.note == f"plan=docs/qa/{A}.md\nissue={A}"
-    assert stories.queue_qa(instance, by="t") == (None, "a QA run is live in the story's worktree")
     heads = {".": "c" * 40}
     monkeypatch.setattr(landings, "branch_heads", lambda *a: heads)  # the story branch's tip, as last fetched
+    stories.read_plan(story, STORY)  # the read queues the first plan left
+    first = Run.objects.get(kind="qa")
+    assert first.note == f"plan=docs/qa/{A}.md\nissue={A}" and first.requested_by == "machine"
+    assert stories.queue_qa(instance, by="t") == (None, "a QA run is live in the story's worktree")
     Run.objects.filter(pk=first.pk).update(status="done", outcome="qa_passed", heads=heads, finished=timezone.now())
     first.refresh_from_db()
-    stories.run_ended(first)  # its end queues the next plan's
+    stories.run_ended(first)  # its end reads the story again: no QA queued from a read that can't have seen it
+    assert Run.objects.filter(kind="qa").count() == 1
+    assert StoryAction.objects.filter(kind="read", requested_by=f"run {first.pk}").exists()
+    stories.read_plan(story, STORY)  # a read that doesn't show A's record yet: A isn't run twice on these heads
     second = Run.objects.filter(kind="qa").exclude(pk=first.pk).get()
     assert second.note == f"plan=docs/qa/{C}.md\nissue={C}"
-    # Under "QA required" every plan must pass on these heads.
-    assert stories.story_clearance(instance, heads) == f"{C}'s QA plan (docs/qa/{C}.md) has no QA run on these heads yet"
-    Run.objects.filter(pk=second.pk).update(status="done", outcome="qa_failed", marker="QA FAILED 1/3: x", heads=heads)
-    assert stories.story_clearance(instance, heads) == f"{C}'s QA: QA FAILED 1/3: x (run {second.pk})"
-    assert stories.next_qa(instance) is None  # each plan has its run: the chain stops
-    assert stories.next_qa(instance, again=True) == (C, f"docs/qa/{C}.md")  # Run QA by hand: the failing one
-    Run.objects.filter(pk=second.pk).update(outcome="qa_passed")
+    Run.objects.filter(pk=second.pk).update(status="done", outcome="qa_failed", heads=heads, finished=timezone.now())
+    # Under "QA required" the machine's jsw/qa result must be passed.
+    assert stories.story_clearance(instance, heads) == f"the story's QA plans {A}, {C} have no result on its heads yet"
+    _plan(repos, in_qa([(A, "passed"), (C, "-")]))
+    stories.read_plan(story, STORY)
+    assert Run.objects.filter(kind="qa").count() == 2  # C ran on these heads: never queued twice
+    assert stories.story_clearance(instance, heads) == f"the story's QA plans {C} have no result on its heads yet"
+    _plan(repos, story_text("failed", "confirm-fixes", "user", MERGED, plans=[(A, "passed"), (C, "failed")],
+                            qa_result="failed", round_=1))
+    stories.read_plan(story, STORY)
+    assert stories.story_clearance(instance, heads) == (
+        f"the story's QA round 1 failed ({C} failed): confirm a fixes feature, dismiss the findings, or Land without "
+        "passing QA")
+    assert stories.next_qa(instance) is None  # nothing left: the chain stops
+    assert stories.next_qa(instance, again=True) == C  # Run QA by hand: the one that didn't pass
+    assert qa.note_for(instance).startswith(f"plan=docs/qa/{C}.md\nissue={C}")
+    _plan(repos, story_text("in-review", "review", "model", MERGED, plans=[(A, "passed"), (C, "passed")],
+                            qa_result="passed", round_=1))
+    stories.read_plan(story, STORY)
     assert stories.story_clearance(instance, heads) == ""
     assert stories.story_clearance(Instance.objects.get(project=story, issue_key=A), heads) is None  # not a story's
-
+    payload = APIClient().get(f"/api/v1/stories/{STORY}/").json()
+    assert payload["qa_result"] == "passed" and payload["qa_plans"] == [
+        {"feature": A, "plan": f"docs/qa/{A}.md", "result": "passed"},
+        {"feature": C, "plan": f"docs/qa/{C}.md", "result": "passed"}]
 
 
 @pytest.mark.django_db
-def test_a_feature_with_no_qa_plan_is_named_untested_and_why_and_owed_qa_never_clears(story, repos, monkeypatch):
-    """JSW-115: the story's QA follows the plans in its worktree; a feature with none (its executor stopped with
-    ``QA: owed``, then it was merged by hand) is named untested with why, and under "QA required" owed QA holds the
-    story: it never becomes a skipped QA."""
-    from rest_framework.test import APIClient
+def test_the_rounds_findings_plan_runs_on_the_open_findings(story, repos, monkeypatch):
+    QaSetting.objects.update_or_create(pk=1, defaults={"enabled": True})
+    grants.set_grant(story, scope="qa", level="project", allow=True, value="reported", by="s")
+    instance = _story_worktree(story)
+    monkeypatch.setattr(landings, "branch_heads", lambda *a: {".": "c" * 40})
+    _plan(repos, in_qa([(A, "passed"), ("findings", "-")],
+                       findings=[("10231", "Finding: no hint"), ("10240", "Finding: the filter is lost")]))
+    stories.read_plan(story, STORY)
+    run = Run.objects.get(kind="qa")
+    assert run.note == "findings=10231,10240" and stories.plan_of(run) == "findings"
+    assert stories.next_qa(instance, again=True) == "findings"
 
-    _plan(repos, IN_QA)
+
+@pytest.mark.django_db
+def test_a_story_whose_qa_is_off_or_not_asked_for_queues_no_qa(story, repos, monkeypatch):
+    QaSetting.objects.update_or_create(pk=1, defaults={"enabled": True})
+    _story_worktree(story)
+    monkeypatch.setattr(landings, "branch_heads", lambda *a: {".": "c" * 40})
+    grants.set_grant(story, scope="qa", level="project", allow=False, by="s")
+    _plan(repos, in_qa([(A, "-")]))
+    stories.read_plan(story, STORY)
+    assert not Run.objects.filter(kind="qa").exists()
+    grants.set_grant(story, scope="qa", level="project", allow=True, value="reported", by="s")
+    _plan(repos, story_text(rows=COLLECTING_ROWS, plans=[(A, "-")]))  # plans named, but the machine asks for no QA
+    stories.read_plan(story, STORY)
+    assert not Run.objects.filter(kind="qa").exists()
+
+
+@pytest.mark.django_db
+def test_a_feature_with_no_qa_plan_is_named_untested_and_why_and_owed_qa_never_clears(story, repos):
+    """JSW-115: the story's QA follows the plans the machine names in its round; a feature with none (its executor
+    stopped with ``QA: owed``, then it was merged by hand) is named untested with why, and under "QA required" owed QA
+    holds the story: it never becomes a skipped QA."""
+    _plan(repos, in_qa([(A, "passed")], qa_result="passed"))
     stories.read_plan(story, STORY)
     instance = _story_worktree(story)
-    (Path(instance.worktree_path) / "docs" / "qa").mkdir(parents=True)
-    (Path(instance.worktree_path) / "docs" / "qa" / f"{A}.md").write_text("# plan\n")
 
     def executor(key, qa):
         return Run.objects.create(project=story, kind="executor", issue_key=key, status="done", qa=qa,
@@ -543,16 +599,12 @@ def test_a_feature_with_no_qa_plan_is_named_untested_and_why_and_owed_qa_never_c
     executor(C, {"state": "no_plan", "reason": "QA owed: out of time"})
     executor(C, {"state": "none", "reason": "nothing a browser shows"})  # its latest word wins
     owed = executor(B, {"state": "no_plan", "reason": "QA owed: out of time"})
-    assert stories.qa_plans(instance) == [(A, f"docs/qa/{A}.md")]
     assert stories.qa_untested(instance) == [
         {"feature": C, "why": "QA: none, because nothing a browser shows", "owed": False},
         {"feature": B, "why": "QA owed: out of time", "owed": True}]
     assert APIClient().get(f"/api/v1/stories/{STORY}/").json()["qa_untested"] == stories.qa_untested(instance)
 
     heads = {".": "c" * 40}
-    Run.objects.create(project=story, kind="qa", issue_key=STORY, instance=instance, status="done",
-                       outcome="qa_passed", heads=heads, note=stories.qa_note(A, f"docs/qa/{A}.md"), requested_by="t",
-                       checkout_path=instance.worktree_path)
     assert stories.story_clearance(instance, heads) == (
         f"{B}'s QA is owed (QA owed: out of time): nothing has tested its latest revision. To clear it, run {B}'s "
         f"executor again: one that writes its QA plan and ends `QA plan: <path>` (then the story's QA runs it, once it "
@@ -564,18 +616,14 @@ def test_a_feature_with_no_qa_plan_is_named_untested_and_why_and_owed_qa_never_c
         "feature": B, "why": "no executor run here said what its QA is", "owed": False}
 
 
-def _owed_story(story, repos):
-    """A story whose feature A has a plan and a passing QA run on ``heads``, and B an executor run that said
-    ``QA: owed``: (its worktree, the heads, B's owed run)."""
-    _plan(repos, story_text("qa", "qa", "model", [(k, "merged", "-", "-", "-", "merged") for k in (A, B)]))
+def _owed_story(story, repos, plans=((A, "passed"),), qa_result="passed"):
+    """A story whose feature A's plan passed in the machine's round, and B an executor run that said ``QA: owed``:
+    (its worktree, the heads, B's owed run)."""
+    _plan(repos, story_text("qa", "qa", "model", [(k, "merged", "-", "-", "-", "merged") for k in (A, B)],
+                            plans=plans, qa_result=qa_result))
     stories.read_plan(story, STORY)
     instance = _story_worktree(story)
-    (Path(instance.worktree_path) / "docs" / "qa").mkdir(parents=True)
-    (Path(instance.worktree_path) / "docs" / "qa" / f"{A}.md").write_text("# plan\n")
     heads = {".": "c" * 40}
-    Run.objects.create(project=story, kind="qa", issue_key=STORY, instance=instance, status="done",
-                       outcome="qa_passed", heads=heads, note=stories.qa_note(A, f"docs/qa/{A}.md"), requested_by="t",
-                       checkout_path=instance.worktree_path)
     owed = Run.objects.create(project=story, kind="executor", issue_key=B, status="done",
                               qa={"state": "no_plan", "reason": "QA owed: out of time"}, finished=timezone.now(),
                               requested_by="s")
@@ -604,9 +652,9 @@ def test_owed_qa_outlives_a_later_executor_run_whose_qa_line_wasnt_read(story, r
 
 
 @pytest.mark.django_db
-def test_owed_qa_is_cleared_only_by_qa_none_or_a_plan_in_the_storys_worktree(story, repos):
-    """JSW-115: a later run that named no plan, or a plan the story's worktree doesn't have, leaves owed QA standing;
-    ``QA: none`` clears it, and so does a plan that is in the story's worktree."""
+def test_owed_qa_is_cleared_only_by_qa_none_or_a_plan_the_storys_round_has(story, repos):
+    """JSW-115: a later run that named no plan, or a plan the story's QA round doesn't have yet, leaves owed QA
+    standing; ``QA: none`` clears it, and so does a plan the machine names in the round."""
     instance, heads, owed = _owed_story(story, repos)
 
     def said(qa):
@@ -618,36 +666,36 @@ def test_owed_qa_is_cleared_only_by_qa_none_or_a_plan_in_the_storys_worktree(sto
     assert stories.story_clearance(instance, heads).startswith(OWED_B)
     said({"state": "queued", "plan": f"docs/qa/{B}.md", "run": 1})  # its plan, not merged into the story yet
     assert stories.story_clearance(instance, heads).startswith(OWED_B)
-    (Path(instance.worktree_path) / "docs" / "qa" / f"{B}.md").write_text("# plan\n")  # now it is
+    _plan(repos, in_qa([(A, "passed"), (B, "-")]))  # now it is: merged, the round has it, its result not in
+    stories.read_plan(story, STORY)
     assert _untested(instance, B) is None
-    assert stories.story_clearance(instance, heads) == f"{B}'s QA plan (docs/qa/{B}.md) has no QA run on these heads yet"
+    assert stories.story_clearance(instance, heads) == f"the story's QA plans {B} have no result on its heads yet"
 
 
 @pytest.mark.django_db
-def test_a_newer_qa_owed_wins_over_an_earlier_rounds_plan_in_the_storys_worktree(story, repos):
+def test_a_newer_qa_owed_wins_over_an_earlier_rounds_plan_in_the_storys_round(story, repos, monkeypatch):
     """JSW-115: B's first round wrote its plan, which merged into the story; its revision changed the UI and stopped
-    with ``QA: owed``. The plan in the story's worktree is the earlier round's: the story's QA doesn't run it, and a
-    pass of it can't clear the story."""
-    instance, heads, owed = _owed_story(story, repos)
+    with ``QA: owed``. The plan the machine names is the earlier round's: the story's QA doesn't run it, and the round
+    can't complete without it, so the story stays held."""
+    QaSetting.objects.update_or_create(pk=1, defaults={"enabled": True})
+    grants.set_grant(story, scope="qa", level="project", allow=True, value="reported", by="s")
+    monkeypatch.setattr(landings, "branch_heads", lambda *a: {".": "c" * 40})
+    instance, heads, owed = _owed_story(story, repos, plans=((A, "passed"), (B, "-")), qa_result="-")
     plan = f"docs/qa/{B}.md"
-    (Path(instance.worktree_path) / plan).write_text("# the first round's plan\n")
     first = Run.objects.create(project=story, kind="executor", issue_key=B, status="done",
                                qa={"state": "queued", "plan": plan, "run": 1}, requested_by="s")
     Run.objects.filter(pk=first.pk).update(created=owed.created - timedelta(hours=1))
-    Run.objects.create(project=story, kind="qa", issue_key=STORY, instance=instance, status="done",
-                       outcome="qa_passed", heads=heads, note=stories.qa_note(B, plan), requested_by="t",
-                       checkout_path=instance.worktree_path)
-    assert stories.qa_plans(instance) == [(A, f"docs/qa/{A}.md")]  # the stale plan isn't queued
+    assert stories.next_qa(instance) is None and stories.queue_qa(instance, by="t")[0] is None  # never run stale
     assert _untested(instance, B) == {
         "feature": B, "owed": True,
-        "why": f"QA owed: out of time; its plan {plan} in the story's worktree is from before that"}
+        "why": "QA owed: out of time; its plan in the story's QA round is from before that"}
     assert stories.story_clearance(instance, heads).startswith(
-        f"{B}'s QA is owed (QA owed: out of time; its plan {plan} in the story's worktree is from before that): ")
-    # A revision that rewrote the plan clears it: the plan it named is in the story's worktree.
+        f"{B}'s QA is owed (QA owed: out of time; its plan in the story's QA round is from before that): ")
+    # A revision that rewrote the plan clears it: the plan it named is in the round.
     Run.objects.create(project=story, kind="executor", issue_key=B, status="done",
                        qa={"state": "queued", "plan": plan, "run": 2}, requested_by="s")
-    assert stories.qa_plans(instance) == [(A, f"docs/qa/{A}.md"), (B, plan)]
-    assert stories.story_clearance(instance, heads) == ""
+    assert stories.next_qa(instance) == B
+    assert stories.story_clearance(instance, heads) == f"the story's QA plans {B} have no result on its heads yet"
 
 
 # --- the edges -----------------------------------------------------------------------------------------------------

@@ -96,8 +96,12 @@ export type Story = {
   landing: Landing | null;
   /** Why "Land into development" can't queue now ("" when it can). */
   land_refusal: string;
-  qa_plans: { feature: string; plan: string }[];
-  /** JSW-115: the features with no QA plan in the story's worktree, which its QA doesn't test, and why; `owed`: the
+  /** JSW-92: the QA round's plans as the machine reads them (`feature` a key or `findings`; `plan` the file, "" for
+   *  findings), each with the result its run recorded on the story's heads ("" while none has). */
+  qa_plans: { feature: string; plan: string; result: string }[];
+  /** JSW-92: the jsw/qa result on the story's heads: passed, failed, incomplete, invalid, or "" when none. */
+  qa_result: string;
+  /** JSW-115: the features with no QA plan in the story's round, which its QA doesn't test, and why; `owed`: the
    *  executor said `QA: owed` (it holds the story under "QA required"). */
   qa_untested: { feature: string; why: string; owed: boolean }[];
   /** `auto`: the project's (or the story's) start-features grant starts ready features; `button`: the user's Start. */

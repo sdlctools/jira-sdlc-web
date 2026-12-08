@@ -182,6 +182,7 @@ STORY = {
                                 ("XX-45", "refresh", "merged"), ("XX-46", "fixes", "merged")]),
     "unknown": ("unknown", [("XX-41", "feature", "merged"), ("XX-42", "feature", "ready"),
                             ("XX-43", "feature", "unknown"), ("XX-44", "feature", "blocked")]),
+    "qa-round": ("qa", [("XX-61", "feature", "merged"), ("XX-62", "feature", "merged")]),
     "not-a-story": ("error", 1),
 }
 EXPECTED = {
@@ -330,7 +331,8 @@ def test_repos_story(name):
         return
     state, features = want
     assert case.code == (4 if name == "unknown" else 0) and got["error"] == ""
-    assert got["story"] == "XX-40" and got["branch"] == "feature/XX-40-the-story" and got["state"] == state
+    assert (got["story"], got["branch"]) == (("XX-60", "feature/XX-60-the-qa-story") if name == "qa-round"
+                                             else ("XX-40", "feature/XX-40-the-story")) and got["state"] == state
     assert [(f["key"], f["kind"], f["state"]) for f in got["features"]] == features
     assert all(f["kind"] in machine.FEATURE_KINDS and f["reason"] for f in got["features"])
     assert got["findings"] == len(got["open_findings"])
@@ -341,10 +343,16 @@ def test_repos_story(name):
         assert got["waiting"] == [{"key": "XX-42", "reason": "Done in Jira, nothing merged"},
                                   {"key": "XX-44", "reason": "depends on XX-50, which is not in the story"}]
         assert got["features"][1]["code"] == "done-not-merged" and got["features"][3]["by"] == ["XX-50"]
+    # JSW-92: the story's QA as fields, never its reason: the jsw/qa result on its heads and the round's plans
+    assert got["qa_result"] == {"failed": "failed", "qa-passed": "passed"}.get(name, "")
     if name == "failed":
         assert (got["action"], got["who"], got["qa"], got["round"]) == ("confirm-fixes", "user", "required", 1)
+        assert got["plans"] == [{"plan": "findings", "result": ""}]
     if name == "qa-passed":
-        assert got["round"] == 2 and got["findings"] == 0
+        assert got["round"] == 2 and got["findings"] == 0 and got["plans"] == []
+    if name == "qa-round":
+        assert (got["action"], got["who"]) == ("qa", "model")
+        assert got["plans"] == [{"plan": "XX-61", "result": "passed"}, {"plan": "XX-62", "result": ""}]
 
 
 def test_repos_plan_is_no_longer_read():
