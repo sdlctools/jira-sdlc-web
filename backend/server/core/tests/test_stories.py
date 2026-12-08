@@ -676,10 +676,10 @@ def test_a_feature_with_no_qa_plan_is_named_untested_and_why_and_owed_qa_never_c
     assert APIClient().get(f"/api/v1/stories/{STORY}/").json()["qa_untested"] == stories.qa_untested(instance)
 
     heads = {".": "c" * 40}
-    assert stories.story_clearance(instance, heads) == (
-        f"{B}'s QA is owed (QA owed: out of time): nothing has tested its latest revision. To clear it, run {B}'s "
-        f"executor again: one that writes its QA plan and ends `QA plan: <path>` (then the story's QA runs it, once it "
-        "is merged into the story), or ends `QA: none, because …` when nothing a browser shows changed")
+    assert stories.story_clearance(instance, heads) == (  # item 283: the way out is the user's override
+        f"{B}'s QA is owed (QA owed: out of time): nothing has tested its latest revision. Check it by hand, then Land "
+        f"without passing QA (the story page, with your reason), or set the story's QA setting to reported. A new run "
+        f"of {B} can't clear it: it has merged into the story")
     Run.objects.filter(pk=owed.pk).update(qa={"state": "none", "reason": "a script only"})
     assert stories.story_clearance(instance, heads) == ""  # QA: none is the executor's word: no hold
     Run.objects.filter(issue_key=B).delete()  # merged by hand, no run of the app's

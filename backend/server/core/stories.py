@@ -638,10 +638,11 @@ def story_clearance(instance: Instance, heads: dict) -> str | None:
         return None
     for row in qa_untested(instance):  # first: no QA run of the story's can clear it
         if row["owed"]:
-            return f"{row['feature']}'s QA is owed ({row['why']}): nothing has tested its latest revision. To clear " \
-                   f"it, run {row['feature']}'s executor again: one that writes its QA plan and ends `QA plan: " \
-                   f"<path>` (then the story's QA runs it, once it is merged into the story), or ends `QA: none, " \
-                   "because …` when nothing a browser shows changed"
+            # Item 283: the feature has merged into the story, so a new run of it can't clear this (a new PR from it
+            # stops the story: reopened-after-merge); the way out is the user's.
+            return f"{row['feature']}'s QA is owed ({row['why']}): nothing has tested its latest revision. Check it " \
+                   "by hand, then Land without passing QA (the story page, with your reason), or set the story's QA " \
+                   f"setting to reported. A new run of {row['feature']} can't clear it: it has merged into the story"
     story = kept(instance.project, instance.issue_key)
     answer = (story.plan or {}) if story is not None else {}
     if not answer.get("state"):
