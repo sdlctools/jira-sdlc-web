@@ -346,7 +346,7 @@ def test_the_screen_refuses_what_holds_the_worktree_and_an_issue_not_paused(scre
         merge_screen.open_screen(screen, by="ada")
     _git(screen.worktree_path, "checkout", "--", "a.txt")
     Instance.objects.filter(pk=screen.pk).update(gate_phase="review")
-    MachineAnswer.objects.filter(issue_key=screen.issue_key).update(state="in-review")  # the machine decides (JSW-92)
+    MachineAnswer.objects.filter(issue_key=screen.issue_key).update(state="in-review", known="in-review")  # the machine decides (JSW-92)
     screen.refresh_from_db()
     with pytest.raises(merge_screen.MergeRefused, match="isn't paused by a merge conflict"):
         merge_screen.open_screen(screen, by="ada")
