@@ -871,6 +871,12 @@ def story_payload(project: Project, key: str) -> dict | None:
         "notices": ready_for_done(project, [key, *(r["key"] for r in rows)]),
         # JSW-115: the features the story's QA doesn't test (no plan in its worktree), and why.
         "qa_untested": qa_untested(own) if own is not None else [],
+        # JSW-92: every QA run of the story, every round, newest first: the plan each ran (its feature), how it ended,
+        # its report's first line; each opens in the story's QA tab (its steps, screenshots, report, findings).
+        "qa_runs": [{"id": r.pk, "status": r.status, "outcome": r.outcome, "marker": (r.marker or "").split("\n")[0][:300],
+                     "plan": plan_of(r),
+                     "created": r.created, "finished": r.finished}
+                    for r in project.runs.filter(issue_key=key, kind="qa").order_by("-created", "-pk")[:50]],
         "start_policy": "auto" if found is not None and found.allow else "button",
         "reading": action_payload(live.get(("read", key))),
         "cutting": action_payload(live.get(("cut", key))),

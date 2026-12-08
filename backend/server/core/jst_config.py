@@ -303,6 +303,51 @@ def write_team_config(repo: str, values: dict) -> list[str]:
     return made
 
 
+# The story QA keys of the team file (JSW-92, the plugin's project-config.md; stories-spec §9, §10, step 3d): the
+# machine reads them, the project's settings edit them. Their values are the plugin's: the app checks only the shape.
+STORY_QA_KEYS = {
+    "JST_QA": ("off", "reported", "required"),
+    "JST_STORY_QA_ON_REFRESH": ("keep-if-clean", "hold", "ask"),
+    "JST_STORY_QA_ROUNDS": None,  # a whole number, 1 or more
+    "JST_QA_HOLD_TTL": None,  # seconds, 1 or more
+}
+STORY_QA_DEFAULTS = {"JST_QA": "reported", "JST_STORY_QA_ON_REFRESH": "keep-if-clean", "JST_STORY_QA_ROUNDS": "3",
+                     "JST_QA_HOLD_TTL": "86400"}
+
+
+def read_story_qa(repo: str) -> dict:
+    """The story QA keys as the team file sets them ("" when unset: the plugin's default, ``STORY_QA_DEFAULTS``)."""
+    text = _read(jst_dir(repo) / TEAM_FILE) or ""
+    return {key: get_value(text, key) or "" for key in STORY_QA_KEYS}
+
+
+def write_story_qa(repo: str, data: dict) -> dict:
+    """Set the story QA keys given (an empty value removes the key: the plugin's default). :class:`ConfigError` names
+    each value of the wrong shape, and nothing is written."""
+    errors, updates = {}, {}
+    for key, value in data.items():
+        if key not in STORY_QA_KEYS:
+            errors[key] = "not a story QA key"
+            continue
+        value = str(value if value is not None else "").strip()
+        allowed = STORY_QA_KEYS[key]
+        if value and allowed is not None and value not in allowed:
+            errors[key] = f"one of {', '.join(allowed)}"
+        elif value and allowed is None and not (value.isdigit() and int(value) >= 1):
+            errors[key] = "a whole number, 1 or more"
+        updates[key] = value or None
+    if errors:
+        raise ConfigError("the story QA settings have problems", errors)
+    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
+    ensure_scaffold(repo)
+    path = jst_dir(repo) / TEAM_FILE
+    text = _read(path)
+    if text is None:
+        text = "# jira-sdlc team settings: committed and secret-free (skills/_shared/project-config.md)\n"
+    _write_atomic(path, set_values(text, updates), _mode_of(path, 0o644))
+    return read_story_qa(repo)
+
+
 def set_team_value(repo: str, key: str, value: str | None) -> None:
     """One optional key of the team file (``JST_CREDENTIALS``, ``JIRA_ACCOUNT_URL``) set, or removed for None."""
     if key not in OPTIONAL_TEAM_KEYS:

@@ -2,6 +2,7 @@
 ``core.entries``, ``GET entries/<id>/confirm/``, and the story page's commands that run through it."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -159,3 +160,43 @@ def test_the_users_commands_are_the_users_click_never_an_agents(story, repos, st
     assert edge.status_code == 201 and edge.json()["kind"] == "relink" and edge.json()["args"] == {
         "depends_on": A, "op": "add"}
     assert not StoryAction.objects.filter(kind__in=["dismiss", "override"]).exists()
+
+
+# --- the rest of the story page (JSW-92 scope 3): its QA runs, every round, and the project's story QA settings ---------
+
+
+@pytest.mark.django_db
+def test_the_story_page_lists_every_qa_run_of_the_story_newest_first(story, repos, staff):  # noqa: F811
+    from core.models import Run
+    from core.tests.test_stories import COLLECTING, _plan
+
+    _plan(repos, COLLECTING)
+    stories.read_plan(story, STORY)
+    one = Run.objects.create(project=story, kind="qa", issue_key=STORY, status="done", outcome="failed",
+                             marker="QA FAILED 1/3: the total is wrong", note=f"issue={A}\n", requested_by="s")
+    two = Run.objects.create(project=story, kind="qa", issue_key=STORY, status="running", note="findings=10231\n",
+                             requested_by="s")
+    Run.objects.create(project=story, kind="qa", issue_key=A, status="done", requested_by="s")  # a feature's own
+    body = staff.get(f"/api/v1/stories/{STORY}/").json()
+    assert [(r["id"], r["plan"], r["outcome"], r["marker"]) for r in body["qa_runs"]] == [
+        (two.pk, "findings", "", ""), (one.pk, A, "failed", "QA FAILED 1/3: the total is wrong")]
+
+
+@pytest.mark.django_db
+def test_the_projects_story_qa_settings_are_the_team_files_keys(project, staff):  # noqa: F811
+    """The .jst/ keys the story machine reads (step 3d), edited in the project's settings: the shape checked, an
+    empty value removing the key (the plugin's default); an agent never writes them."""
+    url = f"/api/v1/projects/{project.slug}/setup/story-qa/"
+    got = staff.get(url).json()
+    assert got["values"]["JST_QA"] == "" and got["defaults"]["JST_QA"] == "reported"
+    assert got["choices"]["JST_STORY_QA_ON_REFRESH"] == ["keep-if-clean", "hold", "ask"]
+    r = staff.put(url, {"JST_QA": "required", "JST_STORY_QA_ROUNDS": "2"}, format="json")
+    assert r.status_code == 200 and r.json()["values"]["JST_QA"] == "required"
+
+    text = (Path(project.repo_path) / ".jst" / "jira-sdlc-tools.env").read_text()
+    assert "JST_QA=required" in text and "JST_STORY_QA_ROUNDS=2" in text
+    bad = staff.put(url, {"JST_QA": "sometimes", "JST_STORY_QA_ROUNDS": "0"}, format="json")
+    assert bad.status_code == 400 and set(bad.json()["fields"]) == {"JST_QA", "JST_STORY_QA_ROUNDS"}
+    assert staff.put(url, {"JST_QA": ""}, format="json").json()["values"]["JST_QA"] == ""
+    token, _ = token_for(scopes=("read", "run", "merge"))
+    assert agent_client(token).put(url, {"JST_QA": "off"}, format="json").status_code == 403
