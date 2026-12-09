@@ -408,7 +408,9 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   reading `conflict` (`machine.read_next`, `resolutions.paused_now`), with no question, and the card says which grant
   did; a file the plugin marks sensitive (the `sensitive` column of `repos.sh conflicts`' base rows, as the deleted
   gate's `sensitive=` was: `.jst/`, `stack`, `stack.d/`, CI workflows, migrations, the recipes aside) always asks, and a
-  human who chooses the agent for it says so to the resolver (`sensitive=yes`). Each attempt is a `Resolution`. When
+  human who chooses the agent for it says so to the resolver (`sensitive=yes`). A grant decides on those rows read
+  again at that moment (`landing.fresh_sensitive`), never on the ones the last conflict check kept, which can predate
+  the conflict; a read that fails, or finds no base conflict while the machine reads one, asks too (JSW-93). Each attempt is a `Resolution`. When
   the resolver ends resolved and the machine no longer reads `conflict`, or when the machine's `known` state moves out
   of it into one that reviews or merges with no resolver running (a merge pushed by hand; `resolutions.lifted`), the
   **resolution review** runs: a fresh reviewer run (its note's first

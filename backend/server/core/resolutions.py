@@ -7,7 +7,7 @@ waiting resumes. Each attempt is a ``Resolution`` row:
 
 | when | what happens | status |
 | -- | -- | -- |
-| the machine starts reading ``conflict`` (``paused_now``, from ``machine.read_next``) | a grant that allows it (the issue's, else the project's) starts the resolver at once, unless the plugin marked a file sensitive (``landing.conflict_sensitive``: ``repos.sh conflicts``' base rows): that always asks | ``resolving`` |
+| the machine starts reading ``conflict`` (``paused_now``, from ``machine.read_next``) | a grant that allows it (the issue's, else the project's) starts the resolver at once, unless the plugin marks a file sensitive (``landing.fresh_sensitive``: ``repos.sh conflicts``' base rows, read again then, never the stored ones: JSW-93): that always asks, and so does a read that can't say | ``resolving`` |
 | "Let the agent resolve it" (``start``, staff) | the executor in resolve mode in the worktree; "…and for the rest of this issue" also sets the issue grant | ``resolving`` |
 | the resolver run ends (``run_ended``) | its marker (``CONFLICT RESOLVED …`` / ``CONFLICT NOT RESOLVED: …``) and the machine read again: resolved and no longer ``conflict`` → its review is queued; anything else fails it | ``reviewing`` / ``failed`` |
 | the machine stops reading ``conflict`` with no resolver running (``lifted``: a merge pushed by hand) | the resolution review is queued | ``reviewing`` |
@@ -147,9 +147,14 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
     :class:`ResolutionRefused` when it can't start now."""
     from .setup_runs import RunRefused, queue_executor
 
+    from .landing import fresh_sensitive
+
     instance_guard.check(instance_guard.instance_refusal(instance))  # an instance acts only on its own (JSW-29)
     if instance.retired:
         raise ResolutionRefused(instance.retired_refusal)
+    # A grant starts it without asking, so it decides on the conflict read now, never on stored rows (JSW-93 review,
+    # finding 2); read before the lock: it is a subprocess (git fetches), never under a row lock.
+    fresh = fresh_sensitive(instance) if grant is not None else None
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         if not _conflict(instance):  # the machine's state (JSW-92)
@@ -159,9 +164,15 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
             raise ResolutionRefused(blocking(instance))
         if current is not None and current.status in Resolution.LIVE:
             raise ResolutionRefused(f"a resolution of this conflict is {current.status} already (resolution {current.pk})")
-        sensitive = conflict_sensitive(instance)
-        if grant is not None and sensitive:  # a sensitive path always asks, grant or not
-            raise ResolutionRefused(f"sensitive paths always ask: {', '.join(sensitive)}")
+        if grant is None:  # a human chose: the files as last read go to the resolver (sensitive=yes), which checks again
+            sensitive = conflict_sensitive(instance)
+        elif fresh is None:
+            raise ResolutionRefused("the conflict's files couldn't be read again now (repos.sh conflicts): a grant never "
+                                    "starts the resolver on an older read, so the card asks")
+        elif fresh:  # a sensitive path always asks, grant or not
+            raise ResolutionRefused(f"sensitive paths always ask: {', '.join(fresh)}")
+        else:
+            sensitive = fresh
         who = (f"Started by the {grant.level} grant set by {grant.set_by} at {grant.set_at:%Y-%m-%d %H:%M} UTC, "
                "without asking." if grant is not None else f"{by} chose to let the agent resolve it.")
         note = RESOLVER_NOTE.format(mode=MODE_LINE, sensitive=f"{SENSITIVE_LINE}\n" if sensitive else "",
@@ -184,12 +195,14 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
 
 def paused_now(instance_id: int) -> None:
     """The machine started reading ``conflict`` (``machine.read_next``): a grant that allows it starts the resolver,
-    else the card asks."""
+    else the card asks. ``start`` reads the conflict's files again first: a sensitive one, or a read that can't say,
+    asks (whatever rows the last conflict check stored: this may follow any read of the machine, the merge check's,
+    a landing's, a merge by policy's)."""
     instance = Instance.objects.select_related("project").filter(pk=instance_id).first()
     if instance is None or instance.retired or not instance.issue_key:
         return
     grant = grants.allows(instance.project, SCOPE, instance.issue_key)
-    if grant is None or conflict_sensitive(instance):
+    if grant is None:
         return
     current = latest(instance)
     if current is not None and current.status in Resolution.LIVE:

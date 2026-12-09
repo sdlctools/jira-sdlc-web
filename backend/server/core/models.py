@@ -1003,7 +1003,7 @@ class EpicLink(models.Model):
 class StoryAction(models.Model):
     """One step on a story the app takes (JSW-73, ``core.stories``), run by Dagster (the ``story_action`` job):
 
-    - ``read``: ``repos.sh plan`` read again (Read again, an edge edited, a landing into the story's branch);
+    - ``read``: ``repos.sh story`` read again (Read again, an edge edited, a landing into the story's branch);
     - ``start``: a ready feature's branch and worktree (``repos.sh cut <FEATURE>``), its instance read, and its executor
       run queued there (``run``);
     - ``cut``: the story's own worktree when the machine asks for a model run on it (``repos.sh cut <STORY>``), its

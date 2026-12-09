@@ -8,7 +8,8 @@ too (``FAKE_REPOS``): its ``next`` (the story machine, JSW-92) prints ``$HOME/gh
 PRs from ``$HOME/gh/prs-<KEY>.json`` and their state from the same file. A ``$HOME/gh/paused-<KEY>`` file pauses it
 (JSW-32): a state not merged reads ``conflict``, with the file's text as its reason; ``$HOME/gh/unknown-<KEY>`` makes it
 an ``unknown`` read (exit 4). Its ``conflicts`` verb prints ``$HOME/gh/conflicts-<KEY>.tsv`` (rows after the header: with
-six columns, the header with ``sensitive`` and ``recipe``, JSW-33), else the root's clean row, and logs each call.
+six columns, the header with ``sensitive`` and ``recipe``, JSW-33), else the root's clean row, and logs each call;
+``$HOME/gh/conflicts-fail-<KEY>`` makes it fail (exit 1).
 """
 
 import json
@@ -203,6 +204,8 @@ key = re.search(r"[A-Z]+-\d+", branch).group(0)
 if sys.argv[1] == "conflicts":
     with open(os.path.join(d, "conflicts-log"), "a") as log:
         log.write(" ".join(sys.argv[1:]) + "\n")
+    if os.path.exists(os.path.join(d, f"conflicts-fail-{key}")):
+        sys.exit("fatal: unable to access origin")
     rows = os.path.join(d, f"conflicts-{key}.tsv")
     text = open(rows).read().rstrip("\n") if os.path.exists(rows) else ".\torigin/development\tclean\t-"
     six = all(line.count("\t") == 5 for line in text.splitlines())

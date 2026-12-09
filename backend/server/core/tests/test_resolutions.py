@@ -218,6 +218,53 @@ def test_a_sensitive_path_asks_even_with_the_grant_and_a_human_may_still_choose_
 
 
 @pytest.mark.django_db
+def test_a_grant_reads_the_conflicts_again_before_it_starts_the_resolver_never_the_stored_rows(project, gh):  # noqa: F811
+    """JSW-93 review, finding 2: the pause can start from any read of the machine (the merge check's, a landing's), with
+    the rows the last conflict check kept still clean: their empty ``sensitive`` must never let a grant resolve a
+    sensitive file. The grant reads the base rows again first; a sensitive file asks, and the card shows it."""
+    from core import machine
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _read(one)  # clean: the stored rows say nothing conflicts
+    grants.set_grant(project, scope="resolve-conflicts", level="project", allow=True, by="admin")
+    _pause(gh, reason="conflicts with origin/development in the root: stack", sensitive=".:stack")
+    machine.read_next(project, "DEM-1", by="merge check")  # the pause starts here, no conflict check before it
+    one.refresh_from_db()
+    assert resolutions.latest(one) is None  # asked: the file read now is sensitive
+    assert landings.conflict_sensitive(one) == [".:stack"] and _card(one)["sensitive"] == [".:stack"]
+    log = (gh / "conflicts-log").read_text().splitlines()
+    assert log[-1] == f"conflicts --branch {one.branch}"  # against the base alone, read at the grant's decision
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("why", ["the read fails", "no base conflict in it"])
+def test_a_grant_asks_when_the_conflicts_read_again_cant_say(project, gh, why):  # noqa: F811
+    """Unknown is never "none": a fresh read that fails, or finds no base conflict while the machine reads one (one of
+    the two isn't current), asks; once it reads the conflict (no sensitive file), the grant starts the resolver."""
+    from core import machine
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _read(one)
+    grant = grants.set_grant(project, scope="resolve-conflicts", level="project", allow=True, by="admin")
+    _pause(gh)
+    if why == "the read fails":
+        (gh / "conflicts-fail-DEM-1").write_text("")
+    else:
+        (gh / "conflicts-DEM-1.tsv").write_text(".\torigin/development\tclean\t-\t-\t-\n")
+    machine.read_next(project, "DEM-1", by="merge check")
+    one.refresh_from_db()
+    assert resolutions.latest(one) is None
+    with pytest.raises(resolutions.ResolutionRefused, match="couldn't be read again now"):
+        resolutions.start(one, grant=grant)
+    _pause(gh)
+    (gh / "conflicts-fail-DEM-1").unlink(missing_ok=True)
+    res = resolutions.start(one, grant=grant)
+    assert res.status == "resolving" and res.grant == grant and res.sensitive == []
+
+
+@pytest.mark.django_db
 def test_a_hand_resolution_needs_the_resolution_review_before_merge_comes_back(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))

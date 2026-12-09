@@ -8,7 +8,7 @@ it is resolved. The plugin decides it, never this module: the story machine (``r
 | what | from | kept |
 | -- | -- | -- |
 | each live issue branch against its base, and against the project's other live issue branches | ``repos.sh conflicts --branch <b> --against <others>`` in its worktree: only git (an ``ls-remote`` and a fetch per repo), no GitHub API | on the instance: ``merge_conflicts`` (the rows), ``merge_error`` (why they couldn't be read), ``merge_checked_at`` |
-| the pause | ``repos.sh next``, read only where ``conflicts`` found a base conflict or the machine reads the issue ``conflict`` already, since it calls GitHub (JSW-93: ``repos.sh gate`` before) | the issue's ``MachineAnswer`` (``machine.read_next``: its ``known`` state); the files a human resolves are the base rows' ``sensitive`` (``landing.conflict_sensitive``) |
+| the pause | ``repos.sh next``, read only where ``conflicts`` found a base conflict or the machine reads the issue ``conflict`` already, since it calls GitHub (JSW-93: ``repos.sh gate`` before) | the issue's ``MachineAnswer`` (``machine.read_next``: its ``known`` state); the files a human resolves are the base rows' ``sensitive`` (``landing.conflict_sensitive``; a grant reads them again first, ``landing.fresh_sensitive``) |
 
 **When.** After every landing, for the project's other live worktrees (``landing.recheck``: the base moved), in the
 instance sync (``instances.sync_project_instances``), and on the card's **Refresh** (``refresh``), which re-reads both
@@ -83,6 +83,21 @@ def read_conflicts(worktree: str, branch: str, against: list[str]) -> tuple[list
     if rows is None or code not in (0, 4):
         return None, f"repos.sh conflicts failed: {_said(code, '' if rows is not None else out, err)}"[:ERROR_MAX]
     return rows, ""
+
+
+def read_base(instance: Instance) -> list[dict] | None:
+    """``repos.sh conflicts`` against the issue's base alone, read now: its base rows, kept in place of the stored
+    ones (the pairwise rows stay as last read); None when it couldn't be read. For a decision that must not rest on
+    rows read before the conflict (``landing.fresh_sensitive``: a grant about to start the resolver, JSW-93)."""
+    rows, error = read_conflicts(instance.worktree_path, instance.branch, [])
+    if rows is None:
+        return None
+    base = [row for row in rows if row["base"]]
+    kept = [row for row in instance.merge_conflicts or [] if not row.get("base")]
+    Instance.objects.filter(pk=instance.pk).update(merge_conflicts=base + kept, merge_error=error,
+                                                   merge_checked_at=timezone.now())
+    instance.merge_conflicts, instance.merge_error = base + kept, error
+    return base
 
 
 def _repos_sh():

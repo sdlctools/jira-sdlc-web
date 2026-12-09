@@ -255,6 +255,21 @@ def conflict_sensitive(instance: Instance) -> list[str]:
             if row.get("base") and row.get("result") == "conflict" for path in row.get("sensitive") or []]
 
 
+def fresh_sensitive(instance: Instance) -> list[str] | None:
+    """``conflict_sensitive``, from the base rows read now (``conflicts.read_base``), never from stored ones: what a
+    grant decides on before it starts the resolver without asking (JSW-93 review, finding 2: the rows kept by the last
+    conflict check can predate the conflict the machine now reads, and their empty ``sensitive`` let a grant resolve a
+    sensitive file). None when the read can't say: it failed, a base row is an ``error``, or no base row conflicts
+    while the machine reads ``conflict`` (one of the two isn't current). Unknown is never "none": the card asks."""
+    from .conflicts import read_base
+
+    rows = read_base(instance)
+    if rows is None or any(row["result"] == "error" for row in rows) \
+            or not any(row["result"] == "conflict" for row in rows):
+        return None
+    return [f"{row['repo']}:{path}" for row in rows if row["result"] == "conflict" for path in row["sensitive"]]
+
+
 def paused(instance: Instance, *, review_of=None) -> str:
     """Why the issue is paused by a merge conflict ("" when it isn't): the machine reads it ``conflict`` (``repos.sh
     next``, kept per issue; JSW-92), or, once it no longer does, its resolution is under way (JSW-33,
