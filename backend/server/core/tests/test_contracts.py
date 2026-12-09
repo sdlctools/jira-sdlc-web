@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 from django.conf import settings
+from django.utils import timezone
 
 from core import (conflicts, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
                   landing, lead_start, machine, merge_screen, qa, records, resolutions, resources, setup_runs, statuscheck,
@@ -201,7 +202,7 @@ EXPECTED = {
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "entry-confirm"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -717,7 +718,7 @@ def test_jsw_api_handshake():
 
 
 @pytest.mark.django_db
-def test_jsw_api_mine(tmp_path):
+def test_jsw_api_mine(tmp_path, monkeypatch):
     """JSW-111: ``wait --mine``'s call is served, its keys are in the answer, and run.queued carries the one it reads."""
     from urllib.parse import parse_qs, urlsplit
 
@@ -725,7 +726,8 @@ def test_jsw_api_mine(tmp_path):
     from core.setup_runs import queue_run
     from core.tests.test_agents import client, token_for
 
-    route, reads, event = [line for line in cases("jsw-api")["mine"].stdout.splitlines() if line]
+    route, reads, event, landing_reads, landing_event = [
+        line for line in cases("jsw-api")["mine"].stdout.splitlines() if line]
     method, url = route.split()
     parts = urlsplit(url)
     query = {k: v[0].replace("<N>", "0") for k, v in parse_qs(parts.query).items()}
@@ -748,6 +750,60 @@ def test_jsw_api_mine(tmp_path):
     kind, path = event.split()[1:]
     queued = Event.objects.get(type=kind.replace("run.", "setup_run."), subject_id=run.pk)  # a survey is a setup step
     assert at({"payload": queued.payload}, path) == session.pk
+
+    # JSW-116: its landings, and the landing.queued that names the session that asked for it.
+    from core.landing import queue_landing
+    from core.models import Instance
+
+    worktree = tmp_path / "worktree-APP-7"
+    worktree.mkdir()
+    instance = Instance.objects.create(project=project, worktree_path=str(worktree), branch="feature/APP-7-a",
+                                       issue_key="APP-7", n=12, state="absent", checked_at=timezone.now())
+    monkeypatch.setattr("core.landing.refusal", lambda _instance: "")  # what a landing checks first isn't this test's
+    landing = queue_landing(instance, by="manager-2 for s", agent=session)
+    answer = client(token).get(parts.path, query).json()
+    assert at(answer, landing_reads.split()[1]) == [landing.pk]
+    kind, path = landing_event.split()[1:]
+    assert at({"payload": Event.objects.get(type=kind, subject_id=landing.pk).payload}, path) == session.pk
+
+
+@pytest.mark.django_db
+def test_jsw_api_landing(tmp_path, monkeypatch):
+    """JSW-116: what ``wait --landing`` reads (a landing by its id, an issue's newest by its work) and ``merge``'s id."""
+    from core import merge_policy
+    from core.models import Instance, Landing, Project
+    from core.tests.test_agents import client, token_for
+
+    lines = [line for line in cases("jsw-api")["landing"].stdout.splitlines() if line]
+    pairs = list(zip(lines[::2], lines[1::2]))
+    token, session = token_for(scopes=("read", "merge"), label="manager-2")
+    repo = tmp_path / "app"
+    repo.mkdir()
+    project = Project.objects.create(slug="app", name="App", repo_path=str(repo), jira_key="APP")
+    instance = Instance.objects.create(project=project, worktree_path=str(tmp_path), branch="feature/APP-7-a",
+                                       issue_key="APP-7", n=12, state="absent", checked_at=timezone.now())
+    row = Landing.objects.create(project=project, instance=instance, issue_key="APP-7", worktree_path=str(tmp_path),
+                                 branch="feature/APP-7-a", requested_by="s", status="failed", error="the gate")
+    monkeypatch.setattr(merge_policy, "find_instance", lambda _project, _key, _raw: instance)
+    monkeypatch.setattr(merge_policy, "merge", lambda _instance, **_kw: row)  # the queue's checks aren't this test's
+    api = client(token)
+
+    def at(doc, path):  # jq's .a.b and .a[0].b
+        for key in path.lstrip(".").split("."):
+            key, _, index = key.partition("[")
+            doc = doc[key]
+            if index:
+                doc = doc[int(index.rstrip("]"))]
+        return doc
+
+    assert [route.split()[0] for route, _ in pairs] == ["GET", "GET", "POST"]
+    for route, reads in pairs:
+        method, url = route.split()
+        url = url.replace("<id>", str(row.pk)).replace("<KEY>", "APP-7")
+        answer = (api.get(url) if method == "GET" else api.post(url, {}, format="json")).json()
+        for key in reads.removeprefix("reads ").split():
+            assert at(answer, key) is not None or key == ".error", (url, key, answer)
+        assert row.pk in (answer.get("id"), at(answer, ".landings[0].id") if "landings" in answer else None), url
 
 
 # --- the skills' markers ----------------------------------------------------------------------------------------
