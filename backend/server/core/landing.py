@@ -55,6 +55,7 @@ import time
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import entries, instance_guard, liveness, worker_proc
@@ -391,9 +392,11 @@ def note_held(landing_ids: list[int]) -> int:
     return liveness.note_held(Landing, landing_ids)
 
 
-def queue_landing(instance: Instance, *, by: str, policy: dict | None = None) -> Landing:
+def queue_landing(instance: Instance, *, by: str, policy: dict | None = None, agent=None) -> Landing:
     """A queued landing of ``instance``'s issue, or :class:`LandingRefused`. ``policy``: an agent's merge by policy,
-    what ``core.merge_policy`` checked (JSW-44), kept on the row, named in its event and in a comment on each PR."""
+    what ``core.merge_policy`` checked (JSW-44), kept on the row, named in its event and in a comment on each PR.
+    ``agent``: the agent session that asked (JSW-116, ``actors.agent_session_of``): its ``jsw wait --mine`` watches the
+    landing, and ``landing.queued``'s ``by_agent_session`` says it asked (its own queue doesn't wake it)."""
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         project = instance.project
@@ -406,8 +409,9 @@ def queue_landing(instance: Instance, *, by: str, policy: dict | None = None) ->
         ahead = list(project.landings.filter(status__in=LIVE).order_by("created").values_list("issue_key", flat=True))
         landing = Landing.objects.create(project=project, instance=instance, issue_key=instance.issue_key,
                                          worktree_path=instance.worktree_path, branch=instance.branch,
-                                         requested_by=by[:40], policy=policy or {})
-        queued = {"key": landing.issue_key, "by": by, "after": ahead}
+                                         requested_by=by[:40], policy=policy or {}, agent_session=agent)
+        queued = {"key": landing.issue_key, "by": by, "after": ahead,
+                  "by_agent_session": agent.pk if agent is not None else None}
         if policy:
             queued["policy"] = policy
         emit("landing.queued", landing, queued)
@@ -1102,4 +1106,45 @@ def landing_payload(landing: Landing | None) -> dict | None:
         "resumed_by": landing.resumed_by.values_list("pk", flat=True).first() if landing.status == "resumed" else None,
         # The landings of the project it waits for (queued only): they run first, one at a time.
         "after": after,
+        # JSW-116: its project, and the agent session that asked for it (null: a staff session's Merge).
+        "project": landing.project.slug,
+        "agent_session": ({"id": landing.agent_session_id, "label": landing.agent_session.label}
+                          if landing.agent_session_id else None),
     }
+
+
+AGENT_LANDINGS_MAX = 50
+
+
+def agent_landings(session, *, live: bool = False, after: int | None = None) -> list[dict]:
+    """The landings ``GET agent/runs/`` answers beside the runs (JSW-116, ``jsw wait --mine``): the ones ``session``
+    asked for (``Landing.agent_session``; a lead's: every lead session's, the seat, as its runs, JSW-115), and the ones
+    anybody else started (the user's Merge) on an issue it watches, an issue one of its own runs worked. ``live`` and
+    ``after`` as ``agent_runs``: queued or running, or with an event after the cursor; neither: every one, newest first.
+    A paused landing is no longer live: its end (``landing.finished``, status paused) is the event that says so."""
+    from .models import Event
+    from .setup_runs import _mine
+
+    rows = Landing.objects.select_related("project", "agent_session")
+    since = Q(pk__in=Event.objects.filter(subject_type="Landing", id__gt=after).values("subject_id")) \
+        if after is not None else None
+    if live:
+        rows = rows.filter(Q(status__in=LIVE) | since if since is not None else Q(status__in=LIVE))
+    elif since is not None:
+        rows = rows.filter(since)
+    lead = session.role == "lead"
+    asked = Q(agent_session__role="lead") if lead else Q(agent_session=session)
+    watched = set(Run.objects.filter(_mine(session)).exclude(issue_key="").values_list("project_id", "issue_key"))
+    rows = rows.filter(asked | Q(issue_key__in={key for _, key in watched}))
+    found = []
+    for row in rows.order_by("-pk"):
+        mine = row.agent_session is not None and (row.agent_session.role == "lead" if lead
+                                                  else row.agent_session_id == session.pk)
+        if not mine and (row.project_id, row.issue_key) not in watched:  # the same key in another project
+            continue
+        found.append({"id": row.pk, "issue_key": row.issue_key, "project": row.project.slug, "status": row.status,
+                      "requested_by": row.requested_by, "asked": mine, "created": row.created,
+                      "finished": row.finished, "error": row.error})
+        if len(found) >= AGENT_LANDINGS_MAX:
+            break
+    return found

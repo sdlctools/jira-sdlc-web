@@ -1102,6 +1102,10 @@ class Landing(models.Model):
                                 help_text="the paused landing this one carries on, after a conflict's resolution")
     policy = models.JSONField(default=dict, blank=True,
                               help_text="merge by policy (JSW-44): the agent that asked, the setting and what was checked")
+    agent_session = models.ForeignKey(
+        "AgentSession", on_delete=models.SET_NULL, null=True, blank=True, related_name="queued_landings",
+        help_text="the agent session that asked for it (JSW-116, as Run.agent_session): its jsw merge (a station's: "
+                  "none); null = a staff session's Merge. GET agent/runs/ (jsw wait --mine)")
 
     class Meta:
         ordering = ["project", "-created"]

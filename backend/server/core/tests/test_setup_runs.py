@@ -3,7 +3,8 @@
 A fake ``claude`` (a script on ``JSW_CLAUDE_BIN``) stands in for the CLI: it records its argv and
 stdin, prints a stream-json transcript and ends as told (``FAKE_CLAUDE`` = ``ok`` / ``hang`` /
 ``fail`` / ``not_written``; ``FAKE_RESULT``: its final message's last lines, whatever the mode; ``FAKE_SLEEP``: seconds
-it works before its result).
+it works before its result; ``FAKE_NOTICE``: a background task's notice after the result, and this reply to it
+as a second result, JSW-116).
 """
 
 import json
@@ -62,6 +63,12 @@ last = os.environ.get("FAKE_RESULT") or ("STACK DOC NOT WRITTEN: no confirmed .j
         else "Which board should the new filter go on, the analysis board or the repertoire player?" if mode == "assigner_asks"
         else "STACK DOC WRITTEN https://github.com/o/r/pull/7")
 say({"type": "result", "subtype": "success", "is_error": False, "result": "Done.\n\n" + last, "total_cost_usd": 0.42, "num_turns": 9})
+if os.environ.get("FAKE_NOTICE"):  # a background task's notice after the report: a new turn, its own result (run 258)
+    say({"type": "user", "message": {"content": [{"type": "text", "text": "<task-notification><status>failed</status>"
+         "<summary>Background command \"watch CI\" timed out</summary></task-notification>"}]}})
+    say({"type": "assistant", "message": {"content": [{"type": "text", "text": os.environ["FAKE_NOTICE"]}]}})
+    say({"type": "result", "subtype": "success", "is_error": False, "result": os.environ["FAKE_NOTICE"],
+         "total_cost_usd": 0.47, "num_turns": 10})
 '''
 
 

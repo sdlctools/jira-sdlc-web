@@ -34,6 +34,7 @@ from rest_framework.views import APIView
 
 from . import agents, lead_start, recap
 from .actors import AUTH, actor_allows, actor_name, actor_of
+from .landing import agent_landings
 from .setup_runs import agent_pending, agent_runs
 from .auth_views import CsrfErrorMixin
 from .models import AgentSession
@@ -111,8 +112,8 @@ class AgentMeView(APIView):
 
 @extend_schema_view(get=JSON)
 class AgentRunsView(APIView):
-    """The calling agent session's own runs (JSW-111; a lead's: the seat's, JSW-115): what ``jsw wait --mine``
-    watches."""
+    """The calling agent session's own runs (JSW-111; a lead's: the seat's, JSW-115), and its landings (JSW-116: the
+    ones it asked for, and the user's on an issue it watches): what ``jsw wait --mine`` watches."""
 
     authentication_classes = AUTH
 
@@ -133,8 +134,11 @@ class AgentRunsView(APIView):
         # ``runs`` (in both at worst); read the other way it would be in neither, and the watch would answer idle.
         # ``live``: what it caused that queues a run a moment later: a watch isn't idle while one is pending.
         pending = agent_pending(session) if live else None
+        cursor = int(after) if after is not None else None
         answer = {"session": {"id": session.pk, "label": session.label},
-                  "runs": agent_runs(session, live=live, after=int(after) if after is not None else None)}
+                  "runs": agent_runs(session, live=live, after=cursor),
+                  # JSW-116: the landings it asked for, and the user's on the issues it watches (core.landing)
+                  "landings": agent_landings(session, live=live, after=cursor)}
         if live:
             answer["pending"] = pending
         return Response(answer)

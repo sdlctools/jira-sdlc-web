@@ -56,6 +56,80 @@ def test_the_executor_runs_in_the_issues_worktree_and_reads_back_what_it_did(
         "run.queued", "run.started", "run.finished"]
 
 
+RUN_258_REPORT = ("JSW-60: the run report\n"
+                  "PRs: https://github.com/sdlctools/jira-sdlc-tools/pull/319 (merges first), "
+                  "https://github.com/sdlctools/jira-sdlc-web/pull/66\n"
+                  "Status: In Review\n"
+                  "QA: none, because nothing a browser shows changed\n"
+                  "Found outside this issue: None")
+# The reply names one of the PRs (review run 582): a PR link alone must not make it the report.
+RUN_258_REPLY = ("The CI watcher hit its time limit; CI is still running on "
+                 "https://github.com/sdlctools/jira-sdlc-web/pull/66. Nothing else to do here.")
+
+
+@pytest.mark.django_db
+def test_a_notice_after_the_report_keeps_the_report_its_prs_and_its_qa_line(
+        project, instance, fake_claude, monkeypatch, synced):  # noqa: F811
+    """JSW-116, run 258's shape: the executor wrote its report, then a background CI watcher it had started hit its
+    time limit; Claude Code delivered the notice as a new turn, and the stream's last result is the two-line reply. The
+    run keeps the report, its PRs and its QA line; its status and cost are the last result's."""
+    monkeypatch.setenv("FAKE_CLAUDE", "executor")
+    monkeypatch.setenv("FAKE_RESULT", RUN_258_REPORT)
+    monkeypatch.setenv("FAKE_NOTICE", RUN_258_REPLY)
+    run = queue_executor(instance, by="s")
+    assert run_setup(run.pk)["status"] == "done"
+    run.refresh_from_db()
+    assert run.report.endswith(RUN_258_REPORT) and RUN_258_REPLY not in run.report
+    assert [(pr["slug"], pr["number"]) for pr in run.prs] == [("sdlctools/jira-sdlc-tools", 319),
+                                                              ("sdlctools/jira-sdlc-web", 66)]
+    assert run.pr_url == "https://github.com/sdlctools/jira-sdlc-web/pull/66"
+    assert run.qa["state"] == "none"  # its QA line, read by qa.executor_ended from the report
+    assert run.cost_usd == 0.47  # the stream's last result: the run's whole cost
+
+
+@pytest.mark.django_db
+def test_a_late_result_without_a_report_never_replaces_one_and_a_later_report_wins():
+    """JSW-116: ``report_result`` per kind: the last result that carries what the app reads off it; with none, the
+    last result, as before."""
+    from core.setup_runs import report_result
+
+    def results(*texts):
+        return [{"type": "result", "result": t} for t in texts]
+
+    def picked(kind, *texts, note=""):
+        return report_result(Run(kind=kind, note=note), results(*texts))["result"]
+
+    reply = "The watcher ended. Nothing else to do."
+    assert picked("executor", "PR: https://github.com/o/r/pull/9", reply) == "PR: https://github.com/o/r/pull/9"
+    assert picked("executor", "done\nQA: owed, because out of time", reply).startswith("done")
+    # A second report after the first (a revision in the same stream): the later one.
+    assert picked("executor", "PR: https://github.com/o/r/pull/9", "PR: https://github.com/o/r/pull/10", reply) \
+        == "PR: https://github.com/o/r/pull/10"
+    assert picked("executor", "nothing yet", reply) == reply  # none carries one: the last, as before
+    # A late reply that names a PR (review run 582) never replaces a report with its own line; with none, it's a PR
+    # link against a PR link, and the later wins.
+    report = "PRs: https://github.com/o/r/pull/9, https://github.com/o/s/pull/4\nQA: none, because backend only"
+    late = "CI is still running on https://github.com/o/r/pull/9."
+    assert picked("executor", report, late) == report
+    assert picked("executor", report, late, "nothing else") == report
+    assert picked("executor", "PR: https://github.com/o/r/pull/9", late) == late
+    verdict = "CHANGES REQUESTED — the parser\nhttps://github.com/o/r/pull/9 and https://github.com/o/s/pull/4"
+    assert picked("reviewer", verdict, late) == verdict
+    assert picked("reviewer", "## APPROVED — all pass", late, reply) == "## APPROVED — all pass"
+    assert picked("reviewer", "Reviewed https://github.com/o/r/pull/9", reply) == "Reviewed https://github.com/o/r/pull/9"
+    assert picked("qa", "QA PASSED 3/3", reply) == "QA PASSED 3/3"
+    assert picked("reviewer", "APPROVED — every dimension passes", reply) == "APPROVED — every dimension passes"
+    assert picked("assigner", "Assignment report\nIssue: APP-12", reply).startswith("Assignment report")
+    assert picked("survey", "STACK DOC WRITTEN https://github.com/o/r/pull/7", reply).startswith("STACK DOC")
+    from core.resolutions import MODE_LINE
+
+    assert picked("executor", "CONFLICT NOT RESOLVED: the schema moved", reply, note=f"{MODE_LINE}\nresolve") \
+        == "CONFLICT NOT RESOLVED: the schema moved"
+    # A handover's brief has no mark of its own: its last result, as before.
+    assert picked("handover", "the brief", reply) == reply
+    assert report_result(Run(kind="executor"), []) is None
+
+
 @pytest.mark.django_db
 def test_one_executor_run_per_worktree_beside_the_setup_steps(project, instance, tmp_path):  # noqa: F811
     first = queue_executor(instance, by="s")

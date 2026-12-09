@@ -436,7 +436,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         if (refused := actor_allows(request, "land", instance.issue_key)) is not None:
             return refused
         try:
-            landing = queue_landing(instance, by=actor_name(request))
+            landing = queue_landing(instance, by=actor_name(request), agent=agent_session_of(request))
         except LandingRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(landing_payload(landing), status=201)
@@ -499,10 +499,24 @@ class IssueMergeView(CsrfErrorMixin, APIView):
             return Response({"error": f"nothing here names {key}"}, status=404)
         try:
             instance = merge_policy.find_instance(project, key, raw)
-            queued = merge_policy.merge(instance, by=actor_name(request), agent=actor_of(request).agent)
+            queued = merge_policy.merge(instance, by=actor_name(request), agent=actor_of(request).agent,
+                                        session=agent_session_of(request))
         except merge_policy.MergeRefused as exc:
             return Response({"error": str(exc)}, status=exc.status)
         return Response(landing_payload(queued), status=201)
+
+
+class LandingDetailView(APIView):
+    """``GET landings/<id>/`` (JSW-116): one landing, as its tab shows it (``landing_payload``), with its project and
+    the agent session that asked for it: what ``jsw wait --landing`` reads."""
+
+    authentication_classes = AUTH
+
+    def get(self, request, landing_id):
+        landing = Landing.objects.select_related("project", "agent_session").filter(pk=landing_id).first()
+        if landing is None:
+            return Response({"error": f"no landing {landing_id}"}, status=404)
+        return Response(landing_payload(landing))
 
 
 class IssueWorkView(APIView):
