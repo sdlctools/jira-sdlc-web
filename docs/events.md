@@ -159,13 +159,13 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | `instances.refresh_lost` | Project | `asked` (when it was asked for), `error` (why): the refresh asked for never ran, so the liveness sweep dropped it (the queued rows' rule, JSW-68); a new one may be asked for |
 | `instance.state` | Instance | `key`, `n`, `from`, `to` (its state before and after: `running`, `stopped`, …; `from` null for a new row) |
 | `instance.gone` | Instance | `key`, `n`, `path`; `wiped_by` when a wipe retired it |
-| `instance.merged_outside` | Instance | `key`, `reason` (the gate's): the gate started reading `merged` and no landing of the app merged it, by hand on GitHub or a session's own `gh` (JSW-44) |
+| `instance.merged_outside` | Instance | `key`, `reason` (the machine's): the story machine (`repos.sh next`; `repos.sh gate` before JSW-93) started reading `merged` and no landing of the app merged it, by hand on GitHub or a session's own `gh` (JSW-44) |
 | `instance_op.queued` | InstanceOp | `action` (`start` / `stop` / `teardown` / `wipe`), `key`, `n`, `by` |
 | `instance_op.started` | InstanceOp | `action` |
 | `instance_op.finished` | InstanceOp | `action`, `status`, `error`; `left` (what a wipe left behind); `lost: true` when liveness finished it, `copied: true` from a copied database |
 | `landing.queued` | Landing | `key`, `by`, `by_agent_session` (the agent session that asked, JSW-116: its own `jsw wait --mine` doesn't wake on it; null for a staff session's Merge); `after` (the landings ahead of it) or `resumes` (the paused landing it carries on); `policy` for an agent's merge by policy (JSW-44): `by`, `policy` (`approved-green` / `approved`), `grant`, `from` (`project` / `issue`), `review_run`, `phase`, `prs` (`slug`, `number`, `base`, `head`), `heads` (the short shas the summary names), `checks_green`, `qa`, `summary` (what its PR comments say) |
 | `landing.started` | Landing | `key` |
-| `landing.step` | Landing | `key`, `step` (`merge`, `review`, `gate`, `tip`, `conflicts`, `paused`; `comment`, a merge by policy's record on the PR; `ci`, its landing PR's checks under "approved and green", JSW-60), `ok` |
+| `landing.step` | Landing | `key`, `step` (`merge`, `review`, `gate` (an old landing's: none since JSW-92), `tip`, `conflicts`, `paused`; `comment`, a merge by policy's record on the PR; `ci`, its landing PR's checks under "approved and green", JSW-60), `ok` |
 | `landing.finished` | Landing | `key`, `status`, `error`, `merged` (the PRs it merged); `lost: true` when liveness finished it |
 | `landing.cancelled` | Landing | `key`, `by`; `resolution` when a merge by policy paused on a conflict isn't carried on (`by` is `resolution`) |
 | `story.read` | Story | JSW-92: a read of `repos.sh story` (the story machine) moved what it shows: `key` (the story), `state` (layer 2: `planned` / `collecting` / `refresh` / `qa` / `failed` / `stopped` / `unknown`, then its branch's layer-1 state), `action`, `who`, `branch`, `features` (`{key: state}`), `exit`, `error` (why the read gave no answer, `""` when it did), `by` (what read it: `sync`, a step's asker, `run N`, `landing N`) |

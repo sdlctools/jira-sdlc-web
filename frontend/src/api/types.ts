@@ -115,11 +115,11 @@ export type Instance = {
   landing_refusal: string;
   /** The landed base tips its branch doesn't contain: it is behind (JSW-21). */
   behind: BehindTip[];
-  /** `repos.sh gate`'s last answer in its worktree (JSW-25), kept where the gate is read (the merge check, a landing);
-   * null when never read. `merged`: it read merged since the worktree's latest run, so its PRs landed (by the app or
-   * by hand on GitHub) and Merge isn't offered. */
-  gate: InstanceGate | null;
-  /** Merge conflicts (JSW-32), as `repos.sh conflicts` and the gate last read them. */
+  /** The story machine's last answer for its issue (`repos.sh next`, kept per issue; JSW-93: it replaced the deleted
+   * `repos.sh gate`'s `gate`); null when never read. `merged`: it read merged since the worktree's latest run, so its
+   * PRs landed (by the app or by hand on GitHub) and Merge isn't offered. */
+  machine: InstanceMachine | null;
+  /** Merge conflicts (JSW-32), as `repos.sh conflicts` and the machine last read them. */
   merge: MergeConflicts;
   created: string;
   /** Wiped or gone (JSW-26): when, and who asked for the wipe ("" when gone). */
@@ -132,25 +132,30 @@ export type Instance = {
   read_only: string;
 };
 
-export type InstanceGate = {
-  phase: string;
+export type InstanceMachine = {
+  /** As last read, `unknown` included (repos-next.txt's states). */
+  state: string;
+  /** The last state read completely: an unknown read never replaces it. */
+  known: string;
   reason: string;
-  read_at: string;
+  read_at: string | null;
+  /** Why the latest read failed ("" = it didn't): the answer is the one before. */
+  error: string;
   merged: boolean;
   /** JSW-44: when the app found it merged with no landing of its own behind it (by hand on GitHub); null otherwise. */
   outside_at?: string | null;
 };
 
 /**
- * Merge conflicts (JSW-32). `paused`: nothing reviews, lands or merges the issue: `repos.sh gate` reads `conflict`
- * (`conflict`, the question is open), or a resolution of it is under way or wasn't approved (JSW-33); `reason` is the
- * gate's, or then that blocking reason (server English). `base`: the repos whose branch conflicts with its base, and the
+ * Merge conflicts (JSW-32). `paused`: nothing reviews, lands or merges the issue: the story machine (`repos.sh next`)
+ * reads `conflict` (`conflict`, the question is open), or a resolution of it is under way (JSW-33); `reason` is the
+ * machine's, or then that blocking reason (server English). `base`: the repos whose branch conflicts with its base, and the
  * files. `pairs`: another live issue's branch this one conflicts with (by its key): a warning, never a pause.
  * `error`/`errors`: what couldn't be read (unknown, not none).
  */
 export type MergeConflicts = {
   paused: boolean;
-  /** The gate reads `conflict` now: the card asks how to resolve it (JSW-33). */
+  /** The machine reads `conflict` now: the card asks how to resolve it (JSW-33). */
   conflict: boolean;
   reason: string;
   /** `"<repo>:<path>"` (repo `.` = the root): files a human must resolve, grant or not; only while `conflict`. */
@@ -207,8 +212,8 @@ export type GrantsPayload = {
 
 /**
  * **A way out of a merge-conflict pause** (JSW-33): the agent's (the executor in resolve mode) or a hand-made merge,
- * then its resolution review (a reviewer run). `resolving` and `reviewing` keep the issue paused; `failed` does too once
- * the gate no longer reads conflict (review it again); `approved` lets the flow carry on.
+ * then its resolution review (a reviewer run). `resolving` and `reviewing` keep the issue paused; `failed` records the attempt
+ * once the machine no longer reads conflict (review it again); `approved` lets the flow carry on.
  */
 export type Resolution = {
   id: number;
@@ -571,6 +576,7 @@ export type ActiveIssues = { rows: ActiveIssue[]; live: boolean; live_runs?: num
 /** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
 export type BehindTip = { repo: string; base: string; key: string; sha: string };
 
+/** A landing's step; `gate` is only an old landing's, kept as it was recorded (repos.sh gate is gone since JSW-93). */
 export type LandingStep = { step: "gate" | "merge" | "review" | "tip" | "conflicts" | "paused" | "resume"; ok: boolean; detail: string; at: string };
 
 /** Merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21). */
@@ -620,11 +626,11 @@ export type MergeCheckPr = {
   merge_state?: string;
 };
 
-/** What the manager's gate will check before a merge (JSW-21): shown, never enforced here. */
+/** What the merge will check before a merge (JSW-21): shown, never enforced here. */
 export type MergeCheck = {
   refusal: string;
   review: SetupRun | null;
-  /** `repos.sh gate`'s phase and reason. */
+  /** The story machine's state and reason (`repos.sh next`, read now). */
   phase: string;
   reason: string;
   prs: MergeCheckPr[];

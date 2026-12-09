@@ -11,7 +11,7 @@ from core import liveness, timeline
 from core.events import emit
 from core.liveness import COPIED_LIVE
 from core.models import (BacklogItem, BacklogRequest, Instance, JiraIssue, JiraStatusChange, Landing, Project,
-                         Resolution, Run, RunAsk)
+                         MachineAnswer, Resolution, Run, RunAsk)
 
 T0 = timezone.now() - timedelta(days=1)
 
@@ -177,7 +177,9 @@ def test_interruptions_a_pause_its_resolution_and_the_wipe_are_recorded_steps(pr
     Instance.objects.create(project=project, worktree_path="/w/APP-5", issue_key="APP-5", n=4, state="wiped",
                             checked_at=now, retired_at=now, retired_by="admin")
     Instance.objects.create(project=project, worktree_path="/w/APP-5", issue_key="APP-5", n=5, state="running",
-                            checked_at=now, gate_phase="conflict", gate_reason="conflicts in web: a.py", gate_read_at=now)
+                            checked_at=now)
+    MachineAnswer.objects.create(project=project, issue_key="APP-5", kind="single", state="conflict", known="conflict",
+                                 known_reason="conflicts in web: a.py", read_at=now)  # the pause is the machine's
 
     results = _get("/api/v1/issues/APP-5/timeline/?order=oldest").json()["results"]
 

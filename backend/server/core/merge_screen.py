@@ -3,8 +3,8 @@
 
 JSW-32's pause asks a question (JSW-33's card): let the agent resolve it, or **resolve it myself**. This module is the
 second answer. The user resolves each conflicted file on a screen that shows git's three stages (base, ours, theirs)
-and an editable result. The app commits the merge in the issue's worktree and pushes it, then reads the gate again.
-Once the gate stops reading ``conflict``, B's flow takes over: the resolution review runs, then the step that was
+and an editable result. The app commits the merge in the issue's worktree and pushes it, then reads the story machine
+(``repos.sh next``) again. Once it stops reading ``conflict``, B's flow takes over: the resolution review runs, then the step that was
 waiting resumes (``core.resolutions``). The app never un-pauses on its own reading of the merge.
 
 A screen session is a ``Resolution`` (``by=hand``, ``screen`` set) that stays ``resolving`` until it is saved or
@@ -15,7 +15,7 @@ abandoned. Meanwhile no run, landing, wipe or agent resolution starts in the wor
 | -- | -- | -- |
 | **open** (``open_screen``) | the merge, the executor's way: ``repos.sh sync`` for members (it commits the clean ones and stops at the first conflict), ``git merge --no-ff --no-commit origin/<base>`` in the root; only in the repos the conflict rows name. Refused with uncommitted changes, or commits on the branch not pushed yet (the save would push them) | ``screen.heads``: each conflicting repo's and every member's HEAD before, to abandon to (Merge again: the pushed heads); ``screen.repos``: each repo's base and conflicted files |
 | **a file** (``read_file``, ``write_file``) | ``git ls-files -u`` and ``git cat-file`` read the stages (``:1:`` base, ``:2:`` ours, ``:3:`` theirs); the result is written to the file and staged (``git add``). A binary file, a member pointer, a symlink, a file deleted on one side or one too large is refused: the screen says so and gives the command per choice that resolves it in the worktree (``commands``); so is a write into a repo whose merge is committed (its files read only) | |
-| **save** (``save``) | each repo mid-merge is committed once nothing in it is unmerged, then ``repos.sh sync`` again while a member conflicted (the next member may conflict: the screen shows it), then ``repos.sh push`` (members first, the root last), then the gate | ``screen.pushed``; the gate's lift (``resolutions.gate_moved``, or ``lift_pushed`` when it lifted mid-merge) moves it to ``reviewing`` |
+| **save** (``save``) | each repo mid-merge is committed once nothing in it is unmerged, then ``repos.sh sync`` again while a member conflicted (the next member may conflict: the screen shows it), then ``repos.sh push`` (members first, the root last), then ``repos.sh next`` | ``screen.pushed``; the machine's lift (``resolutions.lifted``, or ``lift_pushed`` when it lifted mid-merge) moves it to ``reviewing`` |
 | **abandon** (``abandon``) | ``git merge --abort`` in each repo mid-merge, and the commits the session made and didn't push are reset (``git reset --keep`` to ``screen.heads``), except in a repo whose HEAD a fetch finds on ``origin/<branch>`` (a push that stopped after the members): kept, and named in the error | ``abandoned`` |
 
 The merge commit is an ordinary merge of ``origin/<base>`` whose parents conflict, which ``repos.sh resolutions``
@@ -38,7 +38,7 @@ from django.utils import timezone
 
 from . import instance_guard
 from .events import emit
-from .landing import LIVE, _run, _said, machine_conflict, submodule_paths
+from .landing import LIVE, _run, _said, conflict_sensitive, machine_conflict, submodule_paths
 from .models import Instance, Resolution
 
 GIT_TIMEOUT_S = 60
@@ -378,7 +378,7 @@ def _unpushed(path: str, branch: str) -> int:
 
 def open_screen(instance: Instance, *, by: str, again: bool = False) -> dict:
     """Open the screen on ``instance``'s pause: a new session that starts the merge, or the open one (its merges
-    carried on). ``again``: after a push the gate still read ``conflict`` (the base moved again): merge it once more."""
+    carried on). ``again``: after a push the machine still read ``conflict`` (the base moved again): merge it once more."""
     _check(instance)
     with _locked(instance):
         res = session(instance)
@@ -405,7 +405,7 @@ def open_screen(instance: Instance, *, by: str, again: bool = False) -> dict:
                 res = Resolution.objects.create(
                     project=locked.project, instance=locked, issue_key=locked.issue_key,
                     worktree_path=locked.worktree_path, status="resolving", by="hand", started_by=by[:40],
-                    conflict=locked.gate_reason[:500], sensitive=list(locked.gate_sensitive or []),
+                    conflict=machine_conflict(locked)[:500], sensitive=conflict_sensitive(locked),
                     screen={"heads": heads, "repos": {}, "synced": False, "pushed": ""})
                 emit("resolution.started", res, {"key": res.issue_key, "by": by, "screen": True})
         screen = dict(res.screen or {})
@@ -550,8 +550,8 @@ def _commit_with_message(path: str, message: str) -> tuple[int | None, str, str]
 
 
 def save(instance: Instance, *, by: str) -> dict:
-    """Commit each resolved merge, merge the next member while one conflicts, then push and read the gate. Once the
-    gate stops reading ``conflict``, its resolution review runs (``resolutions.gate_moved``)."""
+    """Commit each resolved merge, merge the next member while one conflicts, then push and read the machine
+    (``repos.sh next``). Once it stops reading ``conflict``, its resolution review runs (``resolutions.lifted``)."""
     from django.conf import settings
 
     from .conflicts import check_instance, live_instances
@@ -587,15 +587,15 @@ def save(instance: Instance, *, by: str) -> dict:
             _save_screen(res, screen, "")
             emit("resolution.pushed", res, {"key": res.issue_key, "by": by,
                                             "commits": {r: e.get("committed") for r, e in repos.items() if e.get("committed")}})
-    # The gate decides the pause, never this module: its lift moves the session to its review (gate_moved).
-    found = check_instance(instance, [o for o in live_instances(instance.project) if o.pk != instance.pk], gate=True)
-    if not found.get("gate_error"):
+    # The machine decides the pause, never this module: its lift moves the session to its review (resolutions.lifted).
+    found = check_instance(instance, [o for o in live_instances(instance.project) if o.pk != instance.pk], read=True)
+    if not found.get("machine_error"):
         lift_pushed(instance)
     instance.refresh_from_db()
     res.refresh_from_db()
-    if found.get("gate_error"):
+    if found.get("machine_error"):
         Resolution.objects.filter(pk=res.pk, status="resolving").update(
-            error=f"pushed, but the gate couldn't be read: {found['gate_error']}. Refresh reads it again"[:2000])
+            error=f"pushed, but the machine couldn't be read: {found['machine_error']}. Refresh reads it again"[:2000])
     elif (still := machine_conflict(instance)) and res.status == "resolving":
         Resolution.objects.filter(pk=res.pk).update(
             error=f"pushed, but the machine still reads conflict: {still}. Merge the base again"[:2000])
@@ -603,20 +603,22 @@ def save(instance: Instance, *, by: str) -> dict:
 
 
 def lift_pushed(instance: Instance) -> None:
-    """After a gate read: a pushed session whose gate no longer reads ``conflict`` is the hand resolution, so its
-    review runs (``resolutions._lifted``). ``gate_moved`` does that only on a change of phase, and the gate may have
-    lifted while the session was still mid-merge (a sync or a Refresh read it then, and ``_lifted`` left the session
-    to its save): the save's own read, or Read the gate again, is then ``review`` → ``review``. Still the gate's own
-    answer, never the app's reading of the merge."""
-    from .resolutions import LIFTS, _lifted
+    """After a machine read: a pushed session the machine no longer reads ``conflict`` for is the hand resolution, so
+    its review runs (``resolutions.lifted``). ``machine.read_next`` does that only when ``known`` moves, and the
+    machine may have lifted while the session was still mid-merge (a sync or a Refresh read it then, and ``lifted``
+    left the session to its save): the save's own read, or Read again, then moves nothing. Still the machine's own
+    answer (``MachineAnswer.known``), never the app's reading of the merge."""
+    from .machine import LIFTS, answer_of
+    from .resolutions import lifted
 
     instance.refresh_from_db()
     res = session(instance)
-    if res is None or not (res.screen or {}).get("pushed") or instance.gate_phase not in LIFTS:
+    answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
+    if res is None or not (res.screen or {}).get("pushed") or answer is None or answer.known not in LIFTS:
         return
     if any(mid_merge(path) for path in repo_dirs(instance, res)):
         return
-    _lifted(instance.pk, res.conflict or instance.gate_reason)
+    lifted(instance.pk, res.conflict or answer.known_reason)
 
 
 def _on_origin(path: str, branch: str) -> tuple[bool, str]:

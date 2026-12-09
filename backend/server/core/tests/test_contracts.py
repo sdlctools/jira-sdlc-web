@@ -88,10 +88,6 @@ def ran(case: Case):
 
 # --- what each case reads as: one entry per case of every contract ----------------------------------------------
 
-GATE = {"none": "none", "review": "review", "review-root-open": "review", "land": "land",
-        "review-landing": "review-landing", "merged": "merged",
-        "stop": "stop", "stop-unknown-prs": "stop", "conflict": "conflict", "conflict-sensitive": "conflict",
-        "stop-unknown-conflicts": "stop"}
 # repos.sh land (JSW-88): the lander's result, or (check-*) land --check's verdict.
 LAND = {"landed": ("result", "landed"), "relanded": ("result", "landed"), "nothing": ("result", "nothing"),
         "single": ("result", "nothing"), "refused": ("result", "refused"), "unknown": ("result", "unknown"),
@@ -138,18 +134,6 @@ STATUSCHECK_ASK = {"ask-missing": "WARN", "ask-present": "OK", "ask-unreadable":
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
 GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "review-status", "api-error"}
-# repos-plan (JSW-72): the story's state, then each feature's, in the order plan prints them; error= cases by exit code.
-PLAN = {
-    "no-branch": ("collecting", [("XX-41", "ready"), ("XX-42", "blocked"), ("XX-43", "ready"), ("XX-44", "blocked")]),
-    "collecting": ("collecting", [("XX-41", "merged"), ("XX-42", "ready"), ("XX-43", "approved"), ("XX-44", "blocked")]),
-    "unknown": ("collecting", [("XX-41", "merged"), ("XX-42", "ready"), ("XX-43", "unknown"), ("XX-44", "blocked")]),
-    "qa": ("qa", [("XX-41", "merged"), ("XX-42", "merged"), ("XX-43", "merged"), ("XX-44", "merged")]),
-    "landing": ("landing", [("XX-41", "merged"), ("XX-42", "merged"), ("XX-43", "merged"), ("XX-44", "merged")]),
-    "merged": ("merged", [("XX-41", "merged"), ("XX-42", "merged"), ("XX-43", "merged"), ("XX-44", "merged")]),
-    "cycle": ("collecting", [("XX-51", "blocked"), ("XX-52", "blocked")]),
-    "members-land": ("collecting", [("XX-61", "approved"), ("XX-62", "blocked")]),
-    "feature": ("error", 1), "jira-error": ("error", 4),
-}
 LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
@@ -196,8 +180,8 @@ STORY = {
     "not-a-story": ("error", 1),
 }
 EXPECTED = {
-    "repos-gate": set(GATE), "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
-    "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS, "repos-plan": set(PLAN),
+    "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
+    "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
     "repos-next": set(NEXT), "repos-story": set(STORY),
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
@@ -206,7 +190,8 @@ EXPECTED = {
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
-    "reviewer-verdict": {"note-resolution-review", "note-qa-report", "verdict-line"},
+    "reviewer-note": {"note-resolution-review", "note-qa-report"},
+    "reviewer-report": {"report-heading", "near-miss-no-title", "near-miss-in-a-sentence"},
     "record-review": {"approved", "changes-requested", "headless", "kept-over-refresh", "not-the-bot",
                       "state-disagrees", "unknown-version"},
     "record-land": {"landed", "one-member", "not-the-bot", "failure-state"},
@@ -249,24 +234,6 @@ def test_planned_contracts_are_not_read_yet():
 
 
 # --- the scripts ------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("name", GATE)
-def test_repos_gate(name, monkeypatch):
-    case = cases("repos-gate")[name]
-    gate = landing.parse_gate(case.stdout)
-    assert gate["phase"] == GATE[name]
-    assert [r["repo"] for r in gate["rows"]] == [".", "app", "server"]
-    if name == "conflict-sensitive":
-        assert gate["sensitive"] == ["app:.github/workflows/ci.yml"]
-    if name == "conflict":
-        assert gate["sensitive"] == []
-    assert gate.get("unknown", "") == {"stop-unknown-prs": "prs", "stop-unknown-conflicts": "conflicts"}.get(name, "")
-    if name == "review":
-        assert gate["rows"][1] == {"repo": "app", "slug": "acme/app", "number": 11, "state": "OPEN",
-                                   "base": "development", "url": "https://github.com/acme/app/pull/11"}
-    monkeypatch.setattr(landing, "_run", ran(case))
-    assert landing.read_gate("/nowhere", "feature/XX-5-land")["phase"] == GATE[name]
 
 
 @pytest.mark.parametrize("name", CONFLICTS)
@@ -369,15 +336,6 @@ def test_repos_story(name):
     if name == "qa-cut":  # review run 571: no worktree yet, the script's cut (the app runs advance on it)
         assert (got["action"], got["who"]) == ("cut", "script")
         assert stories.script_due(got) == "XX-60 cut" and not stories.needs_worktree(got)
-
-
-def test_repos_plan_is_no_longer_read():
-    """JSW-92: the app reads a story through ``repos.sh story`` and each issue through ``next``; ``plan`` stays the
-    plugin's until step 6 deletes it, read by nothing here (``core.stories`` has no parser for it any more)."""
-    header, found = load("repos-plan")
-    assert header["parser"][0].startswith("none")
-    assert not hasattr(stories, "parse_plan")
-    assert set(found) == set(PLAN)
 
 
 @pytest.mark.parametrize("name", LINKS)
@@ -826,19 +784,24 @@ def test_resolve_markers(name):
     assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
 
 
-@pytest.mark.parametrize("name", sorted(EXPECTED["reviewer-verdict"]))
-def test_reviewer_verdict(name):
-    case = cases("reviewer-verdict")[name]
+@pytest.mark.parametrize("name", sorted(EXPECTED["reviewer-note"]))
+def test_reviewer_note(name):
+    case = cases("reviewer-note")[name]
     if name == "note-resolution-review":
-        assert case.lines[0] == resolutions.REVIEW_LINE
-        return
-    if name == "note-qa-report":
+        assert case.attrs["reads"] == "resolution-review" and case.lines[0] == resolutions.REVIEW_LINE
+    else:
+        assert case.attrs["reads"] == "qa-report"
         assert case.lines[0].startswith("qa-report=/") and case.lines[0].endswith(f"/{qa.REPORT}")
-        return
-    # The verdict line (JSW-87): still written by the skill, read by nothing here; the verdict is the record.
-    assert case.attrs["reads"] == "-" and case.lines[0].startswith("APPROVED — ")
-    assert case.lines[0] != resolutions.REVIEW_LINE and not case.lines[0].startswith("qa-report=")
-    assert not hasattr(setup_runs, "review_verdict") and not hasattr(setup_runs, "VERDICT_RE")
+    # The verdict is the jsw/review record (JSW-87), and its report's verdict line is gone (JSW-93): nothing reads it.
+    assert not hasattr(setup_runs, "review_verdict") and not hasattr(setup_runs, "VERDICT_LINE_RE")
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["reviewer-report"]))
+def test_reviewer_report(name):
+    """The reviewer's report's own line (JSW-93): what tells its report from a later reply (``report_rank``)."""
+    case = cases("reviewer-report")[name]
+    text = "\n".join(case.lines)
+    assert bool(setup_runs.REVIEW_STATUS_RE.search(text)) == (case.attrs["reads"] == "report")
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED["record-review"]))

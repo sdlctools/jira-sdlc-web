@@ -58,7 +58,7 @@ const INSTANCE: IssueInstance = {
   id: 4, kind: "issue", worktree_path: "/w/worktree-JSW-20", branch: "feature/JSW-20-profiles", issue_key: "JSW-20", n: 58,
   state: "running", owner: "/w/worktree-JSW-20", home: "/h/i58", status_exit: 0, status_text: "api answers", conflicts: [], urls: {},
   checked_at: "2026-11-29T08:00:00Z", last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null,
-  last_review: null, issue: { status: "In Review", done: false }, last_landing: null, landing_refusal: "", behind: [], gate: null,
+  last_review: null, issue: { status: "In Review", done: false }, last_landing: null, landing_refusal: "", behind: [], machine: null,
   created: "2026-11-29T07:00:00Z", retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE,
 };
 

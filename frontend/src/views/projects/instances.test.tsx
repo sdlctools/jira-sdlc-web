@@ -73,7 +73,7 @@ const instance = (over: Partial<Instance>): Instance => ({
   state: "running", owner: "/w/worktree-CTA-1", home: "/h/.local/state/cta/i47", status_exit: 0,
   status_text: "web  running on http://127.0.0.1:20460/", conflicts: [], urls: {}, checked_at: "2026-11-26T08:00:00Z",
   last_op: null, refusals: { start: "", stop: "", teardown: "", wipe: "" }, last_run: null, last_review: null, issue: null,
-  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], gate: null, created: "2026-11-26T07:00:00Z",
+  last_landing: null, landing_refusal: "the reviewer hasn't run in this worktree", behind: [], machine: null, created: "2026-11-26T07:00:00Z",
   retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE, ...over,
 });
 
@@ -566,7 +566,7 @@ describe("the Instances tab", () => {
     };
     const withRow = (over: Partial<Instance>) => ({ ...INSTANCES, instances: [instance(over), ...INSTANCES.instances.slice(1)] });
 
-    it("shows what the gate will check before a merge, and queues the landing once confirmed", async () => {
+    it("shows what the merge will check before a merge, and queues the landing once confirmed", async () => {
       setUp(true, withRow({ last_review: approved, landing_refusal: "" }));
       vi.mocked(workspace.getMergeCheck).mockResolvedValue(CHECK);
       vi.mocked(workspace.requestLanding).mockResolvedValue(landing({}));
@@ -587,22 +587,22 @@ describe("the Instances tab", () => {
       expect(workspace.requestLanding).toHaveBeenCalledWith("cta", 1);
     });
 
-    it("doesn't offer Merge on an issue merged by hand, once the check's gate reads merged (JSW-25)", async () => {
-      const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-27T16:00:00Z", merged: true };
-      // The row as the server gives it before the gate was read: approved, Merge offered.
+    it("doesn't offer Merge on an issue merged by hand, once the check's machine read says merged (JSW-25)", async () => {
+      const machine = { state: "merged", known: "merged", reason: "PR merged", read_at: "2026-11-27T16:00:00Z", error: "", merged: true };
+      // The row as the server gives it before the machine read merged: approved, Merge offered.
       setUp(true, withRow({ last_review: approved, landing_refusal: "" }));
       vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
       vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "merged", reason: "PR merged", prs: [],
-        refusal: "already merged: repos.sh gate reads merged (PR merged)" });
+        refusal: "already merged: repos.sh next reads merged (PR merged)" });
       renderApp("/projects/cta/instances");
       const summary = await screen.findByTestId("instance-CTA-1-summary");
       // Once the check reads merged, the server kept it on the instance: the tab reads again and Merge goes.
-      vi.mocked(workspace.getInstances).mockResolvedValue(withRow({ last_review: approved, gate,
-        landing_refusal: "already merged: repos.sh gate reads merged (PR merged)" }));
+      vi.mocked(workspace.getInstances).mockResolvedValue(withRow({ last_review: approved, machine,
+        landing_refusal: "already merged: repos.sh next reads merged (PR merged)" }));
       await userEvent.click(summary);
-      const merged = await screen.findByTestId("instance-CTA-1-merge-merged-by-gate");
+      const merged = await screen.findByTestId("instance-CTA-1-merge-merged-by-machine");
       expect(merged).toHaveTextContent("Merged");
-      expect(merged).toHaveTextContent("Its pull requests are merged (repos.sh gate, read");
+      expect(merged).toHaveTextContent("Its pull requests are merged (repos.sh next, read");
       expect(merged).toHaveTextContent("PR merged");
       expect(screen.queryByRole("button", { name: "Merge…" })).not.toBeInTheDocument();
       expect(screen.queryByTestId("instance-CTA-1-merge-not-approved")).not.toBeInTheDocument();
@@ -655,21 +655,21 @@ describe("the Instances tab", () => {
       expect(setupApi.requestExecutorRun).toHaveBeenCalledWith("cta", 1, REFRESH_NOTE);
     });
 
-    it("says nothing of being behind once the issue is merged: by hand (the gate) or by its landing (JSW-27)", async () => {
+    it("says nothing of being behind once the issue is merged: by hand (the machine) or by its landing (JSW-27)", async () => {
       const tip = { repo: ".", base: "development", key: "CTA-9", sha: "abcdef0123456789abcdef0123456789abcdef01" };
-      const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", merged: true };
-      setUp(true, withRow({ behind: [tip], last_review: approved, gate }));
+      const machine = { state: "merged", known: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", error: "", merged: true };
+      setUp(true, withRow({ behind: [tip], last_review: approved, machine }));
       renderApp("/projects/cta/instances");
       await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
-      expect(await screen.findByTestId("instance-CTA-1-merge-merged-by-gate")).toBeInTheDocument();
+      expect(await screen.findByTestId("instance-CTA-1-merge-merged-by-machine")).toBeInTheDocument();
       expect(screen.queryByTestId("instance-CTA-1-merge-behind")).toBeNull();
       expect(screen.queryByRole("button", { name: "Refresh it with an executor run" })).toBeNull();
     });
 
     it("raises the card when its PRs were merged outside the app (JSW-44)", async () => {
-      const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", merged: true,
+      const machine = { state: "merged", known: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", error: "", merged: true,
         outside_at: "2026-11-26T09:00:00Z" };
-      setUp(true, withRow({ last_review: approved, gate }));
+      setUp(true, withRow({ last_review: approved, machine }));
       renderApp("/projects/cta/instances");
       await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
       const card = await screen.findByTestId("instance-CTA-1-merge-merged-outside");
@@ -680,11 +680,11 @@ describe("the Instances tab", () => {
     });
 
     it("raises no such card for a merge of the app's own", async () => {
-      const gate = { phase: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", merged: true, outside_at: null };
-      setUp(true, withRow({ last_review: approved, gate }));
+      const machine = { state: "merged", known: "merged", reason: "PR merged", read_at: "2026-11-26T09:00:00Z", error: "", merged: true, outside_at: null };
+      setUp(true, withRow({ last_review: approved, machine }));
       renderApp("/projects/cta/instances");
       await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
-      expect(await screen.findByTestId("instance-CTA-1-merge-merged-by-gate")).toBeInTheDocument();
+      expect(await screen.findByTestId("instance-CTA-1-merge-merged-by-machine")).toBeInTheDocument();
       expect(screen.queryByTestId("instance-CTA-1-merge-merged-outside")).toBeNull();
     });
 
@@ -698,15 +698,15 @@ describe("the Instances tab", () => {
     });
 
     it("shows a paused issue's conflict, its files and worktree, refuses Merge, and refreshes the check (JSW-32)", async () => {
-      const gate = { phase: "conflict", reason: "conflicts with origin/development in app: core/landing.py", read_at: "2026-11-26T09:00:00Z", merged: false };
+      const machine = { state: "conflict", known: "conflict", reason: "conflicts with origin/development in app: core/landing.py", read_at: "2026-11-26T09:00:00Z", error: "", merged: false };
       const merge = mergeConflicts({
-        paused: true, conflict: true, reason: gate.reason, worktree: "/w/worktree-CTA-1", checked_at: "2026-11-26T09:00:00Z",
+        paused: true, conflict: true, reason: machine.reason, worktree: "/w/worktree-CTA-1", checked_at: "2026-11-26T09:00:00Z",
         base: [baseRow({ repo: "app", files: ["core/landing.py"] })],
       });
-      setUp(true, withRow({ last_review: approved, gate, merge, landing_refusal: `paused by a merge conflict: ${gate.reason}` }));
-      vi.mocked(workspace.refreshConflicts).mockResolvedValue({ merge: NO_MERGE, gate: { phase: "review", reason: "PR open", read_at: "2026-11-26T09:05:00Z" } });
+      setUp(true, withRow({ last_review: approved, machine, merge, landing_refusal: `paused by a merge conflict: ${machine.reason}` }));
+      vi.mocked(workspace.refreshConflicts).mockResolvedValue({ merge: NO_MERGE, machine: { state: "in-review", known: "in-review", reason: "PR open", read_at: "2026-11-26T09:05:00Z", error: "", merged: false } });
       vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
-      vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "conflict", reason: gate.reason, refusal: `paused by a merge conflict: ${gate.reason}` });
+      vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "conflict", reason: machine.reason, refusal: `paused by a merge conflict: ${machine.reason}` });
       renderApp("/projects/cta/instances");
       expect(await screen.findByTestId("instance-CTA-1-conflict-merge-paused")).toHaveTextContent("Paused: merge conflict");
       await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
@@ -736,14 +736,14 @@ describe("the Instances tab", () => {
 
     describe("the way out of a pause (JSW-33)", () => {
       const reason = "conflicts with origin/development in app: core/landing.py";
-      const gate = { phase: "conflict", reason, read_at: "2026-11-26T09:00:00Z", merged: false };
+      const machine = { state: "conflict", known: "conflict", reason: reason, read_at: "2026-11-26T09:00:00Z", error: "", merged: false };
       const asking = (over: Parameters<typeof mergeConflicts>[0] = {}) => mergeConflicts({
         paused: true, conflict: true, reason, worktree: "/w/worktree-CTA-1", checked_at: "2026-11-26T09:00:00Z",
         base: [baseRow({ repo: "app", files: ["core/landing.py"] })], ...over,
       });
       /** The row open, its card shown: the paused alert. */
       const openCard = async (staff: boolean, merge: ReturnType<typeof mergeConflicts>, over: Partial<Instance> = {}) => {
-        setUp(staff, withRow({ gate, merge, landing_refusal: `paused by a merge conflict: ${reason}`, ...over }));
+        setUp(staff, withRow({ machine, merge, landing_refusal: `paused by a merge conflict: ${reason}`, ...over }));
         renderApp("/projects/cta/instances");
         await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
         return screen.findByTestId("instance-CTA-1-merge-conflicts-paused");
@@ -865,7 +865,7 @@ describe("the Instances tab", () => {
         expect(within(reviewed).getByTestId("instance-CTA-1-merge-conflicts-resolution-how")).toHaveTextContent("Resolved by ada on the merge screen.");
       });
 
-      it("shows a resolution that wasn't approved, and reviews it again once the gate no longer reads conflict", async () => {
+      it("shows a resolution that wasn't approved, and reviews it again once the machine no longer reads conflict", async () => {
         vi.mocked(workspace.requestResolution).mockResolvedValue({ merge: NO_MERGE });
         const failed = resolution({ status: "failed", error: "CHANGES REQUESTED — the migration renumbering lost a column", finished: "2026-11-27T11:00:00Z" });
         const card = await openCard(true, mergeConflicts({ ...asking(), conflict: false, reason: "the merge conflict's resolution wasn't approved", resolution: failed }));
@@ -876,7 +876,7 @@ describe("the Instances tab", () => {
         expect(workspace.requestResolution).toHaveBeenCalledWith("cta", 1, { action: "review" });
       });
 
-      it("asks again after a resolution that failed while the gate still reads conflict", async () => {
+      it("asks again after a resolution that failed while the machine still reads conflict", async () => {
         const failed = resolution({ status: "failed", error: "CONFLICT NOT RESOLVED: both sides changed the same schema" });
         const card = await openCard(true, mergeConflicts({ ...asking(), resolution: failed }));
         expect(within(card).getByTestId("instance-CTA-1-merge-conflicts-failed")).toHaveTextContent("both sides changed the same schema");
@@ -898,7 +898,7 @@ describe("the Instances tab", () => {
       it("shows a landing paused on the conflict, with why, and cancels it as a queued one", async () => {
         const paused = landing({ status: "paused", started: "2026-11-26T09:00:01Z", error: "paused by a merge conflict: conflicts with origin/development",
           steps: [{ step: "paused", ok: false, detail: "conflicts with origin/development", at: "" }] });
-        setUp(true, withRow({ last_review: approved, last_landing: paused, gate, merge: asking() }));
+        setUp(true, withRow({ last_review: approved, last_landing: paused, machine, merge: asking() }));
         vi.mocked(workspace.cancelLanding).mockResolvedValue(landing({ status: "cancelled" }));
         vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
         renderApp("/projects/cta/instances");

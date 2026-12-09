@@ -33,12 +33,12 @@ the sync never reads a wiped or gone row again; a new worktree at its path gets 
 queued or running is the wipe's to retire: the sync leaves it alone. A wipe that finishes while the sync reads the
 worktrees (before its transaction) leaves its row as the wipe made it, and no second row for its path (JSW-27).
 
-After the rows, the sync reads ``repos.sh gate`` for the approved instances not known merged (``read_approved_gates``,
-JSW-27), so an issue merged by hand on GitHub shows merged without anyone opening its merge row. Then it checks every
-live issue worktree for merge conflicts (``core.conflicts.check_project``, JSW-32), each against its base and the
-others, reading the gate again where one conflicts with its base or is already paused. Those two stay here (JSW-68):
-each reads external state (GitHub, the members' git) and records what it found, as the instance read does, at the
-sync's pace; a minute's sweep would call GitHub sixty times as often. What only moves the app's own rows on is the
+After the rows, the sync checks every live issue worktree for merge conflicts (``core.conflicts.check_project``,
+JSW-32), each against its base and the others, reading the story machine (``repos.sh next``) again where one conflicts
+with its base or is already paused. An issue merged by hand on GitHub shows merged once the machine reads it so: the
+sync's machine read that follows (``machine.read_project``, every tracked issue not merged yet; JSW-93, where
+``repos.sh gate`` was read for the approved ones). The check stays here (JSW-68): it reads external state (GitHub, the
+members' git) and records what it found, as the instance read does, at the sync's pace; a minute's sweep would call GitHub sixty times as often. What only moves the app's own rows on is the
 liveness sweep's, each minute: a resolution's review waiting to start (``resolutions.advance``), and a refresh request
 never run (``liveness.refresh_lost``).
 """
@@ -260,7 +260,6 @@ def read_project_instances(project: Project) -> list[Seen]:
 
 
 FIELDS = ("branch", "issue_key", "n", "state", "owner", "home", "status_exit", "status_text", "conflicts")
-GATE_FIELDS = ("gate_phase", "gate_reason", "gate_read_at", "gate_sensitive")
 
 
 def sync_project_instances(project: Project) -> dict:
@@ -292,19 +291,15 @@ def sync_project_instances(project: Project) -> dict:
             if row is None and s.worktree_path in retired_meanwhile:
                 continue
             before = row.state if row is not None else None
-            moved = False
             if row is None:
                 row = Instance(project=project, kind="issue", worktree_path=s.worktree_path)
-            elif row.branch != s.branch:
-                # Another branch in the same worktree: the gate's last answer was about the old one (JSW-25).
-                row.gate_phase, row.gate_reason, row.gate_read_at, row.gate_sensitive, moved = "", "", None, [], True
             for name in FIELDS:
                 setattr(row, name, getattr(s, name))
             if row.state != "running":
                 row.urls = {}  # a start's URLs hold only while it runs
             row.checked_at = now
-            # Only what the sync owns: a gate read (the merge check, a landing) may land meanwhile, and is kept.
-            owned = [*FIELDS, "urls", "checked_at", *(GATE_FIELDS if moved else ())]
+            # Only what the sync owns: a conflict check or a merged-outside mark may land meanwhile, and is kept.
+            owned = [*FIELDS, "urls", "checked_at"]
             row.save(update_fields=None if row.pk is None else owned)
             if before != row.state:
                 events.append(("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state}))
@@ -319,7 +314,6 @@ def sync_project_instances(project: Project) -> dict:
         project.save(update_fields=["instances_synced_at"])
         for type_, subject, payload in events:
             emit(type_, subject, payload)
-    gates = read_approved_gates(project)
     from .conflicts import check_project
     from .resources import sync_project_resources  # its check compares against every project's conf
 
@@ -329,34 +323,7 @@ def sync_project_instances(project: Project) -> dict:
         with transaction.atomic():
             emit("instances.refreshed", project, {"instances": len(seen), "changed": len(events)})
     return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events),
-            "gates": gates, "merge": merge, "resource_fails": resources["fails"]}
-
-
-def read_approved_gates(project: Project) -> dict:
-    """``repos.sh gate`` for each live instance whose issue is approved and not known merged (JSW-27), kept on it as
-    the merge check keeps it (``landing.remember_gate``): an issue merged by hand on GitHub then shows merged after the
-    next sync, without anyone opening its merge row. Approved: the machine's kept answer asks the user to merge
-    (``machine.waits_for_merge``; JSW-92, review run 571: never the app's own rule from its runs). Only those, because
-    the gate calls GitHub; never one a live landing is reading itself. ``{read, failed}``."""
-    from .landing import LIVE, LandingError, merged_by_gate, read_gate, remember_gate
-    from .machine import answer_of, waits_for_merge
-
-    done = {"read": 0, "failed": 0}
-    landing = set(project.landings.filter(status__in=LIVE).values_list("worktree_path", flat=True))
-    for row in (Instance.objects.filter(project=project, kind="issue").exclude(state__in=(*Instance.RETIRED, "stale"))
-                .exclude(branch="")):
-        if row.worktree_path in landing or not os.path.isdir(row.worktree_path):
-            continue
-        if not row.issue_key or not waits_for_merge(answer_of(project, row.issue_key)) or merged_by_gate(row):
-            continue
-        try:
-            gate = read_gate(row.worktree_path, row.branch)
-        except LandingError:
-            done["failed"] += 1  # read again at the next sync; the merge check says why when the row is opened
-            continue
-        remember_gate(row.pk, gate)
-        done["read"] += 1
-    return done
+            "merge": merge, "resource_fails": resources["fails"]}
 
 
 def request_refresh(project: Project, *, by: str) -> bool:

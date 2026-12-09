@@ -42,10 +42,10 @@ type Props = {
 /**
  * **Merge, through the project's landing queue** (JSW-21). Once the issue's latest reviewer run is approved, staff merge
  * it from here: a landing merges its PR(s) (and, with member repos, the reviewer's landing PR), one landing at a time
- * per project, in the order they were asked for. Before that the row shows what the manager's gate will check: the
+ * per project, in the order they were asked for. Before that the row shows what the merge will check: the
  * verdict, each PR's checks, sensitive paths, and its size (information only). A worktree whose branch doesn't contain
  * what landed since says it is behind, with a refresh by an executor run. A merge conflict with its base pauses the issue
- * (JSW-32: the plugin's gate reads `conflict`): the card above it says so and asks how to resolve it (JSW-33), and Merge
+ * (JSW-32: the plugin's story machine, `repos.sh next`, reads `conflict`): the card above it says so and asks how to resolve it (JSW-33), and Merge
  * is refused with its reason. A landing that met the pause waits, paused, and carries on as a new landing once the
  * resolution review approves.
  */
@@ -57,20 +57,20 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
   // A paused landing (JSW-33) is pending as a live one is: no check, no Merge, but a cancel.
   const live = landingPending(landing);
   const approved = review?.outcome === "approved";
-  // Behind its base is noise once the issue is merged: its landing done, or repos.sh gate read merged (JSW-27).
-  const behind = landing?.status === "done" || instance?.gate?.merged === true ? [] : instance?.behind ?? [];
+  // Behind its base is noise once the issue is merged: its landing done, or repos.sh next read merged (JSW-27).
+  const behind = landing?.status === "done" || instance?.machine?.merged === true ? [] : instance?.behind ?? [];
   const refusal = instance === null ? noInstance : instance.landing_refusal;
   // An instance's app acts only on its own worktree (JSW-29): another's Merge, cancel and refresh show disabled.
   const copyReason = instance?.read_only ?? "";
   const acts = staff && copyReason === "";
   // The check reads GitHub: only for an approved issue whose row is open, and again once its review or landing changes.
   const checkKey = `merge-check:${slug}:${instance?.id ?? 0}:${review?.id ?? 0}:${landing?.id ?? 0}:${landing?.status ?? ""}`;
-  // Merged outside the app (by hand on GitHub), as repos.sh gate last read it since the latest run (JSW-25).
-  const mergedByGate = instance?.gate?.merged === true && !live && landing?.status !== "done";
-  const showCheck = instance !== null && open && approved && !live && landing?.status !== "done" && !mergedByGate;
+  // Merged outside the app (by hand on GitHub), as repos.sh next last read it since the latest run (JSW-25).
+  const mergedByMachine = instance?.machine?.merged === true && !live && landing?.status !== "done";
+  const showCheck = instance !== null && open && approved && !live && landing?.status !== "done" && !mergedByMachine;
   // What the row offers; without staff it shows disabled, the hint under it saying why (JSW-25).
   const offersCancel = landing !== null && (landing.status === "queued" || landing.status === "paused");
-  const offersMerge = !offersCancel && approved && landing?.status !== "done" && !mergedByGate;
+  const offersMerge = !offersCancel && approved && landing?.status !== "done" && !mergedByMachine;
   const offersRefresh = instance !== null && behind.length > 0;
 
   const act = async (what: "merge" | "cancel" | "refresh", call: () => Promise<unknown>) => {
@@ -127,23 +127,23 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
           </InlineAlert>
         )}
         {landing !== null && <LandingLine landing={landing} when={when} testId={`${testId}-landing`} />}
-        {mergedByGate && instance.gate !== null && (
-          <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-merged-by-gate`}>
-            <StateBadge state="done" label={t("instances.landing.mergedByGate")} size="small" testId={`${testId}-merged-by-gate-badge`} />
-            <Typography variant="body2" component="span">{t("instances.landing.mergedByGateLine", { when: when(instance.gate.read_at) })}</Typography>
-            {instance.gate.reason !== "" && <Typography variant="body2" component="span" dir="ltr" sx={{ color: "text.secondary" }}>{instance.gate.reason}</Typography>}
+        {mergedByMachine && instance.machine !== null && (
+          <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-merged-by-machine`}>
+            <StateBadge state="done" label={t("instances.landing.mergedByMachine")} size="small" testId={`${testId}-merged-by-machine-badge`} />
+            <Typography variant="body2" component="span">{t("instances.landing.mergedByMachineLine", { when: instance.machine.read_at !== null ? when(instance.machine.read_at) : "" })}</Typography>
+            {instance.machine.reason !== "" && <Typography variant="body2" component="span" dir="ltr" sx={{ color: "text.secondary" }}>{instance.machine.reason}</Typography>}
           </Stack>
         )}
         {/* JSW-44: merged with no landing of the app's behind it, so nothing here checked that merge. */}
-        {mergedByGate && instance.gate?.outside_at != null && (
+        {mergedByMachine && instance.machine?.outside_at != null && (
           <InlineAlert severity="warning" title={t("instances.landing.mergedOutside")} testId={`${testId}-merged-outside`}>
-            {t("instances.landing.mergedOutsideLine", { when: when(instance.gate.outside_at) })}
+            {t("instances.landing.mergedOutsideLine", { when: when(instance.machine.outside_at) })}
           </InlineAlert>
         )}
         {showCheck && (
           <CheckView key={checkKey} slug={slug} instanceId={instance.id} cacheKey={checkKey} onMerged={onChanged} testId={`${testId}-check`} />
         )}
-        {!approved && landing === null && !mergedByGate && (
+        {!approved && landing === null && !mergedByMachine && (
           <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-not-approved`}>
             {t("instances.landing.notApproved")}
           </Typography>
@@ -267,7 +267,7 @@ type CheckViewProps = {
   slug: string;
   instanceId: number;
   cacheKey: string;
-  /** The gate read merged (by hand on GitHub): the server kept it on the instance, so the screen reads it again. */
+  /** The machine read merged (by hand on GitHub): the server kept it for the issue, so the screen reads it again. */
   onMerged: () => void;
   testId: string;
 };

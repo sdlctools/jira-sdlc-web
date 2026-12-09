@@ -24,7 +24,7 @@ const pairLabel = (t: TFunction, pair: MergeConflicts["pairs"][number]) =>
     : t("mergeConflicts.pair", { key: pair.key || pair.branch, repo: pair.repo });
 
 /**
- * **A row's merge-conflict badges** (JSW-32): "Paused: merge conflict" when the plugin's gate last read `conflict`, and
+ * **A row's merge-conflict badges** (JSW-32): "Paused: merge conflict" when the plugin's story machine last read `conflict`, and
  * one "Conflicts with <KEY> in <repo>" per other issue in flight whose branch this one's conflicts with (on both
  * issues: each is checked against the other). Nothing when there is neither.
  */
@@ -76,11 +76,11 @@ const grantLine = (t: TFunction, grant: Grant, when: (v: string) => string) =>
   t("mergeConflicts.grantBy", { level: t(`grants.level.${grant.level}`), by: grant.set_by, when: when(grant.set_at) });
 
 /**
- * **The merge-conflict card** (JSW-32, JSW-33). A paused issue says so, with the gate's reason and the repos and files
+ * **The merge-conflict card** (JSW-32, JSW-33). A paused issue says so, with the machine's reason and the repos and files
  * that conflict with their base (a file the plugin marks sensitive, or one a mechanical recipe resolves, tagged as such),
  * then **asks**: "Resolve it myself" opens the three-way merge screen (JSW-34), where the app merges, the user resolves
  * each file and the app commits and pushes; "Or in its worktree" shows the way out by hand outside the app (merge the
- * base in the worktree, resolve, push, Refresh, which reads `repos.sh conflicts` and the gate again). While someone is
+ * base in the worktree, resolve, push, Refresh, which reads `repos.sh conflicts` and `repos.sh next` again). While someone is
  * resolving it on the screen, the card says so and links there. "Let the agent resolve it" runs the executor in resolve mode,
  * "…and for the rest of this issue" also sets the issue's grant. A grant answers the question ahead of time (the
  * resolver has then started already, and the card says which grant started it); a sensitive path always asks.
@@ -96,7 +96,7 @@ export function MergeConflictCard({ slug, instanceId, merge, acts, when, onChang
   const unread = merge.error !== "" || merge.errors.length > 0;
   const res = merge.resolution;
   const underWay = res !== null && (res.status === "resolving" || res.status === "reviewing");
-  // The question is open: the gate reads conflict, and nothing resolves it yet.
+  // The question is open: the machine reads conflict, and nothing resolves it yet.
   const asking = merge.conflict && !underWay;
   const approvedNote = res !== null && res.status === "approved" && !merge.paused;
   if (!merge.paused && merge.pairs.length === 0 && !unread && !approvedNote) return null;

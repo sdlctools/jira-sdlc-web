@@ -8,9 +8,9 @@ absent, never guessed, and an unmeasured cost or context is null. The entries, b
 | ``backlog_item``, ``backlog_request`` | ``BacklogItem`` / ``BacklogRequest`` whose ``issue_keys`` hold the issue | created | plan |
 | ``run`` (``detail.role``: ``plan``, ``build``, ``resolve``, ``qa``, ``review``, ``landing_review``, ``resolution_review``) | ``Run``: the issue's by ``issue_key``, the assigner's by ``issue_keys`` | queued | by role; ``stops`` when interrupted or a resume |
 | ``approved``, ``edited`` | the ``issue.approved`` / ``issue.edited`` events (the review screen's, JSW-17) | the event | plan |
-| ``landing`` | ``Landing``, its ``steps`` inside it (each merge, the gate, the landing PR's review) | queued | landings (+ pauses) |
+| ``landing`` | ``Landing``, its ``steps`` inside it (each merge, the lander, the CI wait) | queued | landings (+ pauses) |
 | ``resolution`` | ``Resolution``: the conflict that paused the issue, its resolver and its review | started | pauses |
-| ``paused`` | a live instance whose gate last read ``conflict`` (the pause now) | the gate's read | pauses |
+| ``paused`` | a live instance whose issue the story machine reads ``conflict`` (``landing.machine_conflict``: the pause now) | the machine's read | pauses |
 | ``merged_outside`` | ``Instance.merged_outside_at`` (merged by hand on GitHub, JSW-44) | then | landings |
 | ``status`` | the Jira read model's ``JiraStatusChange`` (``done`` when it is the project's Done): lags by the sync | Jira's | status |
 | ``wiped``, ``gone`` | a retired ``Instance`` (JSW-26): the Wipe's ``retired_by``, or found gone | retired | worktree |
@@ -42,7 +42,9 @@ from django.conf import settings
 
 from . import run_activity, run_costs
 from .issue_work import assigner_runs_of
+from .landing import conflict_sensitive, machine_conflict
 from .liveness import COPIED_LIVE, was_lost
+from .machine import answer_of
 from .models import (BacklogItem, BacklogRequest, Event, Instance, JiraStatusChange, Project, Resolution, Run, RunAsk,
                      StationRun)
 from .resolutions import REVIEW_LINE, is_resolver
@@ -258,10 +260,10 @@ def _resolution_entry(res: Resolution) -> dict:
 def _instance_entries(instance: Instance) -> list[dict]:
     found = []
     base = {"instance": instance.pk, "n": instance.n, "branch": instance.branch, "path": instance.worktree_path}
-    if instance.gate_phase == "conflict" and not instance.retired and instance.gate_read_at is not None:
-        found.append(_entry(("Instance", instance.pk), instance.gate_read_at, "paused", ["pauses"], [instance.issue_key],
-                            {**base, "reason": instance.gate_reason, "sensitive": instance.gate_sensitive},
-                            unknown_by=True))
+    if not instance.retired and (reason := machine_conflict(instance)):
+        answer = answer_of(instance.project, instance.issue_key)
+        found.append(_entry(("Instance", instance.pk), answer.read_at, "paused", ["pauses"], [instance.issue_key],
+                            {**base, "reason": reason, "sensitive": conflict_sensitive(instance)}, unknown_by=True))
     if instance.merged_outside_at is not None:
         found.append(_entry(("Instance", instance.pk), instance.merged_outside_at, "merged_outside", ["landings"],
                             [instance.issue_key], base, unknown_by=True))

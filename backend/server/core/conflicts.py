@@ -1,20 +1,20 @@
 """Merge conflicts, detected and paused on (JSW-32, part A of three; ``docs/architecture.md``).
 
 A merge conflict is a state of the issue's flow that pauses it: nothing after it (a review, a landing, Merge) runs until
-it is resolved. The plugin decides it, never this module: ``repos.sh gate`` reads ``phase=conflict`` when the issue's
-branch conflicts with its base in a repo whose merge is still ahead, and the app pauses because the gate says so
+it is resolved. The plugin decides it, never this module: the story machine (``repos.sh next``) reads
+``state=conflict`` when the issue's branch conflicts with its base, and the app pauses because the machine says so
 (``core.landing.paused``). What this module adds is *when* to look, and what to show:
 
-| what | from | kept on the instance |
+| what | from | kept |
 | -- | -- | -- |
-| each live issue branch against its base, and against the project's other live issue branches | ``repos.sh conflicts --branch <b> --against <others>`` in its worktree: only git (an ``ls-remote`` and a fetch per repo), no GitHub API | ``merge_conflicts`` (the rows), ``merge_error`` (why they couldn't be read), ``merge_checked_at`` |
-| the pause | ``repos.sh gate``, read only where ``conflicts`` found a base conflict or the instance is already paused, since the gate calls GitHub | ``gate_*`` (``landing.remember_gate``) |
+| each live issue branch against its base, and against the project's other live issue branches | ``repos.sh conflicts --branch <b> --against <others>`` in its worktree: only git (an ``ls-remote`` and a fetch per repo), no GitHub API | on the instance: ``merge_conflicts`` (the rows), ``merge_error`` (why they couldn't be read), ``merge_checked_at`` |
+| the pause | ``repos.sh next``, read only where ``conflicts`` found a base conflict or the machine reads the issue ``conflict`` already, since it calls GitHub (JSW-93: ``repos.sh gate`` before) | the issue's ``MachineAnswer`` (``machine.read_next``: its ``known`` state); the files a human resolves are the base rows' ``sensitive`` (``landing.conflict_sensitive``) |
 
 **When.** After every landing, for the project's other live worktrees (``landing.recheck``: the base moved), in the
 instance sync (``instances.sync_project_instances``), and on the card's **Refresh** (``refresh``), which re-reads both
-for one worktree and so lifts a pause the gate no longer reads. A worktree a live landing is reading is left to it.
+for one worktree and so lifts a pause the machine no longer reads. A worktree a live landing is reading is left to it.
 
-**What shows** (``summary``): ``paused`` with the gate's reason and the base rows that conflict, and the pairwise
+**What shows** (``summary``): ``paused`` with the machine's reason and the base rows that conflict, and the pairwise
 warnings: another live issue's branch this one conflicts with, by its key ("conflicts with JSW-29 in ``stack``"). A
 pairwise conflict is never a pause: neither base has moved yet (P9). Each worktree is read against all the others, so
 the warning shows on both issues. **Only single issues are compared** (JSW-92, the plugin's ``stories-spec.md`` D10): a
@@ -30,10 +30,10 @@ from django.utils import timezone
 
 from . import instance_guard, machine
 from .instances import issue_key_of
-from .landing import (GATE_TIMEOUT_S, LIVE, LandingError, LandingRefused, _run, _said, machine_conflict, merged_by_gate, read_gate,
-                      remember_gate)
+from .landing import LIVE, LandingRefused, _run, _said, conflict_sensitive, machine_conflict, merged_by_machine
 from .models import Instance
 
+CONFLICTS_TIMEOUT_S = 180
 HEADER = "repo\tagainst\tresult\tfiles\tsensitive\trecipe"
 OLD_HEADER = "repo\tagainst\tresult\tfiles"  # the plugin before JSW-33: no sensitive or recipe columns
 RESULTS = ("clean", "behind", "conflict", "gitlink", "error")
@@ -78,7 +78,7 @@ def read_conflicts(worktree: str, branch: str, against: list[str]) -> tuple[list
     argv = ["bash", str(_repos_sh()), "conflicts", "--branch", branch]
     for other in against:
         argv += ["--against", other]
-    code, out, err = _run(argv, worktree, GATE_TIMEOUT_S)
+    code, out, err = _run(argv, worktree, CONFLICTS_TIMEOUT_S)
     rows = parse_conflicts(out)
     if rows is None or code not in (0, 4):
         return None, f"repos.sh conflicts failed: {_said(code, '' if rows is not None else out, err)}"[:ERROR_MAX]
@@ -93,18 +93,19 @@ def _repos_sh():
 
 def live_instances(project) -> list[Instance]:
     """The project's issue worktrees whose branch can still land: live (not wiped, gone or stale), on an issue branch,
-    present on disk, not landed by the app and not read as merged by the gate."""
+    present on disk, not landed by the app and not read as merged by the machine."""
     landed = set(project.landings.filter(status="done").values_list("issue_key", flat=True))
     rows = (Instance.objects.filter(project=project, kind="issue").exclude(state__in=(*Instance.RETIRED, "stale"))
             .exclude(branch="").exclude(issue_key="").select_related("project").order_by("pk"))
     return [row for row in rows if os.path.isdir(row.worktree_path) and row.issue_key not in landed
-            and not merged_by_gate(row)]
+            and not merged_by_machine(row)]
 
 
-def check_instance(instance: Instance, others: list[Instance], *, gate: bool | None = None) -> dict:
-    """Read ``conflicts`` for ``instance`` against its base and ``others``' branches, keep it, then read the gate when
-    it found a base conflict or the instance is paused (``gate=True``: always, the card's Refresh). ``{rows, error,
-    gate}``; ``gate`` is the phase read, "" when it wasn't, or the reason it couldn't be."""
+def check_instance(instance: Instance, others: list[Instance], *, read: bool | None = None) -> dict:
+    """Read ``conflicts`` for ``instance`` against its base and ``others``' branches, keep it, then read the machine
+    (``repos.sh next``, kept: ``machine.read_next``, which starts or lifts the pause) when it found a base conflict or
+    the machine reads the issue ``conflict`` (``read=True``: always, the card's Refresh). ``{rows, error, state,
+    machine_error}``; ``state`` is the machine's state read, "" when it wasn't, ``machine_error`` why it couldn't be."""
     branches = {o.branch: o.issue_key for o in others if o.branch and o.branch != instance.branch}
     rows, error = read_conflicts(instance.worktree_path, instance.branch, list(branches))
     for row in rows or []:
@@ -114,17 +115,14 @@ def check_instance(instance: Instance, others: list[Instance], *, gate: bool | N
                                                    merge_checked_at=timezone.now())
     instance.merge_conflicts, instance.merge_error = rows or [], error
     conflicting = any(row["base"] and row["result"] == "conflict" for row in rows or [])
-    read = gate if gate is not None else (conflicting or instance.gate_phase == "conflict"
-                                          or bool(machine_conflict(instance)))
-    phase = ""
-    if read and not instance.project.landings.filter(worktree_path=instance.worktree_path, status__in=LIVE).exists():
-        try:
-            answer = read_gate(instance.worktree_path, instance.branch)
-        except LandingError as exc:
-            return {"rows": rows, "error": error, "gate": "", "gate_error": str(exc)}
-        remember_gate(instance.pk, answer)
-        phase = answer["phase"]
-    return {"rows": rows, "error": error, "gate": phase, "gate_error": ""}
+    read = read if read is not None else (conflicting or bool(machine_conflict(instance)))
+    if not read or not instance.issue_key or instance.project.landings.filter(
+            worktree_path=instance.worktree_path, status__in=LIVE).exists():
+        return {"rows": rows, "error": error, "state": "", "machine_error": ""}
+    answer = machine.read_next(instance.project, instance.issue_key, by="conflict check")
+    if answer.error:
+        return {"rows": rows, "error": error, "state": "", "machine_error": f"repos.sh next: {answer.error}"}
+    return {"rows": rows, "error": error, "state": answer.state, "machine_error": ""}
 
 
 def pairwise(project, instances: list[Instance]) -> list[Instance]:
@@ -156,14 +154,14 @@ def check_project(project, *, skip: set[str] = frozenset()) -> dict:
             continue
         found = check_instance(instance, _others(instance, singles))
         done["checked"] += 1
-        done["failed"] += bool(found["error"] or found["gate_error"])
+        done["failed"] += bool(found["error"] or found["machine_error"])
         done["paused"] += bool(machine_conflict(instance))  # the machine's state (JSW-92)
     return done
 
 
 def refresh(instance: Instance) -> Instance:
-    """The card's Refresh: ``conflicts`` and the gate, read again for this worktree now. A gate that no longer reads
-    ``conflict`` lifts the pause. :class:`landing.LandingRefused` when the worktree can't be read."""
+    """The card's Refresh: ``conflicts`` and the machine, read again for this worktree now. A machine that no longer
+    reads ``conflict`` lifts the pause. :class:`landing.LandingRefused` when the worktree can't be read."""
     instance_guard.check(instance_guard.instance_refusal(instance))  # an instance acts only on its own (JSW-29)
     if instance.retired:
         raise LandingRefused(instance.retired_refusal)
@@ -172,18 +170,18 @@ def refresh(instance: Instance) -> Instance:
     if instance.project.landings.filter(worktree_path=instance.worktree_path, status__in=LIVE).exists():
         raise LandingRefused("a landing of this issue is reading it now")
     found = check_instance(instance, _others(instance, pairwise(instance.project, live_instances(instance.project))),
-                           gate=True)
-    if found["gate_error"]:
-        raise LandingRefused(found["gate_error"])
+                           read=True)
+    if found["machine_error"]:
+        raise LandingRefused(found["machine_error"])
     from .merge_screen import lift_pushed
 
-    lift_pushed(instance)  # a screen session pushed while the gate had already lifted: its review runs now (JSW-34)
+    lift_pushed(instance)  # a screen session pushed while the machine had already lifted: its review runs now (JSW-34)
     instance.refresh_from_db()
     return instance
 
 
 def summary(instance: Instance) -> dict:
-    """What the card and the badges show: the pause (the gate's, or a resolution not approved yet: JSW-33), the base
+    """What the card and the badges show: the pause (the machine's, or a resolution not approved yet: JSW-33), the base
     rows that conflict, the pairwise warnings, and the way out: the latest resolution, the grant that answers the
     question, the files that always ask."""
     from . import grants, resolutions
@@ -196,9 +194,9 @@ def summary(instance: Instance) -> dict:
     held = "" if conflict or latest is None else paused(instance)
     return {
         "paused": conflict or bool(held),
-        "conflict": conflict,  # the gate reads conflict now: the question is open
-        "reason": instance.gate_reason if conflict else held,
-        "sensitive": list(instance.gate_sensitive or []) if conflict else [],
+        "conflict": conflict,  # the machine reads conflict now: the question is open
+        "reason": machine_conflict(instance) if conflict else held,
+        "sensitive": conflict_sensitive(instance),
         "resolution": resolutions.payload(latest),
         "grant": grants.payload(grant),
         "base": [{"repo": r["repo"], "against": r["against"], "files": r["files"],

@@ -48,7 +48,7 @@ run records its plan's result with the machine (``repos.sh record qa … --plan`
 executor said ``QA: owed`` holds the story (JSW-115): the app keeps that word, which the machine can't see.
 
 **Landing** (``core.landing``): a feature's PRs target the story's branch (its worktree's ``parentbranch``, set by
-``cut``), so the landing queue lands it as any issue (``repos.sh gate`` reads that base), and the story lands once,
+``cut``), so the landing queue lands it as any issue (``repos.sh next`` reads that base), and the story lands once,
 into its base, from its own worktree: **Land into development** is the story instance's landing
 (``POST issues/<KEY>/merge/``), the user's; an agent's only under its grant (the ``land-story`` scope: the merge scope,
 the lead's away box of that name, and the project's merge setting, ``core.merge_policy``).
@@ -154,7 +154,7 @@ def story_issue(project: Project, key: str) -> JiraIssue | None:
 
 
 def parent_of(project: Project, key: str) -> str:
-    """``key``'s parent as a sub-task has one (its story's, or an older multistep parent's): "" when it has none, or
+    """``key``'s parent as a sub-task has one (its story's, or a pre-story parent Task's): "" when it has none, or
     when the parent is an Epic, which is the issue's epic, never its story or its PR base (JSW-75). What an issue's
     parent means anywhere in the app goes through here or ``story_of``, never ``parent_key`` read raw."""
     parent = JiraIssue.objects.filter(project=project, key=key).values_list("parent_key", flat=True).first()

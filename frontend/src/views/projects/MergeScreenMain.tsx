@@ -25,7 +25,7 @@ import SignInHint from "../shared/SignInHint";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import MergeFilePanel from "./MergeFilePanel";
 
-type Action = "open" | "again" | "save" | "abandon" | "gate" | "refresh";
+type Action = "open" | "again" | "save" | "abandon" | "machine" | "refresh";
 type Picked = { repo: string; path: string };
 const fileKey = (f: Picked) => `${f.repo}:${f.path}`;
 
@@ -42,7 +42,7 @@ const aboutMerge = (slug: string, instanceId: number, issueKey: string) => (even
  * merge-conflict pause's card. Start the merge: the server merges the base in the issue's worktree, the executor's way,
  * and stops at the conflict. Then each conflicted file, per repo (a member's in its own folder), shows base, ours and
  * theirs and a result to edit (`MergeFilePanel`). Saving the merge commits it in the worktree and pushes it; the plugin's
- * gate then stops reading `conflict`, the resolution review runs and the flow resumes (JSW-33). Abandon aborts the
+ * story machine (`repos.sh next`) then stops reading `conflict`, the resolution review runs and the flow resumes (JSW-33). Abandon aborts the
  * merge, so the worktree is never left mid-merge. Every action is staff's, on the app that may act on the worktree.
  */
 export default function MergeScreenMain() {
@@ -86,8 +86,8 @@ export default function MergeScreenMain() {
     setBusy(action);
     setRefused(null);
     try {
-      if (action === "gate") {
-        // Pushed, but the gate wasn't read after it (it failed, or couldn't be read): the card's Refresh reads it, and
+      if (action === "machine") {
+        // Pushed, but the machine wasn't read after it (it failed, or couldn't be read): the card's Refresh reads it, and
         // its lift turns the session into its resolution review.
         await refreshConflicts(slug, id);
         setState(await getMergeScreen(slug, id));
@@ -136,7 +136,7 @@ export default function MergeScreenMain() {
   const session = state.session;
   const res = state.merge.resolution;
   const dirty = Object.keys(drafts).length > 0;
-  // Saved and pushed: the gate lifted the pause, and the session is now its resolution review.
+  // Saved and pushed: the machine lifted the pause, and the session is now its resolution review.
   const done = session === null && res !== null && res.screen && (res.status === "reviewing" || res.status === "approved");
 
   return (
@@ -272,8 +272,8 @@ export default function MergeScreenMain() {
           <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", alignItems: "center" }}>
             {state.pushed && !state.can_save ? (
               <>
-                <Button variant="contained" disabled={!acts || busy !== null} onClick={() => void act("gate")} data-testid="merge-screen-gate">
-                  {t("mergeScreen.readGate")}
+                <Button variant="contained" disabled={!acts || busy !== null} onClick={() => void act("machine")} data-testid="merge-screen-machine">
+                  {t("mergeScreen.readMachine")}
                 </Button>
                 <Button variant="outlined" disabled={!acts || busy !== null} onClick={() => void act("again")} data-testid="merge-screen-again">
                   {t("mergeScreen.again")}

@@ -1,14 +1,15 @@
 """JSW-32: merge conflicts are detected and pause the issue.
 
-Most tests drive ``test_landing``'s fake ``repos.sh`` (``FAKE_GATE``): its ``conflicts`` verb prints
-``$HOME/gh/conflicts-<KEY>.tsv``, and a ``$HOME/gh/paused-<KEY>`` file makes its gate read ``conflict``, as the plugin's
-does when the branch conflicts with its base. The pause is the gate's, never the app's reading of the rows: the tests
-pause the fake gate, not the rows. One test runs the plugin's real ``repos.sh conflicts`` on real git.
+Most tests drive ``test_landing``'s fake ``repos.sh`` (``FAKE_REPOS``): its ``conflicts`` verb prints
+``$HOME/gh/conflicts-<KEY>.tsv``, and a ``$HOME/gh/paused-<KEY>`` file makes its ``next`` (the story machine) read
+``conflict``, as the plugin's does when the branch conflicts with its base. The pause is the machine's, never the app's
+reading of the rows: the tests pause the fake machine, not the rows. One test runs the plugin's real ``repos.sh
+conflicts`` on real git.
 
-Every path that could start a review, a landing or a Merge is refused while the gate says ``conflict``:
+Every path that could start a review, a landing or a Merge is refused while the machine says ``conflict``:
 
 1. Merge (``queue_landing`` through ``landing.refusal``), and the merge check that explains it;
-2. a landing already queued: ``land`` re-checks ``refusal``, and a round whose gate reads ``conflict`` stops it;
+2. a landing already queued: ``repos.sh merge`` refuses a conflict itself (JSW-92);
 3. a reviewer run from the issue, and a revision of one (``setup_runs.queue_run``), and one queued before the pause
    that Dagster starts after it (``run_setup``'s claim);
 4. not an executor run: it is the way out.
@@ -24,6 +25,7 @@ from django.conf import settings as django_settings
 from core import conflicts, landing as landings
 from core.instances import sync_project_instances
 from core.landing import queue_landing, refusal
+from core.machine import answer_of
 from core.models import Landing
 from core.serializers import InstanceSerializer
 from core.setup_runs import RunRefused, queue_executor, queue_revision, run_setup
@@ -81,9 +83,9 @@ def test_two_branches_that_conflict_show_a_badge_on_both_and_neither_is_paused(p
     one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
     assert InstanceSerializer(one).data["merge"]["pairs"] == [{"repo": ".", "key": "DEM-2", "branch": DEM2, "files": ["stack"]}]
     assert InstanceSerializer(two).data["merge"]["pairs"] == [{"repo": ".", "key": "DEM-1", "branch": DEM1, "files": ["stack"]}]
-    # Each worktree is read against the others' branches; a pairwise conflict is a warning, so no gate is read.
+    # Each worktree is read against the others' branches; a pairwise conflict is a warning, so no machine is read.
     assert any(f"--branch {DEM1}" in c and f"--against {DEM2}" in c for c in _calls(gh))
-    assert one.gate_read_at is None and two.gate_read_at is None
+    assert answer_of(project, "DEM-1") is None and answer_of(project, "DEM-2") is None
     assert not InstanceSerializer(one).data["merge"]["paused"] and refusal(one) == ""  # JSW-92: approvals are merge's
 
 
@@ -118,14 +120,14 @@ def test_landing_one_pauses_the_other_and_its_merge_is_refused_with_the_reason(p
     _rows(gh, "DEM-1", ".\torigin/development\tclean\t-", f".\t{DEM2}\tconflict\tcore/landing.py")
     conflicts.check_project(project)  # before: the two branches conflict, a warning only
     assert InstanceSerializer(_row(project, "DEM-1")).data["merge"]["pairs"][0]["key"] == "DEM-2"
-    # DEM-1's landing moves the base: DEM-2's branch now conflicts with it, so the plugin's gate pauses it.
+    # DEM-1's landing moves the base: DEM-2's branch now conflicts with it, so the plugin's machine pauses it.
     _rows(gh, "DEM-2", ".\torigin/development\tconflict\tcore/landing.py")
     _pause(gh, "DEM-2", "conflicts with origin/development in the root: core/landing.py")
     landing = _land(one)
     assert landing.status == "done", landing.error
     assert landing.steps[-1]["step"] == "conflicts" and "1 paused" in landing.steps[-1]["detail"]
     two.refresh_from_db()
-    assert two.gate_phase == "conflict"
+    assert answer_of(project, "DEM-2").known == "conflict"
     merge = InstanceSerializer(two).data["merge"]
     assert merge["paused"] and merge["reason"] == "conflicts with origin/development in the root: core/landing.py"
     assert merge["base"] == [{"repo": ".", "against": "origin/development", "files": ["core/landing.py"],
@@ -194,23 +196,23 @@ def test_no_reviewer_starts_while_paused_but_an_executor_does(project, gh):  # n
 
 
 @pytest.mark.django_db
-def test_refresh_lifts_the_pause_once_the_gate_no_longer_reads_conflict(project, gh, staff):  # noqa: F811
+def test_refresh_lifts_the_pause_once_the_machine_no_longer_reads_conflict(project, gh, staff):  # noqa: F811
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
     _approve(one)
     _rows(gh, "DEM-1", ".\torigin/development\tconflict\tstack")
     _pause(gh, "DEM-1", "conflicts with origin/development in the root: stack")
     r = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/conflicts/refresh/", {}, format="json")
-    assert r.status_code == 200 and r.json()["merge"]["paused"] and r.json()["gate"]["phase"] == "conflict"
-    # The human merges the base in the worktree, resolves and pushes: the plugin's gate reads review again.
+    assert r.status_code == 200 and r.json()["merge"]["paused"] and r.json()["machine"]["state"] == "conflict"
+    # The human merges the base in the worktree, resolves and pushes: the plugin's machine reads approved again.
     (gh / "paused-DEM-1").unlink()
     _rows(gh, "DEM-1", ".\torigin/development\tclean\t-")
     r = staff.post(f"/api/v1/projects/demo/instances/{one.pk}/conflicts/refresh/", {}, format="json")
     assert r.status_code == 200
-    # JSW-33: the gate no longer reads conflict, but the hand resolution is code no review saw: its review runs first,
-    # and the issue stays paused (no Merge) until it approves.
+    # JSW-33: the machine no longer reads conflict, but the hand resolution is code no review saw: its review runs
+    # first, and the issue stays paused (no Merge) until it approves.
     merge = r.json()["merge"]
-    assert r.json()["gate"]["phase"] == "review" and not merge["conflict"] and merge["base"] == []
+    assert r.json()["machine"]["state"] == "approved" and not merge["conflict"] and merge["base"] == []
     assert merge["paused"] and merge["resolution"]["by"] == "hand" and merge["resolution"]["status"] == "reviewing"
     one.refresh_from_db()
     assert landings.paused(one).startswith("the merge conflict's resolution waits for its review")
@@ -231,21 +233,21 @@ def test_refresh_lifts_the_pause_once_the_gate_no_longer_reads_conflict(project,
 
 
 @pytest.mark.django_db
-def test_the_sync_reads_the_gate_only_where_the_base_conflicts_or_the_issue_is_paused(project, gh):  # noqa: F811
+def test_the_sync_reads_the_machine_only_where_the_base_conflicts_or_the_issue_is_paused(project, gh):  # noqa: F811
     _rows(gh, "DEM-1", ".\torigin/development\tconflict\tstack")
     _pause(gh, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
     _prs(gh, "DEM-2", _pr(".", 12))
     sync_project_instances(project)
     one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
-    assert one.gate_phase == "conflict" and one.merge_checked_at is not None
-    assert two.gate_read_at is None and two.merge_checked_at is not None  # clean: the gate (GitHub) isn't read
-    # Resolved outside the app: the next sync reads the paused one's gate again, and the pause lifts.
+    assert answer_of(project, "DEM-1").known == "conflict" and one.merge_checked_at is not None
+    # clean: the machine (GitHub) isn't read by the check (the sync's own machine read is machine.read_project's)
+    assert answer_of(project, "DEM-2") is None and two.merge_checked_at is not None
+    # Resolved outside the app: the next sync reads the paused one's machine again, and the pause lifts.
     (gh / "paused-DEM-1").unlink()
     _rows(gh, "DEM-1", ".\torigin/development\tclean\t-")
     sync_project_instances(project)
-    one.refresh_from_db()
-    assert one.gate_phase == "review"
+    assert answer_of(project, "DEM-1").known == "approved"
 
 
 @pytest.mark.django_db

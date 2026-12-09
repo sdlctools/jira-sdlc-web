@@ -93,7 +93,7 @@ def test_every_action_on_a_kept_instance_is_refused_with_its_reason(project, tmp
     assert landing.refusal(row) == reason
     with pytest.raises(LandingRefused, match="kept read-only"):
         queue_landing(row, by="s")
-    assert merge_check(row)["refusal"] == reason  # and no repos.sh gate in its path
+    assert merge_check(row)["refusal"] == reason  # and no repos.sh next in its path
     running = Run.objects.create(project=project, kind="executor", issue_key="APP-1", checkout_path=str(wt),
                                  instance=row, status="running")
     ask = RunAsk.objects.create(setup_run=running, kind="question", status="pending",

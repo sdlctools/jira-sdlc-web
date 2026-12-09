@@ -6,7 +6,7 @@ export const NO_MERGE: MergeConflicts = {
   base: [], pairs: [], errors: [], error: "", checked_at: null, worktree: "",
 };
 
-/** One that is: paused by the gate, with the base rows behind it, and a pairwise warning. */
+/** One that is: paused by the story machine, with the base rows behind it, and a pairwise warning. */
 export const mergeConflicts = (over: Partial<MergeConflicts>): MergeConflicts => ({ ...NO_MERGE, ...over });
 
 /** A base row (JSW-33: with its sensitive files and recipes). */

@@ -401,8 +401,8 @@ def merge_refusal(instance: Instance, review: Run | None) -> str:
 def report_line(instance: Instance) -> str:
     """``qa-report=<path>`` for a reviewer run's note when a QA report covers the worktree's current heads, else "".
 
-    The plugin's contract: ``contract: reviewer-verdict`` in jira-task-reviewer/SKILL.md, its cases in
-    ``skills/_shared/contracts/reviewer-verdict.txt`` (``core/tests/test_contracts.py``).
+    The plugin's contract: ``contract: reviewer-note`` in jira-task-reviewer/SKILL.md, its cases in
+    ``skills/_shared/contracts/reviewer-note.txt`` (``core/tests/test_contracts.py``).
     """
     from .landing import branch_heads
 

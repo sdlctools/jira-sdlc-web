@@ -56,9 +56,9 @@ def test_the_reviewer_reviews_in_the_worktree_and_its_verdict_is_its_record_not_
 @pytest.mark.django_db
 def test_a_late_reply_that_names_a_pr_keeps_the_reviewers_report_and_its_prs(
         project, instance, fake_claude, monkeypatch, synced):  # noqa: F811
-    """JSW-116, review run 582: a reviewer that wrote its report (its verdict line, two PRs), then answered a background
+    """JSW-116, review run 582: a reviewer that wrote its report (its Review Status heading, two PRs), then answered a background
     task's notice naming one PR, keeps the report and both PRs; the PR link alone doesn't make the reply its report."""
-    report = ("CHANGES REQUESTED — the parser keeps the late reply\n"
+    report = ("## Review Status: Changes requested — the parser keeps the late reply\n"
               "- https://github.com/o/r/pull/9: approved\n"
               "- https://github.com/o/web/pull/4: changes requested")
     reply = "CI is still running on https://github.com/o/r/pull/9. Nothing else to do."

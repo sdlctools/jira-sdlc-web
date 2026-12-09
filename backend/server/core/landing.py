@@ -25,8 +25,9 @@ while merge stops on ``ci=pending`` (a field, never its words), it runs again ev
 records what it did. A landing never pauses (JSW-92): a conflict is merge's refusal, and Merge is asked again once it
 is resolved (Resolution rows record the attempts). Once it has landed, ``tips`` holds each merged PR's base tip.
 
-**The gate's last answer** (``remember_gate``) is still kept where ``repos.sh gate`` is read (the instances' sync, the
-conflict check): how the app knows an issue merged outside it, until step 6 of the stories build deletes gate.
+**Merged outside the app** (``merged_outside``): the machine's kept answer (``machine.read_next``, read by the instances'
+sync, the conflict check, the merge check and a landing) starts reading ``merged`` with no landing of the app's behind
+it (JSW-93: ``repos.sh gate``, which told it before, is deleted).
 
 **Before merging** (``merge_check``, read on request when the row asks): the machine's answer, read now (``repos.sh
 next``), then each open PR's CI (its head commit's GitHub Actions runs, then their jobs: ``gh.sh api
@@ -66,16 +67,14 @@ from .safe_git import safe_git
 
 LIVE = liveness.LIVE
 GH_TIMEOUT_S = 60
-GATE_TIMEOUT_S = 180
 # repos.sh merge reads, merges, runs the lander and merges the landing PR in one call (JSW-92): minutes with members.
 MERGE_TIMEOUT_S = 900
 WAIT_POLL_S = liveness.HEARTBEAT_S
 PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
-# git over SSH: repos.sh gate and conflicts fetch from the project's remotes (JSW-32), as a skill run does.
+# git over SSH: repos.sh next and conflicts fetch from the project's remotes (JSW-32), as a skill run does.
 SSH_ENV = ("SSH_AUTH_SOCK", "SSH_AGENT_PID")
 SENSITIVE_DIRS = (".jst/", "stack.d/", ".github/workflows/")
 SENSITIVE_FILES = ("stack",)
-GATE_HEADER = "repo\tslug\tpr\tstate\tbase\turl"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 CHECK_BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
 # A completed job's conclusion → its bucket, as gh pr checks buckets one; an unknown conclusion stays pending.
@@ -134,81 +133,8 @@ def _said(code, out: str, err: str) -> str:
     return first[:300] or ("timed out" if code is None else f"exit {code}")
 
 
-def parse_gate(out: str) -> dict:
-    """``repos.sh gate``'s output: its ``key=value`` lines, and the PR rows after its header.
-
-    The plugin's contract: ``contract: repos-gate`` in repos.sh, its cases in
-    ``skills/_shared/contracts/repos-gate.txt`` (``core/tests/test_contracts.py``).
-    """
-    gate: dict = {"rows": []}
-    lines = out.splitlines()
-    for i, line in enumerate(lines):
-        if line == GATE_HEADER:
-            for row in lines[i + 1:]:
-                parts = row.split("\t")
-                if len(parts) != 6:
-                    continue
-                repo, slug, pr, state, base, url = parts
-                gate["rows"].append({"repo": repo, "slug": slug, "number": int(pr) if pr.isdigit() else None,
-                                     "state": state, "base": base, "url": url if url != "-" else ""})
-            break
-        key, sep, value = line.partition("=")
-        if sep and key in ("phase", "reason", "root", "members", "unknown"):
-            gate[key] = value
-        elif sep and key == "sensitive":  # with phase=conflict (JSW-33): the files a human resolves, grant or not
-            gate[key] = [part for part in value.split(" ") if part]
-    return gate
-
-
-def read_gate(worktree: str, branch: str) -> dict:
-    code, out, err = _run(["bash", str(settings.JSW_REPOS_SH), "gate", "--branch", branch], worktree, GATE_TIMEOUT_S)
-    gate = parse_gate(out)
-    if code != 0 or "phase" not in gate:
-        raise LandingError(f"repos.sh gate failed: {_said(code, out if 'phase' not in gate else '', err)}")
-    return gate
-
-
-def remember_gate(instance_id: int | None, gate: dict) -> None:
-    """Keep the gate's answer on the instance (JSW-25): its phase, reason and when it was read, and with ``conflict``
-    the files it marks sensitive (JSW-33).
-
-    A ``stop`` the gate gives because it couldn't read the state (``unknown=``: a failed fetch, a ``gh`` error) never
-    replaces a remembered ``conflict``: the issue is still paused as far as anyone knows, and its card stays. A pause
-    that starts or lifts is ``core.resolutions``' to act on (``gate_moved``)."""
-    if instance_id is None:
-        return
-    before = Instance.objects.filter(pk=instance_id).values("gate_phase", "gate_reason").first()
-    if before is None:
-        return
-    phase = gate["phase"][:20]
-    if phase == "stop" and gate.get("unknown") and before["gate_phase"] == "conflict":
-        return
-    fields = {"gate_phase": phase, "gate_reason": gate.get("reason", "")[:500], "gate_read_at": timezone.now(),
-              "gate_sensitive": gate.get("sensitive", []) if phase == "conflict" else []}
-    if phase != "merged":
-        fields["merged_outside_at"] = None
-    Instance.objects.filter(pk=instance_id).update(**fields)
-    _read_machine(instance_id)  # the pause is the machine's conflict (JSW-92): read it wherever the gate is read
-    if phase == "merged" and before["gate_phase"] != "merged":
-        merged_outside(instance_id, fields["gate_reason"])
-    if phase != before["gate_phase"]:
-        from .resolutions import gate_moved
-
-        gate_moved(instance_id, before["gate_phase"], before["gate_reason"], phase)
-
-
-def _read_machine(instance_id: int) -> None:
-    """``repos.sh next`` for the instance's issue, kept (``machine.read_next``): best effort, a failed read keeps the
-    last answer."""
-    from .machine import read_next
-
-    row = Instance.objects.select_related("project").filter(pk=instance_id).first()
-    if row is not None and row.issue_key:
-        read_next(row.project, row.issue_key, by="gate")
-
-
 def merged_outside(instance_id: int, reason: str) -> bool:
-    """The gate has just started reading ``merged`` (JSW-44): when no landing of the issue merged anything, or is
+    """The machine has just started reading ``merged`` (JSW-44; ``repos.sh next`` since JSW-93): when no landing of the issue merged anything, or is
     merging now, its PRs were merged outside the app (by hand on GitHub, or a session's own ``gh``): the instance says
     so (``merged_outside_at``, the card) and an event records it. True when it was."""
     with transaction.atomic():
@@ -290,25 +216,23 @@ def latest_worktree_run(instance: Instance) -> Run | None:
     return instance.own_runs().filter(kind__in=CHANGE_KINDS).order_by("-created", "-pk").first()
 
 
-def merged_by_gate(instance: Instance, latest: Run | None = None) -> bool:
-    """The gate or the story machine (``repos.sh next``) last read ``merged`` here, after the worktree's latest run (``latest``, read when not given): the
-    issue's PRs landed, by a landing of the app or by hand. A read before that run is about earlier work."""
+def merged_by_machine(instance: Instance, latest: Run | None = None) -> bool:
+    """The story machine (``repos.sh next``, kept per issue) last read ``merged`` here, after the worktree's latest run
+    (``latest``, read when not given): the issue's PRs landed, by a landing of the app or by hand. A read before that
+    run is about earlier work."""
     from .machine import answer_of
 
     answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
-    reads = [at for phase, at in ((instance.gate_phase, instance.gate_read_at),
-                                  (answer.state if answer else "", answer.read_at if answer else None))
-             if phase == "merged" and at is not None]  # the gate's, or the machine's (JSW-92: the merge check's read)
-    if not reads:
+    if answer is None or answer.state != "merged" or answer.read_at is None:
         return False
     latest = latest if latest is not None else latest_worktree_run(instance)
-    return latest is None or max(reads) > latest.created
+    return latest is None or answer.read_at > latest.created
 
 
 def machine_conflict(instance: Instance) -> str:
     """The machine's conflict for the issue ("" when the last ``repos.sh next`` read completely isn't ``conflict``):
-    its reason (JSW-92: the pause is decided by the machine's state, never the app's copy of the gate's). An unknown
-    read since keeps it (``MachineAnswer.known``): unknown is never "not conflict"."""
+    its reason (JSW-92: the pause is decided by the machine's state). An unknown read since keeps it
+    (``MachineAnswer.known``): unknown is never "not conflict"."""
     from .machine import answer_of
 
     answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
@@ -318,6 +242,17 @@ def machine_conflict(instance: Instance) -> str:
         return (f"repos.sh next last read conflict ({answer.known_reason or 'no reason given'}); its latest read is "
                 f"unknown: {(answer.answer or {}).get('reason') or 'read again'}")
     return answer.known_reason or "repos.sh next reads conflict"
+
+
+def conflict_sensitive(instance: Instance) -> list[str]:
+    """The files of the issue's base conflict a human resolves, grant or not (JSW-33), as ``<repo>:<path>``: the
+    ``sensitive`` column of ``repos.sh conflicts``' base rows that conflict, as last read here (``core.conflicts``).
+    ``repos.sh next`` names no files (contracts/repos-next.txt); the deleted gate's ``sensitive=`` was these same rows
+    (JSW-93). Empty while the machine doesn't read ``conflict``."""
+    if not machine_conflict(instance):
+        return []
+    return [f"{row['repo']}:{path}" for row in instance.merge_conflicts or []
+            if row.get("base") and row.get("result") == "conflict" for path in row.get("sensitive") or []]
 
 
 def paused(instance: Instance, *, review_of=None) -> str:
@@ -379,11 +314,9 @@ def refusal(instance: Instance) -> str:
     if res is not None and res.status == "resolving" and res.by == "hand":  # the merge screen writes in the worktree
         return (f"{res.started_by or 'someone'} is resolving the merge conflict on the merge screen (resolution "
                 f"{res.pk}): the worktree is busy until it is saved or abandoned")
-    if merged_by_gate(instance):  # read merged since the worktree's latest run (by the machine, or the gate)
+    if merged_by_machine(instance):  # read merged since the worktree's latest run
         answer = answer_of(instance.project, instance.issue_key)
-        if answer is not None and answer.state == "merged":
-            return f"already merged: repos.sh next reads merged ({(answer.answer or {}).get('reason') or 'no reason given'})"
-        return f"already merged: repos.sh gate reads merged ({instance.gate_reason or 'no reason given'})"
+        return f"already merged: repos.sh next reads merged ({(answer.answer or {}).get('reason') or 'no reason given'})"
     return ""
 
 
@@ -755,7 +688,7 @@ def read_after(landing: Landing) -> None:
         pass
 
 
-# --- before merging: what the gate will check ---------------------------------------------------
+# --- before merging: what the merge will check ---------------------------------------------------
 
 
 def _api_json(project, path: str) -> tuple[dict | None, str]:
@@ -1048,15 +981,15 @@ def _behind_key(instance: Instance, tips: dict[str, dict]) -> tuple | None:
 
 def behind(instance: Instance, tips: dict[str, dict] | None = None, landed: set[str] | None = None) -> list[dict]:
     """The landed tips ``instance``'s branch doesn't contain: ``[{repo, base, key, sha}]``. Its own issue's
-    landings don't count, nor does a worktree whose issue has landed, or whose PRs ``repos.sh gate`` last read as
-    merged (JSW-27: being behind is noise once the issue is merged). Git runs only when something it depends on moved
+    landings don't count, nor does a worktree whose issue has landed, or that the machine (``repos.sh next``) last read
+    as merged (JSW-27: being behind is noise once the issue is merged). Git runs only when something it depends on moved
     (``_behind_key``): a landing (a new tip), the worktree's HEAD (a refresh), or the instance read again."""
     project = instance.project
     if not instance.issue_key or instance.state == "stale" or instance.retired or not os.path.isdir(instance.worktree_path):
         return []
     landed = landed if landed is not None else set(
         project.landings.filter(status="done").values_list("issue_key", flat=True))
-    if instance.issue_key in landed or merged_by_gate(instance):
+    if instance.issue_key in landed or merged_by_machine(instance):
         return []
     tips = tips if tips is not None else latest_tips(project)
     key = _behind_key(instance, tips)

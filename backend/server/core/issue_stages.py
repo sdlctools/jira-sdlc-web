@@ -2,14 +2,15 @@
 
 **Derived, never stored.** Each read computes the stages from what the app already records: the timeline's entries
 (``core.timeline.entries``: the runs with their roles and actors, the ``issue.approved`` events, the landings and
-resolutions, Jira's status changes), the issue's QA state (``core.qa.issue_state``), the instance's last
-``repos.sh gate`` read and the pause (``core.landing.paused``). There is no stage model and no migration: the issue
+resolutions, Jira's status changes), the issue's QA state (``core.qa.issue_state``), the story machine's kept answer
+(``repos.sh next``, ``MachineAnswer``) and the pause (``core.landing.paused``). There is no stage model and no migration: the issue
 lifecycle stays the plugin's and Jira's (``AGENTS.md``).
 
-**Where the flow is comes from the gate.** The landing stages read ``Instance.gate_phase`` as last read, after the
-issue's latest executor run (an earlier read is about earlier work): ``land`` / ``review-landing`` mean the member PRs
-are merged, ``merged`` that every PR is; ``conflict`` (or a resolution under way or not approved) is the pause. Python
-never decides the phase itself.
+**Where the flow is comes from the machine** (JSW-93: from ``repos.sh gate`` before). The landing stages read the
+issue's ``MachineAnswer`` as last read, after the issue's latest executor run (an earlier read is about earlier work):
+``landing`` means the member PRs are merged and the lander is next, ``merging`` with every member repo's PR merged
+(its repo rows) that the workspace's landing PR is what is left (``last``), ``merged`` that every PR is; ``conflict``
+(or a resolution under way or not approved) is the pause. Python never decides the state itself.
 
 The stages, in order (``id``):
 
@@ -20,14 +21,14 @@ The stages, in order (``id``):
 | ``executor`` | the executor's runs (resolve mode aside) | its latest run is done, and no review asked for changes since |
 | ``qa`` | the QA runs (JSW-51) | the latest QA run covers the latest executor run; skipped as ``Run.qa`` says |
 | ``reviewer`` | the reviewer's runs (a landing's and a resolution's aside) | its latest run approved, after the latest executor run |
-| ``member_prs`` | with members: the member PRs | the gate reads ``land``, ``review-landing`` or ``merged`` |
-| ``landing_review`` | with members: the landing's reviewer runs | an approving one, and the gate past ``land`` |
-| ``landing_pr`` | with members: the workspace's landing PR | the gate reads ``merged`` |
-| ``pr_merged`` | a single repo (no members): its PR, in place of the three above | the gate reads ``merged`` |
+| ``member_prs`` | with members: the member PRs | the machine reads ``landing``, ``last`` or ``merged`` |
+| ``landing_review`` | with members: the landing's reviewer runs (from before JSW-88's lander) | an approving one, and the machine past ``landing`` |
+| ``landing_pr`` | with members: the workspace's landing PR | the machine reads ``merged`` |
+| ``pr_merged`` | a single repo (no members): its PR, in place of the three above | the machine reads ``merged`` |
 | ``resolution`` | a merge-conflict pause: the conflict, its resolver, its review (JSW-32/33) | its review approved; shown only once there was one, at the point where it paused the flow |
 | ``done`` | Jira's status is the project's Done | the Jira read model says so |
 
-Past review (the gate reads ``land``, ``review-landing`` or ``merged``), ``executor``, ``qa`` and ``reviewer`` ask for
+Past review (the machine reads ``landing``, ``last`` or ``merged``), ``executor``, ``qa`` and ``reviewer`` ask for
 nothing: each is done with its last run (whatever it said), or not recorded without one.
 
 Each stage's ``state``: ``done``; ``now`` (something of it is going, ``doing``, or the user acts: ``action``); ``next``
@@ -51,7 +52,18 @@ from .setup_runs import prs_in
 LIVE = ("queued", "running")
 QA_SKIPS = ("none", "off", "no_browser", "no_plan", "refused")  # Run.qa's states that mean no QA run (JSW-51)
 QA_DONE = ("qa_passed", "qa_not_needed")
-PAST_REVIEW = ("land", "review-landing", "merged")  # the gate's phases once the member PRs are merged
+PAST_REVIEW = ("landing", "last", "merged")  # the machine's phases (``_phase``) once the member PRs are merged
+
+
+def _phase(answer: MachineAnswer) -> str:
+    """The machine's answer as the landing stages read it: its state as read, but ``merging`` whose member repos'
+    PRs (every row with a PR but the root's, ``.``) all read ``MERGED`` is ``last``: the workspace's landing PR is what
+    is left (the machine's own repo rows; contracts/repos-next.txt)."""
+    state = answer.state
+    members = [r for r in (answer.answer or {}).get("repos") or [] if r.get("repo") != "." and r.get("pr") is not None]
+    if state == "merging" and members and all(r.get("state") == "MERGED" for r in members):
+        return "last"
+    return state
 
 
 def _stage(sid: str, **fields) -> dict:
@@ -113,7 +125,7 @@ def _first_done(entries: list[dict], ok) -> object:
 
 
 def _behind(stage: dict, latest: dict, entries: list[dict]) -> dict:
-    """Past review (the gate reads the PRs merged): a stage before the merge asks for nothing more, whatever its last
+    """Past review (the machine reads the PRs merged): a stage before the merge asks for nothing more, whatever its last
     run said (changes requested, a failure, a review left stale by a later executor run). It shows what the app
     recorded of it, its last run, as done; that run's own outcome is in its summary."""
     return {**_finished(stage, latest), "state": "done", "first_at": _first_done(entries, lambda e: True)}
@@ -246,7 +258,7 @@ def _merge_time(landing: dict, prs: list[dict]) -> datetime | None:
 
 
 def _merged_stage(stage: dict, landings: list[dict], want: set[str], exclude: set[str], outside) -> dict:
-    """A merge stage the gate reads as done: the landing that merged its PRs (``want``; unknown, any it merged but
+    """A merge stage the machine reads as done: the landing that merged its PRs (``want``; unknown, any it merged but
     ``exclude``), else merged outside the app."""
     def ours(urls):
         return [u for u in urls if u in want] if want else [u for u in urls if u not in exclude]
@@ -261,7 +273,7 @@ def _merged_stage(stage: dict, landings: list[dict], want: set[str], exclude: se
 
 
 def _merge_pending(stage: dict, landing: dict | None, ready: bool) -> dict:
-    """A merge stage the gate doesn't read as done yet: a landing at it, its failure, or the user's Merge."""
+    """A merge stage the machine doesn't read as done yet: a landing at it, its failure, or the user's Merge."""
     if landing is not None and landing["detail"]["status"] in LIVE:
         return {**stage, "state": "live", "doing": "landing", "at": landing["detail"]["started"] or landing["at"],
                 "landing": landing["detail"]["landing"], "who": landing["who"]}
@@ -279,7 +291,7 @@ def _landing_review(runs: list[dict], phase: str, asks: dict[int, int]) -> dict:
     if latest is not None and latest["detail"]["status"] in LIVE:
         return _live(stage, latest, asks)
     approved = latest is not None and latest["detail"]["outcome"] == "approved"
-    if phase == "merged" or (phase == "review-landing" and approved):
+    if phase == "merged" or (phase == "last" and approved):
         if latest is None:
             return {**stage, "state": "unknown", "reason": "not_recorded"}
         return {**_finished(stage, latest), "state": "done",
@@ -289,13 +301,13 @@ def _landing_review(runs: list[dict], phase: str, asks: dict[int, int]) -> dict:
 
 
 def _resolution(entries: list[dict], instance: Instance | None, asks: dict[int, int], runs: dict[int, dict]) -> dict | None:
-    """The merge-conflict pause, while it is open (the gate's ``conflict``, or a resolution not approved yet), and once
+    """The merge-conflict pause, while it is open (the machine's ``conflict``, or a resolution not approved yet), and once
     there was one, as done. ``None`` when the issue was never paused."""
     resolutions = [e for e in entries if e["kind"] == "resolution"]
     why = landing_paused(instance) if instance is not None and not instance.retired else ""
     if not resolutions and not why:
         return None
-    # When it began: its first resolution (the pause's own entry moves with each gate read), else the pause now.
+    # When it began: its first resolution (the pause's own entry moves with each machine read), else the pause now.
     times = [e["at"] for e in resolutions] or [e["at"] for e in entries if e["kind"] == "paused"]
     started = min(times) if times else None
     stage = _stage("resolution", count=len(resolutions), first_at=started)
@@ -352,20 +364,17 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
     landings = [e for e in every if e["kind"] == "landing"]
     latest_landing = landings[-1] if landings else None
 
-    # The gate as last read on the issue's live instance (else its newest), once read after its latest executor run.
+    # The machine as last read for the issue, once read after its latest executor run; the live instance (else its
+    # newest) for the pause and merged outside the app.
     instance = next((i for i in instances if not i.retired), instances[0] if instances else None)
+    answer = MachineAnswer.objects.filter(project=project, issue_key=key).first() if instance is not None else None
     phase = ""
-    if instance is not None and instance.gate_read_at is not None and (
-            not builds or instance.gate_read_at > builds[-1]["at"]):
-        phase = instance.gate_phase
-    if instance is not None and phase != "merged":  # the story machine's read (JSW-92), on the same terms
-        answer = MachineAnswer.objects.filter(project=project, issue_key=key, state="merged").only("read_at").first()
-        if answer is not None and answer.read_at is not None and (not builds or answer.read_at > builds[-1]["at"]):
-            phase = "merged"
+    if answer is not None and answer.read_at is not None and (not builds or answer.read_at > builds[-1]["at"]):
+        phase = _phase(answer)
     outside = instance.merged_outside_at if instance is not None and phase == "merged" else None
 
     later = bool(builds or reviews or landings or phase)
-    # The gate past review: the PRs merged, so a stage before the merge with no run the app recorded happened outside
+    # The machine past review: the PRs merged, so a stage before the merge with no run the app recorded happened outside
     # it (or not at all); it is not recorded, never still to come.
     past = phase in PAST_REVIEW
     executor = _executor(builds, reviews, asks, bool(reviews or landings or past), past)
@@ -387,7 +396,7 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
             members = _merge_pending(members, latest_landing, review_ready)
         landing_pr_urls = [p for p in _run_prs(landing_reviews) if p["url"] not in member_urls]
         review = _landing_review(landing_reviews, phase, asks)
-        if review["state"] == "pending" and phase in ("land", "review-landing"):
+        if review["state"] == "pending" and phase in ("landing", "last"):
             review = _merge_pending(review, latest_landing, True)  # the landing runs the reviewer, then merges
         pr = _stage("landing_pr", prs=landing_pr_urls)
         if phase == "merged":
