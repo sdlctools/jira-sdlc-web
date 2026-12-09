@@ -710,40 +710,46 @@ def final_result(stream: Path) -> dict | None:
 VERDICT_LINE_RE = re.compile(r"^(APPROVED|CHANGES REQUESTED) — ")
 
 
-def carries_report(run: Run, text: str) -> bool:
-    """Whether a result's ``text`` is the run's report (JSW-116), by what the app reads off it for this kind: the
-    executor's, a PR link or its QA line (resolve mode's, its marker); the QA run's, the assigner's and a setup step's,
-    their marker; the reviewer's, a PR link or its verdict line. A handover's brief and a job's output have no mark of
-    their own: their last result is theirs, as before."""
+def report_rank(run: Run, text: str) -> int:
+    """How surely a result's ``text`` is the run's report (JSW-116), by what the app reads off it for this kind: 2, it
+    carries the report's own line (the executor's QA line, resolve mode's marker; the reviewer's verdict line; the QA
+    run's, the assigner's and a setup step's marker); 1, only a PR link (an executor's or a reviewer's: a report without
+    its line still names its PRs, and so may a late reply: "CI is still running on #102"); 0, neither. A handover's
+    brief and a job's output have no mark of their own: 0, so their last result is theirs, as before."""
     from . import qa
 
     if not text.strip():
-        return False
+        return 0
     if run.kind == "executor" and is_resolver(run):
-        return bool(resolver_marker(text)[0])
+        return 2 if resolver_marker(text)[0] else 0
     if run.kind == "executor":
-        return bool(URL_RE.search(text)) or qa.plan_line(text)[0] != ""
+        return 2 if qa.plan_line(text)[0] != "" else 1 if URL_RE.search(text) else 0
     if run.kind == "qa":
-        return bool(qa.marker_of(text)[0])
+        return 2 if qa.marker_of(text)[0] else 0
     if run.kind == "reviewer":
         lines = (ln.strip().strip("#*`> ") for ln in text.splitlines())
-        return bool(URL_RE.search(text)) or any(VERDICT_LINE_RE.match(ln) for ln in lines)
+        return 2 if any(VERDICT_LINE_RE.match(ln) for ln in lines) else 1 if URL_RE.search(text) else 0
     if run.kind == "assigner":
-        return bool(assignment_of(text))
+        return 2 if assignment_of(text) else 0
     if run.kind == "handover" or run.kind in JOB_KINDS:
-        return False
-    return bool(marker_of(text)[0])
+        return 0
+    return 2 if marker_of(text)[0] else 0
 
 
 def report_result(run: Run, results: list[dict]) -> dict | None:
-    """The result whose text is the run's report (JSW-116): the last one that carries it (``carries_report``), else the
-    last one, as before. A run that wrote its report, then answered a background task's notice in a later turn (run
-    258: a CI watcher hit its time limit after the report), keeps its report, its PRs, its marker and its QA line; the
-    run's status, cost and usage still come from the stream's last result."""
+    """The result whose text is the run's report (JSW-116): the last one with the report's own line (``report_rank``
+    2); with none, the last with a PR link (1); else the last one, as before. A run that wrote its report, then answered
+    a background task's notice in a later turn (run 258: a CI watcher hit its time limit after the report), keeps its
+    report, its PRs, its marker and its QA line, even when the reply names a PR; the run's status, cost and usage
+    still come from the stream's last result."""
+    best, best_rank = (results[-1] if results else None), 0
     for found in reversed(results):
-        if carries_report(run, found.get("result") or ""):
+        rank = report_rank(run, found.get("result") or "")
+        if rank == 2:
             return found
-    return results[-1] if results else None
+        if rank > best_rank:
+            best, best_rank = found, rank
+    return best
 
 
 def run_setup(run_id: int) -> dict:

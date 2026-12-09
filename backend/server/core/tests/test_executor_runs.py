@@ -62,7 +62,9 @@ RUN_258_REPORT = ("JSW-60: the run report\n"
                   "Status: In Review\n"
                   "QA: none, because nothing a browser shows changed\n"
                   "Found outside this issue: None")
-RUN_258_REPLY = "The CI watcher hit its time limit; CI is still running on both PRs. Nothing else to do here."
+# The reply names one of the PRs (review run 582): a PR link alone must not make it the report.
+RUN_258_REPLY = ("The CI watcher hit its time limit; CI is still running on "
+                 "https://github.com/sdlctools/jira-sdlc-web/pull/66. Nothing else to do here.")
 
 
 @pytest.mark.django_db
@@ -104,6 +106,17 @@ def test_a_late_result_without_a_report_never_replaces_one_and_a_later_report_wi
     assert picked("executor", "PR: https://github.com/o/r/pull/9", "PR: https://github.com/o/r/pull/10", reply) \
         == "PR: https://github.com/o/r/pull/10"
     assert picked("executor", "nothing yet", reply) == reply  # none carries one: the last, as before
+    # A late reply that names a PR (review run 582) never replaces a report with its own line; with none, it's a PR
+    # link against a PR link, and the later wins.
+    report = "PRs: https://github.com/o/r/pull/9, https://github.com/o/s/pull/4\nQA: none, because backend only"
+    late = "CI is still running on https://github.com/o/r/pull/9."
+    assert picked("executor", report, late) == report
+    assert picked("executor", report, late, "nothing else") == report
+    assert picked("executor", "PR: https://github.com/o/r/pull/9", late) == late
+    verdict = "CHANGES REQUESTED — the parser\nhttps://github.com/o/r/pull/9 and https://github.com/o/s/pull/4"
+    assert picked("reviewer", verdict, late) == verdict
+    assert picked("reviewer", "## APPROVED — all pass", late, reply) == "## APPROVED — all pass"
+    assert picked("reviewer", "Reviewed https://github.com/o/r/pull/9", reply) == "Reviewed https://github.com/o/r/pull/9"
     assert picked("qa", "QA PASSED 3/3", reply) == "QA PASSED 3/3"
     assert picked("reviewer", "APPROVED — every dimension passes", reply) == "APPROVED — every dimension passes"
     assert picked("assigner", "Assignment report\nIssue: APP-12", reply).startswith("Assignment report")
