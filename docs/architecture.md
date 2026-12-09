@@ -666,7 +666,12 @@ with its features, what it waits for and its open findings, kept on the `Story` 
 to cut. The app keeps no rule of its own for any of it: `stories.is_story` / `stories_among` read the kept answers, so an
 issue the machine hasn't read yet is no story here until it has. Both are read by the instances' sync for every
 tracked issue (each live worktree's, each an assigner run made, each story a read named; never one last read merged:
-`machine.read_project`), never on a GET (one read calls Jira and GitHub, ~15 s).
+`machine.read_project`), never on a GET (one read calls Jira and GitHub, ~15 s). A kept kind can go stale (JSW-117: an
+issue read bare, then planned into a story), so three reads refresh it before they ask it: a story's read step (**Read
+again**, `jsw story KEY read`) reads `next` first whatever the kept kind says, then `story` when it reads a story
+(refused afterwards when it doesn't); an assigner run's end reads `next` for each key it made; and the Jira sync reads
+`next` (then `story`) for an issue whose type or sub-tasks changed (`jira_sync.reshaped`; not on a project's first sync,
+never an epic or a done issue).
 
 **The target design** of stories, and of every issue's lifecycle with them, is the plugin's normative document,
 `jira-sdlc-plugin/plugins/jira-sdlc/skills/_shared/stories-spec.md` (the epic JSW-80 builds it in the order of its
