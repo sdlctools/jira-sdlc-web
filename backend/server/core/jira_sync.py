@@ -18,7 +18,15 @@ Each issue's **status category** (JSW-76) comes with its status: Jira's ``new``,
 epic's done and left count by, whatever the project names its statuses.
 
 Jira is read outside any transaction; the rows change in one.
+
+An issue whose **type or sub-tasks changed** (JSW-117: the assigner planned a bare issue into a Story with sub-tasks; a
+sub-task joined, left or moved) is read by the story machine again once the rows are in (``repos.sh next``, then
+``repos.sh story`` when it reads a story: ``reread``), so its story page appears now, not at the instances' next sync.
+Not on a project's first sync (every issue is new then: the instances' sync reads what the app tracks), and never an
+epic or a done issue.
 """
+
+import logging
 
 import json
 import subprocess
@@ -38,6 +46,9 @@ BLOCKS = "Blocks"
 PAGE_SIZE = 100
 TIMEOUT_S = 60
 OVERLAP = timedelta(days=1)
+
+
+log = logging.getLogger(__name__)
 
 
 class JiraError(Exception):
@@ -165,9 +176,45 @@ def read_one(project: Project, key: str) -> JiraIssue | None:
         return upsert(project, found[0], history)
 
 
+def reshaped(before: dict[str, tuple[str, str]], found: list[dict]) -> set[str]:
+    """The keys whose type or sub-tasks the issues ``found`` changed, against ``before`` (``{key: (type, parent_key)}``,
+    the rows as they were): an issue whose type changed, and each parent an issue joined or left (its own row new, or
+    its parent moved)."""
+    keys = set()
+    for i in found:
+        f = i.get("fields") or {}
+        key, kind, parent = i["key"], _name(f.get("issuetype")), (f.get("parent") or {}).get("key") or ""
+        old = before.get(key)
+        if old is not None and old[0] != kind:
+            keys.add(key)
+        if old is None or old[1] != parent:
+            keys.update(k for k in ((old or ("", ""))[1], parent) if k)
+    return keys
+
+
+def reread(project: Project, keys) -> list[str]:
+    """The story machine's read of each of ``keys`` (``reshaped``'s) the project has and that is neither an epic nor
+    done: ``repos.sh next``, then the story's plan when it reads a story. Best effort, after the sync's transaction:
+    one key's failure is logged, never the sync's. The keys read."""
+    from . import machine, stories
+
+    read = []
+    for key in (JiraIssue.objects.filter(project=project, key__in=list(keys)).exclude(type__iexact=stories.EPIC_TYPE)
+                .exclude(status_category="done").order_by("key").values_list("key", flat=True)):
+        try:
+            row = machine.read_next(project, key, by="jira sync")
+            if not row.error and row.kind == "story":
+                stories.read_plan(project, key, by="jira sync")
+            read.append(key)
+        except Exception:  # noqa: BLE001 - the sync's rows are in; the next sync or read catches up
+            log.exception("jira sync: the machine's read of %s", key)
+    return read
+
+
 def sync_project_jira(project: Project, *, full: bool = False) -> dict:
     if not project.jira_key:
         raise JiraError("the project has no Jira key")
+    first = project.jira_synced_at is None
     since = None if full or project.jira_synced_at is None else project.jira_synced_at - OVERLAP
     jql = f"project = {project.jira_key}"
     if since is not None:
@@ -178,6 +225,8 @@ def sync_project_jira(project: Project, *, full: bool = False) -> dict:
     histories = {i["key"]: transitions(project, i["key"]) for i in found}
 
     with transaction.atomic():
+        before = {k: (t, p) for k, t, p in JiraIssue.objects.filter(project=project, key__in=[i["key"] for i in found])
+                  .values_list("key", "type", "parent_key")}
         seen = set()
         for i in found:
             upsert(project, i, histories[i["key"]])
@@ -192,4 +241,6 @@ def sync_project_jira(project: Project, *, full: bool = False) -> dict:
         result = {"mode": "full" if full else "incremental", "since": since.isoformat() if since else None,
                   "issues": len(found), "removed": removed}
         emit("project.jira_synced", project, result)
+    if not first:
+        reread(project, reshaped(before, found))
     return result

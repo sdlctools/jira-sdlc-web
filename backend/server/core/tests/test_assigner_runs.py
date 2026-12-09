@@ -16,9 +16,12 @@ from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401
 def test_the_assigner_plans_a_request_in_the_main_checkout_and_reads_back_its_issues(
         project, fake_claude, monkeypatch, synced):  # noqa: F811
     monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+    reads = []  # the machine's read of each key it made (JSW-117), recorded instead of run
+    monkeypatch.setattr("core.machine.read_next", lambda _p, key, by="": reads.append(key))
     run = queue_assigner(project, by="s", request="Add a filter for blunders\nto the analysis board.")
     assert (run.kind, run.checkout_path, run.instance_id) == ("assigner", "", None)
     assert run_setup(run.pk)["status"] == "done"
+    assert reads == ["APP-12", "APP-13", "APP-14"]
     run.refresh_from_db()
     assert (run.marker, run.issue_keys, run.pr_url) == ("Assignment report", ["APP-12", "APP-13", "APP-14"], "")
     called = json.loads(fake_claude.read_text())

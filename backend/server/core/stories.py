@@ -57,6 +57,7 @@ the lead's away box of that name, and the project's merge setting, ``core.merge_
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -68,6 +69,8 @@ from django.utils import timezone
 from . import instance_guard, liveness, machine, worker_proc
 from .events import emit
 from .models import Instance, JiraIssue, Project, Run, Story, StoryAction
+
+log = logging.getLogger(__name__)
 
 STORY_TYPE = "story"
 EPIC_TYPE = "epic"
@@ -393,11 +396,11 @@ def queue_action(project: Project, key: str, kind: str, target: str = "", *, by:
     """A step on story ``key`` asked for (Read again, Start), or :class:`StoryRefused`. ``agent``: the agent session
     asking, whose run a start's executor is (JSW-111)."""
     instance_guard.check(instance_guard.project_refusal(project))  # a cut pushes from the main checkout (JSW-29)
+    if kind == "read":  # whatever the kept kind says: the read is what refreshes it (JSW-117, _read_kind)
+        return _queue(project, key, "read", key, by=by)
     if not is_story(project, key):
         raise StoryRefused(not_a_story(key), status=404)
     target = target or key
-    if kind == "read":
-        return _queue(project, key, "read", key, by=by)
     if kind == "start":
         if target not in {f.key for f in features(project, key)}:
             raise StoryRefused(f"{target} isn't a feature of {key}", status=404)
@@ -524,6 +527,19 @@ def _story_cut(action: StoryAction, steps: _Steps) -> Run | None:
     return run
 
 
+def _read_kind(action: StoryAction, steps: _Steps) -> str:
+    """A read step's first read, ``repos.sh next``, whatever the kept kind says (JSW-117): the kind it reads is what
+    makes the key a story here (``is_story``), so a key the assigner turned into a story since its last read (a bare
+    issue then) is read a story now, and its plan read after. "" when it is a story; else the refusal: the same as
+    before the read, with why when ``next`` couldn't read it."""
+    project, key = action.project, action.issue_key
+    row = machine.read_next(project, key, by=action.requested_by)
+    steps.step("next", row.error or f"kind={row.kind or '-'}, {row.state or '?'}", ok=not row.error)
+    if is_story(project, key):
+        return ""
+    return not_a_story(key) + (f" (repos.sh next couldn't read it: {row.error})" if row.error else "")
+
+
 def run_action(action_id: int) -> dict:
     """Dagster's op: claim the step, do it, record how it ended; the row finishes whatever goes wrong."""
     action = _claim(action_id)
@@ -541,7 +557,10 @@ def run_action(action_id: int) -> dict:
                 _advance(action, steps)
             elif action.kind in StoryAction.USER_COMMANDS:
                 error = _command(action, steps)
-            if action.kind in ("read", "start", "cut", "advance") or action.kind in StoryAction.USER_COMMANDS:
+            elif action.kind == "read":
+                error = _read_kind(action, steps)
+            if not error and (action.kind in ("read", "start", "cut", "advance")
+                              or action.kind in StoryAction.USER_COMMANDS):
                 story = read_plan(action.project, action.issue_key, by=action.requested_by)
                 answer = story.plan or {}
                 steps.step("read", story.plan_error or f"{answer.get('state', '?')}, next: {answer.get('action', '-')} "
@@ -587,8 +606,13 @@ def run_ended(run: Run) -> None:
 
 
 def assigner_ended(run: Run) -> None:
-    """An assigner run kept the issues it made: each story among them gets its plan read."""
+    """An assigner run kept the issues it made: each is read by the machine first (``repos.sh next``: a key it planned
+    into a story was a bare issue at its last read, JSW-117), then each story among them gets its plan read."""
     for key in run.issue_keys or []:
+        try:
+            machine.read_next(run.project, key, by=f"run {run.pk}")
+        except Exception:  # noqa: BLE001 - one key's read never keeps the others'
+            log.exception("assigner run %s: repos.sh next %s", run.pk, key)
         if is_story(run.project, key):
             moved(run.project, key, by=f"run {run.pk}")
 

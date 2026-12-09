@@ -489,6 +489,108 @@ def test_the_sync_reads_next_for_every_tracked_issue_then_each_story(story, repo
     assert A not in machine.tracked(story)
 
 
+# --- a kept kind gone stale (JSW-117: the assigner planned a bare issue into a story) -----------------------------
+
+
+@pytest.mark.django_db
+def test_a_story_read_refreshes_a_stale_kind_then_serves_the_story(project, repos, staff):  # noqa: F811
+    """CTA-275: read as a bare issue (``kind=single``), then planned into a Story with sub-tasks. The read isn't refused
+    for the kept kind: it reads ``next`` first, whose kind makes it a story, then its plan, and the page is served."""
+    JiraIssue.objects.create(project=project, key=STORY, summary="The story", type="Story", status="In Progress")
+    read_by_machine(project, STORY, "single")
+    assert APIClient().get(f"/api/v1/stories/{STORY}/").status_code == 404
+    _next(repos, STORY, next_text(STORY, kind="story", state="collecting", action="-", who="-"))
+    _plan(repos, COLLECTING)
+    r = staff.post(f"/api/v1/stories/{STORY}/read/")
+    assert r.status_code == 201 and r.json()["kind"] == "read", r.json()
+    _run_queued(project)
+    step = StoryAction.objects.get(pk=r.json()["id"])
+    assert (step.status, step.error) == ("done", "")
+    log = (repos / "repos-log").read_text().splitlines()
+    assert log.index(f"next {STORY} --role executor") < log.index(f"story {STORY} --role executor")
+    assert MachineAnswer.objects.get(project=project, issue_key=STORY).kind == "story"
+    body = APIClient().get(f"/api/v1/stories/{STORY}/").json()
+    assert body["state"] == "collecting"
+
+
+@pytest.mark.django_db
+def test_a_read_of_a_key_the_fresh_read_says_isnt_a_story_is_refused_afterwards(project, repos, staff):  # noqa: F811
+    JiraIssue.objects.create(project=project, key="DEM-30", summary="Alone", type="Task")
+    _next(repos, "DEM-30", next_text("DEM-30"))
+    r = staff.post("/api/v1/stories/DEM-30/read/")
+    assert r.status_code == 201
+    _run_queued(project)
+    step = StoryAction.objects.get(pk=r.json()["id"])
+    assert (step.status, step.error) == ("failed", stories.not_a_story("DEM-30"))
+    assert "story DEM-30" not in (repos / "repos-log").read_text()  # no plan read for it
+    # The same refusal, with why, when next couldn't read it at all
+    r = staff.post("/api/v1/stories/DEM-31/read/")
+    _run_queued(project)
+    error = StoryAction.objects.get(pk=r.json()["id"]).error
+    assert error.startswith(stories.not_a_story("DEM-31")) and "Jira can't read DEM-31" in error
+    # A key of no project the app has: 404, nothing queued
+    assert staff.post("/api/v1/stories/ZZZ-1/read/").status_code == 404
+
+
+@pytest.mark.django_db
+def test_an_assigner_run_reads_next_for_each_key_it_made_before_choosing_the_stories(project, repos):  # noqa: F811
+    JiraIssue.objects.create(project=project, key=STORY, summary="The story", type="Story")
+    read_by_machine(project, STORY, "single")  # read before the assigner planned it
+    _next(repos, STORY, next_text(STORY, kind="story", state="collecting", action="-", who="-"))
+    _next(repos, A, next_text(A, kind="feature", story=STORY, state="ready", action="cut", who="script"))
+    run = Run.objects.create(project=project, kind="assigner", status="done", issue_keys=[STORY, A], requested_by="s")
+    stories.assigner_ended(run)
+    log = (repos / "repos-log").read_text()
+    assert f"next {STORY} --role executor" in log and f"next {A} --role executor" in log
+    assert stories.is_story(project, STORY) and stories.story_of(project, A) == STORY
+    assert list(StoryAction.objects.filter(project=project).values_list("kind", "issue_key")) == [("read", STORY)]
+
+
+@pytest.mark.django_db
+def test_the_jira_sync_rereads_an_issue_whose_type_or_sub_tasks_changed(project, repos, monkeypatch):  # noqa: F811
+    """The story page appears at the Jira sync after the assigner's plan, not at the instances' next sync: an issue
+    whose type changed, and each parent a sub-task joined or left, is read again (``next``, then ``story``)."""
+    from core import jira_sync
+
+    def issue(key, kind, parent=None, status="To Do"):
+        return {"key": key, "fields": {"summary": key, "issuetype": {"name": kind}, "status": {"name": status},
+                                       "parent": {"key": parent} if parent else None}}
+
+    found = []
+    monkeypatch.setattr(jira_sync, "search", lambda p, jql: list(found))
+    monkeypatch.setattr(jira_sync, "transitions", lambda p, key: [])
+    found[:] = [issue(STORY, "Task"), issue("DEM-30", "Task"), issue("DEM-40", "Epic")]
+    jira_sync.sync_project_jira(project)
+    assert not (repos / "repos-log").exists()  # the first sync reads nothing: every issue is new
+    read_by_machine(project, STORY, "single")
+    _next(repos, STORY, next_text(STORY, kind="story", state="collecting", action="-", who="-"))
+    _plan(repos, COLLECTING)
+    # The assigner's plan: STORY a Story now, with two new sub-tasks; DEM-30 unchanged; a new issue under the epic
+    found[:] = [issue(STORY, "Story"), issue(A, "Subtask", STORY), issue(B, "Subtask", STORY),
+                issue("DEM-30", "Task"), issue("DEM-41", "Task", "DEM-40")]
+    jira_sync.sync_project_jira(project)
+    log = (repos / "repos-log").read_text().splitlines()
+    assert log == [f"next {STORY} --role executor", f"story {STORY} --role executor"]  # never the epic, nor DEM-30
+    assert stories.is_story(project, STORY)
+    assert APIClient().get(f"/api/v1/stories/{STORY}/").status_code == 200
+    # A sub-task moved to another parent: both parents read again; one whose type changed, though no story, read too
+    (repos / "repos-log").write_text("")
+    JiraIssue.objects.create(project=project, key="DEM-50", summary="Other", type="Task")
+    _next(repos, "DEM-30", next_text("DEM-30"))
+    found[:] = [issue(B, "Subtask", "DEM-50"), issue("DEM-30", "Bug")]
+    jira_sync.sync_project_jira(project)
+    assert sorted((repos / "repos-log").read_text().splitlines()) == sorted(
+        ["next DEM-30 --role executor", "next DEM-50 --role executor", f"next {STORY} --role executor",
+         f"story {STORY} --role executor"])
+    # The sync's own answer is unchanged; a done issue isn't read again
+    (repos / "repos-log").write_text("")
+    found[:] = [issue("DEM-30", "Task", status="Done")]
+    JiraIssue.objects.filter(key="DEM-30").update(status_category="done")
+    monkeypatch.setattr(jira_sync, "_category", lambda status: "done")
+    jira_sync.sync_project_jira(project)
+    assert (repos / "repos-log").read_text() == ""
+
+
 # --- starting a ready feature --------------------------------------------------------------------------------------
 
 
@@ -538,8 +640,8 @@ def test_only_a_ready_feature_of_the_story_starts_and_a_refused_cut_fails_the_st
         stories.queue_action(story, STORY, "start", B, by="s")
     with pytest.raises(stories.StoryRefused, match="isn't a feature of DEM-10"):
         stories.queue_action(story, STORY, "start", "DEM-3", by="s")
-    with pytest.raises(stories.StoryRefused, match="isn't a story"):
-        stories.queue_action(story, A, "read", by="s")
+    with pytest.raises(stories.StoryRefused, match="isn't a story"):  # a read isn't refused for the kept kind (JSW-117)
+        stories.queue_action(story, A, "start", C, by="s")
     (repos / f"cut-refuse-{C}").write_text(f"{C} is blocked by DEM-1 — cut it once they merge")
     action, _ = stories.queue_action(story, STORY, "start", C, by="s")
     stories.run_action(action.pk)
