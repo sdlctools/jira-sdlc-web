@@ -7,7 +7,7 @@ get wrong.
   `JiraIssue`, `Branch`, `Worktree`, `Conversation`, …) are a read model, written only by the
   import and the sync jobs. Never model the issue lifecycle again in Django.
 - **The plugin holds the process logic.** What a skill also decides (a feature's phase, the next
-  action) comes from the plugin's scripts (`statuscheck.sh`, `repos.sh gate`), not from Python.
+  action) comes from the plugin's scripts (`statuscheck.sh`, the story machine's `repos.sh next`), not from Python.
 - **Secrets are write-only.** Never read, print or log `.jst/jira-sdlc-tools.local.env` or a
   credential profile (`~/.config/jira-sdlc/profiles/`, JSW-37); learn what you need from
   statuscheck's rows (`credentials` names the source). Tests run on a scratch `XDG_CONFIG_HOME`

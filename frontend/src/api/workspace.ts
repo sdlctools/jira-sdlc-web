@@ -7,6 +7,7 @@ import type {
   ConversationTranscript,
   InstanceAction,
   Instance,
+  InstanceMachine,
   InstanceOp,
   InstanceOpLog,
   Instances,
@@ -64,9 +65,10 @@ export const getInstanceOpLog = (slug: string, instanceId: number, opId: number)
 export const getMergeCheck = (slug: string, instanceId: number) =>
   apiRequest<MergeCheck>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-check/`);
 
-/** The merge-conflict card's Refresh (staff, JSW-32): `repos.sh conflicts` and the gate, read again for the worktree. */
+/** The merge-conflict card's Refresh (staff, JSW-32): `repos.sh conflicts` and the story machine (`repos.sh next`),
+ * read again for the worktree; `machine` its answer as kept (null when never read). */
 export const refreshConflicts = (slug: string, instanceId: number) =>
-  apiRequest<{ merge: MergeConflicts; gate: { phase: string; reason: string; read_at: string | null } }>(
+  apiRequest<{ merge: MergeConflicts; machine: InstanceMachine | null }>(
     `/projects/${encodeURIComponent(slug)}/instances/${instanceId}/conflicts/refresh/`,
     { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
   );
@@ -85,7 +87,7 @@ export const getMergeScreen = (slug: string, instanceId: number) =>
   apiRequest<MergeScreen>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-screen/`);
 
 /** The screen's actions (staff): `open` starts the merge in the worktree (or carries on the open one), `again` merges
- * the base once more after a push the gate still read as conflict, `save` commits and pushes, `abandon` aborts it.
+ * the base once more after a push the machine still read as conflict, `save` commits and pushes, `abandon` aborts it.
  * 409 says why not (`state` with it). */
 export const mergeScreenAction = (slug: string, instanceId: number, action: "open" | "again" | "save" | "abandon") =>
   apiRequest<MergeScreen>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/merge-screen/`, {

@@ -14,7 +14,7 @@ instance it shows (the newest, or the one asked for) gets ``InstanceSerializer``
 The Active page (``GET active/``) lists every project's issues in flight: an issue with an instance whose Jira status
 isn't its project's Done, and any issue with a run, op or landing queued or running. They come in four groups:
 waiting on you (a run's question or permission, an issue paused by a merge conflict (JSW-32), a reviewer-approved issue
-not merged yet: no landing of it done, and ``repos.sh gate`` not read as merged since), running, the rest, and the
+not merged yet: the machine asks the user to merge, ``repos.sh next``'s ``action=merge who=user``), running, the rest, and the
 quiet ones: no stack and no run, nothing going (an old worktree whose issue never left review), which the page folds
 away (JSW-25).
 
@@ -102,7 +102,7 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
     # Approved and not merged yet: the machine asks the user to merge (its kept ``repos.sh next``: ``action=merge``,
     # ``who=user``; JSW-92, review run 571), never a rule of the app's own from its runs and landings.
     approved = not done and waits_for_merge(answer_of(project, key))
-    # Paused by a merge conflict (JSW-32): the gate's ``conflict`` waits on a human, before any approval does; so does
+    # Paused by a merge conflict (JSW-32): the machine's ``conflict`` waits on a human, before any approval does; so does
     # a resolution whose review didn't approve (JSW-33, ``landing.paused``).
     paused = any(landing_paused(i) for i in Instance.objects.filter(pk__in=instance_ids)
                  .exclude(state__in=Instance.RETIRED).select_related("project"))

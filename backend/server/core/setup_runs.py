@@ -292,7 +292,6 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         if kind == "reviewer":  # every way a review starts meets here: the issue, a revision, a landing (JSW-32)
             from .landing import paused
 
-            instance.refresh_from_db(fields=["gate_phase", "gate_reason"])
             if reason := paused(instance, review_of=resolution):
                 raise RunRefused(reason)
         if revises is not None:
@@ -707,14 +706,20 @@ def final_result(stream: Path) -> dict | None:
     return results[-1] if results else None
 
 
-VERDICT_LINE_RE = re.compile(r"^(APPROVED|CHANGES REQUESTED) — ")
+# The reviewer's report's own line (JSW-93): its heading, ``## Review Status: <outcome title>``, read bare as every
+# marker (a heading or list mark, emphasis and ticks stripped). The plugin's contract: ``contract: reviewer-report`` in
+# skills/_shared/templates/review-report.md, its cases in ``skills/_shared/contracts/reviewer-report.txt``
+# (``core/tests/test_contracts.py``). It only tells the report from a later reply; the verdict is the record.
+REVIEW_STATUS_RE = re.compile(r"^[ \t]*(?:[-*+>][ \t]+|\d+[.)][ \t]+)?[*_`# \t]*Review Status: \S", re.MULTILINE)
 
 
 def report_rank(run: Run, text: str) -> int:
     """How surely a result's ``text`` is the run's report (JSW-116), by what the app reads off it for this kind: 2, it
-    carries the report's own line (the executor's QA line, resolve mode's marker; the reviewer's verdict line; the QA
-    run's, the assigner's and a setup step's marker); 1, only a PR link (an executor's or a reviewer's: a report without
-    its line still names its PRs, and so may a late reply: "CI is still running on #102"); 0, neither. A handover's
+    carries the report's own line (the executor's QA line, resolve mode's marker; the QA run's, the assigner's and a
+    setup step's marker); 1, only a PR link (an executor's or a reviewer's: a report without its line still names its
+    PRs, and so may a late reply: "CI is still running on #102"); 0, neither. A reviewer's report's line is its
+    ``Review Status:`` heading (``REVIEW_STATUS_RE``, JSW-93: the verdict line is gone, the verdict is its
+    ``jsw/review`` record, ``core.records``), so a later result naming a PR is never taken over it. A handover's
     brief and a job's output have no mark of their own: 0, so their last result is theirs, as before."""
     from . import qa
 
@@ -727,8 +732,7 @@ def report_rank(run: Run, text: str) -> int:
     if run.kind == "qa":
         return 2 if qa.marker_of(text)[0] else 0
     if run.kind == "reviewer":
-        lines = (ln.strip().strip("#*`> ") for ln in text.splitlines())
-        return 2 if any(VERDICT_LINE_RE.match(ln) for ln in lines) else 1 if URL_RE.search(text) else 0
+        return 2 if REVIEW_STATUS_RE.search(text) else 1 if URL_RE.search(text) else 0
     if run.kind == "assigner":
         return 2 if assignment_of(text) else 0
     if run.kind == "handover" or run.kind in JOB_KINDS:

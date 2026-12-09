@@ -3,7 +3,7 @@
 An agent with the ``merge`` scope asks ``POST issues/<KEY>/merge/``; the project's setting (the ``merge`` grant, an
 issue's overriding it) decides, every condition is checked and named when it fails, and the landing the Merge button
 queues does the merge, with ``JSW_LANDING`` set for its ``gh.sh pr merge`` only. The fakes are ``test_landing``'s: the
-plugin's real ``gh.sh`` over a fake ``gh``, and a fake ``repos.sh gate``.
+plugin's real ``gh.sh`` over a fake ``gh``, and a fake ``repos.sh``.
 """
 
 import json
@@ -14,7 +14,8 @@ import pytest
 from django.conf import settings
 
 from core import grants, merge_policy
-from core.landing import queue_landing as landings_queue_landing, remember_gate, run_landing
+from core.landing import queue_landing as landings_queue_landing, run_landing
+from core.machine import read_next
 from core.models import Event, Grant, Instance, Landing
 from core.serializers import InstanceSerializer
 from core.tests.test_agents import client, token_for
@@ -477,17 +478,21 @@ def test_a_run_calling_gh_sh_pr_merge_itself_is_refused(project, gh):  # noqa: F
 
 @pytest.mark.django_db
 def test_a_pr_merged_outside_the_app_raises_the_card(project, gh):  # noqa: F811
+    """JSW-93: the machine's read (``repos.sh next``) starting to read merged raises it, as the gate's did."""
     one = _row(project, "DEM-1")
-    remember_gate(one.pk, {"phase": "review", "reason": "PR open", "rows": []})
-    remember_gate(one.pk, {"phase": "merged", "reason": "PR merged", "rows": []})  # by hand on GitHub
+    _prs(gh, "DEM-1", _pr(".", 11))
+    read_next(project, "DEM-1")  # PR open
+    _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # by hand on GitHub
+    read_next(project, "DEM-1")
     one.refresh_from_db()
     assert one.merged_outside_at is not None
     event = Event.objects.get(type="instance.merged_outside")
-    assert event.payload == {"key": "DEM-1", "reason": "PR merged"}
-    assert InstanceSerializer(one).data["gate"]["outside_at"] is not None
-    remember_gate(one.pk, {"phase": "merged", "reason": "PR merged", "rows": []})  # read again: one event, kept
+    assert event.payload == {"key": "DEM-1", "reason": "fake next reads merged"}
+    assert InstanceSerializer(one).data["machine"]["outside_at"] is not None
+    read_next(project, "DEM-1")  # read again: one event, kept
     assert Event.objects.filter(type="instance.merged_outside").count() == 1
-    remember_gate(one.pk, {"phase": "review", "reason": "a new PR", "rows": []})  # new work: the card goes
+    _prs(gh, "DEM-1", _pr(".", 12))  # new work: the card goes
+    read_next(project, "DEM-1")
     one.refresh_from_db()
     assert one.merged_outside_at is None
 
@@ -497,22 +502,25 @@ def test_a_landing_of_the_app_that_merged_isnt_outside(project, gh):  # noqa: F8
     one = _row(project, "DEM-1")
     Landing.objects.create(project=project, instance=one, issue_key="DEM-1", worktree_path=one.worktree_path,
                            branch=one.branch, status="failed", merged=["https://github.com/o/app/pull/11"])
-    remember_gate(one.pk, {"phase": "merged", "reason": "PR merged", "rows": []})
+    _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")
+    read_next(project, "DEM-1")
     one.refresh_from_db()
     assert one.merged_outside_at is None and not Event.objects.filter(type="instance.merged_outside").exists()
 
 
 @pytest.mark.django_db
-def test_the_instance_sync_finds_a_hand_merge_of_an_approved_issue(project, gh):  # noqa: F811
-    from core.instances import read_approved_gates
-    from core.tests.test_issue_work import machine_says
+def test_the_sync_finds_a_hand_merge_of_an_approved_issue(project, gh):  # noqa: F811
+    """JSW-93: the sync's machine read (``machine.read_project``, every tracked issue not merged yet) finds it, where
+    the deleted ``repos.sh gate`` was read for the approved ones."""
+    from core.machine import answer_of, read_project
 
     one, _, _ = _ready(project, gh)
-    machine_says(project, "DEM-1", "approved", "merge", "user")  # the machine's last read, before the hand merge
+    read_next(project, "DEM-1")  # the machine's last read, before the hand merge: approved
+    assert answer_of(project, "DEM-1").state == "approved"
     _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # merged on GitHub by hand
-    assert read_approved_gates(project)["read"] >= 1
+    assert "DEM-1" in read_project(project)["read"]
     one.refresh_from_db()
-    assert one.gate_phase == "merged" and one.merged_outside_at is not None
+    assert answer_of(project, "DEM-1").state == "merged" and one.merged_outside_at is not None
 
 
 def test_the_policies_are_labelled():

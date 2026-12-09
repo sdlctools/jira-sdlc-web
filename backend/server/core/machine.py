@@ -18,11 +18,14 @@ and ``record-qa.txt``. A story's findings are comments on it, read by their firs
 ``story-findings.txt``); ``parse_story`` lists the open ones.
 """
 
+import logging
 import re
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
+
+log = logging.getLogger(__name__)
 
 # Layer 1 (a branch), the feature's blocked, and layer 2 (a story, until its QA gate is passed).
 BRANCH_STATES = {"ready", "in-progress", "in-review", "approved", "merging", "landing", "merged", "conflict",
@@ -255,7 +258,8 @@ def read_next(project, key: str, *, by: str = ""):
     nothing), its kind and story kept from before when it couldn't say, and ``known`` (with ``known_reason``) the last
     state read completely, which it never replaces: a pause reads that (review run 571: one failed read never lifts a
     conflict). A refusal (exit 1) or no answer keeps the last answer and says why in ``error``. An event (``machine.answer``) when what it shows moved, or a read now fails or reads
-    again."""
+    again. After it, what the move asks of the app (``_followups``, JSW-93: where ``repos.sh gate``'s reads acted
+    before): merged found outside the app, a conflict pause that starts or lifts."""
     from .events import emit
     from .models import MachineAnswer
 
@@ -265,6 +269,7 @@ def read_next(project, key: str, *, by: str = ""):
     with transaction.atomic():
         row, _ = MachineAnswer.objects.select_for_update().get_or_create(project=project, issue_key=key)
         before = (_shown(row.answer), bool(row.error))
+        was = {"state": row.state, "known": row.known, "known_reason": row.known_reason}
         if not error:
             row.answer = answer
             row.kind = answer["kind"] if answer["kind"] not in ("", "-") else row.kind
@@ -278,7 +283,43 @@ def read_next(project, key: str, *, by: str = ""):
         if (_shown(row.answer), bool(row.error)) != before:
             emit("machine.answer", row, {"key": key, **_shown(row.answer), "exit": code, "error": error[:300],
                                          "by": by})
+    if not error:
+        _followups(project, key, was, row)
     return row
+
+
+# The known states a conflict lifts into: a resolution's review (or the merge) is next. merged, stopped and the rest
+# are the machine's own answer, not a resolution.
+LIFTS = ("in-progress", "in-review", "approved", "merging", "landing")
+
+
+def _followups(project, key: str, was: dict, row) -> None:
+    """What a read that moved asks of the app, for each live worktree of the issue (JSW-93: what ``repos.sh gate``'s
+    reads did before step 6 deleted it). The machine reads ``merged`` now and didn't: when no landing of the app
+    merged it, it was merged outside the app (``landing.merged_outside``); any other complete state clears that.
+    ``known`` moves into ``conflict``: a pause starts (``resolutions.paused_now``: a grant may start the resolver);
+    out of it into a state that reviews or merges (``LIFTS``): it lifted (``resolutions.lifted``: its review runs).
+    An unknown read moves neither (``known`` keeps the last complete state). Best effort, after the read's
+    transaction: never raises."""
+    from . import landing, resolutions
+    from .models import Instance
+
+    try:
+        ids = list(Instance.objects.filter(project=project, kind="issue", issue_key=key)
+                   .exclude(state__in=Instance.RETIRED).values_list("pk", flat=True))
+        if not ids:
+            return
+        if row.state not in ("merged", "unknown"):
+            Instance.objects.filter(pk__in=ids).exclude(merged_outside_at=None).update(merged_outside_at=None)
+        for pk in ids:
+            if row.state == "merged" and was["state"] != "merged":
+                landing.merged_outside(pk, (row.answer or {}).get("reason", ""))
+            if row.known == "conflict" and was["known"] != "conflict":
+                resolutions.paused_now(pk)
+            elif was["known"] == "conflict" and row.known in LIFTS:
+                resolutions.lifted(pk, was["known_reason"])
+    except Exception:  # noqa: BLE001 - the answer is kept whatever this does; resolutions.advance() catches up
+        log.exception("after repos.sh next moved for %s", key)
 
 
 def read_story(project, key: str, *, by: str = ""):

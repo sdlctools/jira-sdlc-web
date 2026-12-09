@@ -1,8 +1,9 @@
 """JSW-33: a paused merge conflict is resolved by the agent or by hand, reviewed, and the flow resumes; grants answer
 the pause's question ahead of time.
 
-The fake gate and ``conflicts`` are ``test_landing``'s (``FAKE_GATE``): ``$HOME/gh/paused-<KEY>`` pauses the gate,
-``sensitive-<KEY>`` gives its ``sensitive=`` line, ``unknown-<KEY>`` makes it a ``stop`` that couldn't read the state.
+The fake ``repos.sh next`` (the story machine) and ``conflicts`` are ``test_landing``'s (``FAKE_REPOS``):
+``$HOME/gh/paused-<KEY>`` makes the machine read ``conflict``, the conflict rows' ``sensitive`` column names the files a
+human resolves, ``unknown-<KEY>`` makes the machine's read ``unknown``.
 A run is never really started here: the tests queue it, then finish it as its skill would (status, outcome, marker)
 and call ``resolutions.run_ended``, as ``setup_runs.after_run`` does.
 """
@@ -17,6 +18,7 @@ from rest_framework.test import APIClient
 
 from core import conflicts, grants, landing as landings, resolutions
 from core.landing import queue_landing, refusal, run_landing
+from core.machine import answer_of
 from core.models import Event, Grant, Instance, Landing, Resolution
 from core.serializers import InstanceSerializer
 from core.setup_runs import reviewed_heads
@@ -28,8 +30,6 @@ REASON = "conflicts with origin/development in the root: core/landing.py"
 
 def _pause(gh, key="DEM-1", reason=REASON, sensitive=""):  # noqa: F811
     (gh / f"paused-{key}").write_text(reason)
-    if sensitive:
-        (gh / f"sensitive-{key}").write_text(sensitive)
     (gh / f"conflicts-{key}.tsv").write_text(
         f".\torigin/development\tconflict\tcore/landing.py\t{sensitive.replace('.:', '') or '-'}\t-\n")
 
@@ -48,8 +48,8 @@ def _finish(run, *, outcome, marker, status="done"):
 
 
 def _read(instance):
-    """The worktree's conflicts and gate read again, as the sync or Refresh does."""
-    conflicts.check_instance(instance, [], gate=True)
+    """The worktree's conflicts and the machine read again, as the sync or Refresh does."""
+    conflicts.check_instance(instance, [], read=True)
     instance.refresh_from_db()
     return instance
 
@@ -138,7 +138,7 @@ def test_without_a_grant_it_asks_then_the_agent_resolves_it_its_review_runs_and_
     run_landing(queued.pk)
     queued.refresh_from_db()
     assert queued.status == "failed" and _merges(gh) == [] and REASON in queued.error
-    _read(one)  # the instances' read of the gate shows the pause (the card), as before
+    _read(one)  # the instances' read of the machine shows the pause (the card), as before
     card = _card(one)
     assert card["conflict"] and card["paused"] and card["resolution"] is None  # no grant: the card asks
     assert not one.own_runs().filter(kind="executor").exists()
@@ -152,7 +152,7 @@ def test_without_a_grant_it_asks_then_the_agent_resolves_it_its_review_runs_and_
     assert r.json()["merge"]["resolution"]["resolver_run"]["id"] == resolver.pk
     with pytest.raises(resolutions.ResolutionRefused, match="resolving already"):
         resolutions.start(one, by="s")
-    # The resolver pushes its merge and ends with its marker: the gate no longer reads conflict, its review queues.
+    # The resolver pushes its merge and ends with its marker: the machine no longer reads conflict, its review queues.
     _resolve(gh)
     _finish(resolver, outcome="resolved", marker="CONFLICT RESOLVED .@abc1234")
     res.refresh_from_db()
@@ -161,7 +161,7 @@ def test_without_a_grant_it_asks_then_the_agent_resolves_it_its_review_runs_and_
     assert review.kind == "reviewer" and review.note.split("\n")[0] == "mode=resolution-review"
     assert f"resolver run {resolver.pk}" in review.note and REASON in review.note
     one.refresh_from_db()
-    assert one.gate_phase == "review" and _card(one)["paused"]  # truly blocking until the review approves
+    assert answer_of(project, "DEM-1").known == "approved" and _card(one)["paused"]  # blocking until it approves
     assert "waits for its review" in landings.paused(one)  # no other review, landing or Merge starts meanwhile
     assert landings.paused(one, review_of=res) == ""  # only its own review may
     # The resolution review approves: recorded, and Merge (asked again) lands it; no landing was waiting on it.
@@ -183,7 +183,7 @@ def test_with_the_project_grant_it_resolves_with_no_question_and_says_which_gran
     _prs(gh, "DEM-1", _pr(".", 11))
     grant = grants.set_grant(project, scope="resolve-conflicts", level="project", allow=True, by="admin")
     _pause(gh)
-    _read(one)  # the sync (or a landing, the merge check) reads the gate: the pause starts
+    _read(one)  # the sync (or a landing, the merge check) reads the machine: the pause starts
     res = resolutions.latest(one)
     assert res is not None and res.status == "resolving" and res.grant == grant and res.started_by == ""
     assert res.resolver_run.requested_by == f"grant {grant.pk}" and "without asking" in res.resolver_run.note
@@ -205,7 +205,7 @@ def test_a_sensitive_path_asks_even_with_the_grant_and_a_human_may_still_choose_
     grant = grants.set_grant(project, scope="resolve-conflicts", level="project", allow=True, by="admin")
     _pause(gh, reason="conflicts with origin/development in the root: stack", sensitive=".:stack")
     _read(one)
-    assert one.gate_sensitive == [".:stack"]
+    assert landings.conflict_sensitive(one) == [".:stack"]
     assert resolutions.latest(one) is None  # granted, but a sensitive path always asks
     card = _card(one)
     assert card["conflict"] and card["sensitive"] == [".:stack"] and card["grant"]["id"] == grant.pk
@@ -215,6 +215,53 @@ def test_a_sensitive_path_asks_even_with_the_grant_and_a_human_may_still_choose_
     assert "sensitive=yes" in res.resolver_run.note.split("\n")[1] and res.sensitive == [".:stack"]
     issue_grant = grants.current(project, "resolve-conflicts", "issue", "DEM-1")
     assert issue_grant is not None and issue_grant.allow and issue_grant.set_by == "s"  # "…and for the rest of it"
+
+
+@pytest.mark.django_db
+def test_a_grant_reads_the_conflicts_again_before_it_starts_the_resolver_never_the_stored_rows(project, gh):  # noqa: F811
+    """JSW-93 review, finding 2: the pause can start from any read of the machine (the merge check's, a landing's), with
+    the rows the last conflict check kept still clean: their empty ``sensitive`` must never let a grant resolve a
+    sensitive file. The grant reads the base rows again first; a sensitive file asks, and the card shows it."""
+    from core import machine
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _read(one)  # clean: the stored rows say nothing conflicts
+    grants.set_grant(project, scope="resolve-conflicts", level="project", allow=True, by="admin")
+    _pause(gh, reason="conflicts with origin/development in the root: stack", sensitive=".:stack")
+    machine.read_next(project, "DEM-1", by="merge check")  # the pause starts here, no conflict check before it
+    one.refresh_from_db()
+    assert resolutions.latest(one) is None  # asked: the file read now is sensitive
+    assert landings.conflict_sensitive(one) == [".:stack"] and _card(one)["sensitive"] == [".:stack"]
+    log = (gh / "conflicts-log").read_text().splitlines()
+    assert log[-1] == f"conflicts --branch {one.branch}"  # against the base alone, read at the grant's decision
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("why", ["the read fails", "no base conflict in it"])
+def test_a_grant_asks_when_the_conflicts_read_again_cant_say(project, gh, why):  # noqa: F811
+    """Unknown is never "none": a fresh read that fails, or finds no base conflict while the machine reads one (one of
+    the two isn't current), asks; once it reads the conflict (no sensitive file), the grant starts the resolver."""
+    from core import machine
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _read(one)
+    grant = grants.set_grant(project, scope="resolve-conflicts", level="project", allow=True, by="admin")
+    _pause(gh)
+    if why == "the read fails":
+        (gh / "conflicts-fail-DEM-1").write_text("")
+    else:
+        (gh / "conflicts-DEM-1.tsv").write_text(".\torigin/development\tclean\t-\t-\t-\n")
+    machine.read_next(project, "DEM-1", by="merge check")
+    one.refresh_from_db()
+    assert resolutions.latest(one) is None
+    with pytest.raises(resolutions.ResolutionRefused, match="couldn't be read again now"):
+        resolutions.start(one, grant=grant)
+    _pause(gh)
+    (gh / "conflicts-fail-DEM-1").unlink(missing_ok=True)
+    res = resolutions.start(one, grant=grant)
+    assert res.status == "resolving" and res.grant == grant and res.sensitive == []
 
 
 @pytest.mark.django_db
@@ -284,7 +331,7 @@ def test_a_resolver_that_didnt_resolve_fails_and_the_card_asks_again(project, gh
     card = _card(one)
     assert card["conflict"] and card["resolution"]["status"] == "failed"
     assert resolutions.start(one, by="s").status == "resolving"  # asked again, it can start again
-    # A resolver that says resolved while the gate still reads conflict fails too.
+    # A resolver that says resolved while the machine still reads conflict fails too.
     res = resolutions.latest(one)
     _finish(res.resolver_run, outcome="resolved", marker="CONFLICT RESOLVED .@abc1234")
     res.refresh_from_db()
@@ -323,19 +370,28 @@ def test_a_near_miss_is_no_marker(line):
 
 
 @pytest.mark.django_db
-def test_a_stop_that_couldnt_read_the_state_keeps_a_remembered_conflict(project, gh):  # noqa: F811
+def test_an_unknown_read_keeps_a_remembered_conflict(project, gh):  # noqa: F811
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
     _pause(gh)
     _read(one)
-    assert one.gate_phase == "conflict"
-    (gh / "unknown-DEM-1").write_text("")  # a failed fetch: the gate says stop, unknown=conflicts
+    assert answer_of(project, "DEM-1").known == "conflict"
+    (gh / "unknown-DEM-1").write_text("")  # a failed fetch: the machine reads unknown (exit 4)
+    _resolve(gh)  # whatever the fake would say once it can read: it can't
     _read(one)
-    assert one.gate_phase == "conflict" and one.gate_reason == REASON and _card(one)["paused"]
-    # A stop that is the gate's decision (not unknown) still replaces it.
-    landings.remember_gate(one.pk, {"phase": "stop", "reason": "a closed PR"})
-    one.refresh_from_db()
-    assert one.gate_phase == "stop"
+    answer = answer_of(project, "DEM-1")
+    assert (answer.state, answer.known, answer.known_reason) == ("unknown", "conflict", REASON)
+    card = _card(one)
+    assert card["paused"] and card["conflict"] and REASON in card["reason"]
+    assert resolutions.latest(one) is None  # an unknown read lifts nothing: no hand resolution started
+    # A stop that is the machine's decision (a complete read) replaces it: no conflict, no lift either.
+    (gh / "unknown-DEM-1").unlink()
+    (gh / "next-DEM-1.txt").write_text(
+        "key=DEM-1\nkind=single\nstory=-\nbranch=feature/DEM-1-a\nbase=development\nstate=stopped\naction=decide\n"
+        "who=user\ncode=closed-pr\nfrom=-\nrefresh=at-gates\nbehind=no\nblocked_by=-\nnotice=-\nreason=a closed PR\n")
+    _read(one)
+    assert answer_of(project, "DEM-1").known == "stopped" and not _card(one)["conflict"]
+    assert resolutions.latest(one) is None  # stopped isn't a resolution: nothing to review
 
 
 def _reviewed_tip(one, gh):  # noqa: F811

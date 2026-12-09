@@ -3,14 +3,13 @@
 The plugin's real ``gh.sh`` runs a fake ``gh`` (``FAKE_GH``, on ``PATH``): it keeps each PR's state in
 ``$HOME/gh/state.json``, logs every call it gets, merges, answers ``pr view`` and the Actions API (a
 commit's runs, a run's jobs) from files, refuses ``pr checks`` as GitHub refuses the project's PAT
-(JSW-28), and fails a merge when ``$HOME/gh/fail-merge-<slug>-<n>`` exists. ``repos.sh gate`` is a fake
-too (``FAKE_GATE``): it reads the issue's PRs from ``$HOME/gh/prs-<KEY>.json`` and their state from
-the same file, and decides the phase as the real one does. A ``$HOME/gh/paused-<KEY>`` file pauses it (JSW-32): a
-phase that would review or merge reads ``conflict``, with the file's text as its reason, and ``$HOME/gh/sensitive-<KEY>``
-its ``sensitive=`` line (JSW-33); ``$HOME/gh/unknown-<KEY>`` makes it a ``stop`` that couldn't read the state
-(``unknown=conflicts``); ``$HOME/gh/fetch-<KEY>`` holds a sha its fetch moves ``origin/<branch>`` to (a push not fetched
-yet), and a merge with ``--match-head-commit`` fails unless that is the PR's ``headRefOid``. Its ``conflicts`` verb prints
-``$HOME/gh/conflicts-<KEY>.tsv`` (rows after the header), else the root's clean row, and logs each call.
+(JSW-28), and fails a merge when ``$HOME/gh/fail-merge-<slug>-<n>`` exists. ``repos.sh`` is a fake
+too (``FAKE_REPOS``): its ``next`` (the story machine, JSW-92) prints ``$HOME/gh/next-<KEY>.txt``, else reads the issue's
+PRs from ``$HOME/gh/prs-<KEY>.json`` and their state from the same file. A ``$HOME/gh/paused-<KEY>`` file pauses it
+(JSW-32): a state not merged reads ``conflict``, with the file's text as its reason; ``$HOME/gh/unknown-<KEY>`` makes it
+an ``unknown`` read (exit 4). Its ``conflicts`` verb prints ``$HOME/gh/conflicts-<KEY>.tsv`` (rows after the header: with
+six columns, the header with ``sensitive`` and ``recipe``, JSW-33), else the root's clean row, and logs each call;
+``$HOME/gh/conflicts-fail-<KEY>`` makes it fail (exit 1).
 """
 
 import json
@@ -104,7 +103,7 @@ if args[:1] == ["api"] and "/branches/" in args[1]:
 sys.exit("fake gh: unexpected " + " ".join(args))
 """
 
-FAKE_GATE = r"""#!/usr/bin/env bash
+FAKE_REPOS = r"""#!/usr/bin/env bash
 exec python3 - "$@" <<'PY'
 import json, os, re, sys
 d = os.path.join(os.environ["HOME"], "gh")
@@ -165,9 +164,12 @@ if sys.argv[1] == "next":  # the machine's read (JSW-92): next-<KEY>.txt, else o
     st = "merged" if states and all(s == "MERGED" for s in states) else "approved" if "OPEN" in states else "in-progress"
     act = ("merge", "user") if st == "approved" else ("-", "-")
     why = f"fake next reads {st}"
-    paused = os.path.join(d, f"paused-{key}")  # the pause is the machine's conflict too (JSW-92)
+    paused = os.path.join(d, f"paused-{key}")  # the pause is the machine's conflict (JSW-92)
     if st != "merged" and os.path.exists(paused):
         st, act, why = "conflict", ("resolve", "model"), open(paused).read().strip()
+    code = 0
+    if os.path.exists(os.path.join(d, f"unknown-{key}")):  # a fetch failed: the state can't be read (exit 4)
+        st, act, why, code = "unknown", ("retry", "-"), "conflicts unknown for app: fetch failed", 4
     print(f"key={key}\nkind=single\nstory=-\nbranch=feature/{key}-x\nbase=development\nstate={st}\naction={act[0]}\n"
           f"who={act[1]}\ncode=-\nfrom=-\nrefresh=at-gates\nbehind=no\nblocked_by=-\nnotice=-\nreason={why}")
     print("repo\tslug\tpr\tstate\tbase\thead\treview\tci")
@@ -175,7 +177,7 @@ if sys.argv[1] == "next":  # the machine's read (JSW-92): next-<KEY>.txt, else o
         head = os.path.join(d, "head-" + p["slug"].replace("/", "_") + "-" + str(p["n"]))  # a push since (a lander's)
         print("\t".join([p["repo"], p["slug"], str(p["n"]), s, p.get("base", "development"),
                          open(head).read().strip() if os.path.exists(head) else "a" * 12, "success", p.get("ci", "-")]))
-    sys.exit(0)
+    sys.exit(code)
 if sys.argv[1] == "merge":  # repos.sh merge through the app's entry (JSW-92: contracts/repos-merge.txt, user-entry.txt)
     key = sys.argv[2]
     names = ("JSW_ENTRY", "JSW_ENTRY_SECRET", "JSW_URL", "JSW_RUN", "JSW_USER_SH", "JSW_TOKEN", "CLAUDE_CODE_SESSION_ID")
@@ -202,46 +204,15 @@ key = re.search(r"[A-Z]+-\d+", branch).group(0)
 if sys.argv[1] == "conflicts":
     with open(os.path.join(d, "conflicts-log"), "a") as log:
         log.write(" ".join(sys.argv[1:]) + "\n")
-    print("repo\tagainst\tresult\tfiles")
+    if os.path.exists(os.path.join(d, f"conflicts-fail-{key}")):
+        sys.exit("fatal: unable to access origin")
     rows = os.path.join(d, f"conflicts-{key}.tsv")
-    print(open(rows).read().rstrip("\n") if os.path.exists(rows) else ".\torigin/development\tclean\t-")
+    text = open(rows).read().rstrip("\n") if os.path.exists(rows) else ".\torigin/development\tclean\t-"
+    six = all(line.count("\t") == 5 for line in text.splitlines())
+    print("repo\tagainst\tresult\tfiles" + ("\tsensitive\trecipe" if six else ""))
+    print(text)
     sys.exit(0)
-fetched = os.path.join(d, f"fetch-{key}")  # a push on origin the worktree hasn't fetched: the gate's fetch brings it
-if os.path.exists(fetched):
-    import subprocess
-    subprocess.run(["git", "update-ref", f"refs/remotes/origin/{branch}", open(fetched).read().strip()], check=True)
-prs = json.load(open(os.path.join(d, f"prs-{key}.json")))
-rows = []
-for p in prs:
-    s = state.get(f"{p['slug']}#{p['n']}", "none")
-    rows.append((p["repo"], p["slug"], str(p["n"]) if s != "none" else "-", s, p.get("base", "development") if s != "none" else "-",
-                 p["url"] if s != "none" else "-"))
-root = next((r[3] for r in rows if r[0] == "."), "none")
-members = [r[3] for r in rows if r[0] != "." and r[3] != "none"]
-if not members:
-    phase, reason = {"none": ("none", "no PR"), "OPEN": ("review", "PR open"), "MERGED": ("merged", "PR merged")}[root]
-elif "OPEN" in members:  # the root's own PR may be open beside them: it merges last (JSW-88)
-    phase, reason = ("review", "member PRs open") if root != "MERGED" else ("stop", "root PR merged while members are open")
-else:  # where are the pointers? landed-<KEY>: staged on the root's branch by the lander
-    staged = os.path.exists(os.path.join(d, f"landed-{key}"))
-    if not staged and root != "MERGED":
-        phase, reason = "land", "every member PR is merged; the workspace's pointers to land"
-    elif root == "OPEN":
-        phase, reason = "review-landing", "every member PR is merged and its pointer is on the root PR's branch"
-    else:
-        phase, reason = "merged", "every member PR is merged and its pointer landed"
-paused = os.path.join(d, f"paused-{key}")
-extra = ""
-if phase in ("review", "land", "review-landing") and os.path.exists(paused):
-    phase, reason = "conflict", open(paused).read().strip()
-    sens = os.path.join(d, f"sensitive-{key}")
-    extra = "sensitive=" + (open(sens).read().strip() if os.path.exists(sens) else "") + "\n"
-if os.path.exists(os.path.join(d, f"unknown-{key}")):  # a fetch failed: the state can't be read (JSW-33)
-    phase, reason, extra = "stop", "conflicts unknown for app: fetch failed — unknown is not none", "unknown=conflicts\n"
-print(f"phase={phase}\nreason={reason}\nroot={root.lower()}\nmembers={'merged' if members else 'n/a'}\n{extra}", end="")
-print("repo\tslug\tpr\tstate\tbase\turl")
-for r in rows:
-    print("\t".join(r))
+sys.exit("fake repos.sh: unexpected " + " ".join(sys.argv[1:]))
 PY
 """
 
@@ -254,11 +225,11 @@ def _executable(path: Path, text: str) -> Path:
 
 @pytest.fixture
 def gh(tmp_path, home, monkeypatch, settings):  # noqa: F811
-    """The fake gh on PATH (behind the plugin's real gh.sh) and the fake gate; ``$HOME/gh`` is their state."""
+    """The fake gh on PATH (behind the plugin's real gh.sh) and the fake repos.sh; ``$HOME/gh`` is their state."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     _executable(bin_dir / "gh", FAKE_GH)
-    settings.JSW_REPOS_SH = _executable(tmp_path / "fake-repos.sh", FAKE_GATE)
+    settings.JSW_REPOS_SH = _executable(tmp_path / "fake-repos.sh", FAKE_REPOS)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     state = home / "gh"
     state.mkdir()
@@ -666,7 +637,7 @@ def test_a_poll_with_nothing_changed_runs_no_git_and_a_landing_or_a_refresh_show
 
 @pytest.mark.django_db
 def test_a_merged_issue_shows_no_behind_its_base(project, gh, staff, git_calls):  # noqa: F811
-    """JSW-27: once the gate reads merged (by hand on GitHub, after the latest run), being behind is noise."""
+    """JSW-27: once the machine reads merged (by hand on GitHub, after the latest run), being behind is noise."""
     one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
     _prs(gh, "DEM-1", _pr(".", 11))
     _approve(one)
@@ -750,9 +721,9 @@ def test_a_claim_that_raises_on_a_row_no_longer_queued_raises_again(project, gh,
 
 
 @pytest.mark.django_db
-def test_an_issue_merged_outside_the_app_isnt_offered_merge_once_the_gate_says_merged(project, gh, staff):  # noqa: F811
+def test_an_issue_merged_outside_the_app_isnt_offered_merge_once_the_machine_says_merged(project, gh, staff):  # noqa: F811
     """JSW-25: JSW-24 was merged by hand on GitHub, so the app had no landing of it: its row offered Merge and the
-    issue read "approved, not merged yet". The gate, read where it is read anyway (the merge check), says merged."""
+    issue read "approved, not merged yet". The machine, read where it is read anyway (the merge check), says merged."""
     one = _row(project, "DEM-1")
     JiraIssue.objects.create(project=project, key="DEM-1", status="In Review")
     _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # merged on GitHub, by hand
@@ -761,7 +732,7 @@ def test_an_issue_merged_outside_the_app_isnt_offered_merge_once_the_gate_says_m
     # Before the machine reads it, the app can't know: nothing waits on its runs alone (JSW-92, review run 571).
     assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == ""
     row = next(i for i in staff.get("/api/v1/projects/demo/instances/").json()["instances"] if i["issue_key"] == "DEM-1")
-    assert (row["gate"], row["landing_refusal"]) == (None, "")
+    assert (row["machine"], row["landing_refusal"]) == (None, "")
     calls = len((gh / "log").read_text().splitlines()) if (gh / "log").exists() else 0
 
     check = staff.get(f"{base}/merge-check/").json()  # JSW-92: the machine's read, kept (repos.sh next)
@@ -777,56 +748,46 @@ def test_an_issue_merged_outside_the_app_isnt_offered_merge_once_the_gate_says_m
     work = staff.get("/api/v1/issues/DEM-1/work/").json()
     assert (work["live"], work["waiting_on"]) == ("", "")
     assert {r["key"]: r["group"] for r in staff.get("/api/v1/active/").json()["rows"]}["DEM-1"] == "rest"
-    # Reading the instances, the issue and the Active page ran no gate and called no GitHub.
+    # Reading the instances, the issue and the Active page ran no machine read and called no GitHub.
     assert (len((gh / "log").read_text().splitlines()) if (gh / "log").exists() else 0) == calls
     assert Landing.objects.count() == 0
 
-    # Known merged now (the machine's read): the instances' sync reads no gate for it.
-    assert sync_project_instances(project)["gates"] == {"read": 0, "failed": 0}
+    # Known merged now (the machine's read): the sync's machine read leaves it alone.
+    from core.machine import tracked
+
+    assert "DEM-1" not in tracked(project)
 
     # New work after it (an executor run, a new approval): that read was about the earlier work, so Merge is offered.
     Run.objects.create(project=project, kind="executor", status="done", checkout_path=one.worktree_path,
                        issue_key="DEM-1", finished=timezone.now())
     _approve(one)
     one.refresh_from_db()
-    assert landings.merged_by_gate(one) is False and landings.refusal(one) == ""
+    assert landings.merged_by_machine(one) is False and landings.refusal(one) == ""
 
 
 @pytest.mark.django_db
-def test_the_instance_sync_learns_an_approved_issue_merged_by_hand_and_reads_only_those(project, gh, staff,  # noqa: F811
-                                                                                        monkeypatch):
+def test_the_sync_learns_an_approved_issue_merged_by_hand(project, gh, staff):  # noqa: F811
     """JSW-27: until someone opened its merge row, an issue merged by hand on GitHub still read "Approved, not merged
-    yet". The instance sync reads the gate for the approved instances not known merged, and only for them."""
+    yet". The sync's machine read (``machine.read_project``, every tracked issue not merged yet; JSW-93, where
+    ``repos.sh gate`` was read for the approved ones) reads it merged, and a merged one isn't read again."""
+    from core.machine import answer_of, read_project
     from core.tests.test_issue_work import machine_says
 
-    one, two = _row(project, "DEM-1"), _row(project, "DEM-2")
+    one = _row(project, "DEM-1")
     JiraIssue.objects.create(project=project, key="DEM-1", status="In Review")
     _prs(gh, "DEM-1", _pr(".", 11), state="MERGED")  # merged on GitHub, by hand
     _approve(one)
     machine_says(project, "DEM-1", "approved", "merge", "user")  # its last read, before the merge by hand
-    Run.objects.create(project=project, kind="reviewer", status="done", outcome="changes_requested", instance=two,
-                       checkout_path=two.worktree_path, issue_key="DEM-2", finished=timezone.now())
-    machine_says(project, "DEM-2", "in-progress", "execute", "model")
     assert staff.get("/api/v1/issues/DEM-1/work/").json()["waiting_on"] == "approved"
-    read = []
-    real = landings.read_gate
-    monkeypatch.setattr(landings, "read_gate", lambda wt, branch: read.append(branch) or real(wt, branch))
-
-    assert sync_project_instances(project)["gates"] == {"read": 1, "failed": 0}
-    assert read == [one.branch]  # not DEM-2's: it isn't approved
+    assert "DEM-1" in read_project(project)["read"]
     one.refresh_from_db()
-    assert (one.gate_phase, one.gate_reason) == ("merged", "PR merged") and landings.merged_by_gate(one)
+    assert answer_of(project, "DEM-1").state == "merged" and landings.merged_by_machine(one)
+    assert one.merged_outside_at is not None  # no landing of the app's merged it (JSW-44)
     work = staff.get("/api/v1/issues/DEM-1/work/").json()
     assert (work["live"], work["waiting_on"]) == ("", "")
     assert {r["key"]: r["group"] for r in staff.get("/api/v1/active/").json()["rows"]}["DEM-1"] == "rest"
-    # Known merged now: the next sync reads no gate.
-    read.clear()
-    assert sync_project_instances(project)["gates"] == {"read": 0, "failed": 0} and read == []
-    # A gate that fails is counted, and read again at the next sync.
-    _approve(two)
-    machine_says(project, "DEM-2", "approved", "merge", "user")
-    assert sync_project_instances(project)["gates"] == {"read": 0, "failed": 1}  # no PRs file for DEM-2: gate fails
-    assert read == [two.branch] and Instance.objects.get(pk=two.pk).gate_phase == ""
+    # Known merged now: the next sync doesn't read it again.
+    assert "DEM-1" not in read_project(project)["read"]
 
 
 @pytest.mark.django_db

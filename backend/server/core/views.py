@@ -10,7 +10,7 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action}`` | staff | start, stop or tear down (slice 5b): 201 with the op, 409 with the reason it can't now |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?, profile?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
-| ``GET projects/<slug>/instances/<id>/merge-check/`` | anyone | before a Merge (JSW-21): the reviewer's verdict, ``repos.sh gate``'s phase, each open PR's checks, sensitive paths and size, read live from GitHub |
+| ``GET projects/<slug>/instances/<id>/merge-check/`` | anyone | before a Merge (JSW-21): the reviewer's verdict, the machine's state (``repos.sh next``, read now), each open PR's checks, sensitive paths and size, read live from GitHub |
 | ``GET/POST projects/<slug>/instances/<id>/landings/`` | anyone / staff | the issue's landings; queue one (Merge): 201, or 409 with the reason it can't now |
 | ``POST projects/<slug>/landings/<id>/cancel/`` | staff | cancel a queued or paused landing: 200, or 409 once it has started |
 | ``POST projects/<slug>/instances/<id>/resolution/`` ``{action: "agent" \| "review", for_issue?}`` | staff | the merge-conflict card (JSW-33): let the agent resolve the pause (``for_issue``: and set the issue's grant), or review a resolution that wasn't approved again: 201 with the card, 409 with the reason |
@@ -73,6 +73,7 @@ from .serializers import (
     ProjectSerializer,
     WorktreeSerializer,
     kept_instances,
+    machine_payload,
 )
 
 
@@ -248,8 +249,9 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
     @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/conflicts/refresh",
             authentication_classes=AUTH)
     def instance_conflicts_refresh(self, request, slug=None, instance_id=None):
-        """The merge-conflict card's Refresh (staff, JSW-32): ``repos.sh conflicts`` and the gate, read again now for
-        this worktree; a gate that no longer reads ``conflict`` lifts the pause. Not the Behind Refresh (an executor run)."""
+        """The merge-conflict card's Refresh (staff, JSW-32): ``repos.sh conflicts`` and the story machine (``repos.sh
+        next``), read again now for this worktree; a machine that no longer reads ``conflict`` lifts the pause. Not the
+        Behind Refresh (an executor run). ``machine``: its answer as kept (JSW-93: ``gate`` before)."""
         project = self.get_object()
         instance = get_object_or_404(Instance, project=project, pk=instance_id)
         if (refused := actor_allows(request, "sync", instance.issue_key)) is not None:
@@ -258,9 +260,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
             instance = conflicts.refresh(instance)
         except LandingRefused as exc:
             return Response({"error": str(exc)}, status=409)
-        return Response({"merge": conflicts.summary(instance),
-                         "gate": {"phase": instance.gate_phase, "reason": instance.gate_reason,
-                                  "read_at": instance.gate_read_at}})
+        return Response({"merge": conflicts.summary(instance), "machine": machine_payload(instance)})
 
     @action(detail=True, methods=["post"], url_path=r"instances/(?P<instance_id>[0-9]+)/resolution",
             authentication_classes=AUTH)
@@ -295,7 +295,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
     def instance_merge_screen(self, request, slug=None, instance_id=None):
         """The three-way merge screen (JSW-34): GET its state (the open session, each repo's conflicted files); POST
         (staff) ``{"action": "open" | "again" | "save" | "abandon"}``: open starts the merge in the worktree (or
-        carries on the open one), save commits and pushes it, then reads the gate, abandon aborts it. 409 says why
+        carries on the open one), save commits and pushes it, then reads the machine (``repos.sh next``), abandon aborts it. 409 says why
         not."""
         project = self.get_object()
         instance = get_object_or_404(Instance, project=project, pk=instance_id)

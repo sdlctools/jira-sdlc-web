@@ -1,8 +1,8 @@
 """JSW-73, JSW-92: the story in the app — read from the plugin's story machine (``repos.sh story`` and ``next``), its
 edges edited here, its features started when the machine says to cut them, its QA, and its landing.
 
-The fakes are ``test_landing``'s (the plugin's real ``gh.sh`` over a fake ``gh``, a fake ``repos.sh gate``), with a fake
-``repos.sh`` in front of the gate: ``story <KEY>`` and ``next <KEY>`` print ``$HOME/gh/story-<KEY>.txt`` /
+The fakes are ``test_landing``'s (the plugin's real ``gh.sh`` over a fake ``gh``, a fake ``repos.sh``), with a fake
+``repos.sh`` in front of that one: ``story <KEY>`` and ``next <KEY>`` print ``$HOME/gh/story-<KEY>.txt`` /
 ``next-<KEY>.txt`` (the exit code from the same name's ``.exit``, else 0; no file: Jira can't read it, exit 4), ``cut <KEY>`` adds a worktree ``wts/worktree-<KEY>``
 on ``feature/<KEY>-cut`` (refused, exit 1, when ``cut-refuse-<KEY>`` holds the reason), ``advance <KEY>`` cuts the
 worktrees ``advance-cuts-<KEY>`` names (refused when ``advance-refuse`` holds a reason), and each call is logged in
@@ -25,7 +25,7 @@ from core.landing import queue_landing, run_landing
 from core.models import Event, Instance, JiraIssue, Landing, MachineAnswer, QaSetting, Run, StoryAction
 from core.tests.test_agents import away, client, lead_for, token_for
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
-from core.tests.test_landing import FAKE_GATE, _approve, _executable, _pr, _prs, gh, project  # noqa: F401 - fixtures
+from core.tests.test_landing import FAKE_REPOS as LANDING_REPOS, _approve, _executable, _pr, _prs, gh, project  # noqa: F401 - fixtures
 
 FAKE_REPOS = r"""#!/usr/bin/env bash
 exec python3 - "$@" <<'PY'
@@ -81,7 +81,7 @@ if args[0] == "cut":
     subprocess.run(["git", "worktree", "add", "-q", wt, "-b", branch], check=True, capture_output=True)
     print(f"cut={key}\nbranch={branch}\nbase=feature/DEM-10-story\nworktree={wt}\nmembers=")
     sys.exit(0)
-os.execvp("bash", ["bash", open(os.path.join(d, "gate-path")).read().strip(), *args])
+os.execvp("bash", ["bash", open(os.path.join(d, "landing-repos-path")).read().strip(), *args])
 PY
 """
 
@@ -103,9 +103,9 @@ STORY, A, B, C = "DEM-10", "DEM-1", "DEM-2", "DEM-11"
 
 @pytest.fixture
 def repos(project, gh, tmp_path, settings):  # noqa: F811
-    """The fake repos.sh (story, next and cut, the gate behind them) and jira.sh."""
-    gate = _executable(tmp_path / "fake-gate.sh", FAKE_GATE)
-    (gh / "gate-path").write_text(str(gate))
+    """The fake repos.sh (story, next and cut, test_landing's behind them) and jira.sh."""
+    behind = _executable(tmp_path / "fake-landing-repos.sh", LANDING_REPOS)
+    (gh / "landing-repos-path").write_text(str(behind))
     settings.JSW_REPOS_SH = _executable(tmp_path / "fake-repos.sh", FAKE_REPOS)
     settings.JSW_JIRA_SH = _executable(tmp_path / "fake-jira.sh", FAKE_JIRA)
     settings.JSW_JIRA_ROLE, settings.JSW_REVIEW_ROLE = "executor", "assigner"
@@ -265,7 +265,8 @@ def test_a_next_read_is_kept_with_an_event_only_when_it_moved_and_unknown_keeps_
 def test_an_unknown_read_is_kept_as_read_and_never_lifts_a_conflict_pause(project, repos):  # noqa: F811
     """Review run 571, finding 4: one failed read (unknown, exit 4) is kept as it was read, but the pause stays on the
     last state the machine read completely (``known``): a GitHub error never lets a reviewer start, nor reads as the
-    conflict resolved. A complete read that no longer says conflict lifts it."""
+    conflict resolved. A complete read that no longer says conflict lifts it: with no resolver running, a merge pushed
+    by hand, so its resolution review runs first (JSW-93: the lift is the machine's read, where it was the gate's)."""
     from core import machine
 
     instance = Instance.objects.get(project=project, issue_key=A)
@@ -277,9 +278,15 @@ def test_an_unknown_read_is_kept_as_read_and_never_lifts_a_conflict_pause(projec
     assert (row.state, row.known, row.exit_code, row.answer["state"]) == ("unknown", "conflict", 4, "unknown")
     assert landings.machine_conflict(instance).startswith("repos.sh next last read conflict")
     assert landings.paused(instance).startswith("paused by a merge conflict")
+    from core import resolutions
+
+    assert resolutions.latest(instance) is None  # the unknown read lifted nothing
     _next(repos, A, next_text(A, state="in-review", action="review"))
     row = machine.read_next(project, A)
-    assert (row.state, row.known) == ("in-review", "in-review") and landings.paused(instance) == ""
+    assert (row.state, row.known) == ("in-review", "in-review") and landings.machine_conflict(instance) == ""
+    res = resolutions.latest(instance)
+    assert (res.by, res.status) == ("hand", "reviewing") and res.review_run is not None
+    assert landings.paused(instance).startswith("the merge conflict's resolution waits for its review")
 
 
 @pytest.mark.django_db
@@ -362,18 +369,18 @@ def test_an_epic_parent_is_no_merge_base_and_no_request_of_its_issues(epic):
     assert _allowed_bases(epic, "DEM-41") == {"development"}
     assert _allowed_bases(epic, STORY) == {"development"}
     assert _allowed_bases(epic, A) == {"development", "feature/DEM-10-story"}
-    # An older multistep parent (a Task's sub-task) is still the sub-task's base and its request.
+    # A pre-story parent (a Task's sub-task) is still the sub-task's base and its request.
     JiraIssue.objects.create(project=epic, key="DEM-45", type="Task", parent_key=EPIC)
     JiraIssue.objects.create(project=epic, key="DEM-46", type="Subtask", parent_key="DEM-45")
-    Branch.objects.create(project=epic, name="feature/DEM-45-multistep")
-    assert _allowed_bases(epic, "DEM-46") == {"development", "feature/DEM-45-multistep"}
+    Branch.objects.create(project=epic, name="feature/DEM-45-the-story")
+    assert _allowed_bases(epic, "DEM-46") == {"development", "feature/DEM-45-the-story"}
     epics = BacklogRequest.objects.create(project=epic, title="R", by="s", status="planned", issue_keys=[EPIC])
     stories_request = BacklogRequest.objects.create(project=epic, title="S", by="s", status="planned",
                                                     issue_keys=[STORY])
     assert request_of(epic, "DEM-41") is None and request_of(epic, EPIC) == epics
     assert request_of(epic, A) == stories_request
-    multistep = BacklogRequest.objects.create(project=epic, title="M", by="s", status="planned", issue_keys=["DEM-45"])
-    assert request_of(epic, "DEM-46") == multistep
+    planned = BacklogRequest.objects.create(project=epic, title="M", by="s", status="planned", issue_keys=["DEM-45"])
+    assert request_of(epic, "DEM-46") == planned
 
 
 SOLO = "DEM-30"

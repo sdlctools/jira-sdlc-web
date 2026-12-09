@@ -280,19 +280,19 @@ describe("the three-way merge screen (JSW-34)", () => {
     await expectNoAxeViolations(screen.getByTestId("merge-screen"));
   });
 
-  it("reads the gate again after a push it wasn't read after, or merges the base again", async () => {
-    const pushed = state({ session: { ...session, pushed: true }, pushed: true, error: "pushed, but the gate couldn't be read: timed out",
+  it("reads the story machine again after a push it wasn't read after, or merges the base again", async () => {
+    const pushed = state({ session: { ...session, pushed: true }, pushed: true, error: "pushed, but the machine couldn't be read: timed out",
                            repos: [{ ...files(true)[0], merging: false, committed: "3ee4fcd0", files: [{ path: "a.txt", kind: "text", reason: "", resolved: true }] }] });
     setUp(true, pushed);
     const reviewing = resolution({ id: 7, status: "reviewing", by: "hand", started_by: "s", resolver_run: null, screen: true, pushed: true,
                                    review_run: { id: 91, status: "queued", outcome: "", marker: "", error: "" } });
-    vi.mocked(workspace.refreshConflicts).mockResolvedValue({ merge: mergeConflicts({ resolution: reviewing }), gate: { phase: "review", reason: "", read_at: null } });
+    vi.mocked(workspace.refreshConflicts).mockResolvedValue({ merge: mergeConflicts({ resolution: reviewing }), machine: null });
     renderApp(PATH);
-    expect(await screen.findByTestId("merge-screen-error")).toHaveTextContent("the gate couldn't be read");
+    expect(await screen.findByTestId("merge-screen-error")).toHaveTextContent("the machine couldn't be read");
     expect(screen.getByRole("button", { name: "Merge the base again" })).toBeEnabled();
     expect(screen.getByTestId("merge-screen-repo-.")).toHaveTextContent("Merge committed: 3ee4fcd");
     vi.mocked(workspace.getMergeScreen).mockResolvedValue(state({ merge: mergeConflicts({ resolution: reviewing }) }));
-    await userEvent.click(screen.getByRole("button", { name: "Read the gate again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Read the story machine again" }));
     expect(workspace.refreshConflicts).toHaveBeenCalledWith("cta", 1);
     expect(await screen.findByTestId("merge-screen-done")).toHaveTextContent("run 91");
   });

@@ -32,7 +32,7 @@ pipelines.
    slots, so a wait holds only its own checkout (§6, *Pools*).
 4. **The plugin holds the process logic.** Anything a skill also decides
    (which phase a feature is in, what the next action is) comes from the
-   plugin's own scripts (`statuscheck.sh`, `repos.sh gate`), not from Python
+   plugin's own scripts (`statuscheck.sh`, the story machine's `repos.sh next`), not from Python
    that could disagree with them. Agent work is always a plugin skill run; the
    web app supplies forms, gates, approvals and the live view.
 5. **Secrets are write-only.** Onboarding writes
@@ -133,7 +133,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
-| `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, the gate's last answer (`gate_phase`, `gate_reason`, `gate_read_at`, JSW-25), `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32), the gate's `sensitive=` with a `conflict` (`gate_sensitive`, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
+| `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32; its base rows' `sensitive` column names the conflicted files a human resolves, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44); its issue's phase, merged state and pause are the machine's (`MachineAnswer`), never kept here (JSW-93 deleted the `gate_*` copy of `repos.sh gate`'s answer) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51); a job's run (JSW-62, kinds `manager` / `agent`): `job`, `job_node` (a manager's step, an agent's node), `role` (the seat it took), `job_token_hash` (a manager's `JSW_TOKEN`), `lost_resume`, `disallowed_tools` (JSW-101: what its environment left out) | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile` | `name`, `model`, `effort`, `note`, `retired` | workspace-level worker profiles (JSW-20, §6 *Profiles*) |
@@ -154,7 +154,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
 | `MachineAnswer` | one issue's `repos.sh next` answer as last read (`kind`, `story`, `state`, `answer`, `exit_code`, `error`, `read_at`; `known`, `known_reason`: the last state read completely, which an unknown read never replaces, what a pause reads) | the story machine (JSW-92, `core/machine.py`): the one place the app learns an issue's kind, state and next action; a cache, read by the sync, never on a GET |
-| `Story`, `StoryAction` | a story as `repos.sh story` last read it (`plan`, `plan_exit`, `plan_error`, `plan_read_at`: the names from when it held `repos.sh plan`'s answer); a step on it (`read`, `start`, `cut`, `advance`), run by Dagster | stories (JSW-73, `core/stories.py`, §6 *Stories*): the plan is a cache of the plugin's answer, as `Instance.gate_*` is of the gate's, never a lifecycle; `JiraIssue.blocks` / `blocked_by` are the "depends on" edges (Jira's Blocks links), written by the Jira sync (an edge edited on the story page is the user's `relink`, run by the plugin); `UserEntry` (JSW-92): the app's confirmed entry to one of the user's commands, one per `repos.sh` call (`core/entries.py`) |
+| `Story`, `StoryAction` | a story as `repos.sh story` last read it (`plan`, `plan_exit`, `plan_error`, `plan_read_at`: the names from when it held the deleted `repos.sh plan`'s answer); a step on it (`read`, `start`, `cut`, `advance`), run by Dagster | stories (JSW-73, `core/stories.py`, §6 *Stories*): the plan is a cache of the plugin's answer, as `MachineAnswer` is of `repos.sh next`'s, never a lifecycle; `JiraIssue.blocks` / `blocked_by` are the "depends on" edges (Jira's Blocks links), written by the Jira sync (an edge edited on the story page is the user's `relink`, run by the plugin); `UserEntry` (JSW-92): the app's confirmed entry to one of the user's commands, one per `repos.sh` call (`core/entries.py`) |
 | `Event` | as in ControlFreak, plus `issue_key` (JSW-42) | the UI's live feed and the agents' data channel: a contract, [events.md](events.md) (types, subjects, payloads, `EVENTS_VERSION`), read by cursor, long-poll or stream; the screens follow it instead of polling (one `EventSource` per tab, `api/events.ts`) |
 
 ## 6. Runs
@@ -318,7 +318,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   its outcome is its record, the `jsw/review` commit status on each head it ended on, read by `core/records.py`, never
   its report's text; the approval covers the heads that carry it), and no
   executor run in its worktree came after it (a refresh or a fix pushes code the approval didn't cover: re-run the
-  reviewer), staff press **Merge** on its row (not for an issue with sub-tasks: multistep landings aren't designed yet): a `Landing` is queued, and the `landing` job runs a project's landings one at a time, in the
+  reviewer), staff press **Merge** on its row (a story's features each land into the story's branch this way, and the story lands
+  once, into its base, through its Land: the app's **Land into development**, or `user.sh land` headless): a `Landing` is queued, and the `landing` job runs a project's landings one at a time, in the
   order they were asked for (`jsw/project`), so the second never lands on a base its approval didn't see without
   waiting for the first. **The landing is the plugin's merge** (JSW-92): the `landing` job runs `repos.sh merge <KEY>`
   (`--land` for a story), the same merge, lander and order as the user's `user.sh merge` headless, through **the app's
@@ -336,7 +337,7 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   only the queue, the grants and the **CI wait**: while merge stops with `ci=pending` (a field, never the error's words)
   the landing runs it again every `JSW_LANDING_CI_POLL_S`, up to `JSW_LANDING_CI_WAIT_S`. Anything else merge refuses
   (no approval on a head, a push since, a conflict) fails the landing with merge's reason; **a landing never pauses**
-  (the app's approval rules, its `land()` rounds over `repos.sh gate` and the landing pause are gone). The plugin's
+  (the app's approval rules, its `land()` rounds over the deleted `repos.sh gate` and the landing pause are gone). The plugin's
   contract is `repos-merge`. The queue refuses only what is the app's (`landing.refusal`): the worktree gone or busy (a
   run, a wipe), a landing of it live, or merged since the worktree's latest run. Before a merge the row shows the
   machine's answer read now (`repos.sh next`), and per open PR its CI (its head commit's GitHub Actions runs and their
@@ -344,10 +345,10 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   and event, newest by run number then attempt, item 162), whether it changes `.jst/`, `stack`, `stack.d/` or
   `.github/workflows/`, and its size: information only. Once landed, each merged PR's base tip is recorded; another
   worktree whose branch doesn't contain the latest tip shows **behind**, with a refresh by an executor run. A queued
-  landing can be cancelled; one that has started runs to its end. "Merged" is the machine's or the gate's word: a
-  `merged` read (`repos.sh next`, kept per issue; or the gate, still read by the instances' sync until step 6 deletes
-  it) since the worktree's latest run means the PRs landed, through the app or by hand: no Merge is offered, and the
-  issue isn't "approved, not merged yet".
+  landing can be cancelled; one that has started runs to its end. "Merged" is the machine's word: a `merged` read
+  (`repos.sh next`, kept per issue, read for every tracked issue not merged yet by the instances' sync, and by the
+  merge check, a landing and the conflict check) since the worktree's latest run means the PRs landed, through the app
+  or by hand: no Merge is offered, and the issue isn't "approved, not merged yet".
 - **QA** (JSW-51, `core/qa.py`): a `qa` run is the plugin's `/jira-sdlc:jira-task-qa` run headless with Claude in
   Chrome (`--chrome`, its tools allowed, `Edit` disallowed), between the executor and the reviewer. An executor run
   that ends naming its QA plan (`QA plan: <path>`) queues one in its worktree when the project's QA setting (the `qa`
@@ -375,39 +376,44 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   button's landing,
   under no setting. **Only `repos.sh merge` merges** (user.sh's, or the landing queue's through its entry): it runs
   `gh.sh pr merge` with `JSW_LANDING` set, and the plugin's `gh.sh` refuses `pr merge` without it (exit 5, "merges go through the app (jsw merge)"), so a
-  run's own merge is refused; the threat model is mistakes, not a hostile agent. When the gate
-  starts reading `merged` for an issue no landing merged (none running or done, none that merged a PR), the instance
-  keeps `merged_outside_at` and an `instance.merged_outside` event is emitted: the merge panel's card **Merged outside
-  the app**, until the gate reads anything else.
+  run's own merge is refused; the threat model is mistakes, not a hostile agent. When the machine
+  (`repos.sh next`, `machine.read_next`) starts reading `merged` for an issue no landing merged (none running or done,
+  none that merged a PR), its live instance keeps `merged_outside_at` and an `instance.merged_outside` event is
+  emitted: the merge panel's card **Merged outside the app**, until the machine reads another complete state.
 - **The merge-conflict pause** (JSW-32, `core/conflicts.py`; part A of three, B and C add the agent's resolution and a
   three-way merge screen): a merge conflict is a state of the issue's flow that pauses it, and the plugin decides it.
   `repos.sh conflicts` dry-runs each live issue branch's merge (`git merge-tree`, no GitHub API) with its base and
   with the project's other live issue branches; it runs after every landing (for the other worktrees: the base moved),
   in the instance sync, and on the card's **Refresh**, and its rows are kept on the instance. Where a branch conflicts
-  with its base, or the instance is paused already, the app reads `repos.sh gate`, whose `phase=conflict` *is* the
-  pause (kept as the gate's last answer): the issue view, `/active` (waiting on you) and the Instances tab show
-  **Paused: merge conflict** with the gate's reason and the files, and the way out by hand (merge the base in the
+  with its base, or the issue is paused already, the app reads the story machine (`repos.sh next`), whose
+  `state=conflict` *is* the pause (kept on the issue's `MachineAnswer`, its `known` state; JSW-93: `repos.sh gate`'s
+  `phase=conflict` before): the issue view, `/active` (waiting on you) and the Instances tab show
+  **Paused: merge conflict** with the machine's reason and the files, and the way out by hand (merge the base in the
   worktree, resolve, push, Refresh). While it reads `conflict`, nothing starts a review, a landing or a Merge: Merge
   is refused (`landing.refusal`, which `queue_landing`, a queued landing's start and the merge check share), a
-  landing round that reads it stops having merged nothing more, and every reviewer run is refused where they all
+  landing's `repos.sh merge` refuses it itself, and every reviewer run is refused where they all
   meet (`setup_runs.queue_run`: from the issue, a revision, the landing's own), and one queued before the pause fails
   when it starts (`run_setup`). Executor runs aren't: they are the
   way out. Two open branches that conflict with each other are a warning on both ("conflicts with JSW-29 in
   `stack`"), never a pause: neither base has moved yet. Member pointers two landings both moved are no pause either:
   the plugin's landing merges the base in itself. A hand merge on GitHub can't be stopped from here; use one landing
-  path per issue (the app's Merge, or GitHub alone). A gate that couldn't read the state (`phase=stop` with
-  `unknown=`, a failed fetch) never replaces a remembered `conflict` (JSW-33): the card stays.
+  path per issue (the app's Merge, or GitHub alone). A machine read that couldn't read the state (`state=unknown`, exit 4:
+  a failed fetch) never replaces a remembered `conflict` (JSW-33; `MachineAnswer.known`): the card stays.
 - **The way out of the pause** (JSW-33, `core/resolutions.py`): the pause asks a question, **Resolve it myself**
   (the three-way merge screen, below; or, outside the app, in the worktree, then Refresh) or **Let the agent resolve it** (the executor
   in resolve mode: its note's first line `mode=resolve-conflicts`, the plugin's
   `skills/_shared/resolve-conflicts.md`; its last line `CONFLICT RESOLVED <repo>@<sha>…` or
   `CONFLICT NOT RESOLVED: <reason>` is the run's outcome, `resolved` / `not_resolved`). **"…and for the rest of this
-  issue"** also sets the issue's grant. A grant that allows it (below) starts the resolver the moment the gate starts
-  reading `conflict`, with no question, and the card says which grant did; a file the plugin marks sensitive (the
-  gate's `sensitive=`: `.jst/`, `stack`, `stack.d/`, CI workflows, migrations, the recipes aside) always asks, and a
-  human who chooses the agent for it says so to the resolver (`sensitive=yes`). Each attempt is a `Resolution`. When
-  the resolver ends resolved and the gate no longer reads `conflict`, or when the gate stops reading it with no
-  resolver running (a merge pushed by hand), the **resolution review** runs: a fresh reviewer run (its note's first
+  issue"** also sets the issue's grant. A grant that allows it (below) starts the resolver the moment the machine starts
+  reading `conflict` (`machine.read_next`, `resolutions.paused_now`), with no question, and the card says which grant
+  did; a file the plugin marks sensitive (the `sensitive` column of `repos.sh conflicts`' base rows, as the deleted
+  gate's `sensitive=` was: `.jst/`, `stack`, `stack.d/`, CI workflows, migrations, the recipes aside) always asks, and a
+  human who chooses the agent for it says so to the resolver (`sensitive=yes`). A grant decides on those rows read
+  again at that moment (`landing.fresh_sensitive`), never on the ones the last conflict check kept, which can predate
+  the conflict; a read that fails, or finds no base conflict while the machine reads one, asks too (JSW-93). Each attempt is a `Resolution`. When
+  the resolver ends resolved and the machine no longer reads `conflict`, or when the machine's `known` state moves out
+  of it into one that reviews or merges with no resolver running (a merge pushed by hand; `resolutions.lifted`), the
+  **resolution review** runs: a fresh reviewer run (its note's first
   line `mode=resolution-review`, with the conflict quoted; the plugin's `skills/_shared/resolution-review.md`), the
   one review the pause lets start. The pause stays truly blocking until it approves: `landing.paused` reads the latest
   resolution too, so Merge, a landing round and every other reviewer run are refused while one is `resolving` or
@@ -442,10 +448,10 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   repo's merge (members first; its message names the user and the screen, says per file what was kept (ours, theirs,
   or an edit) for the resolution review, and carries no `Conflict-Resolved:`
   trailer, so `repos.sh resolutions` reads it as `by=hand`), runs `sync` again while a member conflicted (the next
-  member may conflict: the screen shows it), then `repos.sh push` (members first, the root last), then reads the gate.
-  The app never un-pauses on its own reading: once the gate stops reading `conflict`, `gate_moved` turns the session
-  into its resolution review, and the flow resumes as above. A gate that still reads `conflict` (the base moved
-  again) keeps the session, with **Merge the base again**. **Abandon** runs `git merge --abort` in each repo mid-merge
+  member may conflict: the screen shows it), then `repos.sh push` (members first, the root last), then reads the machine
+  (`repos.sh next`). The app never un-pauses on its own reading: once the machine stops reading `conflict`,
+  `resolutions.lifted` turns the session into its resolution review, and the flow resumes as above. A machine that
+  still reads `conflict` (the base moved again) keeps the session, with **Merge the base again**. **Abandon** runs `git merge --abort` in each repo mid-merge
   and resets the session's unpushed commits (`git reset --keep` to the heads it started from), so the worktree is
   never left mid-merge; a repo whose HEAD is on `origin/<branch>` already after a fetch (a save's push that stopped
   after the members) keeps it, and the result names it; the resolution is `abandoned` and the card asks again. One screen action at a time per
@@ -459,8 +465,8 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   last fetched in the worktree, moved past it (a merge resolved by hand and pushed, with no run): "the branch moved
   since the approval: re-run the reviewer". A push the worktree hasn't fetched is caught twice: the merge check and
   Merge compare each open PR's head on GitHub (`headRefOid`) with the kept tip ("the PR moved since the approval",
-  `heads_refusal`), and a landing checks `refusal` again after each gate read (its fetch), then merges each PR with
-  `--match-head-commit <the kept tip>`, so GitHub refuses a head that moved after that. The plugin's reviewer then
+  `heads_refusal`), and `repos.sh merge` merges each PR pinned to the head its `jsw/review` record covers (JSW-92), so GitHub refuses
+  a head that moved after that. The plugin's reviewer then
   reads what came since the approval (`repos.sh since`): only conflict-resolving merges and clean base merges get the
   resolution review; any other commit, a rebase or a force push gets a full one.
 - **Grants** (JSW-33, `core/grants.py`): standing answers to the app's own questions, per project, overridden per
@@ -500,7 +506,8 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   to Done: planned, approved, executor, QA, reviewer, then member PRs merged, the landing's reviewer and the landing PR
   merged (one "PR merged" stage without members), Done, and a merge-conflict pause as its own stage where it paused
   the flow. `GET issues/<KEY>/work/`'s `stages` field, derived on each read from the timeline's entries, QA's state,
-  the instance's last `repos.sh gate` phase (read after the latest executor run) and Jira's status; no row, no
+  the machine's kept answer for the issue (`repos.sh next`, read after the latest executor run: `landing`, `merging` with
+  every member PR merged, `merged`; JSW-93, the deleted `repos.sh gate`'s phase before) and Jira's status; no row, no
   migration. Each is `done` (when, who, its run, landing or PRs), `now` (what is going, or the user's `action`),
   `next`, `skipped` (with its `reason`) or `unknown` (later work shows it happened, the app recorded nothing).
   Repeated runs don't add a stage: its latest run and a `count`. Drawn by the design system's `StageStepper`; a stage
@@ -511,7 +518,7 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   backlog item and request whose `issue_keys` hold the issue, its runs (the assigner's by `issue_keys`, the rest by
   `issue_key`; each with its role: plan, build, resolve, review, the landing PR's review, the resolution's review),
   the review screen's `issue.approved` / `issue.edited`, each landing with its `steps`, each resolution and a pause
-  the gate reads now, a merge outside the app, the Jira read model's status changes (Done among them, as late as the
+  the machine reads now, a merge outside the app, the Jira read model's status changes (Done among them, as late as the
   sync), and a wiped or gone worktree. Interruptions are a run's own: a usage-limit stop (never a failure) and the
   resume that revises it, lost (as `core.liveness.was_lost` says: queued and never started or no longer held, or running and
   gone; a landing too), cancelled, copied live into an instance. Each entry says when, who (the recorded
@@ -702,7 +709,7 @@ none of it: each step of the build changes it here.
   repos it could read). A root head the landing's own lander made (`landed=`, which merge prints on the stop for the
   landing PR's CI too: review run 575) needs no record when each of its parents is a head an earlier check passed or
   is on the base (`lander_vouched`, read with git in the checkout the merge ran in); one pushed under it is refused.
-- **Features land into the story's branch** through the landing queue as any issue (the gate reads the base from the
+- **Features land into the story's branch** through the landing queue as any issue (the machine reads the base from the
   worktree's `parentbranch`; merge by policy already allows a sub-task's parent branch). Landed tips are kept per base,
   so a feature landing in the story's branch doesn't make development's worktrees "behind".
 - **The story's QA** is the machine's (JSW-92): once it asks for QA (its worktree cut by advance; a model run on the
@@ -1059,14 +1066,14 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-24 | An instance's number comes from the issue key; the app checks and records it. The executor starts the issue's instance in step 1; teardown stays the human's |
 | 2026-11-24 | Setup outputs land as a branch + PR to `development` |
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
-| 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced |
-| 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run |
+| 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced (gate deleted in JSW-93: the machine's answer since) |
+| 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-27 | An instance's app acts only on its own worktree (JSW-29, §7): marked by `JSW_INSTANCE` in its env file, never by `JSW_MAIN_CHECKOUT` or the bind address; unknown own checkout fails closed |
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |
 | 2026-11-27 | An instance's number is the worktree's claim, never recomputed from the key (JSW-31, superseding 2026-11-24's): `instance.sh assign` picks it (the key's hash when free), every row, op and hook reads it with `lookup`; the `shares_n` conflict is gone |
-| 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings |
+| 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-28 | Out of the pause (JSW-33): the agent (the executor's resolve mode) or a hand resolution, then always the resolution review before anything resumes; grants (a project default, overridden per issue either way) answer the pause's question, sensitive paths always ask; a landing that meets a conflict pauses rather than fails, and resumes as a new landing; an approval covers only the branch tips its run ended on |
-| 2026-11-28 | Resolve it myself (JSW-34): a three-way merge screen in the app, which merges, commits and pushes in the worktree with the plugin's `sync` and `push`; the pause lifts only when the gate stops reading `conflict`, then the resolution review runs; a screen session holds the worktree until it is saved or abandoned; the editor waits for the user's approval of a dependency |
+| 2026-11-28 | Resolve it myself (JSW-34): a three-way merge screen in the app, which merges, commits and pushes in the worktree with the plugin's `sync` and `push`; the pause lifts only when the gate stops reading `conflict`, then the resolution review runs; a screen session holds the worktree until it is saved or abandoned; the editor waits for the user's approval of a dependency (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-28 | Fewer asks, never fewer humans (JSW-38): a project's allowed tools are rules in Claude Code's own syntax, checked when set and passed through; "allow for this run" and "allow for this project" on a permission card; the automatic allow is decided on the server (`asks.file_ask`), never in the agent's process, recorded with the rule a human set; questions always reach the human. Bash is allowed once or for a run by its exact string, never by a project rule or a prefix (prefix rules leak), our own commands excepted. A follow-up shows resume or fresh with each one's API-equivalent estimate from the run's own tokens, prices a staff table |
 | 2026-11-28 | The outbox is a contract (JSW-42): `docs/events.md` lists every type at `EVENTS_VERSION`, a test fails on an undocumented one; the wait is pushed (`NOTIFY` in `emit`'s transaction, `LISTEN` on a reader's own connection); `events/stream` and a run's `runs/<id>/stream` are server-sent events from plain Django views, a thread each on `runserver` (no new service or dependency); the UI polls only while its stream is down; sync heartbeats are hidden unless asked for. One connection per tab (a browser's six per host): the tab's stream carries its run panels' lines (`runs=`), and closes while the tab is hidden, resuming from its last id |
 | 2026-11-28 | A usage-limit stop is `failed` with `outcome` `limit_stopped`, not a status of its own (JSW-47): every reader that knows a run ended (`jsw wait`, `REVISABLE`, liveness, the backlog's and the resolutions' run-ended paths) keeps working, and the ones that judge it read the outcome. A run's live activity is read from its stream file on the heartbeat (the throttle), never from a pipe, and its event is hidden from the outbox's readers unless asked for, so the plugin's `jsw` contract doesn't change |
@@ -1074,9 +1081,9 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-29 | Stations N0 (JSW-45, [stations.md](stations.md)): each station owns its rows, the hub reads it (copies by cursor come with N1), no shared database. The unit is a station: an entry point URL and a token. A PC station is reached on its LAN address by an opt-in second listener of the same API (not `0.0.0.0`, not an SSH tunnel); off loopback every request needs a token or a staff session, decided by one middleware for every URL from `REMOTE_ADDR` alone. A station token is an agent session of the role `station` (`read`, `sync`), with the agents' limits (12 h by default, 7 days at most); the hub says when it is close to expiry or expired and re-pairs it with a new code, the row kept. The token is a `0600` file in a `0700` `<config>/jira-sdlc/stations/` (an instance: its home's), never in the database, an answer, an event or a log |
 | 2026-11-29 | A timeline is read, never recorded again (JSW-48): one server-side reader merges the rows and the outbox into entries, filtered and paged like the events API, rather than a table of its own or a merge in the browser; every entry is a stored row or event, and a step nothing records is absent. Where a step ran is one function (`timeline.station_of`, the hub) until the hub keeps other stations' runs (JSW-46, [stations.md](stations.md) N1) |
 | 2026-11-29 | Stations N1 (JSW-46, [stations.md](stations.md)): the hub keeps read-only copies of each station's events and runs, pulled by cursor over the station's own outbox (`events/?after=&wait=`, its runs re-read at `runs/<id>/`), one transaction per page with the cursor, unique (station, origin id). One writer per row: only `core/station_sync.py` writes a copy (`CopyRefused` for any other write, the admin read only); acting on a station's run is a command to it (N3). A Dagster sensor runs one bounded pull per station (no new service, no new dependency). Stale after 2 minutes without an answer; a refused or expired token or a version mismatch stops the pull with its reason, no retry until a re-pair or a clean check. A station's issue is its own row on Active (its badge, "answer on pc2"), for a day after its last run ended; a copied run links to the station's UI when the hub knows its web address (its frontend stays on loopback). Removing a station deletes its copies |
-| 2026-11-29 | An issue's stages are derived, never stored (JSW-57): computed on each read of the issue's work from what the app records (the timeline's entries, Run.qa, the gate's last phase, Jira's status), so no second lifecycle lives in Django; where the flow is in the landing comes from `repos.sh gate`'s phase, and a stage the app never recorded is `unknown`, never filled in |
+| 2026-11-29 | An issue's stages are derived, never stored (JSW-57): computed on each read of the issue's work from what the app records (the timeline's entries, Run.qa, the gate's last phase, Jira's status), so no second lifecycle lives in Django; where the flow is in the landing comes from `repos.sh gate`'s phase, and a stage the app never recorded is `unknown`, never filled in (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-30 | Teams, phase 1 (JSW-61, §6 *Teams*): a request's runs take their profiles from one team, chosen at Plan it and switched any time after (runs not yet queued take it). Teams are per station, since the subscription and models are; the built-in default is a model and an effort per role, not profile rows, so a station needs no seeded profiles; retiring a profile a team holds is refused (a gate, never a silent fallback). The per-project role defaults and the station's QA profile are gone, folded into one team per project by the migration (no station default marked: the user picks one); `landing` and `manager`, which no run read, dropped. Ticking another station at Plan it waits for N3 |
-| 2026-12-01 | Stories in the app (JSW-73, §6 *Stories*): the story's page reads the plugin's `repos.sh plan`, kept on a `Story` row as last read (in the background, never on a GET), and steps on it are `StoryAction` rows run by Dagster; the order is Jira's Blocks links, edited in the app through `jira.sh`; a story lands from its own worktree through the landing queue under its own scope (`land-story`) and away box, so the Merge box never covers a whole story |
+| 2026-12-01 | Stories in the app (JSW-73, §6 *Stories*): the story's page reads the plugin's `repos.sh plan`, kept on a `Story` row as last read (in the background, never on a GET), and steps on it are `StoryAction` rows run by Dagster; the order is Jira's Blocks links, edited in the app through `jira.sh`; a story lands from its own worktree through the landing queue under its own scope (`land-story`) and away box, so the Merge box never covers a whole story (`repos.sh plan` deleted in JSW-93: `repos.sh story` since JSW-92) |
 | 2026-12-01 | Epics in the app (JSW-76, §6 *Epics*): the epic is Jira's Epic and its children are Jira's; the app keeps only typed links from an epic's key to its own things (an idea, an item, a request, a job, a ref), one row per link, a new kind a new value, never a field; done and left derived on each read from Jira's status category and each thing's own state; a new epic is made in Jira by the app as the assigner, never a Django-only epic |
 | 2026-12-01 | Which page an issue opens is decided once (JSW-96, §6 *Epics*): the server gives each issue its kind (epic, story, issue) from the one rule (`stories_among`), the frontend maps it to a path in one helper, and no screen re-derives it from Jira's type; an Epic's issue view redirects to its epic page and the API refuses to approve an Epic, a gate rather than a hidden button |
 | 2026-12-08 | The app on the story machine, round 1 (JSW-92, §6 *Stories*): `repos.sh next` kept per issue (`MachineAnswer`) and `repos.sh story` kept per story, both read by the instances' sync; deleted: the app's rule for what a story is (Jira Story with sub-tasks), `parse_plan` and the `plan` read, the edge editor's cycle walk and its branch-name check, landing's "has sub-tasks but isn't a story"; the pairwise conflict check compares single issues only (the plugin's D10). Still the app's, for the next rounds: QA sequencing and clearance, landing's approval rules, the `land()` rounds, the pause lifecycle |

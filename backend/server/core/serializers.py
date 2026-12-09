@@ -60,7 +60,7 @@ class InstanceSerializer(serializers.ModelSerializer):
     last_landing = serializers.SerializerMethodField()
     landing_refusal = serializers.SerializerMethodField()
     behind = serializers.SerializerMethodField()
-    gate = serializers.SerializerMethodField()
+    machine = serializers.SerializerMethodField()
     merge = serializers.SerializerMethodField()
     ops = serializers.SerializerMethodField()
     read_only = serializers.SerializerMethodField()
@@ -70,7 +70,7 @@ class InstanceSerializer(serializers.ModelSerializer):
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review", "last_qa",
-                  "issue", "last_landing", "landing_refusal", "behind", "gate", "merge", "created", "retired_at", "retired_by",
+                  "issue", "last_landing", "landing_refusal", "behind", "machine", "merge", "created", "retired_at", "retired_by",
                   "ops", "read_only", "job"]
 
     def _light(self, obj) -> bool:
@@ -90,21 +90,12 @@ class InstanceSerializer(serializers.ModelSerializer):
 
         return None if self._light(obj) else refusal(obj)
 
-    def get_gate(self, obj):
-        """``repos.sh gate``'s last answer here (JSW-25), null when never read; ``merged``: it read merged after the
-        worktree's latest run, so its PRs landed (by the app or by hand) and Merge isn't offered; ``outside_at``: when
-        the app found it merged with no landing of its own behind it (JSW-44), else null."""
-        from .landing import merged_by_gate
-
-        if obj.gate_read_at is None:
-            return None
-        merged = merged_by_gate(obj)
-        # JSW-44: no landing of the app's merged it (by hand on GitHub, a session's own gh): the card says so.
-        return {"phase": obj.gate_phase, "reason": obj.gate_reason, "read_at": obj.gate_read_at, "merged": merged,
-                "outside_at": obj.merged_outside_at if merged else None}
+    def get_machine(self, obj):
+        """The story machine's kept answer for the worktree's issue (``machine_payload``), null when never read."""
+        return machine_payload(obj)
 
     def get_merge(self, obj):
-        """Merge conflicts (JSW-32): the pause (the gate's ``conflict``), the base rows that conflict, the pairwise
+        """Merge conflicts (JSW-32): the pause (the machine's ``conflict``), the base rows that conflict, the pairwise
         warnings (another live issue's branch, by its key), as ``repos.sh conflicts`` last read them. No git runs here."""
         from .conflicts import summary
 
@@ -204,6 +195,26 @@ class KeptInstanceSerializer(serializers.ModelSerializer):
     def get_left(self, obj):
         wipes = obj.done_wipes
         return wipes[0].left if wipes else None
+
+
+def machine_payload(instance: Instance) -> dict | None:
+    """The story machine's last answer for the instance's issue (``repos.sh next``, kept on its ``MachineAnswer``;
+    JSW-93: it replaced ``repos.sh gate``'s ``gate``), null when never read: ``state`` as read (``unknown`` included),
+    ``known`` the last complete one, its ``reason``, ``read_at``, ``error`` (why the latest read failed: the answer is
+    the one before); ``merged``: it reads merged after the worktree's latest run, so its PRs landed (by the app or by
+    hand) and Merge isn't offered; ``outside_at``: when the app found it merged with no landing of its own behind it
+    (JSW-44), else null."""
+    from .landing import merged_by_machine
+    from .machine import answer_of
+
+    answer = answer_of(instance.project, instance.issue_key) if instance.issue_key else None
+    if answer is None:
+        return None
+    merged = merged_by_machine(instance)
+    # JSW-44: no landing of the app's merged it (by hand on GitHub, a session's own gh): the card says so.
+    return {"state": answer.state, "known": answer.known, "reason": (answer.answer or {}).get("reason", ""),
+            "read_at": answer.read_at, "error": answer.error, "merged": merged,
+            "outside_at": instance.merged_outside_at if merged else None}
 
 
 def kept_instances(project):

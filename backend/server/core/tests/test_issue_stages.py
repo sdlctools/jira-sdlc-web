@@ -1,5 +1,5 @@
 """JSW-57: an issue's stages, derived on each read from what the app records (runs, events, landings, resolutions, the
-gate's last read, QA's state, Jira's status), over each path the issue view shows."""
+story machine's kept answer, QA's state, Jira's status), over each path the issue view shows."""
 
 from datetime import timedelta
 
@@ -58,16 +58,21 @@ def _instance(project, **over):
                                    n=7, state="running", checked_at=timezone.now(), **over)
 
 
-def _gate(instance, phase, at, reason=""):
+def _machine(instance, state, at, reason=""):
+    """The story machine's kept answer for the issue (``repos.sh next``, JSW-93: the stages read it, where they read
+    ``repos.sh gate`` before), read at ``at``. ``last``: ``merging`` with the member PR merged and the workspace's
+    landing PR left (the machine's repo rows say so)."""
     from core.models import MachineAnswer
 
-    Instance.objects.filter(pk=instance.pk).update(gate_phase=phase, gate_read_at=_at(at), gate_reason=reason)
-    if phase == "conflict" or MachineAnswer.objects.filter(issue_key=instance.issue_key, state="conflict").exists():
-        # the pause is the machine's conflict (JSW-92): its read moves with the gate's here
-        MachineAnswer.objects.update_or_create(project=instance.project, issue_key=instance.issue_key, defaults={
-            "kind": "single", "state": "conflict" if phase == "conflict" else "in-review",
-            "known": "conflict" if phase == "conflict" else "in-review", "known_reason": reason,
-            "answer": {"reason": reason}, "read_at": _at(at)})
+    repos = []
+    if state == "last":
+        state = "merging"
+        repos = [{"repo": ".", "slug": "o/ws", "pr": 50, "state": "OPEN"},
+                 {"repo": "web", "slug": "o/web", "pr": 314, "state": "MERGED"}]
+    known = {"known": state, "known_reason": reason} if state != "unknown" else {}
+    MachineAnswer.objects.update_or_create(project=instance.project, issue_key=instance.issue_key, defaults={
+        "kind": "single", "state": state, **known, "answer": {"state": state, "reason": reason, "repos": repos},
+        "read_at": _at(at)})
     instance.refresh_from_db()
 
 
@@ -196,7 +201,7 @@ def test_a_landing_merges_the_pr_and_jira_done_ends_it(project):
     landing = _landing(project, 30, merged=[PR],
                        steps=[{"step": "merge", "ok": True, "detail": "o/app#4 merged into development",
                                "at": _at(31).isoformat()}])
-    _gate(instance, "merged", 32)
+    _machine(instance, "merged", 32)
 
     stages = _stages()
     assert stages["pr_merged"]["state"] == "done" and stages["pr_merged"]["landing"] == landing.pk
@@ -225,7 +230,7 @@ def test_a_live_landing_is_the_now_stage(project):
 def test_merged_outside_the_app_is_done_by_nobody_recorded(project):
     _built_and_approved(project)
     instance = _instance(project)
-    _gate(instance, "merged", 30)
+    _machine(instance, "merged", 30)
     Instance.objects.filter(pk=instance.pk).update(merged_outside_at=_at(30))
 
     stages = _stages()
@@ -234,10 +239,10 @@ def test_merged_outside_the_app_is_done_by_nobody_recorded(project):
 
 
 @pytest.mark.django_db
-def test_a_gate_read_before_the_latest_executor_run_is_about_earlier_work(project):
+def test_a_machine_read_before_the_latest_executor_run_is_about_earlier_work(project):
     _built_and_approved(project)
     instance = _instance(project)
-    _gate(instance, "merged", 15)  # read before the reviewer, but after the executor: it still counts
+    _machine(instance, "merged", 15)  # read before the reviewer, but after the executor: it still counts
     assert _stages()["pr_merged"]["state"] == "done"
     _run(project, "executor", at=30)
     assert _stages()["pr_merged"]["state"] == "next"
@@ -313,11 +318,11 @@ def test_members_land_in_three_stages(members):
     assert [s["id"] for s in issue_work(KEY)["stages"]][5:] == ["member_prs", "landing_review", "landing_pr", "done"]
     assert _stages()["member_prs"]["state"] == "now" and _stages()["member_prs"]["action"] == "merge"
 
-    # The landing merged the member PR, then its reviewer run stopped: the gate reads land.
+    # The landing merged the member PR, then its reviewer run stopped: the machine reads landing.
     landing = _landing(members, 30, status="failed", merged=[MEMBER_PR], error="the reviewer couldn't start",
                        steps=[{"step": "merge", "ok": True, "detail": "o/web#314 merged into development",
                                "at": _at(31).isoformat()}])
-    _gate(instance, "land", 32)
+    _machine(instance, "landing", 32)
     stages = _stages()
     assert stages["member_prs"]["state"] == "done" and stages["member_prs"]["landing"] == landing.pk
     assert [p["number"] for p in stages["member_prs"]["prs"]] == [314] and stages["member_prs"]["at"] == _at(31)  # parsed: every stage time is a datetime
@@ -329,7 +334,7 @@ def test_members_land_in_three_stages(members):
     landing2 = _landing(members, 40, status="failed", error="o/ws#50: not mergeable")
     _run(members, "reviewer", at=41, requested_by=f"landing {landing2.pk}", outcome="approved",
          marker="APPROVED — the landing PR", pr_url=LANDING_PR)
-    _gate(instance, "review-landing", 45)
+    _machine(instance, "last", 45)
     stages = _stages()
     assert stages["landing_review"]["state"] == "done" and stages["landing_review"]["count"] == 1
     assert stages["landing_pr"]["state"] == "now" and stages["landing_pr"]["action"] == "merge"
@@ -338,7 +343,7 @@ def test_members_land_in_three_stages(members):
 
     _landing(members, 50, merged=[LANDING_PR], requested_by="manager-2 for admin",
              steps=[{"step": "merge", "ok": True, "detail": "o/ws#50 merged into development", "at": _at(51).isoformat()}])
-    _gate(instance, "merged", 52)
+    _machine(instance, "merged", 52)
     stages = _stages()
     assert stages["landing_pr"]["state"] == "done" and [p["number"] for p in stages["landing_pr"]["prs"]] == [50]
     assert stages["landing_pr"]["who"] == {"name": "manager-2 for admin", "kind": "agent"}
@@ -353,7 +358,7 @@ def test_members_land_in_three_stages(members):
 def test_a_conflict_is_its_own_stage_where_it_paused_the_flow_then_done(members):
     _built_and_approved(members, pr=MEMBER_PR)
     instance = _instance(members)
-    _gate(instance, "conflict", 30, reason="conflicts with origin/development in web: a.py")
+    _machine(instance, "conflict", 30, reason="conflicts with origin/development in web: a.py")
 
     order = _order()
     assert order[5] == ("resolution", "now")  # after the approval, before the merge
@@ -375,7 +380,7 @@ def test_a_conflict_is_its_own_stage_where_it_paused_the_flow_then_done(members)
     review = _run(members, "reviewer", at=36, note="mode=resolution-review\n", requested_by=f"resolution {res.pk}",
                   outcome="approved", marker="APPROVED — the resolution")
     Resolution.objects.filter(pk=res.pk).update(status="approved", review_run=review, finished=_at(38))
-    _gate(instance, "review", 39)
+    _machine(instance, "in-review", 39)
     order = _order()
     assert order[5] == ("resolution", "done") and order[6] == ("member_prs", "now")
     stages = _stages()
@@ -418,7 +423,7 @@ def test_a_resolved_conflict_then_a_merging_landing_reads_through_the_api(member
     landing = _landing(members, 30, merged=[MEMBER_PR],
                        steps=[{"step": "merge", "ok": True, "detail": "o/web#314 merged into development",
                                "at": _at(31).isoformat()}])
-    _gate(instance, "land", 32)
+    _machine(instance, "landing", 32)
 
     response = APIClient().get(f"/api/v1/issues/{KEY}/work/")
     assert response.status_code == 200
@@ -436,7 +441,7 @@ def test_a_step_time_that_cant_be_read_falls_back_to_the_landing_never_guessed(p
     instance = _instance(project)
     landing = _landing(project, 30, merged=[PR], steps=[{"step": "merge", "ok": True, "detail": "o/app#4 merged",
                                                          "at": "not a time"}])
-    _gate(instance, "merged", 33)
+    _machine(instance, "merged", 33)
     stage = _stages()["pr_merged"]
     assert stage["state"] == "done" and stage["landing"] == landing.pk and stage["at"] == _at(32)  # its finish
 
@@ -450,7 +455,7 @@ def test_an_issue_merged_with_no_reviewer_run_recorded_isnt_asked_to_start_one(p
     _approve(project, 2)
     _run(project, "executor", at=10, pr_url=PR)
     instance = _instance(project)
-    _gate(instance, "merged", 20)
+    _machine(instance, "merged", 20)
     Instance.objects.filter(pk=instance.pk).update(merged_outside_at=_at(20))
 
     stages = _stages()
@@ -466,7 +471,7 @@ def test_qa_on_with_nothing_recorded_on_merged_work_is_not_recorded_either(proje
     JiraIssue.objects.create(project=project, key=KEY, summary="Merged by hand", status="In Review")
     _run(project, "executor", at=10, pr_url=PR, qa={"state": "queued", "plan": "docs/qa/APP-7.md"})
     instance = _instance(project)
-    _gate(instance, "merged", 20)
+    _machine(instance, "merged", 20)
     stages = _stages()
     assert (stages["qa"]["state"], stages["qa"]["reason"]) == ("unknown", "not_recorded")
     assert stages["done"]["state"] == "now"
@@ -495,7 +500,7 @@ def test_changes_requested_then_merged_asks_for_no_revision(project):
     build = _run(project, "executor", at=10, pr_url=PR)
     review = _run(project, "reviewer", at=20, outcome="changes_requested", marker="CHANGES REQUESTED — a test")
     instance = _instance(project)
-    _gate(instance, "merged", 30)
+    _machine(instance, "merged", 30)
     Instance.objects.filter(pk=instance.pk).update(merged_outside_at=_at(30))
 
     stages = _api_stages()
@@ -520,7 +525,7 @@ def test_a_revision_merged_without_a_new_review_asks_for_no_reviewer(project):
     instance = _instance(project)
     landing = _landing(project, 40, merged=[PR], steps=[{"step": "merge", "ok": True, "detail": "o/app#4 merged",
                                                          "at": _at(41).isoformat()}])
-    _gate(instance, "merged", 43)
+    _machine(instance, "merged", 43)
 
     stages = _api_stages()
     assert (stages["executor"]["state"], stages["executor"]["run"]["id"], stages["executor"]["count"]) == \
@@ -532,7 +537,7 @@ def test_a_revision_merged_without_a_new_review_asks_for_no_reviewer(project):
 
 @pytest.mark.django_db
 def test_member_prs_merged_after_changes_requested_leave_only_the_landing_to_ask(members):
-    """With members, ``land``: the member PRs merged after a review asked for changes. The stages before the merge ask
+    """With members, ``landing``: the member PRs merged after a review asked for changes. The stages before the merge ask
     for nothing; the landing's own stages are where the flow is."""
     JiraIssue.objects.create(project=members, key=KEY, summary="Members merged", status="In Review")
     _run(members, "assigner", at=0)
@@ -540,7 +545,7 @@ def test_member_prs_merged_after_changes_requested_leave_only_the_landing_to_ask
     _run(members, "executor", at=10, pr_url=MEMBER_PR)
     _run(members, "reviewer", at=20, outcome="changes_requested", marker="CHANGES REQUESTED — a test")
     instance = _instance(members)
-    _gate(instance, "land", 30)
+    _machine(instance, "landing", 30)
 
     stages = _api_stages()
     assert [stages[s]["state"] for s in ("executor", "reviewer", "member_prs")] == ["done", "done", "done"]
@@ -560,7 +565,7 @@ def test_a_failed_executor_and_a_required_qa_failure_ask_nothing_once_merged(pro
     _run(project, "reviewer", at=20, outcome="approved", marker="APPROVED — ok")
     failed = _run(project, "executor", at=30, status="failed", error="boom")
     instance = _instance(project)
-    _gate(instance, "merged", 40)
+    _machine(instance, "merged", 40)
     Instance.objects.filter(pk=instance.pk).update(merged_outside_at=_at(40))
 
     stages = _api_stages()

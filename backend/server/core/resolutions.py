@@ -1,17 +1,17 @@
 """The way out of a merge-conflict pause (JSW-33, part B of three; ``docs/architecture.md``).
 
-JSW-32's pause (the gate's ``conflict``, ``core.landing.paused``) asks a question: resolve it yourself, or let the
+JSW-32's pause (the story machine's ``conflict``, ``repos.sh next``: ``core.landing.paused``) asks a question: resolve it yourself, or let the
 agent resolve it. Standing grants (``core.grants``, scope ``resolve-conflicts``) answer it ahead of time. After the
 resolution, by the agent or by hand, the **resolution review** runs (a fresh reviewer run), then the step that was
 waiting resumes. Each attempt is a ``Resolution`` row:
 
 | when | what happens | status |
 | -- | -- | -- |
-| the gate starts reading ``conflict`` (``gate_moved``, from ``landing.remember_gate``) | a grant that allows it (the issue's, else the project's) starts the resolver at once, unless the plugin marked a file sensitive (``Instance.gate_sensitive``): that always asks | ``resolving`` |
+| the machine starts reading ``conflict`` (``paused_now``, from ``machine.read_next``) | a grant that allows it (the issue's, else the project's) starts the resolver at once, unless the plugin marks a file sensitive (``landing.fresh_sensitive``: ``repos.sh conflicts``' base rows, read again then, never the stored ones: JSW-93): that always asks, and so does a read that can't say | ``resolving`` |
 | "Let the agent resolve it" (``start``, staff) | the executor in resolve mode in the worktree; "…and for the rest of this issue" also sets the issue grant | ``resolving`` |
-| the resolver run ends (``run_ended``) | its marker (``CONFLICT RESOLVED …`` / ``CONFLICT NOT RESOLVED: …``) and the gate read again: resolved and no longer ``conflict`` → its review is queued; anything else fails it | ``reviewing`` / ``failed`` |
-| the gate stops reading ``conflict`` with no resolver running (``gate_moved``: a merge pushed by hand) | the resolution review is queued | ``reviewing`` |
-| "Resolve it myself" opens the three-way merge screen (JSW-34, ``core.merge_screen``) | a ``hand`` resolution with its ``screen``, ``resolving`` while the user works; its save pushes the merge, and the gate's lift (``gate_moved``) queues its review. Abandoned, the card asks again | ``resolving`` → ``reviewing`` / ``abandoned`` |
+| the resolver run ends (``run_ended``) | its marker (``CONFLICT RESOLVED …`` / ``CONFLICT NOT RESOLVED: …``) and the machine read again: resolved and no longer ``conflict`` → its review is queued; anything else fails it | ``reviewing`` / ``failed`` |
+| the machine stops reading ``conflict`` with no resolver running (``lifted``: a merge pushed by hand) | the resolution review is queued | ``reviewing`` |
+| "Resolve it myself" opens the three-way merge screen (JSW-34, ``core.merge_screen``) | a ``hand`` resolution with its ``screen``, ``resolving`` while the user works; its save pushes the merge, and the machine's lift (``lifted``) queues its review. Abandoned, the card asks again | ``resolving`` → ``reviewing`` / ``abandoned`` |
 | the resolution review ends | APPROVED → recorded, and Merge comes back (no landing waits on it: a landing never pauses, JSW-92; ``repos.sh merge`` reads the resolved branch); anything else fails it | ``approved`` / ``failed`` |
 
 **Still paused** (``blocking``, read by ``landing.paused``): while a resolution is ``resolving`` or ``reviewing``.
@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 
 SCOPE = "resolve-conflicts"
 MODE_LINE = "mode=resolve-conflicts"
+# The resolution review's note, its first line: the plugin's contract ``reviewer-note`` (contracts/reviewer-note.txt).
 REVIEW_LINE = "mode=resolution-review"
 SENSITIVE_LINE = "sensitive=yes"
 # Exactly the resolve mode's two lines: a repo@sha per repo it resolved in, or a reason. A near-miss ("CONFLICT
@@ -103,8 +104,15 @@ def _conflict(instance: Instance) -> str:
     return machine_conflict(instance)
 
 
+def conflict_sensitive(instance: Instance) -> list[str]:
+    """The conflicted files a human resolves, grant or not (``landing.conflict_sensitive``)."""
+    from .landing import conflict_sensitive as sensitive
+
+    return sensitive(instance)
+
+
 def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
-    """Why the issue stays paused once the gate no longer reads ``conflict`` ("" when it doesn't): its latest
+    """Why the issue stays paused once the machine no longer reads ``conflict`` ("" when it doesn't): its latest
     resolution is under way (a failed one is a record only: JSW-92). ``review_of``: that resolution's own review may start."""
     res = latest(instance)
     if res is None:
@@ -139,9 +147,14 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
     :class:`ResolutionRefused` when it can't start now."""
     from .setup_runs import RunRefused, queue_executor
 
+    from .landing import fresh_sensitive
+
     instance_guard.check(instance_guard.instance_refusal(instance))  # an instance acts only on its own (JSW-29)
     if instance.retired:
         raise ResolutionRefused(instance.retired_refusal)
+    # A grant starts it without asking, so it decides on the conflict read now, never on stored rows (JSW-93 review,
+    # finding 2); read before the lock: it is a subprocess (git fetches), never under a row lock.
+    fresh = fresh_sensitive(instance) if grant is not None else None
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         if not _conflict(instance):  # the machine's state (JSW-92)
@@ -151,13 +164,19 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
             raise ResolutionRefused(blocking(instance))
         if current is not None and current.status in Resolution.LIVE:
             raise ResolutionRefused(f"a resolution of this conflict is {current.status} already (resolution {current.pk})")
-        sensitive = list(instance.gate_sensitive or [])
-        if grant is not None and sensitive:  # a sensitive path always asks, grant or not
-            raise ResolutionRefused(f"sensitive paths always ask: {', '.join(sensitive)}")
+        if grant is None:  # a human chose: the files as last read go to the resolver (sensitive=yes), which checks again
+            sensitive = conflict_sensitive(instance)
+        elif fresh is None:
+            raise ResolutionRefused("the conflict's files couldn't be read again now (repos.sh conflicts): a grant never "
+                                    "starts the resolver on an older read, so the card asks")
+        elif fresh:  # a sensitive path always asks, grant or not
+            raise ResolutionRefused(f"sensitive paths always ask: {', '.join(fresh)}")
+        else:
+            sensitive = fresh
         who = (f"Started by the {grant.level} grant set by {grant.set_by} at {grant.set_at:%Y-%m-%d %H:%M} UTC, "
                "without asking." if grant is not None else f"{by} chose to let the agent resolve it.")
         note = RESOLVER_NOTE.format(mode=MODE_LINE, sensitive=f"{SENSITIVE_LINE}\n" if sensitive else "",
-                                    key=instance.issue_key, conflict=instance.gate_reason or "repos.sh gate reads conflict",
+                                    key=instance.issue_key, conflict=_conflict(instance),
                                     who=who)
         try:
             run = queue_executor(instance, by=by or f"grant {grant.pk}", note=note[:2000])
@@ -166,7 +185,7 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
         res = Resolution.objects.create(
             project=instance.project, instance=instance, issue_key=instance.issue_key,
             worktree_path=instance.worktree_path, status="resolving", by="agent", started_by=by[:40], grant=grant,
-            conflict=instance.gate_reason[:500], sensitive=sensitive, resolver_run=run)
+            conflict=_conflict(instance)[:500], sensitive=sensitive, resolver_run=run)
         emit("resolution.started", res, {"key": res.issue_key, "by": by or None, "grant": grant.pk if grant else None,
                                          "run": run.pk, "sensitive": sensitive})
     if for_issue and by:
@@ -174,13 +193,16 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
     return res
 
 
-def _paused_now(instance_id: int) -> None:
-    """The gate started reading ``conflict``: a grant that allows it starts the resolver, else the card asks."""
+def paused_now(instance_id: int) -> None:
+    """The machine started reading ``conflict`` (``machine.read_next``): a grant that allows it starts the resolver,
+    else the card asks. ``start`` reads the conflict's files again first: a sensitive one, or a read that can't say,
+    asks (whatever rows the last conflict check stored: this may follow any read of the machine, the merge check's,
+    a landing's, a merge by policy's)."""
     instance = Instance.objects.select_related("project").filter(pk=instance_id).first()
     if instance is None or instance.retired or not instance.issue_key:
         return
     grant = grants.allows(instance.project, SCOPE, instance.issue_key)
-    if grant is None or instance.gate_sensitive:
+    if grant is None:
         return
     current = latest(instance)
     if current is not None and current.status in Resolution.LIVE:
@@ -191,14 +213,14 @@ def _paused_now(instance_id: int) -> None:
         log.info("grant %s didn't start the resolver for %s: %s", grant.pk, instance.issue_key, exc)
 
 
-def _lifted(instance_id: int, conflict: str) -> None:
-    """The gate stopped reading ``conflict``: with no resolver running it was resolved by hand, so its review runs. A
+def lifted(instance_id: int, conflict: str) -> None:
+    """The machine stopped reading ``conflict`` (``machine.read_next``): with no resolver running it was resolved by hand, so its review runs. A
     merge-screen session whose merge is pushed (nothing mid-merge in it any more) is that hand resolution (JSW-34)."""
     from .merge_screen import mid_merge, repo_dirs
 
     instance = Instance.objects.filter(pk=instance_id).first()
     on_screen = latest(instance) if instance is not None else None
-    # Read git before taking the lock: a session still mid-merge is the screen's to save, and its save reads the gate.
+    # Read git before taking the lock: a session still mid-merge is the screen's to save, and its save reads the machine.
     if on_screen is not None and on_screen.status == "resolving" and on_screen.by == "hand" \
             and any(mid_merge(path) for path in repo_dirs(instance, on_screen)):
         return
@@ -219,21 +241,6 @@ def _lifted(instance_id: int, conflict: str) -> None:
                 worktree_path=instance.worktree_path, status="reviewing", by="hand", conflict=conflict[:500])
             emit("resolution.started", res, {"key": res.issue_key, "by": "hand"})
     queue_review(res)
-
-
-LIFTS = ("review", "land", "review-landing")
-
-
-def gate_moved(instance_id: int, before: str, before_reason: str, after: str) -> None:
-    """``landing.remember_gate`` kept a new answer: a pause that starts, or one that lifts (into a phase that would
-    review or merge; ``merged`` or a ``stop`` is the gate's own answer, not a resolution). Never raises."""
-    try:
-        if after == "conflict" and before != "conflict":
-            _paused_now(instance_id)
-        elif before == "conflict" and after in LIFTS:
-            _lifted(instance_id, before_reason)
-    except Exception:  # noqa: BLE001 - the gate's answer is kept whatever this does; advance() catches up
-        log.exception("after the gate moved (%s -> %s) for instance %s", before, after, instance_id)
 
 
 # --- the review, and how it ends -------------------------------------------------------------------
@@ -277,7 +284,7 @@ def _finish(res: Resolution, status: str, error: str = "") -> Resolution | None:
 
 
 def _resolver_ended(res: Resolution, run: Run) -> None:
-    """The resolver run ended: read the gate again in its worktree, then queue the review or fail it."""
+    """The resolver run ended: read the machine again for its issue, then queue the review or fail it."""
     from .conflicts import check_instance, live_instances
 
     if run.outcome == "limit_stopped":  # an interruption (JSW-47): its resume carries the resolution on
@@ -292,10 +299,9 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
     if run.outcome != "resolved":
         _finish(res, "failed", run.marker or f"the resolver run {run.pk} ended without its marker line")
         return
-    found = check_instance(instance, [o for o in live_instances(instance.project) if o.pk != instance.pk], gate=True)
-    instance.refresh_from_db(fields=["gate_phase", "gate_reason"])
-    if found.get("gate_error"):
-        _finish(res, "failed", f"resolved, but the gate couldn't be read after it: {found['gate_error']}")
+    found = check_instance(instance, [o for o in live_instances(instance.project) if o.pk != instance.pk], read=True)
+    if found.get("machine_error"):
+        _finish(res, "failed", f"resolved, but the machine couldn't be read after it: {found['machine_error']}")
     elif still := _conflict(instance):
         _finish(res, "failed", f"the resolver said resolved, but the machine still reads conflict: {still}")
     else:

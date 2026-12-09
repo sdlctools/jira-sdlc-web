@@ -113,12 +113,15 @@ def test_a_late_result_without_a_report_never_replaces_one_and_a_later_report_wi
     assert picked("executor", report, late) == report
     assert picked("executor", report, late, "nothing else") == report
     assert picked("executor", "PR: https://github.com/o/r/pull/9", late) == late
-    verdict = "CHANGES REQUESTED — the parser\nhttps://github.com/o/r/pull/9 and https://github.com/o/s/pull/4"
-    assert picked("reviewer", verdict, late) == verdict
-    assert picked("reviewer", "## APPROVED — all pass", late, reply) == "## APPROVED — all pass"
+    # A reviewer's report's own line is its Review Status heading since JSW-93 (contracts/reviewer-report.txt; its verdict
+    # is its jsw/review record): a later result naming a PR never replaces it; without the heading, PR links rank it.
+    review = "## Review Status: changes requested\nhttps://github.com/o/r/pull/9 and https://github.com/o/s/pull/4"
+    assert picked("reviewer", review, reply) == review
+    assert picked("reviewer", review, late) == review
+    assert picked("reviewer", "Reviewed https://github.com/o/r/pull/9", late) == late
     assert picked("reviewer", "Reviewed https://github.com/o/r/pull/9", reply) == "Reviewed https://github.com/o/r/pull/9"
+    assert picked("reviewer", "APPROVED — every dimension passes", reply) == reply  # the old line is no mark now
     assert picked("qa", "QA PASSED 3/3", reply) == "QA PASSED 3/3"
-    assert picked("reviewer", "APPROVED — every dimension passes", reply) == "APPROVED — every dimension passes"
     assert picked("assigner", "Assignment report\nIssue: APP-12", reply).startswith("Assignment report")
     assert picked("survey", "STACK DOC WRITTEN https://github.com/o/r/pull/7", reply).startswith("STACK DOC")
     from core.resolutions import MODE_LINE

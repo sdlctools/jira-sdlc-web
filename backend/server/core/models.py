@@ -120,15 +120,14 @@ class Instance(models.Model):
     - ``gone``: the sync found the worktree missing, removed outside the app (``retired_at`` when).
 
     A row in either (``retired``) is never deleted and never read again: no ``./stack status``, ``instance.sh`` or
-    git for it, and every action on it is refused (``retired_refusal``). It keeps ``n``, the branch, the gate's last
-    phase and its runs and landings (by ``instance``); a new worktree at the same path gets a new row beside it.
+    git for it, and every action on it is refused (``retired_refusal``). It keeps ``n``, the branch,
+    its runs and landings (by ``instance``); a new worktree at the same path gets a new row beside it.
 
     ``conflicts`` are ``{"kind": "held", "with": path}`` (N's owner is another checkout). Two worktrees never share an
     N: each row's is its own claim (JSW-31; until then a hash of the key, which two keys could share).
 
-    ``gate_*`` is the plugin's ``repos.sh gate`` as last read in the worktree (``core.landing.remember_gate``): the
-    sync leaves it alone, and clears it when the worktree's branch changes. ``gate_phase == "conflict"`` is the merge
-    conflict pause (JSW-32): nothing reviews, lands or merges the issue until the gate reads otherwise.
+    The issue's phase, merged state and merge-conflict pause are the story machine's (``repos.sh next``), kept per
+    issue on ``MachineAnswer`` (``core.machine.read_next``), never here (JSW-93 deleted the ``repos.sh gate`` copy).
 
     ``merge_*`` is the plugin's ``repos.sh conflicts`` as last read here (``core.conflicts``): its rows against the base
     and against the project's other live issue branches, or why it couldn't be read. Not ``conflicts``, which are
@@ -155,18 +154,11 @@ class Instance(models.Model):
     urls = models.JSONField(default=dict, blank=True, help_text="from ./stack start's last line (slice 5b)")
     checked_at = models.DateTimeField()
     created = models.DateTimeField(auto_now_add=True)
-    # ``repos.sh gate``'s last answer in this worktree (JSW-25), kept where it was read anyway (the merge check, a
-    # landing's rounds), never on a poll (it calls GitHub). ``merged`` says the issue's PRs landed, by the app or not.
-    gate_phase = models.CharField(max_length=20, blank=True, help_text="repos.sh gate's phase= when last read")
-    gate_reason = models.CharField(max_length=500, blank=True)
-    gate_read_at = models.DateTimeField(null=True, blank=True)
-    # The gate's ``sensitive=`` with a ``conflict`` (JSW-33): the conflicted files a human resolves, grant or not
-    # (``<repo>:<path>``; the plugin's reading, recipes aside). Empty for any other phase.
-    gate_sensitive = models.JSONField(default=list, blank=True, help_text="repos.sh gate's sensitive= when last read")
-    # The gate started reading ``merged`` with no landing of the app's behind it (JSW-44): a PR merged by hand on
-    # GitHub, or by a session's own ``gh``, outside the landing queue. Cleared once the gate reads anything else.
+    # The machine (``repos.sh next``) started reading ``merged`` with no landing of the app's behind it (JSW-44): a PR
+    # merged by hand on GitHub, or by a session's own ``gh``, outside the landing queue. Cleared once it reads another
+    # complete state (``core.machine._followups``).
     merged_outside_at = models.DateTimeField(null=True, blank=True,
-                                             help_text="the gate read merged and no landing merged it")
+                                             help_text="the machine read merged and no landing merged it")
     # ``repos.sh conflicts``'s last answer here (JSW-32): ``[{repo, against, result, files, reason, base, key}]``.
     merge_conflicts = models.JSONField(default=list, blank=True, help_text="repos.sh conflicts' rows when last read")
     merge_error = models.CharField(max_length=500, blank=True, help_text="why repos.sh conflicts couldn't be read")
@@ -617,7 +609,7 @@ class Run(models.Model):
       plans the request into Jira issues, their branches and worktrees (``issue_keys``);
     - ``reviewer``: ``/jira-sdlc:jira-task-reviewer`` in an issue's worktree (slice 6c): it reviews the
       issue's PR(s), posts its verdict to GitHub and Jira (``outcome`` approved / changes requested,
-      ``marker`` its verdict line), never merges;
+      ``marker`` its ``jsw/review`` record's text, ``core.records``), never merges;
     - ``qa``: ``/jira-sdlc:jira-task-qa`` in an issue's worktree (JSW-51, ``core.qa``), with Claude in Chrome
       (``--chrome``): it follows the executor's QA plan in a browser, keeps its evidence under its run's ``qa/`` folder
       and ends on its marker (``outcome`` ``qa_passed``, ``qa_failed``, ``qa_incomplete``, ``qa_not_needed``); it
@@ -1011,7 +1003,7 @@ class EpicLink(models.Model):
 class StoryAction(models.Model):
     """One step on a story the app takes (JSW-73, ``core.stories``), run by Dagster (the ``story_action`` job):
 
-    - ``read``: ``repos.sh plan`` read again (Read again, an edge edited, a landing into the story's branch);
+    - ``read``: ``repos.sh story`` read again (Read again, an edge edited, a landing into the story's branch);
     - ``start``: a ready feature's branch and worktree (``repos.sh cut <FEATURE>``), its instance read, and its executor
       run queued there (``run``);
     - ``cut``: the story's own worktree when the machine asks for a model run on it (``repos.sh cut <STORY>``), its
@@ -1065,13 +1057,13 @@ class Landing(models.Model):
     """Merge an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, ``core.landing``).
 
     Queued from the issue's row once its latest reviewer run is approved, with no executor run since; run by
-    Dagster (the ``landing`` job, one per project: its ``jsw/project`` tag). What to merge is ``repos.sh gate``'s answer in the worktree: the
+    Dagster (the ``landing`` job, one per project: its ``jsw/project`` tag). What to merge is ``repos.sh merge``'s (JSW-92): the
     open PRs (``gh.sh pr merge --merge``), then, with member repos, the plugin's lander and the landing PR, last
     (JSW-88). ``steps`` is what it did (``{step, ok, detail}``), ``merged`` the PRs it merged. ``tips`` are the bases' tips once it landed (``{repo, slug, base, sha}``): another worktree
     whose branch doesn't contain one is behind its base. ``failed`` stops at the first step that failed, ``error``
     its reason; ``cancelled`` only while queued or paused.
 
-    ``paused`` (JSW-33): it met the merge-conflict pause (the gate's ``conflict``) and waits for the conflict's
+    ``paused`` (JSW-33): it met the merge-conflict pause (the machine's ``conflict``) and waits for the conflict's
     resolution and its review, ``error`` saying why; no Dagster run holds it, so ``core.liveness`` never expires it.
     Once the resolution review approves, a new landing (``resumes`` this one) is queued and this one is ``resumed``.
 
@@ -1292,7 +1284,7 @@ class Resolution(models.Model):
     """One way out of a merge-conflict pause, and its review (JSW-33; ``core.resolutions``).
 
     ``by`` ``agent``: the executor in resolve mode (``resolver_run``), started by a staff user's "Let the agent resolve
-    it" or by a grant (``grant``); ``hand``: the gate stopped reading ``conflict`` with no resolver running (a merge
+    it" or by a grant (``grant``); ``hand``: the machine stopped reading ``conflict`` with no resolver running (a merge
     pushed by hand). Then the resolution review (``review_run``, a fresh reviewer run). ``status``:
 
     - ``resolving``: the resolver runs; ``reviewing``: its review is queued or runs (``review_run`` null: not queued
@@ -1302,7 +1294,8 @@ class Resolution(models.Model):
       paused until a new resolution, or its review again, approves;
     - ``abandoned``: a merge-screen session the user left (JSW-34): the worktree is as it found it, the card asks again.
 
-    ``conflict`` is the gate's reason when it started, ``sensitive`` the files the plugin marked for a human.
+    ``conflict`` is the machine's reason when it started (``repos.sh gate``'s before JSW-93), ``sensitive`` the files
+    the plugin marked for a human (``repos.sh conflicts``' base rows).
     ``screen`` (JSW-34, ``core.merge_screen``): a ``hand`` resolution made on the app's three-way merge screen, which
     stays ``resolving`` while the user works: each repo's HEAD before (``heads``), its base and conflicted files
     (``repos``), and when it was pushed. Empty for a merge pushed outside the app.
@@ -1322,7 +1315,7 @@ class Resolution(models.Model):
     started_by = models.CharField(max_length=40, blank=True, help_text="who asked for the agent; blank for a grant")
     grant = models.ForeignKey(Grant, on_delete=models.SET_NULL, null=True, blank=True, related_name="resolutions",
                               help_text="the grant that started the resolver without asking")
-    conflict = models.CharField(max_length=500, blank=True, help_text="the gate's reason when it started")
+    conflict = models.CharField(max_length=500, blank=True, help_text="the machine's reason when it started")
     sensitive = models.JSONField(default=list, blank=True)
     resolver_run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True,
                                      related_name="resolved_conflicts")
