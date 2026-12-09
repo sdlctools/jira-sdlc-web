@@ -191,12 +191,14 @@ def setting_refusal(landing_id: int) -> str:
     return ""
 
 
-def merge(instance: Instance, *, by: str, agent: bool) -> Landing:
+def merge(instance: Instance, *, by: str, agent: bool, session=None) -> Landing:
     """Queue ``instance``'s landing for ``by``: an agent's under the setting (``check``), a staff session's as its
-    Merge button does. :class:`MergeRefused` says why not."""
+    Merge button does. ``session``: the agent session it is for (JSW-116, ``Landing.agent_session``), whose
+    ``jsw wait --mine`` watches it. :class:`MergeRefused` says why not. The landing is the answer (``jsw merge`` prints
+    its ``id``, which ``jsw wait --landing`` takes)."""
     instance_guard.check(instance_guard.instance_refusal(instance))  # 403 (JSW-29), before any git or GitHub call
     policy = check(instance, by=by) if agent else None
     try:
-        return landing.queue_landing(instance, by=by, policy=policy)
+        return landing.queue_landing(instance, by=by, policy=policy, agent=session)
     except landing.LandingRefused as exc:
         raise MergeRefused(str(exc)) from None

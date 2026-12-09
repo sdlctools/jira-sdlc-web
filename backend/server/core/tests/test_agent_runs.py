@@ -224,7 +224,7 @@ def test_a_story_start_not_run_yet_and_a_qa_not_read_yet_are_pending(instance, p
     token, session = token_for(scopes=("read", "run"), label="manager-2")
     mine = client(token)
     assert mine.get(MINE, {"live": 1}).json() == {"session": {"id": session.pk, "label": "manager-2"}, "runs": [],
-                                                    "pending": []}
+                                                    "landings": [], "pending": []}
     # A story's Start is queued; its executor run comes once the step cuts the feature.
     action = StoryAction.objects.create(project=project, issue_key="APP-1", kind="start", target="APP-2",
                                         requested_by="manager-2 for s", agent_session=session)
@@ -327,3 +327,62 @@ def test_a_non_lead_session_watches_its_own_runs_only_never_the_seats(instance, 
     mine = _queue(client(token), _other_instance(instance, tmp_path))
     assert [row["id"] for row in client(token).get(MINE, {"live": 1}).json()["runs"]] == [mine.pk]
     assert [row["id"] for row in lead.get(MINE, {"live": 1}).json()["runs"]] == [leads.pk]  # the seat's, not a manager's
+
+
+# --- JSW-116: the landings a session watches ------------------------------------------------------------------------
+
+
+def _landing(instance, key, *, by="s", session=None, project=None, status="queued"):  # noqa: F811
+    from core.models import Landing
+
+    return Landing.objects.create(project=project or instance.project, instance=instance, issue_key=key,
+                                  worktree_path=instance.worktree_path, branch=instance.branch, requested_by=by,
+                                  agent_session=session, status=status)
+
+
+@pytest.mark.django_db
+def test_the_list_carries_the_landings_it_asked_for_and_the_users_on_its_issues(instance, tmp_path):  # noqa: F811
+    from core.events import emit
+    from core.models import Landing, Project
+
+    token, session = token_for(scopes=("read", "run", "merge"), label="manager-2")
+    _, other = token_for(scopes=("read", "run", "merge"), label="manager-3")
+    _queue(client(token), instance)  # it watches APP-7: a run of its own worked it
+    asked = _landing(instance, "APP-9", by="manager-2 for s", session=session)  # its jsw merge
+    users = _landing(instance, "APP-7")  # the user's Merge on an issue it watches
+    _landing(instance, "APP-8")  # the user's, on an issue it doesn't watch
+    _landing(instance, "APP-10", by="manager-3 for s", session=other)  # another session's
+    elsewhere = Project.objects.create(slug="web", name="Web", repo_path=str(tmp_path), jira_key="APP")
+    _landing(instance, "APP-7", project=elsewhere)  # the same key in another project
+
+    body = client(token).get(MINE, {"live": 1}).json()
+    assert [(row["id"], row["asked"]) for row in body["landings"]] == [(users.pk, False), (asked.pk, True)]
+    assert body["landings"][0]["issue_key"] == "APP-7" and body["landings"][0]["project"] == "app"
+
+    # Ended: no longer live, unless it has an event after the cursor (a wait's --after), as a run.
+    cursor = Event.objects.order_by("-id").first().pk if Event.objects.exists() else 0
+    Landing.objects.filter(pk=users.pk).update(status="done")
+    emit("landing.finished", Landing.objects.get(pk=users.pk), {"key": "APP-7", "status": "done", "error": ""})
+    assert [row["id"] for row in client(token).get(MINE, {"live": 1}).json()["landings"]] == [asked.pk]
+    since = client(token).get(MINE, {"live": 1, "after": cursor}).json()["landings"]
+    assert [(row["id"], row["status"]) for row in since] == [(users.pk, "done"), (asked.pk, "queued")]
+
+
+@pytest.mark.django_db
+def test_a_leads_landings_are_the_seats(instance):  # noqa: F811
+    _, session1 = lead_for("conv-1", label="lead-1")
+    asked = _landing(instance, "APP-9", by="lead-1 for s", session=session1)
+    lead2, _ = lead_for("conv-2", label="lead-2")  # the handover: lead-1's landing is lead-2's to watch
+    assert [row["id"] for row in lead2.get(MINE, {"live": 1}).json()["landings"]] == [asked.pk]
+
+
+@pytest.mark.django_db
+def test_a_landing_reads_by_its_id(instance, staff):  # noqa: F811
+    token, session = token_for(scopes=("read",), label="manager-2")
+    row = _landing(instance, "APP-7", by="manager-2 for s", session=session, status="failed")
+    answer = client(token).get(f"/api/v1/landings/{row.pk}/").json()
+    assert (answer["id"], answer["issue_key"], answer["status"], answer["project"]) == (row.pk, "APP-7", "failed", "app")
+    assert answer["agent_session"] == {"id": session.pk, "label": "manager-2"} and "error" in answer
+    assert staff.get(f"/api/v1/landings/{row.pk}/").json()["id"] == row.pk
+    r = client(token).get("/api/v1/landings/999999/")
+    assert r.status_code == 404 and "no landing" in r.json()["error"]

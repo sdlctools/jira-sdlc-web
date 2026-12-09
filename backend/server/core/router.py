@@ -28,6 +28,7 @@ from .views import (
     IssueTimelineView,
     IssueWorkView,
     JiraIssueViewSet,
+    LandingDetailView,
     OverviewView,
     ProjectViewSet,
     ResourcesView,
@@ -46,6 +47,7 @@ urlpatterns = [
     # Before the router's issues/<key>/: an issue the Jira sync hasn't seen yet still has its work read.
     path("issues/<str:key>/work/", IssueWorkView.as_view(), name="issue-work"),
     path("issues/<str:key>/merge/", IssueMergeView.as_view(), name="issue-merge"),
+    path("landings/<int:landing_id>/", LandingDetailView.as_view(), name="landing-detail"),  # JSW-116: jsw wait --landing
     path("issues/<str:key>/timeline/", IssueTimelineView.as_view(), name="issue-timeline"),
     path("entries/<int:entry_id>/confirm/", EntryConfirmView.as_view(), name="entry-confirm"),  # JSW-92
     path("stories/<str:key>/", StoryView.as_view(), name="story"),  # JSW-73

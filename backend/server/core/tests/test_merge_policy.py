@@ -164,6 +164,10 @@ def test_an_approved_green_issue_lands_and_the_record_names_the_agent_and_the_ch
     assert landing.policy["policy"] == "approved-green" and landing.policy["review_run"] == review.pk
     queued = Event.objects.get(type="landing.queued", subject_id=landing.pk).payload
     assert queued["by"] == "manager-2 for s" and queued["policy"]["summary"] == summary
+    # JSW-116: the landing is the asking session's (its wait --mine watches it), and the answer carries its id.
+    assert landing.agent_session is not None and landing.agent_session.label == "manager-2"
+    assert queued["by_agent_session"] == landing.agent_session_id
+    assert r.json()["agent_session"] == {"id": landing.agent_session_id, "label": "manager-2"}
     run_landing(landing.pk)
     landing.refresh_from_db()
     assert landing.status == "done", landing.error
@@ -453,6 +457,8 @@ def test_a_staff_sessions_merge_is_the_merge_buttons(project, gh, staff):  # noq
     assert r.status_code == 201, r.json()
     landing = Landing.objects.get()
     assert landing.requested_by == "s" and landing.policy == {}
+    assert landing.agent_session is None and r.json()["id"] == landing.pk  # no session's (JSW-116)
+    assert Event.objects.get(type="landing.queued").payload["by_agent_session"] is None
 
 
 # --- only the landing queue merges -------------------------------------------------------------------------------

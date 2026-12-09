@@ -682,20 +682,68 @@ def prs_in(text: str) -> list[dict]:
     return list(found.values())
 
 
-def final_result(stream: Path) -> dict | None:
-    """The stream's ``result`` event (the last one), or None."""
-    found = None
+def stream_results(stream: Path) -> list[dict]:
+    """The stream's ``result`` events, in order: one per turn. A run has more than one when a turn comes after its
+    report: a background task's notice (Claude Code delivers it as a new turn), a reply to it (JSW-116)."""
+    found: list[dict] = []
     try:
         with open(stream, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if '"type":"result"' in line.replace(" ", ""):
                     try:
-                        found = json.loads(line)
+                        event = json.loads(line)
                     except json.JSONDecodeError:
-                        pass
+                        continue
+                    if isinstance(event, dict):
+                        found.append(event)
     except OSError:
-        return None
+        return []
     return found
+
+
+def final_result(stream: Path) -> dict | None:
+    """The stream's ``result`` event (the last one), or None."""
+    results = stream_results(stream)
+    return results[-1] if results else None
+
+
+VERDICT_LINE_RE = re.compile(r"^(APPROVED|CHANGES REQUESTED) — ")
+
+
+def carries_report(run: Run, text: str) -> bool:
+    """Whether a result's ``text`` is the run's report (JSW-116), by what the app reads off it for this kind: the
+    executor's, a PR link or its QA line (resolve mode's, its marker); the QA run's, the assigner's and a setup step's,
+    their marker; the reviewer's, a PR link or its verdict line. A handover's brief and a job's output have no mark of
+    their own: their last result is theirs, as before."""
+    from . import qa
+
+    if not text.strip():
+        return False
+    if run.kind == "executor" and is_resolver(run):
+        return bool(resolver_marker(text)[0])
+    if run.kind == "executor":
+        return bool(URL_RE.search(text)) or qa.plan_line(text)[0] != ""
+    if run.kind == "qa":
+        return bool(qa.marker_of(text)[0])
+    if run.kind == "reviewer":
+        lines = (ln.strip().strip("#*`> ") for ln in text.splitlines())
+        return bool(URL_RE.search(text)) or any(VERDICT_LINE_RE.match(ln) for ln in lines)
+    if run.kind == "assigner":
+        return bool(assignment_of(text))
+    if run.kind == "handover" or run.kind in JOB_KINDS:
+        return False
+    return bool(marker_of(text)[0])
+
+
+def report_result(run: Run, results: list[dict]) -> dict | None:
+    """The result whose text is the run's report (JSW-116): the last one that carries it (``carries_report``), else the
+    last one, as before. A run that wrote its report, then answered a background task's notice in a later turn (run
+    258: a CI watcher hit its time limit after the report), keeps its report, its PRs, its marker and its QA line; the
+    run's status, cost and usage still come from the stream's last result."""
+    for found in reversed(results):
+        if carries_report(run, found.get("result") or ""):
+            return found
+    return results[-1] if results else None
 
 
 def run_setup(run_id: int) -> dict:
@@ -801,9 +849,11 @@ def _run_claimed(run: Run, token: str) -> dict:
     ending()
     asks.expire_for_run(run.pk, "run ended")
 
-    final = final_result(stream)
+    results = stream_results(stream)
+    final = results[-1] if results else None  # the run's status, cost and window: its last turn's
     ending()
-    text = (final or {}).get("result") or ""
+    # Its report, PRs, marker and QA line: the last result that carries them, a notice's late reply aside (JSW-116).
+    text = (report_result(run, results) or {}).get("result") or ""
     keys: list[str] = []
     heads: dict = {}
     if run.kind == "executor" and is_resolver(run):
