@@ -85,3 +85,9 @@ The versions are pinned at the top of the workflow: Python 3.14, uv, Node 24.22.
 The backend tests run some of the plugin's scripts for real (`instance.sh`, `gh.sh` in front of a fake
 `gh`, `stack-resources.sh`), so the job fetches `sdlctools/jira-sdlc-tools` (public, anonymously) at
 `JSW_PLUGIN_REF`, the commit the workspace records for its plugin member. Bump it with that pointer.
+
+## License
+
+[Apache License 2.0](LICENSE) (SPDX `Apache-2.0`), covering the whole repo; see also [NOTICE](NOTICE).
+
+Copyright 2026 The sdlctools authors
