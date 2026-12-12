@@ -311,7 +311,7 @@ def refusal(instance: Instance) -> str:
 
     if instance.retired:  # first: nothing below reads a kept row's (missing) worktree (JSW-26)
         return instance.retired_refusal
-    if reason := instance_guard.instance_refusal(instance):  # an instance merges only its own (JSW-29)
+    if reason := instance_guard.refusal("merge", key=instance.issue_key):  # an instance merges nothing (JSW-126)
         return reason
     if not instance.issue_key or not instance.branch:
         return "this worktree isn't on an issue branch"
@@ -348,7 +348,7 @@ def queue_landing(instance: Instance, *, by: str, policy: dict | None = None, ag
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         project = instance.project
-        instance_guard.check(instance_guard.instance_refusal(instance))  # 403 (JSW-29)
+        instance_guard.refuse("merge", key=instance.issue_key)  # 403 (JSW-126)
         liveness.expire(project.landings.all())  # a lost landing never blocks the next one
         if (live := live_landing(project, instance.worktree_path)) is not None:
             raise LandingRefused(f"a landing of {instance.issue_key} is already {live.status} (landing {live.pk})")
@@ -368,7 +368,7 @@ def queue_landing(instance: Instance, *, by: str, policy: dict | None = None, ag
 
 def cancel_landing(landing: Landing, *, by: str) -> Landing:
     """A queued landing is cancelled; one that has started merging runs to its end (half a landing is worse)."""
-    instance_guard.check(instance_guard.path_refusal(landing.worktree_path))  # JSW-29
+    instance_guard.refuse("cancel a landing", key=landing.issue_key)  # JSW-126
     with transaction.atomic():
         landing = Landing.objects.select_for_update().get(pk=landing.pk)
         if landing.status not in ("queued", "paused"):

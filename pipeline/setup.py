@@ -1,8 +1,9 @@
 """Onboarding's runs: a queued statuscheck, and a newly registered project's first syncs.
 
-The app queues rows (``StatusCheck``, a ``Project`` never synced); the ``setup_queue`` sensor
-launches one run per row, its ``run_key`` making each launch happen once. Each op only calls a
-``core`` function.
+The app queues rows (``StatusCheck``, a ``Project`` never synced); two sensors launch one run per row, its ``run_key``
+making each launch happen once: ``sync_queue`` the read-only syncs (``sync_project``, ``sync_instances_project``),
+``setup_queue`` every other job below, the acting ones (``ACTING_JOBS``). An instance's Dagster defines only the first
+(JSW-126: it never writes to the real world). Each op only calls a ``core`` function.
 
 | job | launched by | what |
 | -- | -- | -- |
@@ -252,15 +253,50 @@ def sync_project():
     sync_one_project()
 
 
-@sensor(jobs=[statuscheck, sync_project, setup_action, setup_run, sync_instances_project, instance_op, landing,
-              story_action], minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
-def setup_queue(context: SensorEvaluationContext):
+ACTING_JOBS = [statuscheck, setup_action, setup_run, instance_op, landing, story_action]
+SYNC_JOBS = [sync_project, sync_instances_project]
+
+
+@sensor(jobs=SYNC_JOBS, minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
+def sync_queue(context: SensorEvaluationContext):
+    """The read-only syncs asked for (JSW-126: apart from ``setup_queue``, so an instance, which defines only this
+    one, still has them): a refresh of a project's instances from the Instances tab, and a project's first sync."""
     django_env.setup()
     from django.db import close_old_connections
     from django.db.models import F, Q
 
+    from core.models import Project
+
+    close_old_connections()
+    try:
+        # A refresh asked for and not done since: one launch per request (its time is in the key).
+        asked = Project.objects.filter(instances_requested_at__isnull=False).filter(
+            Q(instances_synced_at__isnull=True) | Q(instances_synced_at__lt=F("instances_requested_at")))
+        for pk, slug, at in asked.values_list("pk", "slug", "instances_requested_at"):
+            yield RunRequest(
+                run_key=f"instances-{pk}-{int(at.timestamp() * 1000)}", job_name="sync_instances_project",
+                run_config={"ops": {"sync_one_project_instances": {"config": {"slug": slug}}}},
+            )
+        # Registered here and never synced (an imported project has its history already).
+        for pk, slug in Project.objects.filter(synced_at__isnull=True, imported_at__isnull=True).values_list("pk", "slug"):
+            yield RunRequest(
+                run_key=f"first-sync-{pk}", job_name="sync_project",
+                run_config={"ops": {"sync_one_project": {"config": {"slug": slug}}}},
+            )
+    finally:
+        close_old_connections()
+
+
+@sensor(jobs=ACTING_JOBS, minimum_interval_seconds=5, default_status=DefaultSensorStatus.RUNNING)
+def setup_queue(context: SensorEvaluationContext):
+    """The acting runs the app queued: checks, setup steps, story steps, skill runs, instance ops, landings. The main
+    app's only: an instance's Dagster defines neither this sensor nor its jobs (JSW-126, ``pipeline/definitions.py``)."""
+    django_env.setup()
+    from django.db import close_old_connections
+    from django.db.models import Q
+
     from core import instance_ops, landing as landings, liveness, setup_runs, stories
-    from core.models import InstanceOp, Landing, Project, SetupAction, Run, StatusCheck, StoryAction
+    from core.models import InstanceOp, Landing, SetupAction, Run, StatusCheck, StoryAction
 
     close_old_connections()
     try:
@@ -299,19 +335,5 @@ def setup_queue(context: SensorEvaluationContext):
         # In id order: Dagster's queue keeps it, so a project's landings land in the order they were asked for.
         for landing_id, project_id in Landing.objects.filter(status="queued").order_by("id").values_list("id", "project_id"):
             yield landing_request(landing_id, project_id)
-        # A refresh asked for and not done since: one launch per request (its time is in the key).
-        asked = Project.objects.filter(instances_requested_at__isnull=False).filter(
-            Q(instances_synced_at__isnull=True) | Q(instances_synced_at__lt=F("instances_requested_at")))
-        for pk, slug, at in asked.values_list("pk", "slug", "instances_requested_at"):
-            yield RunRequest(
-                run_key=f"instances-{pk}-{int(at.timestamp() * 1000)}", job_name="sync_instances_project",
-                run_config={"ops": {"sync_one_project_instances": {"config": {"slug": slug}}}},
-            )
-        # Registered here and never synced (an imported project has its history already).
-        for pk, slug in Project.objects.filter(synced_at__isnull=True, imported_at__isnull=True).values_list("pk", "slug"):
-            yield RunRequest(
-                run_key=f"first-sync-{pk}", job_name="sync_project",
-                run_config={"ops": {"sync_one_project": {"config": {"slug": slug}}}},
-            )
     finally:
         close_old_connections()

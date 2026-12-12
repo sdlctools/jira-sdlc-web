@@ -176,3 +176,39 @@ def test_a_jobs_runs_take_no_checkout_slot_only_the_skill_runs_cap():
     assert not _blocked([main], _run(setup_run, setup_run_request(5, "/src/app", "manager")))
     ten = [_run(setup_run, setup_run_request(i, f"/w/{i}")) for i in range(10)]
     assert _blocked(ten, agents[0])  # the machine's cap still holds them
+
+
+def test_an_instances_dagster_only_syncs():
+    """JSW-126: an instance's Definitions hold the read-only syncs and their sensor, and no acting job or sensor: never
+    defined, so nothing its copied database holds is ever launched."""
+    from pipeline.definitions import build, is_instance
+    from pipeline.setup import ACTING_JOBS
+
+    acting = {j.name for j in ACTING_JOBS}
+    assert acting == {"statuscheck", "setup_action", "setup_run", "instance_op", "landing", "story_action"}
+    instance = build(instance=True)
+    jobs = {j.name for j in instance.resolve_all_job_defs() if not j.name.startswith("__")}
+    assert not jobs & acting
+    assert {"sync_git", "sync_jira", "sync_jira_full", "sync_conversations", "sync_instances", "sync_project",
+            "sync_instances_project", "liveness", "station_sync"} == jobs
+    assert {s.name for s in instance.sensors} == {"sync_queue", "station_pulls"}
+    assert {s.job_name for s in instance.schedules} == {s.job_name for s in defs.schedules}  # the syncs' schedules
+    # The main app's: every job, both queues.
+    assert acting <= set(JOBS) and {s.name for s in defs.sensors} == {"sync_queue", "setup_queue", "station_pulls"}
+    # Read as settings.JSW_INSTANCE is: the process's environment, blank is none.
+    assert is_instance({"JSW_INSTANCE": "71"}) and not is_instance({"JSW_INSTANCE": " "}) and not is_instance({})
+
+
+def test_an_instances_definitions_load_in_a_fresh_process():
+    """The code location Dagster loads, with the marker an instance's env file sets."""
+    import os
+    import subprocess
+    import sys
+
+    web = Path(__file__).resolve().parents[2]
+    read = ("from pipeline.definitions import defs; "
+            "print(sorted(j.name for j in defs.resolve_all_job_defs() if not j.name.startswith('__')))")
+    env = {**os.environ, "JSW_INSTANCE": "71", "DJANGO_SETTINGS_MODULE": "server.settings_pytest"}
+    done = subprocess.run([sys.executable, "-c", read], cwd=web, env=env, capture_output=True, text=True, timeout=180)
+    assert done.returncode == 0, done.stderr
+    assert "setup_run" not in done.stdout and "landing" not in done.stdout and "sync_git" in done.stdout

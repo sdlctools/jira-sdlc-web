@@ -94,7 +94,7 @@ const EVIDENCE: QaEvidence = {
 };
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const setUp = (work: IssueWork, staff = true) => {
   signIn(staff);
@@ -112,6 +112,25 @@ const setUp = (work: IssueWork, staff = true) => {
 beforeEach(() => vi.clearAllMocks());
 
 describe("the issue's QA tab (JSW-51)", () => {
+  it("on an instance, says its QA starts nothing, names the station and links the main app's QA tab (JSW-126)", async () => {
+    const copy = "instance 121 on pc1 is a copy to look at and QA, and never writes to the real world";
+    setUp({ ...WORK, read_only: copy });
+    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: "121", station: "pc1", main_url: "http://127.0.0.1:8790" });
+    renderApp("/issues/JSW-20/qa");
+    const hint = await screen.findByTestId("issue-qa-copy-hint");
+    expect(hint).toHaveTextContent("QA here starts nothing: instance 121 on pc1 is a copy");
+    expect(hint).toHaveAttribute("title", copy);
+    expect(screen.getByTestId("issue-qa-copy-hint-main")).toHaveAttribute("href", "http://127.0.0.1:8790/issues/JSW-20/qa");
+    expect(await screen.findByTestId("layout-instance-banner")).toHaveTextContent("Instance 121 on pc1");
+  });
+
+  it("says nothing of an instance on the main app", async () => {
+    setUp(WORK);
+    renderApp("/issues/JSW-20/qa");
+    await screen.findByTestId("issue-qa-run");
+    expect(screen.queryByTestId("issue-qa-copy-hint")).not.toBeInTheDocument();
+  });
+
   it("shows the latest QA run's outcome, its marker and its evidence: the report, screenshots, the GIF and the logs", async () => {
     setUp(WORK);
     renderApp("/issues/JSW-20/qa");

@@ -129,7 +129,7 @@ const LIVE: IssueWork = {
 };
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const setUp = (staff: boolean, work: IssueWork) => {
   signIn(staff);
@@ -415,7 +415,7 @@ describe("the issue view", () => {
 
   it("says a signed-in user who isn't staff can't act, without a sign-in link", async () => {
     setUp(false, LIVE);
-    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "viewer", is_staff: false, instance: null, own: null });
+    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "viewer", is_staff: false, instance: null, station: "pc1", main_url: "" });
     renderApp("/issues/JSW-20/stack");
     expect(await screen.findByTestId("issue-stack-instance-sign-in-hint")).toHaveTextContent("Signed in as viewer, who isn't staff");
     expect(screen.queryByTestId("issue-stack-instance-sign-in-hint-sign-in")).not.toBeInTheDocument();

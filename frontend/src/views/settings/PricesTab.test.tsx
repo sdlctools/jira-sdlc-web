@@ -17,7 +17,7 @@ import * as authApi from "../../api/auth";
 import * as pricesApi from "../../api/prices";
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const PRICES: Prices = {
   models: [

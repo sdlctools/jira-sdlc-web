@@ -23,7 +23,7 @@ contract's optional ``CF_INSTANCE_HOME``/``CF_MAIN_CHECKOUT`` are not set: the s
 and ``instance.sh`` then agree on the home (``~/.local/state/<NAME_PREFIX>/i<N>``).
 
 **When.** ``sync_project_instances`` (then ``resources.sync_project_resources``, slice 5c) runs every 15 minutes after the git sync (``pipeline/sync.py``)
-and when a human asks from the Instances tab (``request_refresh``: the ``setup_queue`` sensor
+and when a human asks from the Instances tab (``request_refresh``: the ``sync_queue`` sensor (JSW-126)
 launches ``sync_instances_project``, which syncs git first). Never on a page request: ``status``
 waits for services to answer.
 

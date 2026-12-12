@@ -176,7 +176,7 @@ def base_sync(project: Project) -> dict | None:
 
 def queue_check(project: Project, *, by: str) -> tuple[StatusCheck, bool]:
     """A new queued check, or the one already queued or running (``created`` False)."""
-    instance_guard.check(instance_guard.project_refusal(project))  # it fetches in the checkout (JSW-29)
+    instance_guard.refuse("run a statuscheck", path=f"/projects/{project.slug}/setup")  # it fetches (JSW-126)
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
         liveness.expire(project.status_checks.all())  # a lost one (core.liveness) may be replaced
@@ -246,7 +246,8 @@ def run_check(check_id: int) -> dict:
     sha = ""
     try:
         with worker_proc.beating(liveness.beat(StatusCheck, check.pk)):
-            problem = instance_guard.project_refusal(project) or plugin_problem()  # JSW-29
+            problem = (instance_guard.refusal("run a statuscheck", path=f"/projects/{project.slug}/setup")
+                       or plugin_problem())  # JSW-126
             if problem is None:
                 sha = plugin_sha()
                 if not os.path.isdir(project.repo_path):

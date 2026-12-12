@@ -22,7 +22,7 @@ import * as agentsApi from "../../api/agents";
 import * as api from "../../api/lead";
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const BOXES = ["merge", "done", "wipe", "approve", "answer", "permission"];
 const away = (over: Partial<AwayGrant> = {}): AwayGrant => ({

@@ -83,9 +83,15 @@ USE_TZ = True
 
 # Instance N (JSW-29): only ./stack sets these, in an instance's own env file (write_instance_env); its main mode
 # unsets JSW_INSTANCE. Read here, before settings_local loads backend/.env.local (which refuses to start when it sets
-# it, as ./stack start does), so the main app is never taken for an instance. Set: the app acts only on its own worktree (core/instance_guard.py).
+# it, as ./stack start does), so the main app is never taken for an instance. Set: the app never writes to the real
+# world (core/instance_guard.py, JSW-126).
 JSW_INSTANCE = os.environ.get("JSW_INSTANCE", "").strip() or None
 JSW_INSTANCE_HOME = os.environ.get("JSW_INSTANCE_HOME", "") if JSW_INSTANCE else ""
+# This station's name (JSW-126; empty: the host's, core.instance_guard.station_name) and its main app's UI, as this
+# machine's browser reaches it. Set in the main checkout's backend/.env.local; ./stack copies both into an instance's
+# env file, so an instance names the station it runs on and links the main app (never from its copied database).
+JSW_STATION_NAME = os.environ.get("JSW_STATION_NAME", "").strip()
+JSW_MAIN_URL = os.environ.get("JSW_MAIN_URL", "").strip() or "http://127.0.0.1:8790"
 
 # Where the app keeps its own files: run streams, imported transcript copies.
 JSW_DATA_ROOT = Path(os.path.expanduser(os.environ.get("JSW_DATA_ROOT", str(REPO_DIR / "data"))))

@@ -167,8 +167,8 @@ def _read(project: Project, key: str) -> dict:
         "updated": fields.get("updated") or "",
         "approval": approval_of(comments.get("comments") or []),
         "roles": {"read": settings.JSW_JIRA_ROLE, "write": settings.JSW_REVIEW_ROLE},
-        # Why this app doesn't save or approve it ("" = it does): on an instance, every issue but its own's (JSW-29).
-        "read_only": instance_guard.issue_refusal(project, key),
+        # Why this app doesn't save or approve it ("" = it does): on an instance, never (JSW-126).
+        "read_only": instance_guard.refusal("write to Jira", key=key),
     }
 
 
@@ -193,7 +193,7 @@ def _summary(value) -> str:
 def save_edits(project: Project, key: str, body: dict, *, by: str) -> dict:
     """Write what changed of ``body`` (``{summary?, description?, base: {summary, description}}``) to Jira."""
     _check(project, key)
-    instance_guard.check(instance_guard.issue_refusal(project, key))  # JSW-29
+    instance_guard.refuse("write to Jira", key=key)  # JSW-126
     asked = {f: body[f] for f in ("summary", "description") if f in body and body[f] is not None}
     if not asked:
         raise ReviewError("say what to change: summary and/or description")
@@ -240,7 +240,7 @@ def approve(project: Project, key: str, *, by: str) -> tuple[dict, bool]:
     if JiraIssue.objects.filter(project=project, key=key, type__iexact="epic").exists():
         raise ReviewError(f"{key} is an Epic: it groups work and has no branch, so there is nothing to approve",
                           status=409, reason="epic")
-    instance_guard.check(instance_guard.issue_refusal(project, key))  # JSW-29
+    instance_guard.refuse("write to Jira", key=key)  # JSW-126
     current = _read(project, key)
     if current["approval"] is not None:
         return current, False

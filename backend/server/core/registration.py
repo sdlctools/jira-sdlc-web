@@ -222,8 +222,8 @@ def register_project(data: dict, *, by: str) -> Project:
         jira_key=data.get("jira_key", ""),
     )
     top = values["repo_path"]
-    # Its first statuscheck fetches in the checkout: an instance registers only its own, or one under its home (JSW-29).
-    instance_guard.check(instance_guard.path_refusal(top, "project's checkout"))
+    # Its first statuscheck fetches in the checkout, and its .jst/ may be written (JSW-126).
+    instance_guard.refuse("register a project", path="/projects")
     config = jst_config.config_fields(jst_config.read_team_config(top))
     if not config.get("jira_key"):
         config["jira_key"] = values["jira_key"]

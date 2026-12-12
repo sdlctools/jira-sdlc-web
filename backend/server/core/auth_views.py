@@ -24,7 +24,7 @@ def session_payload(request):
         "authenticated": authenticated,
         "username": user.get_username() if authenticated else "",
         "is_staff": bool(user.is_staff) if authenticated else False,
-        # This app as instance N, and its own worktree, or null for the main app (JSW-29).
+        # This app as instance N (null for the main app), the station it runs on and the main app's UI (JSW-126).
         **instance_payload(),
     }
 

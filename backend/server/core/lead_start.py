@@ -337,8 +337,10 @@ def _model_of(rows: list[Conversation], records: list[dict]) -> tuple[str, str]:
 def queue_handover_run(session: AgentSession, *, by: str) -> Run:
     """A ``handover`` run for a lead with no brief (``LeadRefused`` otherwise): it forks the lead's conversation where it
     ran. The user's (the caller checked). A live lead is asked too: the fork leaves the conversation as it is."""
+    from . import instance_guard
     from .setup_runs import RunRefused, queue_run
 
+    instance_guard.refuse("start a lead's handover run", path="/settings/lead")  # first (JSW-126)
     if session.role != "lead":
         raise LeadRefused(f"{session.label} isn't a lead conversation", 404)
     if latest_handover(session) is not None:

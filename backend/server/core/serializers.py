@@ -188,11 +188,13 @@ class InstanceSerializer(serializers.ModelSerializer):
         return {action: refusal(obj, action) for action in UI_ACTIONS}
 
     def get_read_only(self, obj):
-        """Why this app doesn't act on the row ("" = it does): on an instance, every worktree but its own (JSW-29). The
-        UI shows such a row's actions disabled, with the hint, rather than hiding them."""
-        from .instance_guard import instance_refusal
+        """Why this app doesn't act on the row ("" = it does): on an instance, never (JSW-126). The UI shows such a
+        row's actions disabled, with the hint, rather than hiding them."""
+        from .instance_guard import is_instance, refusal
 
-        return instance_refusal(obj)
+        if not is_instance():  # the main app: no query for the path below
+            return ""
+        return refusal("act on a worktree", key=obj.issue_key, path=f"/projects/{obj.project.slug}/instances")
 
 
 class KeptInstanceSerializer(serializers.ModelSerializer):

@@ -140,8 +140,9 @@ def say(instance: Instance, message, *, by: str, agent=None) -> Run:
     with the reason, nothing queued."""
     from .setup_runs import RunRefused, queue_run
 
-    # Before the row's own refusals (JSW-29): an instance acts on its own worktree only.
-    instance_guard.check(instance_guard.instance_refusal(instance))
+    # Before the row's own refusals (JSW-126): an instance runs no claude in a worktree.
+    instance_guard.refuse("send a playground's chat turn",
+                          path=f"/projects/{instance.project.slug}/playgrounds/{instance.pk}")
     if not isinstance(message, str) or not message.strip():
         raise ChatRefused("say something: the message is empty")
     if len(message) > MESSAGE_MAX:

@@ -113,7 +113,7 @@ const INSTANCES: Instances = {
 };
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const setUp = (staff: boolean, data: Instances = INSTANCES) => {
   signIn(staff);
@@ -1082,12 +1082,13 @@ describe("the Instances tab", () => {
 });
 
 describe("on an instance (JSW-29)", () => {
-  const COPY = "instance 121 acts only on its own worktree, and this worktree isn't it (/w/worktree-CTA-9): act on it from the main app";
+  const COPY = "instance 121 on pc1 is a copy to look at and QA, and never writes to the real world, so it doesn't act on a worktree: do it in the main app (http://127.0.0.1:8790/projects/cta/instances)";
   const approved = executorRun({ id: 41, kind: "reviewer", outcome: "approved", marker: "APPROVED — ready to merge" });
   const DATA: Instances = {
     ...INSTANCES,
     instances: [
-      instance({ state: "absent", status_exit: 1 }),
+      // The worktree the instance runs from: refused too (JSW-126, no "is it my own?" exception left).
+      instance({ state: "absent", status_exit: 1, read_only: COPY, refusals: { start: COPY, stop: COPY, teardown: COPY, wipe: COPY }, landing_refusal: COPY }),
       instance({
         id: 3, issue_key: "CTA-9", worktree_path: "/w/worktree-CTA-9", branch: "feature/CTA-9-x", n: 48, state: "absent", status_exit: 1,
         owner: "", read_only: COPY, refusals: { start: COPY, stop: COPY, teardown: COPY, wipe: COPY }, landing_refusal: COPY,
@@ -1097,15 +1098,16 @@ describe("on an instance (JSW-29)", () => {
   };
   const asInstance = () => {
     setUp(true, DATA);
-    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: "121", own: "/w/worktree-CTA-1" });
+    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: "121", station: "pc1", main_url: "http://127.0.0.1:8790" });
   };
 
   it("says it is an instance, and shows another worktree's actions disabled with the hint, not hidden", async () => {
     asInstance();
     renderApp("/projects/cta/instances");
     const banner = await screen.findByTestId("layout-instance-banner");
-    expect(banner).toHaveTextContent("This is instance 121");
-    expect(screen.getByTestId("layout-instance-banner-detail")).toHaveTextContent("/w/worktree-CTA-1");
+    expect(banner).toHaveTextContent("Instance 121 on pc1: a copy, not the real app");
+    expect(banner).toHaveTextContent("It never writes to the real world");
+    expect(screen.getByTestId("layout-instance-banner-main")).toHaveAttribute("href", "http://127.0.0.1:8790");
 
     // The assigner plans from the main checkout: never on an instance.
     expect(await screen.findByRole("button", { name: "Plan work…" })).toBeDisabled();
@@ -1113,7 +1115,8 @@ describe("on an instance (JSW-29)", () => {
 
     await userEvent.click(screen.getByTestId("instance-CTA-9-summary"));
     for (const action of ["start", "stop", "teardown", "wipe"]) expect(screen.getByTestId(`instance-CTA-9-${action}`)).toBeDisabled();
-    expect(screen.getByTestId("instance-CTA-9-copy-hint")).toHaveTextContent("This instance's copy: act on it from the main app.");
+    expect(screen.getByTestId("instance-CTA-9-copy-hint")).toHaveTextContent("Instance 121 on pc1 is a copy: do this in the main app.");
+    expect(screen.getByTestId("instance-CTA-9-copy-hint-main")).toHaveAttribute("href", "http://127.0.0.1:8790");
     expect(screen.getByTestId("instance-CTA-9-copy-hint")).toHaveAttribute("title", COPY);
     expect(within(screen.getByTestId("instance-CTA-9-run")).getByRole("button", { name: "Run the executor…" })).toBeDisabled();
     expect(screen.getByTestId("instance-CTA-9-run-copy-hint")).toBeInTheDocument();
@@ -1124,14 +1127,14 @@ describe("on an instance (JSW-29)", () => {
     await expectNoAxeViolations(screen.getByTestId("instance-CTA-9"));
   });
 
-  it("keeps its own worktree's actions live", async () => {
+  it("turns its own worktree's actions off too: an instance never writes to the real world (JSW-126)", async () => {
     asInstance();
     renderApp("/projects/cta/instances");
     await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
-    expect(screen.getByTestId("instance-CTA-1-start")).toBeEnabled();
-    expect(within(screen.getByTestId("instance-CTA-1-run")).getByRole("button", { name: "Run the executor…" })).toBeEnabled();
-    expect(screen.queryByTestId("instance-CTA-1-copy-hint")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("instance-CTA-1-run-copy-hint")).not.toBeInTheDocument();
+    expect(screen.getByTestId("instance-CTA-1-start")).toBeDisabled();
+    expect(within(screen.getByTestId("instance-CTA-1-run")).getByRole("button", { name: "Run the executor…" })).toBeDisabled();
+    expect(screen.getByTestId("instance-CTA-1-copy-hint")).toHaveTextContent("Instance 121 on pc1 is a copy");
+    expect(screen.getByTestId("instance-CTA-1-run-copy-hint")).toBeInTheDocument();
   });
 
   it("shows nothing of it on the main app", async () => {

@@ -191,10 +191,28 @@ write_main_env() {
 }
 
 # The instance's env file. Its secrets are written once and kept until teardown (they must not
-# change). Its address keys come from N and are rewritten at every bootstrap, the rest of the file
+# change). Its address keys come from N (the station's name and the main app's URL from the main
+# checkout) and are rewritten at every bootstrap, the rest of the file
 # kept as it is, so an instance made before JSW-30 (10.231.N.1) serves at i<N>.localhost from its
 # next start, signed-in sessions aside (their cookies were on the old host).
-ADDRESS_KEYS="JSW_ALLOWED_HOSTS JSW_CSRF_TRUSTED_ORIGINS JSW_BIND_HOST JSW_API_ORIGIN JSW_API_URL DAGSTER_GRAPHQL_URL"
+ADDRESS_KEYS="JSW_ALLOWED_HOSTS JSW_CSRF_TRUSTED_ORIGINS JSW_BIND_HOST JSW_API_ORIGIN JSW_API_URL DAGSTER_GRAPHQL_URL JSW_STATION_NAME JSW_MAIN_URL"
+
+# The station an instance runs on, and its main app (JSW-126): the instance's banner and refusals name the one and link
+# the other. From the main checkout's own settings (its backend/.env.local: JSW_STATION_NAME, JSW_MAIN_URL), else the
+# host's short name and the main app's frontend on 127.0.0.1 at its resources.conf port; never from the copied database.
+main_setting() {
+  local file="$MAIN/backend/.env.local"
+  [ -f "$file" ] || return 0
+  { grep -E "^$1=" "$file" | tail -1 | cut -d= -f2- | tr -d "\"'\r"; } || true
+}
+station_name() { local v; v=$(main_setting JSW_STATION_NAME); echo "${v:-$(hostname -s 2>/dev/null || hostname)}"; }
+main_url() {
+  local v port
+  v=$(main_setting JSW_MAIN_URL)
+  if [ -n "$v" ]; then echo "${v%/}"; return; fi
+  port=$( { grep -E '^FRONTEND_PORT=' "$MAIN/stack.d/resources.conf" 2>/dev/null | tail -1 | cut -d= -f2; } || true)
+  echo "http://127.0.0.1:${port:-8790}"
+}
 ADDRESS_COMMENT="# The addresses, rewritten by ./stack at every bootstrap:"
 write_instance_env() {
   [ -x "$PY" ] || { log "  no venv python at $PY"; return 1; }
@@ -242,7 +260,9 @@ write_instance_env() {
       JSW_BIND_HOST "$BIND" \
       JSW_API_ORIGIN "http://$BIND:$API_PORT" \
       JSW_API_URL "http://$HOST:$API_PORT/api/v1" \
-      DAGSTER_GRAPHQL_URL "http://$BIND:$DAGSTER_PORT/graphql"
+      DAGSTER_GRAPHQL_URL "http://$BIND:$DAGSTER_PORT/graphql" \
+      JSW_STATION_NAME "$(station_name)" \
+      JSW_MAIN_URL "$(main_url)"
   } >>"$tmp"
   chmod 600 "$tmp"
   local key
@@ -257,10 +277,10 @@ write_instance_env() {
     mv "$tmp" "$ENV_FILE"
     log "  $said"
   fi
-  # The marker the app reads to know it is instance N and acts only on its own worktree (JSW-29), and its home: added
+  # The marker the app reads to know it is instance N and never writes to the real world (JSW-126), and its home: added
   # to a file written before it (kept until teardown), as write_main_env adds DAGSTER_POSTGRES_DB.
   if ! grep -qE '^JSW_INSTANCE=' "$ENV_FILE"; then
-    printf '\n# This is instance %s: the app acts only on its own worktree (JSW-29)\n' "$N" >>"$ENV_FILE"
+    printf '\n# This is instance %s: the app never writes to the real world (JSW-126)\n' "$N" >>"$ENV_FILE"
     printf '%s=%q\n' JSW_INSTANCE "$N" >>"$ENV_FILE"
     log "  added JSW_INSTANCE=$N to $ENV_FILE"
   fi

@@ -234,7 +234,7 @@ def _decide(ask_id: int, kind: str, fields: dict, by: str, *, scope: str = "", r
             agent: bool = False, relayed: bool = False) -> RunAsk:
     with transaction.atomic():
         ask = RunAsk.objects.select_for_update().select_related("setup_run").get(pk=ask_id)
-        instance_guard.check(instance_guard.run_refusal(ask.setup_run))  # JSW-29
+        instance_guard.refuse("answer a run's ask", key=ask.setup_run.issue_key)  # JSW-126
         instance = ask.setup_run.instance
         if instance is not None and instance.retired:  # its run's worktree is gone: nothing there to answer (JSW-26)
             raise AskRefused(instance.retired_refusal)

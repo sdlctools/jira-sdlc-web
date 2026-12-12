@@ -123,7 +123,7 @@ def create(project: Project, *, summary, description=None, by: str) -> dict:
     from .issue_review import ReviewError, _jira
     from .jira_sync import JiraError, read_one
 
-    instance_guard.check(instance_guard.project_refusal(project))
+    instance_guard.refuse("make an epic in Jira", path=f"/projects/{project.slug}")
     by = _by(by)
     summary = _text(summary, "summary", SUMMARY_MAX, required=True)
     if "\n" in summary:
@@ -406,7 +406,7 @@ def epic_payload(project: Project, key: str) -> dict:
         "status_category": epic.status_category, "progress": issue_progress(epic.status_category),
         "issues": issues, "ideas": ideas, "items": items, "requests": requests, "jobs": jobs, "refs": refs,
         "counts": counts, "total": _sum(list(counts.values())),
-        "read_only": instance_guard.project_refusal(project),
+        "read_only": instance_guard.refusal("act on an epic", key=key),
     }
 
 

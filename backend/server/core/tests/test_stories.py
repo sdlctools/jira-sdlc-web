@@ -22,7 +22,7 @@ from core.git_sync import sync_project_git
 from core.instances import sync_project_instances
 from core.jira_sync import blocks_links
 from core.landing import queue_landing, run_landing
-from core.models import Event, Instance, JiraIssue, Landing, MachineAnswer, QaSetting, Run, StoryAction
+from core.models import Event, Instance, JiraIssue, Landing, MachineAnswer, QaSetting, Run, Story, StoryAction
 from core.tests.test_agents import away, client, lead_for, token_for
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
 from core.tests.test_landing import FAKE_REPOS as LANDING_REPOS, _approve, _executable, _pr, _prs, gh, project  # noqa: F401 - fixtures
@@ -684,6 +684,45 @@ def test_the_contracts_qa_cut_answer_queues_the_machines_script_step(story, repo
 def in_qa(plans, qa_result="-", **kw):
     """The story at its QA gate, its round's ``plans`` as the machine reads them."""
     return story_text("qa", "qa", "model", MERGED, plans=plans, qa_result=qa_result, **kw)
+
+
+@pytest.mark.django_db
+def test_a_sync_on_an_instance_reads_the_story_but_queues_nothing(story, repos, staff, settings,  # noqa: F811
+                                                                 monkeypatch):
+    """JSW-126: jira sync's reread (and the instances sync's) reads the machine and the plan into the instance's own
+    database, but ``after_read`` queues no story action there: an instance never writes to the real world."""
+    from types import SimpleNamespace
+
+    from core import machine
+    from core.jira_sync import reread
+
+    # ``repos.sh next`` reads the story as one (this fake answers only ``story``): reread then reads its plan.
+    monkeypatch.setattr(machine, "read_next", lambda _project, key, by="": SimpleNamespace(error="", kind="story"))
+    _plan(repos, QA_CUT)
+    settings.JSW_INSTANCE = "7"
+    assert reread(story, [STORY]) == [STORY]
+    row = Story.objects.get(project=story, issue_key=STORY)
+    assert row.plan["state"] == "qa" and row.plan_error == ""  # read into its own database
+    assert stories.after_read(story, row) == []
+    assert not StoryAction.objects.exists()
+    settings.JSW_INSTANCE = None  # the main app: the same read queues the machine's script step
+    reread(story, [STORY])
+    assert StoryAction.objects.filter(kind="advance").count() == 1
+
+
+@pytest.mark.django_db
+def test_a_story_action_is_refused_on_an_instance_even_on_its_own_story(story, repos, staff, settings):  # noqa: F811
+    """JSW-126: an instance run from the story's own worktree (the story inside its checkout) still acts on nothing."""
+    settings.JSW_INSTANCE, settings.JSW_STATION_NAME = "7", "pc1"
+    for path, body in ((f"stories/{STORY}/read/", {}), (f"stories/{STORY}/cut/", {}),
+                       (f"stories/{STORY}/features/{C}/start/", {})):
+        r = staff.post(f"/api/v1/{path}", body, format="json")
+        assert r.status_code == 403 and r.json()["reason"] == "instance", r.json()
+        assert "instance 7 on pc1" in r.json()["error"] and r.json()["link"].endswith(f"/issues/{STORY}")
+    with pytest.raises(stories.instance_guard.InstanceRefused):
+        stories.queue_action(story, STORY, "start", C, by="s")
+    assert stories.moved(story, A, by="run 1") is None
+    assert not StoryAction.objects.exists()
 
 
 @pytest.mark.django_db

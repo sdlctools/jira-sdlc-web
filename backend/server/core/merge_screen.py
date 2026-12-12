@@ -241,7 +241,7 @@ def refusal(instance: Instance) -> str:
 
 
 def _check(instance: Instance) -> None:
-    instance_guard.check(instance_guard.instance_refusal(instance))  # an instance acts only on its own (JSW-29)
+    instance_guard.refuse("resolve a merge on the merge screen", key=instance.issue_key)  # JSW-126
     if reason := refusal(instance):
         raise MergeRefused(reason)
 
@@ -641,7 +641,7 @@ def abandon(instance: Instance, *, by: str) -> dict:
     commits nobody pushed reset away (``git reset --keep``). What was pushed stays: the session's pushed heads (Merge
     again), and a repo whose HEAD is on ``origin/<branch>`` already (a push that failed after it), which the result
     names."""
-    instance_guard.check(instance_guard.instance_refusal(instance))
+    instance_guard.refuse("abandon a merge on the merge screen", key=instance.issue_key)
     with _locked(instance):
         res = session(instance)
         if res is None:
@@ -714,8 +714,8 @@ def state(instance: Instance) -> dict:
     return {
         "issue_key": instance.issue_key, "branch": instance.branch, "worktree": instance.worktree_path,
         "session": resolutions.payload(res),
-        # An instance's app acts only on its own worktree (JSW-29): the screen shows, its actions off, saying why.
-        "read_only": instance_guard.instance_refusal(instance),
+        # An instance's app never writes to the real world (JSW-126): the screen shows, its actions off, saying why.
+        "read_only": instance_guard.refusal("resolve a merge", key=instance.issue_key),
         "refusal": refusal(instance),
         "repos": repos,
         "unresolved": open_files,

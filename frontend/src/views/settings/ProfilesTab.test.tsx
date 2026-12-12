@@ -18,7 +18,7 @@ import * as authApi from "../../api/auth";
 import * as profilesApi from "../../api/profiles";
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 beforeEach(() => {
   vi.clearAllMocks();

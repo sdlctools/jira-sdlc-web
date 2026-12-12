@@ -17,7 +17,7 @@ import * as authApi from "../../api/auth";
 import * as api from "../../api/agents";
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const session = (over: Partial<AgentSession> = {}): AgentSession => ({
   id: 1, label: "manager-2", role: "manager", lane: ["JSW-41"], scopes: ["read", "run"], for: "s", name: "manager-2 for s",

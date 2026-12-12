@@ -458,8 +458,8 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   and resets the session's unpushed commits (`git reset --keep` to the heads it started from), so the worktree is
   never left mid-merge; a repo whose HEAD is on `origin/<branch>` already after a fetch (a save's push that stopped
   after the members) keeps it, and the result names it; the resolution is `abandoned` and the card asks again. One screen action at a time per
-  worktree (a lock file in its git directory); the actions are staff's, and an instance's app does them only on its
-  own worktree (`instance_guard`). Each pane is a CodeMirror 6 editor (approved 2026-11-28; the three sides read
+  worktree (a lock file in its git directory); the actions are staff's, and an instance's app does none of them
+  (`instance_guard`, JSW-126). Each pane is a CodeMirror 6 editor (approved 2026-11-28; the three sides read
   only, the result editable): line numbers, undo, search, CodeMirror's keymaps, and the lines that differ from the
   base marked; the takes are changes in the editor, so its undo reverts one. CodeMirror ships in the screen's lazy
   chunk only (`frontend/docs/design/README.md`, *Dependencies outside the design system*).
@@ -757,7 +757,7 @@ epic at most (a link elsewhere moves it); a ref may be on several (`core/epics.p
   made and removed there, and from an idea's, an item's, a request's or a job's own page (`epic` on their payloads).
 - **A new epic** is made in Jira by the app (`jira.sh issue create --type Epic` as the assigner, the role that files
   issues; contract `jira`, case `issue-create`), then read back into the read model at once: never a Django-only epic.
-  An instance makes none (JSW-29).
+  An instance makes none (JSW-126).
 - **Links flow down**: the items an epic's idea is promoted into are on the epic, a request made of items that share
   one epic is on it, and a request on an epic sends its assigner `Epic: <KEY>` first, which files the issue or story it
   creates under that epic (JSW-75), so the issues are the epic's children in Jira.
@@ -796,19 +796,33 @@ stacks the registry doesn't hold (ControlFreak's) are listed in
 the main checkouts' fixed ports (`DB_PORT`, `MAIN_WEB_PORT`, …), which the page
 shows beside them.
 
-**An instance's app acts only on its own worktree** (JSW-29). An instance runs the app on a copy of the main
-database, so it lists this machine's real worktrees, and their paths are real. `./stack` writes
-`JSW_INSTANCE=<N>` (and `JSW_INSTANCE_HOME`) into the instance's env file only (added when missing; the main mode
-unsets it), and `settings.py` reads it before `backend/.env.local` loads. `backend/.env.local` never holds it: the main
-mode's Dagster sources that file, so `settings_local` and `./stack start` refuse a `JSW_INSTANCE` line there. Set, `core/instance_guard.py` refuses (403,
-`{"error", "reason": "instance"}`) every write on a worktree, a PR, a project's checkout or Jira except on the
-instance's own: the checkout it runs from (the workspace worktree holding it, by real path) and anything under its
-home. The assigner never runs on an instance; an op also needs the row's N to be the instance's (two keys can share
-one). The check sits in the `core` functions the writes go through, so the instance's Dagster fails the queued work
-its copied database holds instead of running it. The reads, the syncs and the DB-only writes (profiles, sign-in)
-stay allowed (`ALLOWED` in `core/tests/test_instance_guard.py`, where a write route that is neither allowed nor
-refused on another worktree fails the suite); the UI shows the other rows' actions disabled with a hint (`read_only` on a row, `instance` on the
-session).
+**An instance's app never writes to the real world** (JSW-126; JSW-29 before it). An instance is a copy to look at and
+QA, not a second control plane: it runs the app on a copy of the main database, which sees every real issue, worktree
+and PR of this station, at real paths. `./stack` writes `JSW_INSTANCE=<N>` (and `JSW_INSTANCE_HOME`) into the
+instance's env file only (added when missing; the main mode unsets it), and `settings.py` reads it before
+`backend/.env.local` loads. `backend/.env.local` never holds it: the main mode's Dagster sources that file, so
+`settings_local` and `./stack start` refuse a `JSW_INSTANCE` line there. Set, `core/instance_guard.py` refuses every
+write outside the instance's own database, with no "is it my own?" exception (the worktree it runs from and its issue
+included, which is exactly where JSW-119's QA instance approved the real heads and JSW-125's took a real story's lock):
+GitHub (reviews, PRs, merges, `jsw/*` records), Jira (comments, transitions, issues), git pushes and `repos.sh` cuts,
+advances and lands, a project's checkout and the machine's credential profiles, `./stack` on any instance, and
+queuing, starting, revising, cancelling or answering any skill run (executor, reviewer, QA, assigner, convert,
+resolution, handover, a job's, a playground's chat turn) or story action. Each call site asks one predicate,
+`refusal(what, key=…)` (`refuse` raises `InstanceRefused`: 403 `{"error", "reason": "instance", "station", "link"}`), whose
+words name the station and link where the real action lives: the issue's page in the main app on the station that owns
+it (a station the copied hub database names for it, else this one), or the main app's page for the thing refused.
+The station's name (`JSW_STATION_NAME`, default the host's) and the main app's UI (`JSW_MAIN_URL`) are the main
+checkout's settings, which `./stack` copies into the instance's env file at every bootstrap: never read from the
+copied database. **Its Dagster only syncs**: `pipeline/definitions.py` builds an instance's Definitions with the
+read-only syncs (git, Jira, conversations, instances, the stations' pulls, liveness on its own rows) and `sync_queue`,
+and without the acting jobs or `setup_queue` (statuscheck, setup actions, story actions, skill runs, instance ops,
+landings): never defined, so nothing the copied database holds is launched; a sync queues nothing there either
+(`stories.after_read` returns before queuing). The reads, the syncs and the DB-only writes the instance needs (sign-in,
+profiles, teams, the backlog's rows, Django's admin) stay allowed (`ALLOWED` in `core/tests/test_instance_guard.py`,
+where a write route that is neither allowed nor guarded fails the suite). The UI says where you are: the banner names
+the station, says the app is a copy and links the main app (`instance`, `station`, `main_url` on the session); every
+action shows disabled with the same hint and link (`read_only` on a row), and the issue's QA tab says its QA starts
+nothing.
 
 **Playgrounds** (JSW-122, `core/playgrounds.py`; the story JSW-119): live work first, an issue after. **New
 playground** (a project's Instances tab, `/active`; `POST projects/<slug>/playgrounds/ {name}`, the `command` scope)
@@ -1144,7 +1158,8 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
 | 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run (gate deleted in JSW-93: the machine's answer since) |
-| 2026-11-27 | An instance's app acts only on its own worktree (JSW-29, §7): marked by `JSW_INSTANCE` in its env file, never by `JSW_MAIN_CHECKOUT` or the bind address; unknown own checkout fails closed |
+| 2026-11-27 | ~~An instance's app acts only on its own worktree (JSW-29, §7)~~ **Superseded by JSW-126**: marked by `JSW_INSTANCE` in its env file, never by `JSW_MAIN_CHECKOUT` or the bind address |
+| 2026-12-12 | An instance's app never writes to the real world (JSW-126, §7): one refusal for every outside write, the instance's own worktree and issue included (its path test let JSW-119's QA instance approve real heads); its Dagster defines only the syncs; the banner and every refusal name the station and link the main app, both from the main checkout's settings via `./stack`, never the copied database |
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |
 | 2026-11-27 | An instance's number is the worktree's claim, never recomputed from the key (JSW-31, superseding 2026-11-24's): `instance.sh assign` picks it (the key's hash when free), every row, op and hook reads it with `lookup`; the `shares_n` conflict is gone |
 | 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings (gate deleted in JSW-93: the machine's answer since) |

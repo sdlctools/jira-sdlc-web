@@ -234,9 +234,9 @@ def test_convert_is_refused_where_it_cant_run(pg, staff, settings, anon_api):  #
         convert.queue_convert(row, by="s")
     op.status = "done"
     op.save()
-    settings.JSW_INSTANCE = "7"  # an instance never creates a Jira issue (JSW-29)
+    settings.JSW_INSTANCE = "7"  # an instance never creates a Jira issue (JSW-126)
     r = staff.post(f"/api/v1/projects/demo/instances/{row.pk}/convert/", {}, format="json")
-    assert r.status_code == 403 and "doesn't run the assigner" in r.json()["error"]
+    assert r.status_code == 403 and "doesn't start a Convert to issue run" in r.json()["error"]
     assert not Run.objects.filter(kind="convert").exists()
 
 
