@@ -877,7 +877,7 @@ def test_jsw_api_playground(tmp_path, settings, monkeypatch):
     answers them: a lead's message queued as the next turn, the chat read back, the playground among /active's."""
     from core import playground_chat
     from core.models import Instance, Project
-    from core.tests.test_agents import client, lead_for
+    from core.tests.test_agents import lead_for
 
     lines = [line for line in cases("jsw-api")["playground"].stdout.splitlines() if line]
     repo = tmp_path / "app"

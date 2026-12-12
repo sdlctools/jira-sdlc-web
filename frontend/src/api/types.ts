@@ -865,9 +865,12 @@ export type PlaygroundChat = {
     worktree_path: string;
     project: { slug: string; name: string };
   };
+  /** The session the next message resumes: the last one claude made; null = the next message starts one. */
   session_id: string | null;
   turns: ChatTurn[];
   count: number;
   live: number | null;
+  /** Another run holding its worktree (a Convert to issue's id, JSW-123), beside which no turn is taken; else null. */
+  held_by: number | null;
   refusal: string;
 };

@@ -2,9 +2,12 @@
 
 Each message is one **turn**: a ``Run`` of kind ``playground`` in the playground's worktree (``instance``), whose prompt
 is the message as it was written. The first turn starts a Claude session there; every later one resumes it (``revises``
-the turn before, ``--resume`` its session id: ``core.setup_runs``), so the chat is one conversation and its transcript
-is the turns' streams in order. A turn holds the worktree as any worktree run does (``setup_runs.HOLDS_WORKTREE``): one
-at a time, never beside an executor, a wipe or a Discard. Its asks and permissions are cards (``core.asks``), answered as
+the last turn whose session claude made, ``--resume`` its session id: ``core.setup_runs``), so the chat is one
+conversation and its transcript is the turns' streams in order. A session id is chosen when a turn starts, before
+claude does; a turn that never got as far as claude's first message (it failed to spawn, was refused after its claim,
+was stopped first) made no session, and its id is never resumed (``resumable_turn``): the next message resumes the
+turn before it, or starts a new session when none made one. A turn holds the worktree as any worktree run does (``setup_runs.HOLDS_WORKTREE``): one
+at a time, never beside an executor, a Convert to issue, a wipe or a Discard (the chat takes no message meanwhile). Its asks and permissions are cards (``core.asks``), answered as
 any run's (``projects/<slug>/runs/<id>/asks/<ask>/answer/``); its stop and its usage-limit resume are any run's too.
 
 Its rules (``RULES``) go with every turn as ``--append-system-prompt``, so a resumed or compacted session keeps them:
@@ -14,16 +17,19 @@ renames, and what ``repos.sh diff`` shows on its page.
 
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/chat/`` | anyone: the chat (``read``): its turns, oldest first, each its run (``setup_runs.payload``) with its ``message`` and ``reply`` (the turn's final text, "" until it ends), and whether a message can be sent now (``refusal``) |
+| ``GET playgrounds/<id>/chat/`` | anyone: the chat (``read``): its turns, oldest first, each its run (``setup_runs.payload``) with its ``message`` and ``reply`` (the turn's final text, "" until it ends), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``) |
 | ``POST playgrounds/<id>/chat/`` ``{message}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``): 201 with its run, 409 with the reason |
 
 **After Convert to issue** the row is an issue's (its ``kind`` ``issue``, JSW-123), at the same path: its turns stay
 its own (by ``instance``), so the chat is read on the issue view, and no new turn is taken (``refusal``): the issue's
-work is the executor's from then on.
+work is the executor's from then on. A turn of it that stopped on the usage limit isn't resumed either
+(``setup_runs.queue_run`` refuses a ``playground`` run on a row that isn't a playground): it would run the playground's
+rules in the issue's worktree.
 """
 
 from __future__ import annotations
 
+import json
 import os
 
 from . import instance_guard
@@ -46,8 +52,20 @@ history is its branch's.
 - End each turn with a short reply: what you did, and the commits it made."""
 
 
+# Why no turn is taken once the playground is an issue's (JSW-123's Convert): say's refusal, and a resume's.
+CONVERTED = "this playground was converted to an issue: its chat is kept, read only, and its work is the issue's now"
+
+
 class ChatRefused(Exception):
     pass
+
+
+def not_a_playground(instance: Instance) -> str:
+    """Why no turn runs in ``instance`` because it isn't a playground ("" when it is): a converted one (JSW-123) is an
+    issue's row now, where the turn's rules would name a branch that is gone. Its message's refusal, and a resume's."""
+    if instance.kind == "playground":
+        return ""
+    return CONVERTED if turns(instance).exists() else "only a playground has a chat"
 
 
 def turns(instance: Instance):
@@ -58,9 +76,8 @@ def turns(instance: Instance):
 
 def refusal(instance: Instance) -> str:
     """Why no message can be sent to this chat now ("" = one can): the turn under way, or the row itself."""
-    if instance.kind != "playground":  # a converted one (JSW-123) is an issue's row now, with the turns it had
-        return ("this playground was converted to an issue: its chat is kept, read only, and its work is the issue's "
-                "now" if turns(instance).exists() else "only a playground has a chat")
+    if reason := not_a_playground(instance):  # a converted one (JSW-123) is an issue's row now, with the turns it had
+        return reason
     if instance.retired:
         return instance.retired_refusal
     from .playgrounds import made
@@ -71,12 +88,56 @@ def refusal(instance: Instance) -> str:
 
     if (live := turns(instance).filter(status__in=LIVE).last()) is not None:
         return f"turn {live.pk} is {live.status}: wait for its reply, or stop it"
+    if (busy := holder(instance)) is not None:
+        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk}): wait for it to end"
     return ""
+
+
+def holder(instance: Instance) -> Run | None:
+    """Another live run holding the playground's worktree, beside which no turn is queued (``setup_runs.queue_run``'s
+    busy check): a Convert to issue (JSW-123). None when there is none."""
+    from .setup_runs import HOLDS_WORKTREE, LIVE
+
+    return (instance.project.runs.filter(status__in=LIVE, kind__in=HOLDS_WORKTREE, checkout_path=instance.worktree_path)
+            .exclude(kind="playground").order_by("created", "pk").last())
+
+
+def session_made(run: Run) -> bool:
+    """Whether claude made ``run``'s session: its stream holds claude's own message (an ``assistant`` event), which
+    claude writes to the session's transcript as it goes. A turn that failed to spawn, was refused after its claim or
+    was stopped before claude answered has none, and its session id, chosen at the claim, names a conversation claude
+    never wrote: ``--resume`` on it answers ``No conversation found``."""
+    from .setup_runs import run_dir
+
+    try:
+        with open(run_dir(run) / "stream.jsonl", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"assistant"' not in line:  # cheap skip
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "assistant":
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def resumable_turn(instance: Instance) -> Run | None:
+    """The turn the next message resumes: the latest whose session claude made (``session_made``); None when none did,
+    and the next message starts a new session."""
+    for run in turns(instance).exclude(session_id="").order_by("-created", "-pk"):
+        if session_made(run):
+            return run
+    return None
 
 
 def say(instance: Instance, message, *, by: str, agent=None) -> Run:
     """The next turn: ``message`` sent to the playground's session, queued as a run in its worktree. The first starts
-    the session; a later one resumes the last turn that had one. :class:`ChatRefused` with the reason, nothing queued."""
+    the session; a later one resumes the last turn whose session claude made (``resumable_turn``). :class:`ChatRefused`
+    with the reason, nothing queued."""
     from .setup_runs import RunRefused, queue_run
 
     # Before the row's own refusals (JSW-29): an instance acts on its own worktree only.
@@ -87,7 +148,7 @@ def say(instance: Instance, message, *, by: str, agent=None) -> Run:
         raise ChatRefused(f"the message is longer than {MESSAGE_MAX} characters")
     if reason := refusal(instance):
         raise ChatRefused(reason)
-    previous = turns(instance).exclude(session_id="").last()
+    previous = resumable_turn(instance)
     try:
         return queue_run(instance.project, "playground", by=by, note=message, instance=instance, revises=previous,
                          agent=agent)
@@ -117,7 +178,7 @@ def read(instance: Instance) -> dict:
     from .playgrounds import made, name_of
 
     rows = list(turns(instance).select_related("profile", "project").order_by("-created", "-pk")[:TURNS_MAX])[::-1]
-    sessions = [r.session_id for r in rows if r.session_id]
+    resumed = resumable_turn(instance)
     from .setup_runs import LIVE
 
     live = next((r.pk for r in reversed(rows) if r.status in LIVE), None)
@@ -128,9 +189,10 @@ def read(instance: Instance) -> dict:
             "worktree_path": instance.worktree_path if made(instance) else "",
             "project": {"slug": instance.project.slug, "name": instance.project.name},
         },
-        "session_id": sessions[-1] if sessions else None,
+        "session_id": resumed.session_id if resumed is not None else None,  # the session the next message resumes
         "turns": [turn_payload(r) for r in rows],
         "count": turns(instance).count(),
         "live": live,
+        "held_by": held.pk if (held := holder(instance)) is not None else None,  # its events re-read the chat
         "refusal": refusal(instance),
     }

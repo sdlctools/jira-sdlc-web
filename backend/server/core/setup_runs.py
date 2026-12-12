@@ -276,6 +276,13 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     if in_worktree and (instance is None or not os.path.isdir(instance.worktree_path)):
         what = "playground chat turn" if kind == PLAYGROUND else f"{COMMANDS[kind].split(':')[-1]} run"
         raise RunRefused(f"a {what} needs its worktree, and it is missing")
+    # A chat turn (its message, or its usage-limit resume) only in a playground: once Convert made the row an issue's
+    # (JSW-123), its rules would name a branch that is gone, in the issue's worktree (JSW-124).
+    if kind == PLAYGROUND:
+        from .playground_chat import not_a_playground
+
+        if reason := not_a_playground(instance):
+            raise RunRefused(reason)
     if kind == "convert":  # a playground, made and live, with no op under way (a revision's too: JSW-123)
         from .convert import refusal as convert_refusal
 
@@ -324,10 +331,12 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             if reason := paused(instance, review_of=resolution):
                 raise RunRefused(reason)
         if revises is not None:
-            latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path)
-            if kind == PLAYGROUND:  # a turn cancelled before it started has no session: the chat resumes the last one's
-                latest = latest.exclude(session_id="")
-            latest = latest.order_by("-created").first()
+            if kind == PLAYGROUND:  # the last turn whose session claude made: the one the chat resumes (JSW-124)
+                from .playground_chat import resumable_turn
+
+                latest = resumable_turn(instance)
+            else:
+                latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
             if latest is None or latest.pk != revises.pk:
                 raise RunRefused(f"only the latest {revises.get_kind_display()} run can be revised")
             if latest.reply_closed:  # under the project's lock: a Stop that just closed it wins (JSW-35)
@@ -479,6 +488,11 @@ def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent
                          "resumed")
     if run.instance is not None and run.instance.retired:
         raise RunRefused(run.instance.retired_refusal)
+    if run.kind == PLAYGROUND and run.instance is not None:  # before Resume now opens the window (JSW-124)
+        from .playground_chat import not_a_playground
+
+        if reason := not_a_playground(run.instance):
+            raise RunRefused(reason)
     if (held := jobs.queued_resume(run)) is not None:
         if not resume_now:
             raise RunRefused(f"run {run.pk}'s resume (run {held.pk}) is already queued for the reset; --now resumes now")

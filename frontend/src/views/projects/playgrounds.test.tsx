@@ -106,7 +106,7 @@ const chat = (turns: ChatTurn[], over: Partial<PlaygroundChat> = {}): Playground
     project: { slug: "cta", name: "Chess trainer" },
   },
   session_id: turns.length > 0 ? "5e1d" : null, turns, count: turns.length,
-  live: turns.find((t) => t.status === "queued" || t.status === "running")?.id ?? null, refusal: "", ...over,
+  live: turns.find((t) => t.status === "queued" || t.status === "running")?.id ?? null, held_by: null, refusal: "", ...over,
 });
 
 const convertRun = (over: Partial<SetupRun> = {}): SetupRun => ({
@@ -309,6 +309,18 @@ describe("playgrounds (JSW-122)", () => {
       expect(await within(section).findByRole("button", { name: "Send" })).toBeDisabled();
       expect(within(section).getByRole("textbox", { name: "Message" })).toBeDisabled();
     });
+
+    it("takes no message while Convert to issue holds the worktree, and reads the chat again when it ends", async () => {
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({})], {
+        held_by: 40, refusal: "a playground to issue run is running in this worktree (run 40): wait for it to end" }));
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      expect(await within(section).findByText("a playground to issue run is running in this worktree (run 40): wait for it to end")).toBeInTheDocument();
+      expect(within(section).getByRole("button", { name: "Send" })).toBeDisabled();
+      // Its fallback poll reads the chat again while the convert holds it (no event stream in jsdom): Send comes back.
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({})]));
+      await waitFor(() => expect(within(section).getByText("What to try next. The session keeps what was said before.")).toBeInTheDocument(), { timeout: 8000 });
+    }, 20000);
 
     it("keeps a discarded playground's chat, with no composer", async () => {
       vi.mocked(workspace.getInstance).mockResolvedValue(playground({ state: "wiped", retired_at: CREATED, retired_by: "s", urls: {} }));

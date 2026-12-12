@@ -297,3 +297,51 @@ def test_the_lead_acts_on_a_convert_run_as_on_an_assigners(pg, staff, fake_claud
     r = lead.post(f"{runs}/{run.pk}/revise/", {"note": "go on"}, format="json")
     assert r.status_code == 201, r.json()
     assert (r.json()["kind"], r.json()["revises"]) == ("convert", run.pk)
+
+
+@pytest.mark.django_db
+def test_the_chat_beside_convert_to_issue(pg, staff, fake_claude, monkeypatch):  # noqa: F811
+    """JSW-124 on JSW-123: a chat turn and a convert share the worktree one at a time; a turn's end never runs the
+    issue's after_run; once converted the chat is read only, and a turn stopped on the usage limit is never resumed in
+    the issue's worktree under the playground's rules."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from core import playground_chat, setup_runs
+
+    row = _made(pg)
+    ended = []
+    real_after_run = setup_runs.after_run
+    monkeypatch.setattr(setup_runs, "after_run", lambda run: (ended.append(run.kind), real_after_run(run))[1])
+    turn = playground_chat.say(row, "Lay the tabs out on the left.", by="s")
+    with pytest.raises(RunRefused, match="playground chat run is queued for this worktree"):
+        convert.queue_convert(row, by="s")  # the turn holds the worktree
+    assert run_setup(turn.pk)["status"] == "done" and ended == []  # a chat turn has no issue to move on
+    _worked(row)
+    # The usage limit stops the turn (as the run's end records it).
+    Run.objects.filter(pk=turn.pk).update(status="failed", outcome="limit_stopped",
+                                          limit_resets_at=timezone.now() + timedelta(hours=1))
+    turn.refresh_from_db()
+
+    run = convert.queue_convert(row, by="s")
+    chat = playground_chat.read(row)
+    assert chat["held_by"] == run.pk and f"(run {run.pk})" in chat["refusal"]
+    with pytest.raises(playground_chat.ChatRefused, match=f"run {run.pk}"):
+        playground_chat.say(row, "More.", by="s")
+    _renamed(row)
+    monkeypatch.setenv("FAKE_RESULT", f"CONVERTED DEM-5 {PR1}")
+    assert run_setup(run.pk)["status"] == "done" and ended == ["convert"]
+    row.refresh_from_db()
+    assert (row.kind, row.issue_key) == ("issue", "DEM-5")
+
+    # Converted: the chat is kept, read only, and its limit-stopped turn isn't resumed (API, and the function).
+    chat = playground_chat.read(row)
+    assert [t["id"] for t in chat["turns"]] == [turn.pk] and chat["refusal"] == playground_chat.CONVERTED
+    assert chat["held_by"] is None
+    r = staff.post(f"/api/v1/projects/demo/runs/{turn.pk}/resume/", {}, format="json")
+    assert r.status_code in (400, 409) and "converted to an issue" in r.json()["error"], r.json()
+    monkeypatch.setattr(setup_runs.jobs, "window_open", lambda **kw: pytest.fail("Resume now opened the window"))
+    with pytest.raises(RunRefused, match="converted to an issue"):
+        setup_runs.queue_resume(turn, by="s", resume_now=True)  # refused before it opens the usage window
+    assert not Run.objects.filter(kind="playground", revises=turn).exists()

@@ -40,11 +40,12 @@ type Props = {
   testId: string;
 };
 
-/** An event that may change the chat: a turn of it, or a new playground turn queued in its project (another tab, `jsw
- * playground say`). Never a run's activity, which the live turn patches in itself. */
-const aboutChat = (slug: string, turns: ReadonlySet<number>) => (event: AppEvent) =>
+/** An event that may change the chat: a turn of it or the run holding its worktree (`held_by`), or a new playground
+ * turn or Convert to issue queued in its project (another tab, `jsw playground say`; a convert holds the worktree, so
+ * the chat takes no message while it runs). Never a run's activity, which the live turn patches in itself. */
+const aboutChat = (slug: string, runs: ReadonlySet<number>) => (event: AppEvent) =>
   !isActivity(event) && event.subject_type === "Run" &&
-  (turns.has(event.subject_id) || (event.project_slug === slug && event.payload.kind === "playground"));
+  (runs.has(event.subject_id) || (event.project_slug === slug && (event.payload.kind === "playground" || event.payload.kind === "convert")));
 
 /**
  * **A playground's chat** (JSW-124): its live session, a turn per message. Each message is a run in the playground's
@@ -68,8 +69,8 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
   useEffect(() => {
     void getPlaygroundChat(instanceId).then((data) => { setChat({ id: instanceId, data }); setError(undefined); }, (cause: unknown) => setError(cause));
   }, [instanceId]);
-  const turnIds = useMemo(() => new Set((shown?.turns ?? []).map((turn) => turn.id)), [shown]);
-  useEventRefresh(aboutChat(slug, turnIds), () => void load(), { active: shown?.live != null, fallbackMs: LIVE_POLL_MS });
+  const runIds = useMemo(() => new Set([...(shown?.turns ?? []).map((turn) => turn.id), ...(shown?.held_by != null ? [shown.held_by] : [])]), [shown]);
+  useEventRefresh(aboutChat(slug, runIds), () => void load(), { active: shown?.live != null || shown?.held_by != null, fallbackMs: LIVE_POLL_MS });
 
   if (shown === null) {
     if (error === undefined) return <LoadingLine testId={`${testId}-loading`}>{t("playgrounds.chat.loading")}</LoadingLine>;

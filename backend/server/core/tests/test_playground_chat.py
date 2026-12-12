@@ -175,3 +175,53 @@ def test_after_convert_to_issue_the_chat_is_kept_read_only(playground, staff, fa
     work = staff.get("/api/v1/issues/APP-9/work/").json()
     assert work["instances"][0]["chat_turns"] == 1
     assert "playground" not in work["runs"]  # an issue's runs by kind: the chat isn't one of them
+
+
+@pytest.mark.django_db
+def test_a_first_turn_that_made_no_session_starts_the_next_afresh(playground, staff, fake_claude, settings, tmp_path):  # noqa: F811
+    # The first turn's claude never starts (its session id was chosen at the claim, but no conversation was written).
+    real = settings.JSW_CLAUDE_BIN
+    settings.JSW_CLAUDE_BIN = str(tmp_path / "no-such-claude")
+    first = playground_chat.say(playground, "Start.", by="s")
+    assert run_setup(first.pk)["status"] == "failed"
+    first.refresh_from_db()
+    assert first.session_id and not playground_chat.session_made(first)
+    assert staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()["session_id"] is None
+    # The next message starts a session of its own, never --resume on one claude doesn't have.
+    settings.JSW_CLAUDE_BIN = real
+    second = playground_chat.say(playground, "Start, again.", by="s")
+    assert second.revises_id is None
+    run_setup(second.pk)
+    second.refresh_from_db()
+    argv = json.loads(fake_claude.read_text())["argv"]
+    assert "--resume" not in argv and argv[argv.index("--session-id") + 1] == second.session_id != first.session_id
+    assert playground_chat.session_made(second)
+    # A later turn that never starts doesn't end the chat either: the next resumes the last session claude made.
+    settings.JSW_CLAUDE_BIN = str(tmp_path / "no-such-claude")
+    third = playground_chat.say(playground, "Go on.", by="s")
+    assert third.revises_id == second.pk
+    run_setup(third.pk)
+    settings.JSW_CLAUDE_BIN = real
+    fourth = playground_chat.say(playground, "Go on, again.", by="s")
+    assert fourth.revises_id == second.pk  # not the third, whose run made nothing
+    run_setup(fourth.pk)
+    argv = json.loads(fake_claude.read_text())["argv"]
+    assert argv[argv.index("--resume") + 1] == second.session_id
+    chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
+    assert chat["session_id"] == second.session_id and chat["refusal"] == ""
+
+
+@pytest.mark.django_db
+def test_no_turn_beside_a_convert_holding_the_worktree(playground, staff, fake_claude):  # noqa: F811
+    convert = Run.objects.create(project=playground.project, kind="convert", status="running", requested_by="s",
+                                 instance=playground, checkout_path=playground.worktree_path,
+                                 note="mode=playground-to-issue")
+    chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
+    assert chat["held_by"] == convert.pk
+    assert chat["refusal"] == (f"a playground to issue run is running in this worktree (run {convert.pk}): "
+                               "wait for it to end")
+    assert _say(staff, playground, "Hi.").json()["error"] == chat["refusal"]
+    Run.objects.filter(pk=convert.pk).update(status="done", outcome="not_converted", finished=timezone.now())
+    chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
+    assert (chat["held_by"], chat["refusal"]) == (None, "")
+    assert _say(staff, playground, "Hi.").status_code == 201
