@@ -533,6 +533,8 @@ GUARDED = {
     ("post", "ProjectViewSet.instance_runs"): ("projects/demo/instances/{other}/runs/", {"kind": "executor"}),
     # JSW-122: New playground makes a worktree of the project's main checkout (repos.sh playground runs there).
     ("post", "ProjectViewSet.playgrounds"): ("projects/demo/playgrounds/", {"name": "tab-layout"}),
+    # JSW-123: Convert to issue runs the assigner's playground mode, which creates a Jira issue (refused as the assigner).
+    ("post", "ProjectViewSet.instance_convert"): ("projects/demo/instances/{other}/convert/", {}),
     # JSW-124: a playground's chat turn runs claude in that playground's worktree (playground_chat.say).
     ("post", "PlaygroundChatView.post"): ("playgrounds/{other}/chat/", {"message": "hi"}),
     ("post", "ProjectViewSet.instance_landings"): ("projects/demo/instances/{other}/landings/", {}),

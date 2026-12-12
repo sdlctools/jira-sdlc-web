@@ -29,6 +29,8 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   getRunStream: vi.fn(),
   getRun: vi.fn(),
   cancelRun: vi.fn(),
+  getConvertRuns: vi.fn(),
+  requestConvertRun: vi.fn(),
 }));
 vi.mock("../../api/jobs", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api/jobs")>()), listJobsIn: vi.fn() }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
@@ -107,6 +109,13 @@ const chat = (turns: ChatTurn[], over: Partial<PlaygroundChat> = {}): Playground
   live: turns.find((t) => t.status === "queued" || t.status === "running")?.id ?? null, refusal: "", ...over,
 });
 
+const convertRun = (over: Partial<SetupRun> = {}): SetupRun => ({
+  id: 40, kind: "convert", status: "done", requested_by: "s", note: "mode=playground-to-issue", created: CREATED,
+  started: CREATED, finished: CREATED, session_id: "5e1d", exit_code: 0, outcome: "", marker: "", pr_url: "", cost_usd: 1.5,
+  error: "", waiting: 0, revises: null, revisable: true, issue_key: "", checkout_path: "/w/worktree-playground-tab-layout",
+  instance: 5, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...RUN_DEFAULTS, ...over,
+});
+
 const signIn = (staff: boolean) =>
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
 
@@ -125,6 +134,7 @@ beforeEach(() => {
     entries: [{ kind: "text", text: `transcript of turn ${id}` }], offset: 10, status: "done",
     run: turn({ id }) as SetupRun, asks: [],
   }));
+  vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: null, history: [] });
 });
 
 describe("playgrounds (JSW-122)", () => {
@@ -209,7 +219,7 @@ describe("playgrounds (JSW-122)", () => {
   });
 
   it("says when the page isn't a playground's", async () => {
-    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ kind: "issue", playground: null, issue_key: "CTA-1" }));
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ kind: "job", playground: null }));
     renderApp("/projects/cta/playgrounds/5");
     expect(await screen.findByTestId("playground-error")).toHaveTextContent("There is no such playground in this project.");
   });
@@ -309,5 +319,93 @@ describe("playgrounds (JSW-122)", () => {
       expect(within(section).queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
       expect(section).toHaveTextContent("kept read only");
     });
+  });
+});
+
+describe("Convert to issue (JSW-123)", () => {
+  // The convert run's own reads answer with that run, as the test's getConvertRuns has it (the chat's mocks, above,
+  // answer every id with a chat turn).
+  beforeEach(() => {
+    const latest = async () => (await setupApi.getConvertRuns("cta", 5)).latest ?? convertRun();
+    vi.mocked(setupApi.getRunStream).mockImplementation(async () => {
+      const run = await latest();
+      return { entries: [], offset: 0, status: run.status, run, asks: [] };
+    });
+    vi.mocked(setupApi.getRun).mockImplementation(latest);
+  });
+
+  it("converts from the playground's page: the assigner's playground mode with what was asked", async () => {
+    const queued = convertRun({ status: "queued", finished: null, exit_code: null, revisable: false, note: "mode=playground-to-issue\nasked: tabs" });
+    vi.mocked(setupApi.requestConvertRun).mockResolvedValue(queued);
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "queued", run: queued, asks: [] });
+    const user = userEvent.setup();
+    renderApp("/projects/cta/playgrounds/5");
+    const panel = await screen.findByTestId("playground-convert");
+    expect(setupApi.getConvertRuns).toHaveBeenCalledWith("cta", 5);
+    expect(panel).toHaveTextContent("Not converted yet.");
+    await user.click(within(panel).getByRole("button", { name: "Convert to issue" }));
+    const dialog = await screen.findByRole("dialog", { name: "Convert this playground to an issue?" });
+    await user.type(within(dialog).getByRole("textbox", { name: "What the session was asked (optional)" }), "asked: tabs");
+    await expectNoAxeViolations(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Convert" }));
+    expect(setupApi.requestConvertRun).toHaveBeenCalledWith("cta", 5, "asked: tabs", null);
+  });
+
+  it("shows what was asked without the mode line, and nothing when the note is only that", async () => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun({ note: "mode=playground-to-issue\nasked: tabs" }), history: [] });
+    renderApp("/projects/cta/playgrounds/5");
+    expect(await screen.findByTestId("playground-convert-note-text")).toHaveTextContent(/^Asked: asked: tabs$/);
+  });
+
+  it("opens the issue view once the playground is converted", async () => {
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ issue_key: "CTA-9", branch: "feature/CTA-9-tab-layout", kind: "issue", playground: null }));
+    const { router } = renderApp("/projects/cta/playgrounds/5");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/issues/CTA-9"));
+  });
+
+  it("shows the converted run's issue and PRs", async () => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({
+      latest: convertRun({ outcome: "converted", issue_key: "CTA-9", issue_keys: ["CTA-9"], marker: "CONVERTED CTA-9 https://github.com/o/app/pull/31",
+        prs: [{ url: "https://github.com/o/app/pull/31", slug: "o/app", number: 31 }] }), history: [],
+    });
+    renderApp("/projects/cta/playgrounds/5");
+    const result = await screen.findByTestId("playground-convert-result");
+    expect(within(result).getByTestId("playground-convert-result-issue")).toHaveAttribute("href", "/issues/CTA-9");
+    expect(within(result).getByTestId("playground-convert-result-prs")).toHaveTextContent("o/app#31");
+  });
+
+  it.each([
+    [{ outcome: "not_converted" as const, marker: "NOT CONVERTED: the playground has no changes against its base" }, "Not converted: the playground is as it was.", "the playground has no changes against its base"],
+    [{ status: "failed" as const, error: "exit 3: boom" }, "The run ended without converting", "exit 3: boom"],
+    [{}, "The run ended without its marker", null],
+  ])("says why a run that didn't convert left the playground as it was (%#)", async (over, says, detail) => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun(over), history: [] });
+    renderApp("/projects/cta/playgrounds/5");
+    const result = await screen.findByTestId("playground-convert-result");
+    expect(result).toHaveTextContent(says);
+    // An end with no marker may come after the issue was made: Reply carries the same conversion on (a new Convert
+    // would make a second issue); NOT CONVERTED made none.
+    const again = within(result).queryByTestId("playground-convert-result-again");
+    if ("outcome" in over) expect(again).not.toBeInTheDocument();
+    else expect(again).toHaveTextContent("Reply to carry on this conversion: a new Convert would create a second Jira issue.");
+    if (detail === null) expect(within(result).queryByTestId("playground-convert-result-detail")).not.toBeInTheDocument();
+    else expect(within(result).getByTestId("playground-convert-result-detail")).toHaveTextContent(detail);
+  });
+
+  it("says to look in Jira before converting again when a stopped run offers no Reply", async () => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({
+      latest: convertRun({ status: "cancelled", revisable: false, error: "cancelled by s" }), history: [],
+    });
+    renderApp("/projects/cta/playgrounds/5");
+    const result = await screen.findByTestId("playground-convert-result");
+    expect(within(result).getByTestId("playground-convert-result-again"))
+      .toHaveTextContent("look in Jira before converting again: a new Convert would create a second Jira issue.");
+  });
+
+  it("holds Convert while an op of the playground runs", async () => {
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ last_op: op({ action: "stop", status: "running", finished: null }) }));
+    renderApp("/projects/cta/playgrounds/5");
+    const panel = await screen.findByTestId("playground-convert");
+    expect(within(panel).getByRole("button", { name: "Convert to issue" })).toBeDisabled();
   });
 });

@@ -21,7 +21,7 @@ from .events import emit
 from .models import Project, Run, RunLimit
 
 DEFAULTS = {"survey": 45, "stack": 90, "executor": 120, "assigner": 60, "reviewer": 60, "qa": 45, "handover": 20,
-            "manager": 90, "agent": 60, "playground": 60}  # playground: one chat turn (JSW-124)
+            "manager": 90, "agent": 60, "convert": 45, "playground": 60}  # playground: one chat turn (JSW-124)
 KINDS = tuple(DEFAULTS)
 MIN_MINUTES, MAX_MINUTES = 5, 480
 HISTORY = 30

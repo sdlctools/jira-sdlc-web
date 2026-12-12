@@ -3,7 +3,7 @@
 Each message is one **turn**: a ``Run`` of kind ``playground`` in the playground's worktree (``instance``), whose prompt
 is the message as it was written. The first turn starts a Claude session there; every later one resumes it (``revises``
 the turn before, ``--resume`` its session id: ``core.setup_runs``), so the chat is one conversation and its transcript
-is the turns' streams in order. A turn holds the worktree as any worktree run does (``setup_runs.WORKTREE_KINDS``): one
+is the turns' streams in order. A turn holds the worktree as any worktree run does (``setup_runs.HOLDS_WORKTREE``): one
 at a time, never beside an executor, a wipe or a Discard. Its asks and permissions are cards (``core.asks``), answered as
 any run's (``projects/<slug>/runs/<id>/asks/<ask>/answer/``); its stop and its usage-limit resume are any run's too.
 

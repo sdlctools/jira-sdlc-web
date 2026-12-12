@@ -20,7 +20,8 @@ export type RunRole = "plan" | "build" | "resolve" | "qa" | "review" | "landing_
 /** A run, as its row records it, and (live) what its stream last showed (JSW-47). */
 export type TimelineRun = {
   run: number;
-  kind: "executor" | "reviewer" | "assigner" | "qa";
+  /** `convert` (JSW-123): the run that made a converted issue, its plan (`role` `plan`). */
+  kind: "executor" | "reviewer" | "assigner" | "qa" | "convert";
   role: RunRole;
   status: SetupRun["status"];
   outcome: SetupRun["outcome"];

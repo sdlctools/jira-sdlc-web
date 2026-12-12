@@ -16,7 +16,8 @@ Jira stays the system of record, so nothing here is a lifecycle of its own:
   included. It is information only: nothing in
   the app or the plugin waits for it, and the executor and the reviewer run either way.
 
-Only an issue an assigner run of this project created (``Run.issue_keys``) can be reviewed here.
+Only an issue an assigner run of this project created (``Run.issue_keys``) can be reviewed here, or a playground's
+Convert to issue run (JSW-123: the run that made a converted issue is its assigner run, ``convert.MAKER_KINDS``).
 """
 
 import json
@@ -53,9 +54,11 @@ class ReviewError(Exception):
 
 
 def reviewable_keys(project: Project) -> list[str]:
-    """The issues this project's assigner runs created, oldest run first, once each."""
+    """The issues this project's assigner runs (and Convert to issue runs) created, oldest run first, once each."""
+    from .convert import MAKER_KINDS
+
     keys: list[str] = []
-    for run in project.runs.filter(kind="assigner").order_by("created"):
+    for run in project.runs.filter(kind__in=MAKER_KINDS).order_by("created", "pk"):
         keys += [k for k in run.issue_keys or [] if isinstance(k, str)]
     return list(dict.fromkeys(keys))
 

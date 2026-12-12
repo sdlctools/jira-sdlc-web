@@ -168,6 +168,9 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   writing the stream to a file. Its environment is an allow-list.
 - **Follow**: the UI tails that file by byte offset and renders it with the
   transcript parser, so a server restart or a closed tab loses nothing.
+- **A convert run** (JSW-123, `core/convert.py`): a playground's Convert to issue, `/jira-sdlc:jira-task-assigner`
+  with `mode=playground-to-issue` in the playground's worktree, holding it as an issue's runs do; its marker moves the
+  playground's row to the issue it made (§7).
 - **A handover run** (JSW-56): the Lead view's "Make the handover" for a lead
   with no brief queues a `handover` run, `claude -p --resume <its
   conversation> --fork-session` with `/jira-sdlc:handover mode=late`, where that
@@ -834,7 +837,7 @@ runs in it.
 URLs stay in view. Each message is a **turn**: a `Run` of kind `playground` in its worktree (`instance`), no skill, the
 message as its prompt. The first turn starts a Claude session; each later one resumes it (`revises` the last turn that
 had a session, `--resume` its id), so the turns are one conversation. A turn holds the worktree as an executor run does
-(`setup_runs.WORKTREE_KINDS`: one at a time, and a Discard waits for it), runs with the executor's profile, and gets its
+(`setup_runs.HOLDS_WORKTREE`: one at a time, and a Discard waits for it), runs with the executor's profile, and gets its
 rules as `--append-system-prompt` on every turn (a resumed or compacted session keeps them): work in the worktree,
 **commit every change on `playground/<name>`** in the repo it is in, never push, open a PR or make an issue, ask when
 unclear. So the playground's history is its branch's, which `repos.sh diff` shows and Convert renames. Its asks and
@@ -845,8 +848,32 @@ issue; 409 while a turn is under way): the lead's `jsw playground say|chat`. Aft
 at the same path, and its turns stay its own (by `instance`): the issue view's Stack tab shows the chat, read only
 (`chat_turns` on the instance), and no new turn is taken.
 
-**Convert to issue** (JSW-123): a playground's button runs the assigner's retroactive mode in it (`repos.sh to-issue`
-renames its branches); when it ends, the instance gets its `issue_key`, branch and PRs, and joins the flow board.
+**Convert to issue** (Promote to issue; JSW-123, `core/convert.py`; idea 30 Q2): the playground's page's Convert to
+issue (`POST projects/<slug>/instances/<id>/convert/ {note?}`, the `plan` scope) queues a `convert` run: the assigner's
+playground mode (`/jira-sdlc:jira-task-assigner`, its note's first line `mode=playground-to-issue`, the rest what the
+session was asked, context only; the plugin's `_shared/playground-to-issue.md`, JSW-121) in the playground's worktree.
+It holds the worktree as an issue's runs hold theirs (one at a time there, no Discard meanwhile), is refused on an
+instance as the assigner is (it creates a Jira issue), takes the assigner's seat's profile, and asks and asks
+permission as cards like any run. The plugin does the work: one issue for what the diff does, the branches renamed
+in place (`repos.sh to-issue`) and pushed, the PRs open, the issue in review. The run ends on its marker
+(`convert-markers`): `CONVERTED <KEY> <PR urls>` gives the run its `issue_key` and PRs, and its end moves the row
+(`convert.adopt`, before any read back): in one transaction, under the project's lock the instances sync takes, the
+`Instance` becomes the issue's (`kind` `issue`, `issue_key`, the branch its worktree reads now) and
+`instance.converted` is emitted. A sync before it sees the path held by the playground and makes no row; a sync after
+reads it as the issue's own row (matched by real path too), and one whose git read predates the rename keeps it while
+its worktree is there and git still reads it on `playground/<name>` (once git reads another branch that names no
+issue, it is gone as any issue row's); so no second row ever appears at the path. A run whose end the app missed is adopted by the
+next sync (`convert.pending`). `NOT CONVERTED: <reason>`, a failure, a stop or no marker leave the playground as it
+was, and its page says why (after a stop or a failure: Reply carries the same conversion on, since a new Convert
+would create a second Jira issue). Once converted, the playground's page opens the issue view (JSW-23): its stack, its runs
+(the convert run is the run that made the issue, beside the assigner's), its PRs; the reviewer and the landing take it
+unchanged. Wherever the app reads the run that made an issue, a convert run counts as its assigner run
+(`convert.MAKER_KINDS`): the review screen (its Description tab and approval), the timeline (a hub's or a station's
+convert run is the issue's plan), and the issue's stages, where it also stands for the executor's first run, since the
+work came first: approval skipped, the reviewer next, a review asking for changes making the executor's revision next.
+Its runs are acted on with `plan`, as the assigner's (`setup_views.RUN_SCOPE`): the lead answers its cards, cancels it
+and replies to it. A playground renamed from a terminal (the CLI conversion) stays a playground row here: Convert's run ends
+`NOT CONVERTED` on it (it isn't on `playground/<name>` any more).
 
 ## 8. Onboarding (replaces running `jst-install` by hand)
 
@@ -1083,6 +1110,9 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
    (JSW-14): an instance removed with its worktree, branch and home, gated on `repos.sh remove-check`.*
 6. **Flow board**: playgrounds and issues together, next actions from the
    plugin's scripts, Promote to issue (needs JST-330).
+   *Playgrounds built 2026-12-12 (JSW-122): New playground, its page, Start, Stop, Discard. Promote to issue built
+   2026-12-12 (JSW-123): the page's Convert to issue runs the assigner's playground mode (JST-330, JSW-121) in its
+   worktree, and on its marker the row becomes the issue's (§7). The board itself is still to come.*
 7. **Decisions**: permission cards, a "running now" strip, notifications.
 
 ## 12. Decisions

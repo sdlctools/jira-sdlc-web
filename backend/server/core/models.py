@@ -621,6 +621,10 @@ class Run(models.Model):
       (``job_node`` plan, start or report) in the project's main checkout, with a token for its job's verbs; an agent
       run is one node of the plan as run (``job_node`` the node's id), read-only, its brief its prompt. Neither holds a
       checkout: they run beside the project's other runs, in the station's skill-run slots;
+    - ``convert``: ``/jira-sdlc:jira-task-assigner mode=playground-to-issue`` in a playground's worktree (JSW-123,
+      ``core.convert``): the assigner's playground mode turns the playground into one issue (its branches renamed and
+      pushed, its PRs open) and ends on its marker (``outcome`` ``converted`` / ``not_converted``); on ``converted`` the
+      playground's ``Instance`` row becomes the issue's (``issue_key`` here and in ``issue_keys``).
     - ``playground``: one turn of a playground's chat (JSW-124, ``core.playground_chat``): no skill, the message is its
       prompt, in the playground's worktree (``instance``), holding it like the executor; each turn after the first
       resumes the one before it (``revises``), so the chat is one Claude session.
@@ -643,7 +647,7 @@ class Run(models.Model):
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
              ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa"),
              ("handover", "handover"), ("manager", "job manager"), ("agent", "job agent"),
-             ("playground", "playground chat")]
+             ("convert", "playground to issue"), ("playground", "playground chat")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
@@ -657,7 +661,9 @@ class Run(models.Model):
                 ("qa_passed", "QA passed"), ("qa_failed", "QA failed"), ("qa_incomplete", "QA incomplete"),
                 ("qa_not_needed", "QA not needed"),
                 # JSW-59: a late handover run whose final message is over the brief's budget (not stored).
-                ("brief_too_long", "brief over its budget")]
+                ("brief_too_long", "brief over its budget"),
+                # JSW-123: a convert run's marker (core.convert): CONVERTED <KEY> <PR urls>, NOT CONVERTED: <reason>.
+                ("converted", "converted to an issue"), ("not_converted", "not converted")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")

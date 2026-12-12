@@ -572,3 +572,74 @@ def test_a_failed_executor_and_a_required_qa_failure_ask_nothing_once_merged(pro
     assert (stages["executor"]["state"], stages["executor"]["run"]["id"]) == ("done", failed.pk)
     assert stages["qa"]["state"] == "done" and stages["qa"]["run"]["id"] == qa.pk
     assert _asking(stages) == {"done": "done"} and stages["done"]["state"] == "now"
+
+
+# --- a converted issue (JSW-123) -----------------------------------------------------------------------------------
+
+
+def _converted(project):
+    """A playground's Convert to issue that made the issue: its run is the plan, and its PR the issue's."""
+    JiraIssue.objects.create(project=project, key=KEY, summary="A change", status="In Review")
+    run = Run.objects.create(project=project, kind="convert", issue_key=KEY, issue_keys=[KEY], status="done",
+                             outcome="converted", marker=f"CONVERTED {KEY} {PR}", pr_url=PR,
+                             prs=[{"url": PR, "slug": "o/app", "number": 4}], requested_by="admin")
+    Run.objects.filter(pk=run.pk).update(created=_at(0), finished=_at(1))
+    run.refresh_from_db()
+    return run
+
+
+@pytest.mark.django_db
+def test_a_converted_issue_is_reviewed_next_then_revised_then_reviewed_again(project):
+    """Its work was done in the playground: the convert run is its plan and the executor's first run, the approval is
+    skipped, the reviewer is next (review run 646: it asked for an approval, then the executor, of done work)."""
+    made = _converted(project)
+    assert _order() == [("planned", "done"), ("approved", "skipped"), ("executor", "done"), ("qa", "skipped"),
+                        ("reviewer", "now"), ("pr_merged", "next"), ("done", "next")]
+    stages = _stages()
+    assert stages["planned"]["run"]["id"] == made.pk and stages["planned"]["run"]["kind"] == "convert"
+    assert stages["approved"]["reason"] == "converted" and stages["approved"]["action"] == ""
+    assert (stages["executor"]["reason"], stages["executor"]["run"]["id"]) == ("converted", made.pk)
+    assert [p["number"] for p in stages["executor"]["prs"]] == [4]
+    assert stages["reviewer"]["action"] == "start"
+
+    # The reviewer asks for changes: the executor's revision is next, never a reviewer stage with nothing to do.
+    asked = _run(project, "reviewer", at=10, outcome="changes_requested", marker="CHANGES REQUESTED — finding 1")
+    stages = _stages()
+    assert stages["executor"]["state"] == "now" and stages["executor"]["action"] == "revise"
+    assert stages["executor"]["run"]["id"] == asked.pk
+    assert stages["reviewer"]["state"] == "next"
+
+    # The revision: the reviewer again; then its approval leaves the merge.
+    _run(project, "executor", at=20, pr_url=PR)
+    stages = _stages()
+    assert stages["executor"]["state"] == "done" and stages["executor"]["reason"] == ""
+    assert stages["reviewer"]["state"] == "now" and stages["reviewer"]["action"] == "start"
+    _run(project, "reviewer", at=30, outcome="approved", marker="APPROVED — fixed")
+    stages = _stages()
+    assert stages["reviewer"]["state"] == "done"
+    assert stages["pr_merged"]["state"] == "now" and stages["pr_merged"]["action"] == "merge"
+
+
+@pytest.mark.django_db
+def test_a_converted_issue_approved_on_the_review_screen_reads_approved(project):
+    _converted(project)
+    _approve(project, 5)
+    assert _stages()["approved"]["state"] == "done"
+
+
+@pytest.mark.django_db
+def test_a_stations_convert_run_is_the_plan_of_the_issue_it_made(project):
+    """A station's convert run (its read-only copy) is a plan, as its assigner runs are, never a review."""
+    from core.models import Station, copy_writer
+
+    JiraIssue.objects.create(project=project, key=KEY, summary="A change", status="In Review")
+    station = Station.objects.create(name="pc2", url="http://10.0.0.2:8590", paired_at=timezone.now())
+    with copy_writer():
+        StationRun.objects.create(station=station, origin_id=31, project=project, project_slug="app", kind="convert",
+                                  status="done", issue_key="", issue_keys=[KEY], created=_at(0),
+                                  finished=_at(1), copied_at=timezone.now())
+    stages = _stages()
+    assert stages["planned"]["state"] == "done" and stages["planned"]["run"]["role"] == "plan"
+    assert stages["planned"]["station"] == "pc2"
+    assert stages["reviewer"]["count"] == 0
+    assert [r["id"] for r in APIClient().get(f"/api/v1/issues/{KEY}/work/").json()["station_runs"]] == [31]
