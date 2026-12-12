@@ -625,6 +625,9 @@ class Run(models.Model):
       ``core.convert``): the assigner's playground mode turns the playground into one issue (its branches renamed and
       pushed, its PRs open) and ends on its marker (``outcome`` ``converted`` / ``not_converted``); on ``converted`` the
       playground's ``Instance`` row becomes the issue's (``issue_key`` here and in ``issue_keys``).
+    - ``playground``: one turn of a playground's chat (JSW-124, ``core.playground_chat``): no skill, the message is its
+      prompt, in the playground's worktree (``instance``), holding it like the executor; each turn after the first
+      resumes the one before it (``revises``), so the chat is one Claude session.
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in
@@ -644,7 +647,7 @@ class Run(models.Model):
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
              ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa"),
              ("handover", "handover"), ("manager", "job manager"), ("agent", "job agent"),
-             ("convert", "playground to issue")]
+             ("convert", "playground to issue"), ("playground", "playground chat")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),

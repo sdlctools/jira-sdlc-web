@@ -27,6 +27,7 @@ from .views import (
     IssueMergeView,
     IssueTimelineView,
     IssueWorkView,
+    PlaygroundChatView,
     JiraIssueViewSet,
     LandingDetailView,
     OverviewView,
@@ -49,6 +50,7 @@ urlpatterns = [
     path("issues/<str:key>/merge/", IssueMergeView.as_view(), name="issue-merge"),
     path("landings/<int:landing_id>/", LandingDetailView.as_view(), name="landing-detail"),  # JSW-116: jsw wait --landing
     path("issues/<str:key>/timeline/", IssueTimelineView.as_view(), name="issue-timeline"),
+    path("playgrounds/<int:instance_id>/chat/", PlaygroundChatView.as_view(), name="playground-chat"),  # JSW-124
     path("entries/<int:entry_id>/confirm/", EntryConfirmView.as_view(), name="entry-confirm"),  # JSW-92
     path("stories/<str:key>/", StoryView.as_view(), name="story"),  # JSW-73
     path("stories/<str:key>/read/", StoryReadView.as_view(), name="story-read"),

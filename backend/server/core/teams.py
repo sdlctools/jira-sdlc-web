@@ -39,9 +39,10 @@ BUILTIN_NAME = "built-in"
 BUILTIN = {"assigner": ("opus", "high"), "executor": ("opus", "high"), "reviewer": ("sonnet", "high"),
            "qa": ("sonnet", ""), "manager": ("opus", "high")}
 # A run kind's role; the others (survey, stack, handover) have none: only a profile picked for the run applies to them.
-# A convert run (JSW-123) is the assigner's playground mode: the assigner's seat.
+# A convert run (JSW-123) is the assigner's playground mode: the assigner's seat; a playground's chat turn (JSW-124)
+# does the executor's work, live.
 ROLE_OF = {"assigner": "assigner", "executor": "executor", "reviewer": "reviewer", "qa": "qa", "manager": "manager",
-           "convert": "assigner"}
+           "convert": "assigner", "playground": "executor"}
 LIVE_REQUEST = ("planning", "planned")  # a request whose team still decides runs, and may change
 
 

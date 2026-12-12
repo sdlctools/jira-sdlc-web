@@ -145,7 +145,8 @@ export type SetupRunKind = "survey" | "stack";
  * skill in an issue's worktree, with Claude in Chrome. */
 export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer" | "qa" | "manager" | "agent"  // a job's two (JSW-62)
   /** Convert to issue (JSW-123): the assigner's playground mode, in a playground's worktree. */
-  | "convert";
+  | "convert"
+  | "playground";  // a playground's chat turn (JSW-124)
 
 /** The kinds that run in an issue's worktree (`instances/<id>/runs/`). */
 export type InstanceRunKind = "executor" | "reviewer" | "qa";

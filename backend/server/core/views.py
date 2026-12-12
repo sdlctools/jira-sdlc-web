@@ -10,6 +10,7 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action, confirm?}`` | staff | start, stop, tear down or wipe (slice 5b): 201 with the op, 409 with the reason it can't now; a playground's wipe (its Discard, JSW-122) needs ``confirm: true``, else 409 saying what it loses |
 | ``GET/POST projects/<slug>/playgrounds/`` ``{name}`` | anyone / staff | the project's live playgrounds (JSW-122, ``core.playgrounds``); New playground: its row and its make queued (``repos.sh playground <name>``, then ``./stack start``): 201 with the instance, 409 with the reason |
 | ``GET/POST projects/<slug>/instances/<id>/convert/`` ``{note?, profile?}`` | anyone / staff (``plan``) | a playground's Convert to issue (JSW-123, ``core.convert``): its convert runs (``latest``, ``history``); queue one, the assigner's playground mode in its worktree (``note``: the session's requests, context for the issue): 201 with the run, 400 with the reason |
+| ``GET/POST playgrounds/<id>/chat/`` ``{message}`` | anyone / ``run`` | a playground's chat (JSW-124, ``core.playground_chat``): its turns, oldest first, each a run with its ``message`` and ``reply``, ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, resuming its session: 201 with the turn, 409 with the reason. Kept, read only, after Convert to issue |
 | ``GET projects/<slug>/instances/<id>/changes/`` | anyone | what its worktree changed per repo, ``repos.sh diff`` read now (a playground's page, its Discard's confirm): ``{repos, error, lost}`` |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?, profile?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
@@ -600,6 +601,35 @@ class IssueTimelineView(APIView):
         if project is None:
             return Response({"error": f"nothing here names {key}"}, status=404)
         return timeline_response(request, project, key)
+
+
+class PlaygroundChatView(CsrfErrorMixin, APIView):
+    """A playground's chat (JSW-124, ``core.playground_chat``): its turns, read by anyone; a message sent, the ``run``
+    scope (a playground is on no issue, so a session with a lane is refused)."""
+
+    authentication_classes = AUTH
+
+    def get(self, request, instance_id):
+        from . import playground_chat
+
+        instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
+        if not playground_chat.turns(instance).exists() and instance.kind != "playground":
+            return Response({"error": f"instance {instance_id} isn't a playground, and has no chat"}, status=404)
+        return Response(playground_chat.read(instance))
+
+    def post(self, request, instance_id):
+        from . import playground_chat
+
+        if (refused := actor_allows(request, "run")) is not None:
+            return refused
+        instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            run = playground_chat.say(instance, body.get("message"), by=actor_name(request),
+                                      agent=agent_session_of(request))
+        except playground_chat.ChatRefused as exc:
+            return Response({"error": str(exc)}, status=409)
+        return Response(playground_chat.turn_payload(run), status=201)
 
 
 class ActiveView(APIView):

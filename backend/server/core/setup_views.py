@@ -66,7 +66,8 @@ def _guard(request, scope: str = "settings", issue: str | None = None):
 # assigner's ``plan`` (and Convert to issue's, JSW-123: it makes an issue as the assigner does, so it is queued with ``plan``),
 # an onboarding run's the user's.
 RUN_SCOPE = {"executor": "run", "reviewer": "run", "qa": "run", "assigner": "plan", "convert": "plan",  # qa: JSW-51
-             "manager": "run", "agent": "run"}  # a job's runs (JSW-62): their cards; a cancel is the job's (plan)
+             "manager": "run", "agent": "run",  # a job's runs (JSW-62): their cards; a cancel is the job's (plan)
+             "playground": "run"}  # a playground's chat turn (JSW-124): on no issue, so a laned session is refused
 
 
 def _run_scope(run) -> tuple[str, str | None]:

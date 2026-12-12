@@ -833,6 +833,25 @@ live playground's (or job's) row holds. Nothing of the issue flow touches it:
 the machine, the conflicts, the landing and the merge check go by `issue_key` (or `kind="issue"`), and no issue's skill
 runs in it.
 
+**Its chat** (JSW-124, `core/playground_chat.py`): the playground's live session, beside its stack on its page, so its
+URLs stay in view. Each message is a **turn**: a `Run` of kind `playground` in its worktree (`instance`), no skill, the
+message as its prompt. The first turn starts a Claude session; each later one resumes it (`revises` the last turn whose
+session claude made, its stream holding claude's own message, `--resume` its id), so the turns are one conversation; a
+turn that never got that far (it failed to spawn, or was stopped first) made none, and the next message resumes the one
+before it, or starts a new session. A turn holds the worktree as an executor run does (`setup_runs.HOLDS_WORKTREE`: one
+at a time, and a Discard waits for it; the chat takes no message while a Convert to issue holds it, its read naming that
+run, `held_by`), runs with the executor's profile, and gets its
+rules as `--append-system-prompt` on every turn (a resumed or compacted session keeps them): work in the worktree,
+**commit every change on `playground/<name>`** in the repo it is in, never push, open a PR or make an issue, ask when
+unclear. So the playground's history is its branch's, which `repos.sh diff` shows and Convert renames. Its asks and
+permissions are cards like any run's; Stop and the usage-limit resume are any run's too; a revision isn't (the next
+message is the follow-up). `GET playgrounds/<id>/chat/` reads it (each turn its run with its `message` and `reply`, the
+turn's final text) and `POST` sends a message (the `run` scope: a session with a lane is refused, a playground is on no
+issue; 409 while a turn is under way): the lead's `jsw playground say|chat`. After Convert to issue the row is an issue's
+at the same path, and its turns stay its own (by `instance`): the issue view's Stack tab shows the chat, read only
+(`chat_turns` on the instance), and no new turn is taken, nor a usage-limit resume of one (`queue_run` refuses a
+`playground` run on a row that isn't a playground).
+
 **Convert to issue** (Promote to issue; JSW-123, `core/convert.py`; idea 30 Q2): the playground's page's Convert to
 issue (`POST projects/<slug>/instances/<id>/convert/ {note?}`, the `plan` scope) queues a `convert` run: the assigner's
 playground mode (`/jira-sdlc:jira-task-assigner`, its note's first line `mode=playground-to-issue`, the rest what the

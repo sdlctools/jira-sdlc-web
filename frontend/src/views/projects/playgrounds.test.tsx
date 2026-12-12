@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { SetupRun } from "../../api/setup";
-import type { Instance, InstanceChanges, InstanceOp, Instances, PlaygroundBrief, Project } from "../../api/types";
+import type { ChatTurn, Instance, InstanceChanges, InstanceOp, Instances, PlaygroundBrief, PlaygroundChat, Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
@@ -21,12 +21,16 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   newPlayground: vi.fn(),
   requestInstanceOp: vi.fn(),
   getActiveIssues: vi.fn(),
+  getPlaygroundChat: vi.fn(),
+  sayToPlayground: vi.fn(),
 }));
 vi.mock("../../api/setup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/setup")>()),
+  getRunStream: vi.fn(),
+  getRun: vi.fn(),
+  cancelRun: vi.fn(),
   getConvertRuns: vi.fn(),
   requestConvertRun: vi.fn(),
-  getRunStream: vi.fn(),
 }));
 vi.mock("../../api/jobs", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api/jobs")>()), listJobsIn: vi.fn() }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
@@ -87,6 +91,24 @@ const brief = (over: Partial<PlaygroundBrief>): PlaygroundBrief => ({
   worktree_path: "/w/worktree-playground-tab-layout", n: 31, state: "running", urls: {}, created: CREATED, last_op: op({}), ...over,
 });
 
+const turn = (over: Partial<ChatTurn>): ChatTurn => ({
+  id: 60, kind: "playground", status: "done", requested_by: "s", note: "Move the tabs to the left.", created: CREATED,
+  started: CREATED, finished: CREATED, session_id: "5e1d", exit_code: 0, outcome: "", marker: "", pr_url: "", cost_usd: 0.4,
+  error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "/w/worktree-playground-tab-layout",
+  instance: 5, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...RUN_DEFAULTS,
+  message: "Move the tabs to the left.", reply: "Moved them; committed **abc123** on playground/tab-layout.", ...over,
+});
+
+const chat = (turns: ChatTurn[], over: Partial<PlaygroundChat> = {}): PlaygroundChat => ({
+  playground: {
+    id: 5, kind: "playground", name: "tab-layout", branch: "playground/tab-layout", issue_key: "", state: "running",
+    urls: { "web app": "http://i31.localhost:2031/" }, worktree_path: "/w/worktree-playground-tab-layout",
+    project: { slug: "cta", name: "Chess trainer" },
+  },
+  session_id: turns.length > 0 ? "5e1d" : null, turns, count: turns.length,
+  live: turns.find((t) => t.status === "queued" || t.status === "running")?.id ?? null, held_by: null, refusal: "", ...over,
+});
+
 const convertRun = (over: Partial<SetupRun> = {}): SetupRun => ({
   id: 40, kind: "convert", status: "done", requested_by: "s", note: "mode=playground-to-issue", created: CREATED,
   started: CREATED, finished: CREATED, session_id: "5e1d", exit_code: 0, outcome: "", marker: "", pr_url: "", cost_usd: 1.5,
@@ -107,6 +129,11 @@ beforeEach(() => {
   vi.mocked(workspace.getInstanceChanges).mockResolvedValue(CHANGES);
   vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
   vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [] });
+  vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([]));
+  vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => ({
+    entries: [{ kind: "text", text: `transcript of turn ${id}` }], offset: 10, status: "done",
+    run: turn({ id }) as SetupRun, asks: [],
+  }));
   vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: null, history: [] });
 });
 
@@ -228,9 +255,97 @@ describe("playgrounds (JSW-122)", () => {
     await screen.findByTestId("active-empty");
     expect(screen.queryByTestId("active-new-playground")).not.toBeInTheDocument();
   });
+
+  describe("its chat (JSW-124)", () => {
+    it("sends the first message, beside the instance's URLs", async () => {
+      vi.mocked(workspace.sayToPlayground).mockResolvedValue(turn({ status: "queued", finished: null, reply: "" }));
+      const user = userEvent.setup();
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      expect(await within(section).findByTestId("playground-chat-empty")).toHaveTextContent("the first one starts the session");
+      expect(screen.getByRole("link", { name: "http://i31.localhost:2031/" })).toBeInTheDocument(); // the stack beside it
+      const send = within(section).getByRole("button", { name: "Send" });
+      expect(send).toBeDisabled();
+      await user.type(within(section).getByRole("textbox", { name: "Message" }), "Move the tabs to the left.");
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({ status: "queued", finished: null, reply: "" })]));
+      await user.click(send);
+      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.");
+      expect(await within(section).findByTestId("playground-chat-turn-60-message")).toHaveTextContent("Move the tabs to the left.");
+      expect(within(section).getByRole("textbox", { name: "Message" })).toHaveValue("");
+      await expectNoAxeViolations(section);
+    });
+
+    it("reads earlier turns as message and reply, follows the latest, and waits for it before the next", async () => {
+      const first = turn({});
+      const live = turn({ id: 61, status: "running", finished: null, reply: "", message: "And make them blue.", revises: 60 });
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([first, live], { refusal: "turn 61 is running: wait for its reply, or stop it" }));
+      vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => ({
+        entries: [{ kind: "text", text: `transcript of turn ${id}` }], offset: 10, status: id === 61 ? "running" : "done",
+        run: (id === 61 ? live : first) as SetupRun, asks: [],
+      }));
+      const user = userEvent.setup();
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      const earlier = await within(section).findByTestId("playground-chat-turn-60");
+      expect(within(earlier).getByTestId("playground-chat-turn-60-reply")).toHaveTextContent("Moved them; committed abc123 on playground/tab-layout.");
+      const latest = within(section).getByTestId("playground-chat-turn-61");
+      expect(latest).toHaveTextContent("And make them blue.");
+      expect(await within(latest).findByText("transcript of turn 61")).toBeInTheDocument();
+      expect(within(latest).getByRole("button", { name: "Stop the turn" })).toBeEnabled();
+      // The next message waits for this turn: the server's reason, and Send off.
+      expect(within(section).getByText("turn 61 is running: wait for its reply, or stop it")).toBeInTheDocument();
+      expect(within(section).getByRole("button", { name: "Send" })).toBeDisabled();
+      // An earlier turn's whole transcript, on request.
+      await user.click(within(earlier).getByRole("button", { name: "Show the whole turn" }));
+      expect(await within(earlier).findByText("transcript of turn 60")).toBeInTheDocument();
+      expect(setupApi.getRunStream).toHaveBeenCalledWith("cta", 60, 0);
+    });
+
+    it("is read only without staff, and for a discarded playground", async () => {
+      signIn(false);
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({})]));
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      expect(await within(section).findByRole("button", { name: "Send" })).toBeDisabled();
+      expect(within(section).getByRole("textbox", { name: "Message" })).toBeDisabled();
+    });
+
+    it("takes no message while Convert to issue holds the worktree, and reads the chat again when it ends", async () => {
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({})], {
+        held_by: 40, refusal: "a playground to issue run is running in this worktree (run 40): wait for it to end" }));
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      expect(await within(section).findByText("a playground to issue run is running in this worktree (run 40): wait for it to end")).toBeInTheDocument();
+      expect(within(section).getByRole("button", { name: "Send" })).toBeDisabled();
+      // Its fallback poll reads the chat again while the convert holds it (no event stream in jsdom): Send comes back.
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({})]));
+      await waitFor(() => expect(within(section).getByText("What to try next. The session keeps what was said before.")).toBeInTheDocument(), { timeout: 8000 });
+    }, 20000);
+
+    it("keeps a discarded playground's chat, with no composer", async () => {
+      vi.mocked(workspace.getInstance).mockResolvedValue(playground({ state: "wiped", retired_at: CREATED, retired_by: "s", urls: {} }));
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({})], { refusal: "this instance was wiped: it is kept read only" }));
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      expect(await within(section).findByTestId("playground-chat-turn-60-message")).toBeInTheDocument();
+      expect(within(section).queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+      expect(section).toHaveTextContent("kept read only");
+    });
+  });
 });
 
 describe("Convert to issue (JSW-123)", () => {
+  // The convert run's own reads answer with that run, as the test's getConvertRuns has it (the chat's mocks, above,
+  // answer every id with a chat turn).
+  beforeEach(() => {
+    const latest = async () => (await setupApi.getConvertRuns("cta", 5)).latest ?? convertRun();
+    vi.mocked(setupApi.getRunStream).mockImplementation(async () => {
+      const run = await latest();
+      return { entries: [], offset: 0, status: run.status, run, asks: [] };
+    });
+    vi.mocked(setupApi.getRun).mockImplementation(async () => ({ report: "", prs: [], usage: {}, asks: [], ...(await latest()) }));
+  });
+
   it("converts from the playground's page: the assigner's playground mode with what was asked", async () => {
     const queued = convertRun({ status: "queued", finished: null, exit_code: null, revisable: false, note: "mode=playground-to-issue\nasked: tabs" });
     vi.mocked(setupApi.requestConvertRun).mockResolvedValue(queued);

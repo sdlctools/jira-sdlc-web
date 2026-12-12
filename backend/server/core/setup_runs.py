@@ -116,11 +116,13 @@ COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", 
 SETUP_KINDS = ("survey", "stack")
 # The kinds that work in the main checkout (pull the base branch, cut worktrees): one at a time per project.
 MAIN_CHECKOUT_KINDS = (*SETUP_KINDS, "assigner")
-# The kinds that work in an issue's worktree, on its branch: one at a time per worktree.
-WORKTREE_KINDS = ("executor", "reviewer", "qa")
-# The kinds that hold a worktree while they run (one at a time in it, no wipe meanwhile): those, and Convert to issue in
-# a playground's (JSW-123, ``core.convert``), which has no issue until it ends.
-HOLDS_WORKTREE = (*WORKTREE_KINDS, "convert")
+# A playground's chat turn (JSW-124, ``core.playground_chat``): no skill, the message is its prompt.
+PLAYGROUND = "playground"
+# The kinds that work in an issue's worktree, on its branch (``queue_executor``'s).
+ISSUE_KINDS = ("executor", "reviewer", "qa")
+# The kinds that hold a worktree while they run (one at a time in it, no wipe meanwhile): those, and in a playground's
+# its chat turns (JSW-124) and Convert to issue (JSW-123, ``core.convert``), which have no issue (a convert's until it ends).
+HOLDS_WORKTREE = (*ISSUE_KINDS, PLAYGROUND, "convert")
 # Of those, the ones whose order decides what an approval covers: a QA run after it (it never pushes) changes nothing.
 CHANGE_KINDS = ("executor", "reviewer")
 # A run's time limit is its project's for its kind, else its default: core.run_limits (JSW-114).
@@ -254,7 +256,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     session's becomes the asking session's (``_owner``)."""
     if kind in JOB_KINDS:
         raise RunRefused("a job's runs are queued by its job (core.jobs), not here")
-    if kind not in COMMANDS:
+    if kind not in COMMANDS and kind != PLAYGROUND:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     if kind == "handover":
         return _queue_handover(project, by=by, lead=lead, checkout=checkout, model=model)
@@ -272,7 +274,15 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     if in_worktree and instance is not None and instance.retired:  # kept read-only (JSW-26)
         raise RunRefused(instance.retired_refusal)
     if in_worktree and (instance is None or not os.path.isdir(instance.worktree_path)):
-        raise RunRefused(f"a {COMMANDS[kind].split(':')[-1]} run needs an issue's worktree, and it is missing")
+        what = "playground chat turn" if kind == PLAYGROUND else f"{COMMANDS[kind].split(':')[-1]} run"
+        raise RunRefused(f"a {what} needs its worktree, and it is missing")
+    # A chat turn (its message, or its usage-limit resume) only in a playground: once Convert made the row an issue's
+    # (JSW-123), its rules would name a branch that is gone, in the issue's worktree (JSW-124).
+    if kind == PLAYGROUND:
+        from .playground_chat import not_a_playground
+
+        if reason := not_a_playground(instance):
+            raise RunRefused(reason)
     if kind == "convert":  # a playground, made and live, with no op under way (a revision's too: JSW-123)
         from .convert import refusal as convert_refusal
 
@@ -321,7 +331,12 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             if reason := paused(instance, review_of=resolution):
                 raise RunRefused(reason)
         if revises is not None:
-            latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
+            if kind == PLAYGROUND:  # the last turn whose session claude made: the one the chat resumes (JSW-124)
+                from .playground_chat import resumable_turn
+
+                latest = resumable_turn(instance)
+            else:
+                latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
             if latest is None or latest.pk != revises.pk:
                 raise RunRefused(f"only the latest {revises.get_kind_display()} run can be revised")
             if latest.reply_closed:  # under the project's lock: a Stop that just closed it wins (JSW-35)
@@ -407,8 +422,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
                    agent=None) -> Run:
     """Run the executor (slice 6a), the reviewer (``kind``, slice 6c) or QA (JSW-51) in ``instance``'s worktree:
     the issue's key comes from its branch. A QA run's note is built (``qa.note_for``), a human's added under it."""
-    if kind not in WORKTREE_KINDS:
-        raise RunRefused(f"kind must be one of {', '.join(WORKTREE_KINDS)}")
+    if kind not in ISSUE_KINDS:
+        raise RunRefused(f"kind must be one of {', '.join(ISSUE_KINDS)}")
     instance_guard.check(instance_guard.instance_refusal(instance))  # before the row's own refusals (JSW-29)
     if instance.retired:
         raise RunRefused(instance.retired_refusal)
@@ -432,6 +447,8 @@ def queue_revision(run: Run, *, by: str, note: str, agent=None) -> Run:
     instance_guard.check(instance_guard.run_refusal(run))  # before the run's own refusals (JSW-29)
     if run.job_id:
         raise RunRefused(f"run {run.pk} is job {run.job_id}'s: a job's runs move with the job (its plan card, Retry)")
+    if run.kind == PLAYGROUND:  # JSW-124: the chat's next message is its follow-up (core.playground_chat.say)
+        raise RunRefused(f"run {run.pk} is a playground's chat turn: send the next message in its chat")
     if run.status not in REVISABLE or not run.session_id:
         raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
     if not (note or "").strip():
@@ -471,6 +488,11 @@ def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent
                          "resumed")
     if run.instance is not None and run.instance.retired:
         raise RunRefused(run.instance.retired_refusal)
+    if run.kind == PLAYGROUND and run.instance is not None:  # before Resume now opens the window (JSW-124)
+        from .playground_chat import not_a_playground
+
+        if reason := not_a_playground(run.instance):
+            raise RunRefused(reason)
     if (held := jobs.queued_resume(run)) is not None:
         if not resume_now:
             raise RunRefused(f"run {run.pk}'s resume (run {held.pk}) is already queued for the reset; --now resumes now")
@@ -546,6 +568,8 @@ def command(run: Run, mcp_config: Path) -> list[str]:
           if run.kind in JOB_KINDS and run.disallowed_tools else []),
         # A QA run: Claude in Chrome (JSW-51), and never an edit.
         *(["--chrome"] if run.kind == "qa" else []),
+        # A playground's chat turn (JSW-124): its rules on every turn, so a resumed or compacted session keeps them.
+        *(["--append-system-prompt", playground_rules(run)] if run.kind == PLAYGROUND else []),
         # A job's run: what its environment and boxes left out, as recorded (JSW-101); one of before, its kind's list.
         "--disallowedTools", *(HANDOVER_DISALLOWED if run.kind == "handover" else
                                list(run.disallowed_tools) if run.kind in JOB_KINDS and run.disallowed_tools else
@@ -561,6 +585,13 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         "--allowedTools", *([e["rule"] for e in tool_rules.passable(run.allowed_tools)]
                             or (list(jobs.AGENT_TOOLS) if run.kind == "agent" else ALLOWED_TOOLS)),  # last
     ]
+
+
+def playground_rules(run: Run) -> str:
+    """A chat turn's standing rules (``core.playground_chat.RULES``): the playground's branch and where it runs."""
+    from .playground_chat import rules
+
+    return rules(run)
 
 
 def write_mcp_config(path: Path, run: Run, token: str) -> None:
@@ -581,7 +612,7 @@ def prompt(run: Run) -> str:
             return RESUME_PROMPT.format(note=run.note)
         if run.lost_resume:  # JSW-62: a job's run the app lost, resumed once
             return jobs.LOST_PROMPT.format(note=run.note)
-    if run.kind == "manager":  # its note is the whole prompt (core.jobs.manager_note)
+    if run.kind in ("manager", PLAYGROUND):  # its note is the whole prompt (core.jobs.manager_note; a chat's message)
         return run.note.rstrip() + "\n"
     if run.kind == "agent":
         return jobs.agent_prompt(run)
@@ -769,7 +800,7 @@ def report_rank(run: Run, text: str) -> int:
         from .convert import convert_marker
 
         return 2 if convert_marker(text)[0] else 0
-    if run.kind == "handover" or run.kind in JOB_KINDS:
+    if run.kind in ("handover", PLAYGROUND) or run.kind in JOB_KINDS:
         return 0
     return 2 if marker_of(text)[0] else 0
 
@@ -827,7 +858,7 @@ def _fail(run: Run, why: str) -> dict:
         run.finished = timezone.now()
         run.save(update_fields=["status", "error", "finished"])
         emit(event(run, "finished"), run, {"status": run.status, "error": run.error})
-    if run.kind in WORKTREE_KINDS:  # a resolver or a resolution review that broke fails its resolution (JSW-33)
+    if run.kind in ISSUE_KINDS:  # a resolver or a resolution review that broke fails its resolution (JSW-33)
         from .resolutions import run_ended
 
         run_ended(run)
@@ -944,7 +975,8 @@ def _run_claimed(run: Run, token: str) -> dict:
 
         marker, pr_url, brief = "", "", late_text(text)
         outcome = "brief_too_long" if over_budget(brief) else "written" if brief else "not_written"
-    elif run.kind in JOB_KINDS:  # a job's (JSW-62): its final text is its output, read by the job's manager
+    elif run.kind in JOB_KINDS or run.kind == PLAYGROUND:
+        # Its final text is its output (a job's, JSW-62, read by its manager) or its reply (a chat turn's, JSW-124).
         marker, outcome, pr_url = "", "", ""
     elif run.kind == "assigner":
         # Its report's first line is the marker; of the issues it names, after_run keeps the ones it made.
@@ -998,7 +1030,7 @@ def _run_claimed(run: Run, token: str) -> dict:
             emit(event(run, "limit_stopped"), run, {
                 "key": run.issue_key, "window": run.limit_window,
                 "resets_at": run.limit_resets_at.isoformat() if run.limit_resets_at else None})
-    if run.kind in (*WORKTREE_KINDS, "assigner", "convert"):
+    if run.kind in (*ISSUE_KINDS, "assigner", "convert"):  # never a chat turn (JSW-124): it has no issue to move on
         after_run(run)
     elif run.job_id:  # the job moves on (JSW-62)
         jobs.run_ended(run)
@@ -1115,7 +1147,7 @@ def after_run(run: Run) -> None:
         from .qa import executor_ended  # its report's QA plan queues the QA run (JSW-51)
 
         _best_effort(run, "qa.executor_ended", executor_ended, run)
-    if run.kind in WORKTREE_KINDS:  # a resolver's or a resolution review's end moves its resolution (JSW-33)
+    if run.kind in ISSUE_KINDS:  # a resolver's or a resolution review's end moves its resolution (JSW-33)
         from .resolutions import run_ended
 
         _best_effort(run, "resolutions.run_ended", run_ended, run)

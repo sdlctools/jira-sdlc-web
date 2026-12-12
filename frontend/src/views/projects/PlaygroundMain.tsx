@@ -22,13 +22,16 @@ import InstanceStack from "./InstanceStack";
 import { INSTANCE_FAMILIES, isKept, opLive, STATE_BADGE, type When } from "./instanceState";
 import PlaygroundAge from "./PlaygroundAge";
 import PlaygroundChanges from "./PlaygroundChanges";
+import PlaygroundChat from "./PlaygroundChat";
 
 /**
  * `/projects/:slug/playgrounds/:instanceId` — **a playground's page** (JSW-122): a worktree with no issue yet. Its stack
- * (state, URLs, Start, Stop and Discard, which asks first and names what goes) and its changes per repo
- * (`repos.sh diff`), and Convert to issue (JSW-123: the assigner's playground mode in its worktree; its chat, JSW-124,
- * comes here too). Read again on its project's instance events; polled, while the stream is down, as long as an op of
- * it runs. A discarded one is kept, read only. Once converted, its row is the issue's: the page opens the issue view.
+ * (state, URLs, Start, Stop and Discard, which asks first and names what goes), its changes per repo (`repos.sh diff`),
+ * its chat (JSW-124): a Claude session in its worktree, a turn per message, beside the stack so its URLs stay in view,
+ * and Convert to issue (JSW-123: the assigner's playground mode in its worktree; the chat takes no message while it
+ * runs). Read again on its project's instance events; polled, while the stream is down, as long as an op of it runs. A
+ * discarded one is kept, read only (its chat too). Once converted, its row is the issue's: the page opens the issue
+ * view, whose Stack tab keeps the chat, read only.
  */
 export default function PlaygroundMain() {
   const { t, i18n } = useTranslation();
@@ -37,6 +40,8 @@ export default function PlaygroundMain() {
   const staff = useIsStaff();
   const [row, setRow] = useState<{ id: number; data: Instance } | null>(null);
   const [error, setError] = useState<unknown>(undefined);
+  // Each chat turn that ends may have committed: the changes are read again (their key).
+  const [turnsEnded, setTurnsEnded] = useState(0);
   const instance = row?.id === id ? row.data : null;
   // Its convert runs' latest (JSW-123), read once per playground: the panel follows it from there.
   const [converts, setConverts] = useState<{ id: number; latest: SetupRun | null } | null>(null);
@@ -77,13 +82,8 @@ export default function PlaygroundMain() {
     </Stack>
   );
 
-  return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }} data-testid="playground">
-      <ScreenHeader
-        title={name}
-        subtitle={subtitle}
-        actions={<StateBadge state={making ? "running" : STATE_BADGE[instance.state]} label={making ? t("playgrounds.making") : t(`instances.state.${instance.state}`)} testId="playground-state" />}
-      />
+  const side = (
+    <>
       {kept ? (
         <InlineAlert severity="info" testId="playground-kept">
           {t(instance.state === "wiped" ? "playgrounds.page.discarded" : "playgrounds.page.gone", { when: instance.retired_at === null ? "" : when(instance.retired_at) })}
@@ -111,11 +111,29 @@ export default function PlaygroundMain() {
         </Box>
       )}
       {!kept && (made ? (
-        // Read again after each op of it ends (its key): a make, a start or a stop may change what it holds.
-        <PlaygroundChanges key={`${instance.last_op?.id ?? 0}:${instance.last_op?.status ?? ""}`} slug={slug} instanceId={instance.id} testId="playground-changes" />
+        // Read again after each op of it ends, and each chat turn (its key): either may change what it holds.
+        <PlaygroundChanges key={`${instance.last_op?.id ?? 0}:${instance.last_op?.status ?? ""}:${turnsEnded}`} slug={slug} instanceId={instance.id} testId="playground-changes" />
       ) : (
         <InlineAlert severity="info" testId="playground-not-made">{t("playgrounds.page.notMade")}</InlineAlert>
       ))}
+    </>
+  );
+  // The chat once there is a worktree to talk in, or what a kept one said.
+  const chatShown = made || kept;
+
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }} data-testid="playground">
+      <ScreenHeader
+        title={name}
+        subtitle={subtitle}
+        actions={<StateBadge state={making ? "running" : STATE_BADGE[instance.state]} label={making ? t("playgrounds.making") : t(`instances.state.${instance.state}`)} testId="playground-state" />}
+      />
+      {chatShown ? (
+        <Box sx={{ display: "grid", gap: 3, alignItems: "start", gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "minmax(0, 3fr) minmax(0, 2fr)" } }}>
+          <PlaygroundChat slug={slug} instanceId={instance.id} staff={staff} readOnly={kept} onTurnEnded={() => setTurnsEnded((n) => n + 1)} testId="playground-chat" />
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>{side}</Box>
+        </Box>
+      ) : side}
     </Box>
   );
 }

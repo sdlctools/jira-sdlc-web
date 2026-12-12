@@ -307,7 +307,7 @@ def refusal(instance: Instance) -> str:
     its PRs may merge (an approval covering each head, CI, a conflict, a story's QA hold) is ``repos.sh merge``'s,
     which reads it in full when the landing runs and refuses with its reason; the app keeps no copy of those rules."""
     from .machine import answer_of
-    from .setup_runs import WORKTREE_KINDS
+    from .setup_runs import HOLDS_WORKTREE
 
     if instance.retired:  # first: nothing below reads a kept row's (missing) worktree (JSW-26)
         return instance.retired_refusal
@@ -317,7 +317,7 @@ def refusal(instance: Instance) -> str:
         return "this worktree isn't on an issue branch"
     if instance.state == "stale" or not os.path.isdir(instance.worktree_path):
         return "its worktree is gone"
-    busy = instance.project.runs.filter(status__in=LIVE, kind__in=WORKTREE_KINDS,
+    busy = instance.project.runs.filter(status__in=LIVE, kind__in=HOLDS_WORKTREE,
                                         checkout_path=instance.worktree_path).first()
     if busy is not None:
         return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
