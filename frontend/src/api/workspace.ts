@@ -21,6 +21,8 @@ import type {
   MergeScreen,
   Overview,
   Page,
+  PlaygroundChat,
+  ChatTurn,
   Project,
   WorkspaceResources,
   Worktree,
@@ -71,6 +73,18 @@ export const newPlayground = (slug: string, name: string) =>
 /** What an instance's worktree changed, per repo (`repos.sh diff`, read now; JSW-122). */
 export const getInstanceChanges = (slug: string, instanceId: number) =>
   apiRequest<InstanceChanges>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/changes/`);
+
+/** A playground's chat (JSW-124): its turns, oldest first, and why no message can be sent now. */
+export const getPlaygroundChat = (instanceId: number) => apiRequest<PlaygroundChat>(`/playgrounds/${instanceId}/chat/`);
+
+/** Send a playground's session a message (the run scope, JSW-124): the next turn, queued in its worktree; a 409 says
+ * why not now (a turn under way, a converted or discarded playground). */
+export const sayToPlayground = (instanceId: number, message: string) =>
+  apiRequest<ChatTurn>(`/playgrounds/${instanceId}/chat/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
+  });
 
 /** An op's log as the server keeps it (scrubbed; its last 64 KiB). */
 export const getInstanceOpLog = (slug: string, instanceId: number, opId: number) =>

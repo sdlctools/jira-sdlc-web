@@ -25,6 +25,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   requestInstanceOp: vi.fn(),
   getMergeCheck: vi.fn(),
   requestResolution: vi.fn(),
+  getPlaygroundChat: vi.fn(),
 }));
 vi.mock("../../api/grants", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/grants")>()),
@@ -564,6 +565,33 @@ describe("the issue view", () => {
     await userEvent.click(await screen.findByRole("option", { name: /\/w\/old-JSW-20/ }));
     expect(workspace.getIssueWork).toHaveBeenLastCalledWith("JSW-20", 2);
     expect(await within(stack).findByTestId("issue-stack-instance-explain")).toHaveTextContent("claimed by a worktree that is gone");
+  });
+
+  it("keeps a converted playground's chat on its Stack tab, read only (JSW-124)", async () => {
+    setUp(true, { ...LIVE, instances: [instance({ chat_turns: 1 }), LIVE.instances[1]] });
+    const reply = run({ id: 60, kind: "playground", issue_key: "", note: "Move the tabs.", instance: 4 });
+    vi.mocked(workspace.getPlaygroundChat).mockResolvedValue({
+      playground: { id: 4, kind: "issue", name: "feature/JSW-20-profiles", branch: "feature/JSW-20-profiles", issue_key: "JSW-20",
+        state: "running", urls: {}, worktree_path: "/w/worktree-JSW-20", project: { slug: "jsw", name: "JSW" } },
+      session_id: "5e1d", count: 1, live: null,
+      refusal: "this playground was converted to an issue: its chat is kept, read only, and its work is the issue's now",
+      turns: [{ ...reply, message: "Move the tabs.", reply: "Moved them." }],
+    });
+    renderApp("/issues/JSW-20/stack");
+    const section = await screen.findByRole("region", { name: "Chat" });
+    expect(workspace.getPlaygroundChat).toHaveBeenCalledWith(4);
+    expect(await within(section).findByTestId("issue-stack-chat-turn-60-message")).toHaveTextContent("Move the tabs.");
+    expect(section).toHaveTextContent("kept read only");
+    expect(within(section).queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    await expectNoAxeViolations(section);
+  });
+
+  it("shows no chat on an issue's Stack tab when its instance never was a playground", async () => {
+    setUp(true, LIVE);
+    renderApp("/issues/JSW-20/stack");
+    await screen.findByTestId("issue-stack-instance-explain");
+    expect(screen.queryByRole("region", { name: "Chat" })).not.toBeInTheDocument();
+    expect(workspace.getPlaygroundChat).not.toHaveBeenCalled();
   });
 
   it("shows a wiped instance's record on its Stack tab, and acts through none (JSW-26)", async () => {

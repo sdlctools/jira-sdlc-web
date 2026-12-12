@@ -89,6 +89,9 @@ export type Instance = {
   job?: { id: number; title: string; state: string } | null;
   /** A playground (JSW-122): its name, and whether its make has said where its worktree is; null for any other row. */
   playground?: PlaygroundInfo | null;
+  /** How many turns its playground chat has (JSW-124): a converted playground's issue view shows the chat when it has
+   * any. Absent from a server before it. */
+  chat_turns?: number;
   worktree_path: string;
   branch: string;
   issue_key: string;
@@ -840,4 +843,29 @@ export type Overview = {
   tokens_by_day: { days: string[]; series: Series[] };
   issues_by_project: Breakdown;
   issues_by_status: Breakdown;
+};
+
+/** A playground chat's turn (JSW-124): its run (kind `playground`), with the message it was sent and its reply (the
+ * turn's final text, "" until it ends). */
+export type ChatTurn = SetupRun & { message: string; reply: string };
+
+/** A playground's chat (JSW-124, `GET playgrounds/<id>/chat/`): its turns, oldest first, the session they share, the
+ * live one, and why no message can be sent now ("" = one can). Kept, read only, after Convert to issue. */
+export type PlaygroundChat = {
+  playground: {
+    id: number;
+    kind: "issue" | "playground" | "job";
+    name: string;
+    branch: string;
+    issue_key: string;
+    state: InstanceState;
+    urls: Record<string, string>;
+    worktree_path: string;
+    project: { slug: string; name: string };
+  };
+  session_id: string | null;
+  turns: ChatTurn[];
+  count: number;
+  live: number | null;
+  refusal: string;
 };
