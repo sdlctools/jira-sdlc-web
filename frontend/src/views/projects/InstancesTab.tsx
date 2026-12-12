@@ -5,6 +5,7 @@ import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import AddRoundedIcon from "@mui/icons-material/AddRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 
 import { refusalText } from "../../api/client";
@@ -23,6 +24,9 @@ import InstanceStack from "./InstanceStack";
 import { INSTANCE_FAMILIES, isKept, opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
 import KeptInstance from "./KeptInstance";
 import MergePanel, { LandingLine } from "./MergePanel";
+import NewPlaygroundDialog from "./NewPlaygroundDialog";
+import PlaygroundAge from "./PlaygroundAge";
+import { playgroundPath } from "./playgroundFormat";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import { LANDING_BADGE, landingLive, landingPending } from "./landingState";
 import QaRunPanel from "./QaRunPanel";
@@ -54,6 +58,7 @@ export default function InstancesTab({ slug }: { slug: string }) {
   const data = latest?.slug === slug ? latest.data : (loaded.data ?? null);
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
   const refreshing = data?.refreshing ?? false;
   const live =
     refreshing ||
@@ -91,11 +96,17 @@ export default function InstancesTab({ slug }: { slug: string }) {
         {refreshing && <StateBadge state="running" label={t("instances.refreshing")} testId="instances-refreshing" />}
         <Box sx={{ flexGrow: 1 }} />
         {staff && (
+          <Button variant="outlined" startIcon={<AddRoundedIcon />} onClick={() => setNewOpen(true)} data-testid="instances-new-playground">
+            {t("playgrounds.new")}
+          </Button>
+        )}
+        {staff && (
           <Button variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={() => void refresh()} disabled={busy || refreshing} data-testid="instances-refresh">
             {t("instances.refresh")}
           </Button>
         )}
       </Stack>
+      {newOpen && <NewPlaygroundDialog open onClose={() => setNewOpen(false)} slug={slug} testId="instances-new-playground-dialog" />}
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t("instances.intro")}</Typography>
       <Typography variant="caption" component="p" sx={{ color: "text.secondary", mb: 2 }} data-testid="instances-read">
         {data.synced_at === null ? t("instances.neverRead") : t("instances.read", { when: when(data.synced_at) })}
@@ -228,7 +239,8 @@ type RowProps = { slug: string; instance: Instance; staff: boolean; reviewable: 
 function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: RowProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const testId = `instance-${instance.issue_key || instance.id}`;
+  const playground = instance.kind === "playground" ? (instance.playground ?? null) : null;
+  const testId = playground !== null ? `playground-${playground.name}` : `instance-${instance.issue_key || instance.id}`;
   const op = instance.last_op;
   const running = opLive(op);
   const qa = instance.last_qa ?? null;
@@ -236,7 +248,7 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
   return (
     <ExpandableRow
       badge={instance.n ?? "?"}
-      title={<span dir="ltr">{instance.issue_key || instance.worktree_path}</span>}
+      title={<span dir="ltr">{playground?.name ?? (instance.issue_key || instance.worktree_path)}</span>}
       meta={
         <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
           <StateBadge state={STATE_BADGE[instance.state]} label={t(`instances.state.${instance.state}`)} size="small" testId={`${testId}-state`} />
@@ -286,7 +298,8 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
       }
       preview={
         <>
-          {instance.n === null && instance.state === "absent" && <>{t("instances.noInstance")} · </>}
+          {playground !== null && <><PlaygroundAge created={instance.created} testId={`${testId}-age`} /> · </>}
+          {instance.n === null && instance.state === "absent" && <>{playground !== null && !playground.made ? t("playgrounds.notMade") : t("instances.noInstance")} · </>}
           <span dir="ltr">{instance.branch || instance.worktree_path}</span>
         </>
       }
@@ -302,7 +315,15 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
         when={when}
         onChanged={onChanged}
         afterExplain={reviewable && open && <IssueReviewLine slug={slug} issueKey={instance.issue_key} when={when} testId={`${testId}-issue-review`} />}
-        beforeReport={instance.kind === "job" ? (
+        beforeReport={playground !== null ? (
+          // JSW-122: a playground has no issue yet: no skill runs in it and nothing lands; its page has its changes.
+          <Stack sx={{ gap: 0.5 }} data-testid={`${testId}-playground`}>
+            <Typography variant="body2">{t("playgrounds.row")}</Typography>
+            <Box component={RouterLink} to={playgroundPath(slug, instance.id)} sx={{ color: "primary.main" }} data-testid={`${testId}-link`}>
+              {t("playgrounds.open")}
+            </Box>
+          </Stack>
+        ) : instance.kind === "job" ? (
           // JSW-101: a job's environment runs no issue's skill and lands nothing: its job's page is where it is used.
           <Typography variant="body2" data-testid={`${testId}-job`}>
             {instance.job ? (
