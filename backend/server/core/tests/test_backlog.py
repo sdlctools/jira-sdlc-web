@@ -448,11 +448,12 @@ def test_plan_while_another_main_checkout_run_is_live_says_so_and_stays_a_draft(
     req.refresh_from_db()
     assert (req.status, req.run_id) == ("draft", None)
     assert types(req) == ["backlog_request.made"]
-    # An instance never runs the assigner (JSW-29): said, and the draft stays.
+    # An instance never runs the assigner (JSW-126): said, and the draft stays.
     Run.objects.update(status="done")
     monkeypatch.setattr("core.instance_guard.instance", lambda: 7)
     r = staff.post(f"{REQUESTS}{req.pk}/plan/", {}, format="json")
-    assert r.status_code == 403 and r.json()["error"].startswith("instance 7 doesn't run the assigner")
+    assert r.status_code == 403 and r.json()["error"].startswith("instance 7 on ")  # JSW-126: the station named
+    assert "doesn't start an assigner run" in r.json()["error"]
     assert BacklogRequest.objects.get(pk=req.pk).status == "draft"
 
 

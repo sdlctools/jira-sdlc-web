@@ -258,15 +258,13 @@ def test_the_sync_keeps_a_playgrounds_state_and_marks_it_gone(pg, home):  # noqa
 
 
 @pytest.mark.django_db
-def test_an_instance_makes_no_playground_even_in_its_own_checkout(pg, staff, settings, monkeypatch):  # noqa: F811
-    """A playground's make claims an N of its own, and an instance acts on its own N only (JSW-29): refused, plainly."""
-    from core import instance_guard
-
-    settings.JSW_INSTANCE = "92"
-    monkeypatch.setattr(instance_guard, "project_refusal", lambda project: "")  # as if the project were its own
+def test_an_instance_makes_no_playground_even_in_its_own_checkout(pg, staff, settings):  # noqa: F811
+    """A playground's make cuts a worktree of the project's checkout and claims an N of its own: an instance never
+    writes to the real world (JSW-126), its own checkout's project included. Refused, plainly."""
+    settings.JSW_INSTANCE, settings.JSW_STATION_NAME = "92", "pc1"
     r = staff.post("/api/v1/projects/demo/playgrounds/", {"name": "tab-layout"}, format="json")
     assert r.status_code == 403 and r.json()["reason"] == "instance"
-    assert r.json()["error"].startswith("instance 92 makes no playground")
+    assert r.json()["error"].startswith("instance 92 on pc1") and "doesn't make a playground" in r.json()["error"]
     assert not Instance.objects.filter(kind="playground").exists()
 
 
