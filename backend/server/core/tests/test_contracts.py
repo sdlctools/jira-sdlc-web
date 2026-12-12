@@ -189,6 +189,8 @@ PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "membe
               "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {}),
               # item 410: the project's ./stack clone makes it; failed after its worktree, or refused (its reason relayed)
               "clone-failed": (3, {"bootstrap": "skipped", "instance": "130", "urls": "-"}), "clone-refused": (1, {}),
+              # JSW-129: jira-sdlc's own part failing after a clone that worked: made, not ready, never "nothing made"
+              "after-clone-failed": (3, {"bootstrap": "skipped", "instance": "131", "members": "app server", "urls": "-"}),
               "old-stack": (1, {})}  # a ./stack under an older contract: refused (item 410)
 # repos.sh diff: each block's repo and changed=, in order ("error" for a block that couldn't be read)
 DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
