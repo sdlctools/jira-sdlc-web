@@ -68,6 +68,9 @@ def new(project: Project, name, *, by: str) -> Instance:
     from .instance_ops import OpRefused, queue_op
 
     instance_guard.check(instance_guard.project_refusal(project))  # a worktree of the project's checkout (JSW-29)
+    if (n := instance_guard.instance()) is not None:  # its make would claim an N of its own: never this instance's
+        instance_guard.check(f"instance {n} makes no playground: a playground's instance is another N, and an instance "
+                             f"acts on its own N only (JSW-29); make it from the main app")
     if reason := name_refusal(name):
         raise PlaygroundRefused(reason)
     if not os.path.isdir(project.repo_path):

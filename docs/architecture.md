@@ -133,7 +133,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
-| `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32; its base rows' `sensitive` column names the conflicted files a human resolves, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44); its issue's phase, merged state and pause are the machine's (`MachineAnswer`), never kept here (JSW-93 deleted the `gate_*` copy of `repos.sh gate`'s answer) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
+| `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground`, a worktree with no issue, JSW-122), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32; its base rows' `sensitive` column names the conflicted files a human resolves, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44); its issue's phase, merged state and pause are the machine's (`MachineAnswer`), never kept here (JSW-93 deleted the `gate_*` copy of `repos.sh gate`'s answer) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51); a job's run (JSW-62, kinds `manager` / `agent`): `job`, `job_node` (a manager's step, an agent's node), `role` (the seat it took), `job_token_hash` (a manager's `JSW_TOKEN`), `lost_resume`, `disallowed_tools` (JSW-101: what its environment left out) | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile` | `name`, `model`, `effort`, `note`, `retired` | workspace-level worker profiles (JSW-20, §6 *Profiles*) |
@@ -770,8 +770,8 @@ epic at most (a link elsewhere moves it); a ref may be on several (`core/epics.p
 
 ## 7. Instances
 
-Every place a run happens is an instance: a playground (`./stack clone
-<name>`, no issue) or an issue worktree (made by the assigner). Projects
+Every place a run happens is an instance: a playground (no issue yet) or an issue worktree (made by the assigner).
+Projects
 follow **stack contract v1** (`bootstrap`, `start`, `stop`, `teardown`,
 `status`, each `--instance N`; URLs as JSON on the last line). A project
 without services falls back to `.jst/bootstrap.sh` / `.jst/teardown.sh`.
@@ -807,9 +807,25 @@ stay allowed (`ALLOWED` in `core/tests/test_instance_guard.py`, where a write ro
 refused on another worktree fails the suite); the UI shows the other rows' actions disabled with a hint (`read_only` on a row, `instance` on the
 session).
 
-**Promote to issue**: a playground's button runs the assigner's retroactive
-mode (JST-330) in it; when it ends, the instance gets its `issue_key`, branch
-and PRs, and joins the flow board.
+**Playgrounds** (JSW-122, `core/playgrounds.py`; the story JSW-119): live work first, an issue after. **New
+playground** (a project's Instances tab, `/active`; `POST projects/<slug>/playgrounds/ {name}`, the `command` scope)
+makes an `Instance` of kind `playground` (a name, its branch `playground/<name>`, no `issue_key`) and queues its
+`make` op: the plugin's `repos.sh playground <name>` in the main checkout (the worktree, `playground/<name>` in the
+root and every member, nothing pushed, its instance claimed and the project's bootstrap run: contract
+`repos-playground`), then `./stack start --instance N`. The row's path is pending until the make reads where the
+plugin put it (`WORKTREES_DIR` is in the project's `.local.env`, which the app never reads). Start and Stop are any
+instance's; **Discard** is its Wipe, with its own gate: no `repos.sh remove-check`, which refuses a playground always
+(nothing of it is pushed), but `confirm: true` on the op's request, once the UI has shown what goes
+(`GET …/instances/<id>/changes/`: `repos.sh diff`, contract `repos-diff`, its commits per repo); it stops every service,
+tears down, releases, removes the worktree (the members' git dirs, and with them their playground commits, go with
+it: the plugin's finding) and deletes `playground/<name>` in the main checkout. Its page
+(`/projects/<slug>/playgrounds/<id>`) shows its stack and its changes per repo; `/active` lists every project's. The instances sync
+reads a made playground's state by its own path (`gone` once its worktree is). Nothing of the issue flow touches it:
+the machine, the conflicts, the landing and the merge check go by `issue_key` (or `kind="issue"`), and no issue's skill
+runs in it.
+
+**Convert to issue** (JSW-123): a playground's button runs the assigner's retroactive mode in it (`repos.sh to-issue`
+renames its branches); when it ends, the instance gets its `issue_key`, branch and PRs, and joins the flow board.
 
 ## 8. Onboarding (replaces running `jst-install` by hand)
 

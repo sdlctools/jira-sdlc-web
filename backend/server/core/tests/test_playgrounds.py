@@ -255,3 +255,16 @@ def test_the_sync_keeps_a_playgrounds_state_and_marks_it_gone(pg, home):  # noqa
     with pytest.raises(OpRefused, match="kept read-only"):
         queue_op(row, "start", by="s")
     assert timezone.now() >= row.retired_at
+
+
+@pytest.mark.django_db
+def test_an_instance_makes_no_playground_even_in_its_own_checkout(pg, staff, settings, monkeypatch):  # noqa: F811
+    """A playground's make claims an N of its own, and an instance acts on its own N only (JSW-29): refused, plainly."""
+    from core import instance_guard
+
+    settings.JSW_INSTANCE = "92"
+    monkeypatch.setattr(instance_guard, "project_refusal", lambda project: "")  # as if the project were its own
+    r = staff.post("/api/v1/projects/demo/playgrounds/", {"name": "tab-layout"}, format="json")
+    assert r.status_code == 403 and r.json()["reason"] == "instance"
+    assert r.json()["error"].startswith("instance 92 makes no playground")
+    assert not Instance.objects.filter(kind="playground").exists()
