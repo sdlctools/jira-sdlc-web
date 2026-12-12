@@ -9,7 +9,7 @@ the plugin and the project's own stack, never decided here:
 | ``n`` | ``instance.sh lookup --checkout <worktree>``: the N the worktree claimed (the executor's or a start's ``assign``), none before that; never the key's hash, which two keys can share (JSW-31) |
 | ``owner``, ``home`` | ``instance.sh owner <N>`` |
 | stale claims | ``instance.sh list``, in the main checkout: an owner that no longer exists |
-| ``state`` | the exit code of ``./stack status --instance N`` in the worktree (stack contract v1: 0 only when every service answers), then whether the instance home holds more than logs |
+| ``state`` | the exit code of ``./stack status --instance N`` in the worktree (stack contract 2: 0 only when every service answers), then whether the instance home holds more than logs |
 
 ``instance.sh`` reads the worktree's ``stack.d/resources.conf``, else the main checkout's, so a
 worktree whose branch predates the stack still gets its claim read (and the state ``no_stack``). A worktree with no
@@ -426,7 +426,7 @@ def adopt_playgrounds(project: Project) -> int:
              and not name_refusal(wt.branch.removeprefix("playground/")) and os.path.isdir(wt.path)]
     if not found:
         return 0
-    made = 0
+    made = []
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()  # New playground's lock: one row per name
         live = Instance.objects.filter(project=project).exclude(state__in=Instance.RETIRED)
@@ -439,9 +439,11 @@ def adopt_playgrounds(project: Project) -> int:
                                           worktree_path=path, checked_at=timezone.now())
             paths.add(os.path.realpath(path))
             branches.add(branch)
+            made.append((row, branch, path))
+        # The events last in the transaction, after every write (AGENTS.md), as sync_instances emits its own.
+        for row, branch, path in made:
             emit("instance.adopted", row, {"branch": branch, "path": path})
-            made += 1
-    return made
+    return len(made)
 
 
 def request_refresh(project: Project, *, by: str) -> bool:
