@@ -1548,7 +1548,7 @@ const en = {
       older_one: "{{count}} earlier turn isn't shown.",
       older_other: "{{count}} earlier turns aren't shown.",
       turns: "The chat's turns",
-      from: "{{who}}, {{when}}",
+      from: "Sent by {{who}}, {{when}}",
       someone: "Someone",
       message: "Message",
       messageHelp: "What to try next. The session keeps what was said before.",

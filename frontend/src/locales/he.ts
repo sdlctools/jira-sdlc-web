@@ -919,7 +919,7 @@ const he: typeof en = {
     error: "לא ניתן היה לקרוא את מגבלות הזמן.",
     kinds: {
       survey: "סקירה", stack: "Stack", executor: "מבצע", assigner: "מקצה", reviewer: "סוקר", qa: "QA",
-      handover: "העברה", manager: "מנהל משימה", agent: "סוכן משימה", playground: "תור בשיחת ארגז חול",
+      handover: "העברה", manager: "מנהל משימה", agent: "סוכן משימה", playground: "תור בשיחת מגרש משחקים",
     },
     usesDefault: "ברירת מחדל: {{min}} דק׳",
     overrides: "{{min}} דק׳ (ברירת מחדל {{default}}), נקבע על ידי {{by}}, {{when}}",
@@ -1537,7 +1537,7 @@ const he: typeof en = {
       older_one: "תור מוקדם אחד לא מוצג.",
       older_other: "{{count}} תורות מוקדמים לא מוצגים.",
       turns: "התורות בשיחה",
-      from: "{{who}}, {{when}}",
+      from: "נשלח על ידי {{who}}, {{when}}",
       someone: "מישהו",
       message: "הודעה",
       messageHelp: "מה לנסות עכשיו. הסשן זוכר את מה שנאמר קודם.",

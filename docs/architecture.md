@@ -830,6 +830,21 @@ live playground's (or job's) row holds. Nothing of the issue flow touches it:
 the machine, the conflicts, the landing and the merge check go by `issue_key` (or `kind="issue"`), and no issue's skill
 runs in it.
 
+**Its chat** (JSW-124, `core/playground_chat.py`): the playground's live session, beside its stack on its page, so its
+URLs stay in view. Each message is a **turn**: a `Run` of kind `playground` in its worktree (`instance`), no skill, the
+message as its prompt. The first turn starts a Claude session; each later one resumes it (`revises` the last turn that
+had a session, `--resume` its id), so the turns are one conversation. A turn holds the worktree as an executor run does
+(`setup_runs.WORKTREE_KINDS`: one at a time, and a Discard waits for it), runs with the executor's profile, and gets its
+rules as `--append-system-prompt` on every turn (a resumed or compacted session keeps them): work in the worktree,
+**commit every change on `playground/<name>`** in the repo it is in, never push, open a PR or make an issue, ask when
+unclear. So the playground's history is its branch's, which `repos.sh diff` shows and Convert renames. Its asks and
+permissions are cards like any run's; Stop and the usage-limit resume are any run's too; a revision isn't (the next
+message is the follow-up). `GET playgrounds/<id>/chat/` reads it (each turn its run with its `message` and `reply`, the
+turn's final text) and `POST` sends a message (the `run` scope: a session with a lane is refused, a playground is on no
+issue; 409 while a turn is under way): the lead's `jsw playground say|chat`. After Convert to issue the row is an issue's
+at the same path, and its turns stay its own (by `instance`): the issue view's Stack tab shows the chat, read only
+(`chat_turns` on the instance), and no new turn is taken.
+
 **Convert to issue** (JSW-123): a playground's button runs the assigner's retroactive mode in it (`repos.sh to-issue`
 renames its branches); when it ends, the instance gets its `issue_key`, branch and PRs, and joins the flow board.
 
