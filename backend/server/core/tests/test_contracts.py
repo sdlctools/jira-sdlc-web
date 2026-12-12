@@ -207,7 +207,7 @@ EXPECTED = {
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -879,6 +879,54 @@ def test_jsw_api_landing(tmp_path, monkeypatch):
         for key in reads.removeprefix("reads ").split():
             assert at(answer, key) is not None or key == ".error", (url, key, answer)
         assert row.pk in (answer.get("id"), at(answer, ".landings[0].id") if "landings" in answer else None), url
+
+
+@pytest.mark.django_db
+def test_jsw_api_playground(tmp_path, settings, monkeypatch):
+    """JSW-124: what ``playground say`` posts and prints, and what ``playground chat`` and ``list`` read, as the app
+    answers them: a lead's message queued as the next turn, the chat read back, the playground among /active's."""
+    from core import playground_chat
+    from core.models import Instance, Project
+    from core.tests.test_agents import client, lead_for
+
+    lines = [line for line in cases("jsw-api")["playground"].stdout.splitlines() if line]
+    repo = tmp_path / "app"
+    repo.mkdir()
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    project = Project.objects.create(slug="app", name="App", repo_path=str(repo), jira_key="APP")
+    row = Instance.objects.create(project=project, kind="playground", branch="playground/tab-layout",
+                                  worktree_path=str(wt), n=7, state="running", checked_at=timezone.now())
+    api, _ = lead_for()
+
+    def at(doc, path):  # jq's .a.b and .a[].b (a list's first item)
+        for key in path.lstrip(".").split("."):
+            key, _, index = key.partition("[")
+            doc = doc[key]
+            if index:
+                doc = doc[0]
+        return doc
+
+    answers = {}
+    method = url = ""
+    for line in lines:
+        word, _, rest = line.partition(" ")
+        if word in ("GET", "POST"):
+            method, url = word, rest.replace("<id>", str(row.pk))
+            sent = {}
+        elif word == "sends":
+            sent = {key.lstrip("."): "Move the tabs to the left." for key in rest.split()}
+        elif word == "reads":
+            response = api.post(url, sent, format="json") if method == "POST" else api.get(url)
+            assert response.status_code in (200, 201), (url, response.json())
+            answers[(method, url)] = answer = response.json()
+            for key in rest.split():
+                at(answer, key)  # a key the app doesn't answer raises here
+    posted = answers[("POST", f"/api/v1/playgrounds/{row.pk}/chat/")]
+    assert posted["status"] == "queued" and posted["id"] == playground_chat.turns(row).get().pk
+    chat = answers[("GET", f"/api/v1/playgrounds/{row.pk}/chat/")]
+    assert chat["turns"][0]["message"] == "Move the tabs to the left." and chat["live"] == posted["id"]
+    assert at(answers[("GET", "/api/v1/active/")], ".playgrounds[].id") == row.pk
 
 
 # --- the skills' markers ----------------------------------------------------------------------------------------
