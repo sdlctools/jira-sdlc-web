@@ -289,11 +289,16 @@ def sync_project_instances(project: Project) -> dict:
         retired_meanwhile = set(Instance.objects.filter(project=project, kind="issue", state__in=Instance.RETIRED,
                                                         retired_at__gte=reading_from)
                                 .values_list("worktree_path", flat=True))
+        # A path a live playground's or job's row holds is that row's (JSW-122): a playground repos.sh to-issue renamed
+        # (a CLI conversion, JSW-121) is on an issue branch now, but its row stays the playground's until a Convert
+        # moves it (JSW-123), and a second live row at one path is refused by the database anyway.
+        held = {os.path.realpath(path) for path in Instance.objects.filter(project=project).exclude(kind="issue")
+                .exclude(state__in=Instance.RETIRED).values_list("worktree_path", flat=True)}
         for s in seen:
             row = rows.pop(s.worktree_path, None)
             if row is not None and row.pk in wiping:
                 continue
-            if row is None and s.worktree_path in retired_meanwhile:
+            if row is None and (s.worktree_path in retired_meanwhile or os.path.realpath(s.worktree_path) in held):
                 continue
             before = row.state if row is not None else None
             if row is None:

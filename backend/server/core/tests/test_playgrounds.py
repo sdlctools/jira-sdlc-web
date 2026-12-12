@@ -268,3 +268,129 @@ def test_an_instance_makes_no_playground_even_in_its_own_checkout(pg, staff, set
     assert r.status_code == 403 and r.json()["reason"] == "instance"
     assert r.json()["error"].startswith("instance 92 makes no playground")
     assert not Instance.objects.filter(kind="playground").exists()
+
+
+def _bootstrap(project, script: str) -> None:
+    """The project's ``.jst/bootstrap.sh``, on its pushed development: what ``repos.sh playground`` runs in a new
+    playground's worktree."""
+    repo = project.repo_path
+    with open(os.path.join(repo, ".jst", "bootstrap.sh"), "w") as fh:
+        fh.write(script)
+    _git(repo, "add", ".jst/bootstrap.sh")
+    _git(repo, *GIT, "commit", "-q", "-m", "a bootstrap")
+    _git(repo, "push", "-q", "origin", "development")
+
+
+def _discard(row):
+    op = queue_op(row, "wipe", by="s")
+    run_op(op.pk)
+    op.refresh_from_db()
+    row.refresh_from_db()
+    return op
+
+
+@pytest.mark.django_db
+def test_a_playground_converted_from_the_cli_is_guarded_as_an_issue_worktree(pg, home):  # noqa: F811
+    """Review finding 1: ``repos.sh to-issue`` in a playground (a CLI conversion, JSW-121) leaves its row a playground's
+    until JSW-123's Convert moves it. The sync doesn't make a second row at its path, and its Discard runs
+    ``remove-check``, which refuses its unpushed issue commit and its uncommitted work: nothing is removed."""
+    row = _made(pg)
+    wt = row.worktree_path
+    (open(f"{wt}/tabs.txt", "w")).write("tabs\n")
+    _git(wt, "add", "tabs.txt")
+    _git(wt, *GIT, "commit", "-q", "-m", "tab layout")
+    done = subprocess.run(["bash", str(playgrounds.settings.JSW_REPOS_SH), "to-issue", "DEM-7", "x"], cwd=wt,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    (open(f"{wt}/notes.txt", "w")).write("draft\n")
+    sync_project_git(pg)
+    sync_project_instances(pg)  # once raised IntegrityError: a second live row at the playground's path
+    assert list(Instance.objects.filter(project=pg).exclude(state__in=Instance.RETIRED)
+                .values_list("kind", "worktree_path")) == [("playground", wt)]
+    assert playgrounds.left_repos(row) == ([".: feature/DEM-7-x"], "")
+    op = _discard(row)
+    assert op.status == "failed" and op.error.startswith("repos.sh remove-check: not safe to remove the worktree"), op.error
+    assert os.path.isdir(wt) and os.path.isfile(f"{wt}/notes.txt") and row.state != "wiped"
+    assert "feature/DEM-7-x" in _branches(pg.repo_path)
+    text = open(op.log_path).read()
+    assert "no longer only a playground (.: feature/DEM-7-x): remove-check runs" in text
+    assert "remove-check not run" not in text
+
+
+@pytest.mark.django_db
+def test_a_make_cut_off_by_its_timeout_leaves_a_playground_discard_removes(pg, home, monkeypatch):  # noqa: F811
+    """Review finding 2, a timeout: the make never said where its worktree is, so the row takes the one it left; the
+    Discard then removes it in full (worktree, branch, claim), and the name can be used again."""
+    _bootstrap(pg, "sleep 30\n")
+    monkeypatch.setattr(playgrounds, "PLAYGROUND_TIMEOUT_S", 3)
+    row = playgrounds.new(pg, "slow", by="s")
+    make = row.ops.get(action="make")
+    run_op(make.pk)
+    make.refresh_from_db()
+    row.refresh_from_db()
+    assert make.status == "failed" and make.error == "repos.sh playground timed out after 3 s"
+    wt = os.path.join(os.path.dirname(pg.repo_path), "wts", "worktree-playground-slow")
+    assert row.worktree_path == wt and playgrounds.made(row) and row.n is not None  # the sync and Discard see it
+    n = row.n
+    op = _discard(row)
+    assert op.status == "done", op.error
+    assert row.state == "wiped" and op.left == []
+    assert not os.path.exists(wt) and "playground/slow" not in _branches(pg.repo_path)
+    owner = subprocess.run(["bash", str(playgrounds.settings.JSW_INSTANCE_SH), "owner", str(n)], cwd=pg.repo_path,
+                           capture_output=True, text=True).stdout
+    assert "owner=none" in owner
+    _bootstrap(pg, "true\n")
+    monkeypatch.setattr(playgrounds, "PLAYGROUND_TIMEOUT_S", 900)
+    assert _made(pg, "slow").state == "running"  # the name is free again
+
+
+@pytest.mark.django_db
+def test_a_lost_make_leaves_a_playground_discard_still_removes(pg, home):  # noqa: F811
+    """Review finding 2, a lost op (a killed worker): the row is still pending, and its Discard finds the worktree the
+    make left on ``playground/<name>``, takes it with its claim and removes it in full, never "nothing to remove"."""
+    row = playgrounds.new(pg, "lost", by="s")
+    make = row.ops.get(action="make")
+    done = subprocess.run(["bash", str(playgrounds.settings.JSW_REPOS_SH), "playground", "lost"], cwd=pg.repo_path,
+                          capture_output=True, text=True)  # what the op ran before its worker died
+    assert done.returncode == 0, done.stdout + done.stderr
+    make.status, make.error, make.finished = "failed", "lost: no heartbeat", timezone.now()
+    make.save()
+    row.refresh_from_db()
+    assert not playgrounds.made(row) and refusal(row, "wipe") == ""
+    wt = os.path.join(os.path.dirname(pg.repo_path), "wts", "worktree-playground-lost")
+    op = _discard(row)
+    assert op.status == "done", op.error
+    assert row.state == "wiped" and row.worktree_path == wt
+    assert not os.path.exists(wt) and "playground/lost" not in _branches(pg.repo_path)
+    assert "nothing to remove" not in open(op.log_path).read()
+
+
+@pytest.mark.django_db
+def test_a_make_the_plugin_refused_never_takes_a_worktree_on_its_branch(pg, home):  # noqa: F811
+    """A refused make (exit 1) made nothing: a worktree on ``playground/<name>`` is someone else's (why it refused),
+    and the Discard retires the row without touching it, naming the branch it leaves."""
+    other = os.path.join(os.path.dirname(pg.repo_path), "wts", "someone-elses")
+    _git(pg.repo_path, "worktree", "add", "-q", "-b", "playground/taken", other)
+    row = playgrounds.new(pg, "taken", by="s")
+    run_op(row.ops.get(action="make").pk)
+    row.refresh_from_db()
+    assert row.ops.get(action="make").exit_code == 1 and not playgrounds.made(row)
+    op = _discard(row)
+    assert op.status == "done" and row.state == "wiped"
+    assert os.path.isdir(other) and "playground/taken" in _branches(pg.repo_path)
+    assert op.left == ["the branch playground/taken: the make refused: not this playground's, kept (it keeps the name taken)"]
+
+
+@pytest.mark.django_db
+def test_a_failed_makes_log_is_scrubbed(pg, home):  # noqa: F811
+    """Review finding 3: a make whose bootstrap fails (exit 3) never reaches the start, and its log, which the log
+    endpoint serves, holds the bootstrap's output: it is scrubbed with the claimed instance's home all the same."""
+    _bootstrap(pg, './stack start --instance "$JST_INSTANCE" >&2\nexit 1\n')  # writes the env, prints its password
+    row = playgrounds.new(pg, "broken", by="s")
+    make = row.ops.get(action="make")
+    run_op(make.pk)
+    make.refresh_from_db()
+    row.refresh_from_db()
+    assert make.status == "failed" and make.exit_code == 3 and make.error.startswith("made, but not ready")
+    text = open(make.log_path).read()
+    assert "DB_PASSWORD=***" in text and "hunter2-very-secret" not in text

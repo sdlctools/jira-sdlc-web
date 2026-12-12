@@ -818,9 +818,15 @@ instance's; **Discard** is its Wipe, with its own gate: no `repos.sh remove-chec
 (nothing of it is pushed), but `confirm: true` on the op's request, once the UI has shown what goes
 (`GET …/instances/<id>/changes/`: `repos.sh diff`, contract `repos-diff`, its commits per repo); it stops every service,
 tears down, releases, removes the worktree (the members' git dirs, and with them their playground commits, go with
-it: the plugin's finding) and deletes `playground/<name>` in the main checkout. Its page
+it: the plugin's finding) and deletes `playground/<name>` in the main checkout. The confirm alone holds only while
+every repo is still on `playground/<name>`: one `repos.sh to-issue` renamed (a CLI conversion, JSW-121, or a Convert
+that failed after the rename) holds an issue's work, so its Discard runs `remove-check` as any worktree's. A make cut
+off (a timeout, a lost op) that never said where its worktree is: the row takes the one on `playground/<name>` (`git
+worktree list`), never after a make the plugin refused (exit 1: that branch is someone else's), so the Discard removes
+it in full. Its page
 (`/projects/<slug>/playgrounds/<id>`) shows its stack and its changes per repo; `/active` lists every project's. The instances sync
-reads a made playground's state by its own path (`gone` once its worktree is). Nothing of the issue flow touches it:
+reads a made playground's state by its own path (`gone` once its worktree is), and makes no issue row at a path a
+live playground's (or job's) row holds. Nothing of the issue flow touches it:
 the machine, the conflicts, the landing and the merge check go by `issue_key` (or `kind="issue"`), and no issue's skill
 runs in it.
 

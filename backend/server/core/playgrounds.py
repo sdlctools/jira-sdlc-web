@@ -9,13 +9,15 @@ member, no ``issue_key``. The plugin makes it (``repos.sh playground <name>``, J
 | **New playground** (``new``) | the row, ``absent``, at a pending path (``pending:playground/<name>``: where the plugin puts the worktree is the project's ``WORKTREES_DIR``, in its ``.local.env``, which the app never reads), and its ``make`` op queued |
 | the ``make`` op (``core.instance_ops.make_playground``) | ``repos.sh playground <name>`` in the main checkout: the worktree and branches, its instance claimed and the project's bootstrap run; the row takes the ``worktree=`` it printed; then ``./stack start --instance N`` (idempotent: a bootstrap that started it leaves it running), whose last line's URLs are the row's |
 | Start, Stop | as any instance's |
-| **Discard** (the ``wipe`` op) | never ``repos.sh remove-check``, which refuses a playground always (nothing of it is pushed): the API asks for ``confirm: true``, after the UI has shown what goes (``changes``: its commits per repo); then every service stopped, the teardown and the release, ``git worktree remove --force`` (the members' git dirs are inside the worktree's own, and every playground commit in a member goes with them: the plugin's finding, JSW-120) and ``git branch -D playground/<name>`` in the main checkout; the row kept, ``wiped`` |
+| **Discard** (the ``wipe`` op) | never ``repos.sh remove-check``, which refuses a playground always (nothing of it is pushed): the API asks for ``confirm: true``, after the UI has shown what goes (``changes``: its commits per repo); then every service stopped, the teardown and the release, ``git worktree remove --force`` (the members' git dirs are inside the worktree's own, and every playground commit in a member goes with them: the plugin's finding, JSW-120) and ``git branch -D playground/<name>`` in the main checkout; the row kept, ``wiped``. The confirm alone only while every repo is still on ``playground/<name>`` (``left_repos``): one ``repos.sh to-issue`` renamed runs ``remove-check`` as any worktree's. A row its make never told where its worktree is (cut off) takes the one it left (``leftover_worktree``) unless the plugin refused the make |
 | its page (``changes``) | ``repos.sh diff`` in its worktree, read on request: one block per repo |
 
 **Never the issue's**: the instances sync reads issue worktrees only (``feature|hotfix/<KEY>``); the machine, the merge
 conflicts, the landing and the merge check go by ``issue_key`` (or ``kind="issue"``), which a playground has none of, and
 no issue's skill runs in it (``setup_runs.queue_executor``). The sync keeps a made playground's state current
-(``core.instances.sync_playgrounds``): ``./stack status`` as for an issue's row, and ``gone`` once its worktree is.
+(``core.instances.sync_playgrounds``): ``./stack status`` as for an issue's row, and ``gone`` once its worktree is; the
+issue rows' sync makes no row at a path a live playground holds (one ``repos.sh to-issue`` renamed is an issue branch's
+now, and stays the playground's row until a Convert moves it, JSW-123).
 """
 
 from __future__ import annotations
@@ -39,7 +41,8 @@ DIFF_TIMEOUT_S = 60
 PLAYGROUND_TIMEOUT_S = 900  # the fetches, the members' checkout and the project's bootstrap (it may start the stack)
 # What a playground's Discard loses, said wherever it is asked (the UI's confirm, the API's refusal).
 LOSES = ("its worktree and branch playground/{name} in every repo: nothing of a playground is pushed, so its commits "
-         "(the members' too: their git dirs are inside the worktree's) and its uncommitted work go with it")
+         "(the members' too: their git dirs are inside the worktree's), its uncommitted work and anything else in a member's "
+         "git dir (a stash, another branch: only the branch each repo has checked out is read) go with it")
 
 
 class PlaygroundRefused(Exception):
@@ -180,6 +183,34 @@ def changes(instance: Instance) -> dict:
     elif code == 4:
         error = "; ".join(f"{b['repo']}: {b['error']}" for b in repos if b["error"])[:500]
     return {"repos": repos, "error": error, "lost": lost}
+
+
+def left_repos(instance: Instance) -> tuple[list[str], str]:
+    """The repos of a made playground's worktree no longer on ``playground/<name>`` (``["jira-sdlc-web: feature/…"]``),
+    as ``repos.sh diff`` reads them now; ``([], error)`` when it can't say. A worktree ``repos.sh to-issue`` renamed (a
+    CLI conversion, JSW-121; or a Convert run that failed after the rename) is an issue's work now: its Discard runs
+    ``remove-check`` as any worktree's wipe, never the playground's confirm alone."""
+    found = changes(instance)
+    if found["error"] or not found["repos"]:
+        return [], found["error"] or "repos.sh diff read no repo"
+    return [f"{r['repo']}: {r['branch'] or 'no branch'}" for r in found["repos"] if r["branch"] != instance.branch], ""
+
+
+def leftover_worktree(instance: Instance) -> tuple[str, str]:
+    """The main checkout's worktree on ``playground/<name>`` (``git worktree list --porcelain``): what a make cut off
+    (a timeout, a kill, a lost op) left before it could say where. ``(path, "")``, ``("", "")`` when none, ``("",
+    error)`` when git can't tell."""
+    main = instance.project.repo_path
+    code, out, err = _run(["git", "-C", main, "worktree", "list", "--porcelain"], main, DIFF_TIMEOUT_S)
+    if code != 0:
+        return "", (err or out).strip()[:300] or ("timed out" if code is None else f"git worktree list exited {code}")
+    path = ""
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line.removeprefix("worktree ")
+        elif line == f"branch refs/heads/{instance.branch}" and path:
+            return path, ""
+    return "", ""
 
 
 def lost_commits(found: dict) -> int:

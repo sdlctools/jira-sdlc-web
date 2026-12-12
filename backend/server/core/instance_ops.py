@@ -15,7 +15,10 @@ environment built from an allow-list, the op's own log, the URLs from the last l
 and stopped as any instance, and discarded by a wipe that runs no ``remove-check`` (nothing of a playground is pushed, so
 it would refuse always): the API asks for ``confirm: true`` instead, once the UI has shown what goes. It stops every
 service first (a Discard works on a running playground), then tears down, releases, removes the worktree and deletes
-``playground/<name>`` in the main checkout. A playground never made (its make refused) is retired by ``wipe_unmade``.
+``playground/<name>`` in the main checkout; the confirm alone holds only while every repo is still on
+``playground/<name>``, else ``remove-check`` runs as for any worktree (``repos.sh to-issue`` renamed it: an issue's work).
+A make cut off leaves the row pending: its Discard takes the worktree it left (``adopt_leftover``) and removes it in
+full. A playground never made (its make refused, or nothing left) is retired by ``wipe_unmade``.
 
 **A job's environment** (an ``Instance`` of kind ``job``, JSW-101): made by ``make`` at the job's start, stopped when the
 job ends (``core.jobs.release_environment``), wiped once it has ended, by the user or the lead under its away Wipe box or
@@ -546,8 +549,11 @@ def make_playground(op: InstanceOp) -> dict:
     ``playground/<name>`` in every repo, its instance claimed, the project's bootstrap run), the row's path then the
     one it printed; then ``./stack start --instance N`` when it claimed one (idempotent: a bootstrap that started the
     instance leaves it running), whose last line's URLs are the op's. A refusal (exit 1) made nothing; a make that
-    isn't ready (exit 3: the bootstrap failed, no instance claimed) leaves its worktree, which Discard removes."""
-    from .playgrounds import PLAYGROUND_TIMEOUT_S, name_of, parse_playground
+    isn't ready (exit 3: the bootstrap failed) leaves its worktree, which Discard removes. One cut off (a timeout, an
+    exit the contract doesn't name) may have left a worktree before it could say where: the row takes it
+    (``leftover_worktree``), so the sync reads it and a Discard removes it in full. Whatever the end, the log is
+    scrubbed with the claimed instance's home, the bootstrap's output in it."""
+    from .playgrounds import PLAYGROUND_TIMEOUT_S, leftover_worktree, name_of, parse_playground
     from .worker_proc import communicate
 
     instance = op.instance
@@ -579,6 +585,12 @@ def make_playground(op: InstanceOp) -> dict:
             if got["worktree"] and code in (0, 3):  # made: the row is where the plugin put it
                 instance.worktree_path = got["worktree"]
                 instance.save(update_fields=["worktree_path"])
+            elif code != 1:  # cut off, or an end the contract doesn't name: whatever it made before stays the row's
+                left, error = leftover_worktree(instance)
+                say(f"a worktree on {instance.branch}: {left or error or 'none'}\n")
+                if left:
+                    instance.worktree_path = left
+                    instance.save(update_fields=["worktree_path"])
             if code is None:
                 raise OpError(f"repos.sh playground timed out after {PLAYGROUND_TIMEOUT_S} s", **fields)
             if code == 1:
@@ -595,8 +607,7 @@ def make_playground(op: InstanceOp) -> dict:
                 say("made: a worktree with no instance\n")
                 return {**fields, "urls": got["urls"]}
             n = str(got["instance"])
-            code, values, _ = instance_sh(wt, "lookup", "--checkout", wt, "--conf", resources_conf(wt, main))
-            home = values.get("home", "") if code == 0 else ""
+            home = claimed_home(wt, main)
             say(f"$ ./stack start --instance {n}\n")
             result = run_in_group(
                 [str(Path(wt) / "stack"), "start", "--instance", n],
@@ -604,6 +615,12 @@ def make_playground(op: InstanceOp) -> dict:
                 cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             )
     finally:
+        # A failed make's log too (exit 3, a timeout): the bootstrap's output is in it, and the log endpoint serves it.
+        if not home and os.path.isdir(instance.worktree_path):
+            try:
+                home = claimed_home(instance.worktree_path, main)
+            except Exception:  # noqa: BLE001 - the op's own outcome is kept; the log is scrubbed with what is known
+                home = ""
         if home:
             scrub_log(log_path, home)
     output = read_tail(log_path)
@@ -614,6 +631,35 @@ def make_playground(op: InstanceOp) -> dict:
         step = f" at “{fields['failed_step']}”" if fields["failed_step"] else ""
         raise OpError(f"made, but ./stack start {why}{step} (Start tries again)", **fields)
     return {**fields, "urls": parse_urls(output) or got["urls"]}
+
+
+def claimed_home(wt: str, main: str) -> str:
+    """The home of the instance ``wt`` claims (``instance.sh lookup``), "" when it claims none or can't be read."""
+    code, values, _ = instance_sh(wt, "lookup", "--checkout", wt, "--conf", resources_conf(wt, main))
+    return values.get("home", "") if code == 0 else ""
+
+
+def adopt_leftover(instance: Instance) -> bool:
+    """A playground whose make never said where its worktree is (cut off: a lost op, a killed worker) takes the one it
+    left (``playgrounds.leftover_worktree``), with its claim, so its Discard removes it in full; False when there is
+    none. Never after a make the plugin refused (exit 1): that made nothing, and a worktree on that branch is someone
+    else's (it is why the make refused). :class:`OpError` when git can't tell."""
+    from .playgrounds import leftover_worktree
+
+    make_op = instance.ops.filter(action="make").order_by("-created", "-pk").first()
+    if make_op is not None and make_op.exit_code == 1:
+        return False
+    path, error = leftover_worktree(instance)
+    if error:
+        raise OpError(f"can't look for a worktree its make left: {error}; nothing was removed")
+    if not path:
+        return False
+    seen = read_instance(instance.project, path, instance.branch, "")
+    instance.worktree_path = path
+    for name in ("n", "state", "owner", "home", "status_exit", "status_text"):
+        setattr(instance, name, getattr(seen, name))
+    instance.save(update_fields=["worktree_path", "n", "state", "owner", "home", "status_exit", "status_text"])
+    return True
 
 
 def removable_home(home: str, n: int | None) -> str:
@@ -637,6 +683,8 @@ def removable_home(home: str, n: int | None) -> str:
 def wipe(op: InstanceOp) -> dict:
     """Check, tear down, release, then remove the worktree, its branch and the home (the module's table)."""
     instance = op.instance
+    if instance.kind == "playground" and instance.worktree_path.startswith("pending:") and not adopt_leftover(instance):
+        return wipe_unmade(op)
     project, wt, n = instance.project, instance.worktree_path, instance.n
     main = project.repo_path
     if instance.kind in ("job", "playground") and not os.path.isdir(wt):
@@ -670,11 +718,21 @@ def wipe(op: InstanceOp) -> dict:
             # Every worktree, a job's environment's too (the user's decision on JSW-101): nothing uncommitted or unpushed
             # is ever removed, the wipe refuses and says why. Not a playground's Discard (JSW-122): nothing of it is
             # ever pushed, so remove-check refuses it always; its gate is the confirm the API asks for, after the UI
-            # has shown what goes (core.playgrounds.changes).
+            # has shown what goes (core.playgrounds.changes). Only while it is one: a repo that left playground/<name>
+            # (repos.sh to-issue renamed it) holds an issue's work, which remove-check guards as any worktree's.
+            moved: list[str] = []
             if instance.kind == "playground":
+                from .playgrounds import left_repos
+
+                moved, error = left_repos(instance)
+                if error:
+                    raise OpError(f"can't read which branch each repo is on, nothing was removed: {error}")
+            if instance.kind == "playground" and not moved:
                 code, out, err = 0, "", ""
                 say("a playground's discard: confirmed by its asker, remove-check not run\n")
             else:
+                if moved:
+                    say(f"no longer only a playground ({'; '.join(moved)}): remove-check runs, as for any worktree\n")
                 code, out, err = step(["bash", str(settings.JSW_REPOS_SH), "remove-check"], wt)
             if code != 0:
                 said = ("; ".join(unsafe_rows(out)) or err.strip()[:300]
@@ -758,10 +816,18 @@ def wipe_unmade(op: InstanceOp) -> dict:
     with os.fdopen(fd, "wb") as log:
         log.write(f"{instance.worktree_path} was never made\n".encode())
         if instance.kind == "playground":
-            # Nothing of it exists: repos.sh playground refused before making anything, or took back what it made. A
-            # branch of its name is someone else's (it is why the make refused): never removed here.
-            log.write(b"a playground never made: nothing to remove\nwiped\n")
-            return {"log_path": str(log_path), "left": []}
+            # No worktree of it (adopt_leftover found none): repos.sh playground refused before making anything, or
+            # took back what it made. A branch of its name is never removed here: after a refusal it is someone else's
+            # (it is why the make refused), and after a make cut off it may be; it is named, since it keeps the name.
+            code, _, _ = instances._run(["git", "-C", main, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+                                        main, WIPE_STEP_TIMEOUT_S)
+            make_op = instance.ops.filter(action="make").order_by("-created", "-pk").first()
+            whose = ("the make refused: not this playground's" if make_op is not None and make_op.exit_code == 1
+                     else "no worktree holds it")
+            left = [f"the branch {branch}: {whose}, kept (it keeps the name taken)"] if code == 0 else []
+            log.write(b"a playground never made: nothing to remove\n" + b"".join(f"left: {item}\n".encode() for item in left)
+                      + b"wiped\n")
+            return {"log_path": str(log_path), "left": left}
         code, _, _ = instances._run(["git", "-C", main, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], main,
                                     WIPE_STEP_TIMEOUT_S)
         if code == 0:
