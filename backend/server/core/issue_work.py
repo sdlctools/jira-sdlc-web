@@ -41,7 +41,7 @@ from .qa import issue_state as qa_state
 from .machine import answer_of, waits_for_merge
 from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
 from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
-from .setup_runs import LIVE, WORKTREE_KINDS, payload
+from .setup_runs import ISSUE_KINDS, LIVE, payload
 
 KEY_RE = re.compile(r"^(?P<project>[A-Z][A-Z0-9_]*)-[0-9]+$")
 HISTORY = 20  # runs of each kind, and landings, the read lists (newest first)
@@ -94,7 +94,7 @@ def _latest_brief(run: Run, *, asking: bool) -> dict:
 
 def live_state(project: Project, key: str, instance_ids: list[int], done: bool) -> dict:
     """What is going on for the issue now. ``live``: ``waiting`` (on the human), ``running``, or ""."""
-    live_runs = list(project.runs.filter(status__in=LIVE, kind__in=WORKTREE_KINDS, issue_key=key))
+    live_runs = list(project.runs.filter(status__in=LIVE, kind__in=ISSUE_KINDS, issue_key=key))
     asking = RunAsk.objects.filter(setup_run__in=[r for r in live_runs if r.status == "running"], status="pending").exists()
     running = (bool(live_runs)
                or InstanceOp.objects.filter(instance_id__in=instance_ids, status__in=OP_LIVE).exists()
@@ -126,7 +126,7 @@ def _station_only(key: str, station_runs: list[dict]) -> dict | None:
     if project is None or not station_runs:
         return None
     return {"key": key, "project": project, "issue": None, "done_status": "", "done": False, "subtasks": [],
-            "instances": [], "shown": None, "runs": {"assigner": [], **{k: [] for k in WORKTREE_KINDS}},
+            "instances": [], "shown": None, "runs": {"assigner": [], **{k: [] for k in ISSUE_KINDS}},
             "landings": [], "conversations": [], "where": {"branch": "", "worktree": ""}, "prs": [],
             "cost": {"usd": None, "measured": 0, "runs": 0}, "read_only": "", "station_runs": station_runs, "stages": [],
             "request": None,
@@ -144,7 +144,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     instances.sort(key=lambda i: i.retired)  # the live one first, then the wiped and gone ones, newest first (JSW-26)
     shown = next((i for i in instances if i.pk == instance_id), instances[0] if instances else None)
     by_kind = {kind: list(project.runs.filter(kind=kind, issue_key=key).select_related("profile")
-                          .order_by("-created", "-pk")[:HISTORY]) for kind in WORKTREE_KINDS}
+                          .order_by("-created", "-pk")[:HISTORY]) for kind in ISSUE_KINDS}
     assigner = assigner_runs_of(project, key)[:HISTORY]
     landings = list(project.landings.filter(issue_key=key).order_by("-created", "-pk")[:HISTORY])
     conversations = list(Conversation.objects.filter(project=project, issue_key=key)
@@ -155,7 +155,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     done_of: dict = {}
     status = issue.status if issue is not None else ""
     done = status != "" and status == done_status(project, done_of)
-    worktree_runs = project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key)
+    worktree_runs = project.runs.filter(kind__in=ISSUE_KINDS, issue_key=key)
     cost = worktree_runs.aggregate(usd=Sum("cost_usd"), measured=Count("cost_usd"), runs=Count("pk"))
     prs = list(dict.fromkeys([*worktree_runs.exclude(pr_url="").order_by("created").values_list("pr_url", flat=True),
                               *(url for landing in reversed(landings) for url in landing.merged or [])]))
@@ -210,7 +210,7 @@ def active_issues() -> dict:
                      .select_related("project")):
         found[(instance.project_id, instance.issue_key)] = instance.project
         instances.setdefault((instance.project_id, instance.issue_key), []).append(instance)
-    live = [*Run.objects.filter(status__in=LIVE, kind__in=WORKTREE_KINDS).exclude(issue_key="").select_related("project"),
+    live = [*Run.objects.filter(status__in=LIVE, kind__in=ISSUE_KINDS).exclude(issue_key="").select_related("project"),
             *Landing.objects.filter(status__in=LIVE).select_related("project")]
     for row in live:
         found[(row.project_id, row.issue_key)] = row.project
@@ -230,7 +230,7 @@ def active_issues() -> dict:
         state = live_state(project, key, [i.pk for i in own], done)
         if done and not state["running"]:
             continue  # Done, with nothing going: not in flight
-        latest = project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key).order_by("-created", "-pk").first()
+        latest = project.runs.filter(kind__in=ISSUE_KINDS, issue_key=key).order_by("-created", "-pk").first()
         rows.append({
             "key": key,
             "summary": issue.summary if issue is not None else "",

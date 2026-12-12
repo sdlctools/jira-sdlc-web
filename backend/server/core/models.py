@@ -620,7 +620,10 @@ class Run(models.Model):
     - ``manager`` and ``agent`` (JSW-62, ``core.jobs``): a job's steps. A manager run is one step of the job's skill
       (``job_node`` plan, start or report) in the project's main checkout, with a token for its job's verbs; an agent
       run is one node of the plan as run (``job_node`` the node's id), read-only, its brief its prompt. Neither holds a
-      checkout: they run beside the project's other runs, in the station's skill-run slots.
+      checkout: they run beside the project's other runs, in the station's skill-run slots;
+    - ``playground``: one turn of a playground's chat (JSW-124, ``core.playground_chat``): no skill, the message is its
+      prompt, in the playground's worktree (``instance``), holding it like the executor; each turn after the first
+      resumes the one before it (``revises``), so the chat is one Claude session.
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in
@@ -639,7 +642,8 @@ class Run(models.Model):
 
     KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
              ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa"),
-             ("handover", "handover"), ("manager", "job manager"), ("agent", "job agent")]
+             ("handover", "handover"), ("manager", "job manager"), ("agent", "job agent"),
+             ("playground", "playground chat")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
