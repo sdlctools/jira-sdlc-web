@@ -427,3 +427,77 @@ def test_a_failed_makes_log_is_scrubbed(pg, home):  # noqa: F811
     assert make.status == "failed" and make.exit_code == 3 and make.error.startswith("made, but not ready")
     text = open(make.log_path).read()
     assert "DB_PASSWORD=***" in text and "hunter2-very-secret" not in text
+
+
+@pytest.mark.django_db
+def test_a_discard_under_an_older_stack_is_refused_and_removes_nothing(pg, staff, home):  # noqa: F811
+    """Item 410: no version-1 path. A main checkout whose ./stack predates the contract's discard refuses the Discard
+    (re-run jst-stack), touching nothing; the git path is only for a project with no ./stack at all."""
+    row = _made(pg)
+    wt = row.worktree_path
+    old = MARKED.replace("# controlfreak-stack-contract: 2\n", "# controlfreak-stack-contract: 1\n", 1)
+    (open(os.path.join(pg.repo_path, "stack"), "w")).write(old)  # the main checkout's stack, as an older project has it
+    r = staff.post(f"/api/v1/projects/demo/instances/{row.pk}/ops/", {"action": "wipe", "confirm": True}, format="json")
+    assert r.status_code == 201, r.json()
+    summary = run_op(r.json()["id"])
+    op = row.ops.get(action="wipe")
+    assert summary["status"] == "failed" and op.error.startswith("this project's stack predates clone and discard")
+    assert "re-run jst-stack" in op.error and os.path.isdir(wt) and "playground/tab-layout" in _branches(pg.repo_path)
+    row.refresh_from_db()
+    assert row.state == "running"
+
+
+def _terminal(project, *args):
+    """``repos.sh playground <name>`` (or ``./stack discard``) run from a terminal in the main checkout: no app."""
+    argv = ["bash", str(playgrounds.settings.JSW_REPOS_SH), "playground", *args] if args[0] != "discard" else \
+        [os.path.join(project.repo_path, "stack"), *args]
+    env = {**os.environ, "CF_WORKTREES_DIR": os.path.join(os.path.dirname(project.repo_path), "wts")}
+    return subprocess.run(argv, cwd=project.repo_path, capture_output=True, text=True, env=env)
+
+
+@pytest.mark.django_db
+def test_the_sync_adopts_a_playground_made_from_a_terminal(pg, staff, home):  # noqa: F811
+    """Item 410 (item 376): a playground/<name> worktree with no row gets New playground's row from the sync, once;
+    its page, its state and its Discard work on it."""
+    made = _terminal(pg, "cli-made")
+    assert made.returncode == 0, made.stdout + made.stderr
+    wt = os.path.join(os.path.dirname(pg.repo_path), "wts", "worktree-playground-cli-made")
+    sync_project_git(pg)
+    sync_project_instances(pg)
+    row = Instance.objects.get(project=pg, kind="playground")
+    assert (row.branch, row.issue_key, row.worktree_path, playgrounds.made(row)) == ("playground/cli-made", "", wt, True)
+    assert row.n == 128 and row.state == "absent"  # read as any playground's: its clone's N, nothing started yet
+    assert Event.objects.filter(type="instance.adopted", subject_id=row.pk).count() == 1
+    sync_project_instances(pg)
+    assert Instance.objects.filter(project=pg, kind="playground").count() == 1  # never a second row
+    assert not Instance.objects.filter(project=pg, kind="issue").exists()  # nor an issue's (no key)
+    assert [p["name"] for p in staff.get("/api/v1/projects/demo/playgrounds/").json()["playgrounds"]] == ["cli-made"]
+    found = staff.get(f"/api/v1/projects/demo/instances/{row.pk}/changes/").json()
+    assert found["error"] == "" and found["repos"][0]["branch"] == "playground/cli-made"
+    # Its Discard, as New playground's: the stack's ./stack discard.
+    r = staff.post(f"/api/v1/projects/demo/instances/{row.pk}/ops/", {"action": "wipe", "confirm": True}, format="json")
+    assert r.status_code == 201, r.json()
+    assert run_op(r.json()["id"])["status"] == "done"
+    row.refresh_from_db()
+    assert row.state == "wiped" and not os.path.exists(wt) and "playground/cli-made" not in _branches(pg.repo_path)
+
+
+@pytest.mark.django_db
+def test_no_adoption_while_new_playgrounds_make_is_pending_and_a_terminal_discard_marks_it_gone(pg, home):  # noqa: F811
+    pending = playgrounds.new(pg, "racing", by="s")  # its make not run yet: the row has no path
+    assert _terminal(pg, "racing").returncode == 0  # the same name made meanwhile, from a terminal
+    sync_project_git(pg)
+    sync_project_instances(pg)
+    assert list(Instance.objects.filter(project=pg, kind="playground")) == [pending]  # the branch is the pending row's
+    assert not Event.objects.filter(type="instance.adopted").exists()
+    pending.ops.all().delete()
+    pending.delete()
+    sync_project_instances(pg)
+    row = Instance.objects.get(project=pg, kind="playground")  # adopted now that nothing holds the name
+    # Discarded from a terminal: the sync marks its row gone.
+    done = _terminal(pg, "discard", "racing", "--confirm")
+    assert done.returncode == 0, done.stdout + done.stderr
+    sync_project_git(pg)
+    sync_project_instances(pg)
+    row.refresh_from_db()
+    assert row.state == "gone" and Event.objects.filter(type="instance.gone", subject_id=row.pk).exists()

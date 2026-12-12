@@ -17,7 +17,8 @@ it would refuse always): the API asks for ``confirm: true`` instead, once the UI
 ``./stack`` follows the stack contract (2, item 410), the main checkout's ``./stack discard <name> --confirm`` does the
 removal (its instance stopped and torn down, the worktree, ``playground/<name>`` in every repo), and the wipe then removes
 the home; otherwise it stops every service first (a Discard works on a running playground), then tears down, releases,
-removes the worktree and deletes ``playground/<name>`` in the main checkout. The confirm alone holds only while every repo is still on
+removes the worktree and deletes ``playground/<name>`` in the main checkout: only for a project with no ``./stack``;
+one under an older contract is refused (re-run jst-stack). The confirm alone holds only while every repo is still on
 ``playground/<name>``, else ``remove-check`` runs as for any worktree (``repos.sh to-issue`` renamed it: an issue's work).
 A make cut off leaves the row pending: its Discard takes the worktree it left (``adopt_leftover``) and removes it in
 full. A playground never made (its make refused, or nothing left) is retired by ``wipe_unmade``.
@@ -109,6 +110,7 @@ HEARTBEAT_S = liveness.HEARTBEAT_S
 TAIL_BYTES = 256 * 1024
 LOG_READ_BYTES = 64 * 1024
 STEP_FAILED_RE = re.compile(r"^::step-failed::(.+?)(?: \(exit \d+\))?\s*$", re.M)
+OLD_STACK = "this project's stack predates clone and discard (its ./stack isn't under the stack contract 2): re-run jst-stack"
 # ./stack discard's last stdout line (stack contract 2, its planned contract stack-main-verbs: item 410).
 DISCARDED_RE = re.compile(r'^\{"discarded": \{.*\}\}\s*$', re.M)
 SECRET_KEY_RE = re.compile(r"PASSWORD|SECRET|TOKEN|_KEY$|^KEY$|CREDENTIAL|PRIVATE", re.I)
@@ -740,7 +742,11 @@ def wipe(op: InstanceOp) -> dict:
                     raise OpError(f"can't read which branch each repo is on, nothing was removed: {error}")
             # A playground's Discard, when the project's stack follows the stack contract (2, item 410): its own
             # ./stack discard --confirm in the main checkout stops and tears its instance down, removes the worktree and
-            # playground/<name> in every repo (the confirm is the asker's, given after the UI showed what goes).
+            # playground/<name> in every repo (the confirm is the asker's, given after the UI showed what goes). A
+            # ./stack under an older contract has no discard: refused, nothing removed (the project regenerates its
+            # stack); the steps below are only for a project with no ./stack at all.
+            if instance.kind == "playground" and not moved and has_stack(main) and not contract_stack(main):
+                raise OpError(f"{OLD_STACK}, nothing was removed")
             if instance.kind == "playground" and not moved and contract_stack(main):
                 from .playgrounds import name_of
 

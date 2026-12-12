@@ -33,8 +33,10 @@ the sync never reads a wiped or gone row again; a new worktree at its path gets 
 queued or running is the wipe's to retire: the sync leaves it alone. A wipe that finishes while the sync reads the
 worktrees (before its transaction) leaves its row as the wipe made it, and no second row for its path (JSW-27).
 
-A playground's row (JSW-122, ``core.playgrounds``) isn't an issue worktree's: its make writes it, and the sync then reads
-it again by its own path (``sync_playgrounds``: its state, or ``gone``), never by the worktrees' branches. Convert to
+A playground's row (JSW-122, ``core.playgrounds``) isn't an issue worktree's: New playground's make writes it, and a
+``playground/<name>`` worktree made outside the app (a terminal's ``repos.sh playground`` or ``./stack clone``) gets the same
+row from the sync (``adopt_playgrounds``, item 410: item 376), so chat, Convert to issue and Discard work on it; the sync
+then reads it again by its own path (``sync_playgrounds``: its state, or ``gone``). Convert to
 issue (JSW-123, ``core.convert``) makes it an issue worktree's row, in place; one whose end the app missed is moved here
 (``convert.pending``) before the playgrounds are read.
 
@@ -377,6 +379,7 @@ def sync_playgrounds(project: Project) -> int:
     from .playgrounds import made
 
     pending(project)  # a Convert that ended converted and whose row never moved moves now (JSW-123)
+    adopt_playgrounds(project)
     rows = [row for row in project.instances.filter(kind="playground").exclude(state__in=Instance.RETIRED)
             if made(row) and not row.ops.filter(status__in=("queued", "running")).exists()]
     read = {row.pk: (read_instance(project, row.worktree_path, row.branch, "")
@@ -407,6 +410,38 @@ def sync_playgrounds(project: Project) -> int:
         for type_, subject, payload in events:
             emit(type_, subject, payload)
     return len(events)
+
+
+def adopt_playgrounds(project: Project) -> int:
+    """A ``playground/<name>`` worktree with no row (item 410, item 376: made from a terminal, by ``repos.sh playground``
+    or the project's ``./stack clone``) gets the row New playground makes, at its real path, ``absent`` until the read
+    that follows; ``instance.adopted``. Never a second row: not where a live row of any kind holds its path (a
+    converted playground's, an issue's), nor for a branch a live playground's row already has (a New playground whose
+    make hasn't said where its worktree is yet). The number of rows made."""
+    from .playgrounds import name_refusal
+
+    main = os.path.realpath(project.repo_path)
+    found = [(wt.path, wt.branch) for wt in project.worktrees.all()
+             if wt.branch.startswith("playground/") and not wt.prunable and os.path.realpath(wt.path) != main
+             and not name_refusal(wt.branch.removeprefix("playground/")) and os.path.isdir(wt.path)]
+    if not found:
+        return 0
+    made = 0
+    with transaction.atomic():
+        Project.objects.select_for_update().filter(pk=project.pk).first()  # New playground's lock: one row per name
+        live = Instance.objects.filter(project=project).exclude(state__in=Instance.RETIRED)
+        paths = {os.path.realpath(p) for p in live.values_list("worktree_path", flat=True)}
+        branches = set(live.filter(kind="playground").values_list("branch", flat=True))
+        for path, branch in found:
+            if os.path.realpath(path) in paths or branch in branches:
+                continue
+            row = Instance.objects.create(project=project, kind="playground", branch=branch, state="absent",
+                                          worktree_path=path, checked_at=timezone.now())
+            paths.add(os.path.realpath(path))
+            branches.add(branch)
+            emit("instance.adopted", row, {"branch": branch, "path": path})
+            made += 1
+    return made
 
 
 def request_refresh(project: Project, *, by: str) -> bool:

@@ -12,6 +12,11 @@ member, no ``issue_key``. The plugin makes it (``repos.sh playground <name>``, J
 | **Discard** (the ``wipe`` op) | never ``repos.sh remove-check``, which refuses a playground always (nothing of it is pushed): the API asks for ``confirm: true``, after the UI has shown what goes (``changes``: its commits per repo); then, with a stack under the stack contract (2, item 410), the main checkout's ``./stack discard <name> --confirm`` and the home removed; without one, every service stopped, the teardown and the release, ``git worktree remove --force`` (the members' git dirs are inside the worktree's own, and every playground commit in a member goes with them: the plugin's finding, JSW-120) and ``git branch -D playground/<name>`` in the main checkout; the row kept, ``wiped``. The confirm alone only while every repo is still on ``playground/<name>`` (``left_repos``): one ``repos.sh to-issue`` renamed runs ``remove-check`` as any worktree's. A row its make never told where its worktree is (cut off) takes the one it left (``leftover_worktree``) unless the plugin refused the make |
 | its page (``changes``) | ``repos.sh diff`` in its worktree, read on request: one block per repo |
 
+**Made outside the app** (item 410, item 376): a ``playground/<name>`` worktree with no row, from a terminal's ``repos.sh
+playground`` or ``./stack clone``, gets the same row from the instances sync (``core.instances.adopt_playgrounds``), so its
+page, chat, Convert to issue and Discard work on it; once its worktree is gone (``./stack discard`` from a terminal), the
+sync marks the row ``gone``.
+
 **Never the issue's**: the instances sync reads issue worktrees only (``feature|hotfix/<KEY>``); the machine, the merge
 conflicts, the landing and the merge check go by ``issue_key`` (or ``kind="issue"``), which a playground has none of, and
 no issue's skill runs in it (``setup_runs.queue_executor``). The sync keeps a made playground's state current
