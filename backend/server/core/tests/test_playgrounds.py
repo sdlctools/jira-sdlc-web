@@ -39,7 +39,7 @@ def pg(tmp_path, home, settings):  # noqa: F811
     (repo / ".jst" / "jira-sdlc-tools.local.env").write_text(f"WORKTREES_DIR={tmp_path / 'wts'}\n")
     (repo / ".gitignore").write_text(".jst/jira-sdlc-tools.local.env\n")
     (repo / "stack.d").mkdir()
-    (repo / "stack.d" / "resources.conf").write_text("NAME_PREFIX=demo\nINSTANCE_MIN=1\nINSTANCE_MAX=100\n")
+    (repo / "stack.d" / "resources.conf").write_text("NAME_PREFIX=demo\nISSUE_RANGE=64-127\nPLAYGROUND_RANGE=128-191\nJOB_RANGE=192-223\nTRIAL_RANGE=224-239\n")
     (repo / "stack").write_text(MARKED)
     (repo / "stack").chmod(0o755)
     _git(repo, "add", "-A")

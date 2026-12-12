@@ -109,11 +109,11 @@ SYNC = {"synced": {"synced": "app server"}, "conflict": {"conflict": "app", "fil
         "pushed-nothing": {"pushed": ""}}
 REMOVE = {"safe": [], "dirty": ["server dirty 1 uncommitted or untracked path(s)"]}
 RESOLUTIONS = {"resolutions-hand", "since-approved", "since-resolution-review", "since-full"}  # the reviewer's only
-INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "120"}, "lookup": {"instance": "120"},
+INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "91"}, "lookup": {"instance": "91"},
             "owner": {"owner": "<LAB>/co/one"}, "owner-none": {"owner": "none"}, "list": {},
-            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,120"}, "release": {"released": "9"},
+            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,91"}, "release": {"released": "9"},
             # JSW-120: a playground's worktree is assigned by its name, playground-<name>, read as any assign
-            "assign-playground": {"instance": "129"}}
+            "assign-playground": {"instance": "128"}}
 STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
 JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
@@ -183,7 +183,7 @@ STORY = {
 }
 # The playground verbs (JSW-120, story JSW-119): New playground runs playground, its page diff (PG3a JSW-122); to-issue is
 # the assigner's to run (its playground mode, JSW-121), which Convert to issue starts (JSW-123): nothing here reads it. Each case's exit code and its key=value lines as those issues will read them.
-PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "129"}),
+PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "128"}),
               "bootstrap-failed": (3, {"bootstrap": "failed", "urls": "-"}),
               "single": (0, {"members": "", "instance": "-", "bootstrap": "absent", "urls": "-"}),
               "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {})}
@@ -428,7 +428,7 @@ def test_repos_playground(name):
     for key, value in want.items():
         assert shown[key] == value, key
     if name == "made":
-        assert got["urls"] == {"web app": "http://i129.localhost:1"} and got["members"] == ["app", "server"]
+        assert got["urls"] == {"web app": "http://i128.localhost:1"} and got["members"] == ["app", "server"]
 
 
 @pytest.mark.parametrize("name", DIFF)

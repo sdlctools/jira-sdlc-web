@@ -15,7 +15,7 @@ holds what it reads:
 | -- | -- | -- |
 | name in its URLs | `127.0.0.1` | `i<N>.localhost` |
 | bind address | `127.0.0.1` | `127.0.0.1` |
-| api | 8590 | `PORT_BASE + (N - INSTANCE_MIN) * PORTS_PER_INSTANCE` |
+| api | 8590 | `PORT_BASE + (N - 1) * PORTS_PER_INSTANCE` |
 | dagster | 8690 | the same + 1 |
 | frontend | 8790 | the same + 2 |
 | Postgres | `127.0.0.1:53190` | `10.231.N.20:5432` on the instance's own network `jsw-net-i<N>`, no host port |
