@@ -23,6 +23,10 @@ get wrong.
   never a timeout of a lifecycle's own. Beat through its subprocesses (`worker_proc.beating`, and
   `worker_proc.communicate` for a new subprocess helper), finish the row whatever goes wrong after
   the claim, and leave a row that liveness finished meanwhile as it is.
+- **Every `core` module imports first in a fresh process** (JSW-125): a Dagster op imports its one module right after
+  `django_env.setup()`, so a cycle the API and the tests never meet (they load its other end first) fails only
+  there. Break a cycle at its base (`core/story_reads.py`) or with a function-level import;
+  `core/tests/test_imports.py` and `pipeline/tests/test_fresh_ops.py` fail when one comes back.
 - **Lock only the rows you mean, on Postgres's terms**: the tests run on SQLite locally, which ignores
   `select_for_update()`. Postgres refuses to lock the nullable side of an outer join, so a lock
   with `select_related()` of a nullable foreign key takes `of=("self",)` (JSW-24). The core tests'
