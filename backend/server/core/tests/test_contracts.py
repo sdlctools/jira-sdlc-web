@@ -193,6 +193,13 @@ DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
         "error": (4, [(".", "error"), ("app", "yes"), ("server", "no")])}
 TO_ISSUE = {"pushed": (0, {"branch": "feature/XX-1-x", "renamed": "app server .", "pushed": "app server ."}),
             "dirty": (1, {}), "exists": (1, {})}
+# The assigner's playground mode (JSW-121, story JSW-119): its note's first line, and the marker its run ends on. Nothing
+# here reads them yet (PG3b JSW-123 sends the note and reads the marker): each case's key and PR URLs as it will.
+CONVERT_LINE = "mode=playground-to-issue"
+CONVERT = {"note": ("", []), "not-converted": ("", []),
+           "converted": ("XX-9", ["https://github.com/acme/app/pull/31", "https://github.com/acme/server/pull/12"]),
+           "converted-single": ("XX-10", ["https://github.com/acme/solo/pull/4"]),
+           "near-miss-no-pr": ("", []), "near-miss-lower-key": ("", []), "near-miss-no-reason": ("", [])}
 EXPECTED = {
     "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
@@ -220,6 +227,7 @@ EXPECTED = {
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
     "user-commands": set(USER_COMMANDS),
     "repos-playground": set(PLAYGROUND), "repos-diff": set(DIFF), "repos-to-issue": set(TO_ISSUE),
+    "convert-markers": set(CONVERT),
 }
 
 
@@ -458,6 +466,33 @@ def test_repos_to_issue(name):
     assert values["from"].startswith("playground/") and values["renamed"].split()[-1] == "."  # the root last
     for key, value in want.items():
         assert values[key] == value, key
+
+
+CONVERTED_RE = re.compile(r"^CONVERTED ([A-Z][A-Z0-9]*-[0-9]+)((?: https://github\.com/\S+/pull/[0-9]+)+)$")
+NOT_CONVERTED_RE = re.compile(r"^NOT CONVERTED: \S.*$")
+
+
+def _convert_marker(text: str) -> tuple[str, str, list[str]]:
+    """The playground mode's marker as JSW-123 will read it: the run's last non-blank line, (outcome, key, PR URLs)."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    last = lines[-1] if lines else ""
+    if m := CONVERTED_RE.match(last):
+        return "converted", m[1], m[2].split()
+    return ("not_converted" if NOT_CONVERTED_RE.match(last) else ""), "", []
+
+
+@pytest.mark.parametrize("name", CONVERT)
+def test_convert_markers(name):
+    """The assigner's playground mode (JSW-121): read by nothing here until JSW-123, which names its parser in the file."""
+    header, found = load("convert-markers")
+    assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
+    case = found[name]
+    if name == "note":
+        assert case.attrs["reads"] == "convert" and case.lines[0] == CONVERT_LINE
+        return
+    outcome, key, urls = _convert_marker(case.text)
+    assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
+    assert (key, urls) == CONVERT[name]
 
 
 @pytest.mark.parametrize("name", INSTANCE)
