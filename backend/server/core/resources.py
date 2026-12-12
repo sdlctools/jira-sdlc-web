@@ -1,6 +1,6 @@
 """The host resources every project's instances claim, side by side (docs/onboarding.md §5, §6.2; slice 5c, JSW-8).
 
-Every project's ``stack.d/resources.conf`` (stack contract v1) names its instances' ports and
+Every project's ``stack.d/resources.conf`` (stack contract 2) names its instances' ports and
 names: ``NAME_PREFIX``, the instance ranges (``ISSUE_RANGE``, ``PLAYGROUND_RANGE``, ``JOB_RANGE``, ``TRIAL_RANGE``), the port block (``PORT_BASE``, ``PORT_COUNT``,
 ``PORTS_PER_INSTANCE``) and an optional ``SUBNET``. All projects' instances run on this one
 machine, so no two may overlap. Whether they do is the plugin's to say, not the app's:
