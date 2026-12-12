@@ -32,19 +32,21 @@ def synced(monkeypatch):
 
 @pytest.mark.django_db
 def test_the_executor_runs_in_the_issues_worktree_and_reads_back_what_it_did(
-        project, instance, fake_claude, monkeypatch, synced):  # noqa: F811
+        project, instance, fake_claude, monkeypatch, synced, world):  # noqa: F811
     monkeypatch.setenv("FAKE_CLAUDE", "executor")
+    world.prs = [{"url": "https://github.com/o/r/pull/9", "slug": "o/r", "number": 9}]  # its issue's, on GitHub
     monkeypatch.setenv("POSTGRES_PASSWORD", "must-not-leak")
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
     run = queue_executor(instance, by="s", note="keep the old API")
     assert (run.kind, run.issue_key, run.checkout_path, run.instance_id) == ("executor", "APP-7", instance.worktree_path, instance.pk)
     assert run_setup(run.pk)["status"] == "done"
     run.refresh_from_db()
-    assert run.pr_url == "https://github.com/o/r/pull/9"  # the last PR its report links
+    assert run.pr_url == "https://github.com/o/r/pull/9"  # its issue's PR on GitHub (JSW-128)
     assert (run.marker, run.outcome) == ("", "")
-    # Its end keeps the report and the PRs it lists (JSW-42), for GET runs/<id>/.
+    # Its end keeps the report (JSW-42) and its PRs, GitHub's by the issue's branch, for GET runs/<id>/: the PR its
+    # report only mentions ("Builds on …/pull/3") is no PR of the run's (JSW-128).
     assert run.report.endswith("Builds on https://github.com/o/r/pull/3.\nPR: https://github.com/o/r/pull/9 (In Review)")
-    assert [pr["number"] for pr in run.prs] == [3, 9] and run.prs[1]["slug"] == "o/r"
+    assert [(pr["slug"], pr["number"]) for pr in run.prs] == [("o/r", 9)]
     assert APIClient().get(f"/api/v1/runs/{run.pk}/").json()["prs"] == run.prs
     called = json.loads(fake_claude.read_text())
     assert called["cwd"] == instance.worktree_path
@@ -69,13 +71,15 @@ RUN_258_REPLY = ("The CI watcher hit its time limit; CI is still running on "
 
 @pytest.mark.django_db
 def test_a_notice_after_the_report_keeps_the_report_its_prs_and_its_qa_line(
-        project, instance, fake_claude, monkeypatch, synced):  # noqa: F811
+        project, instance, fake_claude, monkeypatch, synced, world):  # noqa: F811
     """JSW-116, run 258's shape: the executor wrote its report, then a background CI watcher it had started hit its
     time limit; Claude Code delivered the notice as a new turn, and the stream's last result is the two-line reply. The
     run keeps the report, its PRs and its QA line; its status and cost are the last result's."""
     monkeypatch.setenv("FAKE_CLAUDE", "executor")
     monkeypatch.setenv("FAKE_RESULT", RUN_258_REPORT)
     monkeypatch.setenv("FAKE_NOTICE", RUN_258_REPLY)
+    world.prs = [{"url": f"https://github.com/{slug}/pull/{n}", "slug": slug, "number": n}
+                 for slug, n in (("sdlctools/jira-sdlc-tools", 319), ("sdlctools/jira-sdlc-web", 66))]
     run = queue_executor(instance, by="s")
     assert run_setup(run.pk)["status"] == "done"
     run.refresh_from_db()
@@ -173,7 +177,9 @@ def test_the_setup_tab_shows_only_its_own_steps(project, instance):  # noqa: F81
 
 
 @pytest.mark.django_db
-def test_the_api_runs_the_executor_for_staff_and_follows_it(project, instance, staff, fake_claude, monkeypatch, synced):  # noqa: F811
+def test_the_api_runs_the_executor_for_staff_and_follows_it(project, instance, staff, fake_claude, monkeypatch, synced,  # noqa: F811
+                                                            world):
+    world.prs = [{"url": "https://github.com/o/r/pull/9", "slug": "o/r", "number": 9}]
     url = f"/api/v1/projects/app/instances/{instance.pk}/runs/"
     assert APIClient().post(url, {"note": "x"}, format="json").status_code == 403
     r = staff.post(url, {"note": "x"}, format="json")

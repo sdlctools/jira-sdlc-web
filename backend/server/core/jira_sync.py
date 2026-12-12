@@ -17,6 +17,10 @@ types are left out, as the plugin's ``jira.sh issue link list`` leaves them (``c
 Each issue's **status category** (JSW-76) comes with its status: Jira's ``new``, ``indeterminate`` or ``done``, what an
 epic's done and left count by, whatever the project names its statuses.
 
+Each issue's **creator** (JSW-128) comes with it, its display name and account id: what an assigner run made is the
+issues its account created in the run's window (``created_by_role``, read by that role's own credentials, JQL's
+``currentUser()``), never the keys its report names.
+
 Jira is read outside any transaction; the rows change in one.
 
 An issue whose **type or sub-tasks changed** (JSW-117: the assigner planned a bare issue into a Story with sub-tasks; a
@@ -30,7 +34,7 @@ import logging
 
 import json
 import subprocess
-from datetime import timedelta
+from datetime import date, timedelta
 from urllib.parse import quote
 
 from django.conf import settings
@@ -41,7 +45,7 @@ from . import worker_proc
 from .events import emit
 from .models import JiraIssue, JiraStatusChange, Project
 
-FIELDS = "summary,status,assignee,priority,issuetype,created,updated,parent,issuelinks"
+FIELDS = "summary,status,assignee,priority,issuetype,created,updated,parent,issuelinks,creator"
 BLOCKS = "Blocks"
 PAGE_SIZE = 100
 TIMEOUT_S = 60
@@ -90,13 +94,13 @@ def jira_get(project: Project, path: str, *, role: str | None = None) -> dict:
         raise JiraError(f"jira.sh printed no JSON for {path.split('?')[0]}") from exc
 
 
-def search(project: Project, jql: str) -> list[dict]:
+def search(project: Project, jql: str, *, role: str | None = None) -> list[dict]:
     issues, token = [], None
     while True:
         path = f"/search/jql?jql={quote(jql)}&maxResults={PAGE_SIZE}&fields={FIELDS}"
         if token:
             path += f"&nextPageToken={quote(token)}"
-        page = jira_get(project, path)
+        page = jira_get(project, path, role=role)
         issues += page.get("issues") or []
         token = page.get("nextPageToken")
         if not token:
@@ -150,6 +154,8 @@ def upsert(project: Project, found: dict, history: list[dict]) -> JiraIssue:
             "status": _name(f.get("status")),
             "status_category": _category(f.get("status")),
             "assignee": (f.get("assignee") or {}).get("displayName") or "",
+            "creator": (f.get("creator") or {}).get("displayName") or "",
+            "creator_account": (f.get("creator") or {}).get("accountId") or "",
             "priority": _name(f.get("priority")),
             "parent_key": (f.get("parent") or {}).get("key") or "",
             "blocks": blocks,
@@ -174,6 +180,20 @@ def read_one(project: Project, key: str) -> JiraIssue | None:
     history = transitions(project, key)
     with transaction.atomic():
         return upsert(project, found[0], history)
+
+
+def created_by_role(project: Project, role: str, since: date, before: date) -> list[JiraIssue]:
+    """The project's issues the ``role``'s Jira account created from ``since`` to before ``before`` (JSW-128), read now
+    with that role's own credentials (JQL's ``currentUser()``: the app never learns or stores its account), and upserted
+    into the read model with their status changes, oldest first. Whole days in the JQL (Jira reads its dates in the
+    account's time zone): the caller narrows to its window by each issue's ``created``, which carries its offset.
+    Raises ``JiraError`` when Jira can't answer."""
+    jql = (f'project = {project.jira_key} AND creator = currentUser() AND created >= "{since:%Y-%m-%d}" '
+           f'AND created < "{before:%Y-%m-%d}" ORDER BY created ASC')
+    found = search(project, jql, role=role)
+    histories = {i["key"]: transitions(project, i["key"]) for i in found}
+    with transaction.atomic():
+        return [upsert(project, i, histories[i["key"]]) for i in found]
 
 
 def reshaped(before: dict[str, tuple[str, str]], found: list[dict]) -> set[str]:

@@ -461,6 +461,8 @@ ALLOWED = {
     ("post", "ProjectViewSet.backlog_item_reopen"): "reopens a backlog item: a row in the instance's own database",
     ("post", "ProjectViewSet.backlog_item_done"): "closes a backlog item as done by an issue (JSW-127): a row in the "
                                                   "instance's own database; Jira is only named, never written",
+    ("post", "ProjectViewSet.run_relink"): "reads a finished run's record again (JSW-128): Jira and GitHub only read, "
+                                           "rows in the instance's own database",
     ("post", "ProjectViewSet.backlog_requests"): "makes a backlog request: rows in the instance's own database",
     ("patch", "ProjectViewSet.backlog_request"): "edits a draft backlog request: rows in the instance's own database",
     ("post", "ProjectViewSet.backlog_request_discard"): "discards a draft request: rows in the instance's own database",

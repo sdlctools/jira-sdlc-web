@@ -193,6 +193,7 @@ const en = {
       approved: "Approved", changes_requested: "Changes requested", record_invalid: "Record invalid", resolved: "Conflict resolved",
       not_resolved: "Conflict not resolved", limit_stopped: "Stopped: usage limit", qa_passed: "QA passed",
       qa_failed: "QA failed", qa_incomplete: "QA incomplete", qa_not_needed: "QA not needed",
+      planned: "Planned", unmarked: "Planned, report line missing", asked: "Asked a question", no_issues: "Created no issues",
     },
   },
   /** An issue's own view (JSW-23): the issue, not its project, at the center of its work. */
@@ -1680,6 +1681,7 @@ const en = {
       cancelConfirm: "The assigner stops where it is: issues, branches or worktrees it already made stay.",
       created: "Planned:",
       reviewHint: "Open an issue to read it as Jira holds it, edit its summary and description, and approve it. Approval is information only: the executor runs either way.",
+      unmarked: "Its final message had no “Assignment report” line. The issues above are the ones its Jira account created while it ran.",
     },
     review: {
       title: "The reviewer",

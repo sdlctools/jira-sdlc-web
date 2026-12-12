@@ -438,6 +438,17 @@ describe("the Instances tab", () => {
     await expectNoAxeViolations(screen.getByTestId("assigner-run"));
   });
 
+  it("says when the assigner's report had no line, its issues read from Jira", async () => {
+    // JSW-128: run 665's shape, its issue kept, the missing line said on the run.
+    const unmarked = executorRun({ id: 23, kind: "assigner", issue_key: "", checkout_path: "", instance: null, issue_keys: ["CTA-302"], outcome: "unmarked" });
+    setUp(false, { ...INSTANCES, assigner: unmarked });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: unmarked, asks: [] });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("assigner-run-issues")).toHaveTextContent("Planned: CTA-302");
+    expect(screen.getByTestId("assigner-run-unmarked")).toHaveTextContent("no “Assignment report” line");
+    await expectNoAxeViolations(screen.getByTestId("assigner-run"));
+  });
+
   it("links an issue an assigner run created to its review, and says whether it is approved when its row opens", async () => {
     setUp(false, { ...INSTANCES, reviewable: ["CTA-1"] });
     vi.mocked(reviewApi.getIssueReview).mockResolvedValue({

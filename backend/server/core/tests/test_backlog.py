@@ -300,13 +300,16 @@ def plan_one(project, monkeypatch, mode: str):  # noqa: F811
     items = triaged(project)
     req = backlog.make_request(project, [i.pk for i in items], title="R", by="s")
     req = backlog.plan(req, by="s")
-    assert req.status == "planning" and req.run.kind == "assigner" and req.run.note == req.text
+    assert req.status == "planning" and req.run.kind == "assigner"
+    assert req.run.note == f"backlog-request={req.pk}\n{req.text}"  # it is told which request it plans (JSW-128)
     return req, items
 
 
 @pytest.mark.django_db
-def test_a_run_that_creates_issues_plans_the_request_and_its_items(project, fake_claude, monkeypatch, synced, staff):  # noqa: F811
+def test_a_run_that_creates_issues_plans_the_request_and_its_items(project, fake_claude, monkeypatch, synced, staff,  # noqa: F811
+                                                                    world):
     req, items = plan_one(project, monkeypatch, "assigner")
+    world.keys = ["APP-12", "APP-13", "APP-14"]  # what its account created in Jira (JSW-128)
     assert types(req) == ["backlog_request.made", "backlog_request.planning"]
     setup_runs.run_setup(req.run.pk)
     req.refresh_from_db()
@@ -348,12 +351,14 @@ def test_a_cancelled_run_fails_the_request(project, staff):  # noqa: F811
 
 
 @pytest.mark.django_db
-def test_a_question_keeps_the_request_planning_until_its_replys_run_ends(project, fake_claude, monkeypatch, synced, staff):  # noqa: F811
+def test_a_question_keeps_the_request_planning_until_its_replys_run_ends(project, fake_claude, monkeypatch, synced, staff,  # noqa: F811
+                                                                         world):
     req, _items = plan_one(project, monkeypatch, "assigner_asks")
     setup_runs.run_setup(req.run.pk)
     body = staff.get(f"{REQUESTS}{req.pk}/").json()
     assert (body["status"], body["waiting_for_reply"], body["current_run"]) == ("planning", True, req.run_id)
     monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+    world.keys = ["APP-12", "APP-13", "APP-14"]
     reply = setup_runs.queue_revision(Run.objects.get(pk=req.run_id), by="s", note="The analysis board.")
     body = staff.get(f"{REQUESTS}{req.pk}/").json()
     assert (body["status"], body["waiting_for_reply"], body["current_run"]) == ("planning", False, reply.pk)
@@ -401,15 +406,28 @@ def test_a_reply_checks_the_closed_question_under_the_projects_lock(project, fak
 
 
 @pytest.mark.django_db
-def test_a_report_with_no_kept_keys_fails_the_request(project, fake_claude, monkeypatch, synced):  # noqa: F811
+def test_a_report_with_no_issue_created_fails_the_request(project, fake_claude, monkeypatch, synced):  # noqa: F811
+    """Its report names APP-12 to APP-14, which were there before it (it only read them): Jira says its account
+    created none in its window (JSW-128), so none is the request's."""
     req, _items = plan_one(project, monkeypatch, "assigner")
-    # Every key it names was there before the run (it only read them): made_by keeps none.
-    old = (timezone.now() - timedelta(days=1)).isoformat(timespec="milliseconds")
-    for key in ("APP-12", "APP-13", "APP-14"):
-        JiraIssue.objects.create(project=project, key=key, created=old)
     setup_runs.run_setup(req.run.pk)
     req.refresh_from_db()
     assert (req.status, req.error) == ("failed", "the assigner created no issues")
+    assert Run.objects.get(pk=req.run_id).outcome == "no_issues"
+
+
+@pytest.mark.django_db
+def test_a_report_without_its_line_plans_the_request_from_jira(project, fake_claude, monkeypatch, synced, staff,  # noqa: F811
+                                                               world):
+    """JSW-128, request 75 / run 665: the run created its issue and ended without the Assignment report line. Its
+    request is planned with the issue Jira has, never left waiting for a reply."""
+    req, items = plan_one(project, monkeypatch, "assigner_asks")
+    world.keys = ["APP-126"]
+    setup_runs.run_setup(req.run.pk)
+    req.refresh_from_db()
+    assert (req.status, req.issue_keys) == ("planned", ["APP-126"])
+    assert staff.get(f"{REQUESTS}{req.pk}/").json()["waiting_for_reply"] is False
+    assert Run.objects.get(pk=req.run_id).outcome == "unmarked"  # said on the run
 
 
 @pytest.mark.django_db
@@ -450,17 +468,18 @@ def test_reads_leave_a_planning_request_whose_run_ended_unseen_and_the_sweep_mov
 
 
 @pytest.mark.django_db
-def test_a_read_before_after_run_keeps_the_keys_leaves_it_planning(project, fake_claude, monkeypatch, synced, staff):  # noqa: F811
-    """Review of #44 (run 127): the run is saved done with every key its report names; only after_run keeps the ones
-    it made. A read in between (the panel's poll, a list, the sweep) must not plan the request with the rest."""
+def test_a_read_before_after_run_keeps_the_keys_leaves_it_planning(project, fake_claude, monkeypatch, synced, staff,  # noqa: F811
+                                                                   world):
+    """Review of #44 (run 127): the run is saved done before after_run reads what it made from Jira (JSW-128). A read in
+    between (the panel's poll, a list, the sweep) must neither plan the request nor read it as waiting for a reply."""
     req, items = plan_one(project, monkeypatch, "assigner")
-    old = (timezone.now() - timedelta(days=1)).isoformat(timespec="milliseconds")
-    JiraIssue.objects.create(project=project, key="APP-13", created=old)  # named by its report, made before the run
+    world.keys = ["APP-12", "APP-14"]  # its report also names APP-13, made before the run: Jira's are these
     seen = []
 
-    def read_in_the_gap(_project):  # after_run's Jira sync: the run is done, its keys not filtered yet
+    def read_in_the_gap(_project):  # after_run's Jira sync: the run is done, its keys not read yet
         run = Run.objects.get(pk=req.run_id)
-        assert (run.status, run.issue_keys, run.keys_kept_at) == ("done", ["APP-12", "APP-13", "APP-14"], None)
+        assert (run.status, run.issue_keys, run.keys_kept_at) == ("done", [], None)
+        assert backlog.waiting_for_reply(run) is False
         seen.append(staff.get(f"{REQUESTS}{req.pk}/").json()["status"])
         seen.append(backlog.list_items(project)["counts"]["planned"])
         liveness.sweep(project)
@@ -476,15 +495,14 @@ def test_a_read_before_after_run_keeps_the_keys_leaves_it_planning(project, fake
 
 
 @pytest.mark.django_db
-def test_a_run_whose_after_run_never_ran_has_its_keys_filtered_by_the_sweep_after_a_grace(project):  # noqa: F811
+def test_a_run_whose_after_run_never_ran_has_its_keys_filtered_by_the_sweep_after_a_grace(project, world):  # noqa: F811
     items = triaged(project, 1)
     req = backlog.plan(backlog.make_request(project, [i.pk for i in items], title="R", by="s"), by="s")
-    old = (timezone.now() - timedelta(days=1)).isoformat(timespec="milliseconds")
-    JiraIssue.objects.create(project=project, key="APP-40", created=old)
+    world.keys = ["APP-12"]  # what its account created in its window
     # As _run_claimed leaves it, and then the app went down: no after_run.
     Run.objects.filter(pk=req.run_id).update(
         status="done", started=timezone.now() - timedelta(minutes=3), finished=timezone.now() - timedelta(minutes=1),
-        marker="Assignment report", issue_keys=["APP-12", "APP-40"])
+        marker="Assignment report")
     liveness.sweep(project)
     req.refresh_from_db()
     assert req.status == "planning"  # within the grace: after_run may still be reading Jira back
@@ -495,12 +513,18 @@ def test_a_run_whose_after_run_never_ran_has_its_keys_filtered_by_the_sweep_afte
     run = Run.objects.get(pk=req.run_id)
     assert (req.status, req.issue_keys, run.issue_keys) == ("planned", ["APP-12"], ["APP-12"])
     assert run.keys_kept_at is not None
+    # A late after_run (it ends after the sweep moved the request) keeps them as the sweep did (JSW-128, F5).
+    world.keys = ["APP-12", "APP-99"]
+    setup_runs.after_run(Run.objects.get(pk=req.run_id))
+    assert Run.objects.get(pk=req.run_id).issue_keys == ["APP-12"]
+    assert BacklogRequest.objects.get(pk=req.pk).issue_keys == ["APP-12"]
     # Nothing made at all: failed, past the grace too.
+    world.keys = []
     items = triaged(project, 1)
     req2 = backlog.plan(backlog.make_request(project, [i.pk for i in items], title="R2", by="s"), by="s")
     Run.objects.filter(pk=req2.run_id).update(
         status="done", started=timezone.now() - timedelta(minutes=15), finished=timezone.now() - timedelta(minutes=11),
-        marker="Assignment report", issue_keys=["APP-40"])
+        marker="Assignment report")
     assert backlog.advance(project) == 1
     req2.refresh_from_db()
     assert (req2.status, req2.error) == ("failed", "the assigner created no issues")
@@ -517,8 +541,10 @@ def test_a_lost_run_found_by_the_sweep_fails_its_request(project):  # noqa: F811
 
 
 @pytest.mark.django_db
-def test_a_planned_item_shows_its_issues_jira_status_from_the_read_model(project, fake_claude, monkeypatch, synced, staff):  # noqa: F811
+def test_a_planned_item_shows_its_issues_jira_status_from_the_read_model(project, fake_claude, monkeypatch, synced, staff,  # noqa: F811
+                                                                        world):
     req, items = plan_one(project, monkeypatch, "assigner")
+    world.keys = ["APP-12", "APP-13", "APP-14"]
     setup_runs.run_setup(req.run.pk)
     JiraIssue.objects.create(project=project, key="APP-12", summary="Blunder filter", status="In Progress")
     shown = staff.get(f"{ITEMS}{items[0].pk}/").json()

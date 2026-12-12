@@ -184,6 +184,7 @@ const he: typeof en = {
       approved: "אושר", changes_requested: "התבקשו שינויים", record_invalid: "רשומה לא תקפה", resolved: "ההתנגשות נפתרה",
       not_resolved: "ההתנגשות לא נפתרה", limit_stopped: "נעצרה: מגבלת שימוש", qa_passed: "QA עבר",
       qa_failed: "QA נכשל", qa_incomplete: "QA לא הושלם", qa_not_needed: "QA לא נדרש",
+      planned: "תוכנן", unmarked: "תוכנן, שורת הדוח חסרה", asked: "ממתינה לתשובה", no_issues: "לא נוצרו משימות",
     },
   },
   /** An issue's own view (JSW-23): the issue, not its project, at the center of its work. */
@@ -1668,6 +1669,7 @@ const he: typeof en = {
       cancelConfirm: "המתכנן נעצר במקום שבו הוא נמצא: משימות, ענפים או עצי עבודה שכבר יצר נשארים.",
       created: "תוכננו:",
       reviewHint: "פתחו משימה כדי לקרוא אותה כפי שהיא ב־Jira, לערוך את הסיכום והתיאור שלה ולאשר אותה. האישור הוא מידע בלבד: ה־executor רץ בכל מקרה.",
+      unmarked: "בהודעה האחרונה שלה לא הייתה שורת “Assignment report”. המשימות למעלה הן אלה שחשבון ה־Jira שלה יצר בזמן הריצה.",
     },
     review: {
       title: "הסוקר",

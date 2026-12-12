@@ -277,6 +277,10 @@ class JiraIssue(models.Model):
     # "done" means for an epic's issues, whatever the project names its statuses.
     status_category = models.CharField(max_length=20, blank=True)
     assignee = models.CharField(max_length=200, blank=True)
+    # Who created it in Jira (JSW-128): its display name and account id, "" before the sync read them. What an
+    # assigner run made is read by its account (``setup_runs.world_keys``), never from its report.
+    creator = models.CharField(max_length=200, blank=True)
+    creator_account = models.CharField(max_length=128, blank=True)
     priority = models.CharField(max_length=60, blank=True)
     parent_key = models.CharField(max_length=40, blank=True)
     # Jira's "Blocks" links (JSW-73): a story's "depends on" edges between its features. ``blocks``: the issues that
@@ -634,7 +638,9 @@ class Run(models.Model):
     ``checkout_path``. The stream is the truth: every event goes to
     ``<JSW_DATA_ROOT>/runs/setup-<id>/stream.jsonl`` as it happens, and the UI tails that file.
     ``marker`` is a setup skill's last line (``STACK DOC WRITTEN <url>``, ``STACK NOT WRITTEN: …``);
-    ``outcome`` and ``pr_url`` are read from it; an executor's ``pr_url`` is the PR its report links.
+    ``outcome`` and ``pr_url`` are read from it; an executor's and a reviewer's ``pr_url`` and ``prs`` are their
+    issue's PRs on GitHub (JSW-128), an assigner's ``issue_keys`` the issues its account created in Jira, never what
+    their final message says.
     ``status`` says how the process ended; ``outcome`` what the skill reported. (Named ``SetupRun``
     until slice 6a; its asks still point at it as ``RunAsk.setup_run``.)
 
@@ -663,7 +669,11 @@ class Run(models.Model):
                 # JSW-59: a late handover run whose final message is over the brief's budget (not stored).
                 ("brief_too_long", "brief over its budget"),
                 # JSW-123: a convert run's marker (core.convert): CONVERTED <KEY> <PR urls>, NOT CONVERTED: <reason>.
-                ("converted", "converted to an issue"), ("not_converted", "not converted")]
+                ("converted", "converted to an issue"), ("not_converted", "not converted"),
+                # JSW-128: an assigner run that ended done, once its issues are read from Jira (setup_runs.keep_made):
+                # its report and issues; issues and no report line; neither (it asked); the line and no issue.
+                ("planned", "planned"), ("unmarked", "planned, report line missing"), ("asked", "asked a question"),
+                ("no_issues", "created no issues")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="runs")
     issue_key = models.CharField(max_length=40, blank=True, help_text="the issue an executor run is for")
@@ -711,8 +721,8 @@ class Run(models.Model):
                   "an executor or a QA run: the same, the code it pushed or checked (JSW-51)")
     keys_kept_at = models.DateTimeField(
         null=True, blank=True,
-        help_text="an assigner run: when issue_keys were filtered to the issues it created (setup_runs.keep_made, "
-                  "JSW-35); null = still every key its report names")
+        help_text="an assigner run: when issue_keys were read from Jira, the issues its account created in its window "
+                  "(setup_runs.keep_made, JSW-35, JSW-128); null = not read yet")
     reply_closed = models.CharField(
         max_length=300, blank=True,
         help_text="why the question this run ended with can no longer be answered (a backlog request's Stop, JSW-35)")
@@ -735,7 +745,8 @@ class Run(models.Model):
     report = models.TextField(blank=True, help_text="the skill's final result text, kept at its end (JSW-42)")
     prs = models.JSONField(
         default=list, blank=True,
-        help_text="the pull requests its report lists, kept at its end (JSW-42): [{url, slug, number}], in order")
+        help_text="its pull requests, kept at its end (JSW-42): [{url, slug, number}], in order; an executor's or a "
+                  "reviewer's read from GitHub by its issue's branch (JSW-128), another kind's from its report")
     # JSW-47: what its stream last showed while it ran (core.run_activity), read on each heartbeat.
     last_line_at = models.DateTimeField(
         null=True, blank=True, help_text="when its stream last grew (a line arrived): quiet reads it, not heartbeat_at")

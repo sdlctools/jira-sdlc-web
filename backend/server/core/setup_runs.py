@@ -54,7 +54,11 @@ conversation (``--resume <its id> --fork-session --session-id <ours>``), where t
 and waiting for none; it reads only (``HANDOVER_TOOLS``), and its final message is stored as that lead's brief.
 
 **The end**: the result event's text ends with the skill's marker line, which gives ``outcome``
-and the PR's URL. ``done`` = the process ended on its own with a result; ``failed`` = an exit
+and the PR's URL. **A run's record comes from the world, never its final message's wording** (JSW-128): an executor's
+and a reviewer's PRs are their issue's on GitHub (``world_prs``: ``repos.sh next``'s repo rows), an assigner's issues
+the ones its Jira account created in its window (``world_keys``, kept once by ``keep_made``); the final message stays
+the run's report, for people. ``relink`` reads a finished run's record again (``jsw run relink``). A handover's brief and
+a job's output end with their mark (``RUN_MARKS``). ``done`` = the process ended on its own with a result; ``failed`` = an exit
 code, a timeout or no result, or anything that went wrong after the claim; ``cancelled`` = the
 human stopped it. A row ``core.liveness`` finished meanwhile (lost) is left as it found it.
 
@@ -104,7 +108,7 @@ from . import (agents, asks, instance_guard, instances, jobs, liveness, profiles
                statuscheck, tool_rules, transcript, worker_proc)
 from .events import emit
 from .safe_git import safe_git
-from .models import JiraIssue, Project, Run
+from .models import Project, Run
 from .resolutions import is_resolver, resolver_marker
 
 COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor",
@@ -162,6 +166,15 @@ PR_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/
 NOTE_MAX = 16000
 REQUEST_MAX = 64000  # an assigner's request: the work to plan, its items' texts included
 ASSIGNMENT_MARKER = "Assignment report"  # the assigner's report starts with it (its step 7)
+# Its line, read bare (contract: assigner-report): the marker alone, or followed by a colon or a dash and more.
+ASSIGNMENT_RE = re.compile(r"^Assignment report(\s*[:—–-].*)?$")
+# An assigner run for a backlog request is told so (JSW-128): its note's first line (contract: assigner-report).
+REQUEST_LINE = "backlog-request={id}"
+# The role whose Jira account the assigner creates issues as: what a run made is read by it (JSW-128).
+ASSIGNER_ROLE = "assigner"
+# The marks a run whose final message is its output ends with (JSW-128, contract: run-marks): a handover's brief, a
+# job's run's output. report_rank reads them, so a reply to a later notice never replaces that output.
+RUN_MARKS = {"handover": "END OF HANDOVER BRIEF", "job": "END OF JOB OUTPUT"}
 REVISABLE = ("done", "failed")
 # A resume after the usage limit's reset (JSW-47): the note it is queued with, and the prompt that frames it.
 RESUME_NOTE = "You stopped on the usage limit at {at}; continue where you stopped."
@@ -295,7 +308,11 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             raise RunRefused(reason)
     note = (note or "").strip()
     limit = REQUEST_MAX if kind == "assigner" else NOTE_MAX
-    if len(note) > limit:
+    added = 0  # the line the app adds (queue_assigner) is no part of the request's text_max
+    if kind == "assigner" and backlog_request is not None and note.startswith(
+            line := REQUEST_LINE.format(id=backlog_request.pk) + "\n"):
+        added = len(line)
+    if len(note) - added > limit:
         raise RunRefused(f"the {'request' if kind == 'assigner' else 'note'} is longer than {limit} characters")
     try:
         chosen, model, effort, team = profiles.resolve(
@@ -415,10 +432,13 @@ def _allowed(kind: str, entries: list[dict]) -> list[dict]:
 
 def queue_assigner(project: Project, *, by: str, request: str, profile=None, backlog_request=None, agent=None) -> Run:
     """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees.
-    ``backlog_request``: the backlog request it plans, whose team it takes its profile from (JSW-61)."""
+    ``backlog_request``: the backlog request it plans, whose team it takes its profile from (JSW-61), named on the
+    note's first line (``REQUEST_LINE``, JSW-128)."""
     instance_guard.refuse("start an assigner run", path=f"/projects/{project.slug}")  # first, before anything else
     if not (request or "").strip():
         raise RunRefused("say what to plan")
+    if backlog_request is not None:  # it is told which request it plans (JSW-128): its report says so
+        request = f"{REQUEST_LINE.format(id=backlog_request.pk)}\n{request.strip()}"
     return queue_run(project, "assigner", by=by, note=request, profile=profile, backlog_request=backlog_request,
                      agent=agent)
 
@@ -786,7 +806,8 @@ def report_rank(run: Run, text: str) -> int:
     PRs, and so may a late reply: "CI is still running on #102"); 0, neither. A reviewer's report's line is its
     ``Review Status:`` heading (``REVIEW_STATUS_RE``, JSW-93: the verdict line is gone, the verdict is its
     ``jsw/review`` record, ``core.records``), so a later result naming a PR is never taken over it. A handover's
-    brief and a job's output have no mark of their own: 0, so their last result is theirs, as before."""
+    brief and a job's output end with their mark (``RUN_MARKS``, JSW-128): 2; without it 0, so their last result is
+    theirs, as before. A playground's chat turn has none: its last result is its reply."""
     from . import qa
 
     if not text.strip():
@@ -805,9 +826,29 @@ def report_rank(run: Run, text: str) -> int:
         from .convert import convert_marker
 
         return 2 if convert_marker(text)[0] else 0
-    if run.kind in ("handover", PLAYGROUND) or run.kind in JOB_KINDS:
+    if run.kind == "handover":
+        return 2 if run_mark(text) == "handover" else 0
+    if run.kind in JOB_KINDS:
+        return 2 if run_mark(text) == "job" else 0
+    if run.kind == PLAYGROUND:
         return 0
     return 2 if marker_of(text)[0] else 0
+
+
+def bare(line: str) -> str:
+    """A line read as every marker is (the contracts' README): its list mark or quote, a heading's ``#``, emphasis and
+    code ticks around it taken off."""
+    line = re.sub(r"^[ \t]*(?:[-*+>][ \t]+|\d+[.)][ \t]+)?", "", line)
+    return re.sub(r"[*_`\s]+$", "", re.sub(r"^[*_`#\s]+", "", line))
+
+
+def run_mark(text: str) -> str:
+    """Which of ``RUN_MARKS`` a final message carries on a line of its own (``handover``, ``job``), else ""."""
+    marks = {mark: name for name, mark in RUN_MARKS.items()}
+    for line in (text or "").splitlines():
+        if (name := marks.get(bare(line))) is not None:
+            return name
+    return ""
 
 
 def report_result(run: Run, results: list[dict]) -> dict | None:
@@ -938,6 +979,10 @@ def _run_claimed(run: Run, token: str) -> dict:
     keys: list[str] = []
     heads: dict = {}
     key = run.issue_key
+    prs = prs_in(text)  # the PRs its report lists: a kind whose PRs GitHub has reads them there instead (JSW-128)
+    prs_unread = ""  # why GitHub couldn't give them: a done run's error (JSW-128)
+    # Its reads of GitHub (repos.sh next, the jsw/review records) beat the row while they wait: repos.sh next alone
+    # can take minutes, and a row that stops beating is lost after PROCESS_GONE_AFTER (review of run 680).
     if run.kind == "convert":
         # The playground mode's last line (JSW-123): CONVERTED <KEY> <PR urls> (members first, the root's last), or
         # NOT CONVERTED: <reason>. Its key is the run's issue from here on; after_run moves the playground's row.
@@ -950,12 +995,13 @@ def _run_claimed(run: Run, token: str) -> dict:
     elif run.kind == "executor" and is_resolver(run):
         # Resolve mode (JSW-33): its last line is its marker, CONFLICT RESOLVED … / CONFLICT NOT RESOLVED: <reason>.
         marker, outcome = resolver_marker(text)
-        urls = URL_RE.findall(text)
-        pr_url = urls[-1].rstrip(").,`") if urls else ""
+        with worker_proc.beating(ending):
+            prs, pr_url, prs_unread = read_prs(run)  # its issue's PRs on GitHub, never its report's links (JSW-128)
     elif run.kind == "executor":
-        # No marker: its report links the PR (the last link to a pull request in it).
-        urls = URL_RE.findall(text)
-        marker, outcome, pr_url = "", "", urls[-1].rstrip(").,`") if urls else ""
+        # No marker: its issue's PRs are GitHub's, by its branch in each repo (JSW-128), never its report's links.
+        marker, outcome = "", ""
+        with worker_proc.beating(ending):
+            prs, pr_url, prs_unread = read_prs(run)
         heads = reviewed_heads(run)  # what it pushed: QA's "QA: none" is for this code (JSW-51)
     elif run.kind == "qa":
         # Its last line is its marker (JSW-51): QA PASSED n/n, QA FAILED …, QA INCOMPLETE …, QA NOT NEEDED: ….
@@ -971,9 +1017,9 @@ def _run_claimed(run: Run, token: str) -> dict:
         # read from GitHub, never its text; an approval covers the heads that carry it.
         from . import records
 
-        urls = URL_RE.findall(text)
-        pr_url = urls[-1].rstrip(").,`") if urls else ""
-        outcome, marker, heads = records.review_outcome(run, reviewed_heads(run))
+        with worker_proc.beating(ending):
+            prs, pr_url, prs_unread = read_prs(run)  # the PRs it reviewed: GitHub's, by the issue's branch (JSW-128)
+            outcome, marker, heads = records.review_outcome(run, reviewed_heads(run))
     elif run.kind == "handover":
         # Its final message is the brief (JSW-56): stored on its lead after the row is saved, unless it is over the
         # brief's budget (JSW-59): then it isn't stored, never clipped, and its outcome says so.
@@ -985,9 +1031,9 @@ def _run_claimed(run: Run, token: str) -> dict:
         # Its final text is its output (a job's, JSW-62, read by its manager) or its reply (a chat turn's, JSW-124).
         marker, outcome, pr_url = "", "", ""
     elif run.kind == "assigner":
-        # Its report's first line is the marker; of the issues it names, after_run keeps the ones it made.
+        # Its report's first line is the marker, read only to tell the report from a question; what it made is
+        # Jira's, read by after_run (keep_made: the issues its account created in its window, JSW-128).
         marker, outcome, pr_url = assignment_of(text), "", ""
-        keys = issue_keys_in(text, run.project.jira_key) if marker else []
     else:
         marker, outcome, pr_url = marker_of(text)
     ending()
@@ -1014,7 +1060,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         run.cost_usd = (final or {}).get("total_cost_usd")
         run.usage = usage  # its requests' tokens, for its costs and a follow-up's estimate (JSW-38)
         run.rule_uses = uses
-        run.report, run.prs = text, prs_in(text)  # what it reported, and the PRs the report lists (JSW-42)
+        run.report, run.prs = text, prs  # what it reported (JSW-42), and its PRs (GitHub's, JSW-128)
         run.activity, run.last_line_at = last, tail.at or run.last_line_at
         if run.status == "cancelled" or (result is not None and result.stopped):
             run.status = "cancelled"
@@ -1026,6 +1072,8 @@ def _run_claimed(run: Run, token: str) -> dict:
             run.error = f"stopped on the usage limit ({limit['window'] or 'unknown window'}), resets {resets}"
         elif exit_code == 0 and final is not None and not final.get("is_error"):
             run.status = "done"
+            if prs_unread:  # said on the run, never a silent "no PR": jsw run relink reads them again
+                run.error = prs_unread
         else:
             run.status = "failed"
             said = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
@@ -1059,18 +1107,11 @@ def reviewed_heads(run: Run) -> dict:
 
 
 def assignment_of(text: str) -> str:
-    """``ASSIGNMENT_MARKER`` when the assigner's final text holds its report (a line that starts with
-    the marker, markdown aside: the model may say a sentence before it), else ""."""
-    lines = (ln.strip().strip("#*`> ") for ln in (text or "").splitlines())
-    return ASSIGNMENT_MARKER if any(ln.startswith(ASSIGNMENT_MARKER) for ln in lines) else ""
-
-
-def issue_keys_in(text: str, project_key: str) -> list[str]:
-    """The project's issue keys a report names, in order, once each."""
-    if not project_key:
-        return []
-    found = re.findall(rf"(?<![A-Za-z0-9-]){re.escape(project_key)}-\d+(?![A-Za-z0-9])", text or "")
-    return list(dict.fromkeys(found))
+    """``ASSIGNMENT_MARKER`` when the assigner's final text holds its report: a line that is the marker, read bare
+    (``ASSIGNMENT_RE``; the model may say a sentence before it), else "". It tells the report from a question; what the
+    run planned is Jira's (``keep_made``), never this line's. The plugin's contract: ``contract: assigner-report`` in
+    jira-task-assigner/SKILL.md, its cases in ``skills/_shared/contracts/assigner-report.txt``."""
+    return ASSIGNMENT_MARKER if any(ASSIGNMENT_RE.match(bare(ln)) for ln in (text or "").splitlines()) else ""
 
 
 # Jira's clock and ours: an issue created this close outside a run still counts as the run's.
@@ -1085,34 +1126,190 @@ def jira_time(text: str) -> datetime | None:
         return None
 
 
-def made_by(run: Run, keys: list[str]) -> list[str]:
-    """Of the keys an assigner run's report names, the issues it created (JSW-25). A report also names issues it only
-    read or re-planned (run 53 filed JSW-24 and named JSW-23), so a key whose synced issue Jira created outside the run
-    is dropped. A key the sync hasn't seen is kept: it is a new one the sync missed. The skill prints no list of what it
-    created; Jira's ``created`` is the record."""
-    if not keys or run.started is None:
-        return keys
-    start, end = run.started - CREATED_SLACK, (run.finished or timezone.now()) + CREATED_SLACK
-    created = dict(JiraIssue.objects.filter(project=run.project, key__in=keys).values_list("key", "created"))
-
-    def made(key: str) -> bool:
-        if key not in created:
-            return True
-        at = jira_time(created[key])
-        return at is None or start <= at <= end
-
-    return [key for key in keys if made(key)]
+def _window(run: Run) -> tuple[datetime, datetime]:
+    """The run's window, as Jira's clock may read it: started to finished (now, while it runs), ``CREATED_SLACK`` wider
+    on each side."""
+    return run.started - CREATED_SLACK, (run.finished or timezone.now()) + CREATED_SLACK
 
 
-def keep_made(run: Run) -> list[str]:
-    """An assigner run's ``issue_keys`` filtered to the issues it created (``made_by``), and ``keys_kept_at`` set: until
-    then its keys are every one its report names, which a backlog request never plans with (JSW-35). ``after_run`` calls
-    it once Jira is read back; ``core.backlog.advance`` does, after a grace period, for a run whose ``after_run`` never
-    ran (the app went down in between)."""
-    kept = made_by(run, run.issue_keys) if run.issue_keys else []
-    run.issue_keys, run.keys_kept_at = kept, timezone.now()
-    Run.objects.filter(pk=run.pk).update(issue_keys=kept, keys_kept_at=run.keys_kept_at)
-    return kept
+def _claimed(run: Run, since: datetime) -> set[str]:
+    """The keys another assigner or Convert to issue run of the project kept already (both create as the assigner's
+    account): an issue is one run's, the one whose window read it first (back-to-back runs share the slack)."""
+    rows = (Run.objects.filter(project=run.project, kind__in=("assigner", "convert"), started__gte=since - timedelta(days=1))
+            .exclude(pk=run.pk).values_list("issue_keys", flat=True))
+    return {key for keys in rows for key in keys or []}
+
+
+def world_keys(run: Run) -> list[str]:
+    """The issues an assigner run made, from Jira (JSW-128): the ones the assigner role's account created in the run's
+    window (``jira_sync.created_by_role``, which also upserts them, creator included, into the read model), oldest
+    first, less any another run kept. Never the keys its report names: a report worded otherwise (run 665 had no
+    ``Assignment report`` line) loses nothing, and one that names an issue it only read (run 53) gains nothing. Raises
+    ``jira_sync.JiraError`` when Jira can't answer."""
+    from .jira_sync import created_by_role
+
+    if not run.project.jira_key or run.started is None:
+        return []
+    start, end = _window(run)
+    found = created_by_role(run.project, ASSIGNER_ROLE, (start - timedelta(days=1)).date(),
+                            (end + timedelta(days=2)).date())
+    claimed = _claimed(run, start)
+    keys = []
+    for issue in found:
+        at = jira_time(issue.created)
+        if at is not None and start <= at <= end and issue.key not in claimed:
+            keys.append(issue.key)
+    return list(dict.fromkeys(keys))
+
+
+def assigner_outcome(marker: str, keys: list[str]) -> str:
+    """A done assigner run's outcome once its issues are read (JSW-128): ``planned`` (its report and issues),
+    ``unmarked`` (issues, no report line: said on the run, never a lost record), ``no_issues`` (the line, no issue) or
+    ``asked`` (neither: it ended on a question, and the human's reply is a revision)."""
+    if keys:
+        return "planned" if marker else "unmarked"
+    return "no_issues" if marker else "asked"
+
+
+UNREAD = "its issues couldn't be read from Jira"
+
+
+def keep_made(run: Run, *, force: bool = False, found: list[str] | None = None) -> list[str] | None:
+    """An assigner run's ``issue_keys``, read from Jira (``world_keys``, or ``found`` when the caller read them), kept
+    once with ``keys_kept_at`` (JSW-35): ``after_run`` calls it once its syncs ran, ``core.backlog``'s catch-up after a
+    grace period for a run whose ``after_run`` never ran or couldn't read Jira. **Once** (JSW-128): whichever comes
+    second finds the keys kept and leaves them (and so the request) as the first left them, under the row's lock;
+    ``force`` (``relink``) reads them again. A done run's ``outcome`` says what was found (``assigner_outcome``). Jira
+    unreadable: nothing kept, None, and the run's error says so (cleared once a read succeeds)."""
+    if found is None:
+        try:
+            found = world_keys(run)
+        except Exception as exc:  # noqa: BLE001 - kept later: the catch-up reads again each sweep
+            log.warning("run %s: %s: %s", run.pk, UNREAD, exc)
+            if run.status == "done":
+                Run.objects.filter(pk=run.pk, keys_kept_at__isnull=True, error="").update(
+                    error=f"{UNREAD}: {exc}"[:2000])
+            return None
+    with transaction.atomic():
+        row = Run.objects.select_for_update().get(pk=run.pk)
+        if row.keys_kept_at is None or force:
+            row.issue_keys, row.keys_kept_at = list(found), timezone.now()
+            if row.status == "done":
+                row.outcome = assigner_outcome(row.marker, row.issue_keys)
+                if row.error.startswith(UNREAD):
+                    row.error = ""
+            row.save(update_fields=["issue_keys", "keys_kept_at", "outcome", "error"])
+    run.issue_keys, run.keys_kept_at, run.outcome, run.error = row.issue_keys, row.keys_kept_at, row.outcome, row.error
+    return list(row.issue_keys)
+
+
+class LinkError(RuntimeError):
+    """The world couldn't be read for a run's record (GitHub's PRs)."""
+
+
+# The kinds whose PRs are their issue's, read from GitHub (JSW-128).
+PR_KINDS = ("executor", "reviewer")
+
+
+# repos.sh next's exits that are a complete read (contract: repos-next): 0, 3 blocked, 5 stopped. 4 is unknown (Jira or
+# GitHub couldn't answer completely), 1 a refusal.
+COMPLETE_EXITS = (0, 3, 5)
+
+
+def world_prs(run: Run) -> list[dict]:
+    """An executor's or a reviewer's PRs, from GitHub (JSW-128): each repo's PR by the issue's branch, members
+    included, as the story machine reads them (``repos.sh next``: the open one, else the newest merged, else the
+    newest closed), the members' first and the root's last, ``[{url, slug, number}]``. Never the links in its report:
+    one without URLs ("web PR #67", run 262) lost them, and a PR quoted under "Found outside this issue" became the
+    run's.
+
+    A read only (``machine.repos`` and ``parse_next``): never ``machine.read_next``, which stores the answer and runs
+    its follow-ups, so a conflict first seen here, while the run is still running, would refuse the grant's resolver
+    and never retry (review of run 680). Raises ``LinkError`` unless the read is complete: a refusal, no answer, exit 4
+    or ``state=unknown``, or any repo row in ``error`` (its PR unknown, never "no PR")."""
+    from . import machine
+
+    if not run.issue_key:
+        return []
+    code, out, err = machine.repos(run.project, "next", run.issue_key)
+    answer = machine.parse_next(out)
+    if answer["error"]:
+        why = answer["error"]
+    elif answer["key"] != run.issue_key:
+        why = f"no answer: {machine.said(code, out, err)}"
+    elif code not in COMPLETE_EXITS or answer["state"] == "unknown":
+        why = f"unknown (exit {code}): {answer['reason'] or machine.said(code, out, err)}"
+    else:
+        unread = [r["repo"] for r in answer["repos"] if r.get("state") == "error"]
+        why = f"{', '.join(unread)} couldn't be read" if unread else ""
+    if why:
+        raise LinkError(f"repos.sh next {run.issue_key}: {why}")
+    rows = answer["repos"]
+    ordered = [r for r in rows if r.get("repo") != "."] + [r for r in rows if r.get("repo") == "."]
+    return [{"url": f"https://github.com/{r['slug']}/pull/{r['pr']}", "slug": r["slug"], "number": r["pr"]}
+            for r in ordered if isinstance(r.get("pr"), int) and r.get("slug") not in (None, "", "-")]
+
+
+PRS_UNREAD = "its PRs couldn't be read from GitHub"
+
+
+def read_prs(run: Run) -> tuple[list[dict], str, str]:
+    """``(prs, pr_url, unread)`` at a run's end: ``world_prs``, its last (the root's when it has one) the ``pr_url``.
+    GitHub unreadable: none, and ``unread`` says why (a done run's error, until ``jsw run relink`` reads them)."""
+    try:
+        prs = world_prs(run)
+    except Exception as exc:  # noqa: BLE001 - the run's end goes on: relink catches up
+        log.warning("run %s: %s: %s", run.pk, PRS_UNREAD, exc)
+        return [], "", f"{PRS_UNREAD}: {exc}"[:2000]
+    return prs, prs[-1]["url"] if prs else "", ""
+
+
+def relink(run: Run, *, by: str) -> dict:
+    """``jsw run relink RUN`` (JSW-128): a finished run's record read from the world again, for a run whose end missed
+    it (a report worded otherwise, before JSW-128; GitHub or Jira down at its end). An assigner's issues from Jira
+    (``keep_made``, forced), then the backlog request it plans moves on (``backlog.run_ended``); an executor's
+    (resolve mode's too) or a reviewer's PRs from GitHub (``world_prs``). ``run.relinked`` records what was and what
+    is. Refused (``RunRefused``): a live run, another kind, a world that couldn't be read completely (``world_prs``'s
+    unknown read too), and Jira reading no issue for an assigner run that kept some (never erased). A PR read clears
+    the run's ``PRS_UNREAD`` error, its end's. ``{kind, was, now, request}``:
+    ``request`` the backlog request's id and status after it, or null."""
+    if run.status in LIVE or run.finished is None:
+        raise RunRefused(f"run {run.pk} is {run.status}: relink reads a finished run")
+    request = None
+    if run.kind == "assigner":
+        if not run.project.jira_key:
+            raise RunRefused(f"run {run.pk}'s project has no Jira key")
+        try:
+            found = world_keys(run)
+        except Exception as exc:  # noqa: BLE001 - the caller's answer
+            raise RunRefused(f"run {run.pk}: {UNREAD}: {exc}") from None
+        was = list(run.issue_keys)
+        if was and not found:  # Jira's nothing (its account changed since?) never erases what the run kept
+            raise RunRefused(f"run {run.pk}: Jira reads no issue its account created in its window, and it keeps "
+                             f"{', '.join(was)}: kept as it is")
+        now = keep_made(run, force=True, found=found) or []
+        from .backlog import request_of, run_ended
+
+        run_ended(run)
+        if (req := request_of(run)) is not None:
+            request = {"id": req.pk, "status": req.status}
+    elif run.kind in PR_KINDS:
+        try:
+            prs = world_prs(run)
+        except Exception as exc:  # noqa: BLE001 - the caller's answer
+            raise RunRefused(f"run {run.pk}'s PRs couldn't be read from GitHub: {exc}") from None
+        was, now = [p["url"] for p in run.prs or []], [p["url"] for p in prs]
+        run.prs, run.pr_url = prs, prs[-1]["url"] if prs else ""
+        if run.error.startswith(PRS_UNREAD):  # its end couldn't read them: now read
+            run.error = ""
+        Run.objects.filter(pk=run.pk).update(prs=run.prs, pr_url=run.pr_url, error=run.error)
+    else:
+        raise RunRefused(f"run {run.pk} is a {run.get_kind_display()} run: relink reads an assigner's issues or an "
+                         "executor's or a reviewer's PRs")
+    relinked = {"kind": run.kind, "was": was, "now": now, "request": request}
+    with transaction.atomic():
+        emit("run.relinked", run, {"by": by, **relinked})  # an assigner, executor or reviewer: never a setup step
+    return relinked
 
 
 def _best_effort(run: Run, what: str, step, *args) -> None:
