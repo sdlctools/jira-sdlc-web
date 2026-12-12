@@ -139,6 +139,100 @@ def test_triage_merge_reject_and_reopen_from_the_command(project):  # noqa: F811
 
 
 @pytest.mark.django_db
+def test_refs_on_an_edit_replace_with_refs_add_with_add_refs_and_the_event_says_both(project, staff):  # noqa: F811
+    """JSW-127 (item 427): ``refs`` replaces, ``add_refs`` adds, after ``refs``; the edited event records the refs as
+    they were and as they became, in the API and the command alike."""
+    item = staff.post(ITEMS, {"title": "A", "refs": ["APP-1"]}, format="json").json()["id"]
+    r = staff.patch(f"{ITEMS}{item}/", {"add_refs": ["APP-2", "APP-1"]}, format="json")
+    assert r.json()["refs"] == ["APP-1", "APP-2"]  # added, a ref already there once
+    assert staff.patch(f"{ITEMS}{item}/", {"refs": ["x.md"]}, format="json").json()["refs"] == ["x.md"]
+    both = staff.patch(f"{ITEMS}{item}/", {"refs": [], "add_refs": ["APP-9"]}, format="json").json()
+    assert both["refs"] == ["APP-9"]
+    edits = [h["payload"] for h in both["history"] if h["type"] == "backlog_item.edited"]
+    assert [(e["fields"], e["refs"]) for e in edits] == [
+        (["refs"], {"was": ["APP-1"], "now": ["APP-1", "APP-2"]}),
+        (["refs"], {"was": ["APP-1", "APP-2"], "now": ["x.md"]}),
+        (["refs"], {"was": ["x.md"], "now": ["APP-9"]})]
+    assert "refs" not in staff.patch(f"{ITEMS}{item}/", {"title": "A2"}, format="json").json()["history"][-1]["payload"]
+    assert staff.patch(f"{ITEMS}{item}/", {"add_refs": "not, a list"}, format="json").json()["refs"] == [
+        "APP-9", "not", "a list"]  # text, as refs takes it: split on commas and lines
+    assert staff.patch(f"{ITEMS}{item}/", {"add_refs": [1]}, format="json").status_code == 400
+    # The command: --ref adds, --no-refs clears first, so --no-refs --ref X leaves exactly [X].
+    made = cmd("add", "--project", "app", "--title", "B", "--ref", "APP-1", "--by", "lead")["id"]
+    assert cmd("edit", str(made), "--ref", "APP-2", "--by", "lead")["refs"] == ["APP-1", "APP-2"]
+    edited = cmd("edit", str(made), "--no-refs", "--ref", "APP-3", "--ref", "APP-4", "--by", "lead")
+    assert edited["refs"] == ["APP-3", "APP-4"]
+    assert edited["history"][-1]["payload"]["refs"] == {"was": ["APP-1", "APP-2"], "now": ["APP-3", "APP-4"]}
+    assert cmd("edit", str(made), "--no-refs", "--by", "lead")["refs"] == []
+
+
+@pytest.mark.django_db
+def test_an_item_done_by_an_issue_is_planned_with_its_key(project, staff):  # noqa: F811
+    """JSW-127 (item 436): done by an issue's work, the existing planned status with the key; its Done-ness is read
+    from JiraIssue, never stored."""
+    a, b, c, d = (backlog.add(project, {"title": t}, by="s") for t in "ABCD")
+    backlog.triage(b, by="s")
+    done = backlog.done_by_issue(a, " app-12 ", by="lead-3 for s", via="jsw")
+    assert (done.status, done.issue_keys) == ("planned", ["APP-12"])
+    assert backlog.done_by_issue(backlog.triage(c, by="s"), "APP-12", by="s", via="app").status == "planned"
+    again = backlog.done_by_issue(a, "APP-14", by="s", via="app")  # a planned item: the key added
+    assert again.issue_keys == ["APP-12", "APP-14"]
+    assert backlog.done_by_issue(a, "APP-14", by="s", via="app").issue_keys == ["APP-12", "APP-14"]  # once
+    assert types(a) == ["backlog_item.added", "backlog_item.planned", "backlog_item.planned"]
+    payload = Event.objects.filter(type="backlog_item.planned", subject_id=a.pk).order_by("id").first().payload
+    assert payload == {"by": "lead-3 for s", "status": "planned", "keys": ["APP-12"], "issue": "APP-12", "via": "jsw"}
+    for bad in ("", "APP", "APP-0", "12", "APP 12", None, 12):
+        with pytest.raises(BacklogRefused, match="say the issue's key") as refused:
+            backlog.done_by_issue(d, bad, by="s", via="app")
+        assert refused.value.status == 400
+    req = backlog.make_request(project, [b.pk], title="R", by="s")
+    with pytest.raises(BacklogRefused, match=f"is in request {req.pk}: its request's run plans it"):
+        backlog.done_by_issue(b, "APP-1", by="s", via="app")
+    backlog.reject(d, reason="no", by="s")
+    with pytest.raises(BacklogRefused, match="is rejected: reopen it first"):
+        backlog.done_by_issue(d, "APP-1", by="s", via="app")
+    JiraIssue.objects.create(project=project, key="APP-12", summary="Filter", status="Done")
+    issues = backlog.item_payload(BacklogItem.objects.get(pk=a.pk))["issues"]
+    assert [(i["key"], i["status"], i["known"]) for i in issues] == [("APP-12", "Done", True), ("APP-14", "", False)]
+
+
+@pytest.mark.django_db
+def test_the_lead_edits_merges_rejects_reopens_and_closes_items_through_the_api(project, member, staff):  # noqa: F811
+    """JSW-127: the lead's backlog writes (jsw's edit, merge, reject, reopen, done), recorded under its own name; a
+    manager and a member are refused; the done route's via says jsw for an agent, app for staff."""
+    from core.tests.test_agents import client, lead_for, token_for
+
+    lead, session = lead_for(label="lead-3")
+    a, b = (staff.post(ITEMS, {"title": t}, format="json").json()["id"] for t in ("A", "B"))
+    edited = lead.patch(f"{ITEMS}{a}/", {"what": "More.", "add_refs": ["APP-1"]}, format="json")
+    assert edited.status_code == 200, edited.json()
+    by = edited.json()["history"][-1]["payload"]["by"]
+    assert by.startswith("lead-3") and (edited.json()["what"], edited.json()["refs"]) == ("More.", ["APP-1"])
+    assert lead.post(f"{ITEMS}{b}/merge/", {"into": a}, format="json").json()["status"] == "merged"
+    assert lead.post(f"{ITEMS}{b}/reopen/", {}, format="json").json()["status"] == "new"
+    rejected = lead.post(f"{ITEMS}{b}/reject/", {"reason": "not ours"}, format="json").json()
+    assert (rejected["status"], rejected["reject_reason"], rejected["what"]) == ("rejected", "not ours", "")
+    assert lead.post(f"{ITEMS}{b}/done/", {"issue": "APP-3"}, format="json").status_code == 409
+    assert lead.post(f"{ITEMS}{b}/reopen/", {}, format="json").json()["status"] == "new"
+    done = lead.post(f"{ITEMS}{b}/done/", {"issue": "APP-3"}, format="json").json()
+    assert (done["status"], done["issue_keys"], done["issues"][0]["key"]) == ("planned", ["APP-3"], "APP-3")
+    assert done["history"][-1]["payload"] | {"by": ""} == {"by": "", "status": "planned", "keys": ["APP-3"],
+                                                          "issue": "APP-3", "via": "jsw"}
+    assert all(h["payload"]["by"] == by for h in done["history"][1:])
+    assert lead.post(f"{ITEMS}{a}/done/", {"issue": "nope"}, format="json").status_code == 400
+    assert staff.post(f"{ITEMS}{a}/done/", {"issue": "APP-4"}, format="json").json()["history"][-1]["payload"][
+        "via"] == "app"
+    manager = client(token_for(scopes=("read", "run", "backlog"), label="manager-2")[0])
+    c = staff.post(ITEMS, {"title": "C"}, format="json").json()["id"]
+    for path, body in ((f"{ITEMS}{c}/done/", {"issue": "APP-5"}), (f"{ITEMS}{c}/merge/", {"into": a}),
+                       (f"{ITEMS}{c}/reject/", {"reason": "x"}), (f"{ITEMS}{c}/reopen/", {})):
+        assert manager.post(path, body, format="json").status_code == 403, path
+        assert member.post(path, body, format="json").status_code == 403, path
+    assert manager.patch(f"{ITEMS}{c}/", {"title": "x"}, format="json").status_code == 403
+    assert types(BacklogItem.objects.get(pk=c)) == ["backlog_item.added"]
+
+
+@pytest.mark.django_db
 def test_a_member_who_isnt_staff_is_refused_every_backlog_write(project, member, staff):  # noqa: F811
     """JSW-100 (the user's decision): every write needs a right, so a signed-in user who isn't staff adds and edits
     nothing (only staff sign in today; a non-staff role would get its rights on purpose)."""
@@ -507,6 +601,6 @@ def test_the_backlog_is_in_the_openapi_schema(project):  # noqa: F811
     paths = APIClient().get("/api/schema/", {"format": "json"}).json()["paths"]
     for path in ("backlog/items/", "backlog/items/{item_id}/", "backlog/items/{item_id}/triage/",
                  "backlog/items/{item_id}/merge/", "backlog/items/{item_id}/reject/", "backlog/items/{item_id}/reopen/",
-                 "backlog/requests/", "backlog/requests/{request_id}/", "backlog/requests/{request_id}/plan/",
+                 "backlog/items/{item_id}/done/", "backlog/requests/", "backlog/requests/{request_id}/", "backlog/requests/{request_id}/plan/",
                  "backlog/requests/{request_id}/discard/", "backlog/requests/{request_id}/stop/"):
         assert f"/api/v1/projects/{{slug}}/{path}" in paths, path

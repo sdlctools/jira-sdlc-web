@@ -80,8 +80,7 @@ quiet), `limit` (`{window, resets_at}` when it stopped on the usage limit, else 
 queued resume's: it doesn't start before then) and `limit_resume` (it resumes a run stopped on the limit). Unmeasured
 is null, never 0: `context` before any request, `cost_usd` without the model's prices.
 
-**A run's numbers for its row** (JSW-58), on the same JSON: `summary`, an ended run's `{turns, context, window,
-window_source, share, totals}` (`totals` each model's `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`,
+**A run's numbers for its row** (JSW-58), on the same JSON: `summary`, an ended run's `{turns, context, window, window_source, share, totals}` (`totals` each model's `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`,
 `output`; `window` the one Claude Code reported at its end, `window_source` `reported`, else its model's row on
 Settings → Prices, `model`, else null and `""`; null while it runs, or when its stream held no request),
 `context_levels` (`{warn, high}`, percent of the window, Settings → Prices), `context_warned` (`""`, `warn` or `high`:
@@ -227,14 +226,14 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | type | subject | payload |
 | -- | -- | -- |
 | `backlog_item.added` | BacklogItem | `by`, `status`, `title`, `source` |
-| `backlog_item.edited` | BacklogItem | `by`, `status`, `fields` |
+| `backlog_item.edited` | BacklogItem | `by`, `status`, `fields`; `refs` `{was, now}` (the refs before and after the edit, JSW-127) when the refs changed |
 | `backlog_item.triaged` | BacklogItem | `by`, `status` |
 | `backlog_item.merged` | BacklogItem | `by`, `status`, `into` |
 | `backlog_item.rejected` | BacklogItem | `by`, `status`, `reason` |
 | `backlog_item.reopened` | BacklogItem | `by`, `status`, `was`; `from` (the item it was merged into) or `reason` |
 | `backlog_item.in_request` | BacklogItem | `by`, `status`, `request` |
 | `backlog_item.returned` | BacklogItem | `by`, `status`, `request`, `why` |
-| `backlog_item.planned` | BacklogItem | `by`, `status`, `request`, `keys` |
+| `backlog_item.planned` | BacklogItem | two shapes. A request's plan: `by`, `status`, `request`, `keys` (the issues its run created). Done by an issue (JSW-127, `backlog.done_by_issue`): `by`, `status`, `keys` (the item's issue keys now, this one included), `issue` (the key it was done by), `via` (`jsw` for an agent, `app` for staff), no `request` |
 | `backlog_request.made` | BacklogRequest | `by`, `items`, `title` |
 | `backlog_request.edited` | BacklogRequest | `by`, `fields`; `items` when they changed |
 | `backlog_request.discarded` | BacklogRequest | `by` |
