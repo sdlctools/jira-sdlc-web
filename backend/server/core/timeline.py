@@ -107,7 +107,7 @@ def _entry(source: tuple[str, int], at, kind: str, groups, keys, detail: dict, *
 
 
 def _role(run: Run, landing_reviews: set[int]) -> str:
-    if run.kind == "assigner":
+    if run.kind in ("assigner", "convert"):  # a playground converted to its issue is that issue's plan (JSW-123)
         return "plan"
     if run.kind == "executor":
         return "resolve" if is_resolver(run) else "build"
@@ -158,7 +158,7 @@ def _run_entry(run: Run, *, landing_reviews: set[int], landing_of: dict[int, int
         # JSW-114: its time limit and live deadline, as the run panel's payload has them (null: not known).
         "time_limit_min": run.time_limit_min, "deadline": run.deadline_at,
     }
-    keys = run.issue_keys if run.kind == "assigner" else [run.issue_key] if run.issue_key else []
+    keys = run.issue_keys if run.kind in ("assigner", "convert") else [run.issue_key] if run.issue_key else []
     return _entry(("Run", run.pk), run.created, "run", groups, keys, detail, by=run.requested_by,
                   station=station_of(run), cost=run_costs.own_cost(run))
 
@@ -336,7 +336,7 @@ def _status_entries(project: Project, issue: str | None) -> list[dict]:
 
 def entries(project: Project, issue: str | None = None) -> list[dict]:
     """Every entry of ``project`` (of ``issue`` only, when given), oldest first."""
-    runs = project.runs.filter(kind__in=(*ISSUE_KINDS, "assigner")).select_related("revises").order_by("created", "pk")
+    runs = project.runs.filter(kind__in=(*ISSUE_KINDS, "assigner", "convert")).select_related("revises").order_by("created", "pk")
     if issue:
         own = list(runs.filter(kind__in=ISSUE_KINDS, issue_key=issue))
         runs = sorted([*own, *assigner_runs_of(project, issue)], key=lambda r: (r.created, r.pk))

@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { SetupRun } from "../../api/setup";
 import type { Instance, InstanceChanges, InstanceOp, Instances, PlaygroundBrief, Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
+import { RUN_DEFAULTS } from "../../test/runs";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/workspace", async (importOriginal) => ({
@@ -20,6 +22,12 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   requestInstanceOp: vi.fn(),
   getActiveIssues: vi.fn(),
 }));
+vi.mock("../../api/setup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/setup")>()),
+  getConvertRuns: vi.fn(),
+  requestConvertRun: vi.fn(),
+  getRunStream: vi.fn(),
+}));
 vi.mock("../../api/jobs", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api/jobs")>()), listJobsIn: vi.fn() }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/profiles")>()),
@@ -28,6 +36,7 @@ vi.mock("../../api/profiles", async (importOriginal) => ({
 import * as authApi from "../../api/auth";
 import * as jobsApi from "../../api/jobs";
 import * as profilesApi from "../../api/profiles";
+import * as setupApi from "../../api/setup";
 import * as workspace from "../../api/workspace";
 
 const PROJECT = {
@@ -78,6 +87,13 @@ const brief = (over: Partial<PlaygroundBrief>): PlaygroundBrief => ({
   worktree_path: "/w/worktree-playground-tab-layout", n: 31, state: "running", urls: {}, created: CREATED, last_op: op({}), ...over,
 });
 
+const convertRun = (over: Partial<SetupRun> = {}): SetupRun => ({
+  id: 40, kind: "convert", status: "done", requested_by: "s", note: "mode=playground-to-issue", created: CREATED,
+  started: CREATED, finished: CREATED, session_id: "5e1d", exit_code: 0, outcome: "", marker: "", pr_url: "", cost_usd: 1.5,
+  error: "", waiting: 0, revises: null, revisable: true, issue_key: "", checkout_path: "/w/worktree-playground-tab-layout",
+  instance: 5, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...RUN_DEFAULTS, ...over,
+});
+
 const signIn = (staff: boolean) =>
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
 
@@ -91,6 +107,7 @@ beforeEach(() => {
   vi.mocked(workspace.getInstanceChanges).mockResolvedValue(CHANGES);
   vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
   vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [] });
+  vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: null, history: [] });
 });
 
 describe("playgrounds (JSW-122)", () => {
@@ -175,7 +192,7 @@ describe("playgrounds (JSW-122)", () => {
   });
 
   it("says when the page isn't a playground's", async () => {
-    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ kind: "issue", playground: null, issue_key: "CTA-1" }));
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ kind: "job", playground: null }));
     renderApp("/projects/cta/playgrounds/5");
     expect(await screen.findByTestId("playground-error")).toHaveTextContent("There is no such playground in this project.");
   });
@@ -210,5 +227,61 @@ describe("playgrounds (JSW-122)", () => {
     renderApp("/active");
     await screen.findByTestId("active-empty");
     expect(screen.queryByTestId("active-new-playground")).not.toBeInTheDocument();
+  });
+});
+
+describe("Convert to issue (JSW-123)", () => {
+  it("converts from the playground's page: the assigner's playground mode with what was asked", async () => {
+    const queued = convertRun({ status: "queued", finished: null, exit_code: null, revisable: false, note: "mode=playground-to-issue\nasked: tabs" });
+    vi.mocked(setupApi.requestConvertRun).mockResolvedValue(queued);
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "queued", run: queued, asks: [] });
+    const user = userEvent.setup();
+    renderApp("/projects/cta/playgrounds/5");
+    const panel = await screen.findByTestId("playground-convert");
+    expect(setupApi.getConvertRuns).toHaveBeenCalledWith("cta", 5);
+    expect(panel).toHaveTextContent("Not converted yet.");
+    await user.click(within(panel).getByRole("button", { name: "Convert to issue" }));
+    const dialog = await screen.findByRole("dialog", { name: "Convert this playground to an issue?" });
+    await user.type(within(dialog).getByRole("textbox", { name: "What the session was asked (optional)" }), "asked: tabs");
+    await expectNoAxeViolations(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Convert" }));
+    expect(setupApi.requestConvertRun).toHaveBeenCalledWith("cta", 5, "asked: tabs", null);
+  });
+
+  it("opens the issue view once the playground is converted", async () => {
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ issue_key: "CTA-9", branch: "feature/CTA-9-tab-layout", kind: "issue", playground: null }));
+    const { router } = renderApp("/projects/cta/playgrounds/5");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/issues/CTA-9"));
+  });
+
+  it("shows the converted run's issue and PRs", async () => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({
+      latest: convertRun({ outcome: "converted", issue_key: "CTA-9", issue_keys: ["CTA-9"], marker: "CONVERTED CTA-9 https://github.com/o/app/pull/31",
+        prs: [{ url: "https://github.com/o/app/pull/31", slug: "o/app", number: 31 }] }), history: [],
+    });
+    renderApp("/projects/cta/playgrounds/5");
+    const result = await screen.findByTestId("playground-convert-result");
+    expect(within(result).getByTestId("playground-convert-result-issue")).toHaveAttribute("href", "/issues/CTA-9");
+    expect(within(result).getByTestId("playground-convert-result-prs")).toHaveTextContent("o/app#31");
+  });
+
+  it.each([
+    [{ outcome: "not_converted" as const, marker: "NOT CONVERTED: the playground has no changes against its base" }, "Not converted: the playground is as it was.", "the playground has no changes against its base"],
+    [{ status: "failed" as const, error: "exit 3: boom" }, "The run ended without converting", "exit 3: boom"],
+    [{}, "The run ended without its marker", null],
+  ])("says why a run that didn't convert left the playground as it was (%#)", async (over, says, detail) => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun(over), history: [] });
+    renderApp("/projects/cta/playgrounds/5");
+    const result = await screen.findByTestId("playground-convert-result");
+    expect(result).toHaveTextContent(says);
+    if (detail === null) expect(within(result).queryByTestId("playground-convert-result-detail")).not.toBeInTheDocument();
+    else expect(within(result).getByTestId("playground-convert-result-detail")).toHaveTextContent(detail);
+  });
+
+  it("holds Convert while an op of the playground runs", async () => {
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ last_op: op({ action: "stop", status: "running", finished: null }) }));
+    renderApp("/projects/cta/playgrounds/5");
+    const panel = await screen.findByTestId("playground-convert");
+    expect(within(panel).getByRole("button", { name: "Convert to issue" })).toBeDisabled();
   });
 });

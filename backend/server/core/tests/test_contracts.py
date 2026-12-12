@@ -21,7 +21,7 @@ import pytest
 from django.conf import settings
 from django.utils import timezone
 
-from core import (conflicts, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
+from core import (conflicts, convert, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
                   landing, lead_start, machine, merge_screen, playgrounds, qa, records, resolutions, resources, setup_runs,
                   statuscheck, stories, version)
 from core.models import Run
@@ -181,8 +181,8 @@ STORY = {
     "held": ("qa", [("XX-41", "feature", "merged")]),
     "not-a-story": ("error", 1),
 }
-# The playground verbs (JSW-120, story JSW-119): nothing here runs them yet (PG3a JSW-122 runs playground and diff,
-# PG3b JSW-123 to-issue). Each case's exit code and its key=value lines as those issues will read them.
+# The playground verbs (JSW-120, story JSW-119): New playground runs playground, its page diff (PG3a JSW-122); to-issue is
+# the assigner's to run (its playground mode, JSW-121), which Convert to issue starts (JSW-123): nothing here reads it. Each case's exit code and its key=value lines as those issues will read them.
 PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "129"}),
               "bootstrap-failed": (3, {"bootstrap": "failed", "urls": "-"}),
               "single": (0, {"members": "", "instance": "-", "bootstrap": "absent", "urls": "-"}),
@@ -193,9 +193,8 @@ DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
         "error": (4, [(".", "error"), ("app", "yes"), ("server", "no")])}
 TO_ISSUE = {"pushed": (0, {"branch": "feature/XX-1-x", "renamed": "app server .", "pushed": "app server ."}),
             "dirty": (1, {}), "exists": (1, {})}
-# The assigner's playground mode (JSW-121, story JSW-119): its note's first line, and the marker its run ends on. Nothing
-# here reads them yet (PG3b JSW-123 sends the note and reads the marker): each case's key and PR URLs as it will.
-CONVERT_LINE = "mode=playground-to-issue"
+# The assigner's playground mode (JSW-121, story JSW-119): its note's first line, and the marker its run ends on, read by
+# Convert to issue (JSW-123, ``core.convert``): each case's key and PR URLs.
 CONVERT = {"note": ("", []), "not-converted": ("", []),
            "converted": ("XX-9", ["https://github.com/acme/app/pull/31", "https://github.com/acme/server/pull/12"]),
            "converted-single": ("XX-10", ["https://github.com/acme/solo/pull/4"]),
@@ -468,31 +467,22 @@ def test_repos_to_issue(name):
         assert values[key] == value, key
 
 
-CONVERTED_RE = re.compile(r"^CONVERTED ([A-Z][A-Z0-9]*-[0-9]+)((?: https://github\.com/\S+/pull/[0-9]+)+)$")
-NOT_CONVERTED_RE = re.compile(r"^NOT CONVERTED: \S.*$")
-
-
-def _convert_marker(text: str) -> tuple[str, str, list[str]]:
-    """The playground mode's marker as JSW-123 will read it: the run's last non-blank line, (outcome, key, PR URLs)."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    last = lines[-1] if lines else ""
-    if m := CONVERTED_RE.match(last):
-        return "converted", m[1], m[2].split()
-    return ("not_converted" if NOT_CONVERTED_RE.match(last) else ""), "", []
-
-
 @pytest.mark.parametrize("name", CONVERT)
 def test_convert_markers(name):
-    """The assigner's playground mode (JSW-121): read by nothing here until JSW-123, which names its parser in the file."""
+    """The assigner's playground mode (JSW-121), as Convert to issue (JSW-123) sends its note and reads its marker."""
     header, found = load("convert-markers")
-    assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
+    assert "core/convert.py" in header["parser"][0]
     case = found[name]
     if name == "note":
-        assert case.attrs["reads"] == "convert" and case.lines[0] == CONVERT_LINE
+        assert case.attrs["reads"] == "convert" and case.lines[0] == convert.MODE_LINE
+        assert convert.note_for("\n".join(case.lines[1:])) == "\n".join(case.lines)  # what the app sends
         return
-    outcome, key, urls = _convert_marker(case.text)
+    marker, outcome, key, urls = convert.convert_marker(case.text)
     assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
     assert (key, urls) == CONVERT[name]
+    assert bool(marker) == bool(outcome)
+    if outcome:
+        assert marker == case.lines[-1]
 
 
 @pytest.mark.parametrize("name", INSTANCE)

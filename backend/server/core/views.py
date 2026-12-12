@@ -9,6 +9,7 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/instances/`` | staff | read them again now (git first): 202, or 200 when a refresh is already waiting |
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action, confirm?}`` | staff | start, stop, tear down or wipe (slice 5b): 201 with the op, 409 with the reason it can't now; a playground's wipe (its Discard, JSW-122) needs ``confirm: true``, else 409 saying what it loses |
 | ``GET/POST projects/<slug>/playgrounds/`` ``{name}`` | anyone / staff | the project's live playgrounds (JSW-122, ``core.playgrounds``); New playground: its row and its make queued (``repos.sh playground <name>``, then ``./stack start``): 201 with the instance, 409 with the reason |
+| ``GET/POST projects/<slug>/instances/<id>/convert/`` ``{note?, profile?}`` | anyone / staff (``plan``) | a playground's Convert to issue (JSW-123, ``core.convert``): its convert runs (``latest``, ``history``); queue one, the assigner's playground mode in its worktree (``note``: the session's requests, context for the issue): 201 with the run, 400 with the reason |
 | ``GET projects/<slug>/instances/<id>/changes/`` | anyone | what its worktree changed per repo, ``repos.sh diff`` read now (a playground's page, its Discard's confirm): ``{repos, error, lost}`` |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?, profile?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
@@ -207,6 +208,28 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         except playgrounds.PlaygroundRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(InstanceSerializer(instance).data, status=201)
+
+    @action(detail=True, methods=["get", "post"], url_path=r"instances/(?P<instance_id>[0-9]+)/convert",
+            authentication_classes=AUTH)
+    def instance_convert(self, request, slug=None, instance_id=None):
+        """Convert to issue (JSW-123): a playground's convert runs; queue one (it creates a Jira issue: ``plan``)."""
+        from . import convert
+
+        project = self.get_object()
+        instance = get_object_or_404(Instance, project=project, pk=instance_id)
+        if request.method == "GET":
+            return Response(convert.latest(instance))
+        if (refused := actor_allows(request, "plan")) is not None:
+            return refused
+        if not isinstance(request.data, dict):
+            return Response({"error": "body must be an object"}, status=400)
+        try:
+            run = convert.queue_convert(instance, by=actor_name(request), note=str(request.data.get("note") or ""),
+                                        profile=profiles.pick(request.data.get("profile")),
+                                        agent=agent_session_of(request))
+        except (RunRefused, profiles.ProfileRefused) as exc:
+            return Response({"error": str(exc)}, status=400)
+        return Response(run_payload(run), status=201)
 
     @action(detail=True, methods=["get"], url_path=r"instances/(?P<instance_id>[0-9]+)/changes")
     def instance_changes(self, request, slug=None, instance_id=None):
