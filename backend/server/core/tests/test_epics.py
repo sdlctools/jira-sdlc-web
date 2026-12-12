@@ -276,7 +276,7 @@ def test_an_epics_idea_promotes_into_its_items_and_their_request_takes_the_epic_
     assert backlog.request_payload(req)["epic"]["key"] == EPIC
     planned = staff.post(f"/api/v1/projects/app/backlog/requests/{req.pk}/plan/", {}, format="json").json()
     run = setup_runs.Run.objects.get(pk=planned["run"])
-    assert run.note.startswith(f"Epic: {EPIC}\n\n## One")
+    assert run.note.startswith(f"backlog-request={req.pk}\nEpic: {EPIC}\n\n## One")  # the request named first (JSW-128)
     assert req.text.startswith("## One")  # the request's own text is unchanged
 
 
