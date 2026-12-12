@@ -343,7 +343,7 @@ describe("Convert to issue (JSW-123)", () => {
       const run = await latest();
       return { entries: [], offset: 0, status: run.status, run, asks: [] };
     });
-    vi.mocked(setupApi.getRun).mockImplementation(latest);
+    vi.mocked(setupApi.getRun).mockImplementation(async () => ({ report: "", prs: [], usage: {}, asks: [], ...(await latest()) }));
   });
 
   it("converts from the playground's page: the assigner's playground mode with what was asked", async () => {
