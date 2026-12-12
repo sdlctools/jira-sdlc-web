@@ -226,6 +226,8 @@ EXPECTED = {
     "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
     "lead-start": {"start", "start-first", "handover-late"},
     "stack-verbs": {"urls", "step-failed"},
+    "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",
+                         "up-to-date", "busy", "busy-unknown", "near-miss-in-a-sentence"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
     "user-commands": set(USER_COMMANDS),
     "repos-playground": set(PLAYGROUND), "repos-diff": set(DIFF), "repos-to-issue": set(TO_ISSUE),
@@ -1153,6 +1155,21 @@ def test_lead_start_line_and_handover(settings):
     assert lead_start.start_line(code, instructions=None).endswith(lead_start.sh_quote(found["start-first"].lines[0]))
     assert found["handover-late"].lines == [f"{lead_start.HANDOVER_SKILL} mode=late"]
     assert setup_runs.prompt(Run(kind="handover")) == found["handover-late"].text
+
+
+def test_stack_main_verbs():
+    """The stack contract 2's main checkout verbs (item 410), each ending on one JSON line: the Discard reads discard's
+    (``instance_ops.DISCARDED_RE``), repos.sh playground clone's; a near-miss is none."""
+    for name, case in cases("stack-main-verbs").items():
+        reads = case.attrs["reads"]
+        assert bool(instance_ops.DISCARDED_RE.search(case.text)) == (reads == "discarded"), name
+        if reads == "-":
+            continue
+        line = json.loads([ln for ln in case.text.splitlines() if ln.startswith("{")][-1])
+        key = "busy" if reads == "unknown" else reads
+        assert list(line) == [key], name
+        if reads == "unknown":
+            assert list(line["busy"].values()) == [None]  # can't tell is null, never idle
 
 
 def test_stack_verbs():

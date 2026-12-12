@@ -212,10 +212,10 @@ and `shellcheck`.
 
 | Script | Does |
 | -- | -- |
-| `instance.sh number <KEY>` | the key's preferred N, `cksum(KEY) mod (MAX − MIN + 1) + MIN`, from `stack.d/resources.conf` (§5). Never "this worktree's N" (JSW-31) |
-| `instance.sh assign <KEY>` / `lookup` (JSW-31) | `assign` picks and claims the worktree's N in one locked step: the preferred N when free, else the next free one (wrapping); idempotent; exit 2 `full=` when none is free. `lookup` reads the N the worktree holds (`instance=none` before one). Both refuse a worktree holding two (`claims=`) |
-| `instance.sh claim <N>` / `owner <N>` | records which worktree owns N (`<instance home>/owner`). Refuses (exit 2) when another live worktree holds it, and names that worktree |
-| `stack-trial.sh [--instance N]` | CF's lifecycle, run in a throwaway detached worktree at the commit, with these steps: `bootstrap` → `start` (the URLs line) → each URL answers → `start` again (idempotent) → `teardown` while running must exit 3 → `stop` (ports free) → `start` → `stop` → `teardown` → `teardown` again → leak check (no processes, listeners, containers, networks or volumes named `<prefix>-iN`). Prints a markdown report |
+| `instance.sh number <KEY>` | the N `assign` would pick now, by the stack contract 2's rules (§5; item 410). Never "this worktree's N" |
+| `instance.sh assign <KEY>` / `lookup` (JSW-31, item 410) | `assign` gives the worktree its N by its kind's rule (an issue key, `playground-<name>`, `job-<id>`) and records it, the home's `owner` file created exclusively (no lock); idempotent; exit 2 `full=` when the kind's range has none free. `lookup` reads the N the worktree holds (`instance=none` before one). Both refuse a worktree holding two (`claims=`) |
+| `instance.sh owner <N>` / `release <N>` | which worktree owns N (`<instance home>/owner`); `release` removes that record (after a teardown that left it) |
+| `stack-trial.sh [--instance N]` | CF's lifecycle, as TRIAL_RANGE's lowest free N, run in a throwaway detached worktree at the commit, with these steps: `bootstrap` → `start` (the URLs line) → each URL answers → `start` again (idempotent) → `teardown` while running must exit 3 → `stop` (ports free) → `start` → `stop` → `teardown` → `teardown` again → leak check (no processes, listeners, containers, networks or volumes named `<prefix>-iN`); then the main checkout's `clone`, `discard` and `update` in a scratch main checkout (item 410). Prints a markdown report |
 | `stack-resources.sh propose / check` | CF's `host_resources` + `stack_resources` checks, in shell, against the other projects' `resources.conf` (read from the web app's registry when available, else from paths passed in) |
 
 ### 4.4 Changes to the existing skills and scripts
