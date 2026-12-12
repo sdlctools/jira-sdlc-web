@@ -1485,7 +1485,7 @@ const en = {
     error: "The project could not be loaded.",
     loading: "Loading the project…",
   },
-  /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
+  /** Playgrounds (JSW-122): New playground, their rows, a playground's page and its Discard (views/projects/Playground*). */
   playgrounds: {
     new: "New playground",
     newIntro: "A worktree with no issue: playground/<name> in the root and every member, cut from the base branch, with its own instance started. Try things live; nothing of it is pushed until it becomes an issue.",
@@ -1510,7 +1510,7 @@ const en = {
     discardMessage: "Nothing of a playground is pushed, so a Discard loses it for good. Its instance is stopped and torn down first. Then it goes:",
     discardLoading: "Reading what it changed…",
     discardError: "What it changed could not be read ({{error}}): whatever it holds is lost too.",
-    discardNothing: "No commits and no uncommitted work in it.",
+    discardNothing: "No commits and no uncommitted work on its branches. Only the branch each repo has checked out is read: a stash or another branch in a member goes too, unnamed here.",
     discardCommits_one: "{{count}} commit",
     discardCommits_other: "{{count}} commits",
     discardUncommitted_one: "{{count}} uncommitted path",
@@ -1537,6 +1537,7 @@ const en = {
       loadingPage: "Loading the playground…",
     },
   },
+  /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
   instances: {
     title: "Instances",
     intro: "Each issue worktree's instance of the project's ./stack: its number N, which the worktree claims once (the executor, or a start here), and its state from ./stack status. The app reads them every 15 minutes; staff can start, stop and tear one down, and wipe it (worktree, branch and home) once its work is done.",

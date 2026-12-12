@@ -52,7 +52,7 @@ type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "mer
  * issue's view here, which links to the station's own page. **Jobs** (JSW-63) come first, a row each while one runs,
  * waits for its plan's Run, pauses for the usage limit or stopped: its project, its title, where it is and its cost so
  * far, opening its page. **Playgrounds** (JSW-122) follow, a row each: its project, its name, its stack's state and its
- age, opening its page; staff make a new one here (New playground: a project and a name).
+ * age, opening its page; staff make a new one here (New playground: a project and a name).
  */
 export default function ActiveMain() {
   const { t } = useTranslation();

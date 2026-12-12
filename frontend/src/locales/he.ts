@@ -1474,7 +1474,7 @@ const he: typeof en = {
     error: "לא ניתן היה לטעון את הפרויקט.",
     loading: "טוען את הפרויקט…",
   },
-  /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
+  /** Playgrounds (JSW-122): New playground, their rows, a playground's page and its Discard (views/projects/Playground*). */
   playgrounds: {
     new: "מגרש משחקים חדש",
     newIntro: "עץ עבודה בלי משימה: playground/<name> בשורש ובכל חבר, מענף הבסיס, עם מופע משלו שמופעל. נסו דברים בשידור חי; שום דבר ממנו לא נדחף עד שהוא הופך למשימה.",
@@ -1499,7 +1499,7 @@ const he: typeof en = {
     discardMessage: "שום דבר ממגרש משחקים לא נדחף, ולכן השלכה מאבדת אותו לתמיד. המופע שלו נעצר ומפורק קודם. אחר כך הולכים:",
     discardLoading: "קורא מה הוא שינה…",
     discardError: "לא ניתן לקרוא מה הוא שינה ({{error}}): כל מה שיש בו הולך לאיבוד גם כן.",
-    discardNothing: "אין בו קומיטים ואין עבודה שלא נשמרה בקומיט.",
+    discardNothing: "אין קומיטים ואין עבודה שלא נשמרה בקומיט בענפים שלו. נקרא רק הענף שכל מאגר מחזיק: סטאש או ענף אחר בחבר הולכים גם כן, בלי שנמנו כאן.",
     discardCommits_one: "קומיט אחד",
     discardCommits_other: "{{count}} קומיטים",
     discardUncommitted_one: "נתיב אחד שלא נשמר בקומיט",
@@ -1526,6 +1526,7 @@ const he: typeof en = {
       loadingPage: "טוען את מגרש המשחקים…",
     },
   },
+  /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
   instances: {
     title: "מופעים",
     intro: "המופע של ה-./stack של הפרויקט בכל עץ עבודה של משימה: המספר N, שעץ העבודה תופס פעם אחת (המבצע, או הפעלה כאן), והמצב מ-./stack status. האפליקציה קוראת אותם כל 15 דקות; צוות יכול להפעיל, לעצור ולפרק מופע, ולמחוק אותו (עץ העבודה, הענף והתיקייה) כשהעבודה עליו הסתיימה.",
