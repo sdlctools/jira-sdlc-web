@@ -9,7 +9,7 @@ import { requestConvertRun, type SetupRun } from "../../api/setup";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { issuePath } from "../../lib/workspace/issuePath";
 import { useInstance } from "../auth/AuthProvider";
-import { notConvertedWhy } from "./convertState";
+import { askedOf, notConvertedWhy } from "./convertState";
 import SkillRunPanel from "./SkillRunPanel";
 
 type Props = {
@@ -20,6 +20,9 @@ type Props = {
   staff: boolean;
   /** Why a new convert can't start now ("" = it can): an op under way, its worktree not made. */
   blocked?: string;
+  /** The issue view's run row (JSW-23): the run that made the issue, shown, never acted on; no heading of its own. */
+  readOnly?: boolean;
+  heading?: boolean;
   onChanged: () => void;
   testId: string;
 };
@@ -31,7 +34,7 @@ type Props = {
  * playground becomes that issue (its page opens the issue view); a run that ends without the marker leaves the
  * playground as it was, and this panel says why.
  */
-export default function ConvertPanel({ slug, instanceId, initial, staff, blocked = "", onChanged, testId }: Props) {
+export default function ConvertPanel({ slug, instanceId, initial, staff, blocked = "", readOnly = false, heading, onChanged, testId }: Props) {
   const { t } = useTranslation();
   // An instance never creates a Jira issue (JSW-29): it converts nothing, as it plans nothing.
   const instance = useInstance();
@@ -63,6 +66,18 @@ export default function ConvertPanel({ slug, instanceId, initial, staff, blocked
       staff={staff}
       copy={instance !== null ? { reason: t("instanceGuard.assigner"), text: t("instanceGuard.assigner") } : undefined}
       blocked={blocked}
+      readOnly={readOnly}
+      heading={heading}
+      startable={!readOnly}
+      // The note's mode line is the app's to the skill, not what was asked: shown without it, and nothing when that's all.
+      renderNote={(note, id) => {
+        const asked = askedOf(note);
+        return asked === "" ? null : (
+          <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }} data-testid={id}>
+            {t("playgrounds.convert.noteShown", { note: asked })}
+          </Typography>
+        );
+      }}
       result={(run) => <ConvertResult run={run} testId={`${testId}-result`} />}
       onChanged={onChanged}
       headingLevel="h3"

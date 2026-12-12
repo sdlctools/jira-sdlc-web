@@ -248,6 +248,12 @@ describe("Convert to issue (JSW-123)", () => {
     expect(setupApi.requestConvertRun).toHaveBeenCalledWith("cta", 5, "asked: tabs", null);
   });
 
+  it("shows what was asked without the mode line, and nothing when the note is only that", async () => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun({ note: "mode=playground-to-issue\nasked: tabs" }), history: [] });
+    renderApp("/projects/cta/playgrounds/5");
+    expect(await screen.findByTestId("playground-convert-note-text")).toHaveTextContent(/^Asked: asked: tabs$/);
+  });
+
   it("opens the issue view once the playground is converted", async () => {
     vi.mocked(workspace.getInstance).mockResolvedValue(playground({ issue_key: "CTA-9", branch: "feature/CTA-9-tab-layout", kind: "issue", playground: null }));
     const { router } = renderApp("/projects/cta/playgrounds/5");
