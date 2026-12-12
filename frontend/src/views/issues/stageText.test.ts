@@ -39,6 +39,7 @@ describe("the stage strip's words (JSW-57)", () => {
     expect(reasonText(stage({ id: "qa", reason: "qa_no_browser" }), t)).toBe("No browser on this station");
     expect(reasonText(stage({ reason: "not_recorded" }), t)).toBe("The app has no record of it");
     expect(reasonText(stage({ id: "pr_merged", reason: "outside" }), t)).toBe("Merged outside the app");
+    expect(reasonText(stage({ id: "approved", reason: "converted" }), t)).toBe("Converted from a playground: the work came before the issue");
     expect(reasonText(stage({}), t)).toBe("");
   });
 

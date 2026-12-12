@@ -463,6 +463,7 @@ const en = {
         qa_refused: "QA couldn't start",
         not_recorded: "The app has no record of it",
         outside: "Merged outside the app",
+        converted: "Converted from a playground: the work came before the issue",
       },
       action: {
         approve: "Approve the issue",
@@ -556,7 +557,7 @@ const en = {
     earlierLandings: "Earlier landings",
     landingRow: "Landing {{id}}",
     noAssigner: "No assigner run of this project created {{key}}.",
-    roles: { executor: "Executor", reviewer: "Reviewer", assigner: "Assigner", survey: "Survey", stack: "Stack", qa: "QA" },
+    roles: { executor: "Executor", reviewer: "Reviewer", assigner: "Assigner", survey: "Survey", stack: "Stack", qa: "QA", convert: "Convert to issue" },
   },
   /** The issues in flight, across every project (JSW-23). */
   active: {
@@ -930,7 +931,7 @@ const en = {
     error: "The run time limits couldn't be read.",
     kinds: {
       survey: "Survey", stack: "Stack", executor: "Executor", assigner: "Assigner", reviewer: "Reviewer", qa: "QA",
-      handover: "Handover", manager: "Job manager", agent: "Job agent",
+      handover: "Handover", manager: "Job manager", agent: "Job agent", convert: "Convert to issue",
     },
     usesDefault: "Default: {{min}} min",
     overrides: "{{min}} min (default {{default}}), set by {{by}}, {{when}}",
@@ -1499,7 +1500,7 @@ const en = {
     title: "Playgrounds",
     columns: { project: "Project", name: "Playground", state: "State", age: "Made" },
     age: "made {{age}}",
-    row: "A playground: no issue yet, so no skill runs here, and nothing lands. Its page shows its changes per repo.",
+    row: "A playground: no issue yet, so no issue's skill runs here, and nothing lands until Convert to issue makes it one. Its page shows its changes per repo.",
     open: "Open its page",
     making: "Being made…",
     notMade: "Not made",
@@ -1535,6 +1536,38 @@ const en = {
       notFound: "There is no such playground in this project.",
       loadError: "The playground could not be loaded.",
       loadingPage: "Loading the playground…",
+    },
+    /** Convert to issue (JSW-123): the assigner's playground mode, run in the playground's worktree. */
+    convert: {
+      title: "Convert to issue",
+      intro: "When the work is right, the assigner turns it into one ordinary issue: a Jira issue for what the diff does, the branches renamed in place to the issue's (never merged or rebased) and pushed, its pull requests opened and the issue moved to review. Then the reviewer and the landing take it like any issue.",
+      none: "Not converted yet.",
+      run: "Convert to issue",
+      confirmTitle: "Convert this playground to an issue?",
+      confirm: "The assigner creates a Jira issue, renames and pushes this playground's branches and opens their pull requests. Its questions and permissions show here as cards. Once it ends converted, this page opens the issue.",
+      confirmButton: "Convert",
+      note: "What the session was asked (optional)",
+      noteHelp: "Context for the issue: what was asked during the live work. The issue describes what the diff does; this only explains it.",
+      noteShown: "Asked: {{note}}",
+      reply: "Reply…",
+      replyTitle: "Reply to the assigner",
+      replyIntro: "It carries on the same conversion where it stopped, never from the top: that would make a second issue.",
+      replyButton: "Send",
+      answer: "Your answer",
+      cancelConfirm: "Stop the conversion? Whatever it already created (the issue, renamed branches) stays, and its report names it.",
+      opLive: "An operation on this playground is under way: convert it once that has ended.",
+      converted: "Converted",
+      prs: "Pull requests:",
+      why: {
+        reason: "Not converted: the playground is as it was.",
+        error: "The run ended without converting: the playground is as it was.",
+        noMarker: "The run ended without its marker (CONVERTED or NOT CONVERTED): the playground is as it was. Read its transcript for what it did.",
+      },
+      /** A run that ended without the marker may have created the issue before it stopped (backlog 377). */
+      again: {
+        reply: "If it had already created the issue, Reply to carry on this conversion: a new Convert would create a second Jira issue.",
+        check: "If it had already created the issue, look in Jira before converting again: a new Convert would create a second Jira issue.",
+      },
     },
   },
   /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */

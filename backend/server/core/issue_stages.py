@@ -18,7 +18,7 @@ The stages, in order (``id``):
 | -- | -- | -- |
 | ``planned`` | the assigner run that made the issue (``Run.issue_keys``) | that run named it |
 | ``approved`` | the review screen's ``issue.approved`` event (JSW-17) | the event is recorded |
-| ``executor`` | the executor's runs (resolve mode aside) | its latest run is done, and no review asked for changes since |
+| ``executor`` | the executor's runs (resolve mode aside); a converted issue's convert run first | its latest run is done, and no review asked for changes since |
 | ``qa`` | the QA runs (JSW-51) | the latest QA run covers the latest executor run; skipped as ``Run.qa`` says |
 | ``reviewer`` | the reviewer's runs (a landing's and a resolution's aside) | its latest run approved, after the latest executor run |
 | ``member_prs`` | with members: the member PRs | the machine reads ``landing``, ``last`` or ``merged`` |
@@ -27,6 +27,12 @@ The stages, in order (``id``):
 | ``pr_merged`` | a single repo (no members): its PR, in place of the three above | the machine reads ``merged`` |
 | ``resolution`` | a merge-conflict pause: the conflict, its resolver, its review (JSW-32/33) | its review approved; shown only once there was one, at the point where it paused the flow |
 | ``done`` | Jira's status is the project's Done | the Jira read model says so |
+
+**A converted issue** (JSW-123: a playground's Convert to issue made it): its work came first, in the playground, and the
+convert run that made the issue pushed it and opened its PRs. So that run is its plan (``planned``) and also counts as
+the executor's first run (``executor`` done, ``reason`` ``converted``); ``approved`` is skipped (``converted``: approval
+is information only, and no executor run is left for it to come before) unless it was given; the review is next, as
+for any issue, and a review asking for changes makes the executor's revision next.
 
 Past review (the machine reads ``landing``, ``last`` or ``merged``), ``executor``, ``qa`` and ``reviewer`` ask for
 nothing: each is done with its last run (whatever it said), or not recorded without one.
@@ -145,10 +151,12 @@ def _planned(plans: list[dict], asks: dict[int, int]) -> dict:
     return {**stage, "state": "done", "first_at": plans[0]["at"]}
 
 
-def _approved(events: list[dict], later: bool) -> dict:
+def _approved(events: list[dict], later: bool, converted: bool = False) -> dict:
     stage = _stage("approved", count=len(events))
     if events:
         return {**stage, "state": "done", "at": events[-1]["at"], "who": events[-1]["who"], "first_at": events[0]["at"]}
+    if converted:  # its work was done before the issue: nothing waits for an approval (JSW-123)
+        return {**stage, "state": "skipped", "reason": "converted"}
     if later:  # the executor ran without an approval the app recorded
         return {**stage, "state": "unknown", "reason": "not_recorded"}
     return {**stage, "state": "pending", "action": "approve"}
@@ -174,7 +182,7 @@ def _executor(builds: list[dict], reviews: list[dict], asks: dict[int, int], lat
     if latest["detail"]["status"] != "done":
         return _failed(stage, latest)
     stage = _finished(stage, latest)
-    return {**stage, "state": "done",
+    return {**stage, "state": "done", "reason": "converted" if latest["detail"]["kind"] == "convert" else "",
             "first_at": _first_done(builds, lambda e: e["detail"]["status"] == "done")}
 
 
@@ -359,7 +367,10 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
         roles.setdefault(entry["detail"]["role"], []).append(entry)
     hub_runs = {e["detail"]["run"]: e for e in runs if e["station"] == timeline.HUB}
     asks = _pending_asks(every)
-    builds, reviews = roles.get("build", []), roles.get("review", [])
+    # A converted issue (JSW-123): the convert run that made it did the executor's part too (the module's docstring).
+    made = [e for e in roles.get("plan", []) if e["detail"]["kind"] == "convert" and e["detail"]["status"] == "done"]
+    builds = sorted([*made, *roles.get("build", [])], key=lambda e: e["at"])
+    reviews = roles.get("review", [])
     landing_reviews = roles.get("landing_review", [])
     landings = [e for e in every if e["kind"] == "landing"]
     latest_landing = landings[-1] if landings else None
@@ -381,7 +392,7 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
     reviewer = _reviewer(reviews, builds, qa, asks, past)
     found = [
         _planned(roles.get("plan", []), asks),
-        _approved([e for e in every if e["kind"] == "approved"], later),
+        _approved([e for e in every if e["kind"] == "approved"], later, converted=bool(made)),
         executor,
         _qa(roles.get("qa", []), qa, executor, asks, past),
         reviewer,

@@ -64,8 +64,9 @@ def project_of(key: str) -> Project | None:
 
 def assigner_runs_of(project: Project, key: str) -> list[Run]:
     """The project's assigner runs that created ``key`` (``Run.issue_keys``, ``setup_runs.made_by``: normally one),
-    newest first. Filtered here rather than with ``issue_keys__contains``, which SQLite (the tests') lacks."""
-    runs = project.runs.filter(kind="assigner").order_by("-created", "-pk")
+    newest first; a playground's convert run that made it (JSW-123: the assigner's playground mode) is one of them.
+    Filtered here rather than with ``issue_keys__contains``, which SQLite (the tests') lacks."""
+    runs = project.runs.filter(kind__in=("assigner", "convert")).order_by("-created", "-pk")
     return [run for run in runs if key in (run.issue_keys or [])]
 
 
@@ -157,7 +158,10 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     done = status != "" and status == done_status(project, done_of)
     worktree_runs = project.runs.filter(kind__in=WORKTREE_KINDS, issue_key=key)
     cost = worktree_runs.aggregate(usd=Sum("cost_usd"), measured=Count("cost_usd"), runs=Count("pk"))
-    prs = list(dict.fromkeys([*worktree_runs.exclude(pr_url="").order_by("created").values_list("pr_url", flat=True),
+    # A converted playground's PRs (JSW-123) are its convert run's: no executor run opened them.
+    converts = [r for r in reversed(assigner) if r.kind == "convert"]
+    prs = list(dict.fromkeys([*(pr["url"] for r in converts for pr in r.prs or []),
+                              *worktree_runs.exclude(pr_url="").order_by("created").values_list("pr_url", flat=True),
                               *(url for landing in reversed(landings) for url in landing.merged or [])]))
     context = {"full_ids": {shown.pk} if shown is not None else set(), "_done_status": done_of}
     qa = qa_state(project, key, shown)

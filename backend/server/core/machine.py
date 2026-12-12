@@ -392,14 +392,15 @@ def story_of(project, key: str) -> str:
 
 
 def tracked(project) -> list[str]:
-    """The issues the app reads the machine for: each live issue worktree's, each issue an assigner run made, and each
+    """The issues the app reads the machine for: each live issue worktree's, each issue an assigner (or convert) run made, and each
     story a read named, while the machine doesn't read them merged (a merged one is read again when something of it
     moves: ``moved``)."""
+    from .convert import MAKER_KINDS
     from .models import Instance, MachineAnswer, Run
 
     keys = set(project.instances.filter(kind="issue").exclude(state__in=Instance.RETIRED).exclude(issue_key="")
                .values_list("issue_key", flat=True))
-    for issue_keys in Run.objects.filter(project=project, kind="assigner").values_list("issue_keys", flat=True):
+    for issue_keys in Run.objects.filter(project=project, kind__in=MAKER_KINDS).values_list("issue_keys", flat=True):
         keys.update(issue_keys or [])
     keys.update(MachineAnswer.objects.filter(project=project).exclude(story="").values_list("story", flat=True))
     merged = set(MachineAnswer.objects.filter(project=project, issue_key__in=keys, state="merged", error="")

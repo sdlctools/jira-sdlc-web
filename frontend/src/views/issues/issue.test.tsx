@@ -420,6 +420,18 @@ describe("the issue view", () => {
     expect(screen.queryByTestId("issue-stack-instance-sign-in-hint-sign-in")).not.toBeInTheDocument();
   });
 
+  it("shows a converted playground's run as the run that made the issue, read only (JSW-123)", async () => {
+    const converted = run({ id: 40, kind: "convert", note: "mode=playground-to-issue\nasked: tabs", outcome: "converted",
+      marker: "CONVERTED JSW-18 https://github.com/o/app/pull/31", issue_key: "JSW-18", issue_keys: ["JSW-18"], instance: 4,
+      prs: [{ url: "https://github.com/o/app/pull/31", slug: "o/app", number: 31 }] });
+    setUp(true, { ...WIPED, runs: { ...WIPED.runs, assigner: [converted] } });
+    renderApp("/issues/JSW-18/assigner");
+    expect(await screen.findByTestId("issue-assigner-run-result-issue")).toHaveAttribute("href", "/issues/JSW-18");
+    expect(screen.getByTestId("issue-assigner-run-result-prs")).toHaveTextContent("o/app#31");
+    expect(screen.getByTestId("issue-assigner-run-note-text")).toHaveTextContent(/^Asked: asked: tabs$/);
+    expect(screen.queryByRole("button", { name: "Convert to issue" })).not.toBeInTheDocument();
+  });
+
   it("draws the assigner's request as Markdown", async () => {
     const note = "Plan the ops' recovery.\n\n**Why.** Ops were lost.\n\n# Scope\n\n- the executor";
     setUp(false, { ...WIPED, runs: { ...WIPED.runs, assigner: [{ ...WIPED.runs.assigner[0], note }] } });

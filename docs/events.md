@@ -159,6 +159,7 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | `instances.refresh_lost` | Project | `asked` (when it was asked for), `error` (why): the refresh asked for never ran, so the liveness sweep dropped it (the queued rows' rule, JSW-68); a new one may be asked for |
 | `instance.state` | Instance | `key`, `n`, `from`, `to` (its state before and after: `running`, `stopped`, …; `from` null for a new row) |
 | `instance.gone` | Instance | `key`, `n`, `path`; `wiped_by` when a wipe retired it |
+| `instance.converted` | Instance | a playground's row became its issue's (JSW-123, Convert to issue, `core.convert.adopt`): `key` (the issue), `n`, `from` (`playground/<name>`), `to` (the branch its worktree reads now), `run` (the convert run), `prs` (its PR URLs, members first) |
 | `instance.merged_outside` | Instance | `key`, `reason` (the machine's): the story machine (`repos.sh next`; `repos.sh gate` before JSW-93) started reading `merged` and no landing of the app merged it, by hand on GitHub or a session's own `gh` (JSW-44) |
 | `instance_op.queued` | InstanceOp | `action` (`start` / `stop` / `teardown` / `wipe`), `key`, `n`, `by` |
 | `instance_op.started` | InstanceOp | `action` |

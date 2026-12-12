@@ -24,6 +24,7 @@ import { PanelTabs } from "../../design-system/components/tabs";
 import { useIsStaff } from "../auth/AuthProvider";
 import { usePageTitle } from "../main/pageTitle";
 import AssignerPanel from "../projects/AssignerPanel";
+import ConvertPanel from "../projects/ConvertPanel";
 import ExecutorRunPanel from "../projects/ExecutorRunPanel";
 import InstanceStack from "../projects/InstanceStack";
 import { isKept, type When } from "../projects/instanceState";
@@ -178,7 +179,7 @@ export default function IssueMain() {
       {current === "overview" && <OverviewTab work={work} when={when} />}
       {current === "description" && <IssueReviewPanel key={`${slug}:${key}`} slug={slug} issueKey={key} />}
       {current === "assigner" && <AssignerTab work={work} staff={staff} onChanged={reload} />}
-      {current === "assigner" && <StationRuns runs={ofKind("assigner")} testId="issue-assigner-stations" />}
+      {current === "assigner" && <StationRuns runs={[...ofKind("assigner"), ...ofKind("convert")]} testId="issue-assigner-stations" />}
       {current === "executor" && (
         <RunsTab
           runs={work.runs.executor}
@@ -448,7 +449,20 @@ function AssignerTab({ work, staff, onChanged }: { work: IssueWork; staff: boole
       <RunRows
         runs={work.runs.assigner}
         testId="issue-assigner"
-        render={(run, own, testId) => (
+        render={(run, own, testId) => run.kind === "convert" ? (
+          // A converted playground (JSW-123): the run that made the issue, read only (it converts nothing again).
+          <ConvertPanel
+            key={`${run.id}:${own}`}
+            slug={work.project.slug}
+            instanceId={run.instance ?? 0}
+            initial={run}
+            staff={staff}
+            readOnly
+            heading={false}
+            onChanged={onChanged}
+            testId={testId}
+          />
+        ) : (
           <AssignerPanel
             key={`${run.id}:${own}`}
             slug={work.project.slug}

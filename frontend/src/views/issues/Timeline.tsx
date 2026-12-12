@@ -18,7 +18,8 @@ import { RunActivityLine } from "../projects/RunActivity";
 import { limitLabel } from "../projects/runActivityState";
 import { ISSUE_TIMELINE_PAGE, useTimelineFeed } from "./timelineFeed";
 
-const RUN_TAB = { executor: "executor", reviewer: "reviewer", assigner: "assigner", qa: "qa" } as const;
+/** The issue view's tab where a run of each kind is shown: a convert run (JSW-123) is the run that made the issue. */
+const RUN_TAB = { executor: "executor", reviewer: "reviewer", assigner: "assigner", convert: "assigner", qa: "qa" } as const;
 
 const QA_OUTCOMES = new Set<string>(["qa_passed", "qa_failed", "qa_incomplete", "qa_not_needed"]);
 
@@ -248,11 +249,11 @@ export function TimelineList({ entries, showIssue, slug, testId }: TimelineListP
   );
 }
 
-/** An event of an assigner run on the timeline (its own, its ask's, its activity): its `issue_key` is blank (it plans
- * several issues), so the issue's filter alone would miss it. */
+/** An event of an assigner run (or a convert run, JSW-123) on the timeline (its own, its ask's, its activity): its
+ * `issue_key` is blank until it ends (an assigner plans several issues), so the issue's filter alone would miss it. */
 function ofAssignerRun(event: AppEvent, shown: TimelinePage | undefined): boolean {
   const id = event.subject_type === "Run" ? event.subject_id : event.type.startsWith("ask.") ? Number(event.payload.run) : NaN;
-  return shown?.results.some((e) => e.kind === "run" && e.detail.kind === "assigner" && e.detail.run === id) ?? false;
+  return shown?.results.some((e) => e.kind === "run" && (e.detail.kind === "assigner" || e.detail.kind === "convert") && e.detail.run === id) ?? false;
 }
 
 /**
