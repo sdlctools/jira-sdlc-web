@@ -173,6 +173,9 @@ export type SetupRun = {
     | "record_invalid"
     /** JSW-123: a convert run's marker, `CONVERTED <KEY> <PR urls>` or `NOT CONVERTED: <reason>`. */
     | "converted" | "not_converted"
+    /** JSW-128: an assigner run that ended done, once its issues are read from Jira: its report and issues; issues
+     * with no `Assignment report` line; neither (it asked a question); the line and no issue. */
+    | "planned" | "unmarked" | "asked" | "no_issues"
     | QaOutcome;
   marker: string;
   pr_url: string;

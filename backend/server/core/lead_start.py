@@ -142,8 +142,12 @@ def _brief(text) -> str:
 
 def late_text(report: str | None) -> str:
     """A late handover run's final message as its brief would be: NUL characters dropped (no shell argument, and so no
-    start line, can carry one, and no reader sees one: never a reason to lose a brief the run was paid for), trimmed."""
-    return (report or "").replace("\x00", "").strip()
+    start line, can carry one, and no reader sees one: never a reason to lose a brief the run was paid for), its mark's
+    line taken off (``END OF HANDOVER BRIEF``, JSW-128: contract run-marks), trimmed."""
+    from .setup_runs import RUN_MARKS, bare
+
+    lines = (report or "").replace("\x00", "").splitlines()
+    return "\n".join(ln for ln in lines if bare(ln) != RUN_MARKS["handover"]).strip()
 
 
 def over_budget(text: str) -> str:

@@ -21,7 +21,7 @@ import pytest
 from django.conf import settings
 from django.utils import timezone
 
-from core import (conflicts, convert, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
+from core import (conflicts, convert, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jobs, jst_config,
                   landing, lead_start, machine, merge_screen, playgrounds, qa, records, resolutions, resources, setup_runs,
                   statuscheck, stories, version)
 from core.models import Run
@@ -206,7 +206,7 @@ EXPECTED = {
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "backlog"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "backlog", "relink"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -227,6 +227,9 @@ EXPECTED = {
     "user-commands": set(USER_COMMANDS),
     "repos-playground": set(PLAYGROUND), "repos-diff": set(DIFF), "repos-to-issue": set(TO_ISSUE),
     "convert-markers": set(CONVERT),
+    "assigner-report": {"report", "report-heading", "report-after-a-sentence", "near-miss-in-a-sentence",
+                        "near-miss-question", "note"},
+    "run-marks": {"handover", "job", "near-miss-in-a-sentence", "near-miss-lower-case"},
 }
 
 
@@ -963,7 +966,58 @@ def test_jsw_api_backlog(tmp_path):
     assert (answers["done"]["status"], answers["done"]["issue_keys"]) == ("planned", ["APP-12"])
 
 
+@pytest.mark.django_db
+def test_jsw_api_relink(tmp_path, monkeypatch):
+    """JSW-128: what ``run relink`` calls and reads, as the app answers it: the run's project from its detail, then the
+    relink route (the lead's), answered with the run read again and ``relinked``."""
+    from core.models import Project
+    from core.tests.test_agents import lead_for
+
+    lines = [line for line in cases("jsw-api")["relink"].stdout.splitlines() if line]
+    project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP")
+    run = Run.objects.create(project=project, kind="assigner", status="done", started=timezone.now(),
+                             finished=timezone.now())
+    monkeypatch.setattr(setup_runs, "world_keys", lambda _run: ["APP-12"])
+    api, _ = lead_for()
+    url = ""
+    for line in lines:
+        word, _, rest = line.partition(" ")
+        if word in ("GET", "POST"):
+            method, url = word, rest.replace("<id>", str(run.pk)).replace("<slug>", "app")
+        elif word == "reads":
+            response = api.post(url, {}, format="json") if method == "POST" else api.get(url)
+            assert response.status_code == 200, (url, response.json())
+            answer = response.json()
+            for key in rest.split():
+                assert key.lstrip(".") in answer, (url, key)
+    assert (answer["issue_keys"], answer["relinked"]["now"]) == (["APP-12"], ["APP-12"])
+
+
 # --- the skills' markers ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["assigner-report"]))
+def test_assigner_report(name):
+    """JSW-128: the assigner's report line (it tells the report from a question; Jira is the record), and the note's
+    first line a backlog request's run is started with."""
+    case = cases("assigner-report")[name]
+    if name == "note":
+        assert case.lines[0] == setup_runs.REQUEST_LINE.format(id=75) and case.attrs["reads"] == "request"
+        return
+    got = setup_runs.assignment_of(case.text)
+    assert (got == setup_runs.ASSIGNMENT_MARKER) == (case.attrs["reads"] == "report")
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED["run-marks"]))
+def test_run_marks(name):
+    """JSW-128: a handover's brief and a job's output end with their mark (``run_mark``); the brief is stored without
+    it (``late_text``), and a job's prompts ask for its own."""
+    case = cases("run-marks")[name]
+    assert (setup_runs.run_mark(case.text) or "-") == case.attrs["reads"]
+    if name == "handover":
+        assert setup_runs.RUN_MARKS["handover"] not in lead_start.late_text(case.text)
+    if name == "job":
+        assert setup_runs.RUN_MARKS["job"] in jobs.JOB_FRAME and setup_runs.RUN_MARKS["job"] in jobs.AGENT_PROMPT
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED["qa-plan-line"]))

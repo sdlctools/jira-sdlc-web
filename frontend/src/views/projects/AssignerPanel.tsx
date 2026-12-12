@@ -96,6 +96,12 @@ export default function AssignerPanel({
               ))}
             </Typography>
             <Typography variant="caption" component="p" sx={{ color: "text.secondary" }}>{t("instances.assigner.reviewHint")}</Typography>
+            {/* JSW-128: its issues are Jira's; a report without its line is said, never a lost record. */}
+            {run.outcome === "unmarked" && (
+              <Typography variant="caption" component="p" sx={{ color: "text.secondary" }} data-testid={`${testId}-unmarked`}>
+                {t("instances.assigner.unmarked")}
+              </Typography>
+            )}
           </>
         ) : null
       }

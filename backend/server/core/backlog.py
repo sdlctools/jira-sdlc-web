@@ -30,20 +30,24 @@ are the request's, which stays a draft.
 run that broke; ``advance``, from the liveness sweep each minute, for a run that ended where nothing told the
 backlog). Reads only read (JSW-68): a list or a request's detail shows a request planning until one of those moves
 it. The request follows its run's revision chain, the newest run that revises it: an assigner that asked a question
-ends ``done`` with no Assignment report, and the human's reply is a revision. So:
+ends ``done`` with no Assignment report and no issue created, and the human's reply is a revision. **Its keys are
+Jira's** (JSW-128): the issues the assigner's account created in the run's window (``setup_runs.keep_made``), with or
+without the report's line, which only says on the run whether it was there (its ``outcome``). So:
 
 | its newest run | the request |
 | -- | -- |
 | live | stays ``planning`` |
-| ``done`` without the Assignment report | stays ``planning``: the assigner waits for a reply (``waiting``) |
-| ``done`` with the report and kept keys | ``planned`` with the keys; each item ``planned`` with them |
-| ``done`` with the report and no keys | ``failed``: "the assigner created no issues"; the items ``triaged`` |
+| ``done``, its issues not read from Jira yet | stays ``planning`` |
+| ``done`` with issues created (``planned``, or ``unmarked``: no report line) | ``planned`` with the keys; each item ``planned`` with them |
+| ``done`` without the Assignment report and with no issue (``asked``) | stays ``planning``: the assigner waits for a reply (``waiting``) |
+| ``done`` with the report and no issue (``no_issues``) | ``failed``: "the assigner created no issues"; the items ``triaged`` |
 | ``failed`` / ``cancelled`` | ``failed`` with its error (or "cancelled"); the items ``triaged`` |
 
-A run that ended with its report moves its request only once its keys are filtered to the issues it created
-(``Run.keys_kept_at``, set by ``setup_runs.keep_made`` in ``after_run``): the sweep between the run's end and ``after_run``
-leaves the request planning. A run whose ``after_run`` never ran has its keys filtered by ``advance`` after
-``KEYS_GRACE``. Each request moves once, under its row's lock (``_move``). ``stop`` ends a planning request whose assigner waits for a
+A done run moves its request only once its keys are read from Jira (``Run.keys_kept_at``, set by
+``setup_runs.keep_made`` in ``after_run``): the sweep between the run's end and ``after_run`` leaves the request
+planning. A run whose ``after_run`` never ran, or couldn't read Jira, has its keys read by ``advance`` after
+``KEYS_GRACE`` (each sweep until Jira answers); whichever keeps them first wins, the other leaves them. ``jsw run relink``
+(``setup_runs.relink``) reads them again. Each request moves once, under its row's lock (``_move``). ``stop`` ends a planning request whose assigner waits for a
 reply nobody will give: ``failed``, its items ``triaged``, and the run's question closed (``Run.reply_closed``: no reply
 from anywhere after it).
 
@@ -550,10 +554,12 @@ def run_live(run: Run) -> bool:
 
 
 def waiting_for_reply(run: Run | None) -> bool:
-    """The assigner ended its run with a question (no Assignment report): the human's reply is a revision of it."""
+    """The assigner ended its run with a question: done with no Assignment report and, read from Jira, no issue created
+    (JSW-128: a report without its line that created issues planned them). The human's reply is a revision of it."""
     from .setup_runs import ASSIGNMENT_MARKER
 
-    return run is not None and run.status == "done" and run.marker != ASSIGNMENT_MARKER
+    return (run is not None and run.status == "done" and run.marker != ASSIGNMENT_MARKER
+            and run.keys_kept_at is not None and not run.issue_keys)
 
 
 def _outcome(run: Run | None) -> tuple[str, list[str], str] | None:
@@ -567,12 +573,12 @@ def _outcome(run: Run | None) -> tuple[str, list[str], str] | None:
     if run.outcome == "limit_stopped":
         return None  # stopped on the usage limit (JSW-47): an interruption; its resume (a revision) plans on
     if run.status == "done":
-        if run.marker != ASSIGNMENT_MARKER:
-            return None  # it asked: the reply is a revision
         if run.keys_kept_at is None:
-            return None  # its keys are still every one its report names: after_run keeps the ones it made first
+            return None  # its issues aren't read from Jira yet: after_run (or the catch-up) reads them first
         if run.issue_keys:
-            return "planned", list(run.issue_keys), ""
+            return "planned", list(run.issue_keys), ""  # with the report's line or without it (JSW-128)
+        if run.marker != ASSIGNMENT_MARKER:
+            return None  # no issue and no report: it asked, the reply is a revision
         return "failed", [], "the assigner created no issues"
     if run.status == "cancelled":
         return "failed", [], run.error or "cancelled"
@@ -618,6 +624,11 @@ def _chain_root(run: Run) -> Run:
     return run
 
 
+def request_of(run: Run) -> BacklogRequest | None:
+    """The backlog request ``run``'s revision chain plans, if any."""
+    return BacklogRequest.objects.filter(run=_chain_root(run)).order_by("-pk").first()
+
+
 def run_ended(run: Run) -> None:
     """An assigner run ended (``setup_runs.after_run``, a cancel, a run that broke): the request it plans moves on.
     Then whatever else waits in the project. Never raises."""
@@ -633,20 +644,21 @@ def run_ended(run: Run) -> None:
 
 
 def _catch_up(req_pk: int) -> BacklogRequest | None:
-    """One planning request moved on, if its run has ended. A run that ended with its report but whose keys
-    ``after_run`` never filtered (the app went down between the two) has them filtered here once it has been finished
-    for ``KEYS_GRACE``: before that, ``after_run`` may still be reading Jira back."""
+    """One planning request moved on, if its run has ended. A done run whose issues ``after_run`` never read from Jira
+    (the app went down between the two, or Jira didn't answer) has them read here once it has been finished for
+    ``KEYS_GRACE``: before that, ``after_run`` may still be reading. ``keep_made`` keeps them once: an ``after_run``
+    that ends after this leaves them as they are (JSW-128)."""
     from django.utils import timezone
 
-    from .setup_runs import ASSIGNMENT_MARKER, keep_made
+    from .setup_runs import keep_made
 
     req = BacklogRequest.objects.filter(pk=req_pk, status="planning").select_related("run").first()
     if req is None:
         return None
     run = newest_run(req.run) if req.run_id else None
-    if (run is not None and run.status == "done" and run.marker == ASSIGNMENT_MARKER and run.keys_kept_at is None
+    if (run is not None and run.status == "done" and run.keys_kept_at is None
             and run.finished is not None and timezone.now() - run.finished > KEYS_GRACE):
-        log.info("backlog: run %s ended %s ago with its keys unfiltered: filtering them", run.pk, KEYS_GRACE)
+        log.info("backlog: run %s ended %s ago with its issues unread: reading them", run.pk, KEYS_GRACE)
         keep_made(run)
     return _move(req_pk)
 
@@ -667,7 +679,11 @@ def stop(req: BacklogRequest, *, by: str) -> BacklogRequest:
     req = BacklogRequest.objects.get(pk=req.pk)
     if req.status != "planning":
         raise BacklogRefused(f"request {req.pk} is {req.status}: only a planning request is stopped")
-    if not waiting_for_reply(newest_run(req.run)):
+    newest = newest_run(req.run)
+    if not waiting_for_reply(newest):
+        if newest is not None and newest.status == "done" and newest.keys_kept_at is None:
+            raise BacklogRefused(f"request {req.pk}'s assigner run {newest.pk} ended, and its issues aren't read from "
+                                 "Jira yet: read it again in a minute")
         raise BacklogRefused(f"request {req.pk}'s assigner run is still going: cancel the run instead")
     from . import asks
 

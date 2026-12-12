@@ -63,7 +63,7 @@ def project_of(key: str) -> Project | None:
 
 
 def assigner_runs_of(project: Project, key: str) -> list[Run]:
-    """The project's assigner runs that created ``key`` (``Run.issue_keys``, ``setup_runs.made_by``: normally one),
+    """The project's assigner runs that created ``key`` (``Run.issue_keys``, read from Jira by ``setup_runs.keep_made``: normally one),
     newest first; a playground's convert run that made it (JSW-123: the assigner's playground mode) is one of them.
     Filtered here rather than with ``issue_keys__contains``, which SQLite (the tests') lacks."""
     runs = project.runs.filter(kind__in=("assigner", "convert")).order_by("-created", "-pk")

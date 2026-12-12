@@ -33,6 +33,8 @@ const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   qa_passed: "done", qa_failed: "failed", qa_incomplete: "waiting", qa_not_needed: "idle",
   // A convert run's (JSW-123): never a Setup step's outcome either.
   converted: "done", not_converted: "failed",
+  // An assigner run's, once its issues are read from Jira (JSW-128): never a Setup step's outcome either.
+  planned: "done", unmarked: "waiting", asked: "waiting", no_issues: "failed",
 };
 
 type Props = { slug: string; initial: SetupRuns; staff: boolean; check: StatusCheck | null };
