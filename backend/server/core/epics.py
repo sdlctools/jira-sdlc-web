@@ -47,7 +47,7 @@ from . import adf_markdown, instance_guard
 from .backlog import BacklogRefused
 from .events import emit
 from .models import BacklogItem, BacklogRequest, EpicLink, Idea, IdeaQuestion, JiraIssue, Job, Project
-from .stories import EPIC_TYPE, kept, stories_among
+from .story_reads import EPIC_TYPE, kept, stories_among  # not .stories: it imports this module, through jobs (JSW-125)
 
 KINDS = [k for k, _ in EpicLink.KINDS]
 THINGS = ("idea", "item", "request", "job")  # the kinds whose target is one of the app's rows, by its id

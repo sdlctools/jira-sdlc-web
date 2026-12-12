@@ -70,11 +70,11 @@ from . import instance_guard, liveness, machine, worker_proc
 from .convert import MAKER_KINDS
 from .events import emit
 from .models import Instance, JiraIssue, Project, Run, Story, StoryAction
+from .story_reads import EPIC_TYPE, kept, stories_among  # noqa: F401 - re-exported: they live at the cycle's base (JSW-125)
 
 log = logging.getLogger(__name__)
 
 STORY_TYPE = "story"
-EPIC_TYPE = "epic"
 PLAN_TIMEOUT_S = 240
 CUT_TIMEOUT_S = 300
 COMMAND_TIMEOUT_S = 300
@@ -116,13 +116,7 @@ def repos(project: Project, *args: str, timeout: int) -> tuple[int | None, str, 
 
 
 # --- what the read model knows ---------------------------------------------------------------------------------------
-
-
-def stories_among(project: Project | int, keys=None) -> set[str]:
-    """The stories among ``keys`` (every one the app knows when None), as the plugin's machine last read them
-    (``repos.sh next``'s ``kind=story``, ``core.machine``, JSW-92). The app keeps no rule of its own for what a story is:
-    an issue the machine hasn't read yet is no story here until it has."""
-    return machine.stories(project, keys)
+# (EPIC_TYPE, kept and stories_among are core.story_reads', imported above: epics needs them without this module, JSW-125)
 
 
 def is_story(project: Project, key: str) -> bool:
@@ -174,10 +168,6 @@ def story_of(project: Project, key: str) -> str:
 
 def features(project: Project, key: str) -> list[JiraIssue]:
     return list(JiraIssue.objects.filter(project=project, parent_key=key).order_by("key"))
-
-
-def kept(project: Project, key: str) -> Story | None:
-    return Story.objects.filter(project=project, issue_key=key).first()
 
 
 def feature_node(story: Story | None, key: str) -> dict:
