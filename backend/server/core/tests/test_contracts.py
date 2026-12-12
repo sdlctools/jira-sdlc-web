@@ -111,7 +111,9 @@ REMOVE = {"safe": [], "dirty": ["server dirty 1 uncommitted or untracked path(s)
 RESOLUTIONS = {"resolutions-hand", "since-approved", "since-resolution-review", "since-full"}  # the reviewer's only
 INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "120"}, "lookup": {"instance": "120"},
             "owner": {"owner": "<LAB>/co/one"}, "owner-none": {"owner": "none"}, "list": {},
-            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,120"}, "release": {"released": "9"}}
+            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,120"}, "release": {"released": "9"},
+            # JSW-120: a playground's worktree is assigned by its name, playground-<name>, read as any assign
+            "assign-playground": {"instance": "129"}}
 STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
 JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
@@ -179,6 +181,18 @@ STORY = {
     "held": ("qa", [("XX-41", "feature", "merged")]),
     "not-a-story": ("error", 1),
 }
+# The playground verbs (JSW-120, story JSW-119): nothing here runs them yet (PG3a JSW-122 runs playground and diff,
+# PG3b JSW-123 to-issue). Each case's exit code and its key=value lines as those issues will read them.
+PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "129"}),
+              "bootstrap-failed": (3, {"bootstrap": "failed", "urls": "-"}),
+              "single": (0, {"members": "", "instance": "-", "bootstrap": "absent", "urls": "-"}),
+              "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {})}
+# repos.sh diff: each block's repo and changed=, in order ("error" for a block that couldn't be read)
+DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
+        "member": (0, [(".", "no"), ("app", "yes"), ("server", "no")]),
+        "error": (4, [(".", "error"), ("app", "yes"), ("server", "no")])}
+TO_ISSUE = {"pushed": (0, {"branch": "feature/XX-1-x", "renamed": "app server .", "pushed": "app server ."}),
+            "dirty": (1, {}), "exists": (1, {})}
 EXPECTED = {
     "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
@@ -205,6 +219,7 @@ EXPECTED = {
     "stack-verbs": {"urls", "step-failed"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
     "user-commands": set(USER_COMMANDS),
+    "repos-playground": set(PLAYGROUND), "repos-diff": set(DIFF), "repos-to-issue": set(TO_ISSUE),
 }
 
 
@@ -378,6 +393,79 @@ def test_machine_rules_are_not_read_yet():
         assert "read.complete" in {line.split("\t")[0] for line in lines}, f"{name}: the unknown gate's fact"
 
 
+def _values(text: str) -> dict[str, str]:
+    """``key=value`` lines, the last of a key winning (as the merge screen's ``parse_values`` reads them)."""
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def _diff_blocks(text: str) -> list[dict[str, list[str]]]:
+    """``repos.sh diff``'s blocks: a ``repo=`` line starts one; a key may repeat (``commit=``, ``file=``)."""
+    blocks: list[dict[str, list[str]]] = []
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        if key == "repo":
+            blocks.append({})
+        blocks[-1].setdefault(key, []).append(value)
+    return blocks
+
+
+@pytest.mark.parametrize("name", PLAYGROUND)
+def test_repos_playground(name):
+    """``repos.sh playground`` (JSW-120): read by nothing here until JSW-122, which names its parser in the file."""
+    header, found = load("repos-playground")
+    assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
+    case, (code, want) = found[name], PLAYGROUND[name]
+    values = _values(case.stdout)
+    assert case.code == code
+    if code == 1:
+        assert list(values) == ["error"] and values["error"]  # refused: error= alone, nothing made
+        return
+    assert {"playground", "branch", "base", "worktree", "members", "instance", "bootstrap", "urls"} <= set(values)
+    assert values["branch"] == f"playground/{values['playground']}"
+    assert values["worktree"].endswith(f"/worktree-playground-{values['playground']}")
+    assert ("reason" in values) == (code == 3)
+    for key, value in want.items():
+        assert values[key] == value, key
+    if values["urls"] != "-":
+        assert "web app" in json.loads(values["urls"])["urls"]
+
+
+@pytest.mark.parametrize("name", DIFF)
+def test_repos_diff(name):
+    header, found = load("repos-diff")
+    assert header["parser"][0].startswith("none")
+    case, (code, want) = found[name], DIFF[name]
+    blocks = _diff_blocks(case.stdout)
+    assert case.code == code
+    assert [(b["repo"][0], "error" if "error" in b else b["changed"][0]) for b in blocks] == want
+    for block in blocks:
+        if "error" in block:
+            continue
+        assert int(block["ahead"][0]) == len(block.get("commit", []))
+        assert all("\t" in f for f in block.get("file", []))  # <status>\t<path>
+    if name == "member":
+        app = blocks[1]
+        assert app["commit"] == ["<sha> tab layout"] and app["file"] == ["A\ttabs.txt"]
+        assert app["uncommitted"] == ["?? notes.txt"]
+
+
+@pytest.mark.parametrize("name", TO_ISSUE)
+def test_repos_to_issue(name):
+    header, found = load("repos-to-issue")
+    assert header["parser"][0].startswith("none")
+    case, (code, want) = found[name], TO_ISSUE[name]
+    values = _values(case.stdout)
+    assert case.code == code
+    if code == 1:
+        assert list(values) == ["error"] and "nothing renamed" in values["error"]
+        return
+    assert values["from"].startswith("playground/") and values["renamed"].split()[-1] == "."  # the root last
+    for key, value in want.items():
+        assert values[key] == value, key
+
+
 @pytest.mark.parametrize("name", INSTANCE)
 def test_instance(name, monkeypatch):
     case = cases("instance")[name]
@@ -386,7 +474,7 @@ def test_instance(name, monkeypatch):
     assert code == case.code and err == case.stderr.strip()
     for key, value in INSTANCE[name].items():
         assert values[key] == value
-    if name in ("lookup", "assign", "owner", "owner-none"):
+    if name in ("lookup", "assign", "assign-playground", "owner", "owner-none"):
         assert values["home"].startswith("<LAB>/home/.local/state/")
     if name == "list":
         n, state, owner = case.stdout.split()
