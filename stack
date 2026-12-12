@@ -42,9 +42,11 @@
 # firewall rule that limits the port to the hub is the user's: docs/stations.md.
 #
 # An instance's number N is in one of stack.d/resources.conf's ranges (ISSUE_RANGE, PLAYGROUND_RANGE,
-# JOB_RANGE: stack contract 2, item 410); a file whose ranges overlap, or whose highest N doesn't fit
-# the port block or the subnet (254 at most), is refused before anything. Its addresses (JSW-30,
-# stack.d/README.md): its services bind 127.0.0.1 at PORT_BASE + (N - 1) * PORTS_PER_INSTANCE + 0 (api), 1 (dagster), 2 (frontend), and
+# JOB_RANGE, TRIAL_RANGE: stack contract 2, item 410), aligned power-of-two blocks; a file whose ranges
+# are misaligned or overlap, or whose highest N doesn't fit the port block or the subnet (254 at most),
+# is refused before anything. An N outside them whose home still has an owner is kept until its
+# teardown. Its addresses (JSW-30, stack.d/README.md): its services bind 127.0.0.1 at
+# PORT_BASE + (N - 1) * PORTS_PER_INSTANCE + 0 (api), 1 (dagster), 2 (frontend), and
 # are named i<N>.localhost, which browsers (and curl) resolve to loopback. Django accepts only that
 # name (JSW_ALLOWED_HOSTS), so the session cookie is host-only on it: one instance's sign-in is not
 # another's, nor the main checkout's (127.0.0.1). The env file's address keys are rewritten at
@@ -122,8 +124,10 @@ main_worktree() {
 use_instance() {
   local n=$1 octets first
   check_ranges
-  [[ $n =~ ^[1-9][0-9]{0,3}$ ]] && in_ranges "$n" \
-    || refuse "--instance must be an integer in ISSUE_RANGE $ISSUE_RANGE, PLAYGROUND_RANGE $PLAYGROUND_RANGE or JOB_RANGE $JOB_RANGE (got '$n')"
+  # An N outside the ranges whose home still has an owner is kept (a checkout keeps its N until its teardown).
+  [[ $n =~ ^[1-9][0-9]{0,3}$ ]] \
+    && { in_ranges "$n" || [ -f "${JSW_INSTANCE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/$NAME_PREFIX/i$n}/owner" ]; } \
+    || refuse "--instance must be an integer in ISSUE_RANGE $ISSUE_RANGE, PLAYGROUND_RANGE $PLAYGROUND_RANGE, JOB_RANGE $JOB_RANGE or TRIAL_RANGE $TRIAL_RANGE (got '$n')"
   [[ $SUBNET =~ ^([0-9]{1,3}\.[0-9]{1,3})\.0\.0/16$ ]] \
     || refuse "SUBNET in stack.d/resources.conf must be a /16 such as 10.229.0.0/16"
   octets=${BASH_REMATCH[1]}

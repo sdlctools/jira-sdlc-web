@@ -47,20 +47,37 @@ read_conf() {
 }
 
 # --- the instance ranges (stack contract 2) ---------------------------------------------------------
-# ISSUE_RANGE, PLAYGROUND_RANGE and JOB_RANGE are <first>-<last>: integers 1-1000, not overlapping; the highest N's
-# ports fit the block (N * PORTS_PER_INSTANCE <= PORT_COUNT) and, with SUBNET, it is 254 at most (<a.b>.N.0/24).
+# ISSUE_RANGE, PLAYGROUND_RANGE, JOB_RANGE and TRIAL_RANGE are <first>-<last>, each an aligned power-of-two block
+# (its size a power of two, <first> a multiple of it: with SUBNET each kind is one CIDR), within 1-1000, not
+# overlapping; the highest N's ports fit the block (N * PORTS_PER_INSTANCE <= PORT_COUNT) and, with SUBNET, it is 254
+# at most (<a.b>.N.0/24). Numbers in no range are spare.
 
-RANGE_KEYS="ISSUE_RANGE PLAYGROUND_RANGE JOB_RANGE"
+RANGE_KEYS="ISSUE_RANGE PLAYGROUND_RANGE JOB_RANGE TRIAL_RANGE"
 
-# check_ranges: refuse (exit 2) a resources.conf whose ranges are missing, malformed, overlapping or don't fit.
+# aligned_near <first> <last>: the nearest aligned block, for a refusal: the largest one inside the range (it never
+# reaches into a neighbour's numbers, nor 0).
+aligned_near() {
+  local lo=$1 hi=$2 size=1 start
+  while [ $((size * 2)) -le $((hi - lo + 1)) ]; do size=$((size * 2)); done
+  while [ "$size" -ge 1 ]; do
+    start=$(((lo + size - 1) / size * size)); [ "$start" -gt 0 ] || start=$size
+    [ $((start + size - 1)) -le "$hi" ] && { echo "$start-$((start + size - 1))"; return 0; }
+    size=$((size / 2))
+  done
+}
+
+# check_ranges: refuse (exit 2) a resources.conf whose ranges are missing, malformed, misaligned, overlapping or
+# don't fit.
 check_ranges() {
-  local k v lo hi top=0 seen=""
+  local k v lo hi size top=0 seen="" other olo ohi
   for k in $RANGE_KEYS; do
     v=${!k:-}
     [[ $v =~ ^([1-9][0-9]{0,3})-([1-9][0-9]{0,3})$ ]] && lo=${BASH_REMATCH[1]} hi=${BASH_REMATCH[2]} \
       && [ "$lo" -le "$hi" ] && [ "$hi" -le 1000 ] \
-      || refuse "$k in stack.d/resources.conf must be <first>-<last>, integers 1-1000 (got '$v')"
-    local other olo ohi
+      || refuse "$k in stack.d/resources.conf must be <first>-<last>, an aligned block within 1-1000 (got '$v')"
+    size=$((hi - lo + 1))
+    [ $((size & (size - 1))) = 0 ] && [ $((lo % size)) = 0 ] \
+      || refuse "$k ($v) in stack.d/resources.conf isn't an aligned power-of-two block (a power of two of numbers, starting on a multiple of it): the nearest is $(aligned_near "$lo" "$hi")"
     for other in $seen; do
       olo=${other#*:} ohi=${olo#*-} olo=${olo%-*}
       [ "$hi" -lt "$olo" ] || [ "$lo" -gt "$ohi" ] \
