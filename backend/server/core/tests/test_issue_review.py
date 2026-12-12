@@ -120,6 +120,22 @@ def test_only_the_issues_an_assigner_run_created_can_be_reviewed(project, jira, 
 
 
 @pytest.mark.django_db
+def test_an_issue_a_convert_run_made_is_reviewed_and_approved_as_an_assigners(project, jira, staff):  # noqa: F811
+    """A playground converted to its issue (JSW-123): its convert run is the run that made it, so the review screen
+    reads it, the Description tab shows, and it can be approved (review run 646: 404, "wasn't created by an assigner
+    run"). A convert run that converted nothing makes nothing reviewable."""
+    Run.objects.create(project=project, kind="convert", status="done", outcome="not_converted", requested_by="s")
+    assert APIClient().get(URL).status_code == 404
+    Run.objects.create(project=project, kind="convert", status="done", outcome="converted", requested_by="s",
+                       issue_key="APP-12", issue_keys=["APP-12"])
+    assert APIClient().get(URL).status_code == 200
+    assert APIClient().get("/api/v1/projects/app/instances/").json()["reviewable"] == ["APP-12"]
+    got = staff.post(URL + "approve/")
+    assert got.status_code == 201 and got.json()["approval"]["by"] == "s"
+    assert Event.objects.get(type="issue.approved").payload["key"] == "APP-12"
+
+
+@pytest.mark.django_db
 def test_staff_edit_the_summary_only_what_changed_goes_to_jira_as_the_assigner(project, jira, assigned, staff):  # noqa: F811
     assert APIClient().patch(URL, {"summary": "x", "base": {}}, format="json").status_code == 403
     base = {"summary": "Blunder filter", "description": MARKDOWN}

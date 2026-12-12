@@ -169,6 +169,29 @@ def test_a_sync_whose_git_read_predates_the_rename_keeps_the_converted_row(pg, f
 
 
 @pytest.mark.django_db
+def test_a_converted_row_is_kept_only_until_git_reads_its_rename(pg, fake_claude):  # noqa: F811
+    """The stale-read exemption holds while git's last read still has the worktree on its playground branch; once git
+    reads it on a branch that names no issue, the row is gone as any issue row's would be, never left running and
+    unread (review run 646)."""
+    row = _made(pg)
+    _worked(row)
+    run = convert.queue_convert(row, by="s")
+    _renamed(row)
+    Run.objects.filter(pk=run.pk).update(status="done", outcome="converted", issue_key="DEM-5")
+    run.refresh_from_db()
+    convert.adopt(run)
+    sync_project_git(pg)
+    sync_project_instances(pg)
+    row.refresh_from_db()
+    assert (row.kind, row.issue_key, row.retired) == ("issue", "DEM-5", False)
+    _git(row.worktree_path, "checkout", "-q", "-b", "scratch")  # the worktree leaves its issue branch
+    sync_project_git(pg)
+    sync_project_instances(pg)
+    row.refresh_from_db()
+    assert row.state == "gone"
+
+
+@pytest.mark.django_db
 def test_a_conversion_whose_end_was_missed_moves_on_the_next_sync(pg, fake_claude):  # noqa: F811
     row = _made(pg)
     run = convert.queue_convert(row, by="s")
@@ -228,3 +251,49 @@ def test_the_marker_is_the_last_line_only():
     assert convert.convert_marker(f"CONVERTED DEM-5 {PR1}\nand then I said more")[1] == ""
     assert convert.convert_marker(f"Done.\n`CONVERTED DEM-5 {PR1}`\n")[1:3] == ("converted", "DEM-5")
     assert convert.note_for("") == "mode=playground-to-issue"
+
+
+@pytest.mark.django_db
+def test_the_lead_acts_on_a_convert_run_as_on_an_assigners(pg, staff, fake_claude):  # noqa: F811
+    """A convert run is ``plan`` (``setup_views.RUN_SCOPE``), as the assigner's: the lead that may start one answers its
+    cards, relays the user's answer, cancels it and replies to it; a manager without ``plan`` is refused each (review
+    run 646: it fell back to ``settings``, the user's only)."""
+    from core import asks
+    from core.tests.test_agents import client, lead_for, token_for
+    from core.tests.test_asks import QUESTION
+
+    answers = [{"id": "q1", "pick": ["Keep the old bases"]}, {"id": "q2", "pick": ["Kafka"]}]
+    row = _made(pg)
+    lead, _ = lead_for(label="lead-1")
+    free, _ = token_for(scopes=("read", "run", "answer"), label="m-free")
+    runs = "/api/v1/projects/demo/setup/runs"
+
+    queued = convert.queue_convert(row, by="s")
+    r = client(free).post(f"{runs}/{queued.pk}/cancel/", {}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "m-free has no plan scope"})
+    r = lead.post(f"{runs}/{queued.pk}/cancel/", {}, format="json")
+    assert r.status_code == 200, r.json()
+    assert r.json()["status"] == "cancelled"
+
+    run = convert.queue_convert(row, by="s")
+    Run.objects.filter(pk=run.pk).update(status="running")
+    run.refresh_from_db()
+    cards = f"/api/v1/projects/demo/runs/{run.pk}/asks"
+    asked = asks.file_ask(run, {"tool_name": "AskUserQuestion", "input": QUESTION})
+    relayed = asks.file_ask(run, {"tool_name": "AskUserQuestion", "input": QUESTION})
+    r = client(free).post(f"{cards}/{asked.pk}/answer/", {"answers": answers}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "m-free has no plan scope"})
+    r = lead.post(f"{cards}/{asked.pk}/answer/", {"answers": answers}, format="json")
+    assert r.status_code == 200, r.json()
+    r = lead.post(f"{cards}/{relayed.pk}/answer/", {"answers": answers, "relayed": True}, format="json")
+    assert r.status_code == 200, r.json()
+    relayed.refresh_from_db()
+    assert relayed.decided_by == "human:s (relayed by lead-1)"
+
+    # It stopped short of its marker: the lead replies to the same conversion (a fresh Convert would make a 2nd issue).
+    Run.objects.filter(pk=run.pk).update(status="done", session_id="sess-convert-1")
+    r = client(free).post(f"{runs}/{run.pk}/revise/", {"note": "go on"}, format="json")
+    assert (r.status_code, r.json()) == (403, {"error": "m-free has no plan scope"})
+    r = lead.post(f"{runs}/{run.pk}/revise/", {"note": "go on"}, format="json")
+    assert r.status_code == 201, r.json()
+    assert (r.json()["kind"], r.json()["revises"]) == ("convert", run.pk)

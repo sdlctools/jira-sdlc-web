@@ -322,13 +322,16 @@ def sync_project_instances(project: Project) -> dict:
             if before != row.state:
                 events.append(("instance.state", row, {"key": row.issue_key, "n": row.n, "from": before, "to": row.state}))
         # A converted playground's row (JSW-123) whose worktree is still there, read before git saw its rename (its
-        # Worktree row still on playground/<name>, so no key): the same worktree, kept until git's next read.
+        # Worktree row still on playground/<name>, so no key): the same worktree, kept until git's next read. Only
+        # then: once git reads it on another branch that names no issue, it is gone as any issue row's would be.
         converted = set(Run.objects.filter(project=project, kind="convert", outcome="converted")
                         .values_list("instance_id", flat=True))
+        unrenamed = {os.path.realpath(wt.path) for wt in project.worktrees.all() if wt.branch.startswith("playground/")}
         for row in rows.values():
             if row.pk in wiping:
                 continue
-            if row.pk in converted and os.path.isdir(row.worktree_path):
+            if row.pk in converted and os.path.realpath(row.worktree_path) in unrenamed \
+                    and os.path.isdir(row.worktree_path):
                 continue
             # Kept as gone (JSW-26): its runs, landings and ops stay with it, read-only.
             row.state, row.retired_at, row.urls, row.conflicts = "gone", now, {}, []

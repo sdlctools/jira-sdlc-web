@@ -280,8 +280,23 @@ describe("Convert to issue (JSW-123)", () => {
     renderApp("/projects/cta/playgrounds/5");
     const result = await screen.findByTestId("playground-convert-result");
     expect(result).toHaveTextContent(says);
+    // An end with no marker may come after the issue was made: Reply carries the same conversion on (a new Convert
+    // would make a second issue); NOT CONVERTED made none.
+    const again = within(result).queryByTestId("playground-convert-result-again");
+    if ("outcome" in over) expect(again).not.toBeInTheDocument();
+    else expect(again).toHaveTextContent("Reply to carry on this conversion: a new Convert would create a second Jira issue.");
     if (detail === null) expect(within(result).queryByTestId("playground-convert-result-detail")).not.toBeInTheDocument();
     else expect(within(result).getByTestId("playground-convert-result-detail")).toHaveTextContent(detail);
+  });
+
+  it("says to look in Jira before converting again when a stopped run offers no Reply", async () => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({
+      latest: convertRun({ status: "cancelled", revisable: false, error: "cancelled by s" }), history: [],
+    });
+    renderApp("/projects/cta/playgrounds/5");
+    const result = await screen.findByTestId("playground-convert-result");
+    expect(within(result).getByTestId("playground-convert-result-again"))
+      .toHaveTextContent("look in Jira before converting again: a new Convert would create a second Jira issue.");
   });
 
   it("holds Convert while an op of the playground runs", async () => {

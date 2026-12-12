@@ -463,6 +463,7 @@ const en = {
         qa_refused: "QA couldn't start",
         not_recorded: "The app has no record of it",
         outside: "Merged outside the app",
+        converted: "Converted from a playground: the work came before the issue",
       },
       action: {
         approve: "Approve the issue",
@@ -1561,6 +1562,11 @@ const en = {
         reason: "Not converted: the playground is as it was.",
         error: "The run ended without converting: the playground is as it was.",
         noMarker: "The run ended without its marker (CONVERTED or NOT CONVERTED): the playground is as it was. Read its transcript for what it did.",
+      },
+      /** A run that ended without the marker may have created the issue before it stopped (backlog 377). */
+      again: {
+        reply: "If it had already created the issue, Reply to carry on this conversion: a new Convert would create a second Jira issue.",
+        check: "If it had already created the issue, look in Jira before converting again: a new Convert would create a second Jira issue.",
       },
     },
   },

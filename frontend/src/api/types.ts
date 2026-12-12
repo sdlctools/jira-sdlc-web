@@ -434,7 +434,9 @@ export type IssueStageAction = "" | "approve" | "answer" | "station" | "start" |
 /** Why a stage is skipped or unknown, or how a done one was done: `qa_<Run.qa state>`, `qa_off`, `not_recorded` (the
  * app has no record of it), `outside` (merged outside the app). */
 export type IssueStageReason =
-  | "" | "qa_none" | "qa_off" | "qa_no_browser" | "qa_no_plan" | "qa_refused" | "not_recorded" | "outside";
+  | "" | "qa_none" | "qa_off" | "qa_no_browser" | "qa_no_plan" | "qa_refused" | "not_recorded" | "outside"
+  /** A converted issue (JSW-123): its work done in a playground before the issue (executor), so no approval waited. */
+  | "converted";
 
 /** A stage's latest run, as the timeline reads it (`role` as the Timeline tab's). */
 export type IssueStageRun = {

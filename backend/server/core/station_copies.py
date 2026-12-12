@@ -17,6 +17,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from . import stations
+from .convert import MAKER_KINDS
 from .liveness import LIVE
 from .models import Station, StationRun
 
@@ -61,10 +62,11 @@ def _newest(copies) -> list[StationRun]:
 
 def issue_runs(key: str, now=None) -> list[dict]:
     """Every station's copied runs of the issue, newest first: its executor's and reviewer's, and the assigner runs
-    that created it (``issue_keys``, filtered here: SQLite lacks ``__contains`` on JSON)."""
+    that created it, a convert run among them (``MAKER_KINDS``; ``issue_keys``, filtered here: SQLite lacks
+    ``__contains`` on JSON)."""
     now = now or timezone.now()
     found = list(StationRun.objects.filter(issue_key=key).select_related("station"))
-    found += [c for c in StationRun.objects.filter(kind="assigner").exclude(issue_key=key).select_related("station")
+    found += [c for c in StationRun.objects.filter(kind__in=MAKER_KINDS).exclude(issue_key=key).select_related("station")
               if key in (c.issue_keys or [])]
     briefs: dict[int, dict] = {}
     shown = []
@@ -77,7 +79,7 @@ def issue_runs(key: str, now=None) -> list[dict]:
 def project_of(key: str) -> dict | None:
     """The project a station's copy names for the key (when this hub has none): as the station called it."""
     copy = (StationRun.objects.filter(issue_key=key).order_by("-copied_at").first()
-            or next((c for c in StationRun.objects.filter(kind="assigner").order_by("-copied_at")
+            or next((c for c in StationRun.objects.filter(kind__in=MAKER_KINDS).order_by("-copied_at")
                      if key in (c.issue_keys or [])), None))
     if copy is None:
         return None

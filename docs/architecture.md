@@ -846,11 +846,18 @@ in place (`repos.sh to-issue`) and pushed, the PRs open, the issue in review. Th
 `Instance` becomes the issue's (`kind` `issue`, `issue_key`, the branch its worktree reads now) and
 `instance.converted` is emitted. A sync before it sees the path held by the playground and makes no row; a sync after
 reads it as the issue's own row (matched by real path too), and one whose git read predates the rename keeps it while
-its worktree is there; so no second row ever appears at the path. A run whose end the app missed is adopted by the
+its worktree is there and git still reads it on `playground/<name>` (once git reads another branch that names no
+issue, it is gone as any issue row's); so no second row ever appears at the path. A run whose end the app missed is adopted by the
 next sync (`convert.pending`). `NOT CONVERTED: <reason>`, a failure, a stop or no marker leave the playground as it
-was, and its page says why. Once converted, the playground's page opens the issue view (JSW-23): its stack, its runs
+was, and its page says why (after a stop or a failure: Reply carries the same conversion on, since a new Convert
+would create a second Jira issue). Once converted, the playground's page opens the issue view (JSW-23): its stack, its runs
 (the convert run is the run that made the issue, beside the assigner's), its PRs; the reviewer and the landing take it
-unchanged. A playground renamed from a terminal (the CLI conversion) stays a playground row here: Convert's run ends
+unchanged. Wherever the app reads the run that made an issue, a convert run counts as its assigner run
+(`convert.MAKER_KINDS`): the review screen (its Description tab and approval), the timeline (a hub's or a station's
+convert run is the issue's plan), and the issue's stages, where it also stands for the executor's first run, since the
+work came first: approval skipped, the reviewer next, a review asking for changes making the executor's revision next.
+Its runs are acted on with `plan`, as the assigner's (`setup_views.RUN_SCOPE`): the lead answers its cards, cancels it
+and replies to it. A playground renamed from a terminal (the CLI conversion) stays a playground row here: Convert's run ends
 `NOT CONVERTED` on it (it isn't on `playground/<name>` any more).
 
 ## 8. Onboarding (replaces running `jst-install` by hand)

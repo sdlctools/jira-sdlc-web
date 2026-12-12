@@ -39,6 +39,10 @@ MODE_LINE = "mode=playground-to-issue"
 CONVERTED_RE = re.compile(r"^CONVERTED ([A-Z][A-Z0-9]*-[0-9]+)((?: https://github\.com/\S+/pull/[0-9]+)+)$")
 NOT_CONVERTED_RE = re.compile(r"^NOT CONVERTED: \S.*$")
 GIT_TIMEOUT_S = 20
+# The run kinds that make an issue: the assigner's, and Convert to issue's (its playground mode). Wherever the app reads
+# the run that made an issue (the review screen, the issue's stages and timeline, a station's copies, the machine's
+# keys), a convert run counts as that issue's assigner run.
+MAKER_KINDS = ("assigner", "convert")
 
 
 class ConvertRefused(ValueError):
@@ -59,10 +63,6 @@ def convert_marker(text: str) -> tuple[str, str, str, list[str]]:
     if NOT_CONVERTED_RE.match(last):
         return last, "not_converted", "", []
     return "", "", "", []
-
-
-def is_convert(run: Run) -> bool:
-    return run.kind == "convert"
 
 
 def note_for(text: str = "") -> str:

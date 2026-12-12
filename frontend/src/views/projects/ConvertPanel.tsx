@@ -114,6 +114,9 @@ function ConvertResult({ run, testId }: { run: SetupRun; testId: string }) {
   const why = notConvertedWhy(run);
   if (why === null) return null;
   const detail = why === "reason" ? run.marker.replace(/^NOT CONVERTED:\s*/, "") : why === "error" ? run.error : "";
+  // No marker may still mean the issue was made before it stopped: a reply goes on from there, a new Convert makes a
+  // second issue (backlog 377). Reply where the run offers it, else a look in Jira first.
+  const again = why === "reason" ? "" : t(run.revisable ? "playgrounds.convert.again.reply" : "playgrounds.convert.again.check");
   return (
     <InlineAlert severity="warning" testId={testId}>
       {t(`playgrounds.convert.why.${why}`)}
@@ -122,6 +125,9 @@ function ConvertResult({ run, testId }: { run: SetupRun; testId: string }) {
           {" "}
           <Typography component="span" variant="body2" dir="auto" data-testid={`${testId}-detail`}>{detail}</Typography>
         </>
+      )}
+      {again !== "" && (
+        <Typography variant="body2" sx={{ mt: 0.5 }} data-testid={`${testId}-again`}>{again}</Typography>
       )}
     </InlineAlert>
   );

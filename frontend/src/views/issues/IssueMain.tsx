@@ -179,7 +179,7 @@ export default function IssueMain() {
       {current === "overview" && <OverviewTab work={work} when={when} />}
       {current === "description" && <IssueReviewPanel key={`${slug}:${key}`} slug={slug} issueKey={key} />}
       {current === "assigner" && <AssignerTab work={work} staff={staff} onChanged={reload} />}
-      {current === "assigner" && <StationRuns runs={ofKind("assigner")} testId="issue-assigner-stations" />}
+      {current === "assigner" && <StationRuns runs={[...ofKind("assigner"), ...ofKind("convert")]} testId="issue-assigner-stations" />}
       {current === "executor" && (
         <RunsTab
           runs={work.runs.executor}

@@ -185,6 +185,30 @@ describe("an issue's timeline: QA runs (JSW-51)", () => {
   });
 });
 
+describe("an issue's timeline: a converted issue (JSW-123)", () => {
+  it("opens the convert run that made the issue on its Assigner tab", async () => {
+    vi.mocked(timelineApi.getIssueTimeline).mockResolvedValue(page([
+      run(172, "2026-11-29T09:00:00Z", { kind: "convert", role: "plan", marker: "CONVERTED JSW-44 https://github.com/o/app/pull/4" }),
+    ]));
+    renderApp("/issues/JSW-44/timeline");
+    await screen.findByTestId("issue-timeline-list-run-172");
+    expect(within(screen.getByTestId("issue-timeline-list-run-172-detail")).getByRole("link", { name: "Open the run" }))
+      .toHaveAttribute("href", "/issues/JSW-44/assigner");
+  });
+
+  it("reads again on its convert run's events, whose issue_key is blank while it runs", async () => {
+    installEventSource();
+    const made = run(173, "2026-11-29T09:00:00Z", { kind: "convert", role: "plan", issue_key: "", status: "queued", finished: null }, null);
+    vi.mocked(timelineApi.getIssueTimeline).mockResolvedValue(page([made]));
+    renderApp("/issues/JSW-44/timeline");
+    await screen.findByTestId("issue-timeline-list-run-173");
+    const stream = openEventStream();
+    await waitFor(() => expect(timelineApi.getIssueTimeline).toHaveBeenCalledTimes(2));
+    stream.send(appEvent({ type: "run.started", issue_key: "", project_slug: "jsw", subject_type: "Run", subject_id: 173 }));
+    await waitFor(() => expect(timelineApi.getIssueTimeline).toHaveBeenCalledTimes(3));
+  });
+});
+
 describe("an issue's timeline, after review run 178 (JSW-48)", () => {
   it("says a landing liveness found lost, and an unknown who, and its detail is a block", async () => {
     const lostLanding: TimelineEntry = { ...STEPS[1], id: "landing:11", source: { type: "Landing", id: 11 }, who: { name: "", kind: "unknown" },
