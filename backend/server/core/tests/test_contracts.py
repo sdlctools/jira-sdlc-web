@@ -206,7 +206,7 @@ EXPECTED = {
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "backlog"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -917,6 +917,50 @@ def test_jsw_api_playground(tmp_path, settings, monkeypatch):
     chat = answers[("GET", f"/api/v1/playgrounds/{row.pk}/chat/")]
     assert chat["turns"][0]["message"] == "Move the tabs to the left." and chat["live"] == posted["id"]
     assert at(answers[("GET", "/api/v1/active/")], ".playgrounds[].id") == row.pk
+
+
+@pytest.mark.django_db
+def test_jsw_api_backlog(tmp_path):
+    """JSW-127: the lead's writes on a backlog item (``jsw backlog edit|merge|reject|reopen|done``), each route served
+    with what jsw sends, answered with the item's keys the lead reads, in the order the case lists them."""
+    from core import backlog
+    from core.models import BacklogItem, Project
+    from core.tests.test_agents import lead_for
+
+    lines = [line for line in cases("jsw-api")["backlog"].stdout.splitlines() if line]
+    project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP")
+    item, other = (BacklogItem.objects.create(project=project, title=t, by="s", refs=["APP-1"]) for t in ("A", "B"))
+    api, _ = lead_for(label="lead-3")
+    values = {"title": "A2", "what": "More.", "why": "Because.", "urgency": "now", "impact": "high", "refs": [],
+              "add_refs": ["APP-9"], "into": other.pk, "reason": "a duplicate", "issue": "APP-12"}
+    answers = {}
+    method = url = ""
+    for line in lines:
+        word, _, rest = line.partition(" ")
+        if word in ("PATCH", "POST"):
+            method, url = word, rest.replace("<slug>", "app").replace("<id>", str(item.pk))
+            sent = {}
+        elif word == "sends":
+            sent = {key.lstrip("."): values[key.lstrip(".")] for key in rest.split()}
+        elif word == "reads":
+            route = url.rstrip("/").rsplit("/", 1)[-1]
+            # Each route from the state it acts on: reopen a merged or rejected one, else merged or rejected it first.
+            status = BacklogItem.objects.get(pk=item.pk).status
+            if route == "reopen" and status not in ("merged", "rejected"):
+                backlog.reject(item, reason="first", by="s")
+            elif route != "reopen" and status in ("merged", "rejected"):
+                backlog.reopen(item, by="s")
+            response = api.patch(url, sent, format="json") if method == "PATCH" else api.post(url, sent, format="json")
+            assert response.status_code == 200, (url, response.json())
+            answers[route] = answer = response.json()
+            for key in rest.split():
+                assert key.lstrip(".") in answer, (url, key)
+    assert list(answers) == [str(item.pk), "merge", "reject", "reopen", "done"]
+    assert (answers[str(item.pk)]["title"], answers[str(item.pk)]["refs"]) == ("A2", ["APP-9"])  # refs cleared first
+    assert (answers["merge"]["status"], answers["merge"]["merged_into"]) == ("merged", other.pk)
+    assert (answers["reject"]["status"], answers["reject"]["reject_reason"]) == ("rejected", "a duplicate")
+    assert answers["reopen"]["status"] == "new"
+    assert (answers["done"]["status"], answers["done"]["issue_keys"]) == ("planned", ["APP-12"])
 
 
 # --- the skills' markers ----------------------------------------------------------------------------------------

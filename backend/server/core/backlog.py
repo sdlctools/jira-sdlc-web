@@ -8,7 +8,15 @@ stored on it (``AGENTS.md``: never model the issue lifecycle again).
 **Items** (``BacklogItem``): ``add`` → ``new``; ``triage`` → ``triaged``; ``merge`` (new or triaged, into another item
 of the project that isn't itself, merged or rejected) → ``merged``; ``reject`` (new or triaged, with a reason) →
 ``rejected``; ``reopen`` takes merged and rejected back to ``new``. ``edit`` changes a new or triaged item's fields;
-who may is the caller's check (``core.backlog_views``: staff and the lead, JSW-100).
+who may is the caller's check (``core.backlog_views``: staff and the lead, JSW-100). Its refs (JSW-127): ``refs``
+replaces them, ``add_refs`` adds to them, after ``refs`` when both are given (so ``refs: []`` with ``add_refs: [X]``
+leaves exactly ``[X]``); its ``edited`` event records them as they were and as they became.
+
+**Done by an issue** (``done_by_issue``, JSW-127): an item the work of an issue settles, with no request (the lead
+filing it after the fact; later Convert to issue and a request's plan, items 431 and 104) → ``planned`` with that key in
+its ``issue_keys``, as a request's run leaves its items. No status of its own: whether the issue is Done is read from
+``JiraIssue`` like any planned item's. Any well-formed key is taken, synced or not (a fresh issue reaches the read
+model at the next sync: until then its ``issues`` row says ``known: false``).
 
 **Requests** (``BacklogRequest``): ``make_request`` takes triaged items (in the order given) into a ``draft`` whose
 text is prefilled from them (``prefill``) → the items are ``in_request``; the request is on the epic its items share,
@@ -50,6 +58,7 @@ after (``teams.change_request_team``, planning or planned); every run of its iss
 from __future__ import annotations
 
 import logging
+import re
 from datetime import timedelta
 
 from django.db import transaction
@@ -210,21 +219,61 @@ def add(project: Project, data: dict, *, by: str, user=None, idea=None, added: d
 
 
 def edit(item: BacklogItem, data: dict, *, by: str) -> BacklogItem:
+    """A new or triaged item's fields (``ITEM_FIELDS``); ``refs`` replaces its refs, ``add_refs`` adds to them (after
+    ``refs``, when both are given)."""
     if not isinstance(data, dict):
         raise BacklogRefused("body must be an object", 400)
     by = _by(by)
     values = _values(item.project, data, ITEM_FIELDS)
+    adding = _refs(data["add_refs"]) if "add_refs" in data else []
     with transaction.atomic():
         item = _lock(item)
         if item.status not in EDITABLE:
             raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is edited")
+        if adding:
+            values["refs"] = _refs([*values.get("refs", item.refs), *adding])
         changed = [field for field, value in values.items() if getattr(item, field) != value]
         if not changed:
             return item
+        was = list(item.refs)
         for field in changed:
             setattr(item, field, values[field])
         item.save()
-        _emit_item("edited", item, by, fields=changed)
+        _emit_item("edited", item, by, fields=changed,
+                   **({"refs": {"was": was, "now": list(item.refs)}} if "refs" in changed else {}))
+    return item
+
+
+ISSUE_KEY = re.compile(r"^[A-Z][A-Z0-9_]*-[1-9][0-9]*$")
+
+
+def issue_key(value) -> str:
+    """A Jira issue key, as ``done_by_issue`` takes it: well-formed (``APP-12``, upper-cased), synced or not."""
+    key = value.strip().upper() if isinstance(value, str) else ""
+    if not ISSUE_KEY.match(key):
+        raise BacklogRefused(f"say the issue's key (issue: a key such as APP-12, not {value!r})", 400)
+    return key
+
+
+def done_by_issue(item: BacklogItem, key: str, *, by: str, via: str) -> BacklogItem:
+    """The item is done by the work of issue ``key`` (JSW-127): a new or triaged item → ``planned`` with
+    ``issue_keys`` ``[key]``; a planned one gets ``key`` added to its keys (already there: nothing changes). Refused
+    while it is in a request (the request's run plans it), and when merged or rejected (reopen it first). ``via``: the
+    route that said so (``jsw``, ``app``; later ``convert``, ``request``), recorded on the ``planned`` event."""
+    by = _by(by)
+    key = issue_key(key)
+    with transaction.atomic():
+        item = _lock(item)
+        if item.status == "in_request":
+            raise BacklogRefused(f"item {item.pk} is in request {item.request_id}: its request's run plans it")
+        if item.status in ("merged", "rejected"):
+            raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: reopen it first")
+        if item.status == "planned" and key in item.issue_keys:
+            return item
+        keys = [*item.issue_keys, key] if item.status == "planned" else [key]
+        item.status, item.issue_keys = "planned", keys
+        item.save()
+        _emit_item("planned", item, by, keys=keys, issue=key, via=via)
     return item
 
 

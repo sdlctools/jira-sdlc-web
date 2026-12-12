@@ -4,8 +4,9 @@
 | -- | -- | -- |
 | ``GET projects/<slug>/backlog/items/`` ``?status=&urgency=&impact=&source=&q=`` | anyone | the items, newest first, and the counts per status |
 | ``POST projects/<slug>/backlog/items/`` ``{title, what?, why?, urgency?, impact?, source?, refs?, run?}`` | ``backlog`` (below) | add an item: 201, ``added_by`` who added it as the app knows it |
-| ``GET/PATCH projects/<slug>/backlog/items/<id>/`` | anyone / ``backlog``, then staff (the lead too) | an item in full (its history, what merged into it, its requests); edit its fields |
+| ``GET/PATCH projects/<slug>/backlog/items/<id>/`` ``{title?, what?, why?, urgency?, impact?, source?, refs?, add_refs?, run?}`` | anyone / ``backlog``, then staff (the lead too) | an item in full (its history, what merged into it, its requests); edit its fields: ``refs`` replaces its refs, ``add_refs`` adds to them (after ``refs``, JSW-127) |
 | ``POST projects/<slug>/backlog/items/<id>/triage/``, ``…/merge/`` ``{into}``, ``…/reject/`` ``{reason}``, ``…/reopen/`` | staff | triage it, merge it into another, reject it, reopen it |
+| ``POST projects/<slug>/backlog/items/<id>/done/`` ``{issue}`` | staff | done by an issue's work (JSW-127, ``backlog.done_by_issue``): planned with the key in its ``issue_keys``; 409 in a request, merged or rejected; 400 a malformed key |
 | ``GET projects/<slug>/backlog/requests/`` | anyone | the requests, newest first |
 | ``POST projects/<slug>/backlog/requests/`` ``{items: [id…], title}`` | staff | combine triaged items into a draft, its text prefilled: 201 |
 | ``GET/PATCH projects/<slug>/backlog/requests/<id>/`` ``{title?, text?, items?}`` | anyone / staff | a request in full (its run, its history); edit a draft |
@@ -201,6 +202,16 @@ class ProjectBacklogActions:
             authentication_classes=AUTH)
     def backlog_item_reopen(self, request, slug=None, item_id=None):
         return self._item_action(request, item_id, "reopen items", lambda item, _b, by: backlog.reopen(item, by=by))
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"], url_path=r"backlog/items/(?P<item_id>[0-9]+)/done",
+            authentication_classes=AUTH)
+    def backlog_item_done(self, request, slug=None, item_id=None):
+        """Done by an issue's work (JSW-127): planned with the key; ``via`` jsw for an agent (its only route here), else
+        the app."""
+        via = "jsw" if actor_of(request).agent else "app"
+        return self._item_action(request, item_id, "close items",
+                                 lambda item, body, by: backlog.done_by_issue(item, body.get("issue"), by=by, via=via))
 
     @extend_schema(**JSON)
     @action(detail=True, methods=["get", "post"], url_path="backlog/requests",

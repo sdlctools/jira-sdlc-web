@@ -9,7 +9,8 @@ Planning a request isn't here: it is the Backlog tab's Plan it, or the lead conv
     backlog list --project <slug> [--status S] [--urgency U] [--impact I] [--source S] [--q TEXT]
     backlog show <id>
     backlog edit <id> --by B [--title …] [--what … | --what-file …] [--why … | --why-file …] [--urgency …]
-                [--impact …] [--source …] [--ref R… | --no-refs] [--run <id>]
+                [--impact …] [--source …] [--no-refs] [--ref R]… [--run <id>]
+                (--ref adds to the item's refs; --no-refs clears them first: --no-refs --ref X leaves exactly X)
     backlog triage <id> --by B
     backlog merge <id> --into <id> --by B
     backlog reject <id> --reason R --by B
@@ -110,7 +111,9 @@ def _items(path: str):
         raise ideas.IdeaRefused(f"--item-file isn't JSON: {exc}", 400) from None
 
 
-def _fields(options: dict) -> dict:
+def _fields(options: dict, *, editing: bool = False) -> dict:
+    """The item's fields from the options. Editing (JSW-127), ``--ref`` adds to the item's refs and ``--no-refs`` clears
+    them first, so ``--no-refs --ref X`` leaves exactly ``[X]``."""
     data = {}
     for field in ("title", "urgency", "impact", "source", "run"):
         if options.get(field) is not None:
@@ -120,8 +123,8 @@ def _fields(options: dict) -> dict:
             data[field] = value
     if options.get("no_refs"):
         data["refs"] = []
-    elif options.get("ref"):
-        data["refs"] = options["ref"]
+    if options.get("ref"):
+        data["add_refs" if editing else "refs"] = options["ref"]
     return data
 
 
@@ -143,7 +146,9 @@ class Command(BaseCommand):
             p.add_argument("--urgency", choices=backlog.CHOICES["urgency"])
             p.add_argument("--impact", choices=backlog.CHOICES["impact"])
             p.add_argument("--source", choices=backlog.CHOICES["source"])
-            p.add_argument("--ref", action="append", help="an issue key, a PR URL, a backlog doc path (repeat it)")
+            p.add_argument("--ref", action="append",
+                           help="an issue key, a PR URL, a backlog doc path (repeat it)" if adding else
+                           "a ref added to the item's (repeat it); after --no-refs, which clears them first")
             p.add_argument("--run", type=int, help="the run it came from")
 
         add = sub.add_parser("add", help="add an item")
@@ -163,7 +168,8 @@ class Command(BaseCommand):
         edit = sub.add_parser("edit", help="change a new or triaged item's fields")
         edit.add_argument("id", type=int)
         fields(edit, adding=False)
-        edit.add_argument("--no-refs", action="store_true", help="clear its refs")
+        edit.add_argument("--no-refs", action="store_true",
+                          help="clear its refs, before any --ref (--no-refs --ref X leaves exactly X)")
         by(edit)
 
         for verb, what in (("triage", "new → triaged"), ("reopen", "merged or rejected → new")):
@@ -283,7 +289,7 @@ class Command(BaseCommand):
         if verb == "show":
             return backlog.item_payload(_item(options["id"]), detail=True)
         if verb == "edit":
-            item = backlog.edit(_item(options["id"]), _fields(options), by=options["by"])
+            item = backlog.edit(_item(options["id"]), _fields(options, editing=True), by=options["by"])
             return backlog.item_payload(item, detail=True)
         if verb == "triage":
             return backlog.item_payload(backlog.triage(_item(options["id"]), by=options["by"]), detail=True)
