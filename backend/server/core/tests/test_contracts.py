@@ -186,7 +186,9 @@ STORY = {
 PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "128"}),
               "bootstrap-failed": (3, {"bootstrap": "failed", "urls": "-"}),
               "single": (0, {"members": "", "instance": "-", "bootstrap": "absent", "urls": "-"}),
-              "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {})}
+              "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {}),
+              # item 410: the project's ./stack clone makes it; failed after its worktree, or refused (its reason relayed)
+              "clone-failed": (3, {"bootstrap": "skipped", "instance": "130", "urls": "-"}), "clone-refused": (1, {})}
 # repos.sh diff: each block's repo and changed=, in order ("error" for a block that couldn't be read)
 DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
         "member": (0, [(".", "no"), ("app", "yes"), ("server", "no")]),

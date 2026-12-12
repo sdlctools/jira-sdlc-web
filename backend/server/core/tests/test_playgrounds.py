@@ -19,8 +19,41 @@ from core.tests.test_instance_ops import STACK, _branches
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
 
 # The instance-ops tests' contract-shaped stack, marked as following the stack contract (its second line, as the
-# plugin's statuscheck and repos.sh playground read it): only then does the playground claim an instance.
-MARKED = STACK.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n# controlfreak-stack-contract: 2\n", 1)
+# plugin's statuscheck and repos.sh playground read it), with the main checkout's clone and discard as the contract says
+# them (stack contract 2, item 410; a single repo): repos.sh playground runs its clone, the Discard its discard.
+MAIN_VERBS = r"""
+state="$HOME/.local/state/demo"
+owned() { grep -lx "$(readlink -f "$1")" "$state"/i*/owner 2>/dev/null | head -1 | sed 's#.*/i\([0-9]*\)/owner#\1#'; }
+case ${1:-} in
+  clone)
+    name=$2 base=$4 b="playground/$2" wt="${CF_WORKTREES_DIR:?}/worktree-playground-$2"
+    git show-ref -q --verify "refs/heads/$b" && { echo "refused: the branch $b already exists in ." >&2; exit 2; }
+    echo "::step::Make the worktree" >&2
+    git fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" \
+      && git worktree add -q --no-track -b "$b" "$wt" "refs/remotes/origin/$base" >&2 || exit 1
+    for ((n = 128; n <= 191; n++)); do
+      mkdir -p "$state/i$n" && ( set -C; readlink -f "$wt" > "$state/i$n/owner" ) 2>/dev/null && break
+    done
+    echo "::step::Bootstrap instance $n" >&2
+    printf '{"playground": {"name": "%s", "path": "%s", "branch": "%s", "instance": %s}}\n' "$name" "$wt" "$b" "$n"
+    exit 0 ;;
+  discard)
+    name=$2 b="playground/$2"
+    wt=$(git worktree list --porcelain | awk -v b="branch refs/heads/$b" '/^worktree /{w=substr($0,10)} $0==b{print w; exit}')
+    n=""; [ -z "$wt" ] || n=$(owned "$wt")
+    if [ -n "$n" ]; then
+      echo "::step::Stop instance $n" >&2; "$0" stop --instance "$n"
+      echo "::step::Tear down instance $n" >&2; "$0" teardown --instance "$n" || exit 1
+      rm -f "$state/i$n/owner"
+    fi
+    [ -z "$wt" ] || { echo "::step::Remove the worktree" >&2; git worktree remove --force "$wt" || exit 1; }
+    echo "::step::Delete the branches" >&2
+    ! git show-ref -q --verify "refs/heads/$b" || git branch -q -D "$b" || exit 1
+    printf '{"discarded": {"name": "%s", "path": "%s", "instance": %s}}\n' "$name" "${wt:-}" "${n:-null}"
+    exit 0 ;;
+esac
+"""
+MARKED = STACK.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n# controlfreak-stack-contract: 2\n" + MAIN_VERBS, 1)
 
 
 @pytest.fixture
@@ -134,7 +167,8 @@ def test_a_make_the_plugin_refuses_makes_nothing_and_discard_retires_the_row(pg,
     make.refresh_from_db()
     row.refresh_from_db()
     assert make.status == "failed" and make.exit_code == 1
-    assert make.error.startswith("repos.sh playground refused, nothing was made: the branch playground/taken")
+    assert make.error.startswith("repos.sh playground refused, nothing was made: ./stack clone refused, nothing made: "
+                                 "the branch playground/taken already exists")
     assert not playgrounds.made(row) and row.n is None
     assert refusal(row, "wipe") == ""  # never made: the Discard retires the row
     r = staff.post(f"/api/v1/projects/demo/instances/{row.pk}/ops/", {"action": "wipe", "confirm": True}, format="json")
@@ -186,7 +220,8 @@ def test_discard_asks_first_names_the_commits_and_removes_it(pg, staff, home):  
                            capture_output=True, text=True).stdout
     assert "owner=none" in owner
     text = open(row.ops.get(action="wipe").log_path).read()
-    assert "remove-check not run" in text and "./stack stop" in text and "./stack teardown" in text
+    assert "remove-check not run" in text and "./stack discard tab-layout --confirm" in text  # the stack's (item 410)
+    assert "::step::Stop instance" in text and "::step::Tear down instance" in text
     assert Event.objects.filter(type="instance.gone", subject_id=row.pk).exists()
     # A name freed by its Discard can be used again.
     again = _made(pg)

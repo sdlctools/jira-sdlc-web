@@ -167,6 +167,21 @@ def has_stack(checkout: str) -> bool:
     return stack.is_file() and os.access(stack, os.X_OK)
 
 
+STACK_MARKER = "# controlfreak-stack-contract: 2"  # line 2 of a ./stack under the stack contract (item 410)
+
+
+def contract_stack(checkout: str) -> bool:
+    """Whether ``checkout``'s ./stack follows the stack contract (2): it then has the main checkout's verbs (clone,
+    discard, update)."""
+    if not has_stack(checkout):
+        return False
+    try:
+        with open(Path(checkout) / "stack", encoding="utf-8", errors="replace") as f:
+            return f.readline() != "" and f.readline().rstrip("\n") == STACK_MARKER
+    except OSError:
+        return False
+
+
 def home_in_use(home: str) -> bool:
     """Whether an instance home holds more than its logs and its claim (``owner``): ``instance.sh``'s own test, which
     reads a home only when it has no owner."""
