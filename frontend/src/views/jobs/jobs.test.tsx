@@ -77,7 +77,7 @@ const KINDS: JobKinds = {
 };
 
 const setUp = (staff = true) => {
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
   vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS);
   vi.mocked(jobsApi.listKinds).mockResolvedValue(KINDS);
   vi.mocked(setupApi.getRunStream).mockImplementation((_slug, id) => Promise.resolve({

@@ -17,7 +17,7 @@ import * as authApi from "../../api/auth";
 import * as api from "../../api/credentialProfiles";
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const profile = (over: Partial<CredentialProfile> = {}): CredentialProfile => ({
   name: "acme", path: "~/.config/jira-sdlc/profiles/acme.env", mode: "0600", private: true, owners: ["acme"],

@@ -127,6 +127,16 @@ HOLDS_WORKTREE = (*ISSUE_KINDS, PLAYGROUND, "convert")
 CHANGE_KINDS = ("executor", "reviewer")
 # A run's time limit is its project's for its kind, else its default: core.run_limits (JSW-114).
 JOB_KINDS = ("manager", "agent")  # a job's (JSW-62): queued by core.jobs, never by queue_run
+
+
+def _what(kind: str) -> str:
+    """A run of ``kind`` in an instance's refusal (JSW-126): "a reviewer run", "a job's agent run", "a QA run"."""
+    if kind == PLAYGROUND:
+        return "a playground's chat turn"
+    if kind in JOB_KINDS:
+        return f"a job's {kind} run"
+    name = {"qa": "QA", "convert": "Convert to issue"}.get(kind, kind)
+    return f"{'an' if name[0] in 'aeiou' else 'a'} {name} run"
 # A handover run (JSW-56, ``core.lead_start``): an ended lead's conversation forked where it ran, holding no checkout.
 # It writes nothing and runs nothing: it reads, and its final message is the brief.
 HANDOVER_TOOLS = ["Read", "Grep", "Glob"]
@@ -261,14 +271,9 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     if kind == "handover":
         return _queue_handover(project, by=by, lead=lead, checkout=checkout, model=model)
     in_worktree = kind in HOLDS_WORKTREE
-    # An instance runs a skill only in its own worktree (or a checkout under its home), never the assigner (JSW-29), nor
-    # its playground mode, which creates a Jira issue too (JSW-123).
-    if kind in ("assigner", "convert"):
-        instance_guard.check(instance_guard.assigner_refusal())
-    elif in_worktree:
-        instance_guard.check(instance_guard.path_refusal(instance.worktree_path if instance is not None else None))
-    else:
-        instance_guard.check(instance_guard.project_refusal(project))
+    # An instance runs no skill at all, its own issue's included (JSW-126): every one writes to the real world.
+    refused_key = instance.issue_key if in_worktree and instance is not None else ""
+    instance_guard.refuse(f"start {_what(kind)}", key=refused_key, path=f"/projects/{project.slug}")
     if not os.path.isdir(project.repo_path):
         raise RunRefused(f"the main checkout is missing: {project.repo_path}")
     if in_worktree and instance is not None and instance.retired:  # kept read-only (JSW-26)
@@ -379,7 +384,7 @@ def _owner(revises: Run | None, agent):
 def _queue_handover(project: Project, *, by: str, lead, checkout: str, model: str) -> Run:
     if lead is None or not lead.conversation_id:
         raise RunRefused("a handover run forks a lead conversation, and none is named")
-    instance_guard.check(instance_guard.path_refusal(checkout, "conversation's checkout"))
+    instance_guard.refuse("start a lead's handover run", path="/settings/lead")
     if not checkout or not os.path.isdir(checkout):
         raise RunRefused(f"the lead conversation ran in {checkout or 'an unknown folder'}, which isn't on this station")
     with transaction.atomic():
@@ -411,7 +416,7 @@ def _allowed(kind: str, entries: list[dict]) -> list[dict]:
 def queue_assigner(project: Project, *, by: str, request: str, profile=None, backlog_request=None, agent=None) -> Run:
     """Plan ``request`` with the assigner in the main checkout (slice 6b): issues, branches, worktrees.
     ``backlog_request``: the backlog request it plans, whose team it takes its profile from (JSW-61)."""
-    instance_guard.check(instance_guard.assigner_refusal())  # first: an instance says so before anything else (JSW-29)
+    instance_guard.refuse("start an assigner run", path=f"/projects/{project.slug}")  # first, before anything else
     if not (request or "").strip():
         raise RunRefused("say what to plan")
     return queue_run(project, "assigner", by=by, note=request, profile=profile, backlog_request=backlog_request,
@@ -424,7 +429,7 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
     the issue's key comes from its branch. A QA run's note is built (``qa.note_for``), a human's added under it."""
     if kind not in ISSUE_KINDS:
         raise RunRefused(f"kind must be one of {', '.join(ISSUE_KINDS)}")
-    instance_guard.check(instance_guard.instance_refusal(instance))  # before the row's own refusals (JSW-29)
+    instance_guard.refuse(f"start {_what(kind)}", key=instance.issue_key)  # before the row's own refusals (JSW-126)
     if instance.retired:
         raise RunRefused(instance.retired_refusal)
     if instance.kind == "job":  # JSW-101: only its job's runs work there
@@ -444,7 +449,7 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
 
 def queue_revision(run: Run, *, by: str, note: str, agent=None) -> Run:
     """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile."""
-    instance_guard.check(instance_guard.run_refusal(run))  # before the run's own refusals (JSW-29)
+    instance_guard.refuse(f"revise {_what(run.kind)}", key=run.issue_key)  # before the run's own refusals
     if run.job_id:
         raise RunRefused(f"run {run.pk} is job {run.job_id}'s: a job's runs move with the job (its plan card, Retry)")
     if run.kind == PLAYGROUND:  # JSW-124: the chat's next message is its follow-up (core.playground_chat.say)
@@ -475,7 +480,7 @@ def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent
     open (``jobs.window_open``: every queued run of the station still waiting for the window is released). A resume of
     it already queued for the reset is released instead of a second one queued; without ``resume_now`` that is refused.
     A job's run (``jobs.resume_run``) resumes the same way, under its job."""
-    instance_guard.check(instance_guard.run_refusal(run))  # JSW-29
+    instance_guard.refuse(f"resume {_what(run.kind)}", key=run.issue_key)
     if run.outcome != "limit_stopped":
         raise RunRefused(f"run {run.pk} didn't stop on the usage limit: ask for changes instead")
     if run.job_id:
@@ -517,7 +522,7 @@ def cancel_run(run: Run, *, by: str) -> Run:
     """Queued → cancelled now; running → cancelled, and the run's next heartbeat kills it. A running
     run whose worker is gone (``core.liveness``) never beats again: its group is killed here, its
     ``mcp.json`` removed (its worker would have, as ``liveness`` does), and it is finished now."""
-    instance_guard.check(instance_guard.run_refusal(run))  # JSW-29
+    instance_guard.refuse(f"cancel {_what(run.kind)}", key=run.issue_key)
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in LIVE:
@@ -828,7 +833,8 @@ def run_setup(run_id: int) -> dict:
     if claimed is None:
         return {"run": run_id, "skipped": "not queued"}
     run, token = claimed
-    if reason := instance_guard.run_refusal(run):  # a run the copied database holds, or one asked before (JSW-29)
+    # Never on an instance, whose Dagster defines no setup_run job (JSW-126): one more guard, if it ever did.
+    if reason := instance_guard.refusal(f"start {_what(run.kind)}", key=run.issue_key):
         return _fail(run, reason)
     if run.kind == "reviewer" and run.instance_id is not None:  # queued before the pause, starting after it (JSW-32)
         from .landing import paused

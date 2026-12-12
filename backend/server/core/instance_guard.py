@@ -1,51 +1,49 @@
-"""An instance's app acts only on its own worktree (JSW-29).
+"""An instance's app never writes to the real world (JSW-126, JSW-29 before it).
 
-An instance (``./stack start --instance N``) runs the app on a copy of the main database, so its Instances tab, issue
-views and ``/active`` list this machine's real issue worktrees, and their paths are real: a Stop, a Wipe, a run, a
-Merge or a review's save there would act on the real thing. On an instance every write that acts on a worktree, a
-branch, a PR, a project's checkout or Jira is refused here, except on what is the instance's own:
+An instance (``./stack start --instance N``) runs the app on a copy of the main database: a copy to look at and QA,
+not a second control plane. That copy sees every real issue, worktree and PR this station has, and the paths in it
+are real, so anything it did outside its own database would act on the real thing (JSW-119's QA instance started a
+reviewer run that approved the real heads; JSW-125's still-running Dagster took a real story's lock). One rule, with
+no "is it my own?" exception: in instance mode every write outside the instance's own database is refused,
 
-| own | how it is matched |
-| -- | -- |
-| the checkout the app runs from | ``settings.REPO_DIR``'s repository: the workspace worktree that holds it when it is a member (``git rev-parse --show-superproject-working-tree``), else its own top level; the same real path (symlinks resolved) as a row records it, never a path inside it |
-| anything under the instance's home | ``settings.JSW_INSTANCE_HOME`` (``$H``: its ``instances/``, ``runs/``): a throwaway worktree or project a check makes there |
+- to GitHub (reviews, PRs, merges, ``jsw/*`` records), to Jira (comments, transitions, issues), git pushes and
+  ``repos.sh`` cuts, advances and lands, a project's checkout (its ``.jst/``, a statuscheck's fetch), the machine's
+  credential profiles, ``./stack`` on an instance, a playground's worktree;
+- queuing, starting, revising, cancelling or answering any skill run (executor, reviewer, QA, assigner, convert,
+  resolution, handover, a job's), a story's actions, a playground's chat turn: the instance's own issue included.
+
+Each call site asks one predicate, ``refusal(what, key=…)`` (or ``refuse``, which raises ``InstanceRefused``: a 403
+``{error, reason: "instance", station, link}``). Its words name the station and link the place the real action lives:
+the issue's page in the main app on the station that owns it (``link``), else the main app.
 
 **How the app knows it is an instance**: ``settings.JSW_INSTANCE``, which only ``./stack`` writes, into the
-instance's own env file (``write_instance_env``); its main mode unsets it, and ``settings_local`` reads it before
-``backend/.env.local`` loads, so the main app can't be mistaken for an instance. Absent: the main app, and nothing
-here refuses anything. Present but the own checkout can't be determined: every such write is refused (fail closed).
+instance's own env file (``write_instance_env``); its main mode unsets it, and ``settings_local`` refuses it in
+``backend/.env.local``, so the main app can't be mistaken for an instance. Absent: the main app, and nothing here
+refuses anything. The station's name (``JSW_STATION_NAME``, else the host's) and the main app's address
+(``JSW_MAIN_URL``) come from the same env file, written from the main checkout's settings: never from the copied
+database.
 
-**Where it is called**: by the ``core`` functions the writes go through, so the API and the instance's own Dagster
-(its sensor, which would otherwise run work the copied database holds) are both held to it: ``instance_ops.refusal``
-(queue and run an op), ``landing.refusal`` and ``cancel_landing``, ``setup_runs.queue_run`` (every skill run, a
-revision too), ``run_setup`` and ``cancel_run``, ``asks`` (an answer), ``issue_review`` (save and approve),
-``statuscheck`` (queue and run a check), ``setup_actions`` (queue and run an action), ``jst_config`` (the team config
-and the secrets), ``registration.register_project``. The assigner is refused outright on an instance: it plans
-from a project's main checkout and creates Jira issues and branches; so is its playground mode, Convert to issue
-(JSW-123, ``core.convert``), which creates one.
+**Its Dagster only syncs** (``pipeline/definitions.py``): the acting jobs and their sensor aren't defined on an
+instance at all, and a sync queues nothing there (``stories.after_read``).
 
-The reads, the syncs (read-only on git, Jira and the transcripts; they write the instance's own database) and the
-DB-only writes (worker profiles, signing in and out) stay allowed.
+What stays allowed: the reads, the syncs (read-only on git, Jira and the transcripts; they write the instance's own
+database) and the DB-only writes the instance needs to be usable (signing in and out, worker profiles, teams, the
+backlog's rows, Django's admin): ``core/tests/test_instance_guard.py``'s route inventory names each.
 """
 
 from __future__ import annotations
 
-import functools
-import os
-import subprocess
-from pathlib import Path
+import socket
 
 from django.conf import settings
 from rest_framework.exceptions import PermissionDenied
 
-HINT = "act on it from the main app"
-
 
 class InstanceRefused(PermissionDenied):
-    """A write an instance's app doesn't do (403): ``{"error": <why>, "reason": "instance"}``."""
+    """A write an instance's app doesn't do (403): ``{"error": <why>, "reason": "instance", "station", "link"}``."""
 
-    def __init__(self, why: str):
-        super().__init__({"error": why, "reason": "instance"})
+    def __init__(self, why: str, link: str = ""):
+        super().__init__({"error": why, "reason": "instance", "station": station_name(), "link": link or main_url()})
         self.why = why
 
     def __str__(self) -> str:
@@ -64,124 +62,49 @@ def is_instance() -> bool:
     return instance() is not None
 
 
+def station_name() -> str:
+    """This station's name (this machine's): ``JSW_STATION_NAME``, else the host's. An instance has it from its env
+    file, the main checkout's own setting."""
+    return (getattr(settings, "JSW_STATION_NAME", "") or "").strip() or socket.gethostname().split(".", 1)[0] \
+        or "this station"
+
+
+def main_url() -> str:
+    """The main app's UI on this station (``JSW_MAIN_URL``), no trailing slash."""
+    return (getattr(settings, "JSW_MAIN_URL", "") or "").strip().rstrip("/")
+
+
+def link(key: str = "", path: str = "") -> str:
+    """Where the real action lives: issue ``key``'s page in the main app on the station that owns it (a station the
+    hub copies it from, when the copied database names one with a web address), else on this station's main app;
+    without a key, ``path`` (``/projects/<slug>/setup``, …) in this station's main app."""
+    if key:
+        from .models import StationRun
+
+        copy = (StationRun.objects.filter(issue_key=key).exclude(station__web_url="").select_related("station")
+                .order_by("-copied_at").first())
+        if copy is not None:
+            return f"{copy.station.web_url.rstrip('/')}/issues/{key}"
+        return f"{main_url()}/issues/{key}"
+    return f"{main_url()}{path}"
+
+
+def refusal(what: str, *, key: str = "", path: str = "") -> str:
+    """Why this app doesn't ``what`` ("" on the main app): an instance never writes to the real world."""
+    n = instance()
+    if n is None:
+        return ""
+    return (f"instance {n} on {station_name()} is a copy to look at and QA, and never writes to the real world, so it "
+            f"doesn't {what}: do it in the main app ({link(key, path)})")
+
+
+def refuse(what: str, *, key: str = "", path: str = "") -> None:
+    """Raise :class:`InstanceRefused` on an instance (``refusal``'s words, its link in the body)."""
+    if why := refusal(what, key=key, path=path):
+        raise InstanceRefused(why, link(key, path))
+
+
 def payload() -> dict:
-    """What the UI reads (the session, ``auth_views.session_payload``): ``{"instance": N | null, "own": path | null}``."""
-    if not is_instance():
-        return {"instance": None, "own": None}
-    roots = own_roots()
-    return {"instance": instance(), "own": roots[0] if roots else None}
-
-
-@functools.cache
-def _checkout_of(repo_dir: str) -> str | None:
-    """The checkout a repository at ``repo_dir`` belongs to: its superproject's work tree when it is a member, else its
-    own top level (real paths); None when git can't tell."""
-    def ask(*args: str) -> str | None:
-        try:
-            done = subprocess.run(["git", "-C", repo_dir, "rev-parse", *args], capture_output=True, text=True,
-                                  timeout=10, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return done.stdout.strip() if done.returncode == 0 else None
-
-    found = ask("--show-superproject-working-tree")
-    if found is None:
-        return None
-    found = found or ask("--show-toplevel")
-    return os.path.realpath(found) if found else None
-
-
-def own_checkout() -> str | None:
-    """The checkout this app runs from (the level a ``Worktree`` / ``Instance`` row records), or None."""
-    return _checkout_of(str(settings.REPO_DIR))
-
-
-def own_roots() -> tuple[str, ...] | None:
-    """``(own checkout, home?)`` as real paths; None on an instance whose own checkout can't be determined."""
-    checkout = own_checkout()
-    if checkout is None:
-        return None
-    home = getattr(settings, "JSW_INSTANCE_HOME", "") or ""
-    return (checkout, os.path.realpath(home)) if home else (checkout,)
-
-
-def is_own(path: str | None) -> bool:
-    """Whether ``path`` is the instance's own: its checkout (the same real path), or under its home."""
-    roots = own_roots()
-    if not path or roots is None:
-        return False
-    real = os.path.realpath(path)
-    if real == roots[0]:
-        return True
-    return len(roots) > 1 and Path(real).is_relative_to(roots[1])
-
-
-def path_refusal(path: str | None, what: str = "worktree") -> str:
-    """Why an instance doesn't act on ``path`` ("" when it may: the main app, or the instance's own)."""
-    n = instance()
-    if n is None:
-        return ""
-    if own_roots() is None:
-        return f"instance {n} can't tell which checkout it runs from, so it acts on none: {HINT}"
-    if is_own(path):
-        return ""
-    return f"instance {n} acts only on its own worktree, and this {what} isn't it ({path or 'unknown'}): {HINT}"
-
-
-def instance_refusal(row) -> str:
-    """Why an instance doesn't act on ``row`` (an ``Instance``): its worktree isn't the instance's own."""
-    return path_refusal(row.worktree_path)
-
-
-def op_refusal(row) -> str:
-    """Why an instance doesn't start, stop, tear down or wipe ``row``: as ``instance_refusal``, and its N must be the
-    instance's own, else ``./stack … --instance <its N>`` would act on another instance."""
-    if reason := instance_refusal(row):
-        return reason
-    n = instance()
-    if n is not None and row.n is None:
-        return f"this worktree has no instance yet, and this is instance {n}: a start would make another instance"
-    if n is not None and str(row.n) != n:
-        return f"this worktree's N is {row.n}, but this is instance {n}: an op on N={row.n} would act on another instance"
-    return ""
-
-
-def run_refusal(run) -> str:
-    """Why an instance doesn't run, cancel, revise or answer ``run`` (a ``Run``): where it runs isn't the instance's
-    own (its worktree, else the project's main checkout); the assigner never."""
-    if not is_instance():
-        return ""
-    if run.kind in ("assigner", "convert"):  # Convert to issue creates a Jira issue too (JSW-123)
-        return assigner_refusal()
-    return path_refusal(run.checkout_path or run.project.repo_path, "run's checkout")
-
-
-def assigner_refusal() -> str:
-    n = instance()
-    if n is None:
-        return ""
-    return f"instance {n} doesn't run the assigner: it creates Jira issues and branches from the main checkout: {HINT}"
-
-
-def project_refusal(project) -> str:
-    """Why an instance doesn't write ``project``'s checkout (its ``.jst/``, a push, a statuscheck)."""
-    return path_refusal(project.repo_path, "project's checkout")
-
-
-def issue_refusal(project, key: str) -> str:
-    """Why an instance doesn't write issue ``key`` in Jira: only its own worktree's issue may be written."""
-    n = instance()
-    if n is None:
-        return ""
-    if own_roots() is None:
-        return path_refusal(None)
-    for path in project.instances.filter(issue_key=key).values_list("worktree_path", flat=True):
-        if is_own(path):
-            return ""
-    return f"instance {n} writes to Jira only for its own worktree's issue, and {key} isn't it: {HINT}"
-
-
-def check(reason: str) -> None:
-    """Raise :class:`InstanceRefused` when ``reason`` is set."""
-    if reason:
-        raise InstanceRefused(reason)
+    """What the UI reads (the session, ``auth_views.session_payload``): ``{instance: N | null, station, main_url}``:
+    the banner names the station and links the main app."""
+    return {"instance": instance(), "station": station_name(), "main_url": main_url() if is_instance() else ""}

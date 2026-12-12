@@ -289,7 +289,7 @@ def checked_team_config(repo: str, data, submodule_paths: list[str]) -> dict:
 
 def write_team_config(repo: str, values: dict) -> list[str]:
     """Write checked values into ``.jst/jira-sdlc-tools.env`` (creating it, and ``.jst/``, as needed)."""
-    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
+    instance_guard.refuse("write a project's checkout")  # JSW-126
     made = ensure_scaffold(repo)
     path = jst_dir(repo) / TEAM_FILE
     text = _read(path)
@@ -338,7 +338,7 @@ def write_story_qa(repo: str, data: dict) -> dict:
         updates[key] = value or None
     if errors:
         raise ConfigError("the story QA settings have problems", errors)
-    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
+    instance_guard.refuse("write a project's checkout")  # JSW-126
     ensure_scaffold(repo)
     path = jst_dir(repo) / TEAM_FILE
     text = _read(path)
@@ -352,7 +352,7 @@ def set_team_value(repo: str, key: str, value: str | None) -> None:
     """One optional key of the team file (``JST_CREDENTIALS``, ``JIRA_ACCOUNT_URL``) set, or removed for None."""
     if key not in OPTIONAL_TEAM_KEYS:
         raise ConfigError(f"{key} isn't set on its own", {key: "not an optional team key"})
-    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
+    instance_guard.refuse("write a project's checkout")  # JSW-126
     ensure_scaffold(repo)
     path = jst_dir(repo) / TEAM_FILE
     text = _read(path)
@@ -508,7 +508,7 @@ def write_local_env(repo: str, updates: dict[str, str]) -> list[str]:
     git really ignores it. A missing file starts from the plugin's template, so its comments
     explain each key to whoever opens it in an editor.
     """
-    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
+    instance_guard.refuse("write a project's checkout")  # JSW-126
     if local_tracked(repo):
         raise ConfigError(f"{JST_DIR}/{LOCAL_FILE} is tracked by git: untrack it first (git rm --cached), then rotate its tokens")
     ensure_scaffold(repo)
@@ -532,7 +532,7 @@ def write_local_env(repo: str, updates: dict[str, str]) -> list[str]:
 @sensitive_variables("text", "new_text")
 def remove_local_credentials(repo: str) -> list[str]:
     """Drop the credential group from the local file, so a profile can be its source; the keys it removed."""
-    instance_guard.check(instance_guard.path_refusal(repo, "project's checkout"))  # JSW-29
+    instance_guard.refuse("write a project's checkout")  # JSW-126
     path = jst_dir(repo) / LOCAL_FILE
     text = _read(path)
     if text is None:

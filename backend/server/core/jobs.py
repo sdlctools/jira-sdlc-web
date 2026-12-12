@@ -349,11 +349,11 @@ def _run_brief(run: Run) -> dict:
 
 
 def guard(project: Project) -> None:
-    """An instance's refusal (JSW-29, ``InstanceRefused``) for a job of a project whose checkout isn't its own: a job's
-    runs work there."""
+    """An instance's refusal (JSW-126, ``InstanceRefused``): a job's runs work in a project's checkout, and an instance
+    never writes to the real world."""
     from . import instance_guard
 
-    instance_guard.check(instance_guard.project_refusal(project))
+    instance_guard.refuse("act on a job", path="/jobs")
 
 
 def limit_hold(now=None):
@@ -400,7 +400,7 @@ def release_window_waits(project: Project, now=None, *, by: str = "liveness", wh
     from . import instance_guard
     from .setup_runs import event
 
-    if instance_guard.project_refusal(project):  # an instance leaves the main app's rows as they are (JSW-29)
+    if instance_guard.is_instance():  # an instance leaves the main app's rows as they are (JSW-126)
         return []
     now = now or timezone.now()
     waiting = list(project.runs.filter(status="queued", not_before__gt=now).values_list("pk", flat=True))
@@ -1470,10 +1470,10 @@ def _resume(job: Job, run: Run, now) -> str:
 
 def advance(job: Job) -> Job:
     """The step mover: read the job's recorded state and queue what is due (the module's tables). An instance leaves a
-    job of a project it doesn't own as it is (its copy of the main database holds the main app's jobs, JSW-29)."""
+    job as it is (its copy of the main database holds the main app's jobs, JSW-126)."""
     from . import instance_guard
 
-    if instance_guard.project_refusal(job.project):
+    if instance_guard.is_instance():
         return job
     try:
         with transaction.atomic():

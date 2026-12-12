@@ -14,7 +14,7 @@ import LoginMain from "./LoginMain";
 
 const mockGet = vi.mocked(authApi.getSession);
 const mockLogin = vi.mocked(authApi.login);
-const ANON = { authenticated: false, username: "", is_staff: false, instance: null, own: null };
+const ANON = { authenticated: false, username: "", is_staff: false, instance: null, station: "pc1", main_url: "" };
 
 function renderLogin(path = "/login?next=/projects") {
   mockGet.mockResolvedValue(ANON);
@@ -32,7 +32,7 @@ function renderLogin(path = "/login?next=/projects") {
 
 describe("Login", () => {
   it("logs in and navigates to ?next=", async () => {
-    mockLogin.mockResolvedValue({ authenticated: true, username: "ada", is_staff: true, instance: null, own: null });
+    mockLogin.mockResolvedValue({ authenticated: true, username: "ada", is_staff: true, instance: null, station: "pc1", main_url: "" });
     const router = renderLogin();
     await userEvent.type(screen.getByTestId("login-username"), "ada");
     await userEvent.type(screen.getByTestId("login-password"), "secret");
@@ -54,7 +54,7 @@ describe("Login", () => {
 describe("header account menu", () => {
   it("shows the user and signs out", async () => {
     const { DefaultLayout } = await import("../main/Layout");
-    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "ada", is_staff: true, instance: null, own: null });
+    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "ada", is_staff: true, instance: null, station: "pc1", main_url: "" });
     vi.mocked(authApi.logout).mockResolvedValue(undefined);
     const router = createMemoryRouter([{ path: "/", element: <DefaultLayout />, children: [{ index: true, element: <div>Home</div> }] }], { initialEntries: ["/"] });
     render(<AppThemeWithLang><AuthProvider><RouterProvider router={router} /></AuthProvider></AppThemeWithLang>);

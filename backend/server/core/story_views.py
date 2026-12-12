@@ -25,13 +25,13 @@ from .issue_work import project_of
 
 
 def _project(key: str, *, writes: bool = True, story: bool = True):
-    """The story's project, or the 404 that says it isn't one. A write is the instance guard's first (JSW-29): an
-    instance doesn't write its project's checkout or Jira, story or not. ``story=False`` (the read, JSW-117): any key
+    """The story's project, or the 404 that says it isn't one. A write is the instance guard's first (JSW-126): an
+    instance never writes to the real world, story or not. ``story=False`` (the read, JSW-117): any key
     of a project, whatever its kept kind: the read is what refreshes the kind, and refuses afterwards a key it reads
     is no story."""
     project = project_of(key)
     if writes and project is not None:
-        instance_guard.check(instance_guard.project_refusal(project))
+        instance_guard.refuse("act on a story", key=key)
     if project is None or (story and not stories.is_story(project, key)):
         return None, Response({"error": stories.not_a_story(key)}, status=404)
     return project, None

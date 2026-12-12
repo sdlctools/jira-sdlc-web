@@ -24,7 +24,7 @@ import * as api from "../../api/epics";
 import * as workspace from "../../api/workspace";
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const z = { done: 0, left: 0, unknown: 0 };
 const linked = { by: "s", linked: "2026-12-01T10:00:00Z" };

@@ -26,7 +26,7 @@ const row = (over: Partial<ProjectJob>): ProjectJob => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: false, username: "", is_staff: false, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: false, username: "", is_staff: false, instance: null, station: "pc1", main_url: "" });
   vi.mocked(workspaceApi.getActiveIssues).mockResolvedValue({ live: false, rows: [] });
 });
 afterEach(() => vi.useRealTimers());

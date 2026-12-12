@@ -168,8 +168,8 @@ export default function IssueMain() {
       />
       {/* Its stages, on every tab (JSW-57): part of the same read, so they refresh with the rest. */}
       <IssueStages work={work} when={when} testId="issue-stages" />
-      {/* An instance acts only on its own worktree's issue (JSW-29): this one's actions show disabled. */}
-      <InstanceCopyHint reason={work.read_only} testId="issue-copy-hint" />
+      {/* An instance never writes to the real world (JSW-126): the issue's actions show disabled, the main app linked. */}
+      <InstanceCopyHint reason={work.read_only} path={`/issues/${key}`} testId="issue-copy-hint" />
       <PanelTabs
         tabs={TABS.map((id) => ({ id, label: t(`issue.tabs.${id}`), link: { component: RouterLink, to: id === "overview" ? `/issues/${key}` : `/issues/${key}/${id}` } }))}
         value={current}
@@ -206,6 +206,8 @@ export default function IssueMain() {
       {current === "executor" && <StationRuns runs={ofKind("executor")} testId="issue-executor-stations" />}
       {current === "qa" && (
         <Stack sx={{ gap: 2 }}>
+          {/* A QA button pressed on an instance is never the real one (JSW-126): said here, with the main app's QA tab. */}
+          <InstanceCopyHint reason={work.read_only} kind="qa" path={`/issues/${key}/qa`} testId="issue-qa-copy-hint" />
           {work.qa !== undefined && <QaStateLine qa={work.qa} withHold testId="issue-qa-state" />}
           <RunsTab
             runs={work.runs.qa ?? []}

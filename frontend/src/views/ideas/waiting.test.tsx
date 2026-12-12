@@ -45,7 +45,7 @@ const PLAN = {
 };
 
 const setUp = (staff: boolean) => {
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
   vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: QUESTIONS, count: 3 });
   vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [] });
 };

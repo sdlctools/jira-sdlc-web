@@ -459,8 +459,8 @@ def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT, a
     from .epics import assigner_text
     from .teams import station_default
 
-    # First, as the assigner's own: an instance never plans (JSW-29), its 403 the app's usual one ("reason": "instance").
-    instance_guard.check(instance_guard.assigner_refusal())
+    # First, as the assigner's own: an instance never plans (JSW-126), its 403 the app's usual one.
+    instance_guard.refuse("start an assigner run", path=f"/projects/{req.project.slug}/backlog")
     by = _by(by)
     with transaction.atomic():
         req = _lock_request(req)

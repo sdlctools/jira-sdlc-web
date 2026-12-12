@@ -98,7 +98,7 @@ def queue_convert(instance: Instance, *, by: str, note: str = "", profile=None, 
     instance (it creates a Jira issue, as the assigner does) and wherever ``refusal`` says."""
     from .setup_runs import RunRefused, queue_run
 
-    instance_guard.check(instance_guard.assigner_refusal())  # first: an instance says so before anything else (JSW-29)
+    instance_guard.refuse("start a Convert to issue run", path=f"/projects/{instance.project.slug}")  # first (JSW-126)
     if reason := refusal(instance):
         raise RunRefused(reason)
     return queue_run(instance.project, "convert", by=by, note=note_for(note), instance=instance, profile=profile,

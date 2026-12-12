@@ -13,7 +13,7 @@ export type AuthContextValue = {
 
 export const AuthContext = createContext<AuthContextValue | null>(null);
 
-const ANONYMOUS: Session = { authenticated: false, username: "", is_staff: false, instance: null, own: null };
+const ANONYMOUS: Session = { authenticated: false, username: "", is_staff: false, instance: null, station: "", main_url: "" };
 
 /** Loads the session once at start and provides login/logout/refresh. */
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -63,9 +63,17 @@ export function useIsStaff(): boolean {
 }
 
 /**
- * The instance this app runs as (`./stack --instance N`), or null for the main app (JSW-29): an instance acts only on
- * its own worktree, so its screens show the other rows read only. Null while the session loads and without a provider.
+ * The instance this app runs as (`./stack --instance N`), or null for the main app (JSW-29): an instance never writes
+ * to the real world (JSW-126), so its screens show every action disabled. Null while the session loads and without a
+ * provider.
  */
 export function useInstance(): string | null {
   return useContext(AuthContext)?.session?.instance ?? null;
+}
+
+/** Where an instance runs (JSW-126): its N, the station's name and the main app's UI; null for the main app. */
+export function useInstanceSite(): { n: string; station: string; mainUrl: string } | null {
+  const session = useContext(AuthContext)?.session ?? null;
+  if (session === null || session.instance === null) return null;
+  return { n: session.instance, station: session.station, mainUrl: session.main_url };
 }

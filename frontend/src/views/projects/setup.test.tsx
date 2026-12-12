@@ -74,8 +74,8 @@ import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
 import { appEvent, installEventSource, openEventStream, openStreams, setTabHidden } from "../../test/eventSource";
 import { LIVE_POLL_MS, RUN_POLL_MS } from "../shared/pollPeriods";
 
-const STAFF: authApi.Session = { authenticated: true, username: "ada", is_staff: true, instance: null, own: null };
-const ANON = { authenticated: false, username: "", is_staff: false, instance: null, own: null };
+const STAFF: authApi.Session = { authenticated: true, username: "ada", is_staff: true, instance: null, station: "pc1", main_url: "" };
+const ANON = { authenticated: false, username: "", is_staff: false, instance: null, station: "pc1", main_url: "" };
 
 const PROJECT: Project = {
   id: 1, slug: "demo", name: "Demo", repo_path: "/src/demo", jira_key: "DEM", jira_url: "", statuses: [], kind: "single",
@@ -175,7 +175,7 @@ describe("the Setup tab", () => {
   });
 
   it("is read-only on an instance's copy of a project, staff or not, the profiles excepted (JSW-29)", async () => {
-    arrange({ ...STAFF, instance: "121", own: "/w/worktree-DEM-1" }, { ...SETUP, read_only: "instance 121 acts only on its own worktree" });
+    arrange({ ...STAFF, instance: "121", station: "pc1", main_url: "http://127.0.0.1:8790" }, { ...SETUP, read_only: "instance 121 on pc1 never writes to the real world" });
     renderApp("/projects/demo/setup");
     const copy = await screen.findByTestId("setup-instance-copy");
     expect(copy).toHaveTextContent("This instance's copy of the project");

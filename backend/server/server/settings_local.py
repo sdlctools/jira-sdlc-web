@@ -24,6 +24,8 @@ load_dotenv(_ENV_LOCAL)
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "django-insecure-jsw-dev-only-change-me")
 DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
 JSW_STACK_CONFS_EXTRA = os.environ.get("JSW_STACK_CONFS_EXTRA", "")
+JSW_STATION_NAME = os.environ.get("JSW_STATION_NAME", "").strip()
+JSW_MAIN_URL = os.environ.get("JSW_MAIN_URL", "").strip() or "http://127.0.0.1:8790"
 
 # An instance (./stack --instance N) answers only to its own name, i<N>.localhost (JSW-30), so its
 # session cookie is its own: JSW_ALLOWED_HOSTS, a comma list.

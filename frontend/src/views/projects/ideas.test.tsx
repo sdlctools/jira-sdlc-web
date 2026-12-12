@@ -73,7 +73,7 @@ const DETAIL: IdeaDetail = {
 
 const setUp = (who: "staff" | "anonymous") => {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: who === "staff", username: who === "staff" ? "admin" : "",
-    is_staff: who === "staff", instance: null, own: null });
+    is_staff: who === "staff", instance: null, station: "pc1", main_url: "" });
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(ideasApi.listIdeas).mockResolvedValue({ ideas: IDEAS, counts: COUNTS });

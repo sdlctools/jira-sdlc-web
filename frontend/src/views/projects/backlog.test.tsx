@@ -87,7 +87,7 @@ const REQUEST: BacklogRequestDetail = {
 
 const setUp = (who: "staff" | "member" | "anonymous") => {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: who !== "anonymous", username: who === "staff" ? "s" : who === "member" ? "m" : "",
-    is_staff: who === "staff", instance: null, own: null });
+    is_staff: who === "staff", instance: null, station: "pc1", main_url: "" });
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(backlogApi.listBacklog).mockResolvedValue({ items: ITEMS, counts: COUNTS });

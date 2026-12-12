@@ -3,14 +3,16 @@ import { apiRequest } from "./client";
 
 /**
  * The session payload (`GET /api/v1/auth/session/`). `instance`: this app runs as instance N (`./stack --instance N`),
- * which acts only on its own worktree, `own` (JSW-29); both null for the main app.
+ * a copy that never writes to the real world (JSW-126), null for the main app. `station`: the machine it runs on;
+ * `main_url`: the main app's UI there, where the real actions live ("" on the main app).
  */
 export type Session = {
   authenticated: boolean;
   username: string;
   is_staff: boolean;
   instance: string | null;
-  own: string | null;
+  station: string;
+  main_url: string;
 };
 
 const json = (body: unknown): RequestInit => ({

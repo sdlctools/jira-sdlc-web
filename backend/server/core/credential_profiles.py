@@ -196,7 +196,7 @@ def listing() -> dict:
         "default": default_name(),
         "profiles": [payload(n, uses) for n in names()],
         "keys": list(jst_config.CREDENTIAL_KEYS),
-        "read_only": instance_guard.path_refusal(str(profiles_dir()), "credential profiles folder"),
+        "read_only": instance_guard.refusal("write the machine's credential profiles", path="/settings/credentials"),
     }
 
 
@@ -265,7 +265,7 @@ def _checked(data, *, required: bool) -> dict[str, str]:
 
 
 def _guard() -> None:
-    instance_guard.check(instance_guard.path_refusal(str(profiles_dir()), "credential profiles folder"))  # JSW-29
+    instance_guard.refuse("write the machine's credential profiles", path="/settings/credentials")  # JSW-126
 
 
 @sensitive_variables("text", "values")
@@ -282,7 +282,7 @@ def _requeue(name: str, by: str) -> list[str]:
     queued = []
     for used in projects_using(name):
         project = Project.objects.get(slug=used["slug"])
-        if instance_guard.project_refusal(project):
+        if instance_guard.is_instance():  # never reached: _guard refused first (JSW-126)
             continue
         queue_check(project, by=by)
         queued.append(project.slug)

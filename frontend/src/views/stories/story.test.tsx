@@ -23,7 +23,7 @@ import * as grantsApi from "../../api/grants";
 import * as api from "../../api/stories";
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const feature = (key: string, state: StoryFeature["state"], summary: string, depends_on: string[] = []): StoryFeature => ({
   key, summary, status: "In Progress", depends_on, state, reason: state === "blocked" ? `by ${depends_on.join(" ")}` : "",

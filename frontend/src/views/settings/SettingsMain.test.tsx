@@ -18,7 +18,7 @@ import * as pricesApi from "../../api/prices";
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: null, station: "pc1", main_url: "" });
   vi.mocked(credentialsApi.getCredentialProfiles).mockResolvedValue({ folder: "", default: "", read_only: "", profiles: [] });
   vi.mocked(pricesApi.getPrices).mockResolvedValue({
     models: [], window_k_usd: null, resume_short_max_tokens: 200_000, resume_long_max_tokens: 100_000,

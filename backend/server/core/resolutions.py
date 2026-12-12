@@ -149,7 +149,7 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
 
     from .landing import fresh_sensitive
 
-    instance_guard.check(instance_guard.instance_refusal(instance))  # an instance acts only on its own (JSW-29)
+    instance_guard.refuse("resolve a merge conflict", key=instance.issue_key)  # JSW-126
     if instance.retired:
         raise ResolutionRefused(instance.retired_refusal)
     # A grant starts it without asking, so it decides on the conflict read now, never on stored rows (JSW-93 review,
@@ -369,7 +369,7 @@ def advance(project) -> dict:
 def review_again(instance: Instance, *, by: str) -> Resolution:
     """After a resolution that wasn't approved (and a fix, by hand or an executor run): its review again, as a new
     resolution of the same conflict."""
-    instance_guard.check(instance_guard.instance_refusal(instance))
+    instance_guard.refuse("review a merge conflict's resolution", key=instance.issue_key)
     if instance.retired:
         raise ResolutionRefused(instance.retired_refusal)
     with transaction.atomic():

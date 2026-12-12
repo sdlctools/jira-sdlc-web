@@ -34,7 +34,7 @@ const ISSUE: IssueReview = {
 const URL = "/projects/cta/issues/CTA-300";
 
 const setUp = (staff: boolean, issue: IssueReview = ISSUE) => {
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(reviewApi.getIssueReview).mockResolvedValue(issue);
@@ -63,10 +63,10 @@ describe("an issue's review", () => {
     await expectNoAxeViolations(document.documentElement);
   });
 
-  it("is read only on an instance, for an issue that isn't its own worktree's, staff or not (JSW-29)", async () => {
-    setUp(true, { ...ISSUE, read_only: "instance 121 writes to Jira only for its own worktree's issue" });
+  it("is read only on an instance, for every issue, staff or not (JSW-126)", async () => {
+    setUp(true, { ...ISSUE, read_only: "instance 121 on pc1 is a copy to look at and QA, and never writes to the real world" });
     renderApp(URL);
-    expect(await screen.findByTestId("issue-review-copy-hint")).toHaveTextContent("edit and approve it from the main app");
+    expect(await screen.findByTestId("issue-review-copy-hint")).toHaveTextContent("edit and approve the issue from the main app");
     expect(screen.queryByTestId("issue-review-staff-only")).not.toBeInTheDocument();
     expect(screen.queryByTestId("issue-review-summary-input")).not.toBeInTheDocument();
     expect(screen.queryByTestId("issue-review-approve")).not.toBeInTheDocument();

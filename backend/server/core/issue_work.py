@@ -191,8 +191,8 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         # The executor's and the reviewer's runs only: an assigner run plans several issues at once.
         # Unmeasured is not zero: ``usd`` is null when no run's cost was read.
         "cost": {"usd": cost["usd"] if cost["measured"] else None, "measured": cost["measured"], "runs": cost["runs"]},
-        # Why this app doesn't act on the issue ("" = it does): on an instance, every issue but its own worktree's (JSW-29).
-        "read_only": instance_guard.issue_refusal(project, key),
+        # Why this app doesn't act on the issue ("" = it does): on an instance, every issue, its own included (JSW-126).
+        "read_only": instance_guard.refusal("act on an issue", key=key),
         # JSW-51: its QA (the setting, the latest QA run, what the executor said, the reviewer's hold under "required").
         "qa": qa,
         # JSW-57: the stage strip under the title, derived on each read (core.issue_stages): done, now, still to come.
@@ -244,7 +244,7 @@ def active_issues() -> dict:
             "stack": {"n": own[0].n, "state": own[0].state} if own else None,
             "merge": conflict_summary(own[0]) if own else None,  # JSW-32: the pause and the pairwise warnings
             "latest_run": (_latest_brief(latest, asking=state["waiting_on"] == "ask") if latest is not None else None),
-            "read_only": instance_guard.issue_refusal(project, key),  # JSW-29
+            "read_only": instance_guard.refusal("act on an issue", key=key),  # JSW-126
             "group": ("waiting" if state["waiting_on"] else "running" if state["running"]
                       else "quiet" if latest is None and (not own or own[0].state == "no_stack") else "rest"),
             "station": None,  # this hub's own (JSW-46)

@@ -70,7 +70,7 @@ const binFile: MergeFile = {
 };
 
 function setUp(staff = true, first: MergeScreen = state()) {
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
   vi.mocked(workspace.getMergeScreen).mockResolvedValue(first);
   vi.mocked(workspace.getMergeFile).mockImplementation(async (_s, _i, _r, path) => (path === "a.txt" ? textFile : binFile));
 }

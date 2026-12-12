@@ -70,10 +70,8 @@ def new(project: Project, name, *, by: str) -> Instance:
     """New playground: its row and its make op queued; :class:`PlaygroundRefused` (nothing made) when it can't be."""
     from .instance_ops import OpRefused, queue_op
 
-    instance_guard.check(instance_guard.project_refusal(project))  # a worktree of the project's checkout (JSW-29)
-    if (n := instance_guard.instance()) is not None:  # its make would claim an N of its own: never this instance's
-        instance_guard.check(f"instance {n} makes no playground: a playground's instance is another N, and an instance "
-                             f"acts on its own N only (JSW-29); make it from the main app")
+    # A worktree of the project's checkout, and an instance of its own (JSW-126).
+    instance_guard.refuse("make a playground", path=f"/projects/{project.slug}")
     if reason := name_refusal(name):
         raise PlaygroundRefused(reason)
     if not os.path.isdir(project.repo_path):

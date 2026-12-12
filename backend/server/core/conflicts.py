@@ -177,7 +177,7 @@ def check_project(project, *, skip: set[str] = frozenset()) -> dict:
 def refresh(instance: Instance) -> Instance:
     """The card's Refresh: ``conflicts`` and the machine, read again for this worktree now. A machine that no longer
     reads ``conflict`` lifts the pause. :class:`landing.LandingRefused` when the worktree can't be read."""
-    instance_guard.check(instance_guard.instance_refusal(instance))  # an instance acts only on its own (JSW-29)
+    instance_guard.refuse("read a merge conflict again", key=instance.issue_key)  # it fetches (JSW-126)
     if instance.retired:
         raise LandingRefused(instance.retired_refusal)
     if not instance.branch or instance.state == "stale" or not os.path.isdir(instance.worktree_path):

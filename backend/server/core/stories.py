@@ -289,8 +289,12 @@ def after_read(project: Project, story: Story) -> list[StoryAction]:
     machine asks for a model run on it (``needs_worktree``) and it has none (and no cut of it is live or done); then in
     that worktree its QA (``action=qa``: the next plan left, ``queue_qa``) and its review (``action=review`` by the
     model: ``queue_review``). A model run the machine asks for again after one that didn't end done is the user's to
-    run again, never queued here in a loop."""
+    run again, never queued here in a loop. On an instance, nothing: a sync may read the machine and the plan into its
+    database, but an instance queues nothing (JSW-126)."""
     from . import grants
+
+    if instance_guard.is_instance():
+        return []
 
     queued = []
     answer = story.plan or {}
@@ -386,7 +390,7 @@ def queue_action(project: Project, key: str, kind: str, target: str = "", *, by:
                  agent=None) -> tuple[StoryAction, bool]:
     """A step on story ``key`` asked for (Read again, Start), or :class:`StoryRefused`. ``agent``: the agent session
     asking, whose run a start's executor is (JSW-111)."""
-    instance_guard.check(instance_guard.project_refusal(project))  # a cut pushes from the main checkout (JSW-29)
+    instance_guard.refuse("act on a story", key=key)  # a cut pushes, a start runs the executor (JSW-126)
     if kind == "read":  # whatever the kept kind says: the read is what refreshes it (JSW-117, _read_kind)
         return _queue(project, key, "read", key, by=by)
     if not is_story(project, key):
@@ -582,7 +586,7 @@ def moved(project: Project, key: str, *, by: str) -> StoryAction | None:
     """Something of ``key`` moved (a run of it ended, a landing of it finished): when it is a story or one of its
     features, the story's plan is read again. Best effort: a refusal is no error."""
     story = key if is_story(project, key) else story_of(project, key)
-    if not story or instance_guard.project_refusal(project):
+    if not story or instance_guard.is_instance():  # an instance queues no story action (JSW-126)
         return None
     return _queue(project, story, "read", story, by=by)[0]
 
@@ -898,7 +902,7 @@ def command_argv(action: StoryAction) -> list[str]:
 def queue_command(project: Project, key: str, command: str, body: dict, *, by: str) -> tuple[StoryAction, bool]:
     """The user's click on the story page: a step that runs ``command`` through the app's confirmed entry. The same
     command with the same arguments, still queued or running, is that one (``created`` False)."""
-    instance_guard.check(instance_guard.project_refusal(project))
+    instance_guard.refuse("act on a story", key=key)
     if not is_story(project, key):
         raise StoryRefused(not_a_story(key), status=404)
     target, args = command_args(project, key, command, body)
@@ -1006,7 +1010,7 @@ def edit_edge(project: Project, key: str, *, feature: str, depends_on: str, add:
     written to Jira's "Blocks" link as ``JSW_REVIEW_ROLE`` (the assigner, who made the story), then the read model, an
     event (``story.edge_added`` / ``story.edge_removed``) and a story read. The user's click is the ``relink`` command
     instead (``queue_command``, through the confirmed entry). :class:`StoryRefused` says why not (``_edge_refused``)."""
-    instance_guard.check(instance_guard.project_refusal(project))
+    instance_guard.refuse("edit a story's links in Jira", key=key)
     if not is_story(project, key):
         raise StoryRefused(not_a_story(key), status=404)
     _edge_refused(project, key, feature, depends_on, add=add)

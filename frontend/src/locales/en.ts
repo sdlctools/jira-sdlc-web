@@ -1857,11 +1857,13 @@ const en = {
       notStaff: "Signed in as {{username}}, who isn't staff: only staff can act here.",
     },
   },
-  /** An instance's app (./stack --instance N) acts only on its own worktree (views/shared/InstanceCopyHint, JSW-29). */
+  /** An instance's app (./stack --instance N) never writes to the real world (views/shared/InstanceCopyHint, JSW-126). */
   instanceGuard: {
-    banner: "This is instance {{n}}, running on a copy of the main database. It acts only on its own worktree; every other row is the main app's, shown read only.",
-    own: "Its own worktree:",
-    hint: "This instance's copy: act on it from the main app.",
+    bannerTitle: "Instance {{n}} on {{station}}: a copy, not the real app",
+    banner: "This app runs on a copy of the main database, to look at and QA. It never writes to the real world: no runs, merges, Jira or GitHub writes from here, its own issue's included. The real actions live in the main app.",
+    openMain: "Open the main app",
+    hint: "Instance {{n}} on {{station}} is a copy: do this in the main app.",
+    qa: "QA here starts nothing: instance {{n}} on {{station}} is a copy, and its QA buttons are not the real ones. Run QA in the main app.",
     assigner: "An instance doesn't run the assigner: plan from the main app.",
   },
   /** Projects → Register a project (views/projects/RegisterProjectDialog). */
@@ -1949,7 +1951,7 @@ const en = {
       markdown: "The description's Markdown could not be turned into Jira's format.",
       invalid: "The change was refused.",
       not_reviewable: "Only an issue an assigner run created from this app has a review screen.",
-      instance: "This instance writes to Jira only for its own worktree's issue: edit and approve it from the main app.",
+      instance: "This instance never writes to Jira: edit and approve the issue from the main app.",
     },
     row: {
       link: "Review the issue",

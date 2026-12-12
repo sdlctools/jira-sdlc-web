@@ -93,7 +93,7 @@ def queue_action(project: Project, kind: str, *, by: str) -> tuple[SetupAction, 
     """A new queued action, or the one of that kind already queued or running (``created`` False)."""
     if kind not in KINDS:
         raise ActionRefused(f"kind must be one of {', '.join(KINDS)}")
-    instance_guard.check(instance_guard.project_refusal(project))  # a push, a Jira trial (JSW-29)
+    instance_guard.refuse("run a setup step", path=f"/projects/{project.slug}/setup")  # a push, a Jira trial
     params = _params(project, kind)
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
@@ -240,7 +240,8 @@ def run_action(action_id: int) -> dict:
     action.results = {}
     try:
         with worker_proc.beating(liveness.beat(SetupAction, action.pk)):
-            problem = instance_guard.project_refusal(action.project) or RUNNERS[action.kind](action)  # JSW-29
+            problem = (instance_guard.refusal("run a setup step", path=f"/projects/{action.project.slug}/setup")
+                       or RUNNERS[action.kind](action))  # JSW-126
     except Exception as exc:  # the row must finish, saying how far it got (results so far are kept)
         problem = f"{type(exc).__name__}: {exc}"
         if action.results.get("issue_key") and not action.results.get("deleted"):

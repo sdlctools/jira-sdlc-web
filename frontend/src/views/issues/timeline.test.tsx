@@ -74,7 +74,7 @@ const page = (results: TimelineEntry[], over: Partial<TimelinePage> = {}): Timel
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: false, username: "", is_staff: false, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: false, username: "", is_staff: false, instance: null, station: "pc1", main_url: "" });
   vi.mocked(workspace.getIssueWork).mockResolvedValue(WORK);
   vi.mocked(workspace.getProject).mockResolvedValue(PROJECT);
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);

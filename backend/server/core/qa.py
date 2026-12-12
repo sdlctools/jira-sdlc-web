@@ -34,12 +34,11 @@ only, path-checked, never a file outside it.
 from __future__ import annotations
 
 import re
-import socket
 from pathlib import Path
 
-from django.conf import settings
 from django.db import transaction
 
+from . import instance_guard
 from .events import emit
 from .models import Instance, QaSetting, Run
 
@@ -76,8 +75,9 @@ class QaRefused(ValueError):
 
 
 def station_name() -> str:
-    """This station's name, as the issue says "QA: no browser on <station>": ``JSW_STATION_NAME``, else the host's."""
-    return getattr(settings, "JSW_STATION_NAME", "") or socket.gethostname().split(".", 1)[0] or "this station"
+    """This station's name, as the issue says "QA: no browser on <station>": ``JSW_STATION_NAME``, else the host's
+    (``instance_guard.station_name``, the one an instance's banner and refusals name too, JSW-126)."""
+    return instance_guard.station_name()
 
 
 def station_setting() -> QaSetting:

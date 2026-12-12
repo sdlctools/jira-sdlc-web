@@ -196,7 +196,7 @@ def merge(instance: Instance, *, by: str, agent: bool, session=None) -> Landing:
     Merge button does. ``session``: the agent session it is for (JSW-116, ``Landing.agent_session``), whose
     ``jsw wait --mine`` watches it. :class:`MergeRefused` says why not. The landing is the answer (``jsw merge`` prints
     its ``id``, which ``jsw wait --landing`` takes)."""
-    instance_guard.check(instance_guard.instance_refusal(instance))  # 403 (JSW-29), before any git or GitHub call
+    instance_guard.refuse("merge", key=instance.issue_key)  # 403 (JSW-126), before any git or GitHub call
     policy = check(instance, by=by) if agent else None
     try:
         return landing.queue_landing(instance, by=by, policy=policy, agent=session)

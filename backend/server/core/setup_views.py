@@ -125,8 +125,8 @@ def setup_payload(project: Project) -> dict:
         "actions": latest_actions(project),
         "runs": latest_runs(project),
         "plugin_problem": plugin_problem(),
-        # Why this app doesn't write the project's checkout ("" = it does): on an instance, every one but its own (JSW-29).
-        "read_only": instance_guard.project_refusal(project),
+        # Why this app doesn't write the project's checkout ("" = it does): on an instance, never (JSW-126).
+        "read_only": instance_guard.refusal("write a project's checkout", path=f"/projects/{project.slug}/setup"),
     }
 
 
@@ -162,7 +162,8 @@ class ProjectSetupActions:
         if (refused := _guard(request)) is not None:
             return refused
         project = self.get_object()
-        instance_guard.check(instance_guard.project_refusal(project))  # before the checks (JSW-29)
+        # Before the checks (JSW-126).
+        instance_guard.refuse("write a project's checkout", path=f"/projects/{project.slug}/setup")
         submodule_paths = [m["path"] for m in registration.submodules(project.repo_path)]
         try:
             values = jst_config.checked_team_config(project.repo_path, request.data, submodule_paths)
@@ -186,7 +187,7 @@ class ProjectSetupActions:
         if request.method == "PUT":
             if (refused := _guard(request)) is not None:
                 return refused
-            instance_guard.check(instance_guard.project_refusal(project))
+            instance_guard.refuse("write a project's checkout", path=f"/projects/{project.slug}/setup")
             body = request.data if isinstance(request.data, dict) else {}
             try:
                 jst_config.write_story_qa(project.repo_path, body)
@@ -204,7 +205,8 @@ class ProjectSetupActions:
         if (refused := _guard(request)) is not None:
             return refused
         project = self.get_object()
-        instance_guard.check(instance_guard.project_refusal(project))  # before the checks (JSW-29)
+        # Before the checks (JSW-126).
+        instance_guard.refuse("write a project's checkout", path=f"/projects/{project.slug}/setup")
         try:
             updates = jst_config.checked_local_values(request.data)
             written = jst_config.write_local_env(project.repo_path, updates)
@@ -220,7 +222,8 @@ class ProjectSetupActions:
         if (refused := _guard(request)) is not None:
             return refused
         project = self.get_object()
-        instance_guard.check(instance_guard.project_refusal(project))  # before the checks (JSW-29)
+        # Before the checks (JSW-126).
+        instance_guard.refuse("write a project's checkout", path=f"/projects/{project.slug}/setup")
         name = request.data.get("profile")
         try:
             if name is not None:

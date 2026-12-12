@@ -21,7 +21,7 @@ import * as authApi from "../../api/auth";
 import * as api from "../../api/stations";
 
 const signIn = (staff: boolean) =>
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
 const station = (over: Partial<Station> = {}): Station => ({
   id: 4, name: "pc2", kind: "pc", url: "http://10.0.0.3:8590", hub: false, added_by: "s", created: "2026-11-28T10:00:00Z",

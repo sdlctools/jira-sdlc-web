@@ -39,7 +39,7 @@ const DATA: WorkspaceResources = {
 };
 
 const setUp = (staff: boolean) => {
-  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, own: null });
+  vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
   vi.mocked(workspace.getResources).mockResolvedValue(DATA);
 };
 

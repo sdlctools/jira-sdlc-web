@@ -134,13 +134,18 @@ def checkout_for(instance: Instance) -> str:
     return ""
 
 
+def _guard_refusal(instance: Instance, action: str) -> str:
+    return instance_guard.refusal(f"{action} an instance", key=instance.issue_key,
+                                  path=f"/projects/{instance.project.slug}/instances")
+
+
 def refusal(instance: Instance, action: str) -> str:
     """Why ``action`` can't be asked for now ("" when it can)."""
     if action not in ACTIONS:
         return f"unknown action {action!r}"
     if instance.retired:  # first: nothing below reads a kept row's (missing) worktree
         return instance.retired_refusal
-    if reason := instance_guard.op_refusal(instance):  # an instance acts only on its own (JSW-29)
+    if reason := _guard_refusal(instance, action):  # an instance runs no ./stack (JSW-126)
         return reason
     if action == "make":
         if instance.kind == "playground":  # JSW-122: New playground's, once
@@ -212,8 +217,9 @@ def queue_op(instance: Instance, action: str, *, by: str) -> InstanceOp:
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         liveness.expire(instance.ops.all())  # a lost op (core.liveness) never blocks the next one
-        if action in ACTIONS:
-            instance_guard.check(instance_guard.op_refusal(instance))  # 403 (JSW-29); refusal() says it too
+        if action in ACTIONS:  # 403 (JSW-126); refusal() says it too
+            instance_guard.refuse(f"{action} an instance", key=instance.issue_key,
+                                  path=f"/projects/{instance.project.slug}/instances")
         if (live := live_op(instance)) is not None:
             raise OpRefused(f"a {live.action} is already {live.status}")
         if reason := refusal(instance, action):
