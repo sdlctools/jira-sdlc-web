@@ -22,8 +22,8 @@ from django.conf import settings
 from django.utils import timezone
 
 from core import (conflicts, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
-                  landing, lead_start, machine, merge_screen, qa, records, resolutions, resources, setup_runs, statuscheck,
-                  stories, version)
+                  landing, lead_start, machine, merge_screen, playgrounds, qa, records, resolutions, resources, setup_runs,
+                  statuscheck, stories, version)
 from core.models import Run
 
 CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
@@ -406,57 +406,51 @@ def _values(text: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
 
-def _diff_blocks(text: str) -> list[dict[str, list[str]]]:
-    """``repos.sh diff``'s blocks: a ``repo=`` line starts one; a key may repeat (``commit=``, ``file=``)."""
-    blocks: list[dict[str, list[str]]] = []
-    for line in text.splitlines():
-        key, sep, value = line.partition("=")
-        if not sep:
-            continue
-        if key == "repo":
-            blocks.append({})
-        blocks[-1].setdefault(key, []).append(value)
-    return blocks
-
-
 @pytest.mark.parametrize("name", PLAYGROUND)
 def test_repos_playground(name):
-    """``repos.sh playground`` (JSW-120): read by nothing here until JSW-122, which names its parser in the file."""
+    """``repos.sh playground`` (JSW-120), run by New playground's make (JSW-122, ``instance_ops.make_playground``)."""
     header, found = load("repos-playground")
-    assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
+    assert "core/playgrounds.py" in header["parser"][0]
     case, (code, want) = found[name], PLAYGROUND[name]
-    values = _values(case.stdout)
+    got = playgrounds.parse_playground(case.stdout)
     assert case.code == code
     if code == 1:
-        assert list(values) == ["error"] and values["error"]  # refused: error= alone, nothing made
+        assert got["error"] and not got["worktree"] and not got["playground"]  # refused: error= alone, nothing made
         return
-    assert {"playground", "branch", "base", "worktree", "members", "instance", "bootstrap", "urls"} <= set(values)
-    assert values["branch"] == f"playground/{values['playground']}"
-    assert values["worktree"].endswith(f"/worktree-playground-{values['playground']}")
-    assert ("reason" in values) == (code == 3)
+    assert got["error"] == "" and got["branch"] == f"playground/{got['playground']}"
+    assert got["worktree"].endswith(f"/worktree-playground-{got['playground']}")
+    assert bool(got["reason"]) == (code == 3)
+    shown = {"playground": got["playground"], "bootstrap": got["bootstrap"], "members": " ".join(got["members"]),
+             "instance": str(got["instance"]) if got["instance"] is not None else "-",
+             "urls": "-" if not got["urls"] else "set"}
     for key, value in want.items():
-        assert values[key] == value, key
-    if values["urls"] != "-":
-        assert "web app" in json.loads(values["urls"])["urls"]
+        assert shown[key] == value, key
+    if name == "made":
+        assert got["urls"] == {"web app": "http://i129.localhost:1"} and got["members"] == ["app", "server"]
 
 
 @pytest.mark.parametrize("name", DIFF)
 def test_repos_diff(name):
+    """``repos.sh diff`` (JSW-120): a playground's page and its Discard's confirm (JSW-122, ``playgrounds.changes``)."""
     header, found = load("repos-diff")
-    assert header["parser"][0].startswith("none")
+    assert "core/playgrounds.py" in header["parser"][0]
     case, (code, want) = found[name], DIFF[name]
-    blocks = _diff_blocks(case.stdout)
+    blocks = playgrounds.parse_diff(case.stdout)
     assert case.code == code
-    assert [(b["repo"][0], "error" if "error" in b else b["changed"][0]) for b in blocks] == want
+    assert [(b["repo"], "error" if b["error"] else ("yes" if b["changed"] else "no")) for b in blocks] == want
     for block in blocks:
-        if "error" in block:
+        if block["error"]:
+            assert block["changed"] is None  # unknown, never "no changes"
             continue
-        assert int(block["ahead"][0]) == len(block.get("commit", []))
-        assert all("\t" in f for f in block.get("file", []))  # <status>\t<path>
+        assert block["ahead"] == len(block["commits"]) and block["behind"] == 0
+        assert all(f["status"] and f["path"] for f in block["files"])
     if name == "member":
         app = blocks[1]
-        assert app["commit"] == ["<sha> tab layout"] and app["file"] == ["A\ttabs.txt"]
-        assert app["uncommitted"] == ["?? notes.txt"]
+        assert app["commits"] == [{"sha": "<sha>", "subject": "tab layout"}]
+        assert app["files"] == [{"status": "A", "path": "tabs.txt"}]
+        assert app["uncommitted"] == [{"status": "??", "path": "notes.txt"}]
+    if name == "error":
+        assert blocks[0]["error"] == "no origin/nope here (run with --fetch)" and blocks[0]["base"] == "nope"
 
 
 @pytest.mark.parametrize("name", TO_ISSUE)

@@ -2,14 +2,16 @@ import { useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import AddRoundedIcon from "@mui/icons-material/AddRounded";
 
 import { eventHub, isActivity } from "../../api/events";
 import { listJobsIn, type ProjectJob } from "../../api/jobs";
 import type { RunActivity } from "../../api/setup";
-import type { ActiveIssue, ActiveIssues } from "../../api/types";
-import { getActiveIssues } from "../../api/workspace";
+import type { ActiveIssue, ActiveIssues, PlaygroundBrief } from "../../api/types";
+import { getActiveIssues, listProjects } from "../../api/workspace";
 import { IssueStatusChip, ProjectKeyChip } from "../../blocks/status";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { ExpandableRow } from "../../design-system/components/lists";
@@ -29,6 +31,10 @@ import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
 import { ACTIVE_JOB_STATES, isJobLive, jobPath } from "../jobs/jobFormat";
 import JobProgress from "../jobs/JobProgress";
+import { useIsStaff } from "../auth/AuthProvider";
+import NewPlaygroundDialog from "../projects/NewPlaygroundDialog";
+import PlaygroundAge from "../projects/PlaygroundAge";
+import { playgroundPath } from "../projects/playgroundFormat";
 
 const GROUPS = ["waiting", "running", "rest", "quiet"] as const;
 type GroupId = (typeof GROUPS)[number];
@@ -45,7 +51,8 @@ type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "mer
  * when that station's copies may be behind), its card "answer on pc2", and its run's end with its cost; it opens the
  * issue's view here, which links to the station's own page. **Jobs** (JSW-63) come first, a row each while one runs,
  * waits for its plan's Run, pauses for the usage limit or stopped: its project, its title, where it is and its cost so
- * far, opening its page.
+ * far, opening its page. **Playgrounds** (JSW-122) follow, a row each: its project, its name, its stack's state and its
+ * age, opening its page; staff make a new one here (New playground: a project and a name).
  */
 export default function ActiveMain() {
   const { t } = useTranslation();
@@ -81,13 +88,27 @@ export default function ActiveMain() {
   useEventRefresh((event) => ofFamilies(["job."])(event) || (!isActivity(event) && event.subject_type === "Run" && event.payload.job !== undefined),
     () => setJobsVersion((v) => v + 1), { active: keptJobs.some((j) => isJobLive(j.state)), fallbackMs: LIVE_POLL_MS });
 
+  const staff = useIsStaff();
+  const [newOpen, setNewOpen] = useState(false);
+  const playgrounds = data?.playgrounds ?? [];
+
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      <ScreenHeader title={t("pages.active")} subtitle={t("active.intro")} />
+      <ScreenHeader
+        title={t("pages.active")}
+        subtitle={t("active.intro")}
+        actions={staff ? (
+          <Button variant="outlined" startIcon={<AddRoundedIcon />} onClick={() => setNewOpen(true)} data-testid="active-new-playground">
+            {t("playgrounds.new")}
+          </Button>
+        ) : undefined}
+      />
+      {newOpen && <NewPlaygroundOnActive onClose={() => setNewOpen(false)} />}
       {data === null && loaded.error !== undefined && <InlineAlert severity="error" testId="active-error">{t("active.error")}</InlineAlert>}
       {data === null && loaded.error === undefined && <LoadingLine testId="active-loading">{t("active.loading")}</LoadingLine>}
       {keptJobs.length > 0 && <JobsGroup rows={keptJobs} />}
-      {data !== null && data.rows.length === 0 && keptJobs.length === 0 && <EmptyState testId="active-empty">{t("active.empty")}</EmptyState>}
+      {playgrounds.length > 0 && <PlaygroundsGroup rows={playgrounds} />}
+      {data !== null && data.rows.length === 0 && keptJobs.length === 0 && playgrounds.length === 0 && <EmptyState testId="active-empty">{t("active.empty")}</EmptyState>}
       {data !== null &&
         GROUPS.map((group) => {
           const rows = data.rows.filter((r) => r.group === group);
@@ -95,6 +116,46 @@ export default function ActiveMain() {
           return group === "quiet" ? <QuietGroup key={group} rows={rows} /> : <Group key={group} group={group} rows={rows} activity={activity} />;
         })}
     </Box>
+  );
+}
+
+/** New playground from /active (JSW-122): the projects to pick from are read when it opens. */
+function NewPlaygroundOnActive({ onClose }: { onClose: () => void }) {
+  const projects = useLoad(listProjects, "active-new-playground-projects");
+  return <NewPlaygroundDialog open onClose={onClose} projects={(projects.data ?? []).map((p) => ({ slug: p.slug, name: p.name }))} testId="active-new-playground-dialog" />;
+}
+
+/** The live playgrounds (JSW-122), a row each, opening the playground's page. */
+function PlaygroundsGroup({ rows }: { rows: PlaygroundBrief[] }) {
+  const { t } = useTranslation();
+  const columns: DataTableColumn<PlaygroundBrief, "project" | "name" | "state" | "age">[] = [
+    { id: "project", header: t("playgrounds.columns.project"), dir: "auto", render: (p) => p.project.name },
+    { id: "name", header: t("playgrounds.columns.name"), dir: "ltr", render: (p) => p.name },
+    {
+      id: "state",
+      header: t("playgrounds.columns.state"),
+      render: (p) => p.last_op?.action === "make" && (p.last_op.status === "queued" || p.last_op.status === "running")
+        ? <StateBadge state="running" label={t("playgrounds.making")} size="small" testId={`active-playgrounds-state-${p.id}`} />
+        : <StateBadge state={STATE_BADGE[p.state]} label={t(`instances.state.${p.state}`)} size="small" testId={`active-playgrounds-state-${p.id}`} />,
+    },
+    { id: "age", header: t("playgrounds.columns.age"), render: (p) => <PlaygroundAge created={p.created} testId={`active-playgrounds-age-${p.id}`} /> },
+  ];
+  return (
+    <Stack component="section" aria-labelledby="active-playgrounds-title" sx={{ gap: 1 }} data-testid="active-playgrounds">
+      <Typography variant="h6" component="h2" id="active-playgrounds-title">{t("active.groups.playgrounds")}</Typography>
+      <DataTable<PlaygroundBrief, "project" | "name" | "state" | "age">
+        columns={columns}
+        rows={rows}
+        rowId={(p) => String(p.id)}
+        rowLink={(p) => ({ component: RouterLink, to: playgroundPath(p.project.slug, p.id) })}
+        linkTestId={(p) => `active-playgrounds-link-${p.id}`}
+        emptyLabel={t("active.empty")}
+        density="dense"
+        stickyHeader={false}
+        ariaLabel={t("active.groups.playgrounds")}
+        testId="active-playgrounds-table"
+      />
+    </Stack>
   );
 }
 

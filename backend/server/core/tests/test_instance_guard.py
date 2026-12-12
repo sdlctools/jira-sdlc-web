@@ -531,6 +531,8 @@ def _write_endpoints():
 GUARDED = {
     ("post", "ProjectViewSet.instance_ops"): ("projects/demo/instances/{other}/ops/", {"action": "stop"}),
     ("post", "ProjectViewSet.instance_runs"): ("projects/demo/instances/{other}/runs/", {"kind": "executor"}),
+    # JSW-122: New playground makes a worktree of the project's main checkout (repos.sh playground runs there).
+    ("post", "ProjectViewSet.playgrounds"): ("projects/demo/playgrounds/", {"name": "tab-layout"}),
     ("post", "ProjectViewSet.instance_landings"): ("projects/demo/instances/{other}/landings/", {}),
     ("post", "IssueMergeView.post"): ("issues/DEM-2/merge/", {}),  # merge by policy (JSW-44): queues a landing
     # A story's steps (JSW-73): a cut pushes from the project's checkout, an edge writes Jira.

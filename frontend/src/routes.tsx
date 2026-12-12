@@ -17,6 +17,7 @@ import ProjectMain from "./views/projects/ProjectMain";
 import ConversationMain from "./views/projects/ConversationMain";
 import JobMain from "./views/jobs/JobMain";
 import JobsMain from "./views/jobs/JobsMain";
+import PlaygroundMain from "./views/projects/PlaygroundMain";
 import IssueReviewMain from "./views/projects/IssueReviewMain";
 import LoginMain from "./views/auth/LoginMain";
 
@@ -84,6 +85,8 @@ export const appRoutes: RouteObject[] = [
       { path: "/projects/:slug/conversations/:id", element: <ConversationMain />, handle: { title: "pages.conversation" } },
       // A project's job (JSW-62): its plan card, its conversation grid, its report.
       { path: "/projects/:slug/jobs/:jobId", element: <JobMain />, handle: { title: "pages.job" } },
+      // A playground's page (JSW-122): its stack and its changes per repo.
+      { path: "/projects/:slug/playgrounds/:instanceId", element: <PlaygroundMain />, handle: { title: "pages.playground" } },
       // An issue an assigner run created, reviewed: read, edited, approved (JSW-17).
       { path: "/projects/:slug/issues/:key", element: <IssueReviewMain />, handle: { title: "pages.issueReview" } },
       // A paused merge conflict resolved by hand, on the three-way merge screen (JSW-34). Its own chunk, loaded on

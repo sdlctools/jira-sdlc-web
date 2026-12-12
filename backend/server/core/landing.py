@@ -831,7 +831,10 @@ def merge_check(instance: Instance) -> dict:
     if instance.retired:  # never a read in a worktree that is gone (JSW-26)
         answer["refusal"] = answer["error"] = instance.retired_refusal
         return answer
-    if not instance.issue_key or not instance.branch or not os.path.isdir(instance.worktree_path):
+    if not instance.issue_key or not instance.branch:  # a job's environment, a playground (JSW-122): no issue to read
+        answer["refusal"] = answer["error"] = refusal(instance)
+        return answer
+    if not os.path.isdir(instance.worktree_path):
         answer["refusal"], answer["error"] = refusal(instance), "its worktree is gone"
         return answer
     row = read_next(instance.project, instance.issue_key, by="merge check")

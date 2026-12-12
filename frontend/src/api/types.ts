@@ -60,7 +60,8 @@ export type InstanceAction = "start" | "stop" | "teardown" | "wipe";
 /** One start, stop, teardown or wipe (JSW-14) asked for from the Instances tab (slice 5b), run by Dagster. */
 export type InstanceOp = {
   id: number;
-  action: InstanceAction;
+  /** `make`: a job's environment's (JSW-101) or a playground's (JSW-122), never asked for from the tab. */
+  action: InstanceAction | "make";
   status: "queued" | "running" | "done" | "failed";
   requested_by: string;
   prior_state: string;
@@ -86,6 +87,8 @@ export type Instance = {
   kind: "issue" | "playground" | "job";
   /** A job's environment: its job; null (or absent, before JSW-101) for an issue's row. */
   job?: { id: number; title: string; state: string } | null;
+  /** A playground (JSW-122): its name, and whether its make has said where its worktree is; null for any other row. */
+  playground?: PlaygroundInfo | null;
   worktree_path: string;
   branch: string;
   issue_key: string;
@@ -570,8 +573,47 @@ export type ActiveIssue = {
   station: (StationBadge & { link: string }) | null;
 };
 
-/** `live_runs`: every run queued or running, of any kind (JSW-45: what a hub shows as this station's live runs). */
-export type ActiveIssues = { rows: ActiveIssue[]; live: boolean; live_runs?: number };
+/** `live_runs`: every run queued or running, of any kind (JSW-45: what a hub shows as this station's live runs);
+ * `playgrounds`: every project's live playgrounds (JSW-122), absent from a server before it. */
+export type ActiveIssues = { rows: ActiveIssue[]; live: boolean; live_runs?: number; playgrounds?: PlaygroundBrief[] };
+
+/** A playground (JSW-122): a worktree with no issue, `playground/<name>` in every repo. */
+export type PlaygroundInfo = { name: string; made: boolean };
+
+/** A playground as /active and its project's list show it. `worktree_path` is "" until its make has made it. */
+export type PlaygroundBrief = {
+  id: number;
+  name: string;
+  branch: string;
+  project: { slug: string; name: string };
+  worktree_path: string;
+  n: number | null;
+  state: InstanceState;
+  urls: Record<string, string>;
+  created: string;
+  last_op: InstanceOp | null;
+};
+
+/** A file as `git` names it: its status letters (`A`, `M`, `??`, …) and its path. */
+export type ChangedPath = { status: string; path: string };
+
+/** One repo's block of `repos.sh diff` (JSW-122): `repo` "." for the root, else a member's path. `changed` is null
+ * when the block couldn't be read (`error`): unknown, never "no changes". */
+export type RepoChanges = {
+  repo: string;
+  branch: string;
+  base: string;
+  changed: boolean | null;
+  ahead: number | null;
+  behind: number | null;
+  commits: { sha: string; subject: string }[];
+  files: ChangedPath[];
+  uncommitted: ChangedPath[];
+  error: string;
+};
+
+/** What a worktree changed, per repo, read now; `lost` is what a playground's Discard takes with it. */
+export type InstanceChanges = { repos: RepoChanges[]; error: string; lost: string };
 
 /** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
 export type BehindTip = { repo: string; base: string; key: string; sha: string };

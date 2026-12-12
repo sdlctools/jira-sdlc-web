@@ -33,6 +33,9 @@ the sync never reads a wiped or gone row again; a new worktree at its path gets 
 queued or running is the wipe's to retire: the sync leaves it alone. A wipe that finishes while the sync reads the
 worktrees (before its transaction) leaves its row as the wipe made it, and no second row for its path (JSW-27).
 
+A playground's row (JSW-122, ``core.playgrounds``) isn't an issue worktree's: its make writes it, and the sync then reads
+it again by its own path (``sync_playgrounds``: its state, or ``gone``), never by the worktrees' branches.
+
 After the rows, the sync checks every live issue worktree for merge conflicts (``core.conflicts.check_project``,
 JSW-32), each against its base and the others, reading the story machine (``repos.sh next``) again where one conflicts
 with its base or is already paused. An issue merged by hand on GitHub shows merged once the machine reads it so: the
@@ -264,6 +267,8 @@ FIELDS = ("branch", "issue_key", "n", "state", "owner", "home", "status_exit", "
 
 def sync_project_instances(project: Project) -> dict:
     """Read the project's instances and replace its rows: ``{instances, running, changed}``."""
+    # The playgrounds first: one removed outside the app is gone before its claim, stale now, makes a row at its path.
+    playgrounds = sync_playgrounds(project)
     reading_from = timezone.now()
     seen = read_project_instances(project)
     now = timezone.now()
@@ -284,11 +289,16 @@ def sync_project_instances(project: Project) -> dict:
         retired_meanwhile = set(Instance.objects.filter(project=project, kind="issue", state__in=Instance.RETIRED,
                                                         retired_at__gte=reading_from)
                                 .values_list("worktree_path", flat=True))
+        # A path a live playground's or job's row holds is that row's (JSW-122): a playground repos.sh to-issue renamed
+        # (a CLI conversion, JSW-121) is on an issue branch now, but its row stays the playground's until a Convert
+        # moves it (JSW-123), and a second live row at one path is refused by the database anyway.
+        held = {os.path.realpath(path) for path in Instance.objects.filter(project=project).exclude(kind="issue")
+                .exclude(state__in=Instance.RETIRED).values_list("worktree_path", flat=True)}
         for s in seen:
             row = rows.pop(s.worktree_path, None)
             if row is not None and row.pk in wiping:
                 continue
-            if row is None and s.worktree_path in retired_meanwhile:
+            if row is None and (s.worktree_path in retired_meanwhile or os.path.realpath(s.worktree_path) in held):
                 continue
             before = row.state if row is not None else None
             if row is None:
@@ -323,7 +333,45 @@ def sync_project_instances(project: Project) -> dict:
         with transaction.atomic():
             emit("instances.refreshed", project, {"instances": len(seen), "changed": len(events)})
     return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events),
-            "merge": merge, "resource_fails": resources["fails"]}
+            "playgrounds": playgrounds, "merge": merge, "resource_fails": resources["fails"]}
+
+
+def sync_playgrounds(project: Project) -> int:
+    """A made playground's row read again (JSW-122): its instance (``read_instance``, as an issue worktree's) while its
+    worktree is there, ``gone`` once it isn't (removed outside the app). A row with an op live (its make, a Discard) is
+    the op's, and one not made yet (its make refused) has no worktree to read: both are left alone. Its scripts run
+    before the transaction, as the issue rows' do. The number of rows whose state changed."""
+    from .playgrounds import made
+
+    rows = [row for row in project.instances.filter(kind="playground").exclude(state__in=Instance.RETIRED)
+            if made(row) and not row.ops.filter(status__in=("queued", "running")).exists()]
+    read = {row.pk: (read_instance(project, row.worktree_path, row.branch, "")
+                     if os.path.isdir(row.worktree_path) else None) for row in rows}
+    add_conflicts([seen for seen in read.values() if seen is not None])
+    events = []
+    now = timezone.now()
+    with transaction.atomic():
+        for row in Instance.objects.select_for_update().filter(pk__in=list(read)).exclude(state__in=Instance.RETIRED):
+            if row.ops.filter(status__in=("queued", "running")).exists():
+                continue  # an op asked for meanwhile: its own read after it
+            before, seen = row.state, read[row.pk]
+            if seen is None:
+                row.state, row.retired_at, row.urls, row.conflicts = "gone", now, {}, []
+                row.save(update_fields=["state", "retired_at", "urls", "conflicts"])
+                events.append(("instance.gone", row, {"key": "", "n": row.n, "path": row.worktree_path}))
+                continue
+            for name in FIELDS:
+                if name not in ("branch", "issue_key"):
+                    setattr(row, name, getattr(seen, name))
+            if row.state != "running":
+                row.urls = {}
+            row.checked_at = now
+            row.save()
+            if row.state != before:
+                events.append(("instance.state", row, {"key": "", "n": row.n, "from": before, "to": row.state}))
+        for type_, subject, payload in events:
+            emit(type_, subject, payload)
+    return len(events)
 
 
 def request_refresh(project: Project, *, by: str) -> bool:

@@ -388,6 +388,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
         raise RunRefused(instance.retired_refusal)
     if instance.kind == "job":  # JSW-101: only its job's runs work there
         raise RunRefused("this is a job's environment: an issue's skill runs in an issue's worktree, not here")
+    if instance.kind == "playground":  # JSW-122: no issue yet (Convert to issue makes it one)
+        raise RunRefused("this is a playground: an issue's skill runs in an issue's worktree, not here")
     if instance.state == "stale":
         raise RunRefused("this instance's worktree is gone")
     # a note naming its plan (a story's round: a feature's plan, or its findings, JSW-92) is the QA run's note already

@@ -65,13 +65,14 @@ class InstanceSerializer(serializers.ModelSerializer):
     ops = serializers.SerializerMethodField()
     read_only = serializers.SerializerMethodField()
     job = serializers.SerializerMethodField()
+    playground = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review", "last_qa",
                   "issue", "last_landing", "landing_refusal", "behind", "machine", "merge", "created", "retired_at", "retired_by",
-                  "ops", "read_only", "job"]
+                  "ops", "read_only", "job", "playground"]
 
     def _light(self, obj) -> bool:
         """The issue view's read (JSW-23) gives the costly fields to the instance it shows only (``full_ids``)."""
@@ -124,6 +125,15 @@ class InstanceSerializer(serializers.ModelSerializer):
 
         job = Job.objects.filter(env=obj).values("id", "title", "state").first()
         return dict(job) if job else None
+
+    def get_playground(self, obj):
+        """A playground (``kind`` ``playground``, JSW-122): ``{name, made}`` (``made``: its make said where its worktree
+        is); null for any other row."""
+        if obj.kind != "playground":
+            return None
+        from .playgrounds import made, name_of
+
+        return {"name": name_of(obj), "made": made(obj)}
 
     def get_issue(self, obj):
         """The issue's Jira status as last synced, and whether it is the project's Done (``STATUS_DONE``):
