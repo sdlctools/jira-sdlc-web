@@ -21,7 +21,8 @@ here refuses anything. Present but the own checkout can't be determined: every s
 revision too), ``run_setup`` and ``cancel_run``, ``asks`` (an answer), ``issue_review`` (save and approve),
 ``statuscheck`` (queue and run a check), ``setup_actions`` (queue and run an action), ``jst_config`` (the team config
 and the secrets), ``registration.register_project``. The assigner is refused outright on an instance: it plans
-from a project's main checkout and creates Jira issues and branches.
+from a project's main checkout and creates Jira issues and branches; so is its playground mode, Convert to issue
+(JSW-123, ``core.convert``), which creates one.
 
 The reads, the syncs (read-only on git, Jira and the transcripts; they write the instance's own database) and the
 DB-only writes (worker profiles, signing in and out) stay allowed.
@@ -150,7 +151,7 @@ def run_refusal(run) -> str:
     own (its worktree, else the project's main checkout); the assigner never."""
     if not is_instance():
         return ""
-    if run.kind == "assigner":
+    if run.kind in ("assigner", "convert"):  # Convert to issue creates a Jira issue too (JSW-123)
         return assigner_refusal()
     return path_refusal(run.checkout_path or run.project.repo_path, "run's checkout")
 

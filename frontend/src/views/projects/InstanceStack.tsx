@@ -11,13 +11,15 @@ import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import { refusalText } from "../../api/client";
 import type { Instance, InstanceAction, InstanceConflict, InstanceOp, InstanceOpLog } from "../../api/types";
-import { getInstanceOpLog, requestInstanceOp } from "../../api/workspace";
+import { getInstanceChanges, getInstanceOpLog, requestInstanceOp } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { KeyValueList } from "../../design-system/components/lists";
 import InstanceCopyHint from "../shared/InstanceCopyHint";
 import SignInHint from "../shared/SignInHint";
+import { useLoad } from "../shared/useLoad";
 import { opLive, type When } from "./instanceState";
+import { DiscardSummary } from "./PlaygroundChanges";
 
 const ACTIONS: InstanceAction[] = ["start", "stop", "teardown", "wipe"];
 const ACTION_ICON: Record<InstanceAction, ReactNode> = {
@@ -59,12 +61,14 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
   const urls = Object.entries(instance.urls);
   const op = instance.last_op;
   const running = opLive(op);
+  // A playground's wipe is its Discard (JSW-122): its own confirm, which shows what goes, and asks with confirm: true.
+  const playground = instance.kind === "playground";
 
   const ask = async (action: InstanceAction) => {
     setAsking(action);
     setRefused(null);
     try {
-      await requestInstanceOp(slug, instance.id, action);
+      await (playground && action === "wipe" ? requestInstanceOp(slug, instance.id, action, true) : requestInstanceOp(slug, instance.id, action));
       onChanged();
     } catch (cause) {
       setRefused(refusalText(cause));
@@ -93,7 +97,7 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
                   onClick={() => (DESTRUCTIVE.has(action) ? setConfirming(action) : void ask(action))}
                   data-testid={`${testId}-${action}`}
                 >
-                  {t(`instances.op.do.${action}`)}
+                  {playground && action === "wipe" ? t("playgrounds.discard") : t(`instances.op.do.${action}`)}
                 </Button>
               </Box>
             );
@@ -156,8 +160,18 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
         busy={asking === "teardown"}
         testId={`${testId}-confirm`}
       />
+      {playground && confirming === "wipe" && (
+        <DiscardDialog
+          slug={slug}
+          instance={instance}
+          busy={asking === "wipe"}
+          onClose={() => setConfirming(null)}
+          onConfirm={() => void ask("wipe")}
+          testId={`${testId}-discard-confirm`}
+        />
+      )}
       <ConfirmDialog
-        open={confirming === "wipe"}
+        open={confirming === "wipe" && !playground}
         onClose={() => setConfirming(null)}
         onConfirm={() => void ask("wipe")}
         title={t("instances.op.wipeTitle", { n: instance.n ?? "?", key: instance.issue_key || instance.worktree_path })}
@@ -183,6 +197,33 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
         )}
       </ConfirmDialog>
     </>
+  );
+}
+
+/** A playground's Discard confirm (JSW-122): what it changed per repo, read when it opens, and what goes with it. */
+function DiscardDialog({ slug, instance, busy, onClose, onConfirm, testId }: {
+  slug: string; instance: StackInstance; busy: boolean; onClose: () => void; onConfirm: () => void; testId: string;
+}) {
+  const { t } = useTranslation();
+  const loaded = useLoad(() => getInstanceChanges(slug, instance.id), `discard:${slug}:${instance.id}`);
+  const name = instance.playground?.name ?? instance.branch;
+  return (
+    <ConfirmDialog
+      open
+      onClose={onClose}
+      onConfirm={onConfirm}
+      title={t("playgrounds.discardTitle", { name })}
+      message={t("playgrounds.discardMessage")}
+      confirmLabel={t("playgrounds.discard")}
+      cancelLabel={t("instances.op.cancel")}
+      tone="destructive"
+      busy={busy}
+      confirmDisabled={loaded.loading}
+      width="sm"
+      testId={testId}
+    >
+      <DiscardSummary data={loaded.data} error={loaded.error !== undefined} testId={`${testId}-summary`} />
+    </ConfirmDialog>
   );
 }
 

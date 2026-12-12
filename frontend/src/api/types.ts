@@ -60,7 +60,8 @@ export type InstanceAction = "start" | "stop" | "teardown" | "wipe";
 /** One start, stop, teardown or wipe (JSW-14) asked for from the Instances tab (slice 5b), run by Dagster. */
 export type InstanceOp = {
   id: number;
-  action: InstanceAction;
+  /** `make`: a job's environment's (JSW-101) or a playground's (JSW-122), never asked for from the tab. */
+  action: InstanceAction | "make";
   status: "queued" | "running" | "done" | "failed";
   requested_by: string;
   prior_state: string;
@@ -86,6 +87,11 @@ export type Instance = {
   kind: "issue" | "playground" | "job";
   /** A job's environment: its job; null (or absent, before JSW-101) for an issue's row. */
   job?: { id: number; title: string; state: string } | null;
+  /** A playground (JSW-122): its name, and whether its make has said where its worktree is; null for any other row. */
+  playground?: PlaygroundInfo | null;
+  /** How many turns its playground chat has (JSW-124): a converted playground's issue view shows the chat when it has
+   * any. Absent from a server before it. */
+  chat_turns?: number;
   worktree_path: string;
   branch: string;
   issue_key: string;
@@ -431,7 +437,9 @@ export type IssueStageAction = "" | "approve" | "answer" | "station" | "start" |
 /** Why a stage is skipped or unknown, or how a done one was done: `qa_<Run.qa state>`, `qa_off`, `not_recorded` (the
  * app has no record of it), `outside` (merged outside the app). */
 export type IssueStageReason =
-  | "" | "qa_none" | "qa_off" | "qa_no_browser" | "qa_no_plan" | "qa_refused" | "not_recorded" | "outside";
+  | "" | "qa_none" | "qa_off" | "qa_no_browser" | "qa_no_plan" | "qa_refused" | "not_recorded" | "outside"
+  /** A converted issue (JSW-123): its work done in a playground before the issue (executor), so no approval waited. */
+  | "converted";
 
 /** A stage's latest run, as the timeline reads it (`role` as the Timeline tab's). */
 export type IssueStageRun = {
@@ -570,8 +578,47 @@ export type ActiveIssue = {
   station: (StationBadge & { link: string }) | null;
 };
 
-/** `live_runs`: every run queued or running, of any kind (JSW-45: what a hub shows as this station's live runs). */
-export type ActiveIssues = { rows: ActiveIssue[]; live: boolean; live_runs?: number };
+/** `live_runs`: every run queued or running, of any kind (JSW-45: what a hub shows as this station's live runs);
+ * `playgrounds`: every project's live playgrounds (JSW-122), absent from a server before it. */
+export type ActiveIssues = { rows: ActiveIssue[]; live: boolean; live_runs?: number; playgrounds?: PlaygroundBrief[] };
+
+/** A playground (JSW-122): a worktree with no issue, `playground/<name>` in every repo. */
+export type PlaygroundInfo = { name: string; made: boolean };
+
+/** A playground as /active and its project's list show it. `worktree_path` is "" until its make has made it. */
+export type PlaygroundBrief = {
+  id: number;
+  name: string;
+  branch: string;
+  project: { slug: string; name: string };
+  worktree_path: string;
+  n: number | null;
+  state: InstanceState;
+  urls: Record<string, string>;
+  created: string;
+  last_op: InstanceOp | null;
+};
+
+/** A file as `git` names it: its status letters (`A`, `M`, `??`, …) and its path. */
+export type ChangedPath = { status: string; path: string };
+
+/** One repo's block of `repos.sh diff` (JSW-122): `repo` "." for the root, else a member's path. `changed` is null
+ * when the block couldn't be read (`error`): unknown, never "no changes". */
+export type RepoChanges = {
+  repo: string;
+  branch: string;
+  base: string;
+  changed: boolean | null;
+  ahead: number | null;
+  behind: number | null;
+  commits: { sha: string; subject: string }[];
+  files: ChangedPath[];
+  uncommitted: ChangedPath[];
+  error: string;
+};
+
+/** What a worktree changed, per repo, read now; `lost` is what a playground's Discard takes with it. */
+export type InstanceChanges = { repos: RepoChanges[]; error: string; lost: string };
 
 /** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
 export type BehindTip = { repo: string; base: string; key: string; sha: string };
@@ -798,4 +845,32 @@ export type Overview = {
   tokens_by_day: { days: string[]; series: Series[] };
   issues_by_project: Breakdown;
   issues_by_status: Breakdown;
+};
+
+/** A playground chat's turn (JSW-124): its run (kind `playground`), with the message it was sent and its reply (the
+ * turn's final text, "" until it ends). */
+export type ChatTurn = SetupRun & { message: string; reply: string };
+
+/** A playground's chat (JSW-124, `GET playgrounds/<id>/chat/`): its turns, oldest first, the session they share, the
+ * live one, and why no message can be sent now ("" = one can). Kept, read only, after Convert to issue. */
+export type PlaygroundChat = {
+  playground: {
+    id: number;
+    kind: "issue" | "playground" | "job";
+    name: string;
+    branch: string;
+    issue_key: string;
+    state: InstanceState;
+    urls: Record<string, string>;
+    worktree_path: string;
+    project: { slug: string; name: string };
+  };
+  /** The session the next message resumes: the last one claude made; null = the next message starts one. */
+  session_id: string | null;
+  turns: ChatTurn[];
+  count: number;
+  live: number | null;
+  /** Another run holding its worktree (a Convert to issue's id, JSW-123), beside which no turn is taken; else null. */
+  held_by: number | null;
+  refusal: string;
 };

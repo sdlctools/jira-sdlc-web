@@ -67,6 +67,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import instance_guard, liveness, machine, worker_proc
+from .convert import MAKER_KINDS
 from .events import emit
 from .models import Instance, JiraIssue, Project, Run, Story, StoryAction
 from .story_reads import EPIC_TYPE, kept, stories_among  # noqa: F401 - re-exported: they live at the cycle's base (JSW-125)
@@ -1077,7 +1078,7 @@ def story_payload(project: Project, key: str) -> dict | None:
     for k in order:
         f, node = by_key[k], nodes.get(k, {})
         instance = live_instance(project, k)
-        run = project.runs.filter(issue_key=k).exclude(kind="assigner").order_by("-created", "-pk").first()
+        run = project.runs.filter(issue_key=k).exclude(kind__in=MAKER_KINDS).order_by("-created", "-pk").first()
         rows.append({
             "key": k, "summary": f.summary, "status": f.status,
             "depends_on": [d for d in f.blocked_by or [] if d in keys],

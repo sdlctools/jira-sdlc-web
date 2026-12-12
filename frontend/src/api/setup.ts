@@ -143,7 +143,10 @@ export type SetupActions = Record<SetupActionKind, SetupAction | null>;
 export type SetupRunKind = "survey" | "stack";
 /** Every kind of run: the Setup tab's steps, and the executor in an issue's worktree (slice 6a); `qa` (JSW-51) the QA
  * skill in an issue's worktree, with Claude in Chrome. */
-export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer" | "qa" | "manager" | "agent";  // a job's two (JSW-62)
+export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer" | "qa" | "manager" | "agent"  // a job's two (JSW-62)
+  /** Convert to issue (JSW-123): the assigner's playground mode, in a playground's worktree. */
+  | "convert"
+  | "playground";  // a playground's chat turn (JSW-124)
 
 /** The kinds that run in an issue's worktree (`instances/<id>/runs/`). */
 export type InstanceRunKind = "executor" | "reviewer" | "qa";
@@ -168,6 +171,8 @@ export type SetupRun = {
   outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved" | "limit_stopped"
     /** JSW-87: a reviewer run's heads carry a jsw/review status that isn't a record of this app (a look-alike). */
     | "record_invalid"
+    /** JSW-123: a convert run's marker, `CONVERTED <KEY> <PR urls>` or `NOT CONVERTED: <reason>`. */
+    | "converted" | "not_converted"
     | QaOutcome;
   marker: string;
   pr_url: string;
@@ -463,6 +468,15 @@ export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(s
 export const requestExecutorRun = (slug: string, instanceId: number, note: string, kind: InstanceRunKind = "executor",
   profile: number | null = null) =>
   apiRequest<SetupRun>(at(slug, `instances/${instanceId}/runs/`), send("POST", withProfile(kind === "executor" ? { note } : { note, kind }, profile)));
+
+/** A playground's convert runs (JSW-123): the latest, and its history. */
+export const getConvertRuns = (slug: string, instanceId: number) =>
+  apiRequest<{ latest: SetupRun | null; history: SetupRun[] }>(at(slug, `instances/${instanceId}/convert/`));
+
+/** Convert to issue (staff, JSW-123): the assigner's playground mode in the playground's worktree; `note` is what the
+ * session was asked (context for the issue). The queued run, or a refusal saying why not. */
+export const requestConvertRun = (slug: string, instanceId: number, note: string, profile: number | null = null) =>
+  apiRequest<SetupRun>(at(slug, `instances/${instanceId}/convert/`), send("POST", withProfile({ note }, profile)));
 
 /** Plan work with the assigner (staff): the queued run, or a refusal saying why not. */
 export const requestAssignerRun = (slug: string, request: string, profile: number | null = null) =>

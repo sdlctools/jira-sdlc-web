@@ -214,14 +214,14 @@ def open_session_refusal(instance: Instance) -> str:
 def refusal(instance: Instance) -> str:
     """Why the screen can't act on ``instance``'s worktree now ("" when it can)."""
     from .resolutions import latest
-    from .setup_runs import WORKTREE_KINDS
+    from .setup_runs import HOLDS_WORKTREE
 
     if instance.retired:
         return instance.retired_refusal
     if not instance.branch or instance.state == "stale" or not os.path.isdir(instance.worktree_path):
         return "its worktree is gone"
     project = instance.project
-    busy = project.runs.filter(status__in=LIVE, kind__in=WORKTREE_KINDS, checkout_path=instance.worktree_path).first()
+    busy = project.runs.filter(status__in=LIVE, kind__in=HOLDS_WORKTREE, checkout_path=instance.worktree_path).first()
     if busy is not None:
         return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
     if project.landings.filter(worktree_path=instance.worktree_path, status__in=LIVE).exists():

@@ -21,9 +21,9 @@ import pytest
 from django.conf import settings
 from django.utils import timezone
 
-from core import (conflicts, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
-                  landing, lead_start, machine, merge_screen, qa, records, resolutions, resources, setup_runs, statuscheck,
-                  stories, version)
+from core import (conflicts, convert, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jst_config,
+                  landing, lead_start, machine, merge_screen, playgrounds, qa, records, resolutions, resources, setup_runs,
+                  statuscheck, stories, version)
 from core.models import Run
 
 CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
@@ -111,7 +111,9 @@ REMOVE = {"safe": [], "dirty": ["server dirty 1 uncommitted or untracked path(s)
 RESOLUTIONS = {"resolutions-hand", "since-approved", "since-resolution-review", "since-full"}  # the reviewer's only
 INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "120"}, "lookup": {"instance": "120"},
             "owner": {"owner": "<LAB>/co/one"}, "owner-none": {"owner": "none"}, "list": {},
-            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,120"}, "release": {"released": "9"}}
+            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,120"}, "release": {"released": "9"},
+            # JSW-120: a playground's worktree is assigned by its name, playground-<name>, read as any assign
+            "assign-playground": {"instance": "129"}}
 STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
 JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
@@ -179,6 +181,24 @@ STORY = {
     "held": ("qa", [("XX-41", "feature", "merged")]),
     "not-a-story": ("error", 1),
 }
+# The playground verbs (JSW-120, story JSW-119): New playground runs playground, its page diff (PG3a JSW-122); to-issue is
+# the assigner's to run (its playground mode, JSW-121), which Convert to issue starts (JSW-123): nothing here reads it. Each case's exit code and its key=value lines as those issues will read them.
+PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "129"}),
+              "bootstrap-failed": (3, {"bootstrap": "failed", "urls": "-"}),
+              "single": (0, {"members": "", "instance": "-", "bootstrap": "absent", "urls": "-"}),
+              "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {})}
+# repos.sh diff: each block's repo and changed=, in order ("error" for a block that couldn't be read)
+DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
+        "member": (0, [(".", "no"), ("app", "yes"), ("server", "no")]),
+        "error": (4, [(".", "error"), ("app", "yes"), ("server", "no")])}
+TO_ISSUE = {"pushed": (0, {"branch": "feature/XX-1-x", "renamed": "app server .", "pushed": "app server ."}),
+            "dirty": (1, {}), "exists": (1, {})}
+# The assigner's playground mode (JSW-121, story JSW-119): its note's first line, and the marker its run ends on, read by
+# Convert to issue (JSW-123, ``core.convert``): each case's key and PR URLs.
+CONVERT = {"note": ("", []), "not-converted": ("", []),
+           "converted": ("XX-9", ["https://github.com/acme/app/pull/31", "https://github.com/acme/server/pull/12"]),
+           "converted-single": ("XX-10", ["https://github.com/acme/solo/pull/4"]),
+           "near-miss-no-pr": ("", []), "near-miss-lower-key": ("", []), "near-miss-no-reason": ("", [])}
 EXPECTED = {
     "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
@@ -186,7 +206,7 @@ EXPECTED = {
     "jira-links": set(LINKS), "instance": set(INSTANCE),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -205,6 +225,8 @@ EXPECTED = {
     "stack-verbs": {"urls", "step-failed"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
     "user-commands": set(USER_COMMANDS),
+    "repos-playground": set(PLAYGROUND), "repos-diff": set(DIFF), "repos-to-issue": set(TO_ISSUE),
+    "convert-markers": set(CONVERT),
 }
 
 
@@ -378,6 +400,91 @@ def test_machine_rules_are_not_read_yet():
         assert "read.complete" in {line.split("\t")[0] for line in lines}, f"{name}: the unknown gate's fact"
 
 
+def _values(text: str) -> dict[str, str]:
+    """``key=value`` lines, the last of a key winning (as the merge screen's ``parse_values`` reads them)."""
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+@pytest.mark.parametrize("name", PLAYGROUND)
+def test_repos_playground(name):
+    """``repos.sh playground`` (JSW-120), run by New playground's make (JSW-122, ``instance_ops.make_playground``)."""
+    header, found = load("repos-playground")
+    assert "core/playgrounds.py" in header["parser"][0]
+    case, (code, want) = found[name], PLAYGROUND[name]
+    got = playgrounds.parse_playground(case.stdout)
+    assert case.code == code
+    if code == 1:
+        assert got["error"] and not got["worktree"] and not got["playground"]  # refused: error= alone, nothing made
+        return
+    assert got["error"] == "" and got["branch"] == f"playground/{got['playground']}"
+    assert got["worktree"].endswith(f"/worktree-playground-{got['playground']}")
+    assert bool(got["reason"]) == (code == 3)
+    shown = {"playground": got["playground"], "bootstrap": got["bootstrap"], "members": " ".join(got["members"]),
+             "instance": str(got["instance"]) if got["instance"] is not None else "-",
+             "urls": "-" if not got["urls"] else "set"}
+    for key, value in want.items():
+        assert shown[key] == value, key
+    if name == "made":
+        assert got["urls"] == {"web app": "http://i129.localhost:1"} and got["members"] == ["app", "server"]
+
+
+@pytest.mark.parametrize("name", DIFF)
+def test_repos_diff(name):
+    """``repos.sh diff`` (JSW-120): a playground's page and its Discard's confirm (JSW-122, ``playgrounds.changes``)."""
+    header, found = load("repos-diff")
+    assert "core/playgrounds.py" in header["parser"][0]
+    case, (code, want) = found[name], DIFF[name]
+    blocks = playgrounds.parse_diff(case.stdout)
+    assert case.code == code
+    assert [(b["repo"], "error" if b["error"] else ("yes" if b["changed"] else "no")) for b in blocks] == want
+    for block in blocks:
+        if block["error"]:
+            assert block["changed"] is None  # unknown, never "no changes"
+            continue
+        assert block["ahead"] == len(block["commits"]) and block["behind"] == 0
+        assert all(f["status"] and f["path"] for f in block["files"])
+    if name == "member":
+        app = blocks[1]
+        assert app["commits"] == [{"sha": "<sha>", "subject": "tab layout"}]
+        assert app["files"] == [{"status": "A", "path": "tabs.txt"}]
+        assert app["uncommitted"] == [{"status": "??", "path": "notes.txt"}]
+    if name == "error":
+        assert blocks[0]["error"] == "no origin/nope here (run with --fetch)" and blocks[0]["base"] == "nope"
+
+
+@pytest.mark.parametrize("name", TO_ISSUE)
+def test_repos_to_issue(name):
+    header, found = load("repos-to-issue")
+    assert header["parser"][0].startswith("none")
+    case, (code, want) = found[name], TO_ISSUE[name]
+    values = _values(case.stdout)
+    assert case.code == code
+    if code == 1:
+        assert list(values) == ["error"] and "nothing renamed" in values["error"]
+        return
+    assert values["from"].startswith("playground/") and values["renamed"].split()[-1] == "."  # the root last
+    for key, value in want.items():
+        assert values[key] == value, key
+
+
+@pytest.mark.parametrize("name", CONVERT)
+def test_convert_markers(name):
+    """The assigner's playground mode (JSW-121), as Convert to issue (JSW-123) sends its note and reads its marker."""
+    header, found = load("convert-markers")
+    assert "core/convert.py" in header["parser"][0]
+    case = found[name]
+    if name == "note":
+        assert case.attrs["reads"] == "convert" and case.lines[0] == convert.MODE_LINE
+        assert convert.note_for("\n".join(case.lines[1:])) == "\n".join(case.lines)  # what the app sends
+        return
+    marker, outcome, key, urls = convert.convert_marker(case.text)
+    assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
+    assert (key, urls) == CONVERT[name]
+    assert bool(marker) == bool(outcome)
+    if outcome:
+        assert marker == case.lines[-1]
+
+
 @pytest.mark.parametrize("name", INSTANCE)
 def test_instance(name, monkeypatch):
     case = cases("instance")[name]
@@ -386,7 +493,7 @@ def test_instance(name, monkeypatch):
     assert code == case.code and err == case.stderr.strip()
     for key, value in INSTANCE[name].items():
         assert values[key] == value
-    if name in ("lookup", "assign", "owner", "owner-none"):
+    if name in ("lookup", "assign", "assign-playground", "owner", "owner-none"):
         assert values["home"].startswith("<LAB>/home/.local/state/")
     if name == "list":
         n, state, owner = case.stdout.split()
@@ -762,6 +869,54 @@ def test_jsw_api_landing(tmp_path, monkeypatch):
         for key in reads.removeprefix("reads ").split():
             assert at(answer, key) is not None or key == ".error", (url, key, answer)
         assert row.pk in (answer.get("id"), at(answer, ".landings[0].id") if "landings" in answer else None), url
+
+
+@pytest.mark.django_db
+def test_jsw_api_playground(tmp_path, settings, monkeypatch):
+    """JSW-124: what ``playground say`` posts and prints, and what ``playground chat`` and ``list`` read, as the app
+    answers them: a lead's message queued as the next turn, the chat read back, the playground among /active's."""
+    from core import playground_chat
+    from core.models import Instance, Project
+    from core.tests.test_agents import lead_for
+
+    lines = [line for line in cases("jsw-api")["playground"].stdout.splitlines() if line]
+    repo = tmp_path / "app"
+    repo.mkdir()
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    project = Project.objects.create(slug="app", name="App", repo_path=str(repo), jira_key="APP")
+    row = Instance.objects.create(project=project, kind="playground", branch="playground/tab-layout",
+                                  worktree_path=str(wt), n=7, state="running", checked_at=timezone.now())
+    api, _ = lead_for()
+
+    def at(doc, path):  # jq's .a.b and .a[].b (a list's first item)
+        for key in path.lstrip(".").split("."):
+            key, _, index = key.partition("[")
+            doc = doc[key]
+            if index:
+                doc = doc[0]
+        return doc
+
+    answers = {}
+    method = url = ""
+    for line in lines:
+        word, _, rest = line.partition(" ")
+        if word in ("GET", "POST"):
+            method, url = word, rest.replace("<id>", str(row.pk))
+            sent = {}
+        elif word == "sends":
+            sent = {key.lstrip("."): "Move the tabs to the left." for key in rest.split()}
+        elif word == "reads":
+            response = api.post(url, sent, format="json") if method == "POST" else api.get(url)
+            assert response.status_code in (200, 201), (url, response.json())
+            answers[(method, url)] = answer = response.json()
+            for key in rest.split():
+                at(answer, key)  # a key the app doesn't answer raises here
+    posted = answers[("POST", f"/api/v1/playgrounds/{row.pk}/chat/")]
+    assert posted["status"] == "queued" and posted["id"] == playground_chat.turns(row).get().pk
+    chat = answers[("GET", f"/api/v1/playgrounds/{row.pk}/chat/")]
+    assert chat["turns"][0]["message"] == "Move the tabs to the left." and chat["live"] == posted["id"]
+    assert at(answers[("GET", "/api/v1/active/")], ".playgrounds[].id") == row.pk
 
 
 # --- the skills' markers ----------------------------------------------------------------------------------------

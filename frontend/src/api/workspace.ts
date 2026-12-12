@@ -7,6 +7,7 @@ import type {
   ConversationTranscript,
   InstanceAction,
   Instance,
+  InstanceChanges,
   InstanceMachine,
   InstanceOp,
   InstanceOpLog,
@@ -20,6 +21,8 @@ import type {
   MergeScreen,
   Overview,
   Page,
+  PlaygroundChat,
+  ChatTurn,
   Project,
   WorkspaceResources,
   Worktree,
@@ -49,12 +52,38 @@ export const getInstances = (slug: string) => apiRequest<Instances>(`/projects/$
 export const getInstance = (slug: string, instanceId: number) =>
   apiRequest<Instance>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/`);
 
-/** Start, stop or tear down an instance (staff, slice 5b): the queued op, or a 409 saying why not now. */
-export const requestInstanceOp = (slug: string, instanceId: number, action: InstanceAction) =>
+/** Start, stop, tear down or wipe an instance (staff, slice 5b): the queued op, or a 409 saying why not now. A
+ * playground's wipe (its Discard, JSW-122) is refused unless `confirm` is true. */
+export const requestInstanceOp = (slug: string, instanceId: number, action: InstanceAction, confirm?: boolean) =>
   apiRequest<InstanceOp>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/ops/`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action }),
+    body: JSON.stringify(confirm === undefined ? { action } : { action, confirm }),
+  });
+
+/** New playground (staff, JSW-122): its row, its make queued (`repos.sh playground <name>`, then `./stack start`); a
+ * 409 says why not (a bad name, one in use). */
+export const newPlayground = (slug: string, name: string) =>
+  apiRequest<Instance>(`/projects/${encodeURIComponent(slug)}/playgrounds/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+
+/** What an instance's worktree changed, per repo (`repos.sh diff`, read now; JSW-122). */
+export const getInstanceChanges = (slug: string, instanceId: number) =>
+  apiRequest<InstanceChanges>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/changes/`);
+
+/** A playground's chat (JSW-124): its turns, oldest first, and why no message can be sent now. */
+export const getPlaygroundChat = (instanceId: number) => apiRequest<PlaygroundChat>(`/playgrounds/${instanceId}/chat/`);
+
+/** Send a playground's session a message (the run scope, JSW-124): the next turn, queued in its worktree; a 409 says
+ * why not now (a turn under way, a converted or discarded playground). */
+export const sayToPlayground = (instanceId: number, message: string) =>
+  apiRequest<ChatTurn>(`/playgrounds/${instanceId}/chat/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
   });
 
 /** An op's log as the server keeps it (scrubbed; its last 64 KiB). */

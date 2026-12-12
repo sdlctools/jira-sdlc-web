@@ -41,6 +41,7 @@ from datetime import timezone as dt_timezone
 from django.conf import settings
 
 from . import run_activity, run_costs
+from .convert import MAKER_KINDS
 from .issue_work import assigner_runs_of
 from .landing import conflict_sensitive, machine_conflict
 from .liveness import COPIED_LIVE, was_lost
@@ -107,7 +108,7 @@ def _entry(source: tuple[str, int], at, kind: str, groups, keys, detail: dict, *
 
 
 def _role(run: Run, landing_reviews: set[int]) -> str:
-    if run.kind == "assigner":
+    if run.kind in MAKER_KINDS:  # a playground converted to its issue is that issue's plan (JSW-123)
         return "plan"
     if run.kind == "executor":
         return "resolve" if is_resolver(run) else "build"
@@ -158,7 +159,7 @@ def _run_entry(run: Run, *, landing_reviews: set[int], landing_of: dict[int, int
         # JSW-114: its time limit and live deadline, as the run panel's payload has them (null: not known).
         "time_limit_min": run.time_limit_min, "deadline": run.deadline_at,
     }
-    keys = run.issue_keys if run.kind == "assigner" else [run.issue_key] if run.issue_key else []
+    keys = run.issue_keys if run.kind in MAKER_KINDS else [run.issue_key] if run.issue_key else []
     return _entry(("Run", run.pk), run.created, "run", groups, keys, detail, by=run.requested_by,
                   station=station_of(run), cost=run_costs.own_cost(run))
 
@@ -183,8 +184,8 @@ def _run_entries(project: Project, runs: list[Run]) -> list[dict]:
 
 def _station_role(copy: StationRun) -> str:
     """A station's run's role, from what its copy keeps (its note isn't copied: a review is a review; a QA run, JSW-51,
-    is QA, as this hub's own)."""
-    return {"assigner": "plan", "executor": "build", "qa": "qa"}.get(copy.kind, "review")
+    is QA, as this hub's own; a convert run, JSW-123, is the plan of the issue it made)."""
+    return {"assigner": "plan", "convert": "plan", "executor": "build", "qa": "qa"}.get(copy.kind, "review")
 
 
 def _station_interrupted(copy: StationRun) -> str:
@@ -210,7 +211,7 @@ def _station_run_entry(copy: StationRun) -> dict:
         "station_run": f"{copy.station.name}:{copy.origin_id}", "link": link_of(copy, copy.station),
     }
     groups = [*ROLE_GROUPS[role], *(["stops"] if interrupted else [])]
-    keys = copy.issue_keys if copy.kind == "assigner" else [copy.issue_key] if copy.issue_key else []
+    keys = copy.issue_keys if copy.kind in MAKER_KINDS else [copy.issue_key] if copy.issue_key else []
     return _entry(("StationRun", copy.pk), copy.created or copy.copied_at, "run", groups, keys, detail,
                   by=copy.requested_by, station=station_of(copy), cost=copy.own_cost_usd)
 
@@ -219,7 +220,7 @@ def _station_run_entries(project: Project, issue: str | None) -> list[dict]:
     """Every station's copied runs of the project's issues (of ``issue``, when given)."""
     copies = StationRun.objects.filter(project=project).select_related("station")
     if issue:
-        copies = [c for c in copies if c.issue_key == issue or (c.kind == "assigner" and issue in (c.issue_keys or []))]
+        copies = [c for c in copies if c.issue_key == issue or (c.kind in MAKER_KINDS and issue in (c.issue_keys or []))]
     return [_station_run_entry(copy) for copy in copies]
 
 
@@ -336,7 +337,7 @@ def _status_entries(project: Project, issue: str | None) -> list[dict]:
 
 def entries(project: Project, issue: str | None = None) -> list[dict]:
     """Every entry of ``project`` (of ``issue`` only, when given), oldest first."""
-    runs = project.runs.filter(kind__in=(*ISSUE_KINDS, "assigner")).select_related("revises").order_by("created", "pk")
+    runs = project.runs.filter(kind__in=(*ISSUE_KINDS, *MAKER_KINDS)).select_related("revises").order_by("created", "pk")
     if issue:
         own = list(runs.filter(kind__in=ISSUE_KINDS, issue_key=issue))
         runs = sorted([*own, *assigner_runs_of(project, issue)], key=lambda r: (r.created, r.pk))

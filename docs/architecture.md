@@ -133,7 +133,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
-| `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground` later), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32; its base rows' `sensitive` column names the conflicted files a human resolves, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44); its issue's phase, merged state and pause are the machine's (`MachineAnswer`), never kept here (JSW-93 deleted the `gate_*` copy of `repos.sh gate`'s answer) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
+| `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground`, a worktree with no issue, JSW-122), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32; its base rows' `sensitive` column names the conflicted files a human resolves, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44); its issue's phase, merged state and pause are the machine's (`MachineAnswer`), never kept here (JSW-93 deleted the `gate_*` copy of `repos.sh gate`'s answer) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
 | `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51); a job's run (JSW-62, kinds `manager` / `agent`): `job`, `job_node` (a manager's step, an agent's node), `role` (the seat it took), `job_token_hash` (a manager's `JSW_TOKEN`), `lost_resume`, `disallowed_tools` (JSW-101: what its environment left out) | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `WorkerProfile` | `name`, `model`, `effort`, `note`, `retired` | workspace-level worker profiles (JSW-20, §6 *Profiles*) |
@@ -168,6 +168,9 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   writing the stream to a file. Its environment is an allow-list.
 - **Follow**: the UI tails that file by byte offset and renders it with the
   transcript parser, so a server restart or a closed tab loses nothing.
+- **A convert run** (JSW-123, `core/convert.py`): a playground's Convert to issue, `/jira-sdlc:jira-task-assigner`
+  with `mode=playground-to-issue` in the playground's worktree, holding it as an issue's runs do; its marker moves the
+  playground's row to the issue it made (§7).
 - **A handover run** (JSW-56): the Lead view's "Make the handover" for a lead
   with no brief queues a `handover` run, `claude -p --resume <its
   conversation> --fork-session` with `/jira-sdlc:handover mode=late`, where that
@@ -770,8 +773,8 @@ epic at most (a link elsewhere moves it); a ref may be on several (`core/epics.p
 
 ## 7. Instances
 
-Every place a run happens is an instance: a playground (`./stack clone
-<name>`, no issue) or an issue worktree (made by the assigner). Projects
+Every place a run happens is an instance: a playground (no issue yet) or an issue worktree (made by the assigner).
+Projects
 follow **stack contract v1** (`bootstrap`, `start`, `stop`, `teardown`,
 `status`, each `--instance N`; URLs as JSON on the last line). A project
 without services falls back to `.jst/bootstrap.sh` / `.jst/teardown.sh`.
@@ -807,9 +810,74 @@ stay allowed (`ALLOWED` in `core/tests/test_instance_guard.py`, where a write ro
 refused on another worktree fails the suite); the UI shows the other rows' actions disabled with a hint (`read_only` on a row, `instance` on the
 session).
 
-**Promote to issue**: a playground's button runs the assigner's retroactive
-mode (JST-330) in it; when it ends, the instance gets its `issue_key`, branch
-and PRs, and joins the flow board.
+**Playgrounds** (JSW-122, `core/playgrounds.py`; the story JSW-119): live work first, an issue after. **New
+playground** (a project's Instances tab, `/active`; `POST projects/<slug>/playgrounds/ {name}`, the `command` scope)
+makes an `Instance` of kind `playground` (a name, its branch `playground/<name>`, no `issue_key`) and queues its
+`make` op: the plugin's `repos.sh playground <name>` in the main checkout (the worktree, `playground/<name>` in the
+root and every member, nothing pushed, its instance claimed and the project's bootstrap run: contract
+`repos-playground`), then `./stack start --instance N`. The row's path is pending until the make reads where the
+plugin put it (`WORKTREES_DIR` is in the project's `.local.env`, which the app never reads). Start and Stop are any
+instance's; **Discard** is its Wipe, with its own gate: no `repos.sh remove-check`, which refuses a playground always
+(nothing of it is pushed), but `confirm: true` on the op's request, once the UI has shown what goes
+(`GET …/instances/<id>/changes/`: `repos.sh diff`, contract `repos-diff`, its commits per repo); it stops every service,
+tears down, releases, removes the worktree (the members' git dirs, and with them their playground commits, go with
+it: the plugin's finding) and deletes `playground/<name>` in the main checkout. The confirm alone holds only while
+every repo is still on `playground/<name>`: one `repos.sh to-issue` renamed (a CLI conversion, JSW-121, or a Convert
+that failed after the rename) holds an issue's work, so its Discard runs `remove-check` as any worktree's. A make cut
+off (a timeout, a lost op) that never said where its worktree is: the row takes the one on `playground/<name>` (`git
+worktree list`), never after a make the plugin refused (exit 1: that branch is someone else's), so the Discard removes
+it in full. Its page
+(`/projects/<slug>/playgrounds/<id>`) shows its stack and its changes per repo; `/active` lists every project's. The instances sync
+reads a made playground's state by its own path (`gone` once its worktree is), and makes no issue row at a path a
+live playground's (or job's) row holds. Nothing of the issue flow touches it:
+the machine, the conflicts, the landing and the merge check go by `issue_key` (or `kind="issue"`), and no issue's skill
+runs in it.
+
+**Its chat** (JSW-124, `core/playground_chat.py`): the playground's live session, beside its stack on its page, so its
+URLs stay in view. Each message is a **turn**: a `Run` of kind `playground` in its worktree (`instance`), no skill, the
+message as its prompt. The first turn starts a Claude session; each later one resumes it (`revises` the last turn whose
+session claude made, its stream holding claude's own message, `--resume` its id), so the turns are one conversation; a
+turn that never got that far (it failed to spawn, or was stopped first) made none, and the next message resumes the one
+before it, or starts a new session. A turn holds the worktree as an executor run does (`setup_runs.HOLDS_WORKTREE`: one
+at a time, and a Discard waits for it; the chat takes no message while a Convert to issue holds it, its read naming that
+run, `held_by`), runs with the executor's profile, and gets its
+rules as `--append-system-prompt` on every turn (a resumed or compacted session keeps them): work in the worktree,
+**commit every change on `playground/<name>`** in the repo it is in, never push, open a PR or make an issue, ask when
+unclear. So the playground's history is its branch's, which `repos.sh diff` shows and Convert renames. Its asks and
+permissions are cards like any run's; Stop and the usage-limit resume are any run's too; a revision isn't (the next
+message is the follow-up). `GET playgrounds/<id>/chat/` reads it (each turn its run with its `message` and `reply`, the
+turn's final text) and `POST` sends a message (the `run` scope: a session with a lane is refused, a playground is on no
+issue; 409 while a turn is under way): the lead's `jsw playground say|chat`. After Convert to issue the row is an issue's
+at the same path, and its turns stay its own (by `instance`): the issue view's Stack tab shows the chat, read only
+(`chat_turns` on the instance), and no new turn is taken, nor a usage-limit resume of one (`queue_run` refuses a
+`playground` run on a row that isn't a playground).
+
+**Convert to issue** (Promote to issue; JSW-123, `core/convert.py`; idea 30 Q2): the playground's page's Convert to
+issue (`POST projects/<slug>/instances/<id>/convert/ {note?}`, the `plan` scope) queues a `convert` run: the assigner's
+playground mode (`/jira-sdlc:jira-task-assigner`, its note's first line `mode=playground-to-issue`, the rest what the
+session was asked, context only; the plugin's `_shared/playground-to-issue.md`, JSW-121) in the playground's worktree.
+It holds the worktree as an issue's runs hold theirs (one at a time there, no Discard meanwhile), is refused on an
+instance as the assigner is (it creates a Jira issue), takes the assigner's seat's profile, and asks and asks
+permission as cards like any run. The plugin does the work: one issue for what the diff does, the branches renamed
+in place (`repos.sh to-issue`) and pushed, the PRs open, the issue in review. The run ends on its marker
+(`convert-markers`): `CONVERTED <KEY> <PR urls>` gives the run its `issue_key` and PRs, and its end moves the row
+(`convert.adopt`, before any read back): in one transaction, under the project's lock the instances sync takes, the
+`Instance` becomes the issue's (`kind` `issue`, `issue_key`, the branch its worktree reads now) and
+`instance.converted` is emitted. A sync before it sees the path held by the playground and makes no row; a sync after
+reads it as the issue's own row (matched by real path too), and one whose git read predates the rename keeps it while
+its worktree is there and git still reads it on `playground/<name>` (once git reads another branch that names no
+issue, it is gone as any issue row's); so no second row ever appears at the path. A run whose end the app missed is adopted by the
+next sync (`convert.pending`). `NOT CONVERTED: <reason>`, a failure, a stop or no marker leave the playground as it
+was, and its page says why (after a stop or a failure: Reply carries the same conversion on, since a new Convert
+would create a second Jira issue). Once converted, the playground's page opens the issue view (JSW-23): its stack, its runs
+(the convert run is the run that made the issue, beside the assigner's), its PRs; the reviewer and the landing take it
+unchanged. Wherever the app reads the run that made an issue, a convert run counts as its assigner run
+(`convert.MAKER_KINDS`): the review screen (its Description tab and approval), the timeline (a hub's or a station's
+convert run is the issue's plan), and the issue's stages, where it also stands for the executor's first run, since the
+work came first: approval skipped, the reviewer next, a review asking for changes making the executor's revision next.
+Its runs are acted on with `plan`, as the assigner's (`setup_views.RUN_SCOPE`): the lead answers its cards, cancels it
+and replies to it. A playground renamed from a terminal (the CLI conversion) stays a playground row here: Convert's run ends
+`NOT CONVERTED` on it (it isn't on `playground/<name>` any more).
 
 ## 8. Onboarding (replaces running `jst-install` by hand)
 
@@ -1046,6 +1114,9 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
    (JSW-14): an instance removed with its worktree, branch and home, gated on `repos.sh remove-check`.*
 6. **Flow board**: playgrounds and issues together, next actions from the
    plugin's scripts, Promote to issue (needs JST-330).
+   *Playgrounds built 2026-12-12 (JSW-122): New playground, its page, Start, Stop, Discard. Promote to issue built
+   2026-12-12 (JSW-123): the page's Convert to issue runs the assigner's playground mode (JST-330, JSW-121) in its
+   worktree, and on its marker the row becomes the issue's (§7). The board itself is still to come.*
 7. **Decisions**: permission cards, a "running now" strip, notifications.
 
 ## 12. Decisions
