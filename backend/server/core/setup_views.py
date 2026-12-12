@@ -19,6 +19,7 @@
 | ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}`` (an agent recording the user's own answer adds ``relayed: true``, JSW-55); decide a permission ``{allow, note?, scope?, rule?}`` (slice 4b; ``scope`` ``run`` / ``project``, JSW-38: never an agent's) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 | ``projects/<slug>/runs/<id>/stream/``, ``…/cancel/``, ``…/revise/``, ``…/asks/<ask>/answer/`` | as above | the same, for any run of the project: an executor's too (slice 6a) |
+| ``POST projects/<slug>/runs/<id>/relink/`` | staff, the lead (``plan``) | read a finished run's record from the world again (JSW-128, ``setup_runs.relink``): an assigner's issues from Jira (its backlog request moves on), an executor's or a reviewer's PRs from GitHub; 409 a live run, another kind, a world that couldn't be read |
 
 Reads are open like the rest of the API (the stack binds to 127.0.0.1); every write needs a staff
 session and its CSRF token, or an agent's token where ``core.actors`` lets one: a statuscheck (``sync``), a run's
@@ -385,6 +386,29 @@ class ProjectSetupActions:
         except RunRefused as exc:
             return _refused(exc)
         return Response(run_payload(resumed), status=201)
+
+    @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/relink",
+            authentication_classes=AUTH)
+    def run_relink(self, request, slug=None, run_id=None):
+        """``jsw run relink RUN`` (JSW-128): a finished run's record read from the world again (an assigner's issues
+        from Jira, then its backlog request moves on; an executor's or a reviewer's PRs from GitHub). Staff or the lead
+        (``plan``). 200: the run as ``GET runs/<id>/`` has it, with ``relinked`` (``{kind, was, now, request}``); 409 a
+        live run, another kind, or a world that couldn't be read."""
+        from .setup_runs import detail, relink
+
+        if (refused := signed_in(request) or object_body_response(request)) is not None:
+            return refused
+        run = self._run(run_id)
+        if run is None:
+            return Response({"error": f"no run {run_id} for this project"}, status=404)
+        if (refused := actor_allows(request, "plan")) is not None:
+            return refused
+        try:
+            relinked = relink(run, by=actor_name(request))
+        except RunRefused as exc:
+            return _refused(exc, 409)
+        run.refresh_from_db()
+        return Response({**detail(run), "relinked": relinked})
 
     # Any run of the project, a Setup step's or an executor's (slice 6a): the same handlers.
     @action(detail=True, methods=["get"], url_path=r"runs/(?P<run_id>[0-9]+)/stream")

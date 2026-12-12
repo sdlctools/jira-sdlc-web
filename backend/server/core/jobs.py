@@ -163,7 +163,8 @@ this run: its token is good for this job's verbs only, and only while this run r
 You are the job's manager, and you work notes-only: read and search ({where}), ask the user (AskUserQuestion), and \
 call `bash {jsw} …` as a plain command. You have no Write or Edit tool and no other shell command. Whatever you hand \
 the app (a plan, a brief, the report) goes on jsw's standard input, as a quoted here-document: the command's first \
-line ends with <<'EOF', the text follows, and the last line is EOF alone.
+line ends with <<'EOF', the text follows, and the last line is EOF alone. End the step's final message with one last \
+line alone: END OF JOB OUTPUT (the app tells the step's output from a later reply by it).
 
 """
 STEP_TEXT = {
@@ -203,7 +204,7 @@ the step's own instructions below.
 AGENT_PROMPT = """You are an agent of job {id} of the jira-sdlc web app (project {project}): node {node}, {title}.
 You work in {where}. {may} Start no sub-agents: you are one node of the job's plan. \
 Do what your brief asks and nothing else, then end with your output as your final message, which the job's manager \
-reads.
+reads, and after it one last line alone: END OF JOB OUTPUT (the app tells your output from a later reply by it).
 
 Your brief:
 
