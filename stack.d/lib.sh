@@ -13,7 +13,7 @@ bad() { printf "${C_BAD}%s${C_0}" "$*"; }
 log() { printf '%s\n' "$*" >&2; }
 refuse() { log "refused: $*"; exit 2; }
 
-# step NAME COMMAND...: run one named step of a verb. The markers (stack contract 1) say which
+# step NAME COMMAND...: run one named step of a verb. The markers (stack contract 2) say which
 # step failed: "::step::NAME" before it, "::step-failed::NAME (exit CODE)" if it fails, and the
 # verb then ends with the step's exit code. The command runs in a subshell with `set -e`, so
 # any failing line inside it fails the step; a step can't set variables for the next one.
@@ -44,6 +44,49 @@ read_conf() {
       || refuse "$file line $n is not a plain KEY=value: $line"
     printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
   done <"$file"
+}
+
+# --- the instance ranges (stack contract 2) ---------------------------------------------------------
+# ISSUE_RANGE, PLAYGROUND_RANGE and JOB_RANGE are <first>-<last>: integers 1-1000, not overlapping; the highest N's
+# ports fit the block (N * PORTS_PER_INSTANCE <= PORT_COUNT) and, with SUBNET, it is 254 at most (<a.b>.N.0/24).
+
+RANGE_KEYS="ISSUE_RANGE PLAYGROUND_RANGE JOB_RANGE"
+
+# check_ranges: refuse (exit 2) a resources.conf whose ranges are missing, malformed, overlapping or don't fit.
+check_ranges() {
+  local k v lo hi top=0 seen=""
+  for k in $RANGE_KEYS; do
+    v=${!k:-}
+    [[ $v =~ ^([1-9][0-9]{0,3})-([1-9][0-9]{0,3})$ ]] && lo=${BASH_REMATCH[1]} hi=${BASH_REMATCH[2]} \
+      && [ "$lo" -le "$hi" ] && [ "$hi" -le 1000 ] \
+      || refuse "$k in stack.d/resources.conf must be <first>-<last>, integers 1-1000 (got '$v')"
+    local other olo ohi
+    for other in $seen; do
+      olo=${other#*:} ohi=${olo#*-} olo=${olo%-*}
+      [ "$hi" -lt "$olo" ] || [ "$lo" -gt "$ohi" ] \
+        || refuse "$k ($v) overlaps ${other%%:*} ($olo-$ohi) in stack.d/resources.conf: make the ranges disjoint"
+    done
+    seen="$seen $k:$lo-$hi"
+    [ "$hi" -le "$top" ] || top=$hi
+  done
+  if [ -n "${PORT_BASE:-}" ]; then
+    [[ ${PORT_COUNT:-} =~ ^[0-9]+$ && ${PORTS_PER_INSTANCE:-} =~ ^[0-9]+$ ]] \
+      || refuse "PORT_COUNT and PORTS_PER_INSTANCE must be set with PORT_BASE in stack.d/resources.conf"
+    [ $((top * PORTS_PER_INSTANCE)) -le "$PORT_COUNT" ] \
+      || refuse "the highest instance, $top, needs $((top * PORTS_PER_INSTANCE)) ports but PORT_COUNT is $PORT_COUNT: lower the ranges or raise PORT_COUNT"
+  fi
+  [ -z "${SUBNET:-}" ] || [ "$top" -le 254 ] \
+    || refuse "with SUBNET, an instance gets <a.b>.N.0/24, so the highest N is 254 (the ranges reach $top): lower them"
+}
+
+# in_ranges N: N is in one of the ranges (check_ranges first).
+in_ranges() {
+  local k v
+  for k in $RANGE_KEYS; do
+    v=${!k}
+    [ "$1" -ge "${v%-*}" ] && [ "$1" -le "${v#*-}" ] && return 0
+  done
+  return 1
 }
 
 # a directory that exists and is not a symlink

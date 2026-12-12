@@ -175,9 +175,10 @@ A new skill. **It starts only from a confirmed document.** When `.jst/STACK.md` 
 them and stops. Otherwise it reads the document and the pattern page that matches, then
 writes:
 
-- `./stack` with the marker on line 2, exactly as now:
-  `# controlfreak-stack-contract: 1`. We keep CF's contract number and marker
-  unchanged, so a project's stack serves both tools. Its verbs are `start`, `stop`,
+- `./stack` with the marker on line 2: `# controlfreak-stack-contract: 2` (item 410: the
+  contract is the plugin's own now, `skills/_shared/stack/contract.md`; version 2 added the
+  main checkout's `clone`, `discard` and `update` and the instance ranges per kind, and an
+  older stack is regenerated with `jst-stack`). Its verbs are `start`, `stop`,
   `teardown`, `status` and `bootstrap`, each taking `[--instance N]`.
   - `start` waits until everything answers and ends with `{"urls": {…}}` on the last
     stdout line.

@@ -20,7 +20,7 @@ from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fix
 
 # The instance-ops tests' contract-shaped stack, marked as following the stack contract (its second line, as the
 # plugin's statuscheck and repos.sh playground read it): only then does the playground claim an instance.
-MARKED = STACK.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n# controlfreak-stack-contract: 1\n", 1)
+MARKED = STACK.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n# controlfreak-stack-contract: 2\n", 1)
 
 
 @pytest.fixture

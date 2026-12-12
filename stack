@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# controlfreak-stack-contract: 1
+# controlfreak-stack-contract: 2
 # stack: jira-sdlc-web's stack, in the main checkout (127.0.0.1 at 8590/8690/8790) or as instance
 # N (i<N>.localhost at its own three ports from the PORT_BASE block, its Postgres on its own
 # network). Copied from controlfreak@ada8bed: stack, then owned here.
@@ -13,10 +13,14 @@
 #   ./stack stop      [--instance N]   stop the services (an instance: also its Postgres, data
 #                                      kept); --infra: the main checkout's Postgres too
 #   ./stack teardown  --instance N     remove instance N: its Postgres and data, its network, its
-#                                      files (logs kept); refuses while a service still runs
-#   ./stack bootstrap [--instance N]   prepare a checkout: the env file (an instance: also its own
-#                                      venv, the frontend's node_modules and the transcript copies
-#                                      from the main checkout)
+#                                      files (logs kept), its owner file last (N is free again);
+#                                      refuses while a service still runs (exit 3), and while N is
+#                                      another existing checkout's (exit 2)
+#   ./stack bootstrap [--instance N]   prepare a checkout: the env file (an instance: first N
+#                                      recorded as this checkout's, its home's owner file, exit 3
+#                                      when N is another checkout's; then its own venv, the
+#                                      frontend's node_modules and the transcript copies from the
+#                                      main checkout)
 #   ./stack restart <api|dagster|frontend|all> [--force] [--instance N]
 #                                      restart dagster (and all) is refused while a restart would kill
 #                                      work (JSW-97, pipeline/busy.py): any Dagster run from the queue
@@ -37,8 +41,10 @@
 # machine's own (or is loopback or a wildcard); status says whether it is on, and where. The
 # firewall rule that limits the port to the hub is the user's: docs/stations.md.
 #
-# An instance's addresses (JSW-30, stack.d/README.md): its services bind 127.0.0.1 at
-# PORT_BASE + (N - INSTANCE_MIN) * PORTS_PER_INSTANCE + 0 (api), 1 (dagster), 2 (frontend), and
+# An instance's number N is in one of stack.d/resources.conf's ranges (ISSUE_RANGE, PLAYGROUND_RANGE,
+# JOB_RANGE: stack contract 2, item 410); a file whose ranges overlap, or whose highest N doesn't fit
+# the port block or the subnet (254 at most), is refused before anything. Its addresses (JSW-30,
+# stack.d/README.md): its services bind 127.0.0.1 at PORT_BASE + (N - 1) * PORTS_PER_INSTANCE + 0 (api), 1 (dagster), 2 (frontend), and
 # are named i<N>.localhost, which browsers (and curl) resolve to loopback. Django accepts only that
 # name (JSW_ALLOWED_HOSTS), so the session cookie is host-only on it: one instance's sign-in is not
 # another's, nor the main checkout's (127.0.0.1). The env file's address keys are rewritten at
@@ -47,14 +53,15 @@
 #
 # The values: stack.d/resources.conf. The helpers (named steps, services by PID file, ports):
 # stack.d/lib.sh. An instance's Postgres: stack.d/compose.instance.yml. The contract
-# (stack contract 1) is ControlFreak's: plugins/controlfreak/skills/space-init/instances/stack-contract.md.
+# (stack contract 2) is the jira-sdlc plugin's: skills/_shared/stack/contract.md.
 #
 # Each service runs detached in its own process group, with a PID file and a log (the main
 # checkout: logs/stack/; an instance: its home's run/ and logs/), so stop reaches every child.
 # A process started by hand in the main checkout is recognised by its port and left alone.
 #
-# An instance's home (env file, PID files, logs, Dagster home) is JSW_INSTANCE_HOME, else
-# ~/.local/state/jsw/i<N>. Its venv is its own (venv/, made with uv). Its node_modules, its
+# An instance's home (env file, PID files, logs, Dagster home, its owner file) is JSW_INSTANCE_HOME,
+# else ~/.local/state/jsw/i<N>. Its owner file names the checkout whose instance it is (the
+# workspace's worktree when this member runs inside one): the one record that N is in use. Its venv is its own (venv/, made with uv). Its node_modules, its
 # transcript copies (hard links), the UI-check user and, at its first start, its database (a
 # copy of the main jsw, its live work marked failed) come from the main checkout:
 # JSW_MAIN_CHECKOUT, else the repository's main worktree (found from git, inside the workspace
@@ -114,8 +121,9 @@ main_worktree() {
 
 use_instance() {
   local n=$1 octets first
-  [[ $n =~ ^[1-9][0-9]{0,3}$ ]] && [ "$n" -ge "$INSTANCE_MIN" ] && [ "$n" -le "$INSTANCE_MAX" ] \
-    || refuse "--instance must be an integer $INSTANCE_MIN-$INSTANCE_MAX (got '$n')"
+  check_ranges
+  [[ $n =~ ^[1-9][0-9]{0,3}$ ]] && in_ranges "$n" \
+    || refuse "--instance must be an integer in ISSUE_RANGE $ISSUE_RANGE, PLAYGROUND_RANGE $PLAYGROUND_RANGE or JOB_RANGE $JOB_RANGE (got '$n')"
   [[ $SUBNET =~ ^([0-9]{1,3}\.[0-9]{1,3})\.0\.0/16$ ]] \
     || refuse "SUBNET in stack.d/resources.conf must be a /16 such as 10.229.0.0/16"
   octets=${BASH_REMATCH[1]}
@@ -124,7 +132,7 @@ use_instance() {
   MODE=instance N=$n LAN=""   # an instance never binds off loopback (JSW-45)
   # Postgres on the instance's network; the services on loopback, at its ports, named i<N>.localhost
   GATEWAY="$octets.$N.1" INSTANCE_SUBNET="$octets.$N.0/24" PG_IP="$octets.$N.20"
-  first=$((PORT_BASE + (N - INSTANCE_MIN) * PORTS_PER_INSTANCE))
+  first=$((PORT_BASE + (N - 1) * PORTS_PER_INSTANCE))
   BIND=127.0.0.1 HOST="i$N.localhost" API_PORT=$first DAGSTER_PORT=$((first + 1)) FRONTEND_PORT=$((first + 2))
   NAME="$NAME_PREFIX-i$N" NET="$NAME_PREFIX-net-i$N"
   umask 077
@@ -141,6 +149,31 @@ use_instance() {
   MAIN=${JSW_MAIN_CHECKOUT-$(main_worktree)}
   real_dir "$MAIN" || refuse "the main checkout is missing ('$MAIN'): set JSW_MAIN_CHECKOUT"
   PY="$ROOT/venv/bin/python" DAGSTER_BIN="$ROOT/venv/bin/dagster"
+}
+
+# This checkout, as the owner file names it: the workspace's worktree when this member runs inside one (the stack
+# contract's "checkout" is the one a caller runs ./stack from), else this repository's.
+this_checkout() {
+  local top
+  top=$(git -C "$ROOT" rev-parse --show-superproject-working-tree 2>/dev/null || true)
+  readlink -f "${top:-$ROOT}"
+}
+
+# own_instance: record N as this checkout's before anything else (stack contract 2): the owner file created
+# exclusively (set -C: of two checkouts racing for one N, one wins). One naming this checkout is its own N; one
+# naming another refuses (exit 3), touching nothing: held (that checkout exists) or an orphan (gone).
+own_instance() {
+  local me owner
+  me=$(this_checkout)
+  if ( set -C; printf '%s\n' "$me" >"$H/owner" ) 2>/dev/null; then return 0; fi
+  owner=$(head -1 "$H/owner" 2>/dev/null || true)
+  [ "$(readlink -f "$owner" 2>/dev/null || echo "$owner")" = "$me" ] && return 0
+  if [ -n "$owner" ] && [ -d "$owner" ]; then
+    log "refused: instance $N is held by $owner (its owner file, $H/owner): pick another N, or tear it down there"
+  else
+    log "refused: instance $N is an orphan of ${owner:-an unnamed checkout}, which is gone: ./stack teardown --instance $N from the main checkout removes it"
+  fi
+  exit 3
 }
 
 compose() {
@@ -565,6 +598,7 @@ remove_network() {
 
 remove_files() {
   rm -rf -- "$ENV_FILE" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
+  rm -f -- "$H/owner"   # last: N is free again
   log "  removed (logs kept in $LOGS)"
 }
 
@@ -591,6 +625,7 @@ bootstrap() {
   if [ "$MODE" = main ]; then
     step "Write backend/.env.local" write_main_env
   else
+    own_instance
     step "Make the venv" make_venv
     step "Write the instance's env file" write_instance_env
     step "Copy the frontend's node_modules" copy_node_modules
@@ -632,7 +667,12 @@ stop() {
 teardown() {
   [ "$MODE" = instance ] \
     || refuse "teardown removes an instance: ./stack teardown --instance N (the main checkout: ./stack stop --infra)"
-  local f p
+  local f p owner
+  # Another existing checkout's N is never torn down from here; an orphan's (its checkout gone) is, from anywhere.
+  owner=$(head -1 "$H/owner" 2>/dev/null || true)
+  if [ -n "$owner" ] && [ -d "$owner" ] && [ "$(readlink -f "$owner")" != "$(this_checkout)" ]; then
+    refuse "instance $N is $owner's (its owner file): tear it down there"
+  fi
   if [ -d "$RUN" ]; then
     for f in "$RUN"/*.pid; do
       [ -e "$f" ] || continue
