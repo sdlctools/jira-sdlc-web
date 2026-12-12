@@ -308,7 +308,11 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             raise RunRefused(reason)
     note = (note or "").strip()
     limit = REQUEST_MAX if kind == "assigner" else NOTE_MAX
-    if len(note) > limit:
+    added = 0  # the line the app adds (queue_assigner) is no part of the request's text_max
+    if kind == "assigner" and backlog_request is not None and note.startswith(
+            line := REQUEST_LINE.format(id=backlog_request.pk) + "\n"):
+        added = len(line)
+    if len(note) - added > limit:
         raise RunRefused(f"the {'request' if kind == 'assigner' else 'note'} is longer than {limit} characters")
     try:
         chosen, model, effort, team = profiles.resolve(
@@ -976,6 +980,9 @@ def _run_claimed(run: Run, token: str) -> dict:
     heads: dict = {}
     key = run.issue_key
     prs = prs_in(text)  # the PRs its report lists: a kind whose PRs GitHub has reads them there instead (JSW-128)
+    prs_unread = ""  # why GitHub couldn't give them: a done run's error (JSW-128)
+    # Its reads of GitHub (repos.sh next, the jsw/review records) beat the row while they wait: repos.sh next alone
+    # can take minutes, and a row that stops beating is lost after PROCESS_GONE_AFTER (review of run 680).
     if run.kind == "convert":
         # The playground mode's last line (JSW-123): CONVERTED <KEY> <PR urls> (members first, the root's last), or
         # NOT CONVERTED: <reason>. Its key is the run's issue from here on; after_run moves the playground's row.
@@ -988,13 +995,13 @@ def _run_claimed(run: Run, token: str) -> dict:
     elif run.kind == "executor" and is_resolver(run):
         # Resolve mode (JSW-33): its last line is its marker, CONFLICT RESOLVED … / CONFLICT NOT RESOLVED: <reason>.
         marker, outcome = resolver_marker(text)
-        ending()
-        prs, pr_url = read_prs(run)  # its issue's PRs on GitHub, never its report's links (JSW-128)
+        with worker_proc.beating(ending):
+            prs, pr_url, prs_unread = read_prs(run)  # its issue's PRs on GitHub, never its report's links (JSW-128)
     elif run.kind == "executor":
         # No marker: its issue's PRs are GitHub's, by its branch in each repo (JSW-128), never its report's links.
         marker, outcome = "", ""
-        ending()
-        prs, pr_url = read_prs(run)
+        with worker_proc.beating(ending):
+            prs, pr_url, prs_unread = read_prs(run)
         heads = reviewed_heads(run)  # what it pushed: QA's "QA: none" is for this code (JSW-51)
     elif run.kind == "qa":
         # Its last line is its marker (JSW-51): QA PASSED n/n, QA FAILED …, QA INCOMPLETE …, QA NOT NEEDED: ….
@@ -1010,9 +1017,9 @@ def _run_claimed(run: Run, token: str) -> dict:
         # read from GitHub, never its text; an approval covers the heads that carry it.
         from . import records
 
-        ending()
-        prs, pr_url = read_prs(run)  # the PRs it reviewed: GitHub's, by the issue's branch (JSW-128)
-        outcome, marker, heads = records.review_outcome(run, reviewed_heads(run))
+        with worker_proc.beating(ending):
+            prs, pr_url, prs_unread = read_prs(run)  # the PRs it reviewed: GitHub's, by the issue's branch (JSW-128)
+            outcome, marker, heads = records.review_outcome(run, reviewed_heads(run))
     elif run.kind == "handover":
         # Its final message is the brief (JSW-56): stored on its lead after the row is saved, unless it is over the
         # brief's budget (JSW-59): then it isn't stored, never clipped, and its outcome says so.
@@ -1065,6 +1072,8 @@ def _run_claimed(run: Run, token: str) -> dict:
             run.error = f"stopped on the usage limit ({limit['window'] or 'unknown window'}), resets {resets}"
         elif exit_code == 0 and final is not None and not final.get("is_error"):
             run.status = "done"
+            if prs_unread:  # said on the run, never a silent "no PR": jsw run relink reads them again
+                run.error = prs_unread
         else:
             run.status = "failed"
             said = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
@@ -1202,34 +1211,57 @@ class LinkError(RuntimeError):
 PR_KINDS = ("executor", "reviewer")
 
 
+# repos.sh next's exits that are a complete read (contract: repos-next): 0, 3 blocked, 5 stopped. 4 is unknown (Jira or
+# GitHub couldn't answer completely), 1 a refusal.
+COMPLETE_EXITS = (0, 3, 5)
+
+
 def world_prs(run: Run) -> list[dict]:
     """An executor's or a reviewer's PRs, from GitHub (JSW-128): each repo's PR by the issue's branch, members
     included, as the story machine reads them (``repos.sh next``: the open one, else the newest merged, else the
     newest closed), the members' first and the root's last, ``[{url, slug, number}]``. Never the links in its report:
     one without URLs ("web PR #67", run 262) lost them, and a PR quoted under "Found outside this issue" became the
-    run's. Raises ``LinkError`` when the machine couldn't read them."""
-    from .machine import read_next
+    run's.
+
+    A read only (``machine.repos`` and ``parse_next``): never ``machine.read_next``, which stores the answer and runs
+    its follow-ups, so a conflict first seen here, while the run is still running, would refuse the grant's resolver
+    and never retry (review of run 680). Raises ``LinkError`` unless the read is complete: a refusal, no answer, exit 4
+    or ``state=unknown``, or any repo row in ``error`` (its PR unknown, never "no PR")."""
+    from . import machine
 
     if not run.issue_key:
         return []
-    row = read_next(run.project, run.issue_key, by=f"run {run.pk}")
-    if row.error:
-        raise LinkError(f"repos.sh next {run.issue_key}: {row.error}")
-    repos = (row.answer or {}).get("repos") or []
-    ordered = [r for r in repos if r.get("repo") != "."] + [r for r in repos if r.get("repo") == "."]
+    code, out, err = machine.repos(run.project, "next", run.issue_key)
+    answer = machine.parse_next(out)
+    if answer["error"]:
+        why = answer["error"]
+    elif answer["key"] != run.issue_key:
+        why = f"no answer: {machine.said(code, out, err)}"
+    elif code not in COMPLETE_EXITS or answer["state"] == "unknown":
+        why = f"unknown (exit {code}): {answer['reason'] or machine.said(code, out, err)}"
+    else:
+        unread = [r["repo"] for r in answer["repos"] if r.get("state") == "error"]
+        why = f"{', '.join(unread)} couldn't be read" if unread else ""
+    if why:
+        raise LinkError(f"repos.sh next {run.issue_key}: {why}")
+    rows = answer["repos"]
+    ordered = [r for r in rows if r.get("repo") != "."] + [r for r in rows if r.get("repo") == "."]
     return [{"url": f"https://github.com/{r['slug']}/pull/{r['pr']}", "slug": r["slug"], "number": r["pr"]}
             for r in ordered if isinstance(r.get("pr"), int) and r.get("slug") not in (None, "", "-")]
 
 
-def read_prs(run: Run) -> tuple[list[dict], str]:
-    """``(prs, pr_url)`` at a run's end: ``world_prs``, its last (the root's when it has one) the ``pr_url``. GitHub
-    unreadable: none, logged; ``jsw run relink`` reads them again."""
+PRS_UNREAD = "its PRs couldn't be read from GitHub"
+
+
+def read_prs(run: Run) -> tuple[list[dict], str, str]:
+    """``(prs, pr_url, unread)`` at a run's end: ``world_prs``, its last (the root's when it has one) the ``pr_url``.
+    GitHub unreadable: none, and ``unread`` says why (a done run's error, until ``jsw run relink`` reads them)."""
     try:
         prs = world_prs(run)
-    except Exception:  # noqa: BLE001 - the run's end goes on: relink catches up
-        log.exception("run %s: its PRs couldn't be read from GitHub", run.pk)
-        return [], ""
-    return prs, prs[-1]["url"] if prs else ""
+    except Exception as exc:  # noqa: BLE001 - the run's end goes on: relink catches up
+        log.warning("run %s: %s: %s", run.pk, PRS_UNREAD, exc)
+        return [], "", f"{PRS_UNREAD}: {exc}"[:2000]
+    return prs, prs[-1]["url"] if prs else "", ""
 
 
 def relink(run: Run, *, by: str) -> dict:
@@ -1237,7 +1269,9 @@ def relink(run: Run, *, by: str) -> dict:
     it (a report worded otherwise, before JSW-128; GitHub or Jira down at its end). An assigner's issues from Jira
     (``keep_made``, forced), then the backlog request it plans moves on (``backlog.run_ended``); an executor's
     (resolve mode's too) or a reviewer's PRs from GitHub (``world_prs``). ``run.relinked`` records what was and what
-    is. Refused (``RunRefused``): a live run, another kind, a world that couldn't be read. ``{kind, was, now, request}``:
+    is. Refused (``RunRefused``): a live run, another kind, a world that couldn't be read completely (``world_prs``'s
+    unknown read too), and Jira reading no issue for an assigner run that kept some (never erased). A PR read clears
+    the run's ``PRS_UNREAD`` error, its end's. ``{kind, was, now, request}``:
     ``request`` the backlog request's id and status after it, or null."""
     if run.status in LIVE or run.finished is None:
         raise RunRefused(f"run {run.pk} is {run.status}: relink reads a finished run")
@@ -1250,6 +1284,9 @@ def relink(run: Run, *, by: str) -> dict:
         except Exception as exc:  # noqa: BLE001 - the caller's answer
             raise RunRefused(f"run {run.pk}: {UNREAD}: {exc}") from None
         was = list(run.issue_keys)
+        if was and not found:  # Jira's nothing (its account changed since?) never erases what the run kept
+            raise RunRefused(f"run {run.pk}: Jira reads no issue its account created in its window, and it keeps "
+                             f"{', '.join(was)}: kept as it is")
         now = keep_made(run, force=True, found=found) or []
         from .backlog import request_of, run_ended
 
@@ -1263,7 +1300,9 @@ def relink(run: Run, *, by: str) -> dict:
             raise RunRefused(f"run {run.pk}'s PRs couldn't be read from GitHub: {exc}") from None
         was, now = [p["url"] for p in run.prs or []], [p["url"] for p in prs]
         run.prs, run.pr_url = prs, prs[-1]["url"] if prs else ""
-        Run.objects.filter(pk=run.pk).update(prs=run.prs, pr_url=run.pr_url)
+        if run.error.startswith(PRS_UNREAD):  # its end couldn't read them: now read
+            run.error = ""
+        Run.objects.filter(pk=run.pk).update(prs=run.prs, pr_url=run.pr_url, error=run.error)
     else:
         raise RunRefused(f"run {run.pk} is a {run.get_kind_display()} run: relink reads an assigner's issues or an "
                          "executor's or a reviewer's PRs")
