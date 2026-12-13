@@ -27,6 +27,11 @@
 # start and bootstrap take the lowest free N of --kind's range (ISSUE_RANGE, JOB_RANGE) and record it; stop and
 # teardown have nothing to do (exit 0), status prints "instance: none" (exit 1). Never in the main checkout, never
 # with STACK_INSTANCE_HOME set (a caller that sets the home names its N). There are no claim or release verbs.
+# The main checkout runs no instance: --instance there is refused (exit 2), before anything is made, except stop and
+# teardown of an orphan's N (its checkout gone: a discard of a playground whose folder was deleted ends there), never
+# another existing checkout's. bootstrap and start begin with "Check the host" (git, Docker and Compose, curl, ss,
+# setsid; an instance also uv, Python, Node and Yarn and the main checkout's node_modules): NOT DONE lines, exit 1.
+# clone, discard and update check resources.conf's ranges first, as every instance verb does.
 #   ./stack restart <api|dagster|frontend|all> [--force] [--instance N]
 #                                      restart dagster (and all) is refused while a restart would kill
 #                                      work (JSW-97, pipeline/busy.py): any Dagster run from the queue
@@ -639,11 +644,51 @@ check_name() {
 
 # --- the verbs --------------------------------------------------------------------------------------
 
+# Check the host (the first step of bootstrap and start, read only): every prerequisite of the stack plugin's host.md
+# this stack needs, each missing one a "NOT DONE: <what>: <recipe>" line. An instance also needs what it copies or
+# makes from the main checkout's tools (uv, Python, Node and Yarn, the main checkout's node_modules).
+need() { # need <what> <recipe> <command…>: record what's missing
+  local what=$1 recipe=$2
+  shift 2
+  "$@" >/dev/null 2>&1 || MISSING+=("NOT DONE: $what: $recipe")
+}
+check_host() {
+  MISSING=()
+  need "git" "sudo apt-get install -y git" git --version
+  need "Docker Engine, usable without sudo" "install Docker Engine (docs.docker.com), then sudo usermod -aG docker \"\$USER\" and log in again" \
+    docker info --format '{{.ServerVersion}}'
+  need "Docker Compose v2" "install the docker-compose-plugin package" docker compose version
+  need "curl" "sudo apt-get install -y curl" curl --version
+  need "ss (iproute2)" "sudo apt-get install -y iproute2" ss -V
+  need "setsid (util-linux)" "sudo apt-get install -y util-linux" command -v setsid
+  if [ "$MODE" = instance ]; then
+    need "uv at $UV (JSW_UV)" "curl -LsSf https://astral.sh/uv/install.sh | sh" "$UV" --version
+    need "Python $PYTHON_VERSION through uv" "$UV python install $PYTHON_VERSION" "$UV" python find "$PYTHON_VERSION"
+    need "Node and Yarn in $NODE_BIN (JSW_NODE_BIN)" "fnm install and fnm default the Node version, then npm install -g yarn@1.22.22" \
+      test -x "$NODE_BIN/node" -a -x "$NODE_BIN/yarn"
+    need "the main checkout's frontend/node_modules ($MAIN/frontend)" "cd $MAIN/frontend && yarn" \
+      test -d "$MAIN/frontend/node_modules"
+  fi
+  if [ ${#MISSING[@]} -gt 0 ]; then printf '%s\n' "${MISSING[@]}" >&2; return 1; fi
+  log "  ok"
+}
+
+# refuse_others: another existing checkout's N is never stopped or torn down from here; an orphan's (its checkout
+# gone) is, from anywhere, the main checkout too (a discard of a playground whose folder is gone ends there).
+refuse_others() {
+  local owner
+  owner=$(head -1 "$H/owner" 2>/dev/null || true)
+  if [ -n "$owner" ] && [ -d "$owner" ] && [ "$(readlink -f "$owner")" != "$(this_checkout)" ]; then
+    refuse "instance $N is $owner's (its owner file): tear it down there"
+  fi
+}
+
 bootstrap() {
+  [ "$MODE" = main ] || own_instance   # N recorded first, before anything is touched (stack contract 3)
+  step "Check the host" check_host
   if [ "$MODE" = main ]; then
     step "Write backend/.env.local" write_main_env
   else
-    own_instance
     step "Make the venv" make_venv
     step "Write the instance's env file" write_instance_env
     step "Copy the frontend's node_modules" copy_node_modules
@@ -674,6 +719,7 @@ start() {
 
 stop() {
   local infra=$1 s
+  [ -z "${IN_MAIN:-}" ] || refuse_others   # the main checkout stops an orphan's N, never another existing checkout's
   for s in frontend dagster api-lan api; do stop_service "$s"; done
   if [ "$MODE" = instance ]; then
     step "Stop Postgres (data kept)" compose stop
@@ -685,12 +731,8 @@ stop() {
 teardown() {
   [ "$MODE" = instance ] \
     || refuse "teardown removes an instance: ./stack teardown --instance N (the main checkout: ./stack stop --infra)"
-  local f p owner
-  # Another existing checkout's N is never torn down from here; an orphan's (its checkout gone) is, from anywhere.
-  owner=$(head -1 "$H/owner" 2>/dev/null || true)
-  if [ -n "$owner" ] && [ -d "$owner" ] && [ "$(readlink -f "$owner")" != "$(this_checkout)" ]; then
-    refuse "instance $N is $owner's (its owner file): tear it down there"
-  fi
+  local f p
+  refuse_others
   if [ -d "$RUN" ]; then
     for f in "$RUN"/*.pid; do
       [ -e "$f" ] || continue
@@ -856,9 +898,12 @@ update_migrate() {
 }
 update_running() { alive "$1"; }
 update_busy() {
+  local said rc=0
   [ "$1" = dagster ] || { echo idle; return 0; }
   load_env
-  dagster_busy
+  said=$(dagster_busy) || rc=$?
+  said=${said#busy: }; echo "${said#unknown: }"   # what runs, as the contract's busy line names it
+  return $rc
 }
 update_restart() { ( restart "$1" ) >/dev/null; }
 
@@ -883,6 +928,7 @@ main() {
     status | start | stop | teardown | bootstrap | restart | logs) ;;
     clone | discard | update)
       INSTANCE=$instance   # stack.d/main.sh refuses these with --instance
+      check_ranges         # a bad resources.conf is refused before anything is touched (stack contract 3)
       use_main
       # shellcheck source=stack.d/main.sh
       . "$ROOT/stack.d/main.sh"
@@ -907,7 +953,20 @@ main() {
       esac
     fi
   fi
-  if [ -n "$has_instance" ]; then use_instance "$instance"; else use_main; fi
+  IN_MAIN=""
+  if [ -n "$has_instance" ]; then
+    # The main checkout runs no instance: it only stops and tears down an orphan's N (its checkout gone), never another
+    # existing checkout's (refuse_others, in stop and teardown). Refused before the instance's home is made.
+    if [ "$(readlink -f "${STACK_MAIN_CHECKOUT:-$(main_worktree)}")" = "$ROOT" ]; then
+      case $verb in
+        stop | teardown) IN_MAIN=1 ;;
+        *) refuse "this is the main checkout: an instance runs from another checkout (stop and teardown of an orphan's N excepted)" ;;
+      esac
+    fi
+    use_instance "$instance"
+  else
+    use_main
+  fi
   case $verb in
     status) status ;;
     start) start ;;
