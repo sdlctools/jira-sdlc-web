@@ -6,15 +6,17 @@ the plugin and the project's own stack, never decided here:
 | fact | from |
 | -- | -- |
 | the issue key | the worktree's branch (``feature/<KEY>-…``), else its directory name |
-| ``n``, ``owner`` | the first line of ``./stack status --instance auto`` in the worktree (stack contract 3, JSW-133: ``instance: N (owner: <path>)``, or ``instance: none``): the N ``./stack`` handed the worktree (the executor's or a start's ``--instance auto``), none before that; never the key's hash, which two keys can share (JSW-31) |
+| ``n``, ``owner`` | the owner files under ``~/.local/state/<NAME_PREFIX>/`` (``held_by``, stack contract 3, JSW-133): the N whose ``owner`` names the worktree, the one ``./stack`` handed it (the executor's or a start's ``--instance auto``), none before that; never the key's hash, which two keys can share (JSW-31) |
 | ``home`` | the contract's home of N, ``~/.local/state/<NAME_PREFIX>/i<N>`` (``resources.conf``'s prefix) |
-| stale numbers | the owner files under ``~/.local/state/<NAME_PREFIX>/``, read here: one naming a checkout that no longer exists |
-| ``state`` | the exit code of that ``./stack status`` (0 only when every service answers, 2 refused), then whether the instance home holds more than logs |
+| stale numbers | the same owner files: one naming a checkout that no longer exists |
+| ``state`` | the exit code of ``./stack status --instance N`` in the worktree (0 only when every service answers, 2 refused), then whether the instance home holds more than logs; never run for a worktree that holds no N |
 
 There is no registry and no claim verb: N's home's ``owner`` file is ./stack's one record of it (the stack plugin's
-``skills/_shared/contract.md``, *Instance numbers*). A worktree whose ``./stack`` isn't under the contract 3 (its branch
-predates the stack, or an older one) is ``no_stack``; one holding no N is ``absent`` ("no instance yet"); one holding
-two is an ``error`` (``./stack`` refuses ``auto``) until a human tears one down.
+``skills/_shared/contract.md``, *Instance numbers*), read first, so a held N stays on its row whatever ``status`` does
+(hangs, refuses, or the worktree's ``./stack`` predates the contract 3: its status still says the state, as every
+contract's does). A worktree holding no N is ``absent`` ("no instance yet"), or ``no_stack`` without a contract-3
+``./stack`` (its branch predates the stack, or an older one: a start is refused); one holding two is an ``error``
+(``./stack`` refuses ``auto``) until a human tears one down.
 
 **What runs, and with what.** ``./stack status`` is the project's own code: it gets an environment
 built from an allow-list (``stack_env``), never the Dagster process's (its database credentials,
@@ -248,27 +250,40 @@ def home_in_use(home: str) -> bool:
 
 
 def read_instance(project: Project, path: str, branch: str, key: str) -> Seen:
+    """The worktree's instance. N, its owner and its home come from the owner files (``held_by``), whatever the
+    worktree's ``./stack`` is; ``./stack status --instance N`` only says its state (every contract has that verb and
+    its exit codes). So a held N is never dropped: not when the worktree's ``./stack`` is older than the contract 3
+    (its Stop and Teardown still run it, and a wipe tears N down or refuses), nor when status hangs or refuses.
+    A worktree that holds no N runs nothing: "no instance yet", or ``no_stack`` without a contract-3 ``./stack``."""
     seen = Seen(worktree_path=path, branch=branch, issue_key=key)
-    if not contract_stack(path):
+    conf = resources_conf(path, project.repo_path)
+    held = held_by(conf, path)
+    if not held:
+        seen.state = "absent" if contract_stack(path) else "no_stack"  # no instance yet: a start takes one
+        return seen
+    if len(held) > 1:
+        seen.state = "error"  # ./stack refuses --instance auto then: a human tears all but one down
+        seen.status_text = (f"this worktree holds {len(held)} instances (N={', '.join(map(str, held))}): tear down all "
+                            f"but one from the main checkout (./stack teardown --instance N)")
+        return seen
+    seen.n = held[0]
+    seen.owner, _ = owner_of(conf, seen.n)
+    seen.home = home_of(conf, seen.n)
+    if not has_stack(path):
         seen.state = "no_stack"
         return seen
-    code, out, err = _run([str(Path(path) / "stack"), "status", "--instance", "auto"], path, STATUS_TIMEOUT_S)
+    code, out, err = _run([str(Path(path) / "stack"), "status", "--instance", str(seen.n)], path, STATUS_TIMEOUT_S)
     seen.status_exit = code
     seen.status_text = _clean("\n".join(part for part in (out.strip(), err.strip()) if part))
+    first = parse_status_instance(out) if code is not None and contract_stack(path) else {"instance": None}
     if code is None:
         seen.state = "error"
         seen.status_text = _clean(f"./stack status timed out after {STATUS_TIMEOUT_S} s\n{seen.status_text}")
-        return seen
-    first = parse_status_instance(out)
-    if first["instance"] == "none":
-        seen.state = "absent"  # no instance yet: a start takes one
-        return seen
-    if not isinstance(first["instance"], int):
-        seen.state = "error"  # refused (several Ns held, a bad conf), or a first line that isn't the contract's
-        return seen
-    seen.n, seen.owner = first["instance"], first["owner"]
-    seen.home = home_of(resources_conf(path, project.repo_path), seen.n)
-    if code == 0:
+    elif isinstance(first["instance"], int) and first["instance"] != seen.n:
+        seen.state = "error"  # the stack reads another N than the owner file: shown, never acted on
+        seen.status_text = _clean(f"./stack status names N={first['instance']}, the owner file N={seen.n}\n"
+                                  f"{seen.status_text}")
+    elif code == 0:
         seen.state = "running"
     elif code == 2:
         seen.state = "error"

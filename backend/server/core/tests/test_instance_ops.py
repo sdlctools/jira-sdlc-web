@@ -377,6 +377,45 @@ def test_a_wipe_of_a_worktree_with_no_claim_removes_it_without_a_teardown(projec
     assert not os.path.exists(one.worktree_path) and "teardown" not in open(op.log_path).read()
 
 
+@pytest.mark.django_db
+def test_an_instance_under_an_older_stack_is_stopped_from_the_app_and_never_wiped_while_it_runs(
+        project, home, tmp_path, settings):  # noqa: F811
+    # JSW-133 review, finding 1: a worktree whose ./stack predates the contract 3 (JSW-131's, JSW-132's on the hub)
+    # keeps the N it holds: the wipe is refused while it runs, Stop runs its ./stack, and the wipe then tears it down.
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    one, _ = _with_origin(project, tmp_path)
+    assert _do(one, "start").status == "done"
+    n, wt = one.n, one.worktree_path
+    older = STACK.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n# stack-contract: 2\n")
+    Path(wt, "stack").write_text(older)
+    _git(wt, *GIT, "commit", "-q", "-am", "an older stack")
+    _git(wt, "push", "-q", "origin", one.branch)
+    sync_project_instances(project)
+    one.refresh_from_db()
+    assert (one.n, one.state, one.owner) == (n, "running", os.path.realpath(wt))
+    assert refusal(one, "wipe") == "stop it first: a wipe tears the instance down"
+    assert refusal(one, "start").startswith("this worktree's ./stack isn't under the stack contract 3")
+    stop = _do(one, "stop")
+    assert (stop.status, one.n, one.state) == ("done", n, "stopped"), stop.error
+    wipe = _do(one, "wipe")
+    assert wipe.status == "done", wipe.error
+    assert f"./stack teardown --instance {n}" in open(wipe.log_path).read() and not os.path.exists(wt)
+
+
+@pytest.mark.django_db
+def test_a_wipe_refuses_while_the_worktree_holds_an_n_its_row_doesnt_name(project, home, tmp_path, settings):  # noqa: F811
+    # A row read before its worktree took N (or one holding several) is never wiped under the instance.
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    one, _ = _with_origin(project, tmp_path)
+    assert _do(one, "start").status == "done" and _do(one, "stop").status == "done"
+    n, instance_home = one.n, one.home
+    Instance.objects.filter(pk=one.pk).update(n=None, home="")
+    one.refresh_from_db()
+    op = _do(one, "wipe")
+    assert op.status == "failed" and op.error.startswith(f"the worktree holds N={n}, which this row doesn't name")
+    assert os.path.isdir(one.worktree_path) and os.path.isdir(f"{instance_home}/run") and owner(home, n)
+
+
 @pytest.mark.django_db(transaction=True)
 def test_a_home_removal_that_outlasts_the_liveness_bound_still_ends_the_wipe_done(
         project, home, tmp_path, settings, monkeypatch):  # noqa: F811

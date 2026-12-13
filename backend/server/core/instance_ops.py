@@ -809,6 +809,11 @@ def wipe(op: InstanceOp) -> dict:
                             or ("timed out" if code is None else f"exit {code}"))
                     raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
                 own = n  # the N this wipe tears down: the worktree's own only (JSW-31)
+                # An N the worktree holds that the row doesn't name (a read that predates it, several held): never
+                # removed under it. The owner files are ./stack's record; the row learns N at the next read.
+                if n is None and (holds := held_by(resources_conf(wt, main), wt)):
+                    raise OpError(f"the worktree holds N={', '.join(map(str, holds))}, which this row doesn't name: "
+                                  f"refresh the instances, then stop and tear it down; nothing was removed")
                 if n is not None and (reason := claim_refusal(instance, wt, resources_conf(wt, main), n)):
                     if "isn't held" not in reason:  # another checkout's N: never torn down from here
                         raise OpError(f"{reason} (wipe)")

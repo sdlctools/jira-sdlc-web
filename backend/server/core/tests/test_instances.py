@@ -167,9 +167,54 @@ def test_a_worktree_with_no_claim_has_no_instance_yet_and_runs_no_status(project
     (home / f"status-{n2}").write_text("0")  # something answers as N=n2: not this worktree's any more
     sync_project_instances(project)
     two = _row(project, "DEM-2")
-    # ./stack status --instance auto says "instance: none" (exit 1): no N, nothing of N=n2's read
-    assert (two.n, two.state, two.status_exit, two.home, two.conflicts) == (None, "absent", 1, "", [])
-    assert "instance: none" in two.status_text and not (home / f"env-{n2}").exists()
+    # No owner file names it: no N, and ./stack status isn't run at all (nothing of N=n2's read)
+    assert (two.n, two.state, two.status_exit, two.home, two.conflicts) == (None, "absent", None, "", [])
+    assert two.status_text == "" and not (home / f"env-{n2}").exists() and not (home / "env-0").exists()
+
+
+@pytest.mark.django_db
+def test_a_worktree_whose_stack_cant_run_and_holds_nothing_has_no_instance_yet(project, home):
+    # JSW-133 review, finding 3: a workspace worktree without its web member, whose ./stack hands every verb to a
+    # missing one, is "no instance yet", not an error: holding no N, it runs nothing.
+    sync_project_instances(project)
+    wt = Path(_row(project, "DEM-2").worktree_path)
+    release(project.repo_path, _row(project, "DEM-2").n)
+    (wt / "stack").write_text('#!/usr/bin/env bash\n# stack-contract: 3\nexec "$(dirname "$0")/member/stack" "$@"\n')
+    sync_project_instances(project)
+    two = _row(project, "DEM-2")
+    assert (two.n, two.state, two.status_exit, two.status_text) == (None, "absent", None, "")
+
+
+@pytest.mark.django_db
+def test_a_held_n_stays_when_the_worktrees_stack_predates_the_contract_3(project, home):
+    # JSW-133 review, finding 1: N, owner and home come from the owner files first; an older ./stack (no marker)
+    # still answers status --instance N with the same exit codes, so its state is read and the row keeps N.
+    sync_project_instances(project)
+    n1 = _row(project, "DEM-1").n
+    wt = Path(_row(project, "DEM-1").worktree_path)
+    (wt / "stack").write_text(STACK.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n# stack-contract: 2\n"))
+    (home / f"status-{n1}").write_text("0")
+    sync_project_instances(project)
+    one = _row(project, "DEM-1")
+    assert (one.n, one.state, one.status_exit) == (n1, "running", 0)
+    assert one.owner == os.path.realpath(wt) and one.home.endswith(f"/.local/state/demo/i{n1}")
+    assert one.status_text == f"instance {n1} report"  # asked with --instance N: the older stack reads $3
+    # No ./stack at all (removed): N still shown, as no_stack.
+    (wt / "stack").unlink()
+    sync_project_instances(project)
+    one = _row(project, "DEM-1")
+    assert (one.n, one.state, one.owner) == (n1, "no_stack", os.path.realpath(wt))
+
+
+@pytest.mark.django_db
+def test_a_worktree_holding_two_ns_is_an_error_naming_both(project, home):
+    sync_project_instances(project)
+    n1 = _row(project, "DEM-1").n
+    own(home, 99, Path(_row(project, "DEM-1").worktree_path))
+    sync_project_instances(project)
+    one = _row(project, "DEM-1")
+    assert (one.n, one.state, one.status_exit) == (None, "error", None)
+    assert one.status_text.startswith(f"this worktree holds 2 instances (N={n1}, 99)")
 
 
 @pytest.mark.django_db
@@ -190,6 +235,16 @@ def test_a_status_that_hangs_is_killed_and_shown_as_an_error(project, home, monk
     row = _row(project, "DEM-1")
     assert row.state == "error" and row.status_exit is None
     assert row.status_text.startswith("./stack status timed out after 1 s")
+    # JSW-133 review, finding 2: N is the owner file's, so a hung instance can still be stopped from the app.
+    from core.instance_ops import refusal
+
+    assert (row.n, row.owner) == (n1, os.path.realpath(row.worktree_path)) and refusal(row, "stop") == ""
+    # A status that refuses (exit 2) keeps N too.
+    (home / f"sleep-{n1}").unlink()
+    (home / f"status-{n1}").write_text("2")
+    sync_project_instances(project)
+    row = _row(project, "DEM-1")
+    assert (row.n, row.state, row.status_exit) == (n1, "error", 2) and refusal(row, "stop") == ""
 
 
 @pytest.mark.django_db
@@ -226,7 +281,8 @@ def test_two_keys_with_one_n_each_show_their_own(tmp_path, home):
     sync_project_instances(p)
     one, three, two = _row(p, "DEM-1"), _row(p, "DEM-3"), _row(p, "DEM-2")
     assert (one.n, one.state, one.conflicts) == (7, "running", [])
-    assert (three.n, three.state, three.conflicts) == (None, "no_stack", [])  # no ./stack of its own to ask
+    # Its owner file names it (N=6), so the row shows it, though it has no ./stack of its own to ask (JSW-133 review)
+    assert (three.n, three.state, three.conflicts) == (6, "no_stack", [])
     assert (two.n, two.state) == (None, "absent")
 
 
