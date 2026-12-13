@@ -175,6 +175,9 @@ OUTCOME_OF = {
 }
 # The outcomes whose branch the app delivers (``deliver``); an untried stack as a draft.
 DELIVERED = ("written", "untried", "skipped")
+# Each step's branch (contract: setup-markers): the app delivers this one and no other, whatever the marker names, since
+# a delivery may replace origin's copy of it (JSW-132 round 2: a marker naming the base would have rewritten it).
+STACK_BRANCH = {"survey": "stack/survey", "stack": "stack/build"}
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 URL_RE = re.compile(r"https://github\.com/\S+/pull/\d+")
 # A pull request's own address in a report (JSW-42): its repo and number, nothing after them (``/files``, punctuation).
@@ -717,18 +720,26 @@ def _env(run: Run | None = None, job_token: str = "") -> dict:
     return env
 
 
+def worktrees_dir_from(rows: list[dict]) -> str:
+    """The worktrees folder a statuscheck's rows name (its ``worktrees_dir`` row, INFO "<dir> (present)"; contract:
+    statuscheck, the ``worktrees-*`` cases). "" when it is unset, missing or not absolute."""
+    for row in rows:
+        if row.get("name") == "worktrees_dir" and row.get("status") in ("OK", "INFO"):
+            detail = row.get("detail") or ""
+            if detail.endswith(" (present)") and detail.startswith("/"):
+                return detail[: -len(" (present)")]
+    return ""
+
+
 def worktrees_dir(project: Project) -> str:
-    """The project's ``WORKTREES_DIR`` as its latest statuscheck read it (its ``worktrees_dir`` row, "<dir> (present)"):
-    the app never opens the local env file that holds it. "" when no check found it."""
+    """The project's ``WORKTREES_DIR`` as its latest statuscheck read it (``worktrees_dir_from``): the app never opens
+    the local env file that holds it. "" when no check found it."""
     from .models import StatusCheck
 
     for check in StatusCheck.objects.filter(project=project, finished__isnull=False).order_by("-created")[:5]:
         for result in (check.results or {}).values():
-            for row in (result or {}).get("rows", []) if isinstance(result, dict) else []:
-                if row.get("name") == "worktrees_dir" and row.get("status") in ("OK", "INFO"):
-                    detail = row.get("detail") or ""
-                    if detail.endswith(" (present)") and detail.startswith("/"):
-                        return detail[: -len(" (present)")]
+            if folder := worktrees_dir_from((result or {}).get("rows", []) if isinstance(result, dict) else []):
+                return folder
     return ""
 
 
@@ -888,8 +899,9 @@ def deliver(run: Run, branch: str, outcome: str, report: str) -> tuple[list[dict
     """``(prs, pr_url, error)``: the branch a Stack tab run committed on, delivered by jira-sdlc (``repos.sh deliver``,
     from the main checkout: pushed, members first, a PR per repo, the root's last; an untried stack's as drafts). Its
     PRs are ``[{url, slug, number}]`` as ``world_prs`` gives them, the root's the ``pr_url``; ``error`` says why
-    it wasn't (all) delivered, the PRs it did open kept."""
-    from .instances import _run
+    it wasn't (all) delivered, the PRs it did open kept. Run as the landing's git pushes are (``landing._run``): the
+    agent socket and the proxy variables reach it, since its pushes go over SSH."""
+    from .landing import _run
 
     folder = run_dir(run)
     folder.mkdir(parents=True, exist_ok=True)
@@ -1210,7 +1222,11 @@ def _run_claimed(run: Run, token: str) -> dict:
     delivery_error = ""
     ended_well = exit_code == 0 and final is not None and not final.get("is_error") and limit is None \
         and not (result is not None and result.stopped)
-    if run.kind in SETUP_KINDS and ended_well and outcome in DELIVERED and branch:
+    if run.kind in SETUP_KINDS and ended_well and outcome in DELIVERED and branch != STACK_BRANCH[run.kind]:
+        # The step's own branch or nothing (JSW-132 round 2): a marker naming another is the run's error, undelivered.
+        delivery_error = (f"the marker names {branch or 'no branch'}, not {STACK_BRANCH[run.kind]}: "
+                          "nothing was delivered")
+    elif run.kind in SETUP_KINDS and ended_well and outcome in DELIVERED:
         with worker_proc.beating(ending):  # git pushes and gh: it beats while they run
             try:
                 prs, pr_url, delivery_error = deliver(run, branch, outcome, text)
@@ -1753,7 +1769,7 @@ def read_follow(run: Run, offset: int) -> dict:
 
 # --- the survey's document (slice 4c, JSW-5) -----------------------------------------------------
 
-SURVEY_BRANCH = "stack/survey"  # the stack plugin's /stack:survey commits on it (JSW-132)
+SURVEY_BRANCH = STACK_BRANCH["survey"]  # the stack plugin's /stack:survey commits on it (JSW-132)
 DOCUMENT = "stack.d/STACK.md"
 DOCUMENT_MAX = 400_000
 
@@ -1770,22 +1786,52 @@ def _worktree_on(repo: str, branch: str) -> str | None:
     return None
 
 
+def _base_refs(repo: str, base: str) -> list[str]:
+    """The base as known here: origin's, as last fetched, and the local branch (those that exist)."""
+    return [ref for ref in (f"refs/remotes/origin/{base}", f"refs/heads/{base}")
+            if safe_git(repo, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode == 0]
+
+
+def _commit_time(repo: str, *args: str) -> int:
+    shown = safe_git(repo, "log", "-1", "--format=%ct", *args)
+    return int(shown.stdout.strip()) if shown.returncode == 0 and shown.stdout.strip().isdigit() else 0
+
+
+def _ahead_of_base(repo: str, ref: str, bases: list[str]) -> bool:
+    """Is ``ref`` (the survey's branch, or its worktree's HEAD) still ahead of the base's document? Not once the base
+    holds it (merged), nor once the base's last change to the document is as new as its tip (squashed, or merged and
+    then changed): the branch stays after its PR merged, and would keep showing the document from before."""
+    if any(safe_git(repo, "merge-base", "--is-ancestor", ref, b).returncode == 0 for b in bases):
+        return False
+    return _commit_time(repo, ref) > max([_commit_time(repo, b, "--", DOCUMENT) for b in bases], default=0)
+
+
 def survey_document(project: Project) -> dict:
     """``stack.d/STACK.md`` as the survey's PR has it (JSW-132), read without the network: from the skill's
-    worktree on ``stack/survey`` (what it committed, delivered or about to be), else that branch here, else as last
-    fetched, else the base branch (the PR merged and its worktree removed). ``{text, source}``;
-    ``text`` is None when none has it."""
+    worktree on ``stack/survey`` (what it is writing, committed, delivered or about to be), else that branch here, else
+    as last fetched, else the base branch, origin's as last fetched, then the local one. The survey's worktree and branch
+    count only while they are ahead of the base's document (``_ahead_of_base``): both stay after the PR merged.
+    ``{text, source}``; ``text`` is None when none has it."""
     repo = project.repo_path
+    base = statuscheck.base_branch(project)
+    bases = _base_refs(repo, base)
     if (wt := _worktree_on(repo, SURVEY_BRANCH)) is not None:
         path = Path(wt) / DOCUMENT
-        if path.is_file():
+        writing = safe_git(wt, "status", "--porcelain", "--", DOCUMENT)
+        if path.is_file() and ((writing.returncode == 0 and writing.stdout.strip()) or _ahead_of_base(wt, "HEAD", bases)):
             return {"text": path.read_text(encoding="utf-8", errors="replace")[:DOCUMENT_MAX],
                     "source": f"the survey's worktree ({SURVEY_BRANCH})"}
-    base = statuscheck.base_branch(project)
     for ref, source in ((f"refs/heads/{SURVEY_BRANCH}", SURVEY_BRANCH),
-                        (f"refs/remotes/origin/{SURVEY_BRANCH}", f"origin/{SURVEY_BRANCH}, as last fetched"),
-                        (f"refs/heads/{base}", base)):
+                        (f"refs/remotes/origin/{SURVEY_BRANCH}", f"origin/{SURVEY_BRANCH}, as last fetched")):
+        if safe_git(repo, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode != 0 \
+                or not _ahead_of_base(repo, ref, bases):
+            continue
         shown = safe_git(repo, "show", f"{ref}:{DOCUMENT}")
         if shown.returncode == 0:
             return {"text": shown.stdout[:DOCUMENT_MAX], "source": source}
+    for ref in bases:
+        shown = safe_git(repo, "show", f"{ref}:{DOCUMENT}")
+        if shown.returncode == 0:
+            return {"text": shown.stdout[:DOCUMENT_MAX],
+                    "source": f"origin/{base}, as last fetched" if ref.startswith("refs/remotes/") else base}
     return {"text": None, "source": ""}

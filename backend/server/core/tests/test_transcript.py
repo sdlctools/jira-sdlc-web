@@ -2,6 +2,7 @@
 the survey's document."""
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -102,8 +103,11 @@ def test_the_api_reads_a_conversations_own_copy_only(tmp_path, settings):
     assert APIClient().get(f"/api/v1/conversations/{gone.pk}/transcript/").status_code == 404
 
 
-def _git(repo, *args):
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@x", *args], check=True, capture_output=True)
+def _git(repo, *args, at=None):
+    """git in ``repo``; ``at``: the commit's date, in seconds (a merge made after the branch's tip, as in life)."""
+    env = {**os.environ, "GIT_COMMITTER_DATE": f"@{at} +0000", "GIT_AUTHOR_DATE": f"@{at} +0000"} if at else None
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@x", *args], check=True,
+                   capture_output=True, env=env)
 
 
 @pytest.mark.django_db
@@ -123,17 +127,38 @@ def test_the_surveys_document_comes_from_its_worktree_else_its_branch_else_the_f
     assert found["text"].startswith("# Stack") and "worktree" in found["source"]
 
     _git(wt, "add", "stack.d/STACK.md")
-    _git(wt, "commit", "-q", "-m", "survey")
+    _git(wt, "commit", "-q", "-m", "survey", at=1_000)
+    found = survey_document(project)  # committed, still in its worktree
+    assert "worktree" in found["source"]
     _git(repo, "worktree", "remove", "--force", str(wt))
     found = survey_document(project)  # the stack plugin's branch, committed and never pushed (JSW-132)
     assert found["source"] == "stack/survey" and "flowchart" in found["text"]
 
     _git(repo, "update-ref", "refs/remotes/origin/stack/survey", "stack/survey")
-    _git(repo, "merge", "-q", "--ff-only", "stack/survey")
     _git(repo, "branch", "-q", "-D", "stack/survey")
     found = survey_document(project)
     assert found["source"] == "origin/stack/survey, as last fetched" and "flowchart" in found["text"]
 
-    _git(repo, "update-ref", "-d", "refs/remotes/origin/stack/survey")
+    # Its PR merged: the branch stays, here and as last fetched, but the base has it now.
+    _git(repo, "merge", "-q", "--ff-only", "origin/stack/survey")
+    _git(repo, "branch", "-q", "stack/survey", "origin/stack/survey")
     assert survey_document(project)["source"] == "development"
     assert APIClient().get("/api/v1/projects/app/setup/document/").json()["source"] == "development"
+
+    # A re-survey, then its PR squashed: the base's change comes after the branch's tip, so the base's document shows.
+    _git(repo, "worktree", "add", "-q", str(wt), "stack/survey")
+    (wt / "stack.d" / "STACK.md").write_text("# Stack, surveyed again\n")
+    assert survey_document(project)["text"] == "# Stack, surveyed again\n"  # being written, in its worktree
+    _git(wt, "commit", "-q", "-am", "survey again", at=2_000)
+    _git(repo, "worktree", "remove", "--force", str(wt))
+    assert survey_document(project)["source"] == "stack/survey"
+    (repo / "stack.d" / "STACK.md").write_text("# Stack, surveyed again\n\n(squashed)\n")
+    _git(repo, "commit", "-q", "-am", "stack survey (#2)", at=3_000)
+    found = survey_document(project)
+    assert found["source"] == "development" and "(squashed)" in found["text"]
+
+    # Origin's base, as last fetched, before the local one (a merge the main checkout hasn't pulled yet).
+    _git(repo, "update-ref", "refs/remotes/origin/development", "development")
+    _git(repo, "reset", "-q", "--hard", "HEAD~1")
+    found = survey_document(project)
+    assert found["source"] == "origin/development, as last fetched" and "(squashed)" in found["text"]

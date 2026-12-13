@@ -2213,6 +2213,7 @@ const he: typeof en = {
         commandCommit: "מזהה הגרסה",
       },
       failed: "הריצה נכשלה",
+      notDelivered: "הריצה הסתיימה, אבל הענף שלה לא נמסר",
       refused: "הריצה לא הופעלה",
       cancel: "עצירת הריצה",
       cancelTitle: "לעצור את הריצה?",

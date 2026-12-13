@@ -9,6 +9,7 @@ as a second result, JSW-116).
 """
 
 import json
+import os
 import sys
 import threading
 import time
@@ -18,7 +19,7 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import setup_runs
+from core import landing, setup_runs
 from core.models import Event, Project, Run
 from core.setup_runs import (
     REVISION_ENDING, STACK_REVISION_PROMPT,
@@ -60,6 +61,15 @@ if mode == "hang":
 if mode == "fail":
     print("boom", file=sys.stderr); sys.exit(3)
 time.sleep(float(os.environ.get("FAKE_SLEEP") or 0))  # a run that works a while: its worker beats meanwhile
+if os.environ.get("FAKE_COMMIT"):  # as the stack plugin does: commits on its branch, in a worktree of its own, never pushed
+    import subprocess
+    branch, wt = os.environ["FAKE_COMMIT"], os.environ["FAKE_WORKTREE"]
+    git = ["git", "-c", "user.name=T", "-c", "user.email=t@x"]
+    subprocess.run(git + ["worktree", "add", "-q", "-b", branch, wt, "development"], check=True)
+    os.makedirs(os.path.join(wt, "stack.d"), exist_ok=True)
+    open(os.path.join(wt, "stack.d", "STACK.md"), "w").write("# Stack\n")
+    subprocess.run(git + ["-C", wt, "add", "stack.d"], check=True)
+    subprocess.run(git + ["-C", wt, "commit", "-q", "-m", "stack survey: stack.d/STACK.md"], check=True)
 last = os.environ.get("FAKE_RESULT") or ("SURVEY NOT WRITTEN: Windows: run it in WSL" if mode == "not_written"
         else "Builds on https://github.com/o/r/pull/3.\nPR: https://github.com/o/r/pull/9 (In Review)" if mode == "executor"
         else "Nothing to move to Done: the PR was rejected." if mode == "reviewer"
@@ -90,26 +100,26 @@ def fake_claude(tmp_path, settings, monkeypatch):
 
 
 REAL_DELIVER = setup_runs.deliver  # conftest's world stubs it; the tests here run it over a faked repos.sh
+REAL_LANDING_RUN = landing._run  # the real runner, for the tests that deliver for real
 DELIVERED = ("branch=stack/survey\nbase=development\nrepo\tslug\tpr\taction\turl\n"
              "app\to/app\t4\tcreated\thttps://github.com/o/app/pull/4\n.\to/r\t7\tcreated\thttps://github.com/o/r/pull/7\n")
 
 
 @pytest.fixture(autouse=True)
 def delivered(monkeypatch):
-    """``repos.sh deliver``, faked for every test here (contract: repos-deliver): records each call's argv, cwd and body; answers
-    ``answer["out"]`` with ``answer["code"]``."""
-    from core import instances
-
+    """``repos.sh deliver``, faked for every test here but the real ones (contract: repos-deliver): records each call's
+    argv, cwd and body; answers ``answer["out"]`` with ``answer["code"]``. It runs as the landing's pushes do
+    (``landing._run``), the seam faked here."""
     calls, answer = [], {"code": 0, "out": DELIVERED, "err": ""}
 
-    def run(argv, cwd, timeout):
+    def run(argv, cwd, timeout, extra_env=None):
         if "deliver" in argv:
             body = argv[argv.index("--body-file") + 1]
             calls.append({"argv": argv, "cwd": cwd, "body": open(body, encoding="utf-8").read()})
             return answer["code"], answer["out"], answer["err"]
         return 127, "", "unexpected"
 
-    monkeypatch.setattr(instances, "_run", run)
+    monkeypatch.setattr(landing, "_run", run)
     monkeypatch.setattr(setup_runs, "deliver", REAL_DELIVER)
     return calls, answer
 
@@ -212,6 +222,98 @@ def test_an_untried_stack_is_delivered_as_a_draft_and_a_failed_delivery_is_said(
     assert "--draft" in calls[0]["argv"] and "draft" in calls[0]["body"]
     assert (run.status, run.outcome, run.pr_url) == ("done", "untried", "https://github.com/o/app/pull/4")
     assert run.error == "stack/build wasn't delivered: .: push failed: remote rejected"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind,marker,named", [
+    ("stack", "STACK WRITTEN main", "main"),                   # a base: a delivery may replace origin's copy
+    ("stack", "STACK SKIPPED stack/survey", "stack/survey"),   # the other step's branch
+    ("survey", "SURVEY WRITTEN stack/build", "stack/build"),
+    ("survey", "SURVEY WRITTEN", "no branch"),
+])
+def test_a_marker_naming_another_branch_is_the_runs_error_and_nothing_is_delivered(project, fake_claude, delivered,
+                                                                                   monkeypatch, kind, marker, named):
+    monkeypatch.setenv("FAKE_RESULT", marker)
+    run = queue_run(project, kind, by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    own = {"survey": "stack/survey", "stack": "stack/build"}[kind]
+    assert (run.status, run.pr_url, run.prs) == ("done", "", [])
+    assert run.error == f"the marker names {named}, not {own}: nothing was delivered"
+    assert delivered[0] == []  # repos.sh deliver never ran
+
+
+FAKE_GH = r'''#!/usr/bin/env bash
+# gh for the real delivery: no PR yet; a created one is recorded, with the agent socket it was run with.
+[ "${GH_TOKEN:-}" = fake-token ] || { echo "fake gh: GH_TOKEN is not the project's PAT" >&2; exit 1; }
+LOG="$(dirname "$0")/gh.log"  # beside it: the delivery's environment is the landing's allow-list, nothing of the test's
+case "$1 $2" in
+  "pr list") exit 0 ;;
+  "pr create") printf '%s\n' "$*" >> "$LOG"; printf 'SSH_AUTH_SOCK=%s\n' "${SSH_AUTH_SOCK:-}" >> "$LOG"
+               echo "https://github.com/o/r/pull/31"; exit 0 ;;
+esac
+echo "fake gh: unexpected: $*" >&2; exit 1
+'''
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind,branch", [("survey", "stack/survey"), ("stack", "stack/build")])
+def test_a_stack_tab_run_delivers_its_branch_for_real_over_the_agents_socket(project, fake_claude, settings, tmp_path,
+                                                                            monkeypatch, kind, branch):
+    """Criterion 2 on real git (JSW-132 round 2): the skill commits on its branch (stack/survey, stack/build), the plugin's own repos.sh deliver
+    pushes it to the project's origin (a bare repo behind a github.com URL) and opens its PR (a fake gh). The app's
+    SSH_AUTH_SOCK reaches that process, as the landing's pushes get it: an SSH origin needs the agent."""
+    import subprocess
+
+    monkeypatch.setattr(landing, "_run", REAL_LANDING_RUN)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))  # nothing of the machine's git or credential profiles
+    monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "agent.sock"))
+    repo, origin = tmp_path / "app", tmp_path / "origin.git"
+
+    def git(*args, cwd=repo):
+        subprocess.run(["git", "-C", str(cwd), "-c", "user.name=T", "-c", "user.email=t@x", *args], check=True,
+                       capture_output=True)
+
+    git("init", "-q", "--bare", str(origin), cwd=tmp_path)
+    git("init", "-q", "-b", "development")
+    (repo / ".jst").mkdir()
+    (repo / ".jst" / "jira-sdlc-tools.env").write_text("PROJECT-KEY=APP\nDEFAULT_BASE_BRANCH=development\n")
+    (repo / ".jst" / ".gitignore").write_text("jira-sdlc-tools.local.env\n")
+    (repo / ".jst" / "jira-sdlc-tools.local.env").write_text(  # fake values only: the delivery's gh.sh reads its PAT
+        "JIRA_ACCOUNT_URL=example.atlassian.net\nGITHUB_PAT_TOKEN=fake-token\n" + "".join(
+            f"JIRA_{r}_EMAIL={r.lower()}@example.invalid\nJIRA_{r}_TOKEN=fake\n" for r in ("ASSIGNER", "EXECUTOR", "REVIEWER")))
+    git("add", ".jst/jira-sdlc-tools.env", ".jst/.gitignore")
+    git("commit", "-q", "-m", "first")
+    git("remote", "add", "origin", "git@github.com:o/r.git")
+    git("config", f"url.{origin}.insteadOf", "git@github.com:o/r.git")  # the github.com URL, served from the bare repo
+    git("push", "-q", "-u", "origin", "development")
+    project.default_base_branch = "development"
+    project.save()
+
+    bin_dir = tmp_path / "bin"
+    log = bin_dir / "gh.log"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH)
+    (bin_dir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_COMMIT", branch)
+    monkeypatch.setenv("FAKE_RESULT", f"{'SURVEY' if kind == 'survey' else 'STACK'} WRITTEN {branch}")
+    monkeypatch.setenv("FAKE_WORKTREE", str(tmp_path / "wt"))
+    settings.JSW_RUN_ENV_PASS += ",FAKE_COMMIT,FAKE_WORKTREE"
+
+    run = queue_run(project, kind, by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.error, run.pr_url) == ("done", "", "https://github.com/o/r/pull/31")
+    assert run.prs == [{"url": "https://github.com/o/r/pull/31", "slug": "o/r", "number": 31}]
+    pushed = subprocess.run(["git", "-C", str(origin), "rev-parse", branch], capture_output=True, text=True)
+    local = subprocess.run(["git", "-C", str(repo), "rev-parse", branch], capture_output=True, text=True)
+    assert pushed.returncode == 0 and pushed.stdout == local.stdout  # on origin, the skill's commit
+    created = log.read_text()
+    assert f"--base development --head {branch}" in created and "--draft" not in created
+    assert f"SSH_AUTH_SOCK={tmp_path / 'agent.sock'}" in created  # the agent's socket reached the delivery
 
 
 @pytest.mark.django_db

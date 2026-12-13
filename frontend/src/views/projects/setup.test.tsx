@@ -990,6 +990,22 @@ describe("the stack's setup runs (/stack:survey, /stack:build, JSW-132)", () => 
     await expectNoAxeViolations(screen.getByTestId("setup-run-stack"));
   });
 
+  it("says a finished run's branch wasn't delivered, never that the run failed (JSW-132 round 2)", async () => {
+    const undelivered = run({
+      kind: "survey", status: "done", finished: "2026-11-25T11:00:00Z", outcome: "written", marker: "SURVEY WRITTEN stack/survey",
+      branch: "stack/survey", error: "stack/survey wasn't delivered: .: push failed: remote rejected",
+    });
+    arrange(STAFF, { ...SETUP, runs: { survey: undelivered, stack: null, history: [undelivered] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(undelivered, []));
+    renderApp("/projects/demo/setup/stack");
+    const alert = await screen.findByTestId("setup-run-survey-error");
+    expect(screen.getByTestId("setup-run-survey-status")).toHaveTextContent("Finished");
+    expect(alert).toHaveTextContent("The run finished, but its branch wasn't delivered");
+    expect(alert).toHaveTextContent("stack/survey wasn't delivered: .: push failed: remote rejected");
+    expect(alert).not.toHaveTextContent("The run failed");
+    expect(screen.getByTestId("setup-run-survey-branch")).toHaveTextContent("Committed on stack/survey");
+  });
+
   it("shows the run's question, waits for every answer, and sends them back", async () => {
     const live = run({ waiting: 1 });
     arrange(STAFF, { ...SETUP, runs: { survey: live, stack: null, history: [live] } });

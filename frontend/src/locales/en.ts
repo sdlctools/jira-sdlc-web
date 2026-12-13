@@ -2231,6 +2231,7 @@ const en = {
         commandCommit: "the commit",
       },
       failed: "The run failed",
+      notDelivered: "The run finished, but its branch wasn't delivered",
       refused: "The run was not started",
       cancel: "Stop the run",
       cancelTitle: "Stop this run?",

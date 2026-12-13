@@ -211,7 +211,8 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
             </InlineAlert>
           )}
           {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && run.outcome !== "trial_failed" && (
-            <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${id}-error`}>
+            // A finished run with an error is one whose branch wasn't delivered (JSW-132): the skill's work is done.
+            <InlineAlert severity="error" title={t(run.status === "done" ? "setup.runs.notDelivered" : "setup.runs.failed")} testId={`${id}-error`}>
               <span dir="auto">{run.error}</span>
             </InlineAlert>
           )}

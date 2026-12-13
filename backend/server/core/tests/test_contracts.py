@@ -132,6 +132,9 @@ STATUSCHECK_CI = {"ci-required": ("OK", "INFO"), "ci-required-missing": ("WARN",
 STATUSCHECK_QA = {"qa-defaults": "INFO", "qa-set": "INFO", "qa-invalid": "WARN"}
 # The user's commands' ask rule row (JSW-91): user_ask, OK or WARN, never FAIL.
 STATUSCHECK_ASK = {"ask-missing": "WARN", "ask-present": "OK", "ask-unreadable": "WARN"}
+# The worktrees folder's row (JSW-132): the folder a Stack tab run is told (STACK_WORKTREES_DIR), "" when none.
+STATUSCHECK_WORKTREES = {"worktrees-unset": ("WARN", ""), "worktrees-missing": ("WARN", ""),
+                         "worktrees-present": ("INFO", "/lab/own-worktrees")}
 # user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
@@ -202,7 +205,8 @@ DELIVER = {"delivered": (0, ["https://github.com/dl/app/pull/21", "https://githu
            "again": (0, ["https://github.com/dl/app/pull/21", "https://github.com/dl/parent/pull/21"]),
            "diverged-open": (1, ["https://github.com/dl/app/pull/21"]),
            "replaced": (0, ["https://github.com/dl/app/pull/22", "https://github.com/dl/parent/pull/22"]),
-           "no-branch": (1, []), "unknown": (4, ["https://github.com/dl/app/pull/22"]),
+           "diverged-no-pr": (1, []), "no-branch": (1, []), "nothing": (1, []),
+           "unknown": (4, ["https://github.com/dl/app/pull/22"]),
            "single": (0, ["https://github.com/acme/solo/pull/22"])}
 TO_ISSUE = {"pushed": (0, {"branch": "feature/XX-1-x", "renamed": "app server .", "pushed": "app server ."}),
             "dirty": (1, {}), "exists": (1, {})}
@@ -217,7 +221,8 @@ EXPECTED = {
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
     "repos-next": set(NEXT), "repos-story": set(STORY),
     "jira-links": set(LINKS), "instance": set(INSTANCE),
-    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
+    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES),
+    "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "backlog", "relink"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
@@ -610,6 +615,17 @@ def test_statuscheck_user_ask_row(name):
     assert [r["name"] for r in report["rows"]] == ["user_ask"]
     assert report["rows"][0]["status"] == STATUSCHECK_ASK[name] and not report["rows"][0]["remedy"]
     assert "Bash(*user.sh*)" in report["rows"][0]["detail"]
+
+
+@pytest.mark.parametrize("name", STATUSCHECK_WORKTREES)
+def test_statuscheck_worktrees_dir_row(name):
+    """A Stack tab run's worktrees folder is the ``worktrees_dir`` row's (JSW-132, ``setup_runs.worktrees_dir_from``):
+    the folder when it is present, nothing when it is unset or missing. The case's scratch folder is ``<LAB>``."""
+    report = statuscheck.parse_output(cases("statuscheck")[name].stdout.replace("<LAB>", "/lab"))
+    assert [r["name"] for r in report["rows"]] == ["worktrees_dir"]
+    status, folder = STATUSCHECK_WORKTREES[name]
+    assert report["rows"][0]["status"] == status and not report["rows"][0]["remedy"]
+    assert setup_runs.worktrees_dir_from(report["rows"]) == folder
 
 
 def _gh_from(*named: str):
@@ -1175,7 +1191,7 @@ def test_repos_deliver(name):
     assert [r["url"] for r in answer["rows"]] == urls
     assert all(r["action"] in ("created", "exists") and r["pr"] for r in answer["rows"])
     assert bool(answer["error"]) == (code != 0)
-    if code != 1 or name != "no-branch":
+    if name not in ("no-branch", "nothing"):  # refused before its rows: no branch= or base=
         assert answer["branch"] in ("stack/build", "stack/survey") and answer["base"] == "development"
 
 
