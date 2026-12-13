@@ -186,9 +186,10 @@ JSW_REVIEW_ROLE = os.environ.get("JSW_REVIEW_ROLE", "assigner")
 # installed copy under ~/.claude/plugins/cache/ (it lags the checkout).
 JSW_STATUSCHECK_SH = Path(os.environ.get(
     "JSW_STATUSCHECK_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/statuscheck.sh")))
-# A project's instances (core/instances.py, onboarding slice 5): N for an issue key, its owner.
-JSW_INSTANCE_SH = Path(os.environ.get(
-    "JSW_INSTANCE_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/instance.sh")))
+# A project's resources check (core/resources.py, slice 5c): the stack plugin's stack-resources.sh (JSW-133: jira-sdlc's
+# copy went with its instance helper; a project's instances are its ./stack's own, core/instances.py).
+JSW_STACK_RESOURCES_SH = Path(os.environ.get(
+    "JSW_STACK_RESOURCES_SH", str(JSW_STACK_PLUGIN_ROOT / "skills/_shared/scripts/stack-resources.sh")))
 # A wipe's gate (core/instance_ops.py, JSW-14): repos.sh remove-check, in the worktree.
 JSW_REPOS_SH = Path(os.environ.get(
     "JSW_REPOS_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/repos.sh")))

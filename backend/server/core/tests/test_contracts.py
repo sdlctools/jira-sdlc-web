@@ -109,11 +109,6 @@ SYNC = {"synced": {"synced": "app server"}, "conflict": {"conflict": "app", "fil
         "pushed-nothing": {"pushed": ""}}
 REMOVE = {"safe": [], "dirty": ["server dirty 1 uncommitted or untracked path(s)"]}
 RESOLUTIONS = {"resolutions-hand", "since-approved", "since-resolution-review", "since-full"}  # the reviewer's only
-INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "91"}, "lookup": {"instance": "91"},
-            "owner": {"owner": "<LAB>/co/one"}, "owner-none": {"owner": "none"}, "list": {},
-            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,91"}, "release": {"released": "9"},
-            # JSW-120: a playground's worktree is assigned by its name, playground-<name>, read as any assign
-            "assign-playground": {"instance": "128"}}
 STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
 JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
@@ -187,14 +182,15 @@ STORY = {
 # The playground verbs (JSW-120, story JSW-119): New playground runs playground, its page diff (PG3a JSW-122); to-issue is
 # the assigner's to run (its playground mode, JSW-121), which Convert to issue starts (JSW-123): nothing here reads it. Each case's exit code and its key=value lines as those issues will read them.
 PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "128"}),
-              "bootstrap-failed": (3, {"bootstrap": "failed", "urls": "-"}),
+              # JSW-133: repos.sh playground starts the instance after the clone (no hook for a stack project)
+              "start-failed": (3, {"bootstrap": "failed", "instance": "129", "urls": "-"}),
               "single": (0, {"members": "", "instance": "-", "bootstrap": "absent", "urls": "-"}),
               "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {}),
               # item 410: the project's ./stack clone makes it; failed after its worktree, or refused (its reason relayed)
               "clone-failed": (3, {"bootstrap": "skipped", "instance": "130", "urls": "-"}), "clone-refused": (1, {}),
               # JSW-129: jira-sdlc's own part failing after a clone that worked: made, not ready, never "nothing made"
               "after-clone-failed": (3, {"bootstrap": "skipped", "instance": "131", "members": "app server", "urls": "-"}),
-              "old-stack": (1, {})}  # a ./stack under an older contract: refused (item 410)
+              "old-stack": (1, {})}  # a ./stack under an older contract: refused (no compatibility, JSW-133)
 # repos.sh diff: each block's repo and changed=, in order ("error" for a block that couldn't be read)
 DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
         "member": (0, [(".", "no"), ("app", "yes"), ("server", "no")]),
@@ -220,7 +216,7 @@ EXPECTED = {
     "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
     "repos-next": set(NEXT), "repos-story": set(STORY),
-    "jira-links": set(LINKS), "instance": set(INSTANCE),
+    "jira-links": set(LINKS),
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
@@ -241,7 +237,7 @@ EXPECTED = {
     "setup-markers": {"survey-written", "survey-not-written", "written", "untried", "trial-failed", "trial-failed-step-words",
                       "skipped", "not-written", "in-a-sentence"},
     "lead-start": {"start", "start-first", "handover-late"},
-    "stack-verbs": {"urls", "step-failed"},
+    "stack-verbs": {"urls", "step-failed", "status-instance", "status-none", "status-main", "near-miss-old-urls"},
     "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",
                          "up-to-date", "busy", "busy-unknown", "near-miss-in-a-sentence"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
@@ -508,21 +504,6 @@ def test_convert_markers(name):
     assert bool(marker) == bool(outcome)
     if outcome:
         assert marker == case.lines[-1]
-
-
-@pytest.mark.parametrize("name", INSTANCE)
-def test_instance(name, monkeypatch):
-    case = cases("instance")[name]
-    monkeypatch.setattr(instances, "_run", ran(case))
-    code, values, err = instances.instance_sh("/nowhere", "lookup")
-    assert code == case.code and err == case.stderr.strip()
-    for key, value in INSTANCE[name].items():
-        assert values[key] == value
-    if name in ("lookup", "assign", "assign-playground", "owner", "owner-none"):
-        assert values["home"].startswith("<LAB>/home/.local/state/")
-    if name == "list":
-        n, state, owner = case.stdout.split()
-        assert n.isdigit() and state in ("live", "stale") and owner  # stale_claims' "<N> <live|stale> <owner>"
 
 
 @pytest.mark.parametrize("name", STACK_RESOURCES)
@@ -1209,7 +1190,7 @@ def test_lead_start_line_and_handover(settings):
 
 
 def test_stack_main_verbs():
-    """The stack contract 2's main checkout verbs (item 410), each ending on one JSON line: the Discard reads discard's
+    """The stack contract's main checkout verbs (item 410; contract 3 since JSW-133), each ending on one JSON line: the Discard reads discard's
     (``instance_ops.DISCARDED_RE``), repos.sh playground clone's; a near-miss is none."""
     for name, case in cases("stack-main-verbs").items():
         reads = case.attrs["reads"]
@@ -1224,7 +1205,16 @@ def test_stack_main_verbs():
 
 
 def test_stack_verbs():
+    """A project's ./stack (stack contract 3, JSW-133): a start's last line (its N and its URLs), a failed step, and
+    status's first line, which names the instance (``instances.parse_status_instance``: the Instances tab's N and owner).
+    An old contract's URL line (no N) gives no N."""
     found = cases("stack-verbs")
     assert instance_ops.parse_urls(found["urls"].text) == {
-        "web app": "http://i16.localhost:23047", "API docs": "http://i16.localhost:23045/api/docs/"}
+        "web app": "http://i69.localhost:23206", "API docs": "http://i69.localhost:23204/api/docs/"}
+    assert instance_ops.parse_start_instance(found["urls"].text) == 69
     assert instance_ops.failed_step(found["step-failed"].text) == found["step-failed"].attrs["reads"]
+    for name in ("status-instance", "status-none", "status-main"):
+        got = instances.parse_status_instance(found[name].text)
+        assert str(got["instance"]) == found[name].attrs["reads"], name
+    assert instances.parse_status_instance(found["status-instance"].text)["owner"] == "/home/u/proj-worktrees/worktree-JSW-133"
+    assert instance_ops.parse_start_instance(found["near-miss-old-urls"].text) is None

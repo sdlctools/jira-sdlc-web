@@ -7,9 +7,9 @@ member, no ``issue_key``. The plugin makes it (``repos.sh playground <name>``, J
 | step | what |
 | -- | -- |
 | **New playground** (``new``) | the row, ``absent``, at a pending path (``pending:playground/<name>``: where the plugin puts the worktree is the project's ``WORKTREES_DIR``, in its ``.local.env``, which the app never reads), and its ``make`` op queued |
-| the ``make`` op (``core.instance_ops.make_playground``) | ``repos.sh playground <name>`` in the main checkout: the worktree and branches and its instance (the project's ``./stack clone``, item 410), and the project's bootstrap run; the row takes the ``worktree=`` it printed; then ``./stack start --instance N`` (idempotent: a bootstrap that started it leaves it running), whose last line's URLs are the row's |
+| the ``make`` op (``core.instance_ops.make_playground``) | ``repos.sh playground <name>`` in the main checkout: the worktree and branches and its instance (with a stack under the contract 3, ``./stack clone`` then ``./stack start --instance N``, JSW-133; without one, git and the project's bootstrap); the row takes the ``worktree=`` it printed, and the start's URLs (its ``urls=``) |
 | Start, Stop | as any instance's |
-| **Discard** (the ``wipe`` op) | never ``repos.sh remove-check``, which refuses a playground always (nothing of it is pushed): the API asks for ``confirm: true``, after the UI has shown what goes (``changes``: its commits per repo); then, with a stack under the stack contract (2, item 410), the main checkout's ``./stack discard <name> --confirm`` and the home removed; without one, every service stopped, the teardown and the release, ``git worktree remove --force`` (the members' git dirs are inside the worktree's own, and every playground commit in a member goes with them: the plugin's finding, JSW-120) and ``git branch -D playground/<name>`` in the main checkout; the row kept, ``wiped``. The confirm alone only while every repo is still on ``playground/<name>`` (``left_repos``): one ``repos.sh to-issue`` renamed runs ``remove-check`` as any worktree's. A row its make never told where its worktree is (cut off) takes the one it left (``leftover_worktree``) unless the plugin refused the make |
+| **Discard** (the ``wipe`` op) | never ``repos.sh remove-check``, which refuses a playground always (nothing of it is pushed): the API asks for ``confirm: true``, after the UI has shown what goes (``changes``: its commits per repo); then, with a stack under the stack contract 3, the main checkout's ``./stack discard <name> --confirm`` and the home removed; without one, every service stopped, the teardown, ``git worktree remove --force`` (the members' git dirs are inside the worktree's own, and every playground commit in a member goes with them: the plugin's finding, JSW-120) and ``git branch -D playground/<name>`` in the main checkout; the row kept, ``wiped``. The confirm alone only while every repo is still on ``playground/<name>`` (``left_repos``): one ``repos.sh to-issue`` renamed runs ``remove-check`` as any worktree's. A row its make never told where its worktree is (cut off) takes the one it left (``leftover_worktree``) unless the plugin refused the make |
 | its page (``changes``) | ``repos.sh diff`` in its worktree, read on request: one block per repo |
 
 **Made outside the app** (item 410, item 376): a ``playground/<name>`` worktree with no row, from a terminal's ``repos.sh
@@ -100,8 +100,8 @@ def new(project: Project, name, *, by: str) -> Instance:
 
 def parse_playground(stdout: str) -> dict:
     """``repos.sh playground``'s ``key=value`` lines (the last of a key winning): ``playground``, ``branch``, ``base``,
-    ``worktree``, ``members`` (a list), ``instance`` (an int, None for ``-``), ``bootstrap``, ``urls`` (the bootstrap's
-    ``{"urls": …}``, only http(s) ones; ``{}`` for ``-``), ``reason``, ``error``. Exit 0 ready, 3 made but not ready
+    ``worktree``, ``members`` (a list), ``instance`` (an int, None for ``-``), ``bootstrap``, ``urls`` (the start's
+    ``{"instance": N, "urls": …}``, or a project hook's ``{"urls": …}``, only http(s) ones; ``{}`` for ``-``), ``reason``, ``error``. Exit 0 ready, 3 made but not ready
     (``reason``), 1 refused (``error`` alone, nothing made).
 
     The plugin's contract: ``contract: repos-playground`` in ``repos.sh``, its cases in

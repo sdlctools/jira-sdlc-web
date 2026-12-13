@@ -56,7 +56,7 @@ default, ``JobKind.environment``; New job and ``jsw job start --environment`` ov
 | -- | -- | -- |
 | ``main`` | the project's main checkout, notes-only: the app never passes a writing tool | nothing to make |
 | ``worktree`` | a dedicated worktree, ``<JSW_JOB_ENVS_ROOT>/<project>/job-<id>`` on a branch ``job/<id>`` cut from the base | at the start, by an ``InstanceOp`` ``make`` (``core.instance_ops``) |
-| ``instance`` | that worktree with its own instance of the stack (its own N, ``instance.sh assign job-<id>``, then ``./stack start``) | the same op, which starts it too |
+| ``instance`` | that worktree with its own instance of the stack (its own N, ``./stack start --instance auto --kind job``: the lowest free of ``JOB_RANGE``) | the same op, which starts it too |
 
 A dedicated environment is an ``Instance`` of kind ``job`` (``Job.env``), so its make, stop and wipe are instance ops,
 with their liveness, logs and events. The step mover queues nothing until it is made (``environment_wait``); a make

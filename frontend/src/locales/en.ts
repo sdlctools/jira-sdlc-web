@@ -1601,7 +1601,7 @@ const en = {
   /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
   instances: {
     title: "Instances",
-    intro: "Each issue worktree's instance of the project's ./stack: its number N, which the worktree claims once (the executor, or a start here), and its state from ./stack status. The app reads them every 15 minutes; staff can start, stop and tear one down, and wipe it (worktree, branch and home) once its work is done.",
+    intro: "Each issue worktree's instance of the project's ./stack: its number N, which ./stack hands the worktree at its first start (the executor's, or one here), and its state from ./stack status. The app reads them every 15 minutes; staff can start, stop and tear one down, and wipe it (worktree, branch and home) once its work is done.",
     refresh: "Read them now",
     refreshing: "Reading…",
     refused: "Could not ask for a read",
@@ -1613,7 +1613,7 @@ const en = {
     noProjectStack: "This project's main checkout has no ./stack yet: the Setup tab's Stack step writes one.",
     resourceClash: "This project's stack.d/resources.conf clashes with another stack, or the host",
     resourceClashLink: "See every project's resources",
-    noOwner: "nobody has claimed it",
+    noOwner: "no checkout holds it",
     noUrls: "shown once the app starts it",
     report: "./stack status (exit {{code}})",
     reportNoExit: "./stack status (no exit code)",
@@ -1630,12 +1630,12 @@ const en = {
     noInstance: "No instance yet",
     jobRow: "A job's environment: {{title}}. Its runs are its job's: open the job.",
     explain: {
-      noInstance: "This worktree has no instance yet. Start gives it a free N and claims it: the issue key's own number, unless another worktree holds that one.",
+      noInstance: "This worktree has no instance yet. Start has ./stack give it the lowest free N of its range, which stays this worktree's until its teardown.",
       running: "Every service of instance {{n}} answers.",
       stopped: "Instance {{n}} isn't answering, and its files are still there (stopped, not torn down).",
       absent: "Nothing of instance {{n}} is there: never started, or torn down.",
-      stale: "Instance {{n}} was claimed by a worktree that is gone. Tear it down from the main checkout: ./stack teardown --instance {{n}}.",
-      no_stack: "This worktree has no ./stack: its branch predates the project's stack. Merge the base branch into it to run an instance here.",
+      stale: "Instance {{n}} is held by a worktree that is gone. Tear it down from the main checkout: ./stack teardown --instance {{n}}.",
+      no_stack: "This worktree has no ./stack under the stack contract 3: its branch predates the project's stack (or its stack's older contract). Merge the base branch into it to run an instance here.",
       error: "./stack status refused, timed out, or N couldn't be read: see the report.",
       wiped: "Instance {{n}} was wiped from here: its worktree, its branch and its home were removed. This is its record, read only.",
       gone: "The worktree of instance {{n}} was removed outside the app. This is its record, read only.",
@@ -1659,7 +1659,7 @@ const en = {
     },
     conflict: { held: "Held elsewhere" },
     conflictDetail: {
-      held: "N={{n}} is claimed by another checkout: {{owner}}.",
+      held: "N={{n}} is held by another checkout: {{owner}}.",
     },
     assigner: {
       title: "Plan work",

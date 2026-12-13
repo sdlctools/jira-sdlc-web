@@ -15,18 +15,20 @@ from core.instances import sync_project_instances
 from core.issue_work import active_issues
 from core.models import Event, Instance, Project
 from core.setup_runs import RunRefused, queue_executor
+from core.tests.stack_fake import contract3, owner
 from core.tests.test_instance_ops import STACK, _branches
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
 
-# The instance-ops tests' contract-shaped stack, marked as following the stack contract (its second line, as the
-# plugin's statuscheck and repos.sh playground read it), with the main checkout's clone and discard as the contract says
-# them (stack contract 2, item 410; a single repo): repos.sh playground runs its clone, the Discard its discard.
+# The instance-ops tests' contract-shaped stack, behind the contract-3 prelude (its second line, as the plugin's
+# statuscheck and repos.sh playground read it; its own numbers, core.tests.stack_fake), with the main checkout's clone and
+# discard as the contract says them (stack contract 3; a single repo): repos.sh playground runs its clone, then
+# ./stack start --instance N, the Discard its discard.
 MAIN_VERBS = r"""
 state="$HOME/.local/state/demo"
 owned() { grep -lx "$(readlink -f "$1")" "$state"/i*/owner 2>/dev/null | head -1 | sed 's#.*/i\([0-9]*\)/owner#\1#'; }
 case ${1:-} in
   clone)
-    name=$2 base=$4 b="playground/$2" wt="${CF_WORKTREES_DIR:?}/worktree-playground-$2"
+    name=$2 base=$4 b="playground/$2" wt="${STACK_WORKTREES_DIR:?}/worktree-playground-$2"
     git show-ref -q --verify "refs/heads/$b" && { echo "refused: the branch $b already exists in ." >&2; exit 2; }
     echo "::step::Make the worktree" >&2
     git fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" \
@@ -53,7 +55,7 @@ case ${1:-} in
     exit 0 ;;
 esac
 """
-MARKED = STACK.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n# controlfreak-stack-contract: 2\n" + MAIN_VERBS, 1)
+MARKED = contract3(STACK.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n" + MAIN_VERBS, 1))
 
 
 @pytest.fixture
@@ -121,10 +123,11 @@ def test_new_playground_makes_the_worktree_starts_it_and_shows_it(pg, staff, tmp
     wt = str(tmp_path / "wts" / "worktree-playground-tab-layout")
     assert row.worktree_path == wt and os.path.isdir(wt)
     assert "playground/tab-layout" in _branches(pg.repo_path)
-    assert row.n is not None and row.state == "running" and row.owner == wt
+    assert row.n is not None and row.state == "running" and row.owner == os.path.realpath(wt)
     assert row.urls == make.urls == {"web": f"http://127.0.0.1:2000{row.n}/"}  # ./stack start's last line
     log = open(make.log_path).read()
-    assert "repos.sh playground tab-layout" in log and f"./stack start --instance {row.n}" in log
+    # repos.sh playground ran the clone, then ./stack start --instance N itself (stack contract 3: no hook)
+    assert "repos.sh playground tab-layout" in log and "::step::Write the env file" in log and "bootstrap=ok" in log
     # The Instances tab and /active show it, with its age (created) and state.
     listed = staff.get("/api/v1/projects/demo/instances/").json()["instances"]
     shown = next(i for i in listed if i["id"] == row.pk)
@@ -216,9 +219,7 @@ def test_discard_asks_first_names_the_commits_and_removes_it(pg, staff, home):  
     assert row.state == "wiped" and row.retired_by == "s"
     assert not os.path.exists(wt) and "playground/tab-layout" not in _branches(pg.repo_path)
     assert not os.path.exists(instance_home)
-    owner = subprocess.run(["bash", str(playgrounds.settings.JSW_INSTANCE_SH), "owner", str(n)], cwd=pg.repo_path,
-                           capture_output=True, text=True).stdout
-    assert "owner=none" in owner
+    assert owner(home, n) == ""  # freed by its teardown
     text = open(row.ops.get(action="wipe").log_path).read()
     assert "remove-check not run" in text and "./stack discard tab-layout --confirm" in text  # the stack's (item 410)
     assert "::step::Stop instance" in text and "::step::Tear down instance" in text
@@ -303,25 +304,6 @@ def test_an_instance_makes_no_playground_even_in_its_own_checkout(pg, staff, set
     assert not Instance.objects.filter(kind="playground").exists()
 
 
-def _bootstrap(project, script: str) -> None:
-    """The project's ``.jst/bootstrap.sh``, on its pushed development: what ``repos.sh playground`` runs in a new
-    playground's worktree."""
-    repo = project.repo_path
-    with open(os.path.join(repo, ".jst", "bootstrap.sh"), "w") as fh:
-        fh.write(script)
-    _git(repo, "add", ".jst/bootstrap.sh")
-    _git(repo, *GIT, "commit", "-q", "-m", "a bootstrap")
-    _git(repo, "push", "-q", "origin", "development")
-
-
-def _discard(row):
-    op = queue_op(row, "wipe", by="s")
-    run_op(op.pk)
-    op.refresh_from_db()
-    row.refresh_from_db()
-    return op
-
-
 @pytest.mark.django_db
 def test_a_playground_converted_from_the_cli_is_guarded_as_an_issue_worktree(pg, home):  # noqa: F811
     """Review finding 1: ``repos.sh to-issue`` in a playground (a CLI conversion, JSW-121) leaves its row a playground's
@@ -350,11 +332,19 @@ def test_a_playground_converted_from_the_cli_is_guarded_as_an_issue_worktree(pg,
     assert "remove-check not run" not in text
 
 
+def _discard(row):
+    op = queue_op(row, "wipe", by="s")
+    run_op(op.pk)
+    op.refresh_from_db()
+    row.refresh_from_db()
+    return op
+
+
 @pytest.mark.django_db
 def test_a_make_cut_off_by_its_timeout_leaves_a_playground_discard_removes(pg, home, monkeypatch):  # noqa: F811
     """Review finding 2, a timeout: the make never said where its worktree is, so the row takes the one it left; the
-    Discard then removes it in full (worktree, branch, claim), and the name can be used again."""
-    _bootstrap(pg, "sleep 30\n")
+    Discard then removes it in full (worktree, branch, its N), and the name can be used again."""
+    (home / "hang-start").write_text("")  # the start repos.sh playground runs after the clone hangs
     monkeypatch.setattr(playgrounds, "PLAYGROUND_TIMEOUT_S", 3)
     row = playgrounds.new(pg, "slow", by="s")
     make = row.ops.get(action="make")
@@ -369,10 +359,8 @@ def test_a_make_cut_off_by_its_timeout_leaves_a_playground_discard_removes(pg, h
     assert op.status == "done", op.error
     assert row.state == "wiped" and op.left == []
     assert not os.path.exists(wt) and "playground/slow" not in _branches(pg.repo_path)
-    owner = subprocess.run(["bash", str(playgrounds.settings.JSW_INSTANCE_SH), "owner", str(n)], cwd=pg.repo_path,
-                           capture_output=True, text=True).stdout
-    assert "owner=none" in owner
-    _bootstrap(pg, "true\n")
+    assert owner(home, n) == ""
+    (home / "hang-start").unlink()
     monkeypatch.setattr(playgrounds, "PLAYGROUND_TIMEOUT_S", 900)
     assert _made(pg, "slow").state == "running"  # the name is free again
 
@@ -416,9 +404,10 @@ def test_a_make_the_plugin_refused_never_takes_a_worktree_on_its_branch(pg, home
 
 @pytest.mark.django_db
 def test_a_failed_makes_log_is_scrubbed(pg, home):  # noqa: F811
-    """Review finding 3: a make whose bootstrap fails (exit 3) never reaches the start, and its log, which the log
-    endpoint serves, holds the bootstrap's output: it is scrubbed with the claimed instance's home all the same."""
-    _bootstrap(pg, './stack start --instance "$JST_INSTANCE" >&2\nexit 1\n')  # writes the env, prints its password
+    """Review finding 3: a make whose start fails (exit 3: repos.sh playground ran ./stack start after the clone), and
+    its log, which the log endpoint serves, holds the start's output: it is scrubbed with the instance's home all the
+    same."""
+    (home / "fail-start").write_text("")  # the start writes the env, prints its password, then fails
     row = playgrounds.new(pg, "broken", by="s")
     make = row.ops.get(action="make")
     run_op(make.pk)
@@ -431,18 +420,18 @@ def test_a_failed_makes_log_is_scrubbed(pg, home):  # noqa: F811
 
 @pytest.mark.django_db
 def test_a_discard_under_an_older_stack_is_refused_and_removes_nothing(pg, staff, home):  # noqa: F811
-    """Item 410: no version-1 path. A main checkout whose ./stack predates the contract's discard refuses the Discard
-    (re-run jst-stack), touching nothing; the git path is only for a project with no ./stack at all."""
+    """No compatibility (stack contract 3): a main checkout whose ./stack is under an older contract refuses the Discard
+    (regenerate it with /stack:build), touching nothing; the git path is only for a project with no ./stack at all."""
     row = _made(pg)
     wt = row.worktree_path
-    old = MARKED.replace("# controlfreak-stack-contract: 2\n", "# controlfreak-stack-contract: 1\n", 1)
+    old = MARKED.replace("# stack-contract: 3\n", "# stack-contract: 2\n", 1)
     (open(os.path.join(pg.repo_path, "stack"), "w")).write(old)  # the main checkout's stack, as an older project has it
     r = staff.post(f"/api/v1/projects/demo/instances/{row.pk}/ops/", {"action": "wipe", "confirm": True}, format="json")
     assert r.status_code == 201, r.json()
     summary = run_op(r.json()["id"])
     op = row.ops.get(action="wipe")
-    assert summary["status"] == "failed" and op.error.startswith("this project's stack predates clone and discard")
-    assert "re-run jst-stack" in op.error and os.path.isdir(wt) and "playground/tab-layout" in _branches(pg.repo_path)
+    assert summary["status"] == "failed" and op.error.startswith("this project's ./stack isn't under the stack contract 3")
+    assert "/stack:build" in op.error and os.path.isdir(wt) and "playground/tab-layout" in _branches(pg.repo_path)
     row.refresh_from_db()
     assert row.state == "running"
 
@@ -451,7 +440,7 @@ def _terminal(project, *args):
     """``repos.sh playground <name>`` (or ``./stack discard``) run from a terminal in the main checkout: no app."""
     argv = ["bash", str(playgrounds.settings.JSW_REPOS_SH), "playground", *args] if args[0] != "discard" else \
         [os.path.join(project.repo_path, "stack"), *args]
-    env = {**os.environ, "CF_WORKTREES_DIR": os.path.join(os.path.dirname(project.repo_path), "wts")}
+    env = {**os.environ, "STACK_WORKTREES_DIR": os.path.join(os.path.dirname(project.repo_path), "wts")}
     return subprocess.run(argv, cwd=project.repo_path, capture_output=True, text=True, env=env)
 
 
@@ -466,7 +455,7 @@ def test_the_sync_adopts_a_playground_made_from_a_terminal(pg, staff, home):  # 
     sync_project_instances(pg)
     row = Instance.objects.get(project=pg, kind="playground")
     assert (row.branch, row.issue_key, row.worktree_path, playgrounds.made(row)) == ("playground/cli-made", "", wt, True)
-    assert row.n == 128 and row.state == "absent"  # read as any playground's: its clone's N, nothing started yet
+    assert row.n == 128 and row.state == "running"  # read as any playground's: its clone's N, started by repos.sh playground
     assert Event.objects.filter(type="instance.adopted", subject_id=row.pk).count() == 1
     sync_project_instances(pg)
     assert Instance.objects.filter(project=pg, kind="playground").count() == 1  # never a second row
