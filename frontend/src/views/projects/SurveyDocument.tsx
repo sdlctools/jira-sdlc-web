@@ -11,7 +11,7 @@ import { LoadingLine } from "../../design-system/components/states";
 import { MarkdownText } from "../../design-system/patterns/content";
 
 /**
- * **The survey's document, read** (onboarding slice 4c): `.jst/STACK.md` as the survey's PR has it
+ * **The survey's document, read** (onboarding slice 4c): `stack.d/STACK.md` as the survey's branch or PR has it (JSW-132)
  * (the server reads the skill's worktree, else the branch as last fetched, else the base branch:
  * `core.setup_runs.survey_document`), drawn as Markdown with its Mermaid diagram, and where it was read.
  * Loaded when opened, again each time: the PR changes under a revision.

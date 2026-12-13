@@ -211,7 +211,7 @@ describe("a project's backlog", () => {
   it("edits a draft within the assigner's limit, and Plan it says why it is refused, leaving the draft", async () => {
     setUp("staff");
     vi.mocked(backlogApi.planBacklogRequest).mockRejectedValue(new ApiError(409, "409", {
-      error: "a jst-survey run is queued for this project (run 12)", request: REQUEST }));
+      error: "a stack:survey run is queued for this project (run 12)", request: REQUEST }));
     renderApp("/projects/cta/backlog?request=9");
     const panel = await screen.findByTestId("backlog-request");
     const text = await within(panel).findByRole("textbox", { name: "The request for the assigner" });
@@ -229,7 +229,7 @@ describe("a project's backlog", () => {
     const dialog = await screen.findByRole("dialog", { name: "Plan the request" });
     await within(dialog).findByTestId("backlog-request-plan-dialog-here");
     await userEvent.click(within(dialog).getByRole("button", { name: "Plan it" }));
-    expect(await within(panel).findByTestId("backlog-request-refused")).toHaveTextContent("a jst-survey run is queued for this project (run 12)");
+    expect(await within(panel).findByTestId("backlog-request-refused")).toHaveTextContent("a stack:survey run is queued for this project (run 12)");
     expect(within(panel).getByTestId("backlog-request-status")).toHaveTextContent("Draft");
   });
 

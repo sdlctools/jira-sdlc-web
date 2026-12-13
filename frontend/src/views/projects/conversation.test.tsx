@@ -23,7 +23,7 @@ import * as workspace from "../../api/workspace";
 
 const ENTRIES: TranscriptEntry[] = [
   { kind: "system", text: "session 1b2c · claude-opus" },
-  { kind: "user", text: "/jira-sdlc:jst-survey" },
+  { kind: "user", text: "/stack:survey" },
   { kind: "thinking", text: "Read the repo first." },
   { kind: "text", text: "Reading the **repo**:\n\n| a | b |\n|---|---|\n| 1 | 2 |" },
   { kind: "tool", id: "t1", name: "Bash", summary: "git status", input: '{\n "command": "git status"\n}' },
@@ -32,7 +32,7 @@ const ENTRIES: TranscriptEntry[] = [
   { kind: "text", text: "a subagent", sidechain: true },
   { kind: "tool_result", id: "nope", is_error: false, text: "an orphan result" },
   { kind: "note", text: "Asked the human: Move to Done?" },
-  { kind: "result", text: "STACK DOC WRITTEN https://github.com/o/r/pull/7", is_error: false, cost_usd: 0.4, turns: 9 },
+  { kind: "result", text: "Its PR: https://github.com/o/r/pull/7\n\nSURVEY WRITTEN stack/survey", is_error: false, cost_usd: 0.4, turns: 9 },
 ];
 
 const renderView = (props: Partial<Parameters<typeof TranscriptView>[0]> = {}) =>
@@ -101,7 +101,7 @@ const PROJECT = {
 } as Project;
 
 const CONVERSATION = {
-  id: 9, project: "demo", provider: "claude-code", session_id: "c863c792-3ee9", skill: "jst-survey", issue_key: "DEM-4",
+  id: 9, project: "demo", provider: "claude-code", session_id: "c863c792-3ee9", skill: "survey", issue_key: "DEM-4",
   first_ts: "2026-11-25T23:58:00Z",
 } as Conversation;
 
@@ -111,12 +111,12 @@ describe("a conversation's page", () => {
     const found: ConversationTranscript = { entries: ENTRIES, total: 6000, truncated: true, provider: "claude-code", session_id: "c863c792-3ee9" };
     vi.mocked(workspace.getConversationTranscript).mockResolvedValue(found);
     const { router } = renderApp("/projects/demo/conversations/9");
-    expect(await screen.findByRole("heading", { level: 1, name: "jst-survey" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "survey" })).toBeInTheDocument();
     expect(screen.getByTestId("conversation-meta")).toHaveTextContent("claude-code · session c863c792");
     expect(screen.getByTestId("conversation-meta")).toHaveTextContent("DEM-4");
     expect(screen.getByTestId("conversation-truncated")).toHaveTextContent("6000 entries: the first 11 are shown");
     expect(screen.getByRole("list", { name: "The conversation's transcript" })).toBeInTheDocument();
-    await waitFor(() => expect(document.title).toContain("jst-survey"));
+    await waitFor(() => expect(document.title).toContain("survey"));
     expect(workspace.getConversationTranscript).toHaveBeenCalledWith(9);
     await userEvent.click(screen.getByRole("link", { name: "The project's conversations" }));
     expect(router.state.location.pathname).toBe("/projects/demo/conversations");

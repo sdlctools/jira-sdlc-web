@@ -167,8 +167,9 @@ export type SetupRun = {
   finished: string | null;
   session_id: string;
   exit_code: number | null;
-  /** What the skill's last line reported: its document or stack written, written but its trial not run, skipped, or not. */
-  outcome: "" | "written" | "untried" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved" | "limit_stopped"
+  /** What the skill's last line reported: its document or stack written, written but its trial not run, written but its
+   * trial still failing after the run's fix rounds (JSW-132: a failed run, its branch kept), skipped, or not. */
+  outcome: "" | "written" | "untried" | "trial_failed" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved" | "limit_stopped"
     /** JSW-87: a reviewer run's heads carry a jsw/review status that isn't a record of this app (a look-alike). */
     | "record_invalid"
     /** JSW-123: a convert run's marker, `CONVERTED <KEY> <PR urls>` or `NOT CONVERTED: <reason>`. */
@@ -179,6 +180,10 @@ export type SetupRun = {
     | QaOutcome;
   marker: string;
   pr_url: string;
+  /** A Stack tab step's (JSW-132): the local branch its marker names ("" for any other run, or none), and the step a
+   * failed trial stopped at ("" unless `outcome` is `trial_failed`). */
+  branch?: string;
+  trial_step?: string;
   cost_usd: number | null;
   error: string;
   /** Its pending questions and permission requests: the run waits for the human (slice 4b). */
@@ -445,7 +450,7 @@ export const getRunStream = (slug: string, id: number, offset: number) =>
 /** A run and what its end kept (any project's: the id says which). */
 export const getRun = (id: number) => apiRequest<RunDetail>(`/runs/${id}/`);
 
-/** The survey's `.jst/STACK.md` as its PR has it, and where it was read; `text` null when none has it (slice 4c). */
+/** The survey's `stack.d/STACK.md` as its branch or PR has it, and where it was read; `text` null when none has it (slice 4c). */
 export type SurveyDocument = { text: string | null; source: string };
 
 export const getSurveyDocument = (slug: string) => apiRequest<SurveyDocument>(at(slug, "setup/document/"));

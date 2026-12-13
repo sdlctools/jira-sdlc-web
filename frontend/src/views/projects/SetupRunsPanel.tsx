@@ -23,6 +23,8 @@ import { isLive, useSetupRun } from "./useSetupRun";
 
 const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   written: "done", untried: "waiting", skipped: "done", not_written: "waiting",
+  // JSW-132: the build's trial still failed after its fix rounds: a failed run, its branch kept for the next build.
+  trial_failed: "failed",
   // A reviewer's verdicts (slice 6c): never a Setup step's outcome.
   approved: "done", changes_requested: "failed", record_invalid: "failed",
   // The executor in resolve mode (JSW-33): never a Setup step's outcome either.
@@ -46,10 +48,11 @@ const repoRow = (check: StatusCheck | null, kind: SetupRunKind): CheckRow | null
   check?.sections.flatMap((s) => s.rows).find((r) => r.name === REPO_ROW[kind]) ?? null;
 
 /**
- * **The stack** (docs/onboarding.md §6.1): the plugin's two onboarding skills, run headless from
- * here — the survey writes `.jst/STACK.md`, the stack builds `./stack` from it once that is
- * merged. Each opens a PR; merging it is the confirmation, on GitHub. One run at a time per
- * project. A run asks the human here (slice 4b): its questions and the tools it may not use
+ * **The stack** (docs/onboarding.md §6.1): the stack plugin's two skills (JSW-132), run headless from
+ * here — `/stack:survey` writes `stack.d/STACK.md`, `/stack:build` builds `./stack` from it once that is
+ * merged. Each commits on a local branch and never pushes; the app delivers the branch as a PR at the
+ * run's end, and merging it is the confirmation, on GitHub. One run at a time per project. A build whose
+ * trial still fails says where, and the two ways on. A run asks the human here (slice 4b): its questions and the tools it may not use
  * without them come up as cards on its step, and it waits for the answer.
  *
  * What a step's skill left in the repo is statuscheck's say (its `stack_doc` and `stack` rows, as
@@ -167,6 +170,37 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
             </Typography>
           )}
+          {run.outcome === "trial_failed" && (
+            <InlineAlert
+              severity="error"
+              title={t("setup.runs.trialFailed.title", { step: run.trial_step ?? "" })}
+              testId={`${id}-trial-failed`}
+            >
+              <Typography variant="body2">{t("setup.runs.trialFailed.body", { branch: run.branch ?? "" })}</Typography>
+              <Box component="ol" sx={{ m: 0, mt: 0.5, paddingInlineStart: 2.5 }}>
+                <li data-testid={`${id}-trial-failed-again`}>{t("setup.runs.trialFailed.again", { branch: run.branch ?? "" })}</li>
+                <li data-testid={`${id}-trial-failed-by-hand`}>
+                  {t("setup.runs.trialFailed.byHand", { branch: run.branch ?? "" })}
+                  {/* A command: left to right and on one line whatever the language (it scrolls rather than wraps). Only its
+                      placeholders are translated, each isolated (bdi) so a right-to-left one keeps the command's order. */}
+                  <Box
+                    component="code"
+                    dir="ltr"
+                    data-testid={`${id}-trial-failed-command`}
+                    sx={{ display: "block", mt: 0.5, fontFamily: "monospace", whiteSpace: "pre", overflowX: "auto", textAlign: "start" }}
+                  >
+                    {"bash <"}<bdi>{t("setup.runs.trialFailed.commandPlugin")}</bdi>{">/skills/_shared/scripts/stack-trial.sh --ref <"}
+                    <bdi>{t("setup.runs.trialFailed.commandCommit")}</bdi>{">"}
+                  </Box>
+                </li>
+              </Box>
+            </InlineAlert>
+          )}
+          {run.pr_url === "" && (run.branch ?? "") !== "" && (
+            <Typography variant="body2" data-testid={`${id}-branch`}>
+              <span dir="ltr">{t("setup.runs.branch", { branch: run.branch })}</span>
+            </Typography>
+          )}
           {run.marker !== "" && (run.outcome === "not_written" || run.outcome === "untried") && (
             <InlineAlert
               severity="warning"
@@ -176,8 +210,9 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <span dir="ltr">{run.marker}</span>
             </InlineAlert>
           )}
-          {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && (
-            <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${id}-error`}>
+          {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && run.outcome !== "trial_failed" && (
+            // A finished run with an error is one whose branch wasn't delivered (JSW-132): the skill's work is done.
+            <InlineAlert severity="error" title={t(run.status === "done" ? "setup.runs.notDelivered" : "setup.runs.failed")} testId={`${id}-error`}>
               <span dir="auto">{run.error}</span>
             </InlineAlert>
           )}

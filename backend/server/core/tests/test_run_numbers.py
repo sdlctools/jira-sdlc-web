@@ -29,7 +29,7 @@ for i, read in enumerate((700, 800, 900)):  # 70%, 80%, 90% of a 1,000-token win
     say({"type": "assistant", "message": {"id": f"m{i}", "model": "claude-test[1m]", "content": [],
          "usage": {"input_tokens": 0, "cache_read_input_tokens": read, "output_tokens": 5}}})
     time.sleep(0.5)
-say({"type": "result", "subtype": "success", "is_error": False, "result": "STACK DOC WRITTEN https://github.com/o/r/pull/7",
+say({"type": "result", "subtype": "success", "is_error": False, "result": "SURVEY NOT WRITTEN: a fake run",
      "total_cost_usd": 0.2, "modelUsage": {"claude-test[1m]": {"contextWindow": 2000, "canonicalModel": "claude-test"}}})
 '''
 

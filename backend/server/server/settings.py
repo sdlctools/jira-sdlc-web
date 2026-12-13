@@ -150,6 +150,9 @@ JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
     "JSW_PLUGIN_ROOT",
     str(_WORKSPACE_PLUGIN) if _WORKSPACE_PLUGIN.is_dir() else "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
 JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
+# The stack plugin (JSW-132), beside jira-sdlc in the marketplace: the Stack tab's runs load it (/stack:survey,
+# /stack:build). Default: the sibling of JSW_PLUGIN_ROOT (`plugins/stack`).
+JSW_STACK_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get("JSW_STACK_PLUGIN_ROOT", str(JSW_PLUGIN_ROOT.parent / "stack"))))
 # The Claude Code CLI setup runs launch (core/setup_runs.py), headless: `claude -p`.
 JSW_CLAUDE_BIN = os.environ.get("JSW_CLAUDE_BIN", "claude")
 # Onboarding slice 4b: a setup run's permit server (core/permit_mcp.py) files the run's questions and

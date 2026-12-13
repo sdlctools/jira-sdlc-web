@@ -702,13 +702,13 @@ const ask = (over: Partial<RunAsk> = {}): RunAsk => ({
 const permission = (over: Partial<RunAsk> = {}): RunAsk =>
   ask({ id: 6, kind: "permission", tool_name: "WebFetch", input: { url: "https://example.com" }, questions: [], ...over });
 
-describe("the stack's setup runs (jst-survey, jst-stack)", () => {
+describe("the stack's setup runs (/stack:survey, /stack:build, JSW-132)", () => {
   it("asks first, sends the note, then shows the transcript, the outcome and the PR", async () => {
     arrange();
     const live = run({ note: "the API moved" });
     const ended = run({
       note: "the API moved", status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written",
-      marker: "STACK DOC WRITTEN https://github.com/o/r/pull/7", pr_url: "https://github.com/o/r/pull/7", cost_usd: 0.42,
+      marker: "SURVEY WRITTEN stack/survey", branch: "stack/survey", pr_url: "https://github.com/o/r/pull/7", cost_usd: 0.42,
     });
     vi.mocked(setupApi.requestRun).mockResolvedValue(live);
     vi.mocked(setupApi.getRunStream)
@@ -716,7 +716,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
         { kind: "text", text: "Reading the repo." },
         { kind: "tool", id: "t1", name: "Bash", summary: "git status" },
       ]))
-      .mockResolvedValue(stream(ended, [{ kind: "result", text: "STACK DOC WRITTEN https://github.com/o/r/pull/7", is_error: false, cost_usd: 0.42, turns: 9 }], 200));
+      .mockResolvedValue(stream(ended, [{ kind: "result", text: "Delivered as https://github.com/o/r/pull/7.\n\nSURVEY WRITTEN stack/survey", is_error: false, cost_usd: 0.42, turns: 9 }], 200));
     renderApp("/projects/demo/setup/stack");
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("setup-run-survey-run"));
@@ -903,12 +903,12 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
   });
 
   it("shows a skill that stopped without writing, and a refusal", async () => {
-    const stopped = run({ kind: "stack", status: "done", finished: "2026-11-25T09:01:00Z", outcome: "not_written", marker: "STACK NOT WRITTEN: no confirmed .jst/STACK.md" });
+    const stopped = run({ kind: "stack", status: "done", finished: "2026-11-25T09:01:00Z", outcome: "not_written", marker: "STACK NOT WRITTEN: no stack.d/STACK.md on development" });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: stopped, history: [stopped] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(stopped, []));
-    vi.mocked(setupApi.requestRun).mockRejectedValue(new ApiError(400, "a jst-survey run is running for this project (run 40)", { error: "a jst-survey run is running for this project (run 40)" }));
+    vi.mocked(setupApi.requestRun).mockRejectedValue(new ApiError(400, "a stack:survey run is running for this project (run 40)", { error: "a stack:survey run is running for this project (run 40)" }));
     renderApp("/projects/demo/setup/stack");
-    expect(await screen.findByTestId("setup-run-stack-marker")).toHaveTextContent("STACK NOT WRITTEN: no confirmed .jst/STACK.md");
+    expect(await screen.findByTestId("setup-run-stack-marker")).toHaveTextContent("STACK NOT WRITTEN: no stack.d/STACK.md on development");
     const user = userEvent.setup();
     await user.click(screen.getByTestId("setup-run-survey-run"));
     await user.click(within(await screen.findByRole("dialog", { name: "Run the survey?" })).getByRole("button", { name: "Run the survey" }));
@@ -919,17 +919,17 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const issue = (stack: string) => ({
       id: "issue" as const, state: "info" as const, rows: [
-        { name: "stack_doc", status: "INFO" as const, detail: ".jst/STACK.md (layout single, pattern toolchain)", remedy: "", role: null },
+        { name: "stack_doc", status: "INFO" as const, detail: "stack.d/STACK.md (layout single, pattern toolchain, members none)", remedy: "", role: null },
         { name: "stack", status: "INFO" as const, detail: stack, remedy: "", role: null },
       ],
     });
-    const before = { ...CHECK, sections: [...CHECK.sections, issue("none needed (pattern toolchain), but no .jst/bootstrap.sh yet — /jira-sdlc:jst-stack writes .jst/bootstrap.sh")] };
+    const before = { ...CHECK, sections: [...CHECK.sections, issue("none needed (pattern toolchain), but no .jst/bootstrap.sh yet — the project adds one")] };
     const after = { ...CHECK, id: 8, sections: [...CHECK.sections, issue("none needed (pattern toolchain: nothing to run; .jst/bootstrap.sh sets up each worktree)")] };
     arrange(STAFF, { ...SETUP, check: before });
     vi.mocked(setupApi.requestCheck).mockResolvedValue({ ...before, status: "queued", finished: null });
     vi.mocked(setupApi.getCheck).mockResolvedValue(after);
     renderApp("/projects/demo/setup/stack");
-    expect(await screen.findByTestId("setup-run-survey-repo")).toHaveTextContent("In the main checkout, at the last check: .jst/STACK.md (layout single, pattern toolchain)");
+    expect(await screen.findByTestId("setup-run-survey-repo")).toHaveTextContent("In the main checkout, at the last check: stack.d/STACK.md (layout single, pattern toolchain, members none)");
     expect(screen.getByTestId("setup-run-stack-repo")).toHaveTextContent("but no .jst/bootstrap.sh yet");
     expect(screen.getByTestId("setup-run-stack-none")).toHaveTextContent("Not run from here yet.");
     await userEvent.click(screen.getByTestId("setup-run-check"));
@@ -939,18 +939,18 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     await waitFor(() => expect(screen.getByTestId("setup-run-stack-repo")).toHaveTextContent(".jst/bootstrap.sh sets up each worktree"));
   });
 
-  it("shows a hook-only stack as an outcome, not a skip", async () => {
-    const hook = run({ kind: "stack", status: "done", finished: "2026-11-25T09:15:00Z", outcome: "skipped", marker: "STACK SKIPPED https://github.com/o/r/pull/24", pr_url: "https://github.com/o/r/pull/24" });
+  it("shows a toolchain project's stack as an outcome, not a skip", async () => {
+    const hook = run({ kind: "stack", status: "done", finished: "2026-11-25T09:15:00Z", outcome: "skipped", marker: "STACK SKIPPED stack/build", branch: "stack/build", pr_url: "https://github.com/o/r/pull/24" });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: hook, history: [hook] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(hook, []));
     renderApp("/projects/demo/setup/stack");
-    expect(await screen.findByTestId("setup-run-stack-outcome")).toHaveTextContent("Hook only (no ./stack needed)");
+    expect(await screen.findByTestId("setup-run-stack-outcome")).toHaveTextContent("No ./stack needed (toolchain)");
     expect(screen.queryByTestId("setup-run-stack-marker")).not.toBeInTheDocument();
   });
 
   it("shows a stack whose trial didn't run, with the skill's reason", async () => {
-    const marker = "STACK WRITTEN, TRIAL NOT RUN: nothing listens on the main checkout's shared port(s) 29392 52790 https://github.com/o/r/pull/7";
-    const untried = run({ kind: "stack", status: "done", finished: "2026-11-25T11:00:00Z", outcome: "untried", marker, pr_url: "https://github.com/o/r/pull/7" });
+    const marker = "STACK WRITTEN, TRIAL NOT RUN: nothing listens on the main checkout's shared port(s) 29392 52790 stack/build";
+    const untried = run({ kind: "stack", status: "done", finished: "2026-11-25T11:00:00Z", outcome: "untried", marker, branch: "stack/build", pr_url: "https://github.com/o/r/pull/7" });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: untried, history: [untried] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(untried, []));
     renderApp("/projects/demo/setup/stack");
@@ -959,6 +959,51 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     expect(alert).toHaveTextContent("the trial didn't run");
     expect(alert).toHaveTextContent("shared port(s) 29392 52790");
     expect(screen.getByRole("link", { name: "https://github.com/o/r/pull/7" })).toBeInTheDocument();
+    expect(screen.queryByTestId("setup-run-stack-branch")).not.toBeInTheDocument();  // delivered: its PR says it
+  });
+
+  it("shows a failed trial as a failed run, with its step, its branch and the two ways on", async () => {
+    const failed = run({
+      kind: "stack", status: "failed", finished: "2026-11-25T11:00:00Z", outcome: "trial_failed",
+      marker: "STACK WRITTEN, TRIAL FAILED: start stack/build", branch: "stack/build", trial_step: "start",
+      error: "the trial failed at start: the stack is on stack/build, with its commits and the trial's logs, not delivered",
+    });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: failed, history: [failed] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(failed, []));
+    renderApp("/projects/demo/setup/stack");
+    expect(await screen.findByTestId("setup-run-stack-status")).toHaveTextContent("Failed");
+    expect(screen.getByTestId("setup-run-stack-outcome")).toHaveTextContent("Trial failed");
+    const alert = screen.getByTestId("setup-run-stack-trial-failed");
+    expect(alert).toHaveTextContent("The trial failed at “start”");
+    expect(screen.getByTestId("setup-run-stack-trial-failed-again")).toHaveTextContent("Build the stack again: it continues on stack/build, with two fresh fix rounds.");
+    expect(screen.getByTestId("setup-run-stack-trial-failed-by-hand")).toHaveTextContent("stack-trial.sh --ref <the commit>");
+    // The command is machine text: left to right, a line of its own (it scrolls, never wraps), in either language.
+    const command = screen.getByTestId("setup-run-stack-trial-failed-command");
+    expect(command).toHaveAttribute("dir", "ltr");
+    expect(command).toHaveTextContent("bash <the stack plugin>/skills/_shared/scripts/stack-trial.sh --ref <the commit>");
+    const branch = screen.getByTestId("setup-run-stack-branch");
+    expect(branch).toHaveTextContent("Committed on stack/build");
+    // Under the alert (revision 1 of JSW-132, QA run 710): the alert first, then the branch.
+    expect(alert.compareDocumentPosition(branch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByTestId("setup-run-stack-error")).not.toBeInTheDocument();  // the trial's alert says it
+    expect(screen.getByTestId("setup-run-stack-run")).toBeEnabled();  // building again continues on the branch
+    await expectNoAxeViolations(screen.getByTestId("setup-run-stack"));
+  });
+
+  it("says a finished run's branch wasn't delivered, never that the run failed (JSW-132 round 2)", async () => {
+    const undelivered = run({
+      kind: "survey", status: "done", finished: "2026-11-25T11:00:00Z", outcome: "written", marker: "SURVEY WRITTEN stack/survey",
+      branch: "stack/survey", error: "stack/survey wasn't delivered: .: push failed: remote rejected",
+    });
+    arrange(STAFF, { ...SETUP, runs: { survey: undelivered, stack: null, history: [undelivered] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(undelivered, []));
+    renderApp("/projects/demo/setup/stack");
+    const alert = await screen.findByTestId("setup-run-survey-error");
+    expect(screen.getByTestId("setup-run-survey-status")).toHaveTextContent("Finished");
+    expect(alert).toHaveTextContent("The run finished, but its branch wasn't delivered");
+    expect(alert).toHaveTextContent("stack/survey wasn't delivered: .: push failed: remote rejected");
+    expect(alert).not.toHaveTextContent("The run failed");
+    expect(screen.getByTestId("setup-run-survey-branch")).toHaveTextContent("Committed on stack/survey");
   });
 
   it("shows the run's question, waits for every answer, and sends them back", async () => {
@@ -1021,7 +1066,7 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
 
   it("asks for changes on a finished step, then follows the revision", async () => {
     const ended = run({ status: "done", finished: "2026-11-25T09:04:00Z", outcome: "written", revisable: true,
-      marker: "STACK DOC WRITTEN https://github.com/o/r/pull/17", pr_url: "https://github.com/o/r/pull/17" });
+      marker: "SURVEY WRITTEN stack/survey", branch: "stack/survey", pr_url: "https://github.com/o/r/pull/17" });
     const revision = run({ id: 42, revises: 41, note: "Hard-link media/ too.\nAnd say why." });
     arrange(STAFF, { ...SETUP, runs: { survey: ended, stack: null, history: [ended] } });
     vi.mocked(setupApi.getRunStream).mockImplementation(async (_s, id) => stream(id === 42 ? revision : ended, []));
@@ -1086,15 +1131,15 @@ describe("the stack's setup runs (jst-survey, jst-stack)", () => {
     arrange();
     vi.mocked(setupApi.getSurveyDocument)
       .mockResolvedValueOnce({ text: null, source: "" })
-      .mockResolvedValue({ text: "# Stack\n\n| Run pattern | `toolchain` |\n|---|---|\n\n```mermaid\nflowchart LR\n  a --> b\n```\n", source: "the survey's worktree (chore/jst-survey)" });
+      .mockResolvedValue({ text: "# Stack\n\n| Run pattern | `toolchain` |\n|---|---|\n\n```mermaid\nflowchart LR\n  a --> b\n```\n", source: "the survey's worktree (stack/survey)" });
     renderApp("/projects/demo/setup/stack");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Read the document" }));
-    expect(await screen.findByTestId("setup-run-survey-document-none")).toHaveTextContent("No .jst/STACK.md yet");
+    expect(await screen.findByTestId("setup-run-survey-document-none")).toHaveTextContent("No stack.d/STACK.md yet");
     await user.click(screen.getByRole("button", { name: "Close" }));
     await user.click(await screen.findByRole("button", { name: "Read the document" }));
     const dialog = await screen.findByRole("dialog", { name: "The survey's document" });
-    expect(await within(dialog).findByTestId("setup-run-survey-document-source")).toHaveTextContent("Read from the survey's worktree (chore/jst-survey)");
+    expect(await within(dialog).findByTestId("setup-run-survey-document-source")).toHaveTextContent("Read from the survey's worktree (stack/survey)");
     expect(within(dialog).getByRole("heading", { name: "Stack" })).toBeInTheDocument();
     expect(within(dialog).getByRole("table")).toHaveTextContent("toolchain");
     expect(await within(dialog).findByRole("img", { name: "The stack's diagram" })).toBeInTheDocument();
