@@ -37,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: 3b86e9a29470e9c03acbcac9323019c9f8ec93a2  # JSW-132 (setup-markers from the stack plugin's skills, repos-deliver, statuscheck's worktrees_dir cases: the plugin PR's head, revision 2; it lands with a merge commit, so this commit is on development)
+  JSW_PLUGIN_REF: 2179740c47dca280e5ba64167c09ce7e01d68381  # JSW-133 (the instance helper gone: the stack contracts' sources are the stack plugin's, stack-verbs' status line and start's N, repos-playground's start; the plugin PR's head, it lands with a merge commit)
 
 jobs:
   backend:

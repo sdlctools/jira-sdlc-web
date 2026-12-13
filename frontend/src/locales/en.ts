@@ -1635,7 +1635,7 @@ const en = {
       stopped: "Instance {{n}} isn't answering, and its files are still there (stopped, not torn down).",
       absent: "Nothing of instance {{n}} is there: never started, or torn down.",
       stale: "Instance {{n}} is held by a worktree that is gone. Tear it down from the main checkout: ./stack teardown --instance {{n}}.",
-      no_stack: "This worktree has no ./stack: its branch predates the project's stack. Merge the base branch into it to run an instance here.",
+      no_stack: "This worktree has no ./stack under the stack contract 3: its branch predates the project's stack (or its stack's older contract). Merge the base branch into it to run an instance here.",
       error: "./stack status refused, timed out, or N couldn't be read: see the report.",
       wiped: "Instance {{n}} was wiped from here: its worktree, its branch and its home were removed. This is its record, read only.",
       gone: "The worktree of instance {{n}} was removed outside the app. This is its record, read only.",
