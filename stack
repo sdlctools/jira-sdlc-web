@@ -1,26 +1,32 @@
 #!/usr/bin/env bash
-# controlfreak-stack-contract: 2
+# stack-contract: 3
 # stack: jira-sdlc-web's stack, in the main checkout (127.0.0.1 at 8590/8690/8790) or as instance
 # N (i<N>.localhost at its own three ports from the PORT_BASE block, its Postgres on its own
 # network). Copied from controlfreak@ada8bed: stack, then owned here.
 #
-#   ./stack status    [--instance N]   what runs and whether it answers; exit 0 only when every
-#                                      service answers HTTP
-#   ./stack start     [--instance N]   bootstrap, Postgres, the Dagster database, migrate, then the
-#                                      API, Dagster (the runs its last stop left for dead failed
-#                                      first) and the frontend; waits until they answer. An
-#                                      instance ends with its URLs as JSON on stdout
-#   ./stack stop      [--instance N]   stop the services (an instance: also its Postgres, data
+#   ./stack status    [--instance N|auto]   its first line names the instance (instance: main, instance: N
+#                                      (owner: <path>), or instance: none, exit 1), then what runs and whether it
+#                                      answers; exit 0 only when every service answers HTTP
+#   ./stack start     [--instance N|auto [--kind issue|job]]   bootstrap, Postgres, the Dagster database, migrate,
+#                                      then the API, Dagster (the runs its last stop left for dead failed
+#                                      first) and the frontend; waits until they answer. An instance ends
+#                                      with {"instance": N, "urls": {…}} on stdout
+#   ./stack stop      [--instance N|auto]   stop the services (an instance: also its Postgres, data
 #                                      kept); --infra: the main checkout's Postgres too
-#   ./stack teardown  --instance N     remove instance N: its Postgres and data, its network, its
+#   ./stack teardown  --instance N|auto     remove instance N: its Postgres and data, its network, its
 #                                      files (logs kept), its owner file last (N is free again);
 #                                      refuses while a service still runs (exit 3), and while N is
 #                                      another existing checkout's (exit 2)
-#   ./stack bootstrap [--instance N]   prepare a checkout: the env file (an instance: first N
-#                                      recorded as this checkout's, its home's owner file, exit 3
+#   ./stack bootstrap [--instance N|auto [--kind issue|job]]   prepare a checkout: the env file (an instance:
+#                                      first N recorded as this checkout's, its home's owner file, exit 3
 #                                      when N is another checkout's; then its own venv, the
 #                                      frontend's node_modules and the transcript copies from the
 #                                      main checkout)
+#
+# --instance auto (stack contract 3, JSW-133): the N this checkout holds (its owner file); in one that holds none,
+# start and bootstrap take the lowest free N of --kind's range (ISSUE_RANGE, JOB_RANGE) and record it; stop and
+# teardown have nothing to do (exit 0), status prints "instance: none" (exit 1). Never in the main checkout, never
+# with STACK_INSTANCE_HOME set (a caller that sets the home names its N). There are no claim or release verbs.
 #   ./stack restart <api|dagster|frontend|all> [--force] [--instance N]
 #                                      restart dagster (and all) is refused while a restart would kill
 #                                      work (JSW-97, pipeline/busy.py): any Dagster run from the queue
@@ -33,6 +39,15 @@
 #                                      ahead anyway
 #   ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]
 #
+# The main checkout's verbs (stack contract 3, JSW-133; stack.d/main.sh, the stack plugin's, copied unchanged): its
+# progress on stderr, its JSON line last on stdout. In the jira-sdlc workspace the root ./stack has its own, which
+# span the members; these are this repository's alone (stack.d/STACK.md: Members: none).
+#   ./stack clone <name> [--base <b>]   a playground: playground/<name> from origin/<b>, its worktree in the worktrees
+#                                      folder, its N the lowest free of PLAYGROUND_RANGE, bootstrapped (not started)
+#   ./stack discard <name> [--confirm]  remove it; refused (exit 3) while it holds unpushed work, unless --confirm
+#   ./stack update                     ff-only pull, install, migrate, restart what changed; refused (exit 3; 4 can't
+#                                      tell), nothing pulled, while Dagster runs what a restart would kill
+#
 # A station's LAN bind (JSW-45, the main checkout only, off by default): JSW_LAN_BIND=<one of this
 # machine's addresses> in backend/.env.local makes the API also listen there, as a second runserver
 # of the same code at the same port (the service api-lan: started, stopped and restarted with the
@@ -42,7 +57,7 @@
 # firewall rule that limits the port to the hub is the user's: docs/stations.md.
 #
 # An instance's number N is in one of stack.d/resources.conf's ranges (ISSUE_RANGE, PLAYGROUND_RANGE,
-# JOB_RANGE, TRIAL_RANGE: stack contract 2, item 410), aligned power-of-two blocks; a file whose ranges
+# JOB_RANGE, TRIAL_RANGE: stack contract 3), aligned power-of-two blocks; a file whose ranges
 # are misaligned or overlap, or whose highest N doesn't fit the port block or the subnet (254 at most),
 # is refused before anything. An N outside them whose home still has an owner is kept until its
 # teardown. Its addresses (JSW-30, stack.d/README.md): its services bind 127.0.0.1 at
@@ -55,27 +70,29 @@
 #
 # The values: stack.d/resources.conf. The helpers (named steps, services by PID file, ports):
 # stack.d/lib.sh. An instance's Postgres: stack.d/compose.instance.yml. The contract
-# (stack contract 2) is the jira-sdlc plugin's: skills/_shared/stack/contract.md.
+# (stack contract 3) is the stack plugin's: jira-sdlc-plugin/plugins/stack/skills/_shared/contract.md.
 #
 # Each service runs detached in its own process group, with a PID file and a log (the main
 # checkout: logs/stack/; an instance: its home's run/ and logs/), so stop reaches every child.
 # A process started by hand in the main checkout is recognised by its port and left alone.
 #
-# An instance's home (env file, PID files, logs, Dagster home, its owner file) is JSW_INSTANCE_HOME,
+# An instance's home (env file, PID files, logs, Dagster home, its owner file) is STACK_INSTANCE_HOME,
 # else ~/.local/state/jsw/i<N> (the contract's, never XDG_STATE_HOME's: the workspace's clone and
-# discard and the plugin's instance.sh look there too). Its owner file names the checkout whose instance it is (the
+# discard and the web app look there too). Its owner file names the checkout whose instance it is (the
 # workspace's worktree when this member runs inside one): the one record that N is in use. Its venv is its own (venv/, made with uv). Its node_modules, its
 # transcript copies (hard links), the UI-check user and, at its first start, its database (a
 # copy of the main jsw, its live work marked failed) come from the main checkout:
-# JSW_MAIN_CHECKOUT, else the repository's main worktree (found from git, inside the workspace
-# too). In the jira-sdlc workspace the root ./stack also sets JSW_MAIN_CHECKOUT (.jst/STACK.md).
+# STACK_MAIN_CHECKOUT, else the repository's main worktree (found from git, inside the workspace
+# too). In the jira-sdlc workspace the root ./stack sets it to the member's (stack.d/STACK.md there).
 
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+HERE=$ROOT   # stack.d/main.sh's name for it
 # shellcheck source=stack.d/lib.sh
 . "$ROOT/stack.d/lib.sh"
 read_conf "$ROOT/stack.d/resources.conf"
+STATE_DIR="$HOME/.local/state/$NAME_PREFIX"
 
 BACKEND="$ROOT/backend"
 SERVER="$BACKEND/server"
@@ -87,7 +104,7 @@ PYTHON_VERSION=3.14
 HEALTH_PATH=/status/health/
 
 usage() {
-  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres>> [--instance N]"
+  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres>> [--instance N|auto [--kind issue|job]]"
 }
 
 svc_port() { case $1 in api | api-lan) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
@@ -117,7 +134,7 @@ use_main() {
 # checkout is core.worktree, relative to that gitdir (the stack contract's main_worktree).
 main_worktree() {
   local common wt
-  common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  common=$(git -C "${1:-$ROOT}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
   wt=$(git config --file "$common/config" core.worktree 2>/dev/null || true)
   if [ -n "$wt" ]; then (cd "$common" && cd "$wt" && pwd); else dirname "$common"; fi
 }
@@ -127,8 +144,8 @@ use_instance() {
   check_ranges
   # An N outside the ranges whose home still has an owner is kept (a checkout keeps its N until its teardown).
   [[ $n =~ ^[1-9][0-9]{0,3}$ ]] \
-    && { in_ranges "$n" || [ -f "${JSW_INSTANCE_HOME:-$HOME/.local/state/$NAME_PREFIX/i$n}/owner" ]; } \
-    || refuse "--instance must be an integer in ISSUE_RANGE $ISSUE_RANGE, PLAYGROUND_RANGE $PLAYGROUND_RANGE, JOB_RANGE $JOB_RANGE or TRIAL_RANGE $TRIAL_RANGE (got '$n')"
+    && { in_ranges "$n" || [ -f "${STACK_INSTANCE_HOME:-$STATE_DIR/i$n}/owner" ]; } \
+    || refuse "--instance must be auto, or an integer in ISSUE_RANGE $ISSUE_RANGE, PLAYGROUND_RANGE $PLAYGROUND_RANGE, JOB_RANGE $JOB_RANGE or TRIAL_RANGE $TRIAL_RANGE (got '$n')"
   [[ $SUBNET =~ ^([0-9]{1,3}\.[0-9]{1,3})\.0\.0/16$ ]] \
     || refuse "SUBNET in stack.d/resources.conf must be a /16 such as 10.229.0.0/16"
   octets=${BASH_REMATCH[1]}
@@ -141,30 +158,26 @@ use_instance() {
   BIND=127.0.0.1 HOST="i$N.localhost" API_PORT=$first DAGSTER_PORT=$((first + 1)) FRONTEND_PORT=$((first + 2))
   NAME="$NAME_PREFIX-i$N" NET="$NAME_PREFIX-net-i$N"
   umask 077
-  if [ -n "${JSW_INSTANCE_HOME+set}" ]; then
-    real_dir "$JSW_INSTANCE_HOME" \
-      || refuse "JSW_INSTANCE_HOME is missing (empty, not a directory, or a symlink): '$JSW_INSTANCE_HOME'"
-    H=$JSW_INSTANCE_HOME
+  if [ -n "${STACK_INSTANCE_HOME+set}" ]; then
+    real_dir "$STACK_INSTANCE_HOME" \
+      || refuse "STACK_INSTANCE_HOME is missing (empty, not a directory, or a symlink): '$STACK_INSTANCE_HOME'"
+    H=$STACK_INSTANCE_HOME
   else
-    H="$HOME/.local/state/$NAME_PREFIX/i$N"
+    H="$STATE_DIR/i$N"
     mkdir -p "$H"
     real_dir "$H" || refuse "the instance home is not a directory (or is a symlink): $H"
   fi
   RUN="$H/run" LOGS="$H/logs" ENV_FILE="$H/env" DAGSTER_HOME_DIR="$H/dagster_home"
-  MAIN=${JSW_MAIN_CHECKOUT-$(main_worktree)}
-  real_dir "$MAIN" || refuse "the main checkout is missing ('$MAIN'): set JSW_MAIN_CHECKOUT"
+  MAIN=${STACK_MAIN_CHECKOUT-$(main_worktree)}
+  real_dir "$MAIN" || refuse "the main checkout is missing ('$MAIN'): set STACK_MAIN_CHECKOUT"
   PY="$ROOT/venv/bin/python" DAGSTER_BIN="$ROOT/venv/bin/dagster"
 }
 
 # This checkout, as the owner file names it: the workspace's worktree when this member runs inside one (the stack
 # contract's "checkout" is the one a caller runs ./stack from), else this repository's.
-this_checkout() {
-  local top
-  top=$(git -C "$ROOT" rev-parse --show-superproject-working-tree 2>/dev/null || true)
-  readlink -f "${top:-$ROOT}"
-}
+this_checkout() { checkout_of "$ROOT"; }
 
-# own_instance: record N as this checkout's before anything else (stack contract 2): the owner file created
+# own_instance: record N as this checkout's before anything else (stack contract 3): the owner file created
 # exclusively (set -C: of two checkouts racing for one N, one wins). One naming this checkout is its own N; one
 # naming another refuses (exit 3), touching nothing: held (that checkout exists) or an orphan (gone).
 own_instance() {
@@ -608,8 +621,8 @@ remove_files() {
 }
 
 urls_json() {
-  printf '{"urls": {"web app": "http://%s:%s", "API docs": "http://%s:%s/api/docs/", "Dagster": "http://%s:%s"}}\n' \
-    "$HOST" "$FRONTEND_PORT" "$HOST" "$API_PORT" "$HOST" "$DAGSTER_PORT"
+  printf '{"instance": %s, "urls": {"web app": "http://%s:%s", "API docs": "http://%s:%s/api/docs/", "Dagster": "http://%s:%s"}}\n' \
+    "$N" "$HOST" "$FRONTEND_PORT" "$HOST" "$API_PORT" "$HOST" "$DAGSTER_PORT"
 }
 
 # The instance's name, i<N>.localhost: browsers and curl resolve it to loopback themselves; the
@@ -757,6 +770,12 @@ svc_line() {
 
 status() {
   local s rc=0
+  # The contract's first line (stack contract 3): which instance this is.
+  if [ "$MODE" = main ]; then
+    echo "instance: main"
+  else
+    echo "instance: $N (owner: $(head -1 "$H/owner" 2>/dev/null || echo none))"
+  fi
   if [ "$MODE" = main ]; then
     echo "$(b Stack): jira-sdlc-web, the main checkout  $ROOT"
   else
@@ -808,16 +827,53 @@ status() {
   return $rc
 }
 
+# --- update's hooks (stack.d/main.sh asks them, in the main checkout) ---------------------------------------------
+
+# update_needs <repo> <files>: runserver reloads Python and Vite hot-reloads front-end code, so they restart only for
+# new packages; Dagster's code server keeps pipeline/ and the core code its sensor and schedules import.
+update_needs() {
+  grep -qE '^(backend|pipeline)/requirements\.txt$' <<<"$2" && echo api dagster
+  grep -qE '^frontend/(package\.json|yarn\.lock)$' <<<"$2" && echo frontend
+  grep -qE '^(pipeline/.*\.(py|yaml)|backend/server/core/[^/]*\.py)$' <<<"$2" && echo dagster
+  return 0
+}
+update_install() {
+  local rc=0
+  if grep -qE '^(backend|pipeline)/requirements\.txt$' <<<"$2"; then
+    "$UV" pip install -q --python "$PY" -r "$BACKEND/requirements.txt" -r "$ROOT/pipeline/requirements.txt" >&2 \
+      && log "  uv pip install" || { log "  uv pip install failed"; rc=1; }
+  fi
+  if grep -qE '^frontend/(package\.json|yarn\.lock)$' <<<"$2"; then
+    (cd "$FRONTEND" && PATH="$NODE_BIN:$PATH" yarn install --frozen-lockfile --silent) >&2 \
+      && log "  yarn install" || { log "  yarn install failed"; rc=1; }
+  fi
+  return $rc
+}
+update_migrate() {
+  [ -x "$PY" ] || { log "  no venv: migrate skipped"; return 0; }
+  compose ps --status running -q postgres 2>/dev/null | grep -q . || { log "  Postgres not up: migrate skipped (./stack start migrates)"; return 0; }
+  migrate
+}
+update_running() { alive "$1"; }
+update_busy() {
+  [ "$1" = dagster ] || { echo idle; return 0; }
+  load_env
+  dagster_busy
+}
+update_restart() { ( restart "$1" ) >/dev/null; }
+
 # --- the command line -------------------------------------------------------------------------------
 
 main() {
   local verb=${1:-}
   [ $# -gt 0 ] && shift
-  local instance="" has_instance="" infra="" force="" args=()
+  local instance="" has_instance="" infra="" force="" kind="" args=()
   while [ $# -gt 0 ]; do
     case $1 in
-      --instance) [ $# -ge 2 ] || refuse "--instance needs a number"; instance=$2 has_instance=1; shift 2 ;;
+      --instance) [ $# -ge 2 ] || refuse "--instance needs a number or auto"; instance=$2 has_instance=1; shift 2 ;;
       --instance=*) instance=${1#*=} has_instance=1; shift ;;
+      --kind) [ $# -ge 2 ] || refuse "--kind needs issue or job"; kind=$2; shift 2 ;;
+      --kind=*) kind=${1#*=}; shift ;;
       --infra) infra=1; shift ;;
       --force) force=1; shift ;;
       *) args+=("$1"); shift ;;
@@ -825,8 +881,32 @@ main() {
   done
   case $verb in
     status | start | stop | teardown | bootstrap | restart | logs) ;;
+    clone | discard | update)
+      INSTANCE=$instance   # stack.d/main.sh refuses these with --instance
+      use_main
+      # shellcheck source=stack.d/main.sh
+      . "$ROOT/stack.d/main.sh"
+      main_verb "$verb" "${args[@]}"
+      exit $? ;;
     *) usage; exit 2 ;;
   esac
+  [ -z "$kind" ] || [ "$instance" = auto ] || refuse "--kind goes only with --instance auto"
+  if [ "$instance" = auto ]; then
+    # This checkout's N (stack contract 3): the one it holds; start and bootstrap take one when it holds none.
+    check_ranges
+    [ -z "${STACK_INSTANCE_HOME+x}" ] || refuse "--instance auto with STACK_INSTANCE_HOME set: a caller that sets the home names its N"
+    instance=$(held_instance "$ROOT") || exit $?
+    if [ -z "$instance" ]; then
+      case $verb in
+        start | bootstrap)
+          [ "$(readlink -f "${STACK_MAIN_CHECKOUT:-$(main_worktree)}")" != "$ROOT" ] \
+            || refuse "this is the main checkout: an instance runs from another checkout"
+          instance=$(auto_instance "$kind" "$ROOT") || exit $? ;;
+        status) echo "instance: none"; exit 1 ;;
+        *) log "this checkout holds no instance: nothing to $verb"; exit 0 ;;
+      esac
+    fi
+  fi
   if [ -n "$has_instance" ]; then use_instance "$instance"; else use_main; fi
   case $verb in
     status) status ;;
