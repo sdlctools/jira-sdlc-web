@@ -977,7 +977,14 @@ describe("the stack's setup runs (/stack:survey, /stack:build, JSW-132)", () => 
     expect(alert).toHaveTextContent("The trial failed at “start”");
     expect(screen.getByTestId("setup-run-stack-trial-failed-again")).toHaveTextContent("Build the stack again: it continues on stack/build, with two fresh fix rounds.");
     expect(screen.getByTestId("setup-run-stack-trial-failed-by-hand")).toHaveTextContent("stack-trial.sh --ref <the commit>");
-    expect(screen.getByTestId("setup-run-stack-branch")).toHaveTextContent("Committed on stack/build");
+    // The command is machine text: left to right, a line of its own (it scrolls, never wraps), in either language.
+    const command = screen.getByTestId("setup-run-stack-trial-failed-command");
+    expect(command).toHaveAttribute("dir", "ltr");
+    expect(command).toHaveTextContent("bash <the stack plugin>/skills/_shared/scripts/stack-trial.sh --ref <the commit>");
+    const branch = screen.getByTestId("setup-run-stack-branch");
+    expect(branch).toHaveTextContent("Committed on stack/build");
+    // Under the alert (revision 1 of JSW-132, QA run 710): the alert first, then the branch.
+    expect(alert.compareDocumentPosition(branch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByTestId("setup-run-stack-error")).not.toBeInTheDocument();  // the trial's alert says it
     expect(screen.getByTestId("setup-run-stack-run")).toBeEnabled();  // building again continues on the branch
     await expectNoAxeViolations(screen.getByTestId("setup-run-stack"));

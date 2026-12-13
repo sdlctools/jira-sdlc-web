@@ -2226,7 +2226,9 @@ const en = {
         body: "The stack stays on {{branch}}, with its commits and the trial's logs; nothing was delivered. Two ways on:",
         again: "Build the stack again: it continues on {{branch}}, with two fresh fix rounds.",
         byHand: "Or fix it by hand on {{branch}} (in its worktree), commit, and run only the trial from the main checkout:",
-        command: "bash <the stack plugin>/skills/_shared/scripts/stack-trial.sh --ref <the commit>",
+        // The command's two placeholders; the rest of it (bash, the script's path, --ref) is machine text.
+        commandPlugin: "the stack plugin",
+        commandCommit: "the commit",
       },
       failed: "The run failed",
       refused: "The run was not started",

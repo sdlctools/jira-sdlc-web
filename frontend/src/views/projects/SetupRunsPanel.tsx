@@ -170,11 +170,6 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
             </Typography>
           )}
-          {run.pr_url === "" && (run.branch ?? "") !== "" && (
-            <Typography variant="body2" data-testid={`${id}-branch`}>
-              <span dir="ltr">{t("setup.runs.branch", { branch: run.branch })}</span>
-            </Typography>
-          )}
           {run.outcome === "trial_failed" && (
             <InlineAlert
               severity="error"
@@ -185,11 +180,26 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <Box component="ol" sx={{ m: 0, mt: 0.5, paddingInlineStart: 2.5 }}>
                 <li data-testid={`${id}-trial-failed-again`}>{t("setup.runs.trialFailed.again", { branch: run.branch ?? "" })}</li>
                 <li data-testid={`${id}-trial-failed-by-hand`}>
-                  {t("setup.runs.trialFailed.byHand", { branch: run.branch ?? "" })}{" "}
-                  <Box component="code" dir="ltr">{t("setup.runs.trialFailed.command")}</Box>
+                  {t("setup.runs.trialFailed.byHand", { branch: run.branch ?? "" })}
+                  {/* A command: left to right and on one line whatever the language (it scrolls rather than wraps). Only its
+                      placeholders are translated, each isolated (bdi) so a right-to-left one keeps the command's order. */}
+                  <Box
+                    component="code"
+                    dir="ltr"
+                    data-testid={`${id}-trial-failed-command`}
+                    sx={{ display: "block", mt: 0.5, fontFamily: "monospace", whiteSpace: "pre", overflowX: "auto", textAlign: "start" }}
+                  >
+                    {"bash <"}<bdi>{t("setup.runs.trialFailed.commandPlugin")}</bdi>{">/skills/_shared/scripts/stack-trial.sh --ref <"}
+                    <bdi>{t("setup.runs.trialFailed.commandCommit")}</bdi>{">"}
+                  </Box>
                 </li>
               </Box>
             </InlineAlert>
+          )}
+          {run.pr_url === "" && (run.branch ?? "") !== "" && (
+            <Typography variant="body2" data-testid={`${id}-branch`}>
+              <span dir="ltr">{t("setup.runs.branch", { branch: run.branch })}</span>
+            </Typography>
           )}
           {run.marker !== "" && (run.outcome === "not_written" || run.outcome === "untried") && (
             <InlineAlert
