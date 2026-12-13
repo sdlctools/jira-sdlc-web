@@ -89,6 +89,7 @@ def fake_claude(tmp_path, settings, monkeypatch):
     return args
 
 
+REAL_DELIVER = setup_runs.deliver  # conftest's world stubs it; the tests here run it over a faked repos.sh
 DELIVERED = ("branch=stack/survey\nbase=development\nrepo\tslug\tpr\taction\turl\n"
              "app\to/app\t4\tcreated\thttps://github.com/o/app/pull/4\n.\to/r\t7\tcreated\thttps://github.com/o/r/pull/7\n")
 
@@ -109,6 +110,7 @@ def delivered(monkeypatch):
         return 127, "", "unexpected"
 
     monkeypatch.setattr(instances, "_run", run)
+    monkeypatch.setattr(setup_runs, "deliver", REAL_DELIVER)
     return calls, answer
 
 
@@ -318,7 +320,7 @@ def test_marker_of_reads_only_the_last_line():
         "STACK NOT WRITTEN: no stack.d/STACK.md on development", "not_written", "")
     assert marker_of("SURVEY NOT WRITTEN: no worktrees folder")[1:] == ("not_written", "")
     assert marker_of("STACK WRITTEN x\nthen some more prose") == ("", "", "")
-    assert marker_of("STACK DOC WRITTEN https://github.com/o/r/pull/7") == ("", "", "")  # jst-survey's, gone
+    assert marker_of("STACK DOC WRITTEN https://github.com/o/r/pull/7") == ("", "", "")  # the old survey skill's marker, gone
     assert entries_of({"type": "rate_limit_event"}) == []
 
 

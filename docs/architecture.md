@@ -1003,8 +1003,8 @@ Designed in [onboarding.md](onboarding.md) (2026-11-24): slices 2–6.
 
 | Step | How | Gate |
 | -- | -- | -- |
-| Survey | the plugin skill `jst-survey` writes `.jst/STACK.md`: project type (repo layout + run pattern), components, resources in the main checkout / an issue worktree (instance N), a diagram | its PR to `development`, merged by you |
-| Stack | the plugin skill `jst-stack` writes `./stack` + `stack.d/` against contract v1 and the `.jst/bootstrap.sh` / `teardown.sh` wrappers; resources checked across projects (§7) | the trial runs every verb; its PR, merged by you |
+| Survey | the stack plugin's `/stack:survey` (JSW-132) writes `stack.d/STACK.md`: project type (repo layout + run pattern), the members, components, resources in the main checkout / another checkout (instance N), a diagram, on the local branch `stack/survey` | the app delivers the branch (`repos.sh deliver`): its PR to `development`, merged by you |
+| Stack | the stack plugin's `/stack:build` writes `./stack` + `stack.d/` against the stack contract on `stack/build`; resources checked across projects (§7) | the trial runs every verb, then the app delivers the branch: its PR, merged by you. A trial still failing is a failed run, its branch kept, undelivered |
 
 An already-onboarded project (`.jst/` present) lands on the checklist directly,
 like ControlFreak's "kept earlier init". `jst-install` stays as the CLI path for
@@ -1118,7 +1118,7 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
   the port field for field.
 2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck. *Slice 1 done*
    (§8: registration, team config, secrets, the checklist).
-3. **Onboarding slices 2–3, in the plugin**: the `jst-survey` and `jst-stack` skills,
+3. **Onboarding slices 2–3, in the plugin**: the survey and stack skills (since JSW-132 the stack plugin's),
    the trial, instance numbers (from the issue key until JSW-31; now the worktree's claim, [onboarding.md](onboarding.md) §5).
 4. **Runs** (onboarding slice 4): `run_turn`, live transcript, chat turns, cancel,
    `permit_mcp`; setup runs are the first user.
@@ -1154,9 +1154,10 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-24 | Statuscheck runs as a Dagster run launched by a sensor on queued rows, not inside the request |
 | 2026-11-24 | jst-install 2b and 3d are `SetupAction` runs the human confirms first; 3b's lookups answer in the request (two read-only GETs) |
 | 2026-11-24 | Onboarding slices 2–6 ([onboarding.md](onboarding.md)): survey and stack skills usable from a terminal first, the web runs the same skills headless; runs before instances |
-| 2026-11-24 | A project's stack document is `.jst/STACK.md`; `./stack` + `stack.d/` at its root, contract v1 unchanged (CF's marker) |
+| 2026-11-24 | A project's stack document is in `.jst/`; `./stack` + `stack.d/` at its root, contract v1 unchanged (CF's marker) |
 | 2026-11-24 | An instance's number comes from the issue key; the app checks and records it. The executor starts the issue's instance in step 1; teardown stays the human's |
 | 2026-11-24 | Setup outputs land as a branch + PR to `development` |
+| 2026-12-13 | JSW-132: the survey and the stack are the stack plugin's `/stack:survey` and `/stack:build` (jira-sdlc's skills removed); the document is `stack.d/STACK.md`; the skills never push, the app delivers their branch with jira-sdlc's credentials (`repos.sh deliver`); a trial still failing after a run's fix rounds is a failed run (`STACK WRITTEN, TRIAL FAILED: <step> <branch>`) |
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
 | 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run (gate deleted in JSW-93: the machine's answer since) |
