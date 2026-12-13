@@ -36,8 +36,8 @@ To get there, onboarding has to learn two things about a project, then produce t
 | Produce | Where, in the target repo |
 | -- | -- |
 | the stack document: components, resources by place, a diagram, open questions | `stack.d/STACK.md` (JSW-132) |
-| the stack tool, against stack contract v1 | `./stack` + `stack.d/` at the root |
-| the hook the executor runs | `.jst/bootstrap.sh`, `.jst/teardown.sh` (thin wrappers around `./stack`) |
+| the stack tool, against stack contract 3 (the stack plugin's `/stack:build`) | `./stack` + `stack.d/` at the root |
+| no hook: the executor, the reviewer's cleanup, the QA skill and the app run `./stack`'s verbs themselves (`start --instance auto --kind issue`, `teardown`; JSW-133) | — |
 
 ## 2. Decisions (2026-11-24)
 

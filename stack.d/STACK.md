@@ -13,7 +13,7 @@ that run skill runs, setup actions and instance ops) and a React/Vite frontend t
 
 ## Project type
 
-| | Value | Evidence |
+|  | Value | Evidence |
 | -- | -- | -- |
 | Repo layout | `single` | no submodules; in the jira-sdlc workspace it is a member, and the workspace's `./stack` delegates its instance verbs here |
 | Run pattern | `spa-api` (plus a Dagster worker) | Django API, Vite SPA, Dagster, one Postgres per instance |
@@ -41,12 +41,40 @@ Members: none
 | env file, PID files, logs, Dagster home | `backend/.env.local`, `logs/stack/`, `pipeline/.dagster_home` | own, in N's home (`STACK_INSTANCE_HOME`, else `~/.local/state/jsw/i<N>`) | secrets and state per instance |
 | transcript copies (`data/conversations`) | the main checkout's | hard-linked | the copied rows point there |
 
+## Diagram
+
+```mermaid
+flowchart LR
+  subgraph main["Main checkout (127.0.0.1)"]
+    m_web["frontend :8790"] --> m_api["api :8590"]
+    m_dag["dagster :8690"]
+    m_api --> m_db[("jsw-postgres :53190")]
+    m_dag --> m_db
+  end
+  subgraph inst["Another checkout (instance N, iN.localhost)"]
+    i_web["frontend :23000+3(N-1)+2"] --> i_api["api :23000+3(N-1)"]
+    i_dag["dagster :23000+3(N-1)+1"]
+    i_api --> i_db[("own Postgres, a copy of main jsw")]
+    i_dag --> i_db
+  end
+  m_db -. "pg_dump at first start" .-> i_db
+  plugin["jira-sdlc plugin scripts (JSW_PLUGIN_ROOT)"]
+  projects["registered projects: checkouts, Jira, GitHub"]
+  transcripts[("~/.claude/projects and the Muse store")]
+  m_api --> plugin
+  i_api --> plugin
+  plugin --> projects
+  m_dag --> transcripts
+  i_dag --> transcripts
+```
+
 ## What the stack needs from the host
 
 `stack.d/resources.conf`: `NAME_PREFIX=jsw`, the main checkout's ports, `SUBNET=10.231.0.0/16`, the four aligned
 ranges (issues 64-127, playgrounds 128-191, jobs 192-223, the trial 224-239), `PORT_BASE=23000`, `PORT_COUNT=1000`,
-`PORTS_PER_INSTANCE=3`. Docker with compose v2, uv and Python 3.14, Node and Yarn (fnm), curl. The main checkout's
-Postgres must run at an instance's first start (the copy's source).
+`PORTS_PER_INSTANCE=3`, `SHARED_PORTS=53190`. git, Docker with compose v2, curl, ss, setsid; an instance also uv and
+Python 3.14, Node and Yarn (fnm) and the main checkout's `frontend/node_modules` (the step "Check the host"). The main
+checkout's Postgres must run at an instance's first start (the copy's source): its port is `SHARED_PORTS`.
 
 ## What can be checked with nothing running
 
@@ -57,7 +85,7 @@ Postgres must run at an instance's first start (the copy's source).
 
 | Today | Decided | Why |
 | -- | -- | -- |
-| stack contract 2: the instance's N picked by the jira-sdlc executor's helper, the home from `JSW_INSTANCE_HOME`, the main checkout from `JSW_MAIN_CHECKOUT`; no main-checkout verbs of its own | stack contract 3 (JSW-133): `--instance auto --kind issue|job` takes the lowest free N of the kind's range and records it (its home's `owner` file), `status`'s first line names the instance, a start ends on `{"instance": N, "urls": …}`; `STACK_INSTANCE_HOME`, `STACK_MAIN_CHECKOUT`, `STACK_WORKTREES_DIR`; `clone`, `discard` and `update` from the stack plugin's `stack.d/main.sh` | the stack plugin's contract: `./stack` needs no host |
+| stack contract 2: the instance's N picked by the jira-sdlc executor's helper, the home from `JSW_INSTANCE_HOME`, the main checkout from `JSW_MAIN_CHECKOUT`; no main-checkout verbs of its own | stack contract 3 (JSW-133): `--instance auto` with `--kind issue` or `--kind job` takes the lowest free N of the kind's range and records it (its home's `owner` file), `status`'s first line names the instance, a start ends on `{"instance": N, "urls": …}`; `STACK_INSTANCE_HOME`, `STACK_MAIN_CHECKOUT`, `STACK_WORKTREES_DIR`; `clone`, `discard` and `update` from the stack plugin's `stack.d/main.sh` | the stack plugin's contract: `./stack` needs no host |
 
 ## Before the build
 
@@ -70,9 +98,12 @@ none
 ## Notes
 
 - In the jira-sdlc workspace the root `./stack` runs every instance verb through this one, giving it
-  `STACK_MAIN_CHECKOUT=<workspace main checkout>/jira-sdlc-web`; the workspace's own `clone`, `discard`, `update` and
-  `land` span its members, and this repository's are for it cloned alone.
+  `STACK_MAIN_CHECKOUT=<workspace main checkout>/jira-sdlc-web`; the workspace's `clone`, `discard` and `update` (the
+  same `main.sh`, over its members, with the root's hooks) and its own `land` span the members, and this repository's
+  are for it cloned alone.
 
 ## Changes
 
 - 2026-12-13 JSW-133: written, for stack contract 3.
+- 2026-12-13 JSW-133 (review of run 722): the diagram; `SHARED_PORTS`; the host's needs as the step "Check the host"
+  checks them; the main checkout refuses an instance (stop and teardown of an orphan's N excepted).

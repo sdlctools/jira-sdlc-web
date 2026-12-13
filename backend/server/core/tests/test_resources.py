@@ -30,7 +30,7 @@ def make_project(tmp_path, slug, conf, key="DEM", stack=""):
     return p
 
 
-# Aligned ranges whose highest N (95) fits a 1000-port block at 10 ports each (stack contract 2).
+# Aligned ranges whose highest N (95) fits a 1000-port block at 10 ports each (stack contract 3).
 ONE = "# the first\nNAME_PREFIX=one\nISSUE_RANGE=32-63\nPLAYGROUND_RANGE=64-95\nJOB_RANGE=8-15\nTRIAL_RANGE=4-7\nPORT_BASE=26000\nPORT_COUNT=1000\nPORTS_PER_INSTANCE=10\nSUBNET=10.241.0.0/16\nDB_PORT=53990\n"
 
 

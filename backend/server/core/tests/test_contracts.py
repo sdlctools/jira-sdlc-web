@@ -1190,7 +1190,7 @@ def test_lead_start_line_and_handover(settings):
 
 
 def test_stack_main_verbs():
-    """The stack contract 2's main checkout verbs (item 410), each ending on one JSON line: the Discard reads discard's
+    """The stack contract's main checkout verbs (item 410; contract 3 since JSW-133), each ending on one JSON line: the Discard reads discard's
     (``instance_ops.DISCARDED_RE``), repos.sh playground clone's; a near-miss is none."""
     for name, case in cases("stack-main-verbs").items():
         reads = case.attrs["reads"]
