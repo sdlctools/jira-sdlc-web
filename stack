@@ -342,7 +342,7 @@ write_instance_env() {
   chmod 600 "$ENV_FILE"
 }
 
-# The instance's own venv (.jst/STACK.md: a branch's requirements change stays in its branch).
+# The instance's own venv (the workspace's stack.d/STACK.md: a branch's requirements change stays in its branch).
 # uv hard-links from its cache, so this takes seconds. The stamp, written only after a
 # successful install, holds the requirements' hash: a changed file reinstalls.
 make_venv() {
@@ -397,7 +397,7 @@ make_dagster_db() {
   fi
 }
 
-# An instance's database at its first start: a copy of the main jsw (.jst/STACK.md), restored in
+# An instance's database at its first start: a copy of the main jsw (the workspace's stack.d/STACK.md), restored in
 # one transaction. The live work it holds is the main checkout's: fail_copied_live (after migrate)
 # fails it, so the instance's setup_queue sensor never repeats a push or a Jira write the main
 # checkout asked for, and its liveness sweep never shows the main app's work as lost. A database
