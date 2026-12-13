@@ -176,12 +176,13 @@ def test_a_start_with_no_claim_assigns_a_free_n_past_another_checkouts(project, 
 
 @pytest.mark.django_db
 def test_a_start_in_a_full_range_fails_with_assigns_reason(tmp_path, home):  # noqa: F811
-    repo = make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=5\nINSTANCE_MAX=5\n", stack=STACK, claim=("DEM-2",))
+    conf = "NAME_PREFIX=demo\nISSUE_RANGE=5-5\nPLAYGROUND_RANGE=8-15\nJOB_RANGE=16-31\nTRIAL_RANGE=6-7\n"
+    repo = make_repo(tmp_path, conf=conf, stack=STACK, claim=("DEM-2",))  # an issue range of one, DEM-2's
     p = Project.objects.create(slug="tiny", name="Tiny", repo_path=str(repo), jira_key="DEM")
     sync_project_git(p)
     sync_project_instances(p)
     op = _do(_row(p, "DEM-1"), "start")
-    assert op.status == "failed" and op.error.startswith("instance.sh assign refused DEM-1: instance: no free N in 5-5")
+    assert op.status == "failed" and op.error.startswith("instance.sh assign refused DEM-1: instance: no free N in ISSUE_RANGE 5-5")
     assert op.log_path == "" and _row(p, "DEM-1").n is None
 
 

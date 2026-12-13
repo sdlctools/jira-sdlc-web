@@ -1,7 +1,7 @@
 """The host resources every project's instances claim, side by side (docs/onboarding.md §5, §6.2; slice 5c, JSW-8).
 
-Every project's ``stack.d/resources.conf`` (stack contract v1) names its instances' ports and
-names: ``NAME_PREFIX``, ``INSTANCE_MIN``/``MAX``, the port block (``PORT_BASE``, ``PORT_COUNT``,
+Every project's ``stack.d/resources.conf`` (stack contract 2) names its instances' ports and
+names: ``NAME_PREFIX``, the instance ranges (``ISSUE_RANGE``, ``PLAYGROUND_RANGE``, ``JOB_RANGE``, ``TRIAL_RANGE``), the port block (``PORT_BASE``, ``PORT_COUNT``,
 ``PORTS_PER_INSTANCE``) and an optional ``SUBNET``. All projects' instances run on this one
 machine, so no two may overlap. Whether they do is the plugin's to say, not the app's:
 
@@ -14,7 +14,7 @@ ports and its Docker networks, and prints statuscheck's table (``check | status 
 1 on any FAIL, 2 on a ``resources.conf`` it can't read. The app keeps the rows and shows them.
 
 The values are also read here (the contract's grammar: ``KEY=value`` lines and comments), only to
-show them: the block, the subnet, and each claimed N's ports (``PORT_BASE + (N - INSTANCE_MIN) *
+show them: the block, the subnet, and each claimed N's ports (``PORT_BASE + (N - 1) *
 PORTS_PER_INSTANCE``, the contract's formula, as ``_stack.sh``'s ``stack_ports``).
 
 ``sync_project_resources`` runs with the instance sync (every 15 minutes, and on a staff
@@ -76,12 +76,15 @@ def _int(values: dict, key: str) -> int | None:
 def summary(values: dict) -> dict:
     """What a conf claims, for the view: prefix, range, block, ports per instance, subnet, the main checkout's ports."""
     base, count, per = _int(values, "PORT_BASE"), _int(values, "PORT_COUNT"), _int(values, "PORTS_PER_INSTANCE")
-    lo, hi = _int(values, "INSTANCE_MIN"), _int(values, "INSTANCE_MAX")
-    if base is not None and count is None and None not in (per, lo, hi):
-        count = (hi - lo + 1) * per
+    ranges = instance_ranges(values)
+    lo = min((r[0] for r in ranges.values()), default=None)
+    hi = max((r[1] for r in ranges.values()), default=None)
+    if base is not None and count is None and None not in (per, hi):
+        count = hi * per  # instance N's ports start at PORT_BASE + (N - 1) * per
     return {
         "name_prefix": values.get("NAME_PREFIX", ""),
-        "instances": [lo, hi] if None not in (lo, hi) else None,
+        "instances": [lo, hi] if None not in (lo, hi) else None,  # the span of the ranges
+        "ranges": ranges,
         "block": [base, base + count - 1] if base is not None and count else None,
         "ports_per_instance": per,
         "subnet": values.get("SUBNET", ""),
@@ -91,11 +94,25 @@ def summary(values: dict) -> dict:
     }
 
 
+RANGE_KINDS = ("ISSUE", "PLAYGROUND", "JOB", "TRIAL")
+
+
+def instance_ranges(values: dict) -> dict:
+    """The stack contract 2's instance ranges (item 410), ``{"issue": [first, last], …}``, the well-formed ones only:
+    whether they are aligned and disjoint is the plugin's check (``stack-resources.sh check``, its keys row)."""
+    found = {}
+    for kind in RANGE_KINDS:
+        m = re.fullmatch(r"([1-9][0-9]{0,3})-([1-9][0-9]{0,3})", values.get(f"{kind}_RANGE", ""))
+        if m:
+            found[kind.lower()] = [int(m.group(1)), int(m.group(2))]
+    return found
+
+
 def instance_ports(values: dict, n: int) -> list[int] | None:
-    base, per, lo = _int(values, "PORT_BASE"), _int(values, "PORTS_PER_INSTANCE"), _int(values, "INSTANCE_MIN") or 1
+    base, per = _int(values, "PORT_BASE"), _int(values, "PORTS_PER_INSTANCE")
     if base is None or not per:
         return None
-    first = base + (n - lo) * per
+    first = base + (n - 1) * per
     return [first, first + per - 1]
 
 

@@ -9,7 +9,7 @@ the plugin and the project's own stack, never decided here:
 | ``n`` | ``instance.sh lookup --checkout <worktree>``: the N the worktree claimed (the executor's or a start's ``assign``), none before that; never the key's hash, which two keys can share (JSW-31) |
 | ``owner``, ``home`` | ``instance.sh owner <N>`` |
 | stale claims | ``instance.sh list``, in the main checkout: an owner that no longer exists |
-| ``state`` | the exit code of ``./stack status --instance N`` in the worktree (stack contract v1: 0 only when every service answers), then whether the instance home holds more than logs |
+| ``state`` | the exit code of ``./stack status --instance N`` in the worktree (stack contract 2: 0 only when every service answers), then whether the instance home holds more than logs |
 
 ``instance.sh`` reads the worktree's ``stack.d/resources.conf``, else the main checkout's, so a
 worktree whose branch predates the stack still gets its claim read (and the state ``no_stack``). A worktree with no
@@ -33,8 +33,10 @@ the sync never reads a wiped or gone row again; a new worktree at its path gets 
 queued or running is the wipe's to retire: the sync leaves it alone. A wipe that finishes while the sync reads the
 worktrees (before its transaction) leaves its row as the wipe made it, and no second row for its path (JSW-27).
 
-A playground's row (JSW-122, ``core.playgrounds``) isn't an issue worktree's: its make writes it, and the sync then reads
-it again by its own path (``sync_playgrounds``: its state, or ``gone``), never by the worktrees' branches. Convert to
+A playground's row (JSW-122, ``core.playgrounds``) isn't an issue worktree's: New playground's make writes it, and a
+``playground/<name>`` worktree made outside the app (a terminal's ``repos.sh playground`` or ``./stack clone``) gets the same
+row from the sync (``adopt_playgrounds``, item 410: item 376), so chat, Convert to issue and Discard work on it; the sync
+then reads it again by its own path (``sync_playgrounds``: its state, or ``gone``). Convert to
 issue (JSW-123, ``core.convert``) makes it an issue worktree's row, in place; one whose end the app missed is moved here
 (``convert.pending``) before the playgrounds are read.
 
@@ -165,6 +167,21 @@ def resources_conf(checkout: str, main: str) -> str:
 def has_stack(checkout: str) -> bool:
     stack = Path(checkout) / "stack"
     return stack.is_file() and os.access(stack, os.X_OK)
+
+
+STACK_MARKER = "# controlfreak-stack-contract: 2"  # line 2 of a ./stack under the stack contract (item 410)
+
+
+def contract_stack(checkout: str) -> bool:
+    """Whether ``checkout``'s ./stack follows the stack contract (2): it then has the main checkout's verbs (clone,
+    discard, update)."""
+    if not has_stack(checkout):
+        return False
+    try:
+        with open(Path(checkout) / "stack", encoding="utf-8", errors="replace") as f:
+            return f.readline() != "" and f.readline().rstrip("\n") == STACK_MARKER
+    except OSError:
+        return False
 
 
 def home_in_use(home: str) -> bool:
@@ -362,6 +379,7 @@ def sync_playgrounds(project: Project) -> int:
     from .playgrounds import made
 
     pending(project)  # a Convert that ended converted and whose row never moved moves now (JSW-123)
+    adopt_playgrounds(project)
     rows = [row for row in project.instances.filter(kind="playground").exclude(state__in=Instance.RETIRED)
             if made(row) and not row.ops.filter(status__in=("queued", "running")).exists()]
     read = {row.pk: (read_instance(project, row.worktree_path, row.branch, "")
@@ -392,6 +410,40 @@ def sync_playgrounds(project: Project) -> int:
         for type_, subject, payload in events:
             emit(type_, subject, payload)
     return len(events)
+
+
+def adopt_playgrounds(project: Project) -> int:
+    """A ``playground/<name>`` worktree with no row (item 410, item 376: made from a terminal, by ``repos.sh playground``
+    or the project's ``./stack clone``) gets the row New playground makes, at its real path, ``absent`` until the read
+    that follows; ``instance.adopted``. Never a second row: not where a live row of any kind holds its path (a
+    converted playground's, an issue's), nor for a branch a live playground's row already has (a New playground whose
+    make hasn't said where its worktree is yet). The number of rows made."""
+    from .playgrounds import name_refusal
+
+    main = os.path.realpath(project.repo_path)
+    found = [(wt.path, wt.branch) for wt in project.worktrees.all()
+             if wt.branch.startswith("playground/") and not wt.prunable and os.path.realpath(wt.path) != main
+             and not name_refusal(wt.branch.removeprefix("playground/")) and os.path.isdir(wt.path)]
+    if not found:
+        return 0
+    made = []
+    with transaction.atomic():
+        Project.objects.select_for_update().filter(pk=project.pk).first()  # New playground's lock: one row per name
+        live = Instance.objects.filter(project=project).exclude(state__in=Instance.RETIRED)
+        paths = {os.path.realpath(p) for p in live.values_list("worktree_path", flat=True)}
+        branches = set(live.filter(kind="playground").values_list("branch", flat=True))
+        for path, branch in found:
+            if os.path.realpath(path) in paths or branch in branches:
+                continue
+            row = Instance.objects.create(project=project, kind="playground", branch=branch, state="absent",
+                                          worktree_path=path, checked_at=timezone.now())
+            paths.add(os.path.realpath(path))
+            branches.add(branch)
+            made.append((row, branch, path))
+        # The events last in the transaction, after every write (AGENTS.md), as sync_instances emits its own.
+        for row, branch, path in made:
+            emit("instance.adopted", row, {"branch": branch, "path": path})
+    return len(made)
 
 
 def request_refresh(project: Project, *, by: str) -> bool:

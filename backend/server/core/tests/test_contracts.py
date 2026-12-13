@@ -109,11 +109,11 @@ SYNC = {"synced": {"synced": "app server"}, "conflict": {"conflict": "app", "fil
         "pushed-nothing": {"pushed": ""}}
 REMOVE = {"safe": [], "dirty": ["server dirty 1 uncommitted or untracked path(s)"]}
 RESOLUTIONS = {"resolutions-hand", "since-approved", "since-resolution-review", "since-full"}  # the reviewer's only
-INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "120"}, "lookup": {"instance": "120"},
+INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "91"}, "lookup": {"instance": "91"},
             "owner": {"owner": "<LAB>/co/one"}, "owner-none": {"owner": "none"}, "list": {},
-            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,120"}, "release": {"released": "9"},
+            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,91"}, "release": {"released": "9"},
             # JSW-120: a playground's worktree is assigned by its name, playground-<name>, read as any assign
-            "assign-playground": {"instance": "129"}}
+            "assign-playground": {"instance": "128"}}
 STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
 JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
@@ -183,10 +183,15 @@ STORY = {
 }
 # The playground verbs (JSW-120, story JSW-119): New playground runs playground, its page diff (PG3a JSW-122); to-issue is
 # the assigner's to run (its playground mode, JSW-121), which Convert to issue starts (JSW-123): nothing here reads it. Each case's exit code and its key=value lines as those issues will read them.
-PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "129"}),
+PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "128"}),
               "bootstrap-failed": (3, {"bootstrap": "failed", "urls": "-"}),
               "single": (0, {"members": "", "instance": "-", "bootstrap": "absent", "urls": "-"}),
-              "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {})}
+              "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {}),
+              # item 410: the project's ./stack clone makes it; failed after its worktree, or refused (its reason relayed)
+              "clone-failed": (3, {"bootstrap": "skipped", "instance": "130", "urls": "-"}), "clone-refused": (1, {}),
+              # JSW-129: jira-sdlc's own part failing after a clone that worked: made, not ready, never "nothing made"
+              "after-clone-failed": (3, {"bootstrap": "skipped", "instance": "131", "members": "app server", "urls": "-"}),
+              "old-stack": (1, {})}  # a ./stack under an older contract: refused (item 410)
 # repos.sh diff: each block's repo and changed=, in order ("error" for a block that couldn't be read)
 DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
         "member": (0, [(".", "no"), ("app", "yes"), ("server", "no")]),
@@ -223,6 +228,8 @@ EXPECTED = {
     "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
     "lead-start": {"start", "start-first", "handover-late"},
     "stack-verbs": {"urls", "step-failed"},
+    "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",
+                         "up-to-date", "busy", "busy-unknown", "near-miss-in-a-sentence"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
     "user-commands": set(USER_COMMANDS),
     "repos-playground": set(PLAYGROUND), "repos-diff": set(DIFF), "repos-to-issue": set(TO_ISSUE),
@@ -428,7 +435,7 @@ def test_repos_playground(name):
     for key, value in want.items():
         assert shown[key] == value, key
     if name == "made":
-        assert got["urls"] == {"web app": "http://i129.localhost:1"} and got["members"] == ["app", "server"]
+        assert got["urls"] == {"web app": "http://i128.localhost:1"} and got["members"] == ["app", "server"]
 
 
 @pytest.mark.parametrize("name", DIFF)
@@ -1150,6 +1157,21 @@ def test_lead_start_line_and_handover(settings):
     assert lead_start.start_line(code, instructions=None).endswith(lead_start.sh_quote(found["start-first"].lines[0]))
     assert found["handover-late"].lines == [f"{lead_start.HANDOVER_SKILL} mode=late"]
     assert setup_runs.prompt(Run(kind="handover")) == found["handover-late"].text
+
+
+def test_stack_main_verbs():
+    """The stack contract 2's main checkout verbs (item 410), each ending on one JSON line: the Discard reads discard's
+    (``instance_ops.DISCARDED_RE``), repos.sh playground clone's; a near-miss is none."""
+    for name, case in cases("stack-main-verbs").items():
+        reads = case.attrs["reads"]
+        assert bool(instance_ops.DISCARDED_RE.search(case.text)) == (reads == "discarded"), name
+        if reads == "-":
+            continue
+        line = json.loads([ln for ln in case.text.splitlines() if ln.startswith("{")][-1])
+        key = "busy" if reads == "unknown" else reads
+        assert list(line) == [key], name
+        if reads == "unknown":
+            assert list(line["busy"].values()) == [None]  # can't tell is null, never idle
 
 
 def test_stack_verbs():

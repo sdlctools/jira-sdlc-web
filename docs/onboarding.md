@@ -49,7 +49,7 @@ To get there, onboarding has to learn two things about a project, then produce t
 | D9 | **An instance's database starts empty + migrated** (plus the project's seed or fixtures command, if it has one), unless the survey records that you chose a copy of the main one. |
 | D10 | **Stale instances are reported, never removed automatically**: statuscheck and the web app's sweep list them, and you tear them down (§5). |
 | D11 | **Deferred**: Windows (contract v1 is bash; the hook's `.ps1` twin says "not supported", WSL works), and git-ignored member repos (the survey records the layout and recommends converting to submodules; none of the pilots needs it). |
-| D12 | **One `./stack` per project serves both ControlFreak and jira-sdlc**, with one instance range. The two tools never run at the same time, so they share `INSTANCE_MIN..MAX`; `instance.sh claim` refuses an N whose instance home another checkout still owns (a stopped, not torn-down instance of either tool). No rename, no sub-range. A hook's own instance kind (THS's `.instance.env`) retires when `jst-stack` makes the hook a wrapper. |
+| D12 | **One `./stack` per project serves both ControlFreak and jira-sdlc**, with one instance range. The two tools never run at the same time, so they share `INSTANCE_MIN..MAX`; `instance.sh claim` refuses an N whose instance home another checkout still owns (a stopped, not torn-down instance of either tool). No rename, no sub-range. A hook's own instance kind (THS's `.instance.env`) retires when `jst-stack` makes the hook a wrapper. *Superseded by item 410 (stack contract 2): one aligned range per kind (issues, playgrounds, jobs, the trial), N by rule, the owner file the one record; ControlFreak's copy is no constraint.* |
 | D8 | **Two skills, `jst-survey` and `jst-stack`**, not one skill with phases (§4). |
 
 ## 3. What we take from where
@@ -175,16 +175,18 @@ A new skill. **It starts only from a confirmed document.** When `.jst/STACK.md` 
 them and stops. Otherwise it reads the document and the pattern page that matches, then
 writes:
 
-- `./stack` with the marker on line 2, exactly as now:
-  `# controlfreak-stack-contract: 1`. We keep CF's contract number and marker
-  unchanged, so a project's stack serves both tools. Its verbs are `start`, `stop`,
+- `./stack` with the marker on line 2: `# controlfreak-stack-contract: 2` (item 410: the
+  contract is the plugin's own now, `skills/_shared/stack/contract.md`; version 2 added the
+  main checkout's `clone`, `discard` and `update` and the instance ranges per kind, and an
+  older stack is regenerated with `jst-stack`). Its verbs are `start`, `stop`,
   `teardown`, `status` and `bootstrap`, each taking `[--instance N]`.
   - `start` waits until everything answers and ends with `{"urls": {…}}` on the last
     stdout line.
   - Exit codes: 0 done, 1 a step failed, 2 refused before touching anything, 3 `teardown`
     while running.
   - Steps are reported as `::step::<name>` on stderr.
-- `stack.d/resources.conf`: `NAME_PREFIX`, `INSTANCE_MIN`/`MAX`, `SUBNET`, `PORT_BASE`,
+- `stack.d/resources.conf`: `NAME_PREFIX`, the instance ranges (`ISSUE_RANGE`, `PLAYGROUND_RANGE`,
+  `JOB_RANGE`, `TRIAL_RANGE`: aligned power-of-two blocks, stack contract 2), `SUBNET`, `PORT_BASE`,
   `PORT_COUNT`, `PORTS_PER_INSTANCE`. A free block is proposed by the resource script
   (§4.3), checked against every registered project's `resources.conf`, the host's listening
   ports, docker networks and the ephemeral range.
@@ -210,10 +212,10 @@ and `shellcheck`.
 
 | Script | Does |
 | -- | -- |
-| `instance.sh number <KEY>` | the key's preferred N, `cksum(KEY) mod (MAX − MIN + 1) + MIN`, from `stack.d/resources.conf` (§5). Never "this worktree's N" (JSW-31) |
-| `instance.sh assign <KEY>` / `lookup` (JSW-31) | `assign` picks and claims the worktree's N in one locked step: the preferred N when free, else the next free one (wrapping); idempotent; exit 2 `full=` when none is free. `lookup` reads the N the worktree holds (`instance=none` before one). Both refuse a worktree holding two (`claims=`) |
-| `instance.sh claim <N>` / `owner <N>` | records which worktree owns N (`<instance home>/owner`). Refuses (exit 2) when another live worktree holds it, and names that worktree |
-| `stack-trial.sh [--instance N]` | CF's lifecycle, run in a throwaway detached worktree at the commit, with these steps: `bootstrap` → `start` (the URLs line) → each URL answers → `start` again (idempotent) → `teardown` while running must exit 3 → `stop` (ports free) → `start` → `stop` → `teardown` → `teardown` again → leak check (no processes, listeners, containers, networks or volumes named `<prefix>-iN`). Prints a markdown report |
+| `instance.sh number <KEY>` | the N `assign` would pick now, by the stack contract 2's rules (§5; item 410). Never "this worktree's N" |
+| `instance.sh assign <KEY>` / `lookup` (JSW-31, item 410) | `assign` gives the worktree its N by its kind's rule (an issue key, `playground-<name>`, `job-<id>`) and records it, the home's `owner` file created exclusively (no lock); idempotent; exit 2 `full=` when the kind's range has none free. `lookup` reads the N the worktree holds (`instance=none` before one). Both refuse a worktree holding two (`claims=`) |
+| `instance.sh owner <N>` / `release <N>` | which worktree owns N (`<instance home>/owner`); `release` removes that record (after a teardown that left it) |
+| `stack-trial.sh [--instance N]` | CF's lifecycle, as TRIAL_RANGE's lowest free N, run in a throwaway detached worktree at the commit, with these steps: `bootstrap` → `start` (the URLs line) → each URL answers → `start` again (idempotent) → `teardown` while running must exit 3 → `stop` (ports free) → `start` → `stop` → `teardown` → `teardown` again → leak check (no processes, listeners, containers, networks or volumes named `<prefix>-iN`); then the main checkout's `clone`, `discard` and `update` in a scratch main checkout (item 410). Prints a markdown report |
 | `stack-resources.sh propose / check` | CF's `host_resources` + `stack_resources` checks, in shell, against the other projects' `resources.conf` (read from the web app's registry when available, else from paths passed in) |
 
 ### 4.4 Changes to the existing skills and scripts
@@ -238,21 +240,22 @@ and `shellcheck`.
 - **jst-install 4e** stops sending people to write the hook by hand. It offers
   `/jira-sdlc:jst-survey`, then `/jira-sdlc:jst-stack`.
 
-## 5. Instances and their numbers (D2, superseded by JSW-31)
+## 5. Instances and their numbers (D2, superseded by JSW-31, then by item 410)
 
-- **N is the worktree's claim.** Instance 0 is the main checkout. The range is
-  `INSTANCE_MIN..MAX` from `resources.conf` (the plugin's earlier docs use 1..250).
-  `instance.sh assign <KEY>` (the executor's step 1a, and the app's Start on a row with no N)
-  prefers the key's hash, so an issue nothing collides with keeps the number it always had, and
-  takes the next free N when that one is held, stale, busy or unowned. It claims under a lock
-  (a `mkdir` directory in `~/.local/state/<prefix>/`, as `flock` isn't on macOS), and writes
-  the owner file by renaming a temporary one, so a crash leaves no half-claim.
+- **N comes from its kind's range, by rule** (stack contract 2, item 410; the contract's
+  "Instance numbers"). Instance 0 is the main checkout. `resources.conf` gives each kind an
+  aligned power-of-two block (here: issues 64-127, playgrounds 128-191, jobs 192-223, the
+  trial 224-239; the rest spare). `instance.sh assign <KEY>` (the executor's step 1a, and the
+  app's Start on a row with no N) gives an issue ISSUE_RANGE's first + its key's number mod
+  the range's size, or the next free N when another checkout holds that one; a playground and
+  a job the lowest free N of their range. The owner file in N's home, created exclusively, is
+  the one record: no hash, no lock, no registry. A checkout keeps the N its owner file names.
 - **Nothing recomputes N.** The row, Stop, Tear down, Wipe, statuscheck's `instance` row and
   `.jst/teardown.sh` read the claim (`instance.sh lookup`, or its owner files), and an op first
   checks that N's owner is still the row's worktree. Until JSW-31 they hashed the key: two keys
   that shared a number then acted on one instance, while `claim` refused the second issue its
   own. A worktree with no claim shows "no instance yet"; the range full is `assign`'s refusal.
-  Claims made before JSW-31 keep their N: `lookup` finds them.
+  Numbers from before the ranges keep their N until torn down: `lookup` finds them.
 - **Stale instances are reported, not removed** (D10). An instance is stale when its owner
   worktree is gone, or when containers, networks or volumes named `<prefix>-iN` have no
   instance home. statuscheck's `instance` row (in the main checkout: `stale_instances`) lists

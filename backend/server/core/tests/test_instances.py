@@ -33,7 +33,8 @@ def _git(repo, *args):
 
 
 def _number(repo, key):
-    """The key's preferred N (``instance.sh number``): never what a row shows, unless it was assigned."""
+    """The N the rules give the key now (``instance.sh number``: its own, else the next free one; stack contract 2):
+    never what a row shows, unless it was assigned."""
     out = subprocess.run(["bash", str(instances.settings.JSW_INSTANCE_SH), "number", key], cwd=repo,
                          capture_output=True, text=True, check=True).stdout
     return int(out.strip().split("=")[1])
@@ -58,7 +59,7 @@ def home(tmp_path, monkeypatch):
     return h
 
 
-def make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=1\nINSTANCE_MAX=100\n", stack=STACK,
+def make_repo(tmp_path, conf="NAME_PREFIX=demo\nISSUE_RANGE=64-127\nPLAYGROUND_RANGE=128-191\nJOB_RANGE=192-223\nTRIAL_RANGE=224-239\n", stack=STACK,
               claim=("DEM-1", "DEM-2")):
     """A repo whose development has a stack; DEM-1 and DEM-2 have it, DEM-3 predates it. ``claim``'s worktrees got
     their N from ``instance.sh assign`` (the executor's step 1a); the others have none yet. Needs the ``home``
@@ -124,7 +125,7 @@ def release(repo, n):
 def test_each_issue_worktree_gets_its_n_and_state(project, home):
     repo = project.repo_path
     n1, n2 = assign(Path(repo), "DEM-1"), assign(Path(repo), "DEM-2")  # the fixture's claims, read back
-    assert (n1, n2) == (_number(repo, "DEM-1"), _number(repo, "DEM-2"))  # nothing collided: the hash Ns
+    assert (n1, n2) == (65, 66)  # nothing collided: ISSUE_RANGE's first (64) + the key's number mod 64
     (home / f"status-{n1}").write_text("0")
     # DEM-2: not answering, but its home holds more than logs (stopped, not torn down).
     (home / ".local/state/demo" / f"i{n2}" / "logs").mkdir(parents=True)
@@ -179,7 +180,7 @@ def test_the_stack_gets_no_secret_from_the_app(project, home):
 @pytest.mark.django_db
 def test_a_status_that_hangs_is_killed_and_shown_as_an_error(project, home, monkeypatch):
     monkeypatch.setattr(instances, "STATUS_TIMEOUT_S", 1)
-    n1 = _number(project.repo_path, "DEM-1")
+    n1 = assign(Path(project.repo_path), "DEM-1")  # the fixture's, read back
     (home / f"sleep-{n1}").write_text("")
     sync_project_instances(project)
     row = _row(project, "DEM-1")
@@ -210,18 +211,19 @@ def test_another_checkouts_claim_of_the_keys_n_is_not_this_rows_and_a_stale_clai
 
 
 @pytest.mark.django_db
-def test_two_keys_with_one_hash_n_each_show_their_own_claim(tmp_path, home):
-    # DEM-2 and DEM-3 both hash to 6 in 5-7 (JSW-27 and JSW-29 shared 120 in 1-250).
-    repo = make_repo(tmp_path, conf="NAME_PREFIX=demo\nINSTANCE_MIN=5\nINSTANCE_MAX=7\n", claim=("DEM-2", "DEM-3"))
-    assert _number(repo, "DEM-2") == _number(repo, "DEM-3") == 6
+def test_two_keys_with_one_n_each_show_their_own(tmp_path, home):
+    # In ISSUE_RANGE 6-7, DEM-1 and DEM-3 both make 7 (6 + number mod 2): DEM-3 takes it first, DEM-1 the next free N,
+    # wrapping round to 6 (the issue fallback, stack contract 2). Each row shows the N its own owner file names.
+    conf = "NAME_PREFIX=demo\nISSUE_RANGE=6-7\nPLAYGROUND_RANGE=8-15\nJOB_RANGE=16-31\nTRIAL_RANGE=4-5\n"
+    repo = make_repo(tmp_path, conf=conf, claim=("DEM-3", "DEM-1"))
     p = Project.objects.create(slug="tiny", name="Tiny", repo_path=str(repo), jira_key="DEM")
     sync_project_git(p)
-    (home / "status-6").write_text("0")  # DEM-2's instance runs
+    (home / "status-6").write_text("0")  # DEM-1's instance runs
     sync_project_instances(p)
-    two, three, one = _row(p, "DEM-2"), _row(p, "DEM-3"), _row(p, "DEM-1")
-    assert (two.n, two.state, two.conflicts) == (6, "running", [])
+    one, three, two = _row(p, "DEM-1"), _row(p, "DEM-3"), _row(p, "DEM-2")
+    assert (one.n, one.state, one.conflicts) == (6, "running", [])
     assert (three.n, three.state, three.conflicts) == (7, "no_stack", [])
-    assert (one.n, one.state) == (None, "absent")
+    assert (two.n, two.state) == (None, "absent")
 
 
 @pytest.mark.django_db

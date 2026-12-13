@@ -13,9 +13,12 @@ environment built from an allow-list, the op's own log, the URLs from the last l
 
 **A playground** (an ``Instance`` of kind ``playground``, JSW-122, ``core.playgrounds``): made by New playground, started
 and stopped as any instance, and discarded by a wipe that runs no ``remove-check`` (nothing of a playground is pushed, so
-it would refuse always): the API asks for ``confirm: true`` instead, once the UI has shown what goes. It stops every
-service first (a Discard works on a running playground), then tears down, releases, removes the worktree and deletes
-``playground/<name>`` in the main checkout; the confirm alone holds only while every repo is still on
+it would refuse always): the API asks for ``confirm: true`` instead, once the UI has shown what goes. When the project's
+``./stack`` follows the stack contract (2, item 410), the main checkout's ``./stack discard <name> --confirm`` does the
+removal (its instance stopped and torn down, the worktree, ``playground/<name>`` in every repo), and the wipe then removes
+the home; otherwise it stops every service first (a Discard works on a running playground), then tears down, releases,
+removes the worktree and deletes ``playground/<name>`` in the main checkout: only for a project with no ``./stack``;
+one under an older contract is refused (re-run jst-stack). The confirm alone holds only while every repo is still on
 ``playground/<name>``, else ``remove-check`` runs as for any worktree (``repos.sh to-issue`` renamed it: an issue's work).
 A make cut off leaves the row pending: its Discard takes the worktree it left (``adopt_leftover``) and removes it in
 full. A playground never made (its make refused, or nothing left) is retired by ``wipe_unmade``.
@@ -86,7 +89,8 @@ from django.utils import timezone
 
 from . import instance_guard, instances, liveness
 from .events import emit
-from .instances import has_stack, instance_sh, issue_key_of, read_instance, request_refresh, resources_conf, stack_env
+from .instances import (contract_stack, has_stack, instance_sh, issue_key_of, read_instance, request_refresh,
+                        resources_conf, stack_env)
 from .models import Instance, InstanceOp
 from .worker_proc import beating, run_in_group
 
@@ -106,6 +110,9 @@ HEARTBEAT_S = liveness.HEARTBEAT_S
 TAIL_BYTES = 256 * 1024
 LOG_READ_BYTES = 64 * 1024
 STEP_FAILED_RE = re.compile(r"^::step-failed::(.+?)(?: \(exit \d+\))?\s*$", re.M)
+OLD_STACK = "this project's stack predates clone and discard (its ./stack isn't under the stack contract 2): re-run jst-stack"
+# ./stack discard's last stdout line (stack contract 2, its planned contract stack-main-verbs: item 410).
+DISCARDED_RE = re.compile(r'^\{"discarded": \{.*\}\}\s*$', re.M)
 SECRET_KEY_RE = re.compile(r"PASSWORD|SECRET|TOKEN|_KEY$|^KEY$|CREDENTIAL|PRIVATE", re.I)
 ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
@@ -733,62 +740,92 @@ def wipe(op: InstanceOp) -> dict:
                 moved, error = left_repos(instance)
                 if error:
                     raise OpError(f"can't read which branch each repo is on, nothing was removed: {error}")
-            if instance.kind == "playground" and not moved:
-                code, out, err = 0, "", ""
-                say("a playground's discard: confirmed by its asker, remove-check not run\n")
-            else:
-                if moved:
-                    say(f"no longer only a playground ({'; '.join(moved)}): remove-check runs, as for any worktree\n")
-                code, out, err = step(["bash", str(settings.JSW_REPOS_SH), "remove-check"], wt)
-            if code != 0:
-                said = ("; ".join(unsafe_rows(out)) or err.strip()[:300]
-                        or ("timed out" if code is None else f"exit {code}"))
-                raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
-            own = n  # the N this wipe tears down and releases: the worktree's claim only (JSW-31)
-            if n is not None and (reason := claim_refusal(instance, wt, resources_conf(wt, main), n)):
-                if "isn't claimed" not in reason:  # another checkout's N: never torn down from here
-                    raise OpError(f"{reason} (wipe)")
-                say(f"N={n} isn't claimed any more: no teardown or release\n")
-                own = None
-            if own is not None and has_stack(wt) and instance.kind in ("job", "playground"):
-                # A job's or a playground's instance may have started partly (a failed make, a service that died):
-                # every service is stopped first, or the teardown refuses (exit 3) while one still runs (JSW-101).
-                say(f"$ ./stack stop --instance {own}\n")
-                run_in_group([str(Path(wt) / "stack"), "stop", "--instance", str(own)], timeout_s=TIMEOUT_S["stop"],
-                             heartbeat=beat, heartbeat_s=HEARTBEAT_S, cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=subprocess.STDOUT)
-            if own is not None and has_stack(wt):
-                say(f"$ ./stack teardown --instance {own}\n")
+            # A playground's Discard, when the project's stack follows the stack contract (2, item 410): its own
+            # ./stack discard --confirm in the main checkout stops and tears its instance down, removes the worktree and
+            # playground/<name> in every repo (the confirm is the asker's, given after the UI showed what goes). A
+            # ./stack under an older contract has no discard: refused, nothing removed (the project regenerates its
+            # stack); the steps below are only for a project with no ./stack at all.
+            if instance.kind == "playground" and not moved and has_stack(main) and not contract_stack(main):
+                raise OpError(f"{OLD_STACK}, nothing was removed")
+            if instance.kind == "playground" and not moved and contract_stack(main):
+                from .playgrounds import name_of
+
+                name = name_of(instance)
+                say(f"a playground's discard: confirmed by its asker, remove-check not run\n"
+                    f"$ ./stack discard {name} --confirm (the main checkout's)\n")
+                log.flush()
                 result = run_in_group(
-                    [str(Path(wt) / "stack"), "teardown", "--instance", str(own)],
-                    timeout_s=TIMEOUT_S["teardown"], heartbeat=beat, heartbeat_s=HEARTBEAT_S,
-                    cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    [str(Path(main) / "stack"), "discard", name, "--confirm"],
+                    timeout_s=TIMEOUT_S["stop"] + TIMEOUT_S["teardown"], heartbeat=beat, heartbeat_s=HEARTBEAT_S,
+                    cwd=main, env={**stack_env(), "CF_WORKTREES_DIR": os.path.dirname(wt)}, stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.STDOUT,
                 )
-                fields["exit_code"] = result.exit_code
-                if result.timed_out or result.stopped or result.exit_code != 0:
+                output = read_tail(log_path)
+                fields.update(exit_code=result.exit_code, failed_step=failed_step(output))
+                if result.timed_out or result.stopped or result.exit_code != 0 or not DISCARDED_RE.search(output):
                     why = ("timed out" if result.timed_out else "stopped: the op ended elsewhere" if result.stopped
-                           else f"exited {result.exit_code}" + (" (a service still runs)" if result.exit_code == 3 else ""))
-                    raise OpError(f"./stack teardown {why}: nothing was removed")
-            if own is not None:
-                conf = resources_conf(wt, main)
-                code, values, _ = instance_sh(wt, "owner", str(own), "--conf", conf)
-                owner = values.get("owner", "none")
-                if code == 0 and owner != "none" and os.path.realpath(owner) == os.path.realpath(wt):
-                    code, _, err = instance_sh(wt, "release", str(own), "--conf", conf)
-                    say(f"$ instance.sh release {own}: exit {code} {err}\n")
-                    if code != 0:
-                        raise OpError(f"instance.sh release {own} failed: {err or f'exit {code}'}")
-            code, _, err = step(["git", "-C", main, "worktree", "remove", "--force", wt], main)
-            if code != 0:
-                raise OpError(f"git worktree remove failed: {err.strip()[:300] or f'exit {code}'}")
-            own_branch = (instance.kind in ("job", "playground") and branch == instance.branch) or (
-                bool(instance.issue_key) and issue_key_of(project, branch, wt) == instance.issue_key)
-            if branch and own_branch:
-                code, _, err = step(["git", "-C", main, "branch", "-D", branch], main)
+                           else f"exited {result.exit_code}")
+                    said = ([line[len("refused: "):] for line in output.splitlines() if line.startswith("refused: ")]
+                            or [""])[-1]
+                    at = f" at “{fields['failed_step']}”" if fields["failed_step"] else ""
+                    raise OpError(f"./stack discard {why}{at}{': ' + said if said else ''} (Discard tries again)")
+            else:
+                if instance.kind == "playground" and not moved:
+                    code, out, err = 0, "", ""
+                    say("a playground's discard: confirmed by its asker, remove-check not run\n")
+                else:
+                    if moved:
+                        say(f"no longer only a playground ({'; '.join(moved)}): remove-check runs, as for any worktree\n")
+                    code, out, err = step(["bash", str(settings.JSW_REPOS_SH), "remove-check"], wt)
                 if code != 0:
-                    left.append(f"the branch {branch}: {err.strip()[:200] or f'exit {code}'}")
-            elif branch:
-                left.append(f"the branch {branch}: not the issue's own, kept")
+                    said = ("; ".join(unsafe_rows(out)) or err.strip()[:300]
+                            or ("timed out" if code is None else f"exit {code}"))
+                    raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
+                own = n  # the N this wipe tears down and releases: the worktree's claim only (JSW-31)
+                if n is not None and (reason := claim_refusal(instance, wt, resources_conf(wt, main), n)):
+                    if "isn't claimed" not in reason:  # another checkout's N: never torn down from here
+                        raise OpError(f"{reason} (wipe)")
+                    say(f"N={n} isn't claimed any more: no teardown or release\n")
+                    own = None
+                if own is not None and has_stack(wt) and instance.kind in ("job", "playground"):
+                    # A job's or a playground's instance may have started partly (a failed make, a service that died):
+                    # every service is stopped first, or the teardown refuses (exit 3) while one still runs (JSW-101).
+                    say(f"$ ./stack stop --instance {own}\n")
+                    run_in_group([str(Path(wt) / "stack"), "stop", "--instance", str(own)], timeout_s=TIMEOUT_S["stop"],
+                                 heartbeat=beat, heartbeat_s=HEARTBEAT_S, cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=subprocess.STDOUT)
+                if own is not None and has_stack(wt):
+                    say(f"$ ./stack teardown --instance {own}\n")
+                    result = run_in_group(
+                        [str(Path(wt) / "stack"), "teardown", "--instance", str(own)],
+                        timeout_s=TIMEOUT_S["teardown"], heartbeat=beat, heartbeat_s=HEARTBEAT_S,
+                        cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    )
+                    fields["exit_code"] = result.exit_code
+                    if result.timed_out or result.stopped or result.exit_code != 0:
+                        why = ("timed out" if result.timed_out else "stopped: the op ended elsewhere" if result.stopped
+                               else f"exited {result.exit_code}" + (" (a service still runs)" if result.exit_code == 3 else ""))
+                        raise OpError(f"./stack teardown {why}: nothing was removed")
+                if own is not None:
+                    conf = resources_conf(wt, main)
+                    code, values, _ = instance_sh(wt, "owner", str(own), "--conf", conf)
+                    owner = values.get("owner", "none")
+                    if code == 0 and owner != "none" and os.path.realpath(owner) == os.path.realpath(wt):
+                        code, _, err = instance_sh(wt, "release", str(own), "--conf", conf)
+                        say(f"$ instance.sh release {own}: exit {code} {err}\n")
+                        if code != 0:
+                            raise OpError(f"instance.sh release {own} failed: {err or f'exit {code}'}")
+                code, _, err = step(["git", "-C", main, "worktree", "remove", "--force", wt], main)
+                if code != 0:
+                    raise OpError(f"git worktree remove failed: {err.strip()[:300] or f'exit {code}'}")
+                own_branch = (instance.kind in ("job", "playground") and branch == instance.branch) or (
+                    bool(instance.issue_key) and issue_key_of(project, branch, wt) == instance.issue_key)
+                if branch and own_branch:
+                    code, _, err = step(["git", "-C", main, "branch", "-D", branch], main)
+                    if code != 0:
+                        left.append(f"the branch {branch}: {err.strip()[:200] or f'exit {code}'}")
+                elif branch:
+                    left.append(f"the branch {branch}: not the issue's own, kept")
             if home:
                 code, values, _ = instance_sh(main, "owner", str(n), "--conf", resources_conf(main, main)) \
                     if n is not None else (0, {"owner": "none"}, "")

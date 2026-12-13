@@ -1,11 +1,11 @@
 # stack.d: jira-sdlc-web's stack
 
-`../stack` runs the app in the main checkout or as instance N (stack contract 1). This folder
+`../stack` runs the app in the main checkout or as instance N (stack contract 2). This folder
 holds what it reads:
 
 | File | What it holds |
 | -- | -- |
-| `resources.conf` | the host resources: the name prefix, the main checkout's ports, the instance range, the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the plugin's `instance.sh` and `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root `stack.d/resources.conf` is a copy: change both together |
+| `resources.conf` | the host resources: the name prefix, the main checkout's ports, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the plugin's `instance.sh` and `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root `stack.d/resources.conf` is a copy: change both together |
 | `lib.sh` | the helpers (named steps, `read_conf`, services by PID file, ports, HTTP waits) |
 | `compose.instance.yml` | an instance's Postgres |
 
@@ -15,16 +15,16 @@ holds what it reads:
 | -- | -- | -- |
 | name in its URLs | `127.0.0.1` | `i<N>.localhost` |
 | bind address | `127.0.0.1` | `127.0.0.1` |
-| api | 8590 | `PORT_BASE + (N - INSTANCE_MIN) * PORTS_PER_INSTANCE` |
+| api | 8590 | `PORT_BASE + (N - 1) * PORTS_PER_INSTANCE` |
 | dagster | 8690 | the same + 1 |
 | frontend | 8790 | the same + 2 |
 | Postgres | `127.0.0.1:53190` | `10.231.N.20:5432` on the instance's own network `jsw-net-i<N>`, no host port |
 
 With `PORT_BASE=23000` and `PORTS_PER_INSTANCE=3`, instance 193 is
-`http://i193.localhost:23578` (web app), `:23576` (API) and `:23577` (Dagster). Its 250 instances
-use 23000-23749 of the 1000-port block. The formula is the stack contract's (the plugin's
-`_stack.sh` `stack_ports`), so `instance.sh assign` and `claim` skip or refuse an N whose ports something else
-holds, and the Resources page shows each instance's ports.
+`http://i193.localhost:23578` (web app), `:23576` (API) and `:23577` (Dagster). Its highest
+instance, 239 (the trial's range ends there), uses up to 23716 of the 1000-port block. The formula is
+the stack contract's (the plugin's `_stack.sh` `stack_ports`), so every caller computes the same
+ports from N, and the Resources page shows each instance's ports.
 
 The services bind loopback only. Browsers resolve every `*.localhost` name to loopback by
 themselves, and so does curl, so nothing on the host has to be configured to open an instance. The
