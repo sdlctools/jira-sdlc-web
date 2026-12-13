@@ -14,7 +14,7 @@
 | ``GET/POST projects/<slug>/setup/actions/`` ``{kind}`` | anyone / staff | the latest of each action; queue one (2b, 3d) |
 | ``GET/POST projects/<slug>/setup/runs/`` ``{kind, note?, profile?}`` | anyone / staff | the latest survey and stack runs and the history; queue one (onboarding.md §6.1) |
 | ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, the next offset, the run and its asks |
-| ``GET projects/<slug>/setup/document/`` | anyone | the survey's ``.jst/STACK.md`` as its PR has it, and where it was read (slice 4c) |
+| ``GET projects/<slug>/setup/document/`` | anyone | the survey's ``stack.d/STACK.md`` as its branch or PR has it, and where it was read (slice 4c, JSW-132) |
 | ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note}`` | staff | ask for changes: a run that resumes this one's session (slice 4c) |
 | ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}`` (an agent recording the user's own answer adds ``relayed: true``, JSW-55); decide a permission ``{allow, note?, scope?, rule?}`` (slice 4b; ``scope`` ``run`` / ``project``, JSW-38: never an agent's) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |

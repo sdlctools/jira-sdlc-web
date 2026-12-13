@@ -1,7 +1,7 @@
 """Setup runs: the plugin's onboarding skills run headless for a project (docs/onboarding.md §6.1).
 
 **Queue** (``queue_run``, the Setup tab's Run button): one run at a time per project, since both
-skills make a worktree, push a branch and open a PR. A run Dagster lost is finished first by
+skills make a worktree and a branch, which the app then delivers as a PR. A run Dagster lost is finished first by
 ``core.liveness`` (its rule, also swept every minute), so it never blocks the next one; a queued run
 Dagster holds (``note_held``, from the sensor) waits as long as Dagster's queue has it.
 
@@ -9,12 +9,22 @@ Dagster holds (``note_held``, from the sensor) waits as long as Dagster's queue 
 the project's main checkout, in its own process group (``worker_proc.run_in_group``):
 
     claude -p --output-format stream-json --verbose --plugin-dir <JSW_PLUGIN_ROOT>
+      [--plugin-dir <JSW_STACK_PLUGIN_ROOT>]                  # the Stack tab's runs: the stack plugin (JSW-132)
       --session-id <uuid> --permission-mode default --disallowedTools NotebookEdit
       --mcp-config runs/setup-<id>/mcp.json --strict-mcp-config
       --permission-prompt-tool mcp__jsw__permit
       [--model <model>] [--effort <effort>]                  # the run's worker profile (JSW-20)
       --allowedTools Bash Read Grep Glob Write Edit [rules…]  # the fixed ones, then its project's rules (JSW-38)
-    stdin: /jira-sdlc:jst-survey [the human's note]
+    stdin: /stack:survey [the human's note]
+
+**The Stack tab's runs** (JSW-132): ``survey`` and ``stack`` are the stack plugin's ``/stack:survey`` and
+``/stack:build`` (``JSW_STACK_PLUGIN_ROOT``, beside jira-sdlc in the marketplace), told the project's settings as the
+plugin's own options (``stack_options``: ``STACK_BASE``, ``STACK_WORKTREES_DIR``, ``STACK_MEMBERS``, ``STACK_CONFS``).
+They commit on a local branch (``stack/survey``, ``stack/build``) and never push: their marker names the branch, and
+the app delivers it at the run's end with jira-sdlc's credentials (``deliver``: ``repos.sh deliver``, members first),
+its PRs the run's. ``STACK WRITTEN, TRIAL FAILED: <step> <branch>`` is a failed run (``trial_failed``): nothing is
+delivered, the branch stays with its commits and the trial's logs, and the two ways on are a new build run (it
+continues on the branch) or a fix by hand and the trial alone.
 
 **Profiles** (JSW-20, ``core.profiles``): a run is queued with a worker profile, the one picked for it or the project's
 default for its role, and records the model and effort it said then; without one it runs on the CLI's default model.
@@ -111,13 +121,15 @@ from .safe_git import safe_git
 from .models import Project, Run
 from .resolutions import is_resolver, resolver_marker
 
-COMMANDS = {"survey": "/jira-sdlc:jst-survey", "stack": "/jira-sdlc:jst-stack", "executor": "/jira-sdlc:jira-task-executor",
+COMMANDS = {"survey": "/stack:survey", "stack": "/stack:build", "executor": "/jira-sdlc:jira-task-executor",
             "assigner": "/jira-sdlc:jira-task-assigner", "reviewer": "/jira-sdlc:jira-task-reviewer",
             "qa": "/jira-sdlc:jira-task-qa", "handover": "/jira-sdlc:handover",
             # JSW-123: the assigner's playground mode, in a playground's worktree (core.convert)
             "convert": "/jira-sdlc:jira-task-assigner"}
-# The Setup tab's steps; the executor's runs belong to an issue's worktree (slice 6a).
+# The Stack tab's steps, the stack plugin's skills (JSW-132); the executor's runs belong to an issue's worktree (slice 6a).
 SETUP_KINDS = ("survey", "stack")
+# What a Stack tab step's delivered PR is called (JSW-132).
+DELIVERY_TITLES = {"survey": "stack survey: stack.d/STACK.md", "stack": "stack build: ./stack"}
 # The kinds that work in the main checkout (pull the base branch, cut worktrees): one at a time per project.
 MAIN_CHECKOUT_KINDS = (*SETUP_KINDS, "assigner")
 # A playground's chat turn (JSW-124, ``core.playground_chat``): no skill, the message is its prompt.
@@ -148,15 +160,22 @@ HANDOVER_DISALLOWED = ["Bash", "Edit", "Write", "NotebookEdit"]
 ALLOWED_TOOLS = list(tool_rules.FIXED)  # every run's; a project adds rules after them (JSW-38)
 HEARTBEAT_S = liveness.HEARTBEAT_S
 LIVE = liveness.LIVE
+# The stack skills' last line (JSW-132, contract: setup-markers): its outcome and the local branch it committed on,
+# its last word (none on a NOT WRITTEN).
 MARKER_RE = re.compile(
-    r"^`?(STACK DOC WRITTEN|STACK DOC NOT WRITTEN|STACK WRITTEN, TRIAL NOT RUN|STACK WRITTEN|STACK SKIPPED|STACK NOT WRITTEN)"
-    r"\b:?\s*(.*?)`?\s*$")
+    r"^`?(SURVEY NOT WRITTEN|SURVEY WRITTEN|STACK WRITTEN, TRIAL NOT RUN|STACK WRITTEN, TRIAL FAILED|STACK WRITTEN"
+    r"|STACK SKIPPED|STACK NOT WRITTEN)\b:?\s*(.*?)`?\s*$")
 OUTCOME_OF = {
-    "STACK DOC WRITTEN": "written", "STACK WRITTEN": "written", "STACK SKIPPED": "skipped",
-    # jst-stack wrote the stack but its trial didn't run (a shared service down, or declined): a draft PR.
+    "SURVEY WRITTEN": "written", "STACK WRITTEN": "written", "STACK SKIPPED": "skipped",
+    # the build wrote the stack but its trial didn't run (a shared service down, or declined): delivered as a draft PR.
     "STACK WRITTEN, TRIAL NOT RUN": "untried",
-    "STACK DOC NOT WRITTEN": "not_written", "STACK NOT WRITTEN": "not_written",
+    # the trial still failed after the run's two fix rounds: a failed run, nothing delivered, the branch kept.
+    "STACK WRITTEN, TRIAL FAILED": "trial_failed",
+    "SURVEY NOT WRITTEN": "not_written", "STACK NOT WRITTEN": "not_written",
 }
+# The outcomes whose branch the app delivers (``deliver``); an untried stack as a draft.
+DELIVERED = ("written", "untried", "skipped")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 URL_RE = re.compile(r"https://github\.com/\S+/pull/\d+")
 # A pull request's own address in a report (JSW-42): its repo and number, nothing after them (``/files``, punctuation).
 PR_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)(?![0-9])")
@@ -206,6 +225,15 @@ QA_PROMPT = """The human asks, about this QA run:
 
 Carry on in the same worktree and session, and keep the evidence in the same folder. QA never edits code, commits or
 pushes. Ask (AskUserQuestion) if it is unclear. End with your QA report and its marker line, as before.
+"""
+# A Stack tab step's revision (JSW-132): the stack skills never push; the app delivers the branch again at its end.
+STACK_REVISION_PROMPT = """The human read what you did in this session and asks for changes:
+
+{note}
+
+Make them where you made the rest (the same worktree and branch) and commit them. Never push: when you end, the app
+delivers the branch again, so its pull request updates. Ask (AskUserQuestion) if the request is unclear.
+{ending}
 """
 REVISION_ENDING = {"survey": "End with your marker line, as before.", "stack": "End with your marker line, as before.",
                    "executor": "End with your run report, as before (in chat and as the issue's Jira comment)."}
@@ -585,6 +613,8 @@ def command(run: Run, mcp_config: Path) -> list[str]:
     return [
         settings.JSW_CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose",
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
+        # The Stack tab's runs are the stack plugin's skills (JSW-132): loaded beside jira-sdlc.
+        *(["--plugin-dir", str(settings.JSW_STACK_PLUGIN_ROOT)] if run.kind in SETUP_KINDS else []),
         *session,
         "--permission-mode", "default",
         # A job's run (JSW-101): only the built-in tools its environment gives it are offered at all (no Monitor,
@@ -650,6 +680,8 @@ def prompt(run: Run) -> str:
             return REVIEW_PROMPT.format(note=run.note)
         if run.kind == "qa":
             return QA_PROMPT.format(note=run.note)
+        if run.kind in SETUP_KINDS:
+            return STACK_REVISION_PROMPT.format(note=run.note, ending=REVISION_ENDING[run.kind])
         return REVISION_PROMPT.format(note=run.note, ending=REVISION_ENDING[run.kind])
     text = COMMANDS[run.kind]
     if run.kind == "handover":  # late: no jsw write (the fork is no lead), its final message is the brief (JSW-56)
@@ -680,7 +712,47 @@ def _env(run: Run | None = None, job_token: str = "") -> dict:
     if run is not None and run.job_id and job_token:
         env.update({"JSW_TOKEN": job_token, "JSW_URL": jobs.app_url(), "JSW_JOB": str(run.job_id),
                     "JSW_PROJECT": run.project.slug})
+    if run is not None and run.kind in SETUP_KINDS:  # the stack plugin's options (JSW-132)
+        env.update(stack_options(run.project))
     return env
+
+
+def worktrees_dir(project: Project) -> str:
+    """The project's ``WORKTREES_DIR`` as its latest statuscheck read it (its ``worktrees_dir`` row, "<dir> (present)"):
+    the app never opens the local env file that holds it. "" when no check found it."""
+    from .models import StatusCheck
+
+    for check in StatusCheck.objects.filter(project=project, finished__isnull=False).order_by("-created")[:5]:
+        for result in (check.results or {}).values():
+            for row in (result or {}).get("rows", []) if isinstance(result, dict) else []:
+                if row.get("name") == "worktrees_dir" and row.get("status") in ("OK", "INFO"):
+                    detail = row.get("detail") or ""
+                    if detail.endswith(" (present)") and detail.startswith("/"):
+                        return detail[: -len(" (present)")]
+    return ""
+
+
+def stack_options(project: Project) -> dict[str, str]:
+    """What a Stack tab run is told (JSW-132), as the stack plugin's own options (its skills read them with
+    ``printenv``; an unset one takes the plugin's default): ``STACK_BASE``, the project's base branch;
+    ``STACK_WORKTREES_DIR``, where its worktrees go (``worktrees_dir``); ``STACK_MEMBERS``, its ``JST_MEMBERS`` (a
+    suggestion: the survey decides the members and records them in ``stack.d/STACK.md``); ``STACK_CONFS``, every other
+    stack's ``resources.conf`` on the station (the registry's and ``JSW_STACK_CONFS_EXTRA``'s), for the build's clash
+    check."""
+    from . import jst_config, resources
+
+    options: dict[str, str] = {}
+    if base := statuscheck.base_branch(project):
+        options["STACK_BASE"] = base
+    if folder := worktrees_dir(project):
+        options["STACK_WORKTREES_DIR"] = folder
+    team = jst_config.read_team_config(project.repo_path) or {}
+    if members := team.get("JST_MEMBERS"):
+        options["STACK_MEMBERS"] = " ".join(members)
+    own = os.path.realpath(os.path.join(project.repo_path, "stack.d", "resources.conf"))
+    if confs := [c for c in resources.all_confs() if os.path.realpath(c) != own]:
+        options["STACK_CONFS"] = ":".join(confs)
+    return options
 
 
 def _claim(run_id: int) -> tuple[Run, str] | None:
@@ -742,18 +814,101 @@ def _heartbeat(run_id: int) -> bool:
 
 
 def marker_of(text: str) -> tuple[str, str, str]:
-    """``(marker line, outcome, PR url)`` from the skill's final text; empty when it has none.
+    """``(marker line, outcome, branch)`` from the skill's final text; empty when it has none. The branch is the
+    marker's last word, the local branch the skill committed on (none on a NOT WRITTEN, or one that isn't a branch).
 
-    The plugin's contract: ``contract: setup-markers`` in jst-survey/SKILL.md and jst-stack/SKILL.md, its
-    cases in ``skills/_shared/contracts/setup-markers.txt`` (``core/tests/test_contracts.py``).
+    The plugin's contract: ``contract: setup-markers`` in the stack plugin's survey/SKILL.md and build/SKILL.md (JSW-132),
+    its cases in jira-sdlc's ``skills/_shared/contracts/setup-markers.txt`` (``core/tests/test_contracts.py``).
     """
     for line in reversed([ln.strip() for ln in (text or "").splitlines() if ln.strip()]):
         m = MARKER_RE.match(line)
         if m:
-            url = URL_RE.search(m.group(2) or "")
-            return line.strip("`"), OUTCOME_OF[m.group(1)], url.group(0) if url else ""
+            outcome, words = OUTCOME_OF[m.group(1)], (m.group(2) or "").split()
+            branch = words[-1] if outcome != "not_written" and words and BRANCH_RE.match(words[-1]) else ""
+            return line.strip("`"), outcome, branch
         break
     return "", "", ""
+
+
+def trial_step(marker: str) -> str:
+    """The step a ``STACK WRITTEN, TRIAL FAILED: <step> <branch>`` marker names ("" for any other)."""
+    m = MARKER_RE.match(marker or "")
+    if not m or OUTCOME_OF[m.group(1)] != "trial_failed":
+        return ""
+    words = (m.group(2) or "").split()
+    return " ".join(words[:-1])
+
+
+# --- delivering a stack skill's branch (JSW-132) -------------------------------------------------------------------
+
+DELIVER_TIMEOUT_S = 300
+REPORT_IN_BODY_MAX = 50_000  # GitHub's body limit is 65,536 characters
+DELIVERY_NEXT = {
+    "survey": "Merging this PR confirms the document; then run the build (`/stack:build`, the Stack tab's Build).",
+    "stack": "With member repos, their PRs merge first (with a merge commit, so this one's pointers stay on their "
+             "history), this one last.",
+}
+
+
+def parse_deliver(out: str) -> dict:
+    """``repos.sh deliver``'s answer: ``{branch, base, rows: [{repo, slug, pr, action, url}], error}``.
+
+    The plugin's contract: ``contract: repos-deliver`` in ``repos.sh``, its cases in
+    ``skills/_shared/contracts/repos-deliver.txt`` (``core/tests/test_contracts.py``).
+    """
+    found: dict = {"branch": "", "base": "", "rows": [], "error": ""}
+    header = False
+    for line in (out or "").splitlines():
+        if line.startswith(("branch=", "base=", "error=")):
+            key, _, value = line.partition("=")
+            found[key] = value
+        elif line == "repo\tslug\tpr\taction\turl":
+            header = True
+        elif header and line.count("\t") == 4:
+            repo, slug, pr, action, url = line.split("\t")
+            found["rows"].append({"repo": repo, "slug": slug, "pr": int(pr) if pr.isdigit() else None,
+                                  "action": action, "url": url})
+    return found
+
+
+def delivery_body(run: Run, branch: str, outcome: str, report: str) -> str:
+    """The delivered PR's body: what it is, what comes next, and the run's report (its marker line left out)."""
+    lines = [ln for ln in (report or "").splitlines() if not MARKER_RE.match(ln.strip())]
+    text = "\n".join(lines).strip()
+    if len(text) > REPORT_IN_BODY_MAX:
+        text = text[:REPORT_IN_BODY_MAX] + "\n\n… (cut: the whole report is on the run's page)"
+    untried = ("\n\nThe trial didn't run, so this PR is a draft: run it before merging "
+               "(`stack-trial.sh --ref <sha>`, from the main checkout).") if outcome == "untried" else ""
+    return (f"`{COMMANDS[run.kind]}` committed this on `{branch}` (the jira-sdlc web app's run {run.pk}); the stack "
+            f"plugin never pushes, so the app delivered it.{untried}\n\n{DELIVERY_NEXT[run.kind]}\n\n"
+            f"<details><summary>The run's report</summary>\n\n{text or '(none)'}\n\n</details>\n")
+
+
+def deliver(run: Run, branch: str, outcome: str, report: str) -> tuple[list[dict], str, str]:
+    """``(prs, pr_url, error)``: the branch a Stack tab run committed on, delivered by jira-sdlc (``repos.sh deliver``,
+    from the main checkout: pushed, members first, a PR per repo, the root's last; an untried stack's as drafts). Its
+    PRs are ``[{url, slug, number}]`` as ``world_prs`` gives them, the root's the ``pr_url``; ``error`` says why
+    it wasn't (all) delivered, the PRs it did open kept."""
+    from .instances import _run
+
+    folder = run_dir(run)
+    folder.mkdir(parents=True, exist_ok=True)
+    body = folder / "pr-body.md"
+    body.write_text(delivery_body(run, branch, outcome, report), encoding="utf-8")
+    argv = ["bash", str(settings.JSW_REPOS_SH), "deliver", "--branch", branch, "--title", DELIVERY_TITLES[run.kind],
+            "--body-file", str(body)]
+    if base := statuscheck.base_branch(run.project):
+        argv += ["--base", base]
+    if outcome == "untried":
+        argv.append("--draft")
+    code, out, err = _run(argv, run.project.repo_path, DELIVER_TIMEOUT_S)
+    found = parse_deliver(out)
+    prs = [{"url": r["url"], "slug": r["slug"], "number": r["pr"]} for r in found["rows"] if r["pr"] is not None]
+    pr_url = prs[-1]["url"] if prs else ""
+    if code == 0:
+        return prs, pr_url, ""
+    why = found["error"] or (err.strip().splitlines() or [""])[-1] or ("timed out" if code is None else f"exit {code}")
+    return prs, pr_url, f"{branch} wasn't delivered: {why}"[:2000]
 
 
 def prs_in(text: str) -> list[dict]:
@@ -978,6 +1133,7 @@ def _run_claimed(run: Run, token: str) -> dict:
     text = (report_result(run, results) or {}).get("result") or ""
     keys: list[str] = []
     heads: dict = {}
+    branch = ""  # a Stack tab step's, from its marker (JSW-132)
     key = run.issue_key
     prs = prs_in(text)  # the PRs its report lists: a kind whose PRs GitHub has reads them there instead (JSW-128)
     prs_unread = ""  # why GitHub couldn't give them: a done run's error (JSW-128)
@@ -1035,7 +1191,9 @@ def _run_claimed(run: Run, token: str) -> dict:
         # Jira's, read by after_run (keep_made: the issues its account created in its window, JSW-128).
         marker, outcome, pr_url = assignment_of(text), "", ""
     else:
-        marker, outcome, pr_url = marker_of(text)
+        # A Stack tab step (JSW-132): its marker names the branch it committed on, delivered below once it ended well.
+        marker, outcome, branch = marker_of(text)
+        pr_url, prs = "", []
     ending()
     usage = run_costs.read_usage(stream, timezone.now())
     if reported := run_costs.reported_window(final, usage.get("model") or run.model):  # its window, as reported (JSW-58)
@@ -1049,6 +1207,16 @@ def _run_claimed(run: Run, token: str) -> dict:
     tail.read()  # what arrived since the last beat: the row's last activity is the run's last
     last = tail.activity()
     ending()
+    delivery_error = ""
+    ended_well = exit_code == 0 and final is not None and not final.get("is_error") and limit is None \
+        and not (result is not None and result.stopped)
+    if run.kind in SETUP_KINDS and ended_well and outcome in DELIVERED and branch:
+        with worker_proc.beating(ending):  # git pushes and gh: it beats while they run
+            try:
+                prs, pr_url, delivery_error = deliver(run, branch, outcome, text)
+            except Exception as exc:  # noqa: BLE001 - the run's end goes on: its error says so
+                log.exception("run %s: delivering %s failed", run.pk, branch)
+                delivery_error = f"{branch} wasn't delivered: {exc}"[:2000]
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
         if run.status not in ("running", "cancelled") or run.finished is not None:
@@ -1070,10 +1238,17 @@ def _run_claimed(run: Run, token: str) -> dict:
             run.limit_window, run.limit_resets_at = limit["window"], limit["resets_at"]
             resets = limit["resets_at"].isoformat() if limit["resets_at"] else "at an unknown time"
             run.error = f"stopped on the usage limit ({limit['window'] or 'unknown window'}), resets {resets}"
+        elif exit_code == 0 and final is not None and not final.get("is_error") and outcome == "trial_failed":
+            # JSW-132: the build's trial still failed after its two fix rounds: a failed run, its branch kept, undelivered.
+            run.status = "failed"
+            run.error = (f"the trial failed at {trial_step(marker) or 'a step'}: the stack is on {branch or 'its branch'}, "
+                         "with its commits and the trial's logs, not delivered")
         elif exit_code == 0 and final is not None and not final.get("is_error"):
             run.status = "done"
             if prs_unread:  # said on the run, never a silent "no PR": jsw run relink reads them again
                 run.error = prs_unread
+            elif delivery_error:  # JSW-132: a Stack tab step's branch not delivered: said, its PRs so far kept
+                run.error = delivery_error
         else:
             run.status = "failed"
             said = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
@@ -1411,6 +1586,9 @@ def payload(run: Run | None) -> dict | None:
         "id": run.pk, "kind": run.kind, "status": run.status, "requested_by": run.requested_by, "note": run.note,
         "created": run.created, "started": run.started, "finished": run.finished, "session_id": run.session_id,
         "exit_code": run.exit_code, "outcome": run.outcome, "marker": run.marker, "pr_url": run.pr_url,
+        # A Stack tab step's (JSW-132): the local branch its marker names, and the step a failed trial stopped at.
+        "branch": marker_of(run.marker)[2] if run.kind in SETUP_KINDS else "",
+        "trial_step": trial_step(run.marker) if run.kind in SETUP_KINDS else "",
         "cost_usd": run.cost_usd, "error": run.error,
         # A pending question or permission: the run waits for the human (slice 4b).
         "waiting": waiting,
@@ -1575,8 +1753,8 @@ def read_follow(run: Run, offset: int) -> dict:
 
 # --- the survey's document (slice 4c, JSW-5) -----------------------------------------------------
 
-SURVEY_BRANCH = "chore/jst-survey"
-DOCUMENT = ".jst/STACK.md"
+SURVEY_BRANCH = "stack/survey"  # the stack plugin's /stack:survey commits on it (JSW-132)
+DOCUMENT = "stack.d/STACK.md"
 DOCUMENT_MAX = 400_000
 
 
@@ -1593,8 +1771,8 @@ def _worktree_on(repo: str, branch: str) -> str | None:
 
 
 def survey_document(project: Project) -> dict:
-    """``.jst/STACK.md`` as the survey's PR has it, read without the network: from the skill's
-    worktree on ``chore/jst-survey`` (what it pushed, or is about to), else that branch as last
+    """``stack.d/STACK.md`` as the survey's PR has it (JSW-132), read without the network: from the skill's
+    worktree on ``stack/survey`` (what it committed, delivered or about to be), else that branch here, else as last
     fetched, else the base branch (the PR merged and its worktree removed). ``{text, source}``;
     ``text`` is None when none has it."""
     repo = project.repo_path
@@ -1604,7 +1782,8 @@ def survey_document(project: Project) -> dict:
             return {"text": path.read_text(encoding="utf-8", errors="replace")[:DOCUMENT_MAX],
                     "source": f"the survey's worktree ({SURVEY_BRANCH})"}
     base = statuscheck.base_branch(project)
-    for ref, source in ((f"refs/remotes/origin/{SURVEY_BRANCH}", f"origin/{SURVEY_BRANCH}, as last fetched"),
+    for ref, source in ((f"refs/heads/{SURVEY_BRANCH}", SURVEY_BRANCH),
+                        (f"refs/remotes/origin/{SURVEY_BRANCH}", f"origin/{SURVEY_BRANCH}, as last fetched"),
                         (f"refs/heads/{base}", base)):
         shown = safe_git(repo, "show", f"{ref}:{DOCUMENT}")
         if shown.returncode == 0:

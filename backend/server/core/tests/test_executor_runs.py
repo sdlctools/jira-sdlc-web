@@ -127,7 +127,7 @@ def test_a_late_result_without_a_report_never_replaces_one_and_a_later_report_wi
     assert picked("reviewer", "APPROVED — every dimension passes", reply) == reply  # the old line is no mark now
     assert picked("qa", "QA PASSED 3/3", reply) == "QA PASSED 3/3"
     assert picked("assigner", "Assignment report\nIssue: APP-12", reply).startswith("Assignment report")
-    assert picked("survey", "STACK DOC WRITTEN https://github.com/o/r/pull/7", reply).startswith("STACK DOC")
+    assert picked("survey", "SURVEY WRITTEN stack/survey", reply).startswith("SURVEY WRITTEN")
     from core.resolutions import MODE_LINE
 
     assert picked("executor", "CONFLICT NOT RESOLVED: the schema moved", reply, note=f"{MODE_LINE}\nresolve") \

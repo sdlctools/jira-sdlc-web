@@ -60,7 +60,7 @@ if mode == "notice":  # JSW-65: the 429, then a background task's notice as the 
 if mode == "warning":  # a 429 after only a warning: not a limit stop
     say({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "rate limited"})
     sys.exit(1)
-say({"type": "result", "subtype": "success", "is_error": False, "result": "STACK DOC WRITTEN https://github.com/o/r/pull/7",
+say({"type": "result", "subtype": "success", "is_error": False, "result": "SURVEY NOT WRITTEN: a fake run",
      "total_cost_usd": 0.2})
 '''.replace("RESETS", str(RESETS))
 

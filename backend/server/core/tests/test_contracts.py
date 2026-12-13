@@ -196,6 +196,14 @@ PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "membe
 DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
         "member": (0, [(".", "no"), ("app", "yes"), ("server", "no")]),
         "error": (4, [(".", "error"), ("app", "yes"), ("server", "no")])}
+# repos.sh deliver (JSW-132): a stack skill's branch, delivered at its run's end (core/setup_runs.py deliver). Each case's
+# exit code and the PR URLs its rows give, members first, the root's last.
+DELIVER = {"delivered": (0, ["https://github.com/dl/app/pull/21", "https://github.com/dl/parent/pull/21"]),
+           "again": (0, ["https://github.com/dl/app/pull/21", "https://github.com/dl/parent/pull/21"]),
+           "diverged-open": (1, ["https://github.com/dl/app/pull/21"]),
+           "replaced": (0, ["https://github.com/dl/app/pull/22", "https://github.com/dl/parent/pull/22"]),
+           "no-branch": (1, []), "unknown": (4, ["https://github.com/dl/app/pull/22"]),
+           "single": (0, ["https://github.com/acme/solo/pull/22"])}
 TO_ISSUE = {"pushed": (0, {"branch": "feature/XX-1-x", "renamed": "app server .", "pushed": "app server ."}),
             "dirty": (1, {}), "exists": (1, {})}
 # The assigner's playground mode (JSW-121, story JSW-119): its note's first line, and the marker its run ends on, read by
@@ -225,7 +233,8 @@ EXPECTED = {
                        "lower-case"},
     "repos-land": set(LAND),
     "qa-markers": {"note", "passed", "failed", "incomplete", "not-needed", "near-miss-count", "near-miss-no-reason"},
-    "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
+    "setup-markers": {"survey-written", "survey-not-written", "written", "untried", "trial-failed", "trial-failed-step-words",
+                      "skipped", "not-written", "in-a-sentence"},
     "lead-start": {"start", "start-first", "handover-late"},
     "stack-verbs": {"urls", "step-failed"},
     "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",
@@ -233,6 +242,7 @@ EXPECTED = {
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
     "user-commands": set(USER_COMMANDS),
     "repos-playground": set(PLAYGROUND), "repos-diff": set(DIFF), "repos-to-issue": set(TO_ISSUE),
+    "repos-deliver": set(DELIVER),
     "convert-markers": set(CONVERT),
     "assigner-report": {"report", "report-heading", "report-after-a-sentence", "near-miss-in-a-sentence",
                         "near-miss-question", "note"},
@@ -1140,10 +1150,33 @@ def test_qa_markers(name):
 
 @pytest.mark.parametrize("name", sorted(EXPECTED["setup-markers"]))
 def test_setup_markers(name):
-    case = cases("setup-markers")[name]
-    _, outcome, url = setup_runs.marker_of(case.text)
-    assert outcome == case.attrs["reads"]
-    assert bool(url) == (outcome != "not_written")
+    """The stack plugin's markers (JSW-132): the outcome, and the branch to deliver (none on a NOT WRITTEN)."""
+    header, found = load("setup-markers")
+    assert "core/setup_runs.py" in header["parser"][0]
+    assert all(s.startswith("plugins/stack/skills/") for s in header["source"])  # the stack plugin's skills
+    case = found[name]
+    marker, outcome, branch = setup_runs.marker_of(case.text)
+    assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
+    if outcome in ("", "not_written"):
+        assert branch == ""
+        return
+    assert branch.startswith("stack/")
+    if outcome == "trial_failed":
+        assert setup_runs.trial_step(marker) in ("start", "clone (scratch main checkout)")
+
+
+@pytest.mark.parametrize("name", DELIVER)
+def test_repos_deliver(name):
+    header, found = load("repos-deliver")
+    assert "core/setup_runs.py" in header["parser"][0]
+    case, (code, urls) = found[name], DELIVER[name]
+    assert case.code == code
+    answer = setup_runs.parse_deliver(case.stdout)
+    assert [r["url"] for r in answer["rows"]] == urls
+    assert all(r["action"] in ("created", "exists") and r["pr"] for r in answer["rows"])
+    assert bool(answer["error"]) == (code != 0)
+    if code != 1 or name != "no-branch":
+        assert answer["branch"] in ("stack/build", "stack/survey") and answer["base"] == "development"
 
 
 def test_lead_start_line_and_handover(settings):

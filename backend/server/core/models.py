@@ -604,9 +604,10 @@ class Team(models.Model):
 class Run(models.Model):
     """A headless run of one of the plugin's skills for a project (docs/onboarding.md §6.1, §6.3).
 
-    - ``survey``: ``/jira-sdlc:jst-survey``, which writes ``.jst/STACK.md`` and opens its PR;
-    - ``stack``: ``/jira-sdlc:jst-stack``, which builds ``./stack`` from the merged document, runs
-      the trial and opens its PR;
+    - ``survey``: the stack plugin's ``/stack:survey`` (JSW-132), which writes ``stack.d/STACK.md`` on the local branch
+      ``stack/survey``; the app delivers the branch as a PR (``core.setup_runs.deliver``);
+    - ``stack``: the stack plugin's ``/stack:build``, which builds ``./stack`` from the merged document on
+      ``stack/build`` and runs the trial; delivered the same way, never after a failed trial (``trial_failed``);
     - ``executor``: ``/jira-sdlc:jira-task-executor`` in an issue's worktree (slice 6a): it
       implements the issue, starts the worktree's instance, opens the PR, moves the issue to review;
     - ``assigner``: ``/jira-sdlc:jira-task-assigner <request>`` in the main checkout (slice 6b): it
@@ -637,8 +638,8 @@ class Run(models.Model):
     the project's main checkout (the skill makes its own worktree), the executor in
     ``checkout_path``. The stream is the truth: every event goes to
     ``<JSW_DATA_ROOT>/runs/setup-<id>/stream.jsonl`` as it happens, and the UI tails that file.
-    ``marker`` is a setup skill's last line (``STACK DOC WRITTEN <url>``, ``STACK NOT WRITTEN: …``);
-    ``outcome`` and ``pr_url`` are read from it; an executor's and a reviewer's ``pr_url`` and ``prs`` are their
+    ``marker`` is a stack skill's last line (``SURVEY WRITTEN <branch>``, ``STACK NOT WRITTEN: …``);
+    ``outcome`` and the branch are read from it, ``pr_url`` and ``prs`` are the branch's delivery's (JSW-132); an executor's and a reviewer's ``pr_url`` and ``prs`` are their
     issue's PRs on GitHub (JSW-128), an assigner's ``issue_keys`` the issues its account created in Jira, never what
     their final message says.
     ``status`` says how the process ended; ``outcome`` what the skill reported. (Named ``SetupRun``
@@ -650,13 +651,14 @@ class Run(models.Model):
     them from, as its name was then: ``built-in`` for the built-in default, empty when its profile was picked for it.
     """
 
-    KINDS = [("survey", "jst-survey"), ("stack", "jst-stack"), ("executor", "jira-task-executor"),
+    KINDS = [("survey", "stack:survey"), ("stack", "stack:build"), ("executor", "jira-task-executor"),
              ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa"),
              ("handover", "handover"), ("manager", "job manager"), ("agent", "job agent"),
              ("convert", "playground to issue"), ("playground", "playground chat")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
-    OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"), ("skipped", "skipped"),
+    OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"),
+                ("trial_failed", "written, trial failed"), ("skipped", "skipped"),
                 ("not_written", "not written"), ("approved", "approved"), ("changes_requested", "changes requested"),
                 # JSW-87: a reviewer run's heads carry a jsw/review status that isn't a record of this app.
                 ("record_invalid", "record invalid"),

@@ -13,7 +13,7 @@ from core.setup_runs import survey_document
 
 CLAUDE_SESSION = [
     {"type": "file-history-snapshot", "snapshot": {}},
-    {"type": "user", "timestamp": "2026-11-25T09:00:00Z", "message": {"role": "user", "content": "/jira-sdlc:jst-survey"}},
+    {"type": "user", "timestamp": "2026-11-25T09:00:00Z", "message": {"role": "user", "content": "/stack:survey"}},
     {"type": "user", "isMeta": True, "message": {"content": "<local-command-caveat>…"}},
     {"type": "assistant", "timestamp": "2026-11-25T09:00:05Z", "message": {"content": [
         {"type": "thinking", "thinking": "Read the repo first."},
@@ -36,7 +36,7 @@ def test_a_claude_session_becomes_entries_and_skips_what_isnt_the_conversation(t
     kinds = [e["kind"] for e in found["entries"]]
     assert kinds == ["user", "thinking", "text", "tool", "tool_result", "text"] and found["total"] == 6
     user, _, text, tool, result, side = found["entries"]
-    assert user == {"at": "2026-11-25T09:00:00Z", "kind": "user", "text": "/jira-sdlc:jst-survey"}
+    assert user == {"at": "2026-11-25T09:00:00Z", "kind": "user", "text": "/stack:survey"}
     assert text["text"] == "Reading the **repo**."
     assert (tool["id"], tool["name"], tool["summary"]) == ("t1", "Bash", "git status")
     assert json.loads(tool["input"]) == {"command": "git status\nmore", "description": "status"}
@@ -91,10 +91,10 @@ def test_the_api_reads_a_conversations_own_copy_only(tmp_path, settings):
     _write(settings.JSW_DATA_ROOT / rel, CLAUDE_SESSION)
     outside = _write(tmp_path / "secret.jsonl", CLAUDE_SESSION)
     project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path))
-    ok = Conversation.objects.create(project=project, provider="claude-code", session_id="s1", skill="jst-survey", copy_path=rel)
-    escape = Conversation.objects.create(project=project, provider="claude-code", session_id="s2", skill="jst-survey",
+    ok = Conversation.objects.create(project=project, provider="claude-code", session_id="s1", skill="survey", copy_path=rel)
+    escape = Conversation.objects.create(project=project, provider="claude-code", session_id="s2", skill="survey",
                                          copy_path="../secret.jsonl")
-    gone = Conversation.objects.create(project=project, provider="claude-code", session_id="s3", skill="jst-survey",
+    gone = Conversation.objects.create(project=project, provider="claude-code", session_id="s3", skill="survey",
                                        copy_path="conversations/app/x.jsonl")
     body = APIClient().get(f"/api/v1/conversations/{ok.pk}/transcript/").json()
     assert body["total"] == 6 and body["provider"] == "claude-code" and body["session_id"] == "s1"
@@ -107,7 +107,7 @@ def _git(repo, *args):
 
 
 @pytest.mark.django_db
-def test_the_surveys_document_comes_from_its_worktree_else_the_fetched_branch_else_the_base(tmp_path):
+def test_the_surveys_document_comes_from_its_worktree_else_its_branch_else_the_fetched_one_else_the_base(tmp_path):
     repo = tmp_path / "app"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "development")
@@ -116,20 +116,24 @@ def test_the_surveys_document_comes_from_its_worktree_else_the_fetched_branch_el
     assert survey_document(project) == {"text": None, "source": ""}
 
     wt = tmp_path / "wt"
-    _git(repo, "worktree", "add", "-q", "-b", "chore/jst-survey", str(wt))
-    (wt / ".jst").mkdir()
-    (wt / ".jst" / "STACK.md").write_text("# Stack\n\n```mermaid\nflowchart LR\n  a --> b\n```\n")
+    _git(repo, "worktree", "add", "-q", "-b", "stack/survey", str(wt))
+    (wt / "stack.d").mkdir()
+    (wt / "stack.d" / "STACK.md").write_text("# Stack\n\n```mermaid\nflowchart LR\n  a --> b\n```\n")
     found = survey_document(project)
     assert found["text"].startswith("# Stack") and "worktree" in found["source"]
 
-    _git(wt, "add", ".jst/STACK.md")
+    _git(wt, "add", "stack.d/STACK.md")
     _git(wt, "commit", "-q", "-m", "survey")
-    _git(repo, "update-ref", "refs/remotes/origin/chore/jst-survey", "chore/jst-survey")
     _git(repo, "worktree", "remove", "--force", str(wt))
-    found = survey_document(project)
-    assert found["source"] == "origin/chore/jst-survey, as last fetched" and "flowchart" in found["text"]
+    found = survey_document(project)  # the stack plugin's branch, committed and never pushed (JSW-132)
+    assert found["source"] == "stack/survey" and "flowchart" in found["text"]
 
-    _git(repo, "merge", "-q", "--ff-only", "chore/jst-survey")
-    _git(repo, "update-ref", "-d", "refs/remotes/origin/chore/jst-survey")
+    _git(repo, "update-ref", "refs/remotes/origin/stack/survey", "stack/survey")
+    _git(repo, "merge", "-q", "--ff-only", "stack/survey")
+    _git(repo, "branch", "-q", "-D", "stack/survey")
+    found = survey_document(project)
+    assert found["source"] == "origin/stack/survey, as last fetched" and "flowchart" in found["text"]
+
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/stack/survey")
     assert survey_document(project)["source"] == "development"
     assert APIClient().get("/api/v1/projects/app/setup/document/").json()["source"] == "development"
