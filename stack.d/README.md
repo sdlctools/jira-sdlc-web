@@ -1,12 +1,16 @@
 # stack.d: jira-sdlc-web's stack
 
-`../stack` runs the app in the main checkout or as instance N (stack contract 2). This folder
-holds what it reads:
+`../stack` runs the app in the main checkout or as instance N (stack contract 3, the stack plugin's
+`skills/_shared/contract.md`), and hands out its own instance numbers: `--instance auto --kind issue|job` takes the
+lowest free N of the kind's range in a checkout that holds none, records it in N's home's `owner` file, and `teardown`
+frees it (JSW-133). This folder holds what it reads:
 
 | File | What it holds |
 | -- | -- |
-| `resources.conf` | the host resources: the name prefix, the main checkout's ports, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the plugin's `instance.sh` and `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root `stack.d/resources.conf` is a copy: change both together |
-| `lib.sh` | the helpers (named steps, `read_conf`, services by PID file, ports, HTTP waits) |
+| `resources.conf` | the host resources: the name prefix, the main checkout's ports, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the stack plugin's `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root `stack.d/resources.conf` is a copy: change both together |
+| `STACK.md` | the survey's document for this repository on its own: its decisions and its `Members: none` line (read by `clone`, `discard`, `update` and the trial) |
+| `lib.sh` | the helpers (named steps, `read_conf`, the ranges, `--instance auto`'s numbers, the members, services by PID file, ports, HTTP waits) |
+| `main.sh` | the main checkout's `clone`, `discard` and `update`: the stack plugin's, copied unchanged; `../stack` supplies `update`'s hooks |
 | `compose.instance.yml` | an instance's Postgres |
 
 ## Where an instance serves (JSW-30)
@@ -23,7 +27,7 @@ holds what it reads:
 With `PORT_BASE=23000` and `PORTS_PER_INSTANCE=3`, instance 193 is
 `http://i193.localhost:23578` (web app), `:23576` (API) and `:23577` (Dagster). Its highest
 instance, 239 (the trial's range ends there), uses up to 23716 of the 1000-port block. The formula is
-the stack contract's (the plugin's `_stack.sh` `stack_ports`), so every caller computes the same
+the stack contract's (the stack plugin's `_stack.sh` `stack_ports`), so every caller computes the same
 ports from N, and the Resources page shows each instance's ports.
 
 The services bind loopback only. Browsers resolve every `*.localhost` name to loopback by

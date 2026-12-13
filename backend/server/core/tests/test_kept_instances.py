@@ -142,7 +142,7 @@ def test_a_kept_instance_shows_its_record_and_reads_nothing(project, tmp_path, n
     assert "wiped" in read_log(wipe)["text"]
     assert read_log(start) == {"text": "", "truncated": False, "error": "its log was removed with the instance home",
                                "removed": True}
-    # The instance sync reads no kept row (no ./stack status, no instance.sh: ``_run`` refuses), and leaves it as it is.
+    # The instance sync reads no kept row (no ./stack status: ``_run`` refuses), and leaves it as it is.
     monkeypatch.setattr("core.resources.sync_project_resources", lambda p: {"fails": 0})
     before = Event.objects.count()
     assert instances.sync_project_instances(project)["instances"] == 0

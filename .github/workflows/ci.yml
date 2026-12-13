@@ -3,8 +3,8 @@
 #
 # No secrets: nothing here reads secrets.*, the plugin is fetched anonymously (a public repo), the
 # Postgres password is a throwaway service container's, and the tests reach no network (Jira, GitHub
-# and claude are fakes; the plugin scripts they run for real, instance.sh, gh.sh in front of a fake gh
-# and stack-resources.sh, are local).
+# and claude are fakes; the plugin scripts they run for real, repos.sh, gh.sh in front of a fake gh
+# and the stack plugin's stack-resources.sh, are local).
 #
 # Versions are the stack's (./stack, pyproject.toml, the lockfiles); where each comes from is said beside
 # it. The actions are pinned by commit, their release in the comment.

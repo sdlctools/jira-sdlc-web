@@ -1,4 +1,5 @@
-"""Slice 5b (JSW-7): start, stop and teardown, with the plugin's real instance.sh and a contract-shaped ./stack."""
+"""Slice 5b (JSW-7): start, stop and teardown, with a contract-shaped ./stack (stack contract 3, JSW-133: its own
+numbers, core.tests.stack_fake's prelude)."""
 
 import os
 import re
@@ -7,6 +8,7 @@ import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from django.conf import settings
@@ -20,25 +22,28 @@ from core.instance_ops import OpRefused, _new_log, parse_urls, queue_op, read_lo
 from core.instances import sync_project_instances
 from core.models import Event, Instance, InstanceOp, JiraIssue, Project, Run
 from core.setup_runs import RunRefused, queue_executor
+from core.tests.stack_fake import own, owner
 from core.tests.test_instances import GIT, _git, _number, home, make_repo, release, staff  # noqa: F401 - fixtures
 
 STAMP = r"\d{8}-\d{6}Z"  # an op log's UTC time, Z-marked (JSW-15)
 
-# Stack contract v1, in miniature: start writes the instance's env file (with a secret) and a
+# The stack contract, in miniature (make_repo puts the contract-3 prelude in front): start writes the instance's env file (with a secret) and a
 # service marker in the home, says its URLs on the last line; stop stops; teardown refuses (3)
-# while running and removes the home except its logs. $HOME/fail-start makes start fail at a step.
+# while running and removes the home except its logs. $HOME/fail-start makes start fail at a step, $HOME/hang-start
+# makes it hang.
 STACK = r"""#!/usr/bin/env bash
 verb=$1; n=${3:-0}
 home="$HOME/.local/state/demo/i$n"
 running() { [ "$(cat "$HOME/status-$n" 2>/dev/null)" = 0 ]; }
 case $verb in
   start)
+    [ -f "$HOME/hang-start" ] && sleep 30
     echo "::step::Write the env file" >&2
     mkdir -p "$home"; printf 'DB_PASSWORD=hunter2-very-secret\nWEB_PORT=2000%s\n' "$n" > "$home/instance.env"
     echo "using DB_PASSWORD=hunter2-very-secret"
     if [ -f "$HOME/fail-start" ]; then echo "::step-failed::Start the web (exit 1)" >&2; exit 1; fi
     mkdir -p "$home/run"; echo 0 > "$HOME/status-$n"; env > "$HOME/start-env"
-    echo '{"urls": {"web": "http://127.0.0.1:2000'"$n"'/", "bad": "javascript:alert(1)"}}' ;;
+    echo '{"instance": '"$n"', "urls": {"web": "http://127.0.0.1:2000'"$n"'/", "bad": "javascript:alert(1)"}}' ;;
   stop) echo 1 > "$HOME/status-$n" ;;
   teardown)
     running && { echo "a service still runs" >&2; exit 3; }
@@ -79,7 +84,7 @@ def test_start_stop_teardown(project, home):  # noqa: F811
     assert one.state == "running"
     # Only http(s) URLs are kept, from the last line.
     assert one.urls == start.urls == {"web": f"http://127.0.0.1:2000{one.n}/"}
-    assert one.owner == one.worktree_path  # claimed through instance.sh
+    assert one.owner == os.path.realpath(one.worktree_path)  # ./stack's record of it
     log = start.log_path
     assert re.fullmatch(rf"{re.escape(one.home)}/logs/jsw-start-{STAMP}\.log", log), log
     assert stat.S_IMODE(os.stat(log).st_mode) == 0o600
@@ -95,12 +100,10 @@ def test_start_stop_teardown(project, home):  # noqa: F811
     n, instance_home = one.n, one.home
     down = _do(one, "teardown")
     assert down.status == "done", down.error
-    assert (one.state, one.n, one.home) == ("absent", None, "")  # released: no instance until the next start
+    assert (one.state, one.n, one.home) == ("absent", None, "")  # freed: no instance until the next start
     assert sorted(os.listdir(instance_home)) == ["logs"] and len(os.listdir(f"{instance_home}/logs")) == 3
-    owner = subprocess.run(["bash", str(settings.JSW_INSTANCE_SH), "owner", str(n)], cwd=one.worktree_path,
-                           capture_output=True, text=True).stdout
-    assert "owner=none" in owner  # released
-    again = _do(one, "start")  # assigns again: the key's N, free once more
+    assert owner(home, n) == ""  # the teardown freed N (stack contract 3: no release verb)
+    again = _do(one, "start")  # takes one again: the lowest free N, this one once more
     assert (again.status, one.n, one.state) == ("done", n, "running")
     kinds = list(Event.objects.filter(type__startswith="instance_op.").values_list("type", flat=True))
     assert kinds.count("instance_op.queued") == 4 and kinds.count("instance_op.finished") == 4
@@ -163,27 +166,30 @@ def test_a_start_with_no_claim_assigns_a_free_n_past_another_checkouts(project, 
     release(repo, _row(project, "DEM-1").n)
     sync_project_instances(project)
     one, preferred = _row(project, "DEM-1"), _number(repo, "DEM-1")
-    assert (one.n, one.state, refusal(one, "start"), refusal(one, "stop")) == (None, "absent", "", "no instance yet: start assigns one")
+    assert (one.n, one.state, refusal(one, "start"), refusal(one, "stop")) == (None, "absent", "", "no instance yet: start takes one")
     other = tmp_path / "another"
     other.mkdir()
-    (home / ".local/state/demo" / f"i{preferred}" / "owner").write_text(f"{other}\n")  # DEM-1's hash N, taken
+    own(home, preferred, other)  # the lowest free N, taken meanwhile by another checkout
     op = _do(one, "start")
     assert op.status == "done", op.error
-    assert one.n not in (None, preferred) and one.state == "running" and one.owner == one.worktree_path
-    assert op.log_path.startswith(f"{home}/.local/state/demo/i{one.n}/logs/")
+    assert one.n not in (None, preferred) and one.state == "running" and one.owner == os.path.realpath(one.worktree_path)
+    # A first start's N is ./stack's to take, so its log is in the app's data dir, named after the issue.
+    assert op.log_path.startswith(str(Path(settings.JSW_DATA_ROOT) / "instance-ops" / "demo-DEM-1-start"))
     assert (home / ".local/state/demo" / f"i{preferred}" / "owner").read_text() == f"{other}\n"  # untouched
 
 
 @pytest.mark.django_db
-def test_a_start_in_a_full_range_fails_with_assigns_reason(tmp_path, home):  # noqa: F811
+def test_a_start_in_a_full_range_fails_with_the_stacks_reason(tmp_path, home):  # noqa: F811
     conf = "NAME_PREFIX=demo\nISSUE_RANGE=5-5\nPLAYGROUND_RANGE=8-15\nJOB_RANGE=16-31\nTRIAL_RANGE=6-7\n"
     repo = make_repo(tmp_path, conf=conf, stack=STACK, claim=("DEM-2",))  # an issue range of one, DEM-2's
     p = Project.objects.create(slug="tiny", name="Tiny", repo_path=str(repo), jira_key="DEM")
     sync_project_git(p)
     sync_project_instances(p)
     op = _do(_row(p, "DEM-1"), "start")
-    assert op.status == "failed" and op.error.startswith("instance.sh assign refused DEM-1: instance: no free N in ISSUE_RANGE 5-5")
-    assert op.log_path == "" and _row(p, "DEM-1").n is None
+    assert op.status == "failed" and op.exit_code == 2
+    assert op.error == ("./stack start exited 2 (refused: a full range, a bad --instance or environment): "
+                        "full: no free instance in the issue range 5-5")
+    assert _row(p, "DEM-1").n is None
 
 
 @pytest.mark.django_db
@@ -192,14 +198,14 @@ def test_a_stop_or_teardown_on_an_n_another_checkout_now_owns_is_refused(project
     assert _do(one, "start").status == "done"
     other = tmp_path / "another"
     other.mkdir()
-    (home / ".local/state/demo" / f"i{one.n}" / "owner").write_text(f"{other}\n")  # changed since the row was read
+    own(home, one.n, other)  # changed since the row was read
     n = one.n
     op = _do(one, "stop")
-    assert op.status == "failed" and op.error == f"N={n} is claimed by {other}, not by this worktree: nothing was done"
+    assert op.status == "failed" and op.error == f"N={n} is held by {other}, not by this worktree: nothing was done"
     assert (home / f"status-{n}").read_text().strip() == "0"  # the stack never ran: still running
     # Read again after the op: N is not this worktree's, so the row has no instance, and nothing to stop or tear down.
     assert (one.n, one.state) == (None, "absent")
-    assert refusal(one, "teardown") == "no instance yet: start assigns one"
+    assert refusal(one, "teardown") == "no instance yet: start takes one"
 
 
 @pytest.mark.django_db
@@ -295,9 +301,7 @@ def test_a_wipe_removes_the_worktree_its_branch_and_its_home(project, home, tmp_
     assert not os.path.exists(wt) and branch not in _branches(project.repo_path)
     assert not os.path.exists(instance_home)
     assert branch in _branches(origin)  # never the remote branch
-    owner = subprocess.run(["bash", str(settings.JSW_INSTANCE_SH), "owner", str(n)], cwd=project.repo_path,
-                           capture_output=True, text=True).stdout
-    assert "owner=none" in owner
+    assert owner(home, n) == ""  # freed by the teardown
     # Kept, wiped (JSW-26): who and when, its ops with it, the wipe's own among them with what it left.
     kept = Instance.objects.get(pk=one.pk)
     assert kept.state == "wiped" and kept.retired_by == "s" and kept.retired_at is not None
@@ -354,9 +358,9 @@ def test_a_wipe_never_tears_down_an_n_another_checkout_now_owns(project, home, t
     other = tmp_path / "another"
     other.mkdir()
     n, instance_home = one.n, one.home
-    (home / ".local/state/demo" / f"i{n}" / "owner").write_text(f"{other}\n")  # changed since the row was read
+    own(home, n, other)  # changed since the row was read
     op = _do(one, "wipe")
-    assert op.status == "failed" and op.error == f"N={n} is claimed by {other}, not by this worktree: nothing was done (wipe)"
+    assert op.status == "failed" and op.error == f"N={n} is held by {other}, not by this worktree: nothing was done (wipe)"
     assert os.path.isdir(one.worktree_path) and os.path.isdir(f"{instance_home}/run")  # not torn down, not removed
     assert one.branch in _branches(project.repo_path)
 

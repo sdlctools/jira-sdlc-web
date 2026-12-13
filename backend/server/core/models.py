@@ -100,18 +100,19 @@ class Worktree(models.Model):
 class Instance(models.Model):
     """An issue worktree's instance of the project's stack (docs/onboarding.md §5, §6.2; slice 5a).
 
-    A read model like ``Worktree``: ``core.instances`` writes it from the synced worktrees, the
-    plugin's ``instance.sh`` (``n`` the worktree's claim, none before one; ``owner`` and ``home``; stale claims) and
-    the exit code of ``./stack status --instance N`` (its output kept in ``status_text``).
+    A read model like ``Worktree``: ``core.instances`` writes it from the synced worktrees and
+    ``./stack status --instance auto`` (stack contract 3, JSW-133: its first line ``n`` and ``owner``, the N ./stack
+    handed the worktree, none before one; its exit code, its output kept in ``status_text``), ``home`` the contract's
+    home of N, and the stale numbers from the owner files.
     ``state`` is what was seen, not a lifecycle the app drives:
 
     - ``running``: ``status`` exited 0 (every service answers);
     - ``stopped``: it didn't, and the instance home holds more than logs;
     - ``absent``: it didn't, and nothing of the instance is left (never started, or torn down), or the worktree has
-      no instance yet (no claim: ``n`` is null);
-    - ``stale``: a claim whose owner worktree is gone (D10: reported, never removed);
-    - ``no_stack``: the worktree has no ``./stack`` (its branch predates the stack);
-    - ``error``: ``status`` refused (exit 2), timed out, or N couldn't be read (the worktree holds two claims).
+      no instance yet (``status`` said ``instance: none``: ``n`` is null);
+    - ``stale``: an N whose owner worktree is gone (D10: reported, never removed);
+    - ``no_stack``: the worktree has no ``./stack`` under the stack contract 3 (its branch predates the stack);
+    - ``error``: ``status`` refused (exit 2: the worktree holds several Ns, a bad conf), or timed out.
 
     Two more are kept for the record once the worktree is gone (JSW-26), both observed, never driven:
 
@@ -119,7 +120,7 @@ class Instance(models.Model):
       what the wipe ``left``, stays among ``ops``;
     - ``gone``: the sync found the worktree missing, removed outside the app (``retired_at`` when).
 
-    A row in either (``retired``) is never deleted and never read again: no ``./stack status``, ``instance.sh`` or
+    A row in either (``retired``) is never deleted and never read again: no ``./stack status`` or
     git for it, and every action on it is refused (``retired_refusal``). It keeps ``n``, the branch,
     its runs and landings (by ``instance``); a new worktree at the same path gets a new row beside it.
 
@@ -146,7 +147,7 @@ class Instance(models.Model):
     issue_key = models.CharField(max_length=40, blank=True)
     n = models.PositiveIntegerField(null=True, blank=True)
     state = models.CharField(max_length=20, choices=STATES)
-    owner = models.CharField(max_length=500, blank=True, help_text="instance.sh owner: the checkout that claimed N")
+    owner = models.CharField(max_length=500, blank=True, help_text="the checkout N's owner file names (./stack's record)")
     home = models.CharField(max_length=500, blank=True)
     status_exit = models.IntegerField(null=True, blank=True)
     status_text = models.TextField(blank=True)
@@ -207,8 +208,8 @@ class InstanceOp(models.Model):
     wipe JSW-14: see ``core.instance_ops``).
 
     Run by Dagster (``core.instance_ops.run_op``): ``./stack <action> --instance N`` in the
-    instance's worktree (a stale instance's teardown in the main checkout), a start first assigning
-    N with ``instance.sh assign``. ``log_path`` is the op's own log in the instance home's ``logs/``
+    instance's worktree (a stale instance's teardown in the main checkout), a start's ``--instance auto --kind
+    issue|job`` letting ./stack take N (stack contract 3). ``log_path`` is the op's own log in the instance home's ``logs/``
     (``0600``, secret-named values scrubbed); ``failed_step`` is the stack's ``::step-failed::``
     marker; ``urls`` are a start's last line. ``prior_state`` is the instance's state when asked. ``left`` is what a
     wipe couldn't remove once the worktree went (the branch, the home: JSW-26). A wipe's log is in the app's data dir,

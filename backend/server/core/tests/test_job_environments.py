@@ -211,7 +211,7 @@ def test_an_instance_environment_is_made_held_released_and_wiped(project, envs, 
     assert os.path.isdir(wt) and _branches(project.repo_path).count(f"job/{job.pk}") == 1
     assert subprocess.run(["git", "-C", wt, "branch", "--show-current"], capture_output=True,
                           text=True).stdout.strip() == f"job/{job.pk}"
-    assert (env.state, env.owner) == ("running", wt)  # its own N, claimed through instance.sh
+    assert (env.state, env.owner) == ("running", wt)  # its own N, taken by ./stack start --instance auto --kind job
     assert env.urls == {"web": f"http://127.0.0.1:2000{env.n}/"}
     shown = jobs.detail(job)["environment"]
     assert (shown["state"], shown["path"], shown["instance"]["n"], shown["can_wipe"]) == ("ready", wt, env.n, False)

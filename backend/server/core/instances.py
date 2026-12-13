@@ -6,21 +6,21 @@ the plugin and the project's own stack, never decided here:
 | fact | from |
 | -- | -- |
 | the issue key | the worktree's branch (``feature/<KEY>-…``), else its directory name |
-| ``n`` | ``instance.sh lookup --checkout <worktree>``: the N the worktree claimed (the executor's or a start's ``assign``), none before that; never the key's hash, which two keys can share (JSW-31) |
-| ``owner``, ``home`` | ``instance.sh owner <N>`` |
-| stale claims | ``instance.sh list``, in the main checkout: an owner that no longer exists |
-| ``state`` | the exit code of ``./stack status --instance N`` in the worktree (stack contract 2: 0 only when every service answers), then whether the instance home holds more than logs |
+| ``n``, ``owner`` | the first line of ``./stack status --instance auto`` in the worktree (stack contract 3, JSW-133: ``instance: N (owner: <path>)``, or ``instance: none``): the N ``./stack`` handed the worktree (the executor's or a start's ``--instance auto``), none before that; never the key's hash, which two keys can share (JSW-31) |
+| ``home`` | the contract's home of N, ``~/.local/state/<NAME_PREFIX>/i<N>`` (``resources.conf``'s prefix) |
+| stale numbers | the owner files under ``~/.local/state/<NAME_PREFIX>/``, read here: one naming a checkout that no longer exists |
+| ``state`` | the exit code of that ``./stack status`` (0 only when every service answers, 2 refused), then whether the instance home holds more than logs |
 
-``instance.sh`` reads the worktree's ``stack.d/resources.conf``, else the main checkout's, so a
-worktree whose branch predates the stack still gets its claim read (and the state ``no_stack``). A worktree with no
-claim has no N (``absent``: "no instance yet"); one holding two (``claims=``) is an ``error`` until a human releases
-one.
+There is no registry and no claim verb: N's home's ``owner`` file is ./stack's one record of it (the stack plugin's
+``skills/_shared/contract.md``, *Instance numbers*). A worktree whose ``./stack`` isn't under the contract 3 (its branch
+predates the stack, or an older one) is ``no_stack``; one holding no N is ``absent`` ("no instance yet"); one holding
+two is an ``error`` (``./stack`` refuses ``auto``) until a human tears one down.
 
 **What runs, and with what.** ``./stack status`` is the project's own code: it gets an environment
 built from an allow-list (``stack_env``), never the Dagster process's (its database credentials,
 Django secrets and tokens), in its own session so a timeout kills what it started. The stack
-contract's optional ``CF_INSTANCE_HOME``/``CF_MAIN_CHECKOUT`` are not set: the stack, the executor
-and ``instance.sh`` then agree on the home (``~/.local/state/<NAME_PREFIX>/i<N>``).
+contract's optional ``STACK_INSTANCE_HOME``/``STACK_MAIN_CHECKOUT`` are not set: the stack, the executor and the app
+then agree on the home (``~/.local/state/<NAME_PREFIX>/i<N>``).
 
 **When.** ``sync_project_instances`` (then ``resources.sync_project_resources``, slice 5c) runs every 15 minutes after the git sync (``pipeline/sync.py``)
 and when a human asks from the Instances tab (``request_refresh``: the ``sync_queue`` sensor (JSW-126)
@@ -58,7 +58,6 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -100,7 +99,7 @@ class Seen:
 
 
 def stack_env(base=None) -> dict[str, str]:
-    """The environment a stack (or instance.sh) gets: the allow-list from ``base``, nothing else."""
+    """The environment a stack gets: the allow-list from ``base``, nothing else."""
     base = os.environ if base is None else base
     env = {key: base[key] for key in PASSTHROUGH_ENV if base.get(key)}
     env.setdefault("PATH", DEFAULT_PATH)
@@ -120,19 +119,75 @@ def _run(argv: list[str], cwd: str, timeout: int) -> tuple[int | None, str, str]
     return done.returncode, done.stdout, done.stderr
 
 
-def instance_sh(cwd: str, *args: str) -> tuple[int | None, dict[str, str], str]:
-    """``instance.sh <args>``: its exit code, its ``key=value`` lines, its stderr.
+# ``./stack status``'s first line (stack contract 3): which instance this checkout's is. What follows N is the stack's.
+STATUS_FIRST_RE = re.compile(r"^instance: ([0-9]+|main|none)(?: \(owner: (.*)\))?")
 
-    The plugin's contract: ``contract: instance`` in instance.sh, its cases in
-    ``skills/_shared/contracts/instance.txt`` (``core/tests/test_contracts.py``).
+
+def parse_status_instance(output: str) -> dict:
+    """``./stack status``'s first stdout line: ``{"instance": N | "main" | "none" | None, "owner": <path or "">}``
+    (``None`` when the first line isn't the contract's).
+
+    The plugin's contract: ``contract: stack-verbs`` in the stack plugin's contract.md, its cases in
+    ``skills/_shared/contracts/stack-verbs.txt`` (``core/tests/test_contracts.py``).
     """
-    code, out, err = _run(["bash", str(settings.JSW_INSTANCE_SH), *args], cwd, SCRIPT_TIMEOUT_S)
-    values = {}
-    for line in out.splitlines():
-        key, sep, value = line.partition("=")
-        if sep:
-            values[key.strip()] = value.strip()
-    return code, values, err.strip()
+    first = next((line.strip() for line in output.splitlines() if line.strip()), "")
+    m = STATUS_FIRST_RE.match(first)
+    if not m:
+        return {"instance": None, "owner": ""}
+    value = m.group(1)
+    return {"instance": int(value) if value.isdigit() else value, "owner": (m.group(2) or "").strip()}
+
+
+def state_dir(conf: str) -> Path | None:
+    """Where every instance home of the stack is, ``~/.local/state/<NAME_PREFIX>`` (the contract's), None without a
+    readable prefix."""
+    from .resources import read_conf
+
+    values, problem = read_conf(conf) if conf else ({}, "no resources.conf")
+    prefix = values.get("NAME_PREFIX", "")
+    if problem or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", prefix):
+        return None
+    return Path(os.path.expanduser("~")) / ".local" / "state" / prefix
+
+
+def home_of(conf: str, n: int) -> str:
+    """Instance N's home, the contract's ``~/.local/state/<NAME_PREFIX>/i<N>``; "" when the prefix can't be read."""
+    base = state_dir(conf)
+    return str(base / f"i{n}") if base is not None else ""
+
+
+def owner_of(conf: str, n: int) -> tuple[str, str]:
+    """``(owner, problem)``: the checkout N's ``owner`` file names ("" when N has none: it is free), or why it can't be
+    read. The file is ./stack's one record that N is in use (stack contract 3)."""
+    home = home_of(conf, n)
+    if not home:
+        return "", f"can't read NAME_PREFIX from {conf or 'no resources.conf'}"
+    try:
+        with open(Path(home) / "owner", encoding="utf-8", errors="replace") as f:
+            return f.readline().strip(), ""
+    except FileNotFoundError:
+        return "", ""
+    except OSError as exc:
+        return "", f"can't read {home}/owner: {exc.strerror}"
+
+
+def held_by(conf: str, checkout: str) -> list[int]:
+    """Every N whose ``owner`` file names ``checkout`` (by its real path), ascending."""
+    base = state_dir(conf)
+    if base is None or not base.is_dir():
+        return []
+    want, found = os.path.realpath(checkout), []
+    for entry in base.iterdir():
+        m = re.fullmatch(r"i([0-9]+)", entry.name)
+        if not m:
+            continue
+        try:
+            owner = (entry / "owner").read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+        except (OSError, IndexError):
+            continue
+        if os.path.realpath(owner) == want:
+            found.append(int(m.group(1)))
+    return sorted(found)
 
 
 def _clean(text: str) -> str:
@@ -156,7 +211,7 @@ def issue_key_of(project: Project, branch: str, path: str) -> str:
 
 
 def resources_conf(checkout: str, main: str) -> str:
-    """The ``resources.conf`` instance.sh reads for ``checkout``: its own, else the main checkout's."""
+    """The ``resources.conf`` read for ``checkout``: its own, else the main checkout's."""
     for root in (checkout, main):
         conf = Path(root) / "stack.d" / "resources.conf"
         if conf.is_file():
@@ -169,12 +224,12 @@ def has_stack(checkout: str) -> bool:
     return stack.is_file() and os.access(stack, os.X_OK)
 
 
-STACK_MARKER = "# controlfreak-stack-contract: 2"  # line 2 of a ./stack under the stack contract (item 410)
+STACK_MARKER = "# stack-contract: 3"  # line 2 of a ./stack under the stack contract (JSW-133; no older one is read)
 
 
 def contract_stack(checkout: str) -> bool:
-    """Whether ``checkout``'s ./stack follows the stack contract (2): it then has the main checkout's verbs (clone,
-    discard, update)."""
+    """Whether ``checkout``'s ./stack follows the stack contract 3: it hands out its own instance numbers and has the
+    main checkout's verbs (clone, discard, update). An older one is refused: no compatibility."""
     if not has_stack(checkout):
         return False
     try:
@@ -185,8 +240,7 @@ def contract_stack(checkout: str) -> bool:
 
 
 def home_in_use(home: str) -> bool:
-    """Whether an instance home holds more than its logs and its claim (``owner``): ``instance.sh``'s own test, which
-    reads a home only when it has no owner."""
+    """Whether an instance home holds more than its logs and its record (``owner``)."""
     try:
         return any(entry.name not in ("logs", "owner") for entry in os.scandir(home))
     except OSError:
@@ -195,32 +249,26 @@ def home_in_use(home: str) -> bool:
 
 def read_instance(project: Project, path: str, branch: str, key: str) -> Seen:
     seen = Seen(worktree_path=path, branch=branch, issue_key=key)
-    conf = resources_conf(path, project.repo_path)
-    if not conf:
+    if not contract_stack(path):
         seen.state = "no_stack"
         return seen
-    code, values, err = instance_sh(path, "lookup", "--checkout", path, "--conf", conf)
-    if code == 0 and values.get("instance") == "none":
-        seen.state = "absent" if has_stack(path) else "no_stack"  # no instance yet: a start assigns one
-        return seen
-    if code != 0 or not values.get("instance", "").isdigit():
-        seen.status_text = _clean(err or f"instance.sh lookup exited {code}")
-        return seen
-    seen.n = int(values["instance"])
-    code, values, err = instance_sh(path, "owner", str(seen.n), "--conf", conf)
-    if code == 0:
-        seen.owner = "" if values.get("owner") in (None, "none") else values["owner"]
-        seen.home = values.get("home", "")
-    if not has_stack(path):
-        seen.state = "no_stack"
-        return seen
-    code, out, err = _run([str(Path(path) / "stack"), "status", "--instance", str(seen.n)], path, STATUS_TIMEOUT_S)
+    code, out, err = _run([str(Path(path) / "stack"), "status", "--instance", "auto"], path, STATUS_TIMEOUT_S)
     seen.status_exit = code
     seen.status_text = _clean("\n".join(part for part in (out.strip(), err.strip()) if part))
     if code is None:
         seen.state = "error"
         seen.status_text = _clean(f"./stack status timed out after {STATUS_TIMEOUT_S} s\n{seen.status_text}")
-    elif code == 0:
+        return seen
+    first = parse_status_instance(out)
+    if first["instance"] == "none":
+        seen.state = "absent"  # no instance yet: a start takes one
+        return seen
+    if not isinstance(first["instance"], int):
+        seen.state = "error"  # refused (several Ns held, a bad conf), or a first line that isn't the contract's
+        return seen
+    seen.n, seen.owner = first["instance"], first["owner"]
+    seen.home = home_of(resources_conf(path, project.repo_path), seen.n)
+    if code == 0:
         seen.state = "running"
     elif code == 2:
         seen.state = "error"
@@ -230,25 +278,27 @@ def read_instance(project: Project, path: str, branch: str, key: str) -> Seen:
 
 
 def stale_claims(project: Project, known: set[str]) -> list[Seen]:
-    """Claims ``instance.sh list`` reports stale (owner gone) that no worktree accounts for."""
+    """Numbers whose ``owner`` file names a checkout that no longer exists, that no worktree accounts for: an instance
+    never torn down (``./stack teardown --instance N`` from the main checkout removes it). Read here, from the owner
+    files: ./stack keeps no other record."""
     conf = resources_conf(project.repo_path, project.repo_path)
-    if not conf:
-        return []
-    code, out, _ = _run(["bash", str(settings.JSW_INSTANCE_SH), "list", "--conf", conf], project.repo_path,
-                        SCRIPT_TIMEOUT_S)
-    if code != 0:
+    base = state_dir(conf)
+    if base is None or not base.is_dir():
         return []
     stale = []
-    for line in out.splitlines():
-        parts = line.split(" ", 2)
-        if len(parts) != 3 or not parts[0].isdigit() or parts[1] != "stale":
+    for entry in sorted(base.iterdir(), key=lambda e: e.name):
+        m = re.fullmatch(r"i([0-9]+)", entry.name)
+        if not m:
             continue
-        owner = parts[2].strip()
-        if os.path.realpath(owner) in known:
+        try:
+            owner = (entry / "owner").read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+        except (OSError, IndexError):
             continue
-        stale.append(Seen(worktree_path=owner, issue_key=issue_key_of(project, "", owner), n=int(parts[0]),
-                          state="stale", owner=owner))
-    return stale
+        if not owner or os.path.exists(owner) or os.path.realpath(owner) in known:
+            continue
+        stale.append(Seen(worktree_path=owner, issue_key=issue_key_of(project, "", owner), n=int(m.group(1)),
+                          state="stale", owner=owner, home=str(entry)))
+    return sorted(stale, key=lambda s: s.n)
 
 
 def add_conflicts(seen: list[Seen]) -> None:
@@ -259,7 +309,7 @@ def add_conflicts(seen: list[Seen]) -> None:
 
 
 def read_project_instances(project: Project) -> list[Seen]:
-    """Every instance of the project's issue worktrees, plus the stale claims. Runs scripts; writes nothing."""
+    """Every instance of the project's issue worktrees, plus the stale numbers. Runs scripts; writes nothing."""
     if not os.path.isdir(project.repo_path):
         raise InstanceSyncError(f"no checkout at {project.repo_path}")
     main = os.path.realpath(project.repo_path)

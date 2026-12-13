@@ -424,7 +424,7 @@ WRITES = ("post", "put", "patch", "delete")
 # The writes an instance may make on any row: each reads only, or writes only the instance's own database.
 ALLOWED = {
     ("post", "ProjectViewSet.inspect"): "reads a path to say what it holds; writes nothing",
-    ("post", "ProjectViewSet.instances"): "queues the instance sync: instance.sh lookup|owner|list, ./stack status (read-only)",
+    ("post", "ProjectViewSet.instances"): "queues the instance sync: ./stack status --instance auto, the owner files (read-only)",
     ("post", "ResourcesView.post"): "queues the resources sync: stack-resources.sh check (read-only)",
     # JSW-61: this station's teams, rows in the instance's own database, read by the runs it queues.
     ("post", "TeamsView.post"): "a new team: a row in the instance's own database",

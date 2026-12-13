@@ -37,8 +37,9 @@ import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 
 /**
  * **A project's instances** (onboarding slices 5a, 5b): each issue worktree's instance of the project's `./stack`, its
- * N the worktree's claim (the plugin's `instance.sh lookup`; none yet, "no instance yet", until a start or the executor
- * assigns one: JSW-31), and what `./stack status` said when it was last read. Staff can
+ * N the worktree's own (the first line of `./stack status --instance auto`, stack contract 3: none yet, "no instance
+ * yet", until a start or the executor has ./stack take one: JSW-31, JSW-133), and what `./stack status` said when it
+ * was last read. Staff can
  * ask for a read now, and start, stop, tear down or wipe an instance (Dagster runs the stack; a teardown or a wipe, which
  * also removes the worktree, its branch and the instance home, is confirmed first).
  * It reads again when one of the project's events names its rows (the event stream); while a read or an op is going

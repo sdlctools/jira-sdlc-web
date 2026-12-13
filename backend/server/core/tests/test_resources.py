@@ -9,15 +9,19 @@ from core.git_sync import sync_project_git
 from core.instances import sync_project_instances
 from core.models import Event, Project
 from core.resources import instance_ports, read_conf, summary, sync_project_resources
-from core.tests.test_instances import assign, home, staff  # noqa: F401 - fixtures
+from core.tests.stack_fake import contract3
+from core.tests.test_instances import STACK, assign, home, staff  # noqa: F401 - fixtures
 
 GIT = ["-c", "user.name=T", "-c", "user.email=t@x"]
 
 
-def make_project(tmp_path, slug, conf, key="DEM"):
+def make_project(tmp_path, slug, conf, key="DEM", stack=""):
     repo = tmp_path / slug
     (repo / "stack.d").mkdir(parents=True)
     (repo / "stack.d" / "resources.conf").write_text(conf)
+    if stack:  # a ./stack under the contract 3: its instances are read through it (JSW-133)
+        (repo / "stack").write_text(stack)
+        (repo / "stack").chmod(0o755)
     subprocess.run(["git", "init", "-q", "-b", "development", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     subprocess.run(["git", "-C", str(repo), *GIT, "commit", "-q", "-m", "conf"], check=True)
@@ -79,10 +83,10 @@ def test_extra_stacks_count_and_a_bad_conf_says_why(tmp_path, home, settings):  
 
 @pytest.mark.django_db
 def test_the_api_shows_every_claim_and_flags_clashes_on_the_instances_tab(tmp_path, home, staff):  # noqa: F811
-    one = make_project(tmp_path, "one", ONE)
+    one = make_project(tmp_path, "one", ONE, stack=contract3(STACK))
     make_project(tmp_path, "scratch", "NAME_PREFIX=scratch\nISSUE_RANGE=32-63\nPLAYGROUND_RANGE=64-95\nJOB_RANGE=8-15\nTRIAL_RANGE=4-7\nPORT_BASE=26900\nPORT_COUNT=1000\n")
     subprocess.run(["git", "-C", one.repo_path, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "feature/DEM-1-a"], check=True)
-    assign(tmp_path / "one", "DEM-1", tmp_path / "wt")  # the executor's claim: a row without one has no N, no ports
+    assign(tmp_path / "one", "DEM-1", tmp_path / "wt")  # the executor's start took one: a row without one has no N, no ports
     sync_project_git(one)
     sync_project_instances(one)  # its resources too
 

@@ -234,7 +234,7 @@ def test_an_ops_steps_beat_while_they_wait(monkeypatch, tmp_path):
     monkeypatch.setattr(worker_proc, "BEAT_S", 0.05)
     beats = []
     with worker_proc.beating(lambda: beats.append(1)):
-        code, out, _ = _run(["bash", "-c", "sleep 0.4; echo done"], str(tmp_path), 10)  # instance.sh, git, ./stack status
+        code, out, _ = _run(["bash", "-c", "sleep 0.4; echo done"], str(tmp_path), 10)  # git, ./stack status
     assert (code, out) == (0, "done\n") and len(beats) >= 3
     code, _, _ = _run(["bash", "-c", "sleep 0.4"], str(tmp_path), 10)
     assert code == 0 and len(beats) < 10  # outside an op: no beat
