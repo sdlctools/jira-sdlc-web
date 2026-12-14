@@ -225,7 +225,7 @@ and `shellcheck`.
 | Script | Does |
 | -- | -- |
 | `stack-trial.sh [--ref <sha>] [--instance N]` | CF's lifecycle, as TRIAL_RANGE's lowest free N, run in a throwaway detached worktree at the commit, with these steps: `bootstrap` → `start` (the URLs line) → each URL answers → `start` again (idempotent) → `teardown` while running must exit 3 → `stop` (ports free) → `start` → `stop` → `teardown` → `teardown` again → leak check (no processes, listeners, containers, networks or volumes named `<prefix>-iN`); then the main checkout's `clone`, `discard` and `update` in a scratch main checkout. Prints a markdown report |
-| `stack-resources.sh propose / check` | CF's `host_resources` + `stack_resources` checks, in shell, against the other projects' `resources.conf` (`STACK_CONFS`: the web app passes its registry's) |
+| `stack-resources.sh propose --prefix <p> [--services K] [--range <KIND>=<a-b>]… [--subnet] [--current <conf> [--keep-base]] [--other <conf>]…` / `check [<conf>] [--other <conf>]…` | CF's `host_resources` + `stack_resources` checks, in shell, against the other projects' `resources.conf` (`STACK_CONFS`: the web app passes its registry's). `propose` writes the default ranges (trials 2-3, jobs 4-7, playgrounds 8-15, issues 16-31; `--range` sets one apart), `PORTS_PER_INSTANCE` the K long-running services rounded up to a power of two and a block of 32 × that; `--current` is the project's own file (its instances' listeners aren't a clash), `--keep-base` keeps its `PORT_BASE` when the block still fits. `check` prints the Resources page's rows (`keys`, `port_block`, `subnet`, `other_conf`, `others`) |
 
 There is no instance script any more (JSW-133): `./stack` hands out its own numbers (`--instance auto --kind
 issue|job`, the owner file in N's home its one record), and reports the one a checkout holds (`./stack status
@@ -255,8 +255,8 @@ issue|job`, the owner file in N's home its one record), and reports the one a ch
 ## 5. Instances and their numbers (D2, superseded by JSW-31, then by item 410, then by JSW-133)
 
 - **`./stack` hands out N from its kind's range** (stack contract 3, the contract's "Instance numbers"). Instance 0 is
-  the main checkout. `resources.conf` gives each kind an aligned power-of-two block (here: issues 64-127, playgrounds
-  128-191, jobs 192-223, the trial 224-239; the rest spare). `./stack start --instance auto --kind issue` (the
+  the main checkout. `resources.conf` gives each kind an aligned power-of-two block (here, the stack plugin's
+  defaults since JSW-136: issues 16-31, playgrounds 8-15, jobs 4-7, the trial 2-3; the rest spare). `./stack start --instance auto --kind issue` (the
   executor's step 1a, and the app's Start on a row with no N) takes the lowest free N of `ISSUE_RANGE`, `--kind job`
   a job's of `JOB_RANGE`, and `./stack clone` a playground's of `PLAYGROUND_RANGE`. The owner file in N's home,
   created exclusively, is the one record: no hash, no lock, no registry, no claim or release verb. A checkout keeps the
