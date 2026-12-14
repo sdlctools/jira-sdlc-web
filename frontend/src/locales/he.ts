@@ -1814,7 +1814,7 @@ const he: typeof en = {
     columns: {
       project: "פרויקט",
       prefix: "קידומת שם",
-      instances: "מופעים",
+      instances: "טווחי מופעים",
       block: "טווח פורטים",
       per: "פורטים לכל מופע",
       subnet: "רשת משנה",
@@ -1823,6 +1823,8 @@ const he: typeof en = {
       check: "בדיקה",
     },
     verdict: { ok: "אין התנגשות", clash: "התנגשות", error: "לא ניתן לבדוק", none: "אין resources.conf", unchecked: "עדיין לא נבדק" },
+    kinds: { issue: "נושאים", playground: "מגרשי משחקים", job: "עבודות", trial: "ניסויים" },
+    kindPorts: "פורטים {{ports}}",
     extraTitle: "stacks אחרים במחשב הזה",
     extraIntro: "לא רשומים כאן, אבל כל פרויקט נבדק גם מולם (JSW_STACK_CONFS_EXTRA).",
     withoutConf: "ללא stack.d/resources.conf: {{names}}.",

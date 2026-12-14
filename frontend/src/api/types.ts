@@ -712,9 +712,15 @@ export type KeptInstanceSummary = Pick<
 > & { state: KeptState; left: string[] | null };
 
 /** What a `resources.conf` claims (slice 5c): read to be shown; the plugin's check judges it. */
+/** A kind of instance number (stack contract 3): ISSUE_RANGE, PLAYGROUND_RANGE, JOB_RANGE, TRIAL_RANGE. */
+export type ResourceKind = "issue" | "playground" | "job" | "trial";
+
 export type ResourceSummary = {
   name_prefix: string;
+  /** The span of the ranges, lowest to highest. */
   instances: [number, number] | null;
+  /** Each kind's range and the ports its instances cover (null without a port block), item 496; absent from an older app. */
+  kinds?: { kind: ResourceKind; range: [number, number]; ports: [number, number] | null }[];
   block: [number, number] | null;
   ports_per_instance: number | null;
   subnet: string;

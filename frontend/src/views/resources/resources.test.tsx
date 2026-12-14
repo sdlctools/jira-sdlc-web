@@ -19,7 +19,15 @@ import { LIVE_POLL_MS } from "../shared/pollPeriods";
 
 const project = (over: Partial<ProjectResources>): ProjectResources => ({
   slug: "cta", name: "Chess Trainer App", jira_key: "CTA", conf: "/p/cta/stack.d/resources.conf", checked_at: "2026-11-26T09:00:00Z",
-  summary: { name_prefix: "cta", instances: [1, 100], block: [20000, 20999], ports_per_instance: 10, subnet: "", main_ports: { MAIN_WEB_PORT: 5173 } },
+  summary: {
+    name_prefix: "cta", instances: [2, 31], block: [20000, 20127], ports_per_instance: 4, subnet: "", main_ports: { MAIN_WEB_PORT: 5173 },
+    kinds: [
+      { kind: "issue", range: [16, 31], ports: [20060, 20123] },
+      { kind: "playground", range: [8, 15], ports: [20028, 20059] },
+      { kind: "job", range: [4, 7], ports: [20012, 20027] },
+      { kind: "trial", range: [2, 3], ports: [20004, 20011] },
+    ],
+  },
   check: { exit_code: 0, rows: [{ name: "keys", status: "OK", detail: "NAME_PREFIX=cta" }, { name: "port_block", status: "OK", detail: "20000-20999" }] },
   instances: [{ n: 47, issue_key: "CTA-271", state: "running", ports: [20460, 20469], conflicts: [] }],
   ...over,
@@ -54,7 +62,15 @@ describe("the Resources screen", () => {
     expect(screen.getByRole("link", { name: "Resources" })).toHaveAttribute("aria-current", "page");
     const table = await screen.findByTestId("resources-table");
     const cta = within(table).getByRole("row", { name: /Chess Trainer App/ });
-    expect(cta).toHaveTextContent("20000–20999");
+    expect(cta).toHaveTextContent("20000–20127");
+    // Item 496: each kind's range on its own line, with the ports it covers.
+    expect(screen.getByTestId("resources-kind-cta-issue")).toHaveTextContent("Issues 16–31 · ports 20060–20123");
+    expect(screen.getByTestId("resources-kind-cta-playground")).toHaveTextContent("Playgrounds 8–15 · ports 20028–20059");
+    expect(screen.getByTestId("resources-kind-cta-job")).toHaveTextContent("Jobs 4–7 · ports 20012–20027");
+    expect(screen.getByTestId("resources-kind-cta-trial")).toHaveTextContent("Trials 2–3 · ports 20004–20011");
+    // A summary from an app that predates them: the span alone.
+    expect(within(table).getByRole("row", { name: /Scratch/ })).toHaveTextContent("1–100");
+    expect(screen.queryByTestId("resources-kinds-scratch")).not.toBeInTheDocument();
     expect(cta).toHaveTextContent("47 · CTA-271 20460–20469");
     expect(cta).toHaveTextContent("main_web 5173");
     expect(screen.getByTestId("resources-verdict-cta")).toHaveTextContent("No clash");
