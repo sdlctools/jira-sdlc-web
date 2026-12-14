@@ -19,7 +19,7 @@ export type StackedSeries = {
 export type StackedMarker = {
   /** The slot it stands on (an index into `axis`). */
   index: number;
-  /** Its tooltip ("v0.9.4 · jira-sdlc-tools"). */
+  /** Its tooltip ("v0.9.4 · plugins"). */
   title: string;
 };
 

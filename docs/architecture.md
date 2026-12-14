@@ -6,7 +6,7 @@ made so far and the plan; open questions are at the end.
 ## 1. What it is
 
 A local web control plane for every project managed with the
-[jira-sdlc plugin](https://github.com/kantorv/jira-sdlc-tools): it shows the
+[jira-sdlc plugin](https://github.com/sdlctools/plugins): it shows the
 projects' history (commits, Jira issues, assistant conversations), lets you
 **start skill runs** (assigner, executor, reviewer) and **follow them live**,
 answer them in a chat panel, and shows the whole feature flow, from playground

@@ -1,7 +1,7 @@
 # jira-sdlc-web
 
 The local web control plane for projects managed with the
-[jira-sdlc plugin](https://github.com/kantorv/jira-sdlc-tools): their history (commits, Jira
+[jira-sdlc plugin](https://github.com/sdlctools/plugins): their history (commits, Jira
 issues, assistant conversations) and onboarding (register a project, its `.jst/` config, the
 statuscheck checklist) today; starting and following skill runs and instances next. Design and build order: [docs/architecture.md](docs/architecture.md).
 
@@ -83,7 +83,7 @@ landing queue's merge check lists:
 The versions are pinned at the top of the workflow: Python 3.14, uv, Node 24.22.2 and Yarn 1.22.22
 (the dev machine's: the repo pins neither), ruff 0.15.22 (CI only, in neither requirements file).
 The backend tests run some of the plugin's scripts for real (`repos.sh`, `gh.sh` in front of a fake
-`gh`, the stack plugin's `stack-resources.sh`), so the job fetches `sdlctools/jira-sdlc-tools` (public, anonymously) at
+`gh`, the stack plugin's `stack-resources.sh`), so the job fetches `sdlctools/plugins` (public, anonymously) at
 `JSW_PLUGIN_REF`, the commit the workspace records for its plugin member. Bump it with that pointer.
 
 ## License
