@@ -1826,7 +1826,7 @@ const en = {
     columns: {
       project: "Project",
       prefix: "Name prefix",
-      instances: "Instances",
+      instances: "Instance ranges",
       block: "Port block",
       per: "Ports each",
       subnet: "Subnet",
@@ -1835,6 +1835,9 @@ const en = {
       check: "Check",
     },
     verdict: { ok: "No clash", clash: "Clash", error: "Can't check", none: "No resources.conf", unchecked: "Not checked yet" },
+    /** Each kind's range (ISSUE_RANGE, …) on its own line, with the ports its instances cover (item 496). */
+    kinds: { issue: "Issues", playground: "Playgrounds", job: "Jobs", trial: "Trials" },
+    kindPorts: "ports {{ports}}",
     extraTitle: "Other stacks on this machine",
     extraIntro: "Not registered here, but every project is checked against them too (JSW_STACK_CONFS_EXTRA).",
     withoutConf: "Without a stack.d/resources.conf: {{names}}.",

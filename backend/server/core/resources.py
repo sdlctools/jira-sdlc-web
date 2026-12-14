@@ -14,8 +14,9 @@ ports and its Docker networks, and prints statuscheck's table (``check | status 
 1 on any FAIL, 2 on a ``resources.conf`` it can't read. The app keeps the rows and shows them.
 
 The values are also read here (the contract's grammar: ``KEY=value`` lines and comments), only to
-show them: the block, the subnet, and each claimed N's ports (``PORT_BASE + (N - 1) *
-PORTS_PER_INSTANCE``, the contract's formula, as the stack plugin's ``_stack.sh`` ``stack_ports``).
+show them: the block, the subnet, each kind's range with the ports it covers (item 496), and each claimed N's ports
+(``PORT_BASE + (N - 1) * PORTS_PER_INSTANCE``, the contract's formula, as the stack plugin's ``_stack.sh``
+``stack_ports``).
 
 ``sync_project_resources`` runs with the instance sync (every 15 minutes, and on a staff
 refresh) and keeps the result on ``Project.resources``; a page request only reads it.
@@ -85,6 +86,7 @@ def summary(values: dict) -> dict:
         "name_prefix": values.get("NAME_PREFIX", ""),
         "instances": [lo, hi] if None not in (lo, hi) else None,  # the span of the ranges
         "ranges": ranges,
+        "kinds": [{"kind": kind, "range": r, "ports": range_ports(values, r)} for kind, r in ranges.items()],
         "block": [base, base + count - 1] if base is not None and count else None,
         "ports_per_instance": per,
         "subnet": values.get("SUBNET", ""),
@@ -106,6 +108,12 @@ def instance_ranges(values: dict) -> dict:
         if m:
             found[kind.lower()] = [int(m.group(1)), int(m.group(2))]
     return found
+
+
+def range_ports(values: dict, r: list[int]) -> list[int] | None:
+    """The ports a range's instances cover, ``[first N's first port, last N's last port]``; None without a block."""
+    first, last = instance_ports(values, r[0]), instance_ports(values, r[1])
+    return [first[0], last[1]] if first and last else None
 
 
 def instance_ports(values: dict, n: int) -> list[int] | None:
@@ -177,7 +185,9 @@ def workspace_payload() -> dict:
         values = res.get("values") or {}
         projects.append({
             "slug": p.slug, "name": p.name, "jira_key": p.jira_key, "conf": res.get("conf", ""),
-            "checked_at": res.get("checked_at"), "summary": res.get("summary"), "check": res.get("check"),
+            # Read again from the values kept: a summary stored before a field was added (``kinds``) is complete at once.
+            "checked_at": res.get("checked_at"), "summary": summary(values) if values else res.get("summary"),
+            "check": res.get("check"),
             "instances": [
                 {"n": i.n, "issue_key": i.issue_key, "state": i.state, "ports": instance_ports(values, i.n),
                  "conflicts": i.conflicts}

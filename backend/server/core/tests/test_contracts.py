@@ -109,7 +109,9 @@ SYNC = {"synced": {"synced": "app server"}, "conflict": {"conflict": "app", "fil
         "pushed-nothing": {"pushed": ""}}
 REMOVE = {"safe": [], "dirty": ["server dirty 1 uncommitted or untracked path(s)"]}
 RESOLUTIONS = {"resolutions-hand", "since-approved", "since-resolution-review", "since-full"}  # the reviewer's only
-STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
+STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None),
+                   # item 504: another project's conf whose block can't be read is a row of its own, naming the file
+                   "bad-other": ("rows", ["other_conf"])}
 JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
         "forbidden": (403, "forbidden"),
@@ -516,7 +518,8 @@ def test_stack_resources(name, monkeypatch):
     if kind == "error":
         assert "is not KEY=value" in result["error"]
     else:
-        assert [r["name"] for r in result["rows"]] == ["keys", "port_block", "others"]
+        extra = ["other_conf"] if name == "bad-other" else []
+        assert [r["name"] for r in result["rows"]] == ["keys", "port_block", *extra, "others"]
         assert [r["name"] for r in result["rows"] if r["status"] == "FAIL"] == failing
 
 
