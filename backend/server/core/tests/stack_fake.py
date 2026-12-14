@@ -70,7 +70,7 @@ def state_dir(home: Path | str, prefix: str = "demo") -> Path:
     return Path(home) / ".local" / "state" / prefix
 
 
-def take(home: Path | str, checkout: Path | str, *, prefix: str = "demo", first: int = 64, last: int = 127) -> int:
+def take(home: Path | str, checkout: Path | str, *, prefix: str = "demo", first: int = 16, last: int = 31) -> int:
     """The lowest free N of ``first``-``last`` recorded for ``checkout`` (its owner file), or the one it holds: what
     ``./stack start --instance auto --kind issue`` takes, without running anything."""
     base, me = state_dir(home, prefix), os.path.realpath(checkout)

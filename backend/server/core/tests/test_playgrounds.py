@@ -33,7 +33,7 @@ case ${1:-} in
     echo "::step::Make the worktree" >&2
     git fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" \
       && git worktree add -q --no-track -b "$b" "$wt" "refs/remotes/origin/$base" >&2 || exit 1
-    for ((n = 128; n <= 191; n++)); do
+    for ((n = 8; n <= 15; n++)); do
       mkdir -p "$state/i$n" && ( set -C; readlink -f "$wt" > "$state/i$n/owner" ) 2>/dev/null && break
     done
     echo "::step::Bootstrap instance $n" >&2
@@ -74,7 +74,7 @@ def pg(tmp_path, home, settings):  # noqa: F811
     (repo / ".jst" / "jira-sdlc-tools.local.env").write_text(f"WORKTREES_DIR={tmp_path / 'wts'}\n")
     (repo / ".gitignore").write_text(".jst/jira-sdlc-tools.local.env\n")
     (repo / "stack.d").mkdir()
-    (repo / "stack.d" / "resources.conf").write_text("NAME_PREFIX=demo\nISSUE_RANGE=64-127\nPLAYGROUND_RANGE=128-191\nJOB_RANGE=192-223\nTRIAL_RANGE=224-239\n")
+    (repo / "stack.d" / "resources.conf").write_text("NAME_PREFIX=demo\nISSUE_RANGE=16-31\nPLAYGROUND_RANGE=8-15\nJOB_RANGE=4-7\nTRIAL_RANGE=2-3\n")
     (repo / "stack").write_text(MARKED)
     (repo / "stack").chmod(0o755)
     _git(repo, "add", "-A")
@@ -455,7 +455,7 @@ def test_the_sync_adopts_a_playground_made_from_a_terminal(pg, staff, home):  # 
     sync_project_instances(pg)
     row = Instance.objects.get(project=pg, kind="playground")
     assert (row.branch, row.issue_key, row.worktree_path, playgrounds.made(row)) == ("playground/cli-made", "", wt, True)
-    assert row.n == 128 and row.state == "running"  # read as any playground's: its clone's N, started by repos.sh playground
+    assert row.n == 8 and row.state == "running"  # read as any playground's: its clone's N, started by repos.sh playground
     assert Event.objects.filter(type="instance.adopted", subject_id=row.pk).count() == 1
     sync_project_instances(pg)
     assert Instance.objects.filter(project=pg, kind="playground").count() == 1  # never a second row

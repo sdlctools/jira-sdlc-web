@@ -35,7 +35,8 @@ type Column = "project" | "check" | "prefix" | "instances" | "block" | "per" | "
 
 /**
  * `/resources` — **what every project's instances claim on this machine** (onboarding slice 5c): each registered
- * project's `stack.d/resources.conf` (name prefix, instance range, port block, subnet), the N's its worktrees hold
+ * project's `stack.d/resources.conf` (name prefix, each kind's instance range with the ports it covers (item 496), port
+ * block, subnet), the N's its worktrees hold
  * with their ports, and the plugin's `stack-resources.sh check` of it against every other stack and the host. The
  * app judges nothing itself: a clash is the check's FAIL row, shown as it says it.
  */
@@ -101,7 +102,7 @@ export default function ResourcesMain() {
       },
     },
     { id: "prefix", header: t("resources.columns.prefix"), dir: "ltr", render: (p) => mono(p.summary?.name_prefix || "—") },
-    { id: "instances", header: t("resources.columns.instances"), dir: "ltr", render: (p) => range(p.summary?.instances ?? null) },
+    { id: "instances", header: t("resources.columns.instances"), render: (p) => <KindRanges slug={p.slug} summary={p.summary} /> },
     { id: "block", header: t("resources.columns.block"), dir: "ltr", render: (p) => mono(range(p.summary?.block ?? null)) },
     { id: "per", header: t("resources.columns.per"), align: "end", render: (p) => p.summary?.ports_per_instance ?? "—" },
     { id: "subnet", header: t("resources.columns.subnet"), dir: "ltr", render: (p) => mono(p.summary?.subnet || "—") },
@@ -147,8 +148,8 @@ export default function ResourcesMain() {
         <InlineAlert key={p.slug} severity="warning" title={t("resources.clashTitle", { name: p.name })} testId={`resources-clash-${p.slug}`}>
           <Stack component="span" sx={{ gap: 0.5 }}>
             {p.check?.error !== undefined && <span dir="auto">{p.check.error}</span>}
-            {fails(p).map((r) => (
-              <span key={r.name} dir="ltr">{`${r.name}: ${r.detail}`}</span>
+            {fails(p).map((r, i) => (
+              <span key={`${r.name}-${i}`} dir="ltr">{`${r.name}: ${r.detail}`}</span>
             ))}
             <span>
               <RouterLink to={`/projects/${p.slug}/instances`}>{t("resources.openInstances")}</RouterLink>
@@ -195,6 +196,30 @@ export default function ResourcesMain() {
         </Typography>
       )}
     </Box>
+  );
+}
+
+/** Each kind's range on its own line, with the ports its instances cover; the span alone from an app that predates them. */
+function KindRanges({ slug, summary }: { slug: string; summary: ResourceSummary | null }) {
+  const { t } = useTranslation();
+  const kinds = summary?.kinds;
+  if (kinds === undefined) return <span dir="ltr">{range(summary?.instances ?? null)}</span>;
+  if (kinds.length === 0) return "—";
+  return (
+    <Stack component="span" sx={{ gap: 0.25 }} data-testid={`resources-kinds-${slug}`}>
+      {kinds.map((k) => (
+        <span key={k.kind} data-testid={`resources-kind-${slug}-${k.kind}`}>
+          {`${t(`resources.kinds.${k.kind}`)} `}
+          <Box component="span" dir="ltr">{range(k.range)}</Box>
+          {k.ports !== null && (
+            <Box component="span" sx={{ color: "text.secondary", fontFamily: "monospace" }}>
+              {" · "}
+              <span dir="ltr">{t("resources.kindPorts", { ports: range(k.ports) })}</span>
+            </Box>
+          )}
+        </span>
+      ))}
+    </Stack>
   );
 }
 

@@ -39,7 +39,7 @@ def _number(repo, key):
     """The N a start would take now (stack contract 3: the lowest free N of ISSUE_RANGE): never what a row shows,
     unless it was taken."""
     base = state_dir(os.environ["HOME"])
-    return next(n for n in range(64, 128) if not (base / f"i{n}" / "owner").exists())
+    return next(n for n in range(16, 32) if not (base / f"i{n}" / "owner").exists())
 
 
 def assign(repo, key, worktree=None):
@@ -48,7 +48,7 @@ def assign(repo, key, worktree=None):
     worktree = worktree or Path(repo).parent / "wts" / f"worktree-{key}"
     conf = dict(line.split("=", 1) for line in (Path(repo) / "stack.d" / "resources.conf").read_text().splitlines()
                 if "=" in line and not line.startswith("#"))
-    first, last = (int(x) for x in conf.get("ISSUE_RANGE", "64-127").split("-"))
+    first, last = (int(x) for x in conf.get("ISSUE_RANGE", "16-31").split("-"))
     return take(os.environ["HOME"], worktree, prefix=conf.get("NAME_PREFIX", "demo"), first=first, last=last)
 
 
@@ -62,7 +62,7 @@ def home(tmp_path, monkeypatch):
     return h
 
 
-def make_repo(tmp_path, conf="NAME_PREFIX=demo\nISSUE_RANGE=64-127\nPLAYGROUND_RANGE=128-191\nJOB_RANGE=192-223\nTRIAL_RANGE=224-239\n", stack=STACK,
+def make_repo(tmp_path, conf="NAME_PREFIX=demo\nISSUE_RANGE=16-31\nPLAYGROUND_RANGE=8-15\nJOB_RANGE=4-7\nTRIAL_RANGE=2-3\n", stack=STACK,
               claim=("DEM-1", "DEM-2")):
     """A repo whose development has a stack (``stack`` behind the contract-3 prelude); DEM-1 and DEM-2 have it, DEM-3
     predates it. ``claim``'s worktrees hold an N, in that order (the executor's step 1a: the lowest free one); the
@@ -128,7 +128,7 @@ def release(repo, n):
 def test_each_issue_worktree_gets_its_n_and_state(project, home):
     repo = project.repo_path
     n1, n2 = assign(Path(repo), "DEM-1"), assign(Path(repo), "DEM-2")  # the fixture's, read back
-    assert (n1, n2) == (64, 65)  # the lowest free of ISSUE_RANGE, in the order they were taken (stack contract 3)
+    assert (n1, n2) == (16, 17)  # the lowest free of ISSUE_RANGE, in the order they were taken (stack contract 3)
     (home / f"status-{n1}").write_text("0")
     # DEM-2: not answering, but its home holds more than logs (stopped, not torn down).
     (home / ".local/state/demo" / f"i{n2}" / "logs").mkdir(parents=True)

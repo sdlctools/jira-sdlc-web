@@ -1039,21 +1039,23 @@ API_PORT=8590
 DAGSTER_PORT=8690
 FRONTEND_PORT=8790
 SUBNET=10.231.0.0/16
-ISSUE_RANGE=64-127
-PLAYGROUND_RANGE=128-191
-JOB_RANGE=192-223
-TRIAL_RANGE=224-239
+ISSUE_RANGE=16-31
+PLAYGROUND_RANGE=8-15
+JOB_RANGE=4-7
+TRIAL_RANGE=2-3
 PORT_BASE=23000
-PORT_COUNT=1000
-PORTS_PER_INSTANCE=3
+PORT_COUNT=128
+PORTS_PER_INSTANCE=4
 ```
 
 All free on 2026-11-24 (`ss -ltn`, docker networks, other projects'
 `resources.conf`). The main checkout binds 127.0.0.1 at the four fixed ports;
 a station's opt-in LAN bind (`JSW_LAN_BIND`, JSW-45) adds the API's port on
 that address only.
-Instance N binds 127.0.0.1 at `23000 + 3(N-1)` (api), `+1` (Dagster) and `+2`
-(frontend), named `i<N>.localhost`, so 250 instances use 23000-23749. Its
+Instance N binds 127.0.0.1 at `23000 + 4(N-1)` (api), `+1` (Dagster) and `+2`
+(frontend), `+3` spare (the three long-running services rounded up to a power of two), named `i<N>.localhost`, so the
+ranges 2-31 (the stack plugin's defaults since JSW-136; 64-239 and 3 ports each before) use 23004-23123 of the
+128-port block 23000-23127. Its
 Postgres is `10.231.N.20:5432` on its `10.231.N.0/24` network, with no host
 port (JSW-30; before it, the services bound the network's gateway
 `10.231.N.1` at the main checkout's ports). `stack.d/README.md` explains why a

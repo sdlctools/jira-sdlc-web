@@ -35,7 +35,7 @@ Members: none
 | -- | -- | -- | -- |
 | Postgres `jsw` | `jsw-postgres`, volume `jsw_pgdata` | own container on its own network; at its first start a copy of the main `jsw`, its live work marked failed | real data at once; a branch's migration never reaches the main data |
 | Postgres `jsw_dagster` | in `jsw-postgres` | own, empty | the main checkout's runs never run again |
-| Ports | 8590, 8690, 8790 | three loopback ports from the `PORT_BASE` block, named `i<N>.localhost` | a host-only cookie per instance (JSW-30) |
+| Ports | 8590, 8690, 8790 | three loopback ports from the `PORT_BASE` block (four per instance, one spare), named `i<N>.localhost` | a host-only cookie per instance (JSW-30) |
 | venv | `venv/` | own `venv/` (uv, hard links from its cache) | a requirements change stays in its branch |
 | `frontend/node_modules` | installed | copied in | a lockfile change needs its own install |
 | env file, PID files, logs, Dagster home | `backend/.env.local`, `logs/stack/`, `pipeline/.dagster_home` | own, in N's home (`STACK_INSTANCE_HOME`, else `~/.local/state/jsw/i<N>`) | secrets and state per instance |
@@ -52,8 +52,8 @@ flowchart LR
     m_dag --> m_db
   end
   subgraph inst["Another checkout (instance N, iN.localhost)"]
-    i_web["frontend :23000+3(N-1)+2"] --> i_api["api :23000+3(N-1)"]
-    i_dag["dagster :23000+3(N-1)+1"]
+    i_web["frontend :23000+4(N-1)+2"] --> i_api["api :23000+4(N-1)"]
+    i_dag["dagster :23000+4(N-1)+1"]
     i_api --> i_db[("own Postgres, a copy of main jsw")]
     i_dag --> i_db
   end
@@ -68,11 +68,24 @@ flowchart LR
   i_dag --> transcripts
 ```
 
+## Instances and ports
+
+The project's decisions, which `stack.d/resources.conf` holds (JSW-136: the stack plugin's defaults since JSW-135).
+
+| Decision | Value | Why |
+| -- | -- | -- |
+| Issues' worktrees | `16-31` | the default: sixteen at once |
+| Playgrounds | `8-15` | the default |
+| Jobs | `4-7` | the default: the app's job environments |
+| Trials | `2-3` | the default |
+| Long-running services | 3: api, dagster, frontend | what an instance reaches by address on the host; its Postgres is on the instance's own network (`<a.b>.N.20`), no host port |
+| Ports per instance | 4 | 3 rounded up to a power of two: one spare for a service added later |
+
 ## What the stack needs from the host
 
 `stack.d/resources.conf`: `NAME_PREFIX=jsw`, the main checkout's ports, `SUBNET=10.231.0.0/16`, the four aligned
-ranges (issues 64-127, playgrounds 128-191, jobs 192-223, the trial 224-239), `PORT_BASE=23000`, `PORT_COUNT=1000`,
-`PORTS_PER_INSTANCE=3`, `SHARED_PORTS=53190`. git, Docker with compose v2, curl, ss, setsid; an instance also uv and
+ranges (issues 16-31, playgrounds 8-15, jobs 4-7, the trial 2-3), `PORT_BASE=23000`, `PORT_COUNT=128`,
+`PORTS_PER_INSTANCE=4`, `SHARED_PORTS=53190`. The test servers (pytest, Vitest) listen on nothing. git, Docker with compose v2, curl, ss, setsid; an instance also uv and
 Python 3.14, Node and Yarn (fnm) and the main checkout's `frontend/node_modules` (the step "Check the host"). The main
 checkout's Postgres must run at an instance's first start (the copy's source): its port is `SHARED_PORTS`.
 
@@ -85,6 +98,7 @@ checkout's Postgres must run at an instance's first start (the copy's source): i
 
 | Today | Decided | Why |
 | -- | -- | -- |
+| ranges issues 64-127, playgrounds 128-191, jobs 192-223, the trial 224-239; `PORTS_PER_INSTANCE=3`, `PORT_COUNT=1000` | *Instances and ports*: the stack plugin's default ranges (2-31), 4 ports per instance, a block of 128 (23000-23127, `PORT_BASE` kept); a checkout already holding an N outside them keeps it until its teardown | sixteen issues at once is plenty on one machine, and a small block leaves the port range to other projects (JSW-134) |
 | stack contract 2: the instance's N picked by the jira-sdlc executor's helper, the home from `JSW_INSTANCE_HOME`, the main checkout from `JSW_MAIN_CHECKOUT`; no main-checkout verbs of its own | stack contract 3 (JSW-133): `--instance auto` with `--kind issue` or `--kind job` takes the lowest free N of the kind's range and records it (its home's `owner` file), `status`'s first line names the instance, a start ends on `{"instance": N, "urls": …}`; `STACK_INSTANCE_HOME`, `STACK_MAIN_CHECKOUT`, `STACK_WORKTREES_DIR`; `clone`, `discard` and `update` from the stack plugin's `stack.d/main.sh` | the stack plugin's contract: `./stack` needs no host |
 
 ## Before the build
@@ -107,3 +121,5 @@ none
 - 2026-12-13 JSW-133: written, for stack contract 3.
 - 2026-12-13 JSW-133 (review of run 722): the diagram; `SHARED_PORTS`; the host's needs as the step "Check the host"
   checks them; the main checkout refuses an instance (stop and teardown of an orphan's N excepted).
+- 2026-12-14 JSW-136: *Instances and ports*, the stack plugin's defaults: ranges 2-31, 4 ports per instance, a block
+  of 128.

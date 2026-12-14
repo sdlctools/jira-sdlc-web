@@ -27,7 +27,7 @@ orphan's N (its checkout gone), never another existing checkout's.
 | Service | Runs | Main checkout | Instance N | Ready when |
 | -- | -- | -- | -- | -- |
 | postgres | `postgres:17` in Docker | `jsw-postgres`, 127.0.0.1:53190 | `jsw-i<N>-postgres`, 10.231.N.20:5432 on `jsw-net-i<N>`, no host port | compose healthcheck `pg_isready` |
-| api | `venv/bin/python manage.py runserver 127.0.0.1:<port>` | 127.0.0.1:8590 | `i<N>.localhost:<23000 + 3(N-1)>` | `GET /status/health/` → 200 |
+| api | `venv/bin/python manage.py runserver 127.0.0.1:<port>` | 127.0.0.1:8590 | `i<N>.localhost:<23000 + 4(N-1)>` | `GET /status/health/` → 200 |
 | dagster | `venv/bin/dagster dev -m pipeline.definitions -h 127.0.0.1 -p <port>` | 127.0.0.1:8690 | `i<N>.localhost:<api + 1>` | `GET /server_info` answers |
 | frontend | `yarn dev` (Vite, `JSW_BIND_HOST`, `JSW_FRONTEND_PORT`, `JSW_API_ORIGIN`) | 127.0.0.1:8790 | `i<N>.localhost:<api + 2>` | `GET /` → 200 |
 
@@ -35,7 +35,7 @@ orphan's N (its checkout gone), never another existing checkout's.
 
 | Asset | Shared or isolated | Why | How |
 | -- | -- | -- | -- |
-| ports, name | isolated | two processes can't bind one address and port, and cookies are scoped by host, not port | three loopback ports per instance from the `PORT_BASE` block (`PORTS_PER_INSTANCE=3`), named `i<N>.localhost` (below, *Where an instance serves*) |
+| ports, name | isolated | two processes can't bind one address and port, and cookies are scoped by host, not port | three loopback ports per instance from the `PORT_BASE` block (`PORTS_PER_INSTANCE=4`: the three, rounded up to a power of two), named `i<N>.localhost` (below, *Where an instance serves*) |
 | `jsw` database | isolated, a copy | real data at once; a branch's migration must not reach main | first start only: `pg_dump` of main's `jsw` restored in one transaction, its queued and running work marked failed, then `migrate`. Kept until `teardown` |
 | `jsw_dagster` database | isolated, empty | main's run history and queued runs must not run again | created in the instance's Postgres |
 | venv | isolated | a requirements change stays in its branch | `uv venv --python 3.14` + `uv pip install -r backend/requirements.txt -r pipeline/requirements.txt` into the checkout's `venv/`; a stamp holds the requirements' hash, so a changed file reinstalls |
@@ -99,9 +99,9 @@ projects too (Jira GETs, git and transcript reads).
 | frontend | 8790 | the same + 2 |
 | Postgres | `127.0.0.1:53190` | `10.231.N.20:5432` on the instance's own network `jsw-net-i<N>`, no host port |
 
-With `PORT_BASE=23000` and `PORTS_PER_INSTANCE=3`, instance 193 is
-`http://i193.localhost:23578` (web app), `:23576` (API) and `:23577` (Dagster). Its highest
-instance, 239 (the trial's range ends there), uses up to 23716 of the 1000-port block. The formula is
+With `PORT_BASE=23000` and `PORTS_PER_INSTANCE=4`, instance 16 (the first issue's) is
+`http://i16.localhost:23062` (web app), `:23060` (API) and `:23061` (Dagster); each instance's fourth port is spare.
+Its highest instance, 31 (the issues' range ends there), uses up to 23123 of the 128-port block (23000-23127). The formula is
 the stack contract's (the stack plugin's `_stack.sh` `stack_ports`), so every caller computes the same
 ports from N, and the Resources page shows each instance's ports.
 
