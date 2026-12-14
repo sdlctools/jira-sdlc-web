@@ -71,10 +71,10 @@ def test_the_setting_is_read_from_the_env_file(tmp_path):
 
 
 def test_an_instance_never_binds_off_loopback(tmp_path):
-    home = tmp_path / "i70"   # an issue's N (ISSUE_RANGE 64-127, stack contract 2)
+    home = tmp_path / "i70"   # an issue's N (ISSUE_RANGE 64-127, stack contract 3)
     home.mkdir()
     out = _run('LAN=10.0.0.3; use_instance 70; echo "lan=[$LAN]"; services',
-               JSW_INSTANCE_HOME=str(home), JSW_MAIN_CHECKOUT=str(tmp_path), HOME=str(tmp_path))
+               STACK_INSTANCE_HOME=str(home), STACK_MAIN_CHECKOUT=str(tmp_path), HOME=str(tmp_path))
     assert out.returncode == 0, out.stderr
     assert "lan=[]" in out.stdout and "api dagster frontend" in out.stdout
 

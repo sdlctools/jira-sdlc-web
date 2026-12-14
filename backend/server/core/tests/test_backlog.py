@@ -563,7 +563,7 @@ def test_plan_while_another_main_checkout_run_is_live_says_so_and_stays_a_draft(
     survey = setup_runs.queue_run(project, "survey", by="s")
     r = staff.post(f"{REQUESTS}{req.pk}/plan/", {}, format="json")
     assert r.status_code == 409
-    assert r.json()["error"] == f"a jst-survey run is queued for this project (run {survey.pk})"
+    assert r.json()["error"] == f"a stack:survey run is queued for this project (run {survey.pk})"
     assert r.json()["request"]["status"] == "draft"
     req.refresh_from_db()
     assert (req.status, req.run_id) == ("draft", None)

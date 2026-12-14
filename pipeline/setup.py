@@ -14,7 +14,7 @@ making each launch happen once: ``sync_queue`` the read-only syncs (``sync_proje
 | ``sync_instances_project`` | a refresh asked from the Instances tab (``Project.instances_requested_at``) | git, then the project's instances (``core.instances``) |
 | ``landing`` | a queued ``Landing`` | merge an approved issue's PR(s), then (member repos) the reviewer's landing PR (``core.landing.run_landing``): one per project at a time, in queue order |
 | ``story_action`` | a queued ``StoryAction`` (JSW-73) | a step on a story (``core.stories.run_action``): read its plan again, start a ready feature (``repos.sh cut``, its executor run), or cut the story's own worktree and queue its QA; one at a time on the station |
-| ``setup_run`` | a queued ``Run`` | a plugin skill run headless: ``jst-survey`` or ``jst-stack`` in the main checkout, ``jira-task-executor`` in an issue's worktree (``core.setup_runs.run_setup``): minutes to hours, and an ask holds it while the human answers (up to ``JSW_ASK_TIMEOUT_S``, an hour) |
+| ``setup_run`` | a queued ``Run`` | a plugin skill run headless: the stack plugin's ``/stack:survey`` or ``/stack:build`` in the main checkout (their branch delivered at its end, JSW-132), ``jira-task-executor`` in an issue's worktree (``core.setup_runs.run_setup``): minutes to hours, and an ask holds it while the human answers (up to ``JSW_ASK_TIMEOUT_S``, an hour) |
 
 **Side by side** (``dagster.yaml``, JSW-18): skill runs and instance ops don't queue behind one
 another. Each skill run's request carries ``jsw/checkout`` (its worktree, or for a main-checkout

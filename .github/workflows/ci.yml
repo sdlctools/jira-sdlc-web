@@ -3,8 +3,8 @@
 #
 # No secrets: nothing here reads secrets.*, the plugin is fetched anonymously (a public repo), the
 # Postgres password is a throwaway service container's, and the tests reach no network (Jira, GitHub
-# and claude are fakes; the plugin scripts they run for real, instance.sh, gh.sh in front of a fake gh
-# and stack-resources.sh, are local).
+# and claude are fakes; the plugin scripts they run for real, repos.sh, gh.sh in front of a fake gh
+# and the stack plugin's stack-resources.sh, are local).
 #
 # Versions are the stack's (./stack, pyproject.toml, the lockfiles); where each comes from is said beside
 # it. The actions are pinned by commit, their release in the comment.
@@ -37,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: fc44567700eb5c1a7647fa3ebfecc9f8c9f2a4a7  # item 410, JSW-129 (the stack contract 2: the instance, stack-resources and repos-playground cases with after-clone-failed, stack-main-verbs live: the plugin PR's head; it lands with a merge commit, so this commit is on development)
+  JSW_PLUGIN_REF: 2d961970229dcd31b6e3588109fd7833cc9a1241  # JSW-133 (the instance helper gone: the stack contracts' sources are the stack plugin's, stack-verbs' status line and start's N, repos-playground's start; the plugin PR's head, it lands with a merge commit)
 
 jobs:
   backend:

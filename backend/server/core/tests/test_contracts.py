@@ -109,11 +109,6 @@ SYNC = {"synced": {"synced": "app server"}, "conflict": {"conflict": "app", "fil
         "pushed-nothing": {"pushed": ""}}
 REMOVE = {"safe": [], "dirty": ["server dirty 1 uncommitted or untracked path(s)"]}
 RESOLUTIONS = {"resolutions-hand", "since-approved", "since-resolution-review", "since-full"}  # the reviewer's only
-INSTANCE = {"lookup-none": {"instance": "none"}, "assign": {"instance": "91"}, "lookup": {"instance": "91"},
-            "owner": {"owner": "<LAB>/co/one"}, "owner-none": {"owner": "none"}, "list": {},
-            "assign-full": {"full": "1-1"}, "lookup-claims": {"claims": "9,91"}, "release": {"released": "9"},
-            # JSW-120: a playground's worktree is assigned by its name, playground-<name>, read as any assign
-            "assign-playground": {"instance": "128"}}
 STACK_RESOURCES = {"ok": ("rows", []), "clash": ("rows", ["port_block"]), "bad-conf": ("error", None)}
 JIRA = {"raw-get": "json", "issue-view": "json", "comment-list": "json", "issue-edit": "", "comment-add": "",
         "auth": (502, "auth"), "not-found": (404, "not_found"), "validation": (400, "validation"),
@@ -132,6 +127,9 @@ STATUSCHECK_CI = {"ci-required": ("OK", "INFO"), "ci-required-missing": ("WARN",
 STATUSCHECK_QA = {"qa-defaults": "INFO", "qa-set": "INFO", "qa-invalid": "WARN"}
 # The user's commands' ask rule row (JSW-91): user_ask, OK or WARN, never FAIL.
 STATUSCHECK_ASK = {"ask-missing": "WARN", "ask-present": "OK", "ask-unreadable": "WARN"}
+# The worktrees folder's row (JSW-132): the folder a Stack tab run is told (STACK_WORKTREES_DIR), "" when none.
+STATUSCHECK_WORKTREES = {"worktrees-unset": ("WARN", ""), "worktrees-missing": ("WARN", ""),
+                         "worktrees-present": ("INFO", "/lab/own-worktrees")}
 # user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
@@ -184,18 +182,28 @@ STORY = {
 # The playground verbs (JSW-120, story JSW-119): New playground runs playground, its page diff (PG3a JSW-122); to-issue is
 # the assigner's to run (its playground mode, JSW-121), which Convert to issue starts (JSW-123): nothing here reads it. Each case's exit code and its key=value lines as those issues will read them.
 PLAYGROUND = {"made": (0, {"playground": "tab-layout", "bootstrap": "ok", "members": "app server", "instance": "128"}),
-              "bootstrap-failed": (3, {"bootstrap": "failed", "urls": "-"}),
+              # JSW-133: repos.sh playground starts the instance after the clone (no hook for a stack project)
+              "start-failed": (3, {"bootstrap": "failed", "instance": "129", "urls": "-"}),
               "single": (0, {"members": "", "instance": "-", "bootstrap": "absent", "urls": "-"}),
               "exists": (1, {}), "invalid-name": (1, {}), "not-main": (1, {}),
               # item 410: the project's ./stack clone makes it; failed after its worktree, or refused (its reason relayed)
               "clone-failed": (3, {"bootstrap": "skipped", "instance": "130", "urls": "-"}), "clone-refused": (1, {}),
               # JSW-129: jira-sdlc's own part failing after a clone that worked: made, not ready, never "nothing made"
               "after-clone-failed": (3, {"bootstrap": "skipped", "instance": "131", "members": "app server", "urls": "-"}),
-              "old-stack": (1, {})}  # a ./stack under an older contract: refused (item 410)
+              "old-stack": (1, {})}  # a ./stack under an older contract: refused (no compatibility, JSW-133)
 # repos.sh diff: each block's repo and changed=, in order ("error" for a block that couldn't be read)
 DIFF = {"clean": (0, [(".", "no"), ("app", "no"), ("server", "no")]),
         "member": (0, [(".", "no"), ("app", "yes"), ("server", "no")]),
         "error": (4, [(".", "error"), ("app", "yes"), ("server", "no")])}
+# repos.sh deliver (JSW-132): a stack skill's branch, delivered at its run's end (core/setup_runs.py deliver). Each case's
+# exit code and the PR URLs its rows give, members first, the root's last.
+DELIVER = {"delivered": (0, ["https://github.com/dl/app/pull/21", "https://github.com/dl/parent/pull/21"]),
+           "again": (0, ["https://github.com/dl/app/pull/21", "https://github.com/dl/parent/pull/21"]),
+           "diverged-open": (1, ["https://github.com/dl/app/pull/21"]),
+           "replaced": (0, ["https://github.com/dl/app/pull/22", "https://github.com/dl/parent/pull/22"]),
+           "diverged-no-pr": (1, []), "no-branch": (1, []), "nothing": (1, []),
+           "unknown": (4, ["https://github.com/dl/app/pull/22"]),
+           "single": (0, ["https://github.com/acme/solo/pull/22"])}
 TO_ISSUE = {"pushed": (0, {"branch": "feature/XX-1-x", "renamed": "app server .", "pushed": "app server ."}),
             "dirty": (1, {}), "exists": (1, {})}
 # The assigner's playground mode (JSW-121, story JSW-119): its note's first line, and the marker its run ends on, read by
@@ -208,8 +216,9 @@ EXPECTED = {
     "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
     "repos-next": set(NEXT), "repos-story": set(STORY),
-    "jira-links": set(LINKS), "instance": set(INSTANCE),
-    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK), "gh": GH,
+    "jira-links": set(LINKS),
+    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES),
+    "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "backlog", "relink"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
@@ -225,14 +234,16 @@ EXPECTED = {
                        "lower-case"},
     "repos-land": set(LAND),
     "qa-markers": {"note", "passed", "failed", "incomplete", "not-needed", "near-miss-count", "near-miss-no-reason"},
-    "setup-markers": {"doc-written", "doc-not-written", "written", "untried", "skipped", "not-written"},
+    "setup-markers": {"survey-written", "survey-not-written", "written", "untried", "trial-failed", "trial-failed-step-words",
+                      "skipped", "not-written", "in-a-sentence"},
     "lead-start": {"start", "start-first", "handover-late"},
-    "stack-verbs": {"urls", "step-failed"},
+    "stack-verbs": {"urls", "step-failed", "status-instance", "status-none", "status-main", "near-miss-old-urls"},
     "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",
                          "up-to-date", "busy", "busy-unknown", "near-miss-in-a-sentence"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
     "user-commands": set(USER_COMMANDS),
     "repos-playground": set(PLAYGROUND), "repos-diff": set(DIFF), "repos-to-issue": set(TO_ISSUE),
+    "repos-deliver": set(DELIVER),
     "convert-markers": set(CONVERT),
     "assigner-report": {"report", "report-heading", "report-after-a-sentence", "near-miss-in-a-sentence",
                         "near-miss-question", "note"},
@@ -495,21 +506,6 @@ def test_convert_markers(name):
         assert marker == case.lines[-1]
 
 
-@pytest.mark.parametrize("name", INSTANCE)
-def test_instance(name, monkeypatch):
-    case = cases("instance")[name]
-    monkeypatch.setattr(instances, "_run", ran(case))
-    code, values, err = instances.instance_sh("/nowhere", "lookup")
-    assert code == case.code and err == case.stderr.strip()
-    for key, value in INSTANCE[name].items():
-        assert values[key] == value
-    if name in ("lookup", "assign", "assign-playground", "owner", "owner-none"):
-        assert values["home"].startswith("<LAB>/home/.local/state/")
-    if name == "list":
-        n, state, owner = case.stdout.split()
-        assert n.isdigit() and state in ("live", "stale") and owner  # stale_claims' "<N> <live|stale> <owner>"
-
-
 @pytest.mark.parametrize("name", STACK_RESOURCES)
 def test_stack_resources(name, monkeypatch):
     case = cases("stack-resources")[name]
@@ -600,6 +596,17 @@ def test_statuscheck_user_ask_row(name):
     assert [r["name"] for r in report["rows"]] == ["user_ask"]
     assert report["rows"][0]["status"] == STATUSCHECK_ASK[name] and not report["rows"][0]["remedy"]
     assert "Bash(*user.sh*)" in report["rows"][0]["detail"]
+
+
+@pytest.mark.parametrize("name", STATUSCHECK_WORKTREES)
+def test_statuscheck_worktrees_dir_row(name):
+    """A Stack tab run's worktrees folder is the ``worktrees_dir`` row's (JSW-132, ``setup_runs.worktrees_dir_from``):
+    the folder when it is present, nothing when it is unset or missing. The case's scratch folder is ``<LAB>``."""
+    report = statuscheck.parse_output(cases("statuscheck")[name].stdout.replace("<LAB>", "/lab"))
+    assert [r["name"] for r in report["rows"]] == ["worktrees_dir"]
+    status, folder = STATUSCHECK_WORKTREES[name]
+    assert report["rows"][0]["status"] == status and not report["rows"][0]["remedy"]
+    assert setup_runs.worktrees_dir_from(report["rows"]) == folder
 
 
 def _gh_from(*named: str):
@@ -1140,10 +1147,33 @@ def test_qa_markers(name):
 
 @pytest.mark.parametrize("name", sorted(EXPECTED["setup-markers"]))
 def test_setup_markers(name):
-    case = cases("setup-markers")[name]
-    _, outcome, url = setup_runs.marker_of(case.text)
-    assert outcome == case.attrs["reads"]
-    assert bool(url) == (outcome != "not_written")
+    """The stack plugin's markers (JSW-132): the outcome, and the branch to deliver (none on a NOT WRITTEN)."""
+    header, found = load("setup-markers")
+    assert "core/setup_runs.py" in header["parser"][0]
+    assert all(s.startswith("plugins/stack/skills/") for s in header["source"])  # the stack plugin's skills
+    case = found[name]
+    marker, outcome, branch = setup_runs.marker_of(case.text)
+    assert outcome == ("" if case.attrs["reads"] == "-" else case.attrs["reads"])
+    if outcome in ("", "not_written"):
+        assert branch == ""
+        return
+    assert branch.startswith("stack/")
+    if outcome == "trial_failed":
+        assert setup_runs.trial_step(marker) in ("start", "clone (scratch main checkout)")
+
+
+@pytest.mark.parametrize("name", DELIVER)
+def test_repos_deliver(name):
+    header, found = load("repos-deliver")
+    assert "core/setup_runs.py" in header["parser"][0]
+    case, (code, urls) = found[name], DELIVER[name]
+    assert case.code == code
+    answer = setup_runs.parse_deliver(case.stdout)
+    assert [r["url"] for r in answer["rows"]] == urls
+    assert all(r["action"] in ("created", "exists") and r["pr"] for r in answer["rows"])
+    assert bool(answer["error"]) == (code != 0)
+    if name not in ("no-branch", "nothing"):  # refused before its rows: no branch= or base=
+        assert answer["branch"] in ("stack/build", "stack/survey") and answer["base"] == "development"
 
 
 def test_lead_start_line_and_handover(settings):
@@ -1160,7 +1190,7 @@ def test_lead_start_line_and_handover(settings):
 
 
 def test_stack_main_verbs():
-    """The stack contract 2's main checkout verbs (item 410), each ending on one JSON line: the Discard reads discard's
+    """The stack contract's main checkout verbs (item 410; contract 3 since JSW-133), each ending on one JSON line: the Discard reads discard's
     (``instance_ops.DISCARDED_RE``), repos.sh playground clone's; a near-miss is none."""
     for name, case in cases("stack-main-verbs").items():
         reads = case.attrs["reads"]
@@ -1175,7 +1205,16 @@ def test_stack_main_verbs():
 
 
 def test_stack_verbs():
+    """A project's ./stack (stack contract 3, JSW-133): a start's last line (its N and its URLs), a failed step, and
+    status's first line, which names the instance (``instances.parse_status_instance``: the Instances tab's N and owner).
+    An old contract's URL line (no N) gives no N."""
     found = cases("stack-verbs")
     assert instance_ops.parse_urls(found["urls"].text) == {
-        "web app": "http://i16.localhost:23047", "API docs": "http://i16.localhost:23045/api/docs/"}
+        "web app": "http://i69.localhost:23206", "API docs": "http://i69.localhost:23204/api/docs/"}
+    assert instance_ops.parse_start_instance(found["urls"].text) == 69
     assert instance_ops.failed_step(found["step-failed"].text) == found["step-failed"].attrs["reads"]
+    for name in ("status-instance", "status-none", "status-main"):
+        got = instances.parse_status_instance(found[name].text)
+        assert str(got["instance"]) == found[name].attrs["reads"], name
+    assert instances.parse_status_instance(found["status-instance"].text)["owner"] == "/home/u/proj-worktrees/worktree-JSW-133"
+    assert instance_ops.parse_start_instance(found["near-miss-old-urls"].text) is None

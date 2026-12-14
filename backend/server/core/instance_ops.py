@@ -5,20 +5,20 @@ environment built from an allow-list, the op's own log, the URLs from the last l
 
 | action | runs, in the instance's checkout |
 | -- | -- |
-| ``start`` | ``instance.sh assign <KEY> --checkout <worktree>`` (the worktree's claim, or a free N claimed for it; a refusal is the op's reason: full, two claims), then ``./stack start --instance N`` |
+| ``start`` | ``./stack start --instance auto --kind issue`` (``--kind job`` for a job's environment; a playground's own N, ``--instance N``): the N the worktree holds, or the lowest free one of its kind's range, which ./stack records (stack contract 3, JSW-133; a refusal is the op's reason: a full range, several Ns held) |
 | ``stop`` | ``./stack stop --instance N`` |
-| ``teardown`` | ``./stack teardown --instance N`` (the contract refuses, exit 3, while a service runs), then ``instance.sh release N`` if the stack left the claim |
-| ``wipe`` | ``repos.sh remove-check`` in the worktree, which must read ``safe=yes`` (else nothing is touched); the teardown (when the worktree has a stack and claims N) and the release; ``git worktree remove --force`` and ``git branch -D <issue branch>`` in the main checkout; the instance home removed. Never the remote branch |
-| ``make`` | a job's dedicated environment (JSW-101, ``core.jobs``): ``git worktree add -b job/<id> <worktree> origin/<base>`` in the main checkout (the branch alone when it exists: a make again after a failure), ``git submodule update --init --recursive`` in it when it has members, and for an ``instance`` environment the start's steps (``instance.sh assign job-<id>``, ``./stack start``); or a playground (JSW-122, ``make_playground``): ``repos.sh playground <name>`` in the main checkout, then ``./stack start --instance N`` |
+| ``teardown`` | ``./stack teardown --instance N`` (the contract refuses, exit 3, while a service runs); it frees N |
+| ``wipe`` | ``repos.sh remove-check`` in the worktree, which must read ``safe=yes`` (else nothing is touched); the teardown (when the worktree has a stack and holds N); ``git worktree remove --force`` and ``git branch -D <issue branch>`` in the main checkout; the instance home removed. Never the remote branch |
+| ``make`` | a job's dedicated environment (JSW-101, ``core.jobs``): ``git worktree add -b job/<id> <worktree> origin/<base>`` in the main checkout (the branch alone when it exists: a make again after a failure), ``git submodule update --init --recursive`` in it when it has members, and for an ``instance`` environment ``./stack start --instance auto --kind job``; or a playground (JSW-122, ``make_playground``): ``repos.sh playground <name>`` in the main checkout, which runs ``./stack clone`` and starts the instance |
 
 **A playground** (an ``Instance`` of kind ``playground``, JSW-122, ``core.playgrounds``): made by New playground, started
 and stopped as any instance, and discarded by a wipe that runs no ``remove-check`` (nothing of a playground is pushed, so
 it would refuse always): the API asks for ``confirm: true`` instead, once the UI has shown what goes. When the project's
-``./stack`` follows the stack contract (2, item 410), the main checkout's ``./stack discard <name> --confirm`` does the
+``./stack`` follows the stack contract 3, the main checkout's ``./stack discard <name> --confirm`` does the
 removal (its instance stopped and torn down, the worktree, ``playground/<name>`` in every repo), and the wipe then removes
-the home; otherwise it stops every service first (a Discard works on a running playground), then tears down, releases,
+the home; otherwise it stops every service first (a Discard works on a running playground), then tears down,
 removes the worktree and deletes ``playground/<name>`` in the main checkout: only for a project with no ``./stack``;
-one under an older contract is refused (re-run jst-stack). The confirm alone holds only while every repo is still on
+one under an older contract is refused (regenerate it with the stack plugin's /stack:build). The confirm alone holds only while every repo is still on
 ``playground/<name>``, else ``remove-check`` runs as for any worktree (``repos.sh to-issue`` renamed it: an issue's work).
 A make cut off leaves the row pending: its Discard takes the worktree it left (``adopt_leftover``) and removes it in
 full. A playground never made (its make refused, or nothing left) is retired by ``wipe_unmade``.
@@ -31,9 +31,9 @@ started instance), deletes its own branch, ``job/<id>``, and retires a row whose
 (``wipe_unmade``). Its make's end moves the job on (``core.jobs.env_op_ended``). The instances sync never reads it (it
 reads issue worktrees): the op's own read after it keeps its row current.
 
-**N is the worktree's claim** (JSW-31): the row's ``n`` is what ``instance.sh lookup`` read, and a stop, teardown or
-wipe first checks that N's owner (``instance.sh owner``) is still the row's worktree, refusing otherwise; nothing here
-computes N from the issue key, which two keys can share.
+**N is the worktree's own** (JSW-31): the row's ``n`` is what ``./stack status --instance auto`` read, and a stop,
+teardown or wipe first checks that N's ``owner`` file (./stack's record, stack contract 3) still names the row's
+worktree, refusing otherwise; nothing here computes N from the issue key, which two keys can share.
 
 The checkout is the worktree; a stale instance's (its worktree gone) is the main checkout, whose
 stack acts on N alike. Which actions an instance allows is ``refusal``; the human confirms a
@@ -52,8 +52,7 @@ refused (``Instance.retired_refusal``), as on a ``gone`` one.
 **What runs, and with what.** The stack gets ``instances.stack_env`` only (never the Dagster
 process's database credentials, Django secrets or tokens), in its own process group, killed on
 its action's timeout. Services the stack starts detach themselves (the contract), so they outlive
-the op. No ``CF_INSTANCE_HOME``/``CF_MAIN_CHECKOUT``: the contract's default home, which
-``instance.sh`` and the executor use too.
+the op. No ``STACK_INSTANCE_HOME``/``STACK_MAIN_CHECKOUT``: the contract's default home, which the executor uses too.
 
 **Committed scripts only** (ControlFreak's SEC-016): a start is refused while ``stack`` or
 ``stack.d/`` differ from the worktree's commit, so what runs is what a PR would show.
@@ -68,7 +67,7 @@ After the commands, the instance is read again (``instances.read_instance``) so 
 what ``./stack status`` says now. Every status change emits an event (``instance_op.*``).
 
 **Heartbeats** (JSW-19): a running op beats every ``HEARTBEAT_S`` through every step, the
-``./stack`` action, the git, ``instance.sh`` and ``rm -r <home>`` steps (``worker_proc.beating``) and the read after
+``./stack`` action, the git and ``rm -r <home>`` steps (``worker_proc.beating``) and the read after
 it, so ``core.liveness`` takes one that stopped beating for lost (its rule, also swept every
 minute) and the instance's buttons come back.
 """
@@ -89,8 +88,8 @@ from django.utils import timezone
 
 from . import instance_guard, instances, liveness
 from .events import emit
-from .instances import (contract_stack, has_stack, instance_sh, issue_key_of, read_instance, request_refresh,
-                        resources_conf, stack_env)
+from .instances import (contract_stack, has_stack, held_by, home_of, issue_key_of, owner_of, read_instance,
+                        request_refresh, resources_conf, stack_env)
 from .models import Instance, InstanceOp
 from .worker_proc import beating, run_in_group
 
@@ -110,8 +109,8 @@ HEARTBEAT_S = liveness.HEARTBEAT_S
 TAIL_BYTES = 256 * 1024
 LOG_READ_BYTES = 64 * 1024
 STEP_FAILED_RE = re.compile(r"^::step-failed::(.+?)(?: \(exit \d+\))?\s*$", re.M)
-OLD_STACK = "this project's stack predates clone and discard (its ./stack isn't under the stack contract 2): re-run jst-stack"
-# ./stack discard's last stdout line (stack contract 2, its planned contract stack-main-verbs: item 410).
+OLD_STACK = "this project's ./stack isn't under the stack contract 3: regenerate it with the stack plugin's /stack:build"
+# ./stack discard's last stdout line (stack contract 3, the contract stack-main-verbs).
 DISCARDED_RE = re.compile(r'^\{"discarded": \{.*\}\}\s*$', re.M)
 SECRET_KEY_RE = re.compile(r"PASSWORD|SECRET|TOKEN|_KEY$|^KEY$|CREDENTIAL|PRIVATE", re.I)
 ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -165,9 +164,13 @@ def refusal(instance: Instance, action: str) -> str:
     if instance.kind == "playground" and instance.worktree_path.startswith("pending:"):
         return "its worktree isn't made yet"
     if instance.n is None and action != "start":
-        return "no instance yet: start assigns one"
+        return "no instance yet: start takes one"
     if not checkout_for(instance):
         return "this worktree has no ./stack (its branch predates the project's stack)"
+    if action == "start" and not contract_stack(checkout_for(instance)):
+        return "this worktree's ./stack isn't under the stack contract 3: regenerate it with the stack plugin's /stack:build"
+    if action == "start" and instance.kind == "playground" and instance.n is None:
+        return "this playground holds no instance: discard it and make it again"
     if action == "start" and instance.state == "stale":
         return "its worktree is gone: tear it down"
     if action == "teardown" and instance.state == "running":
@@ -272,7 +275,7 @@ def _private_dir(path: Path, what: str) -> None:
 
 def open_log(home: str, action: str) -> tuple[int, Path]:
     if not home:
-        raise OpError("the instance has no home (instance.sh owner gave none)")
+        raise OpError("the instance has no home (no NAME_PREFIX in its resources.conf)")
     logs = Path(home) / "logs"
     _private_dir(Path(home), "the instance home")
     return _new_log(logs, f"jsw-{action}")
@@ -335,9 +338,10 @@ def read_tail(path: Path, size: int = TAIL_BYTES) -> str:
 
 
 def parse_urls(output: str) -> dict:
-    """The ``urls`` of the last line that parses as ``{"urls": {...}}``: only label → http(s) URL pairs.
+    """The ``urls`` of the last line that parses as ``{"instance": N, "urls": {...}}`` (a start's, stack contract 3; a
+    project hook's ``{"urls": …}`` too): only label → http(s) URL pairs.
 
-    The plugin's contract: ``contract: stack-verbs`` in stack/contract.md, its cases in
+    The plugin's contract: ``contract: stack-verbs`` in the stack plugin's contract.md, its cases in
     ``skills/_shared/contracts/stack-verbs.txt`` (``core/tests/test_contracts.py``).
     """
     for line in reversed(output.splitlines()):
@@ -352,6 +356,27 @@ def parse_urls(output: str) -> dict:
             return {str(k): v for k, v in data["urls"].items()
                     if isinstance(v, str) and re.match(r"^https?://[^\s]+$", v)}
     return {}
+
+
+def parse_start_instance(output: str) -> int | None:
+    """The N of a start's last ``{"instance": N, "urls": {...}}`` line (stack contract 3: ``--instance auto`` names the N
+    it took there), None when there is none.
+
+    The plugin's contract: ``contract: stack-verbs`` in the stack plugin's contract.md, its cases in
+    ``skills/_shared/contracts/stack-verbs.txt`` (``core/tests/test_contracts.py``).
+    """
+    for line in reversed(output.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("urls"), dict):
+            n = data.get("instance")
+            return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+    return None
 
 
 def unsafe_rows(out: str) -> list[str]:
@@ -373,16 +398,25 @@ def failed_step(output: str) -> str:
 
 
 def claim_refusal(instance: Instance, checkout: str, conf: str, n: int) -> str:
-    """Why N isn't the row's own claim now ("" when it is): its owner must be the row's worktree (JSW-31)."""
-    code, values, err = instance_sh(checkout, "owner", str(n), "--conf", conf)
-    owner = values.get("owner", "")
-    if code != 0 or not owner:
-        return f"can't read N={n}'s owner: {err or f'exit {code}'}"
-    if owner == "none":
-        return f"N={n} isn't claimed any more: refresh the instances"
+    """Why N isn't the row's own now ("" when it is): its ``owner`` file must name the row's worktree (JSW-31; stack
+    contract 3: the file is ./stack's one record)."""
+    owner, problem = owner_of(conf, n)
+    if problem:
+        return f"can't read N={n}'s owner: {problem}"
+    if not owner:
+        return f"N={n} isn't held any more: refresh the instances"
     if os.path.realpath(owner) != os.path.realpath(instance.worktree_path):
-        return f"N={n} is claimed by {owner}, not by this worktree: nothing was done"
+        return f"N={n} is held by {owner}, not by this worktree: nothing was done"
     return ""
+
+
+def start_target(instance: Instance) -> list[str]:
+    """``./stack start``'s instance arguments for ``instance`` (stack contract 3): a playground's own N (``./stack
+    clone`` recorded it); any other worktree ``--instance auto`` with its kind, so ./stack takes the lowest free N of
+    the kind's range, or the one the worktree holds already."""
+    if instance.kind == "playground":
+        return ["--instance", str(instance.n)]
+    return ["--instance", "auto", "--kind", "job" if instance.kind == "job" else "issue"]
 
 
 def execute(op: InstanceOp) -> dict:
@@ -396,7 +430,7 @@ def execute(op: InstanceOp) -> dict:
         return make_playground(op) if instance.kind == "playground" else make(op)
     checkout = checkout_for(instance)
     conf = resources_conf(checkout, instance.project.repo_path)
-    n = str(instance.n)
+    target = ["--instance", str(instance.n)]
     home = instance.home
     if action != "start" and (reason := claim_refusal(instance, checkout, conf, instance.n)):
         raise OpError(reason)
@@ -408,21 +442,27 @@ def execute(op: InstanceOp) -> dict:
             shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
             raise OpError(f"the stack's files differ from the worktree's commit ({shown}): only committed scripts run; "
                           f"commit them, or discard with git -C {checkout} restore --staged --worktree -- stack stack.d")
-        key = claim_key(instance)
-        code, values, err = instance_sh(checkout, "assign", key, "--checkout", instance.worktree_path, "--conf", conf)
-        if code != 0 or not values.get("instance", "").isdigit():
-            said = err or " ".join(f"{k}={v}" for k, v in values.items()) or f"exit {code}"
-            raise OpError(f"instance.sh assign refused {key}: {said}")
-        n, home = values["instance"], values.get("home", home)
-    fd, log_path = open_log(home, action)
+        target = start_target(instance)
+        # The N the worktree holds now, if any (./stack's record): its home holds the log; a first start's N is
+        # ./stack's to take, so its log goes in the app's data dir.
+        held = held_by(conf, instance.worktree_path)
+        home = home_of(conf, held[0]) if len(held) == 1 else ""
+    if home:
+        fd, log_path = open_log(home, action)
+    else:
+        label = instance.issue_key or f"instance-{instance.pk}"
+        fd, log_path = _new_log(Path(settings.JSW_DATA_ROOT) / "instance-ops",
+                                f"{instance.project.slug}-{label}-{action}")
 
     with os.fdopen(fd, "wb") as log:
         result = run_in_group(
-            [str(Path(checkout) / "stack"), action, "--instance", n],
+            [str(Path(checkout) / "stack"), action, *target],
             timeout_s=TIMEOUT_S[action], heartbeat=_heartbeat(op), heartbeat_s=HEARTBEAT_S,
             cwd=checkout, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
         )
     output = read_tail(log_path)  # the URLs are read before scrubbing: they are what the stack shows
+    if action == "start" and not home and (taken := parse_start_instance(output)) is not None:
+        home = home_of(conf, taken)
     scrub_log(log_path, home)
     fields = {"log_path": str(log_path), "exit_code": result.exit_code, "failed_step": failed_step(output)}
     if result.timed_out:
@@ -430,14 +470,13 @@ def execute(op: InstanceOp) -> dict:
     if result.stopped:
         raise OpError(f"./stack {action} stopped: the op ended elsewhere", **fields)
     if result.exit_code != 0:
-        why = {3: " (a service still runs)", 2: " (refused: a bad --instance or environment)"}.get(result.exit_code, "")
+        why = {3: " (a service still runs, or N is another checkout's)",
+               2: " (refused: a full range, a bad --instance or environment)"}.get(result.exit_code, "")
         step = f" at “{fields['failed_step']}”" if fields["failed_step"] else ""
-        raise OpError(f"./stack {action} exited {result.exit_code}{why}{step}", **fields)
-    if action == "teardown":
-        code, values, _ = instance_sh(checkout, "owner", n, "--conf", conf)
-        owner = values.get("owner", "none")
-        if code == 0 and owner != "none" and os.path.realpath(owner) == os.path.realpath(instance.worktree_path):
-            instance_sh(checkout, "release", n, "--conf", conf)
+        said = ([line[len("refused: "):].strip() for line in output.splitlines() if line.startswith("refused: ")]
+                or [""])[-1]
+        raise OpError(f"./stack {action} exited {result.exit_code}{why}{step}{': ' + said[:300] if said else ''}",
+                      **fields)
     return {**fields, "urls": parse_urls(output) if action == "start" else {}}
 
 
@@ -445,9 +484,9 @@ def _heartbeat(op: InstanceOp):
     return liveness.beat(InstanceOp, op.pk)
 
 
-def claim_key(instance: Instance) -> str:
-    """What ``instance.sh assign`` hashes for the preferred N: the issue's key, a job environment's ``job-<id>``, or a
-    playground's ``playground-<name>`` (as ``repos.sh playground`` assigned it, JSW-122)."""
+def op_label(instance: Instance) -> str:
+    """A log's name for ``instance``: the issue's key, a job environment's ``job-<id>``, a playground's
+    ``playground-<name>``."""
     if instance.issue_key:
         return instance.issue_key
     if instance.kind == "playground":
@@ -533,21 +572,22 @@ def make(op: InstanceOp) -> dict:
             return fields
         if not has_stack(wt):
             raise OpError(f"{wt} has no ./stack: an instance needs one", **fields)
+        if not contract_stack(wt):
+            raise OpError(f"{wt}'s ./stack isn't under the stack contract 3: regenerate it with the stack plugin's "
+                          f"/stack:build", **fields)
         conf = resources_conf(wt, main)
-        key = claim_key(instance)
-        code, values, err = instance_sh(wt, "assign", key, "--checkout", wt, "--conf", conf)
-        say(f"$ instance.sh assign {key}: exit {code} {' '.join(f'{k}={v}' for k, v in values.items())} {err}\n")
-        if code != 0 or not values.get("instance", "").isdigit():
-            raise OpError(f"instance.sh assign refused {key}: {err or f'exit {code}'}", **fields)
-        n = values["instance"]
-        say(f"$ ./stack start --instance {n}\n")
+        # ./stack takes the job's N itself (stack contract 3): the lowest free one of JOB_RANGE, or the one it holds.
+        say("$ ./stack start --instance auto --kind job\n")
         result = run_in_group(
-            [str(Path(wt) / "stack"), "start", "--instance", n],
+            [str(Path(wt) / "stack"), "start", "--instance", "auto", "--kind", "job"],
             timeout_s=TIMEOUT_S["start"], heartbeat=beat, heartbeat_s=HEARTBEAT_S,
             cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
         )
     output = read_tail(log_path)
-    scrub_log(log_path, values.get("home", ""))
+    taken = parse_start_instance(output)
+    held = held_by(conf, wt)
+    n = taken if taken is not None else (held[0] if len(held) == 1 else None)
+    scrub_log(log_path, home_of(conf, n) if n is not None else "")
     fields.update(exit_code=result.exit_code, failed_step=failed_step(output))
     if result.timed_out or result.stopped or result.exit_code != 0:
         why = ("timed out" if result.timed_out else "stopped: the op ended elsewhere" if result.stopped
@@ -558,14 +598,14 @@ def make(op: InstanceOp) -> dict:
 
 
 def make_playground(op: InstanceOp) -> dict:
-    """A playground (JSW-122, ``core.playgrounds``): ``repos.sh playground <name>`` in the main checkout (the worktree,
-    ``playground/<name>`` in every repo, its instance claimed, the project's bootstrap run), the row's path then the
-    one it printed; then ``./stack start --instance N`` when it claimed one (idempotent: a bootstrap that started the
-    instance leaves it running), whose last line's URLs are the op's. A refusal (exit 1) made nothing; a make that
-    isn't ready (exit 3: the bootstrap failed) leaves its worktree, which Discard removes. One cut off (a timeout, an
-    exit the contract doesn't name) may have left a worktree before it could say where: the row takes it
+    """A playground (JSW-122, ``core.playgrounds``): ``repos.sh playground <name>`` in the main checkout (with a stack
+    under the contract 3: ``./stack clone``, which makes the worktree and ``playground/<name>`` in every repo and records
+    its instance, then ``./stack start --instance N``, JSW-133; a project with no stack: git, then its bootstrap), the
+    row's path then the one it printed, the start's URLs the op's. A refusal (exit 1) made nothing; a make that isn't
+    ready (exit 3: the start failed) leaves its worktree, which Discard removes, and Start tries again. One cut off (a
+    timeout, an exit the contract doesn't name) may have left a worktree before it could say where: the row takes it
     (``leftover_worktree``), so the sync reads it and a Discard removes it in full. Whatever the end, the log is
-    scrubbed with the claimed instance's home, the bootstrap's output in it."""
+    scrubbed with the instance's home, the start's output in it."""
     from .playgrounds import PLAYGROUND_TIMEOUT_S, leftover_worktree, name_of, parse_playground
     from .worker_proc import communicate
 
@@ -615,18 +655,11 @@ def make_playground(op: InstanceOp) -> dict:
             if code != 0 or not got["worktree"]:
                 said = (err.strip().splitlines() or [f"exit {code}"])[-1][:300]
                 raise OpError(f"repos.sh playground failed: {said}", **fields)
-            wt = got["worktree"]
-            if got["instance"] is None or not has_stack(wt):
+            # repos.sh playground started the instance itself (stack contract 3: ./stack clone, then ./stack start
+            # --instance N, JSW-133); its start's last line is its urls=.
+            if got["instance"] is None:
                 say("made: a worktree with no instance\n")
-                return {**fields, "urls": got["urls"]}
-            n = str(got["instance"])
-            home = claimed_home(wt, main)
-            say(f"$ ./stack start --instance {n}\n")
-            result = run_in_group(
-                [str(Path(wt) / "stack"), "start", "--instance", n],
-                timeout_s=TIMEOUT_S["start"], heartbeat=beat, heartbeat_s=HEARTBEAT_S,
-                cwd=wt, env=stack_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            )
+            return {**fields, "urls": got["urls"]}
     finally:
         # A failed make's log too (exit 3, a timeout): the bootstrap's output is in it, and the log endpoint serves it.
         if not home and os.path.isdir(instance.worktree_path):
@@ -636,20 +669,14 @@ def make_playground(op: InstanceOp) -> dict:
                 home = ""
         if home:
             scrub_log(log_path, home)
-    output = read_tail(log_path)
-    fields.update(exit_code=result.exit_code, failed_step=failed_step(output))
-    if result.timed_out or result.stopped or result.exit_code != 0:
-        why = ("timed out" if result.timed_out else "stopped: the op ended elsewhere" if result.stopped
-               else f"exited {result.exit_code}")
-        step = f" at “{fields['failed_step']}”" if fields["failed_step"] else ""
-        raise OpError(f"made, but ./stack start {why}{step} (Start tries again)", **fields)
-    return {**fields, "urls": parse_urls(output) or got["urls"]}
 
 
 def claimed_home(wt: str, main: str) -> str:
-    """The home of the instance ``wt`` claims (``instance.sh lookup``), "" when it claims none or can't be read."""
-    code, values, _ = instance_sh(wt, "lookup", "--checkout", wt, "--conf", resources_conf(wt, main))
-    return values.get("home", "") if code == 0 else ""
+    """The home of the one instance ``wt`` holds (its ``owner`` file names it: ./stack's record, stack contract 3), ""
+    when it holds none, several, or they can't be read."""
+    conf = resources_conf(wt, main)
+    held = held_by(conf, wt)
+    return home_of(conf, held[0]) if len(held) == 1 else ""
 
 
 def adopt_leftover(instance: Instance) -> bool:
@@ -694,7 +721,7 @@ def removable_home(home: str, n: int | None) -> str:
 
 
 def wipe(op: InstanceOp) -> dict:
-    """Check, tear down, release, then remove the worktree, its branch and the home (the module's table)."""
+    """Check, tear down (which frees N), then remove the worktree, its branch and the home (the module's table)."""
     instance = op.instance
     if instance.kind == "playground" and instance.worktree_path.startswith("pending:") and not adopt_leftover(instance):
         return wipe_unmade(op)
@@ -711,7 +738,7 @@ def wipe(op: InstanceOp) -> dict:
     home = instance.home
     secrets = secret_values(home) if home else []  # read before the teardown removes the env files
     beat = _heartbeat(op)
-    label = claim_key(instance) if instance.kind in ("job", "playground") else instance.issue_key or f"i{n}"
+    label = op_label(instance) if instance.kind in ("job", "playground") else instance.issue_key or f"i{n}"
     fd, log_path = _new_log(Path(settings.JSW_DATA_ROOT) / "instance-ops", f"{project.slug}-{label}-wipe")
     fields: dict = {"log_path": str(log_path)}
     left: list[str] = []
@@ -740,7 +767,7 @@ def wipe(op: InstanceOp) -> dict:
                 moved, error = left_repos(instance)
                 if error:
                     raise OpError(f"can't read which branch each repo is on, nothing was removed: {error}")
-            # A playground's Discard, when the project's stack follows the stack contract (2, item 410): its own
+            # A playground's Discard, when the project's stack follows the stack contract 3: its own
             # ./stack discard --confirm in the main checkout stops and tears its instance down, removes the worktree and
             # playground/<name> in every repo (the confirm is the asker's, given after the UI showed what goes). A
             # ./stack under an older contract has no discard: refused, nothing removed (the project regenerates its
@@ -757,7 +784,7 @@ def wipe(op: InstanceOp) -> dict:
                 result = run_in_group(
                     [str(Path(main) / "stack"), "discard", name, "--confirm"],
                     timeout_s=TIMEOUT_S["stop"] + TIMEOUT_S["teardown"], heartbeat=beat, heartbeat_s=HEARTBEAT_S,
-                    cwd=main, env={**stack_env(), "CF_WORKTREES_DIR": os.path.dirname(wt)}, stdin=subprocess.DEVNULL,
+                    cwd=main, env={**stack_env(), "STACK_WORKTREES_DIR": os.path.dirname(wt)}, stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT,
                 )
                 output = read_tail(log_path)
@@ -781,11 +808,16 @@ def wipe(op: InstanceOp) -> dict:
                     said = ("; ".join(unsafe_rows(out)) or err.strip()[:300]
                             or ("timed out" if code is None else f"exit {code}"))
                     raise OpError(f"repos.sh remove-check: not safe to remove the worktree, nothing was removed: {said}")
-                own = n  # the N this wipe tears down and releases: the worktree's claim only (JSW-31)
+                own = n  # the N this wipe tears down: the worktree's own only (JSW-31)
+                # An N the worktree holds that the row doesn't name (a read that predates it, several held): never
+                # removed under it. The owner files are ./stack's record; the row learns N at the next read.
+                if n is None and (holds := held_by(resources_conf(wt, main), wt)):
+                    raise OpError(f"the worktree holds N={', '.join(map(str, holds))}, which this row doesn't name: "
+                                  f"refresh the instances, then stop and tear it down; nothing was removed")
                 if n is not None and (reason := claim_refusal(instance, wt, resources_conf(wt, main), n)):
-                    if "isn't claimed" not in reason:  # another checkout's N: never torn down from here
+                    if "isn't held" not in reason:  # another checkout's N: never torn down from here
                         raise OpError(f"{reason} (wipe)")
-                    say(f"N={n} isn't claimed any more: no teardown or release\n")
+                    say(f"N={n} isn't held any more: no teardown\n")
                     own = None
                 if own is not None and has_stack(wt) and instance.kind in ("job", "playground"):
                     # A job's or a playground's instance may have started partly (a failed make, a service that died):
@@ -806,15 +838,6 @@ def wipe(op: InstanceOp) -> dict:
                         why = ("timed out" if result.timed_out else "stopped: the op ended elsewhere" if result.stopped
                                else f"exited {result.exit_code}" + (" (a service still runs)" if result.exit_code == 3 else ""))
                         raise OpError(f"./stack teardown {why}: nothing was removed")
-                if own is not None:
-                    conf = resources_conf(wt, main)
-                    code, values, _ = instance_sh(wt, "owner", str(own), "--conf", conf)
-                    owner = values.get("owner", "none")
-                    if code == 0 and owner != "none" and os.path.realpath(owner) == os.path.realpath(wt):
-                        code, _, err = instance_sh(wt, "release", str(own), "--conf", conf)
-                        say(f"$ instance.sh release {own}: exit {code} {err}\n")
-                        if code != 0:
-                            raise OpError(f"instance.sh release {own} failed: {err or f'exit {code}'}")
                 code, _, err = step(["git", "-C", main, "worktree", "remove", "--force", wt], main)
                 if code != 0:
                     raise OpError(f"git worktree remove failed: {err.strip()[:300] or f'exit {code}'}")
@@ -827,10 +850,8 @@ def wipe(op: InstanceOp) -> dict:
                 elif branch:
                     left.append(f"the branch {branch}: not the issue's own, kept")
             if home:
-                code, values, _ = instance_sh(main, "owner", str(n), "--conf", resources_conf(main, main)) \
-                    if n is not None else (0, {"owner": "none"}, "")
-                problem = removable_home(home, n) or (
-                    "" if values.get("owner", "none") == "none" else f"N={n} is claimed again by {values.get('owner')}")
+                owner, unread = owner_of(resources_conf(main, main), n) if n is not None else ("", "")
+                problem = removable_home(home, n) or unread or (f"N={n} is held again by {owner}" if owner else "")
                 if problem:
                     left.append(f"the home {home}: {problem}")
                 elif os.path.isdir(home):
@@ -855,7 +876,7 @@ def wipe_unmade(op: InstanceOp) -> dict:
     instance = op.instance
     main, branch = instance.project.repo_path, instance.branch
     fd, log_path = _new_log(Path(settings.JSW_DATA_ROOT) / "instance-ops",
-                            f"{instance.project.slug}-{claim_key(instance)}-wipe")
+                            f"{instance.project.slug}-{op_label(instance)}-wipe")
     with os.fdopen(fd, "wb") as log:
         log.write(f"{instance.worktree_path} was never made\n".encode())
         if instance.kind == "playground":

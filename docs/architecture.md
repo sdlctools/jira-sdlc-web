@@ -498,7 +498,7 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
   and landings stay linked to it. The sync leaves a row alone while its wipe is queued or running, and a start, stop
   or teardown ending on a kept row finishes the op only. They are observed facts, like a finished run, not a lifecycle: every
   action on one is refused on the server (start, stop, teardown, wipe, executor and reviewer runs, revisions, asks'
-  answers, Merge and its check), and nothing reads it again (no `./stack status`, `instance.sh` or git; no conflicts,
+  answers, Merge and its check), and nothing reads it again (no `./stack status` or git; no conflicts,
   stale claims, Resources or Active entry). The Instances tab folds them under "Wiped (n)" after the live rows, newest
   first: `GET instances/` sends them apart (`kept`) with their own fields only and the wipe's `left`, in a fixed
   number of queries however many there are, and a row's record (ops, runs, landing) is read when it is opened
@@ -573,7 +573,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   | -- | -- | -- |
   | `main` | the project's main checkout, **notes-only**: no run is ever passed a writing tool there | nothing to make |
   | `worktree` | a dedicated worktree, `<JSW_JOB_ENVS_ROOT>/<project>/job-<id>` (default `~/.local/share/jsw/job-envs`, outside any checkout: Claude Code reads a run's parent folders' `CLAUDE.md`), on a branch `job/<id>` cut from the base, its members at their recorded commits | made at the start; kept after the end until the user wipes it |
-  | `instance` | that worktree with its own instance of the stack (its own N, `instance.sh assign job-<id>`, `./stack start`) | the same; the instance is stopped at the end |
+  | `instance` | that worktree with its own instance of the stack (its own N: `./stack start --instance auto --kind job`, JSW-133) | the same; the instance is stopped at the end |
 
   A dedicated environment is an `Instance` of kind `job` (`Job.env`), so making it, stopping it and wiping it are
   instance ops (`make`, `stop`, `wipe`) with their liveness, logs and events; the instances sync never reads it (it
@@ -1003,8 +1003,8 @@ Designed in [onboarding.md](onboarding.md) (2026-11-24): slices 2–6.
 
 | Step | How | Gate |
 | -- | -- | -- |
-| Survey | the plugin skill `jst-survey` writes `.jst/STACK.md`: project type (repo layout + run pattern), components, resources in the main checkout / an issue worktree (instance N), a diagram | its PR to `development`, merged by you |
-| Stack | the plugin skill `jst-stack` writes `./stack` + `stack.d/` against contract v1 and the `.jst/bootstrap.sh` / `teardown.sh` wrappers; resources checked across projects (§7) | the trial runs every verb; its PR, merged by you |
+| Survey | the stack plugin's `/stack:survey` (JSW-132) writes `stack.d/STACK.md`: project type (repo layout + run pattern), the members, components, resources in the main checkout / another checkout (instance N), a diagram, on the local branch `stack/survey` | the app delivers the branch (`repos.sh deliver`): its PR to `development`, merged by you |
+| Stack | the stack plugin's `/stack:build` writes `./stack` + `stack.d/` against the stack contract on `stack/build`; resources checked across projects (§7) | the trial runs every verb, then the app delivers the branch: its PR, merged by you. A trial still failing is a failed run, its branch kept, undelivered |
 
 An already-onboarded project (`.jst/` present) lands on the checklist directly,
 like ControlFreak's "kept earlier init". `jst-install` stays as the CLI path for
@@ -1118,7 +1118,7 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
   the port field for field.
 2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck. *Slice 1 done*
    (§8: registration, team config, secrets, the checklist).
-3. **Onboarding slices 2–3, in the plugin**: the `jst-survey` and `jst-stack` skills,
+3. **Onboarding slices 2–3, in the plugin**: the survey and stack skills (since JSW-132 the stack plugin's),
    the trial, instance numbers (from the issue key until JSW-31; now the worktree's claim, [onboarding.md](onboarding.md) §5).
 4. **Runs** (onboarding slice 4): `run_turn`, live transcript, chat turns, cancel,
    `permit_mcp`; setup runs are the first user.
@@ -1154,16 +1154,17 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-24 | Statuscheck runs as a Dagster run launched by a sensor on queued rows, not inside the request |
 | 2026-11-24 | jst-install 2b and 3d are `SetupAction` runs the human confirms first; 3b's lookups answer in the request (two read-only GETs) |
 | 2026-11-24 | Onboarding slices 2–6 ([onboarding.md](onboarding.md)): survey and stack skills usable from a terminal first, the web runs the same skills headless; runs before instances |
-| 2026-11-24 | A project's stack document is `.jst/STACK.md`; `./stack` + `stack.d/` at its root, contract v1 unchanged (CF's marker) |
+| 2026-11-24 | A project's stack document is in `.jst/`; `./stack` + `stack.d/` at its root, contract v1 unchanged (CF's marker) |
 | 2026-11-24 | An instance's number comes from the issue key; the app checks and records it. The executor starts the issue's instance in step 1; teardown stays the human's |
 | 2026-11-24 | Setup outputs land as a branch + PR to `development` |
+| 2026-12-13 | JSW-132: the survey and the stack are the stack plugin's `/stack:survey` and `/stack:build` (jira-sdlc's skills removed); the document is `stack.d/STACK.md`; the skills never push, the app delivers their branch with jira-sdlc's credentials (`repos.sh deliver`); a trial still failing after a run's fix rounds is a failed run (`STACK WRITTEN, TRIAL FAILED: <step> <branch>`) |
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
 | 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-27 | Merged is what `repos.sh gate` last read (JSW-25): kept on the instance where the gate is read anyway, so an issue merged by hand on GitHub isn't offered Merge; an assigner run's issues are the ones Jira says it created during the run (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-27 | ~~An instance's app acts only on its own worktree (JSW-29, §7)~~ **Superseded by JSW-126**: marked by `JSW_INSTANCE` in its env file, never by `JSW_MAIN_CHECKOUT` or the bind address |
 | 2026-12-12 | An instance's app never writes to the real world (JSW-126, §7): one refusal for every outside write, the instance's own worktree and issue included (its path test let JSW-119's QA instance approve real heads); its Dagster defines only the syncs; the banner and every refusal name the station and link the main app, both from the main checkout's settings via `./stack`, never the copied database |
 | 2026-11-27 | An issue's work is found by its key (JSW-23): the issue view and Active read it with or without an instance; the project's Instances tab and review screen stay, until a later change retires them |
-| 2026-11-27 | An instance's number is the worktree's claim, never recomputed from the key (JSW-31, superseding 2026-11-24's): `instance.sh assign` picks it (the key's hash when free), every row, op and hook reads it with `lookup`; the `shares_n` conflict is gone |
+| 2026-11-27 | An instance's number is the worktree's claim, never recomputed from the key (JSW-31, superseding 2026-11-24's): the plugin's instance helper picked it (the key's hash when free), every row, op and hook read it back; the `shares_n` conflict is gone. *Since JSW-133 `./stack` takes it itself (`--instance auto`, the lowest free N of the kind's range) and the owner file is the record* |
 | 2026-11-28 | A merge conflict pauses the issue (JSW-32): the pause is `repos.sh gate`'s `phase=conflict`, never the app's reading of `repos.sh conflicts`' rows; every path to a review, a landing or a Merge refuses while it reads so, executor runs excepted; pairwise conflicts are warnings (gate deleted in JSW-93: the machine's answer since) |
 | 2026-11-28 | Out of the pause (JSW-33): the agent (the executor's resolve mode) or a hand resolution, then always the resolution review before anything resumes; grants (a project default, overridden per issue either way) answer the pause's question, sensitive paths always ask; a landing that meets a conflict pauses rather than fails, and resumes as a new landing; an approval covers only the branch tips its run ended on |
 | 2026-11-28 | Resolve it myself (JSW-34): a three-way merge screen in the app, which merges, commits and pushes in the worktree with the plugin's `sync` and `push`; the pause lifts only when the gate stops reading `conflict`, then the resolution review runs; a screen session holds the worktree until it is saved or abandoned; the editor waits for the user's approval of a dependency (gate deleted in JSW-93: the machine's answer since) |

@@ -576,7 +576,7 @@ describe("the issue view", () => {
     await userEvent.click(within(stack).getByRole("combobox", { name: "Instance" }));
     await userEvent.click(await screen.findByRole("option", { name: /\/w\/old-JSW-20/ }));
     expect(workspace.getIssueWork).toHaveBeenLastCalledWith("JSW-20", 2);
-    expect(await within(stack).findByTestId("issue-stack-instance-explain")).toHaveTextContent("claimed by a worktree that is gone");
+    expect(await within(stack).findByTestId("issue-stack-instance-explain")).toHaveTextContent("held by a worktree that is gone");
   });
 
   it("keeps a converted playground's chat on its Stack tab, read only (JSW-124)", async () => {

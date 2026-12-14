@@ -1,13 +1,13 @@
 """The host resources every project's instances claim, side by side (docs/onboarding.md §5, §6.2; slice 5c, JSW-8).
 
-Every project's ``stack.d/resources.conf`` (stack contract 2) names its instances' ports and
+Every project's ``stack.d/resources.conf`` (stack contract 3) names its instances' ports and
 names: ``NAME_PREFIX``, the instance ranges (``ISSUE_RANGE``, ``PLAYGROUND_RANGE``, ``JOB_RANGE``, ``TRIAL_RANGE``), the port block (``PORT_BASE``, ``PORT_COUNT``,
 ``PORTS_PER_INSTANCE``) and an optional ``SUBNET``. All projects' instances run on this one
 machine, so no two may overlap. Whether they do is the plugin's to say, not the app's:
 
-    stack-resources.sh check <the project's resources.conf>
+    stack-resources.sh check <the project's resources.conf>      (the stack plugin's, JSW-133)
 
-with ``JST_STACK_CONFS`` set to every other registered project's ``resources.conf``, plus
+with ``STACK_CONFS`` set to every other registered project's ``resources.conf``, plus
 ``JSW_STACK_CONFS_EXTRA`` (stacks on this machine the registry doesn't hold, e.g. ControlFreak's).
 It compares the name prefix, the port block and the subnet against those, the host's listening
 ports and its Docker networks, and prints statuscheck's table (``check | status | detail``); exit
@@ -15,7 +15,7 @@ ports and its Docker networks, and prints statuscheck's table (``check | status 
 
 The values are also read here (the contract's grammar: ``KEY=value`` lines and comments), only to
 show them: the block, the subnet, and each claimed N's ports (``PORT_BASE + (N - 1) *
-PORTS_PER_INSTANCE``, the contract's formula, as ``_stack.sh``'s ``stack_ports``).
+PORTS_PER_INSTANCE``, the contract's formula, as the stack plugin's ``_stack.sh`` ``stack_ports``).
 
 ``sync_project_resources`` runs with the instance sync (every 15 minutes, and on a staff
 refresh) and keeps the result on ``Project.resources``; a page request only reads it.
@@ -98,7 +98,7 @@ RANGE_KINDS = ("ISSUE", "PLAYGROUND", "JOB", "TRIAL")
 
 
 def instance_ranges(values: dict) -> dict:
-    """The stack contract 2's instance ranges (item 410), ``{"issue": [first, last], …}``, the well-formed ones only:
+    """The stack contract's instance ranges (3), ``{"issue": [first, last], …}``, the well-formed ones only:
     whether they are aligned and disjoint is the plugin's check (``stack-resources.sh check``, its keys row)."""
     found = {}
     for kind in RANGE_KINDS:
@@ -119,12 +119,12 @@ def instance_ports(values: dict, n: int) -> list[int] | None:
 def run_check(path: str, others: list[str], cwd: str) -> dict:
     """``stack-resources.sh check <path>`` against ``others``: ``{exit_code, rows}`` or ``{exit_code, error}``.
 
-    The plugin's contract: ``contract: stack-resources`` in stack-resources.sh, its cases in
+    The plugin's contract: ``contract: stack-resources`` in the stack plugin's stack-resources.sh, its cases in
     ``skills/_shared/contracts/stack-resources.txt`` (``core/tests/test_contracts.py``).
     """
-    script = Path(settings.JSW_INSTANCE_SH).parent / "stack-resources.sh"
+    script = settings.JSW_STACK_RESOURCES_SH
     env_others = ":".join(o for o in others if os.path.realpath(o) != os.path.realpath(path))
-    code, out, err = _run(["env", f"JST_STACK_CONFS={env_others}", "bash", str(script), "check", path], cwd,
+    code, out, err = _run(["env", f"STACK_CONFS={env_others}", "bash", str(script), "check", path], cwd,
                           CHECK_TIMEOUT_S)
     rows = []
     for line in out.splitlines():

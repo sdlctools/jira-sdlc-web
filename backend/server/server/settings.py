@@ -150,6 +150,9 @@ JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
     "JSW_PLUGIN_ROOT",
     str(_WORKSPACE_PLUGIN) if _WORKSPACE_PLUGIN.is_dir() else "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
 JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
+# The stack plugin (JSW-132), beside jira-sdlc in the marketplace: the Stack tab's runs load it (/stack:survey,
+# /stack:build). Default: the sibling of JSW_PLUGIN_ROOT (`plugins/stack`).
+JSW_STACK_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get("JSW_STACK_PLUGIN_ROOT", str(JSW_PLUGIN_ROOT.parent / "stack"))))
 # The Claude Code CLI setup runs launch (core/setup_runs.py), headless: `claude -p`.
 JSW_CLAUDE_BIN = os.environ.get("JSW_CLAUDE_BIN", "claude")
 # Onboarding slice 4b: a setup run's permit server (core/permit_mcp.py) files the run's questions and
@@ -183,9 +186,10 @@ JSW_REVIEW_ROLE = os.environ.get("JSW_REVIEW_ROLE", "assigner")
 # installed copy under ~/.claude/plugins/cache/ (it lags the checkout).
 JSW_STATUSCHECK_SH = Path(os.environ.get(
     "JSW_STATUSCHECK_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/statuscheck.sh")))
-# A project's instances (core/instances.py, onboarding slice 5): N for an issue key, its owner.
-JSW_INSTANCE_SH = Path(os.environ.get(
-    "JSW_INSTANCE_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/instance.sh")))
+# A project's resources check (core/resources.py, slice 5c): the stack plugin's stack-resources.sh (JSW-133: jira-sdlc's
+# copy went with its instance helper; a project's instances are its ./stack's own, core/instances.py).
+JSW_STACK_RESOURCES_SH = Path(os.environ.get(
+    "JSW_STACK_RESOURCES_SH", str(JSW_STACK_PLUGIN_ROOT / "skills/_shared/scripts/stack-resources.sh")))
 # A wipe's gate (core/instance_ops.py, JSW-14): repos.sh remove-check, in the worktree.
 JSW_REPOS_SH = Path(os.environ.get(
     "JSW_REPOS_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/repos.sh")))

@@ -62,14 +62,17 @@ def world(monkeypatch):
     """What a run's record is read from (JSW-128), a test's to set: ``keys``, the issues an assigner run's account
     created in Jira in its window (a list, or a function of the run), and ``prs``, an executor's or a reviewer's PRs on
     GitHub (``[{url, slug, number}]``, or a function of the run). None by default: no test reaches Jira or GitHub. The
-    real reads are ``core.setup_runs.world_keys`` and ``world_prs``, tested on their own with this undone."""
+    real reads are ``core.setup_runs.world_keys`` and ``world_prs``, tested on their own with this undone. A Stack tab
+    step's delivery (JSW-132, ``core.setup_runs.deliver``: git pushes and ``gh``) delivers nothing: ``delivery``,
+    ``(prs, pr_url, error)``; test_setup_runs.py puts the real one back, over a faked ``repos.sh``."""
     from types import SimpleNamespace
 
-    state = SimpleNamespace(keys=[], prs=[])
+    state = SimpleNamespace(keys=[], prs=[], delivery=([], "", ""))
 
     def read(value, run):
         return list(value(run) if callable(value) else value)
 
     monkeypatch.setattr("core.setup_runs.world_keys", lambda run: read(state.keys, run))
     monkeypatch.setattr("core.setup_runs.world_prs", lambda run: [dict(p) for p in read(state.prs, run)])
+    monkeypatch.setattr("core.setup_runs.deliver", lambda run, branch, outcome, report: state.delivery)
     return state

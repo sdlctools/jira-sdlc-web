@@ -27,7 +27,7 @@ const RUNS: RowTarget = { section: "stack", anchor: "setup-runs-block" };
  * **Where a statuscheck row is fixed in the app**, by its name (`member_repo[x]` as `member_repo`). The team config
  * form writes `.jst/jira-sdlc-tools.env` (the key, the statuses, the branches, the members) and pushes the base
  * branch; the secrets form writes the local file (the PAT, the role credentials, the site, the worktrees folder) or
- * picks the credentials' profile; the stack's runs write `.jst/STACK.md`, `./stack` and its hook. A row no form here
+ * picks the credentials' profile; the stack's runs write `stack.d/STACK.md` and `./stack` (the stack plugin's, JSW-132). A row no form here
  * fixes (the platform, the repository itself, the rows about running an issue, each role's healthcheck) is absent: it
  * has no link and counts only on the checklist.
  */

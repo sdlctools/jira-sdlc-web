@@ -145,7 +145,7 @@ describe("the Instances tab", () => {
     expect(one).toHaveTextContent("47");
     expect(within(one).getByTestId("instance-CTA-1-state")).toHaveTextContent("Running");
     expect(screen.getByTestId("instance-CTA-271-state")).toHaveTextContent("No stack");
-    // A worktree with no claim has no N (JSW-31): never the key's hash, which another issue can share.
+    // A worktree holding no N has none shown (JSW-31, JSW-133): never the key's hash, which another issue can share.
     expect(screen.getByTestId("instance-CTA-9")).toHaveTextContent("No instance yet");
 
     await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
@@ -157,7 +157,7 @@ describe("the Instances tab", () => {
     expect(await screen.findByTestId("instance-CTA-271-explain")).toHaveTextContent("its branch predates the project's stack");
 
     await userEvent.click(screen.getByTestId("instance-CTA-9-summary"));
-    expect(await screen.findByTestId("instance-CTA-9-explain")).toHaveTextContent("This worktree has no instance yet. Start gives it a free N");
+    expect(await screen.findByTestId("instance-CTA-9-explain")).toHaveTextContent("This worktree has no instance yet. Start has ./stack give it the lowest free N");
     await expectNoAxeViolations(tab);
   });
 

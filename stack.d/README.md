@@ -1,17 +1,96 @@
-# stack.d: jira-sdlc-web's stack
+# This app's stack
 
-`../stack` runs the app in the main checkout or as instance N (stack contract 2). This folder
-holds what it reads:
+Pattern: `spa-api` plus a Dagster worker and a Postgres per instance (`compose-services`' part), for jira-sdlc-web
+cloned alone or as the jira-sdlc workspace's member. Written for stack contract 3 by JSW-133 on 2026-12-13 from
+`stack.d/STACK.md` at `cb96564`, by hand after `/stack:build`'s writing guide and the stack plugin's example (its
+`lib.sh` numbering and `main.sh`); the decisions are the jira-sdlc workspace survey's (2026-11-24). The human's
+answers there: an instance's database is a copy of main's, each instance gets its own venv, and the trial was run.
+
+`../stack` runs the app in the main checkout or as instance N (stack contract 3, the stack plugin's
+`skills/_shared/contract.md`), and hands out its own instance numbers: `--instance auto --kind issue|job` takes the
+lowest free N of the kind's range in a checkout that holds none, records it in N's home's `owner` file, and `teardown`
+frees it. The main checkout runs no instance: `--instance` there is refused, except `stop` and `teardown` of an
+orphan's N (its checkout gone), never another existing checkout's.
 
 | File | What it holds |
 | -- | -- |
-| `resources.conf` | the host resources: the name prefix, the main checkout's ports, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the plugin's `instance.sh` and `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root `stack.d/resources.conf` is a copy: change both together |
-| `lib.sh` | the helpers (named steps, `read_conf`, services by PID file, ports, HTTP waits) |
+| `../stack` | the verbs, each a list of named steps (`status`, `start`, `stop [--infra]`, `teardown`, `bootstrap`, `restart [--force]`, `logs`), the first step of `bootstrap` and `start` "Check the host"; `update`'s hooks; `restart dagster` (and `restart all`) is refused (exit 3 busy, 4 unknown) while `pipeline/busy.py` reads work a restart would kill, `--force` restarting anyway |
+| `resources.conf` | the host resources: the name prefix, the main checkout's ports, `SHARED_PORTS`, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the stack plugin's `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root `stack.d/resources.conf` is a copy: change both together |
+| `STACK.md` | the survey's document for this repository on its own: its decisions and its `Members: none` line (read by `clone`, `discard`, `update` and the trial) |
+| `lib.sh` | the helpers (named steps, `read_conf`, the ranges, `--instance auto`'s numbers, the members, services by PID file, ports, HTTP waits) |
+| `main.sh` | the main checkout's `clone`, `discard` and `update`: the stack plugin's, copied unchanged; `../stack` supplies `update`'s hooks. `clone`, `discard` and `update` check the ranges first, as every instance verb does |
 | `compose.instance.yml` | an instance's Postgres |
+| `../ops/docker-compose.yml` | the main checkout's Postgres |
+
+## Services
+
+| Service | Runs | Main checkout | Instance N | Ready when |
+| -- | -- | -- | -- | -- |
+| postgres | `postgres:17` in Docker | `jsw-postgres`, 127.0.0.1:53190 | `jsw-i<N>-postgres`, 10.231.N.20:5432 on `jsw-net-i<N>`, no host port | compose healthcheck `pg_isready` |
+| api | `venv/bin/python manage.py runserver 127.0.0.1:<port>` | 127.0.0.1:8590 | `i<N>.localhost:<23000 + 3(N-1)>` | `GET /status/health/` → 200 |
+| dagster | `venv/bin/dagster dev -m pipeline.definitions -h 127.0.0.1 -p <port>` | 127.0.0.1:8690 | `i<N>.localhost:<api + 1>` | `GET /server_info` answers |
+| frontend | `yarn dev` (Vite, `JSW_BIND_HOST`, `JSW_FRONTEND_PORT`, `JSW_API_ORIGIN`) | 127.0.0.1:8790 | `i<N>.localhost:<api + 2>` | `GET /` → 200 |
+
+## What an instance shares and what it gets
+
+| Asset | Shared or isolated | Why | How |
+| -- | -- | -- | -- |
+| ports, name | isolated | two processes can't bind one address and port, and cookies are scoped by host, not port | three loopback ports per instance from the `PORT_BASE` block (`PORTS_PER_INSTANCE=3`), named `i<N>.localhost` (below, *Where an instance serves*) |
+| `jsw` database | isolated, a copy | real data at once; a branch's migration must not reach main | first start only: `pg_dump` of main's `jsw` restored in one transaction, its queued and running work marked failed, then `migrate`. Kept until `teardown` |
+| `jsw_dagster` database | isolated, empty | main's run history and queued runs must not run again | created in the instance's Postgres |
+| venv | isolated | a requirements change stays in its branch | `uv venv --python 3.14` + `uv pip install -r backend/requirements.txt -r pipeline/requirements.txt` into the checkout's `venv/`; a stamp holds the requirements' hash, so a changed file reinstalls |
+| `frontend/node_modules` | isolated, copied | per checkout | `cp -a` from the main checkout when missing; a lockfile change needs `yarn install` in the checkout |
+| transcript copies (`data/conversations`) | hard links | the copied rows' `copy_path`s point there; the syncs replace a file by unlink + link, never writing through one | `cp -al` from main's into a temporary name, then `mv`. `data/backups` isn't copied |
+| env file, PID files, logs, Dagster home | isolated | per-instance secrets and state | N's home: `STACK_INSTANCE_HOME`, else `~/.local/state/jsw/i<N>` |
+| registered projects (checkouts, Jira, GitHub), `~/.claude/projects`, the Muse store | shared | there is one of each | read by the syncs; written only by a Setup action a tester confirms |
+
+## Seed data
+
+A copy of the main database (real data, confirmed by the human in the workspace's survey), with queued and running
+work marked failed. `jsw_dagster` starts empty.
+
+## Ignored files the app needs
+
+| Path (in the main checkout) | Secret? | How the instance gets it | Per-instance keys rewritten |
+| -- | -- | -- | -- |
+| `backend/.env.local` | yes | not copied: the instance writes its own `$H/env` (`0600`) with generated secrets; only `JSW_UI_CHECK_USER`/`JSW_UI_CHECK_PASSWORD` are read from it, through the environment | all of them (Postgres host and password, `DJANGO_SECRET_KEY`, hosts, origins, URLs, Dagster home: below, *The env file's addresses*) |
+| `frontend/node_modules` | no | copied | none |
+| `data/conversations` | no (transcripts) | hard-linked | none |
+
+## Shared services that must already run
+
+The main checkout's Postgres (`jsw-postgres`, 127.0.0.1:53190), at an instance's first start only (the copy's source):
+checked in the step "Copy the main database", started with `./stack start` in the main checkout. After that an
+instance needs nothing from main. Its port is `SHARED_PORTS` in `resources.conf`, which the trial checks before it
+starts anything.
+
+## Host prerequisites
+
+Each row is a check in the step "Check the host" (`bootstrap` and `start`; in the jira-sdlc workspace the root
+`./stack` hands those verbs here, so this is its check too).
+
+| What | Check |
+| -- | -- |
+| git | `git --version` |
+| Docker Engine, usable without sudo | `docker info --format '{{.ServerVersion}}'` |
+| Docker Compose v2 | `docker compose version` |
+| curl | `curl --version` |
+| ss (iproute2) | `ss -V` |
+| setsid (util-linux) | `command -v setsid` |
+| uv (instance) | `$JSW_UV`, else `~/.local/bin/uv --version` |
+| Python 3.14 through uv (instance) | `uv python find 3.14` |
+| Node + Yarn through fnm (instance) | `$JSW_NODE_BIN`, else `~/.local/share/fnm/aliases/default/bin/{node,yarn}` exist |
+| The main checkout's `frontend/node_modules` (instance) | the directory exists |
+
+## Trial notes
+
+The trial copies main's `jsw` database (about 20 MB), so main's Postgres must be running (`SHARED_PORTS`). While an
+instance runs, its Dagster schedules are on: a trial or instance that lives past a quarter hour syncs the registered
+projects too (Jira GETs, git and transcript reads).
 
 ## Where an instance serves (JSW-30)
 
-| | Main checkout | Instance N |
+|  | Main checkout | Instance N |
 | -- | -- | -- |
 | name in its URLs | `127.0.0.1` | `i<N>.localhost` |
 | bind address | `127.0.0.1` | `127.0.0.1` |
@@ -23,7 +102,7 @@ holds what it reads:
 With `PORT_BASE=23000` and `PORTS_PER_INSTANCE=3`, instance 193 is
 `http://i193.localhost:23578` (web app), `:23576` (API) and `:23577` (Dagster). Its highest
 instance, 239 (the trial's range ends there), uses up to 23716 of the 1000-port block. The formula is
-the stack contract's (the plugin's `_stack.sh` `stack_ports`), so every caller computes the same
+the stack contract's (the stack plugin's `_stack.sh` `stack_ports`), so every caller computes the same
 ports from N, and the Resources page shows each instance's ports.
 
 The services bind loopback only. Browsers resolve every `*.localhost` name to loopback by

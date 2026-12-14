@@ -56,7 +56,7 @@ p = json.loads(rpc(4, "tools/call", {"name": "permit", "arguments": {
 proc.stdin.close(); proc.wait()
 open(os.environ["FAKE_OUT"], "w").write(json.dumps({"mode": mode, "tools": [t["name"] for t in tools], "q": q, "p": p,
                                                    "allowed": argv[argv.index("--permission-prompt-tool") + 1]}))
-say({"type": "result", "subtype": "success", "is_error": False, "result": "STACK DOC WRITTEN https://github.com/o/r/pull/9",
+say({"type": "result", "subtype": "success", "is_error": False, "result": "SURVEY NOT WRITTEN: a fake run",
      "total_cost_usd": 0.1, "num_turns": 3})
 '''
 

@@ -91,7 +91,7 @@ the `run.context_high` it was sent), `station` (this station's name) and `prs` (
 
 ### Runs: the plugin's skills, run headless
 
-A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a Setup tab step's (`jst-survey`, `jst-stack`) is
+A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a Setup tab step's (the stack plugin's `/stack:survey`, `/stack:build`, JSW-132) is
 `setup_run.*`, with the same payloads. The subject is the `Run`.
 
 | type | subject | payload |
