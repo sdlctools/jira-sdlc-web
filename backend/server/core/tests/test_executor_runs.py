@@ -59,7 +59,7 @@ def test_the_executor_runs_in_the_issues_worktree_and_reads_back_what_it_did(
 
 
 RUN_258_REPORT = ("JSW-60: the run report\n"
-                  "PRs: https://github.com/sdlctools/jira-sdlc-tools/pull/319 (merges first), "
+                  "PRs: https://github.com/sdlctools/plugins/pull/319 (merges first), "
                   "https://github.com/sdlctools/jira-sdlc-web/pull/66\n"
                   "Status: In Review\n"
                   "QA: none, because nothing a browser shows changed\n"
@@ -79,12 +79,12 @@ def test_a_notice_after_the_report_keeps_the_report_its_prs_and_its_qa_line(
     monkeypatch.setenv("FAKE_RESULT", RUN_258_REPORT)
     monkeypatch.setenv("FAKE_NOTICE", RUN_258_REPLY)
     world.prs = [{"url": f"https://github.com/{slug}/pull/{n}", "slug": slug, "number": n}
-                 for slug, n in (("sdlctools/jira-sdlc-tools", 319), ("sdlctools/jira-sdlc-web", 66))]
+                 for slug, n in (("sdlctools/plugins", 319), ("sdlctools/jira-sdlc-web", 66))]
     run = queue_executor(instance, by="s")
     assert run_setup(run.pk)["status"] == "done"
     run.refresh_from_db()
     assert run.report.endswith(RUN_258_REPORT) and RUN_258_REPLY not in run.report
-    assert [(pr["slug"], pr["number"]) for pr in run.prs] == [("sdlctools/jira-sdlc-tools", 319),
+    assert [(pr["slug"], pr["number"]) for pr in run.prs] == [("sdlctools/plugins", 319),
                                                               ("sdlctools/jira-sdlc-web", 66)]
     assert run.pr_url == "https://github.com/sdlctools/jira-sdlc-web/pull/66"
     assert run.qa["state"] == "none"  # its QA line, read by qa.executor_ended from the report

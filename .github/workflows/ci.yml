@@ -33,7 +33,7 @@ env:
   YARN_VERSION: "1.22.22"  # Yarn classic, as yarn.lock (v1) was written with
   RUFF_VERSION: "0.15.22"  # a CI-only tool, in neither requirements file: the dev machine's ruff
   # The jira-sdlc plugin whose scripts the backend tests run (JSW_PLUGIN_ROOT), and whose contract files
-  # (skills/_shared/contracts/, JSW-60) core/tests/test_contracts.py parses: sdlctools/jira-sdlc-tools at the
+  # (skills/_shared/contracts/, JSW-60) core/tests/test_contracts.py parses: sdlctools/plugins at the
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
@@ -70,7 +70,7 @@ jobs:
         run: |
           plugin="$RUNNER_TEMP/jira-sdlc-plugin"
           git init -q "$plugin"
-          git -C "$plugin" fetch -q --depth 1 https://github.com/sdlctools/jira-sdlc-tools.git "$JSW_PLUGIN_REF"
+          git -C "$plugin" fetch -q --depth 1 https://github.com/sdlctools/plugins.git "$JSW_PLUGIN_REF"
           git -C "$plugin" checkout -q FETCH_HEAD
           echo "JSW_PLUGIN_ROOT=$plugin/plugins/jira-sdlc" >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
