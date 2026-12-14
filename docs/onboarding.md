@@ -199,7 +199,10 @@ writes:
   ports, docker networks and the ephemeral range.
 - `stack.d/README.md`: what the stack does and why (CF's `spec.md`).
 - No `.jst/bootstrap.sh` / `.jst/teardown.sh`: a stack project has no hooks (JSW-133); the executor, the reviewer's
-  cleanup, the QA skill and the app run `./stack` themselves (§4.4).
+  cleanup, the QA skill and the app run `./stack` themselves (§4.4). jira-sdlc removes them (JSW-137): delivering the
+  build (`repos.sh deliver`, at the run's end) commits the removal of whichever of them (and their `.ps1` twins) the
+  branch tracks, when its `./stack` is under contract 3, so the build's PR carries it. The stack plugin never touches
+  them, and the survey never asks about them (no card, no Open question).
 - The contract's environment (`STACK_INSTANCE_HOME`, `STACK_MAIN_CHECKOUT`, `STACK_WORKTREES_DIR`) is optional and has
   defaults (`~/.local/state/<prefix>/i<N>`, the main worktree, `<main checkout>-worktrees`). jira-sdlc sets only
   `STACK_WORKTREES_DIR`, for `clone`.

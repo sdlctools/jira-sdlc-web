@@ -205,7 +205,9 @@ DELIVER = {"delivered": (0, ["https://github.com/dl/app/pull/21", "https://githu
            "replaced": (0, ["https://github.com/dl/app/pull/22", "https://github.com/dl/parent/pull/22"]),
            "diverged-no-pr": (1, []), "no-branch": (1, []), "nothing": (1, []),
            "unknown": (4, ["https://github.com/dl/app/pull/22"]),
-           "single": (0, ["https://github.com/acme/solo/pull/22"])}
+           "single": (0, ["https://github.com/acme/solo/pull/22"]),
+           # a contract-3 stack/build: the .jst hooks' removal committed first, a removed= line parse_deliver skips (JSW-137)
+           "hooks": (0, ["https://github.com/dlhk/parent/pull/60"])}
 TO_ISSUE = {"pushed": (0, {"branch": "feature/XX-1-x", "renamed": "app server .", "pushed": "app server ."}),
             "dirty": (1, {}), "exists": (1, {})}
 # The assigner's playground mode (JSW-121, story JSW-119): its note's first line, and the marker its run ends on, read by
