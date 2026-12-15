@@ -414,8 +414,8 @@ def test_user_commands_are_the_users():
 
 
 def test_machine_rules_are_not_read_yet():
-    """The story machine's declarations (JSW-103; refresh's, JSW-89): nothing outside the plugin reads them yet. Settle still runs its own
-    copies (backlog item 192 points it here) and the app's machine (JSW-92) will read them; until then this only holds
+    """The story machine's declarations (JSW-103; refresh's, JSW-89): nothing outside the plugin reads them yet. The app's machine (JSW-92)
+    will read them, and so will a machine editor adopted for the platform; until then this only holds
     the file's shape: each facts case a list of ``<name>\t<what it means>``, the facts' names the rules' vocabulary."""
     header, found = load("machine-rules")
     assert header["parser"][0].startswith("none")  # nothing here may start parsing it unnoticed
