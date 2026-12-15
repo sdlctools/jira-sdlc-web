@@ -12,9 +12,10 @@
 | ``GET projects/<slug>/setup/jira-projects/`` | staff | the Jira projects the read credential sees (jst-install 3b) |
 | ``GET projects/<slug>/setup/jira-statuses/?key=K`` | staff | that project's statuses and issue types |
 | ``GET/POST projects/<slug>/setup/actions/`` ``{kind}`` | anyone / staff | the latest of each action; queue one (2b, 3d) |
-| ``GET/POST projects/<slug>/setup/runs/`` ``{kind, note?, profile?}`` | anyone / staff | the latest survey and stack runs and the history; queue one (onboarding.md §6.1) |
+| ``GET/POST projects/<slug>/setup/runs/`` ``{kind, note?, profile?}`` | anyone / staff | the latest survey, stack and release runs and the history; queue one (onboarding.md §6.1) |
 | ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, the next offset, the run and its asks |
 | ``GET projects/<slug>/setup/document/`` | anyone | the survey's ``stack.d/STACK.md`` as its branch or PR has it, and where it was read (slice 4c, JSW-132) |
+| ``GET projects/<slug>/setup/releases/`` | anyone | its releases, read-only (JSW-143, ``core.releases``): each repo's latest ``vX.Y.Z``, a workspace's pinned member versions, the GitHub pages |
 | ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note}`` | staff | ask for changes: a run that resumes this one's session (slice 4c) |
 | ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}`` (an agent recording the user's own answer adds ``relayed: true``, JSW-55); decide a permission ``{allow, note?, scope?, rule?}`` (slice 4b; ``scope`` ``run`` / ``project``, JSW-38: never an agent's) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
@@ -45,6 +46,7 @@ from .jira_sync import JiraError
 from .models import Project
 from .setup_actions import ActionRefused, action_payload, latest_actions, queue_action, remote_branches
 from . import asks, profiles
+from .releases import releases as project_releases
 from .setup_runs import (RunRefused, cancel_run, latest_runs, queue_resume, queue_revision, queue_run, read_follow,
                          survey_document)
 from .setup_runs import payload as run_payload
@@ -304,6 +306,10 @@ class ProjectSetupActions:
     @action(detail=True, methods=["get"], url_path="setup/document")
     def setup_document(self, request, slug=None):
         return Response(survey_document(self.get_object()))
+
+    @action(detail=True, methods=["get"], url_path="setup/releases")
+    def setup_releases(self, request, slug=None):
+        return Response(project_releases(self.get_object()))
 
     def _run(self, run_id):
         return self.get_object().runs.filter(pk=run_id).first()

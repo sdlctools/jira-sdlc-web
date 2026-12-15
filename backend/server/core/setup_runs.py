@@ -17,10 +17,10 @@ the project's main checkout, in its own process group (``worker_proc.run_in_grou
       --allowedTools Bash Read Grep Glob Write Edit [rules…]  # the fixed ones, then its project's rules (JSW-38)
     stdin: /stack:survey [the human's note]
 
-**The Stack tab's runs** (JSW-132): ``survey`` and ``stack`` are the stack plugin's ``/stack:survey`` and
-``/stack:build`` (``JSW_STACK_PLUGIN_ROOT``, beside jira-sdlc in the marketplace), told the project's settings as the
+**The Stack tab's runs** (JSW-132): ``survey``, ``stack`` and ``release`` (JSW-143) are the stack plugin's
+``/stack:survey``, ``/stack:build`` and ``/stack:release`` (``JSW_STACK_PLUGIN_ROOT``, beside jira-sdlc in the marketplace), told the project's settings as the
 plugin's own options (``stack_options``: ``STACK_BASE``, ``STACK_WORKTREES_DIR``, ``STACK_MEMBERS``, ``STACK_CONFS``).
-They commit on a local branch (``stack/survey``, ``stack/build``) and never push: their marker names the branch, and
+They commit on a local branch (``stack/survey``, ``stack/build``, ``stack/release``) and never push: their marker names the branch, and
 the app delivers it at the run's end with jira-sdlc's credentials (``deliver``: ``repos.sh deliver``, members first),
 its PRs the run's. ``STACK WRITTEN, TRIAL FAILED: <step> <branch>`` is a failed run (``trial_failed``): nothing is
 delivered, the branch stays with its commits and the trial's logs, and the two ways on are a new build run (it
@@ -121,15 +121,16 @@ from .safe_git import safe_git
 from .models import Project, Run
 from .resolutions import is_resolver, resolver_marker
 
-COMMANDS = {"survey": "/stack:survey", "stack": "/stack:build", "executor": "/jira-sdlc:jira-task-executor",
+COMMANDS = {"survey": "/stack:survey", "stack": "/stack:build", "release": "/stack:release", "executor": "/jira-sdlc:jira-task-executor",
             "assigner": "/jira-sdlc:jira-task-assigner", "reviewer": "/jira-sdlc:jira-task-reviewer",
             "qa": "/jira-sdlc:jira-task-qa", "handover": "/jira-sdlc:handover",
             # JSW-123: the assigner's playground mode, in a playground's worktree (core.convert)
             "convert": "/jira-sdlc:jira-task-assigner"}
 # The Stack tab's steps, the stack plugin's skills (JSW-132); the executor's runs belong to an issue's worktree (slice 6a).
-SETUP_KINDS = ("survey", "stack")
+SETUP_KINDS = ("survey", "stack", "release")  # release: /stack:release's workflows (JSW-143)
 # What a Stack tab step's delivered PR is called (JSW-132).
-DELIVERY_TITLES = {"survey": "stack survey: stack.d/STACK.md", "stack": "stack build: ./stack"}
+DELIVERY_TITLES = {"survey": "stack survey: stack.d/STACK.md", "stack": "stack build: ./stack",
+                   "release": "stack release: the release workflows"}
 # The kinds that work in the main checkout (pull the base branch, cut worktrees): one at a time per project.
 MAIN_CHECKOUT_KINDS = (*SETUP_KINDS, "assigner")
 # A playground's chat turn (JSW-124, ``core.playground_chat``): no skill, the message is its prompt.
@@ -164,7 +165,7 @@ LIVE = liveness.LIVE
 # its last word (none on a NOT WRITTEN).
 MARKER_RE = re.compile(
     r"^`?(SURVEY NOT WRITTEN|SURVEY WRITTEN|STACK WRITTEN, TRIAL NOT RUN|STACK WRITTEN, TRIAL FAILED|STACK WRITTEN"
-    r"|STACK SKIPPED|STACK NOT WRITTEN)\b:?\s*(.*?)`?\s*$")
+    r"|STACK SKIPPED|STACK NOT WRITTEN|RELEASE NOT WRITTEN|RELEASE WRITTEN)\b:?\s*(.*?)`?\s*$")
 OUTCOME_OF = {
     "SURVEY WRITTEN": "written", "STACK WRITTEN": "written", "STACK SKIPPED": "skipped",
     # the build wrote the stack but its trial didn't run (a shared service down, or declined): delivered as a draft PR.
@@ -172,12 +173,14 @@ OUTCOME_OF = {
     # the trial still failed after the run's two fix rounds: a failed run, nothing delivered, the branch kept.
     "STACK WRITTEN, TRIAL FAILED": "trial_failed",
     "SURVEY NOT WRITTEN": "not_written", "STACK NOT WRITTEN": "not_written",
+    # /stack:release (JSW-143): its workflows written, or not (nothing to change is a NOT WRITTEN too).
+    "RELEASE WRITTEN": "written", "RELEASE NOT WRITTEN": "not_written",
 }
 # The outcomes whose branch the app delivers (``deliver``); an untried stack as a draft.
 DELIVERED = ("written", "untried", "skipped")
 # Each step's branch (contract: setup-markers): the app delivers this one and no other, whatever the marker names, since
 # a delivery may replace origin's copy of it (JSW-132 round 2: a marker naming the base would have rewritten it).
-STACK_BRANCH = {"survey": "stack/survey", "stack": "stack/build"}
+STACK_BRANCH = {"survey": "stack/survey", "stack": "stack/build", "release": "stack/release"}
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 URL_RE = re.compile(r"https://github\.com/\S+/pull/\d+")
 # A pull request's own address in a report (JSW-42): its repo and number, nothing after them (``/files``, punctuation).
@@ -239,6 +242,7 @@ delivers the branch again, so its pull request updates. Ask (AskUserQuestion) if
 {ending}
 """
 REVISION_ENDING = {"survey": "End with your marker line, as before.", "stack": "End with your marker line, as before.",
+                   "release": "End with your marker line, as before.",
                    "executor": "End with your run report, as before (in chat and as the issue's Jira comment)."}
 # What a run's process gets from the app's environment (core.instances.PASSTHROUGH_ENV, plus git over
 # SSH and Claude Code's own settings): never the app's database credentials, Django secrets or tokens,
@@ -858,6 +862,8 @@ DELIVERY_NEXT = {
     "survey": "Merging this PR confirms the document; then run the build (`/stack:build`, the Stack tab's Build).",
     "stack": "With member repos, their PRs merge first (with a merge commit, so this one's pointers stay on their "
              "history), this one last.",
+    "release": "With member repos, their PRs merge first, this one last. Then release from GitHub: Actions → Cut "
+               "release (Release all in a workspace); the project's Releases show what was shipped.",
 }
 
 

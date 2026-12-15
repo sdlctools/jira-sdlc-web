@@ -1,4 +1,4 @@
-# Release: jira-sdlc's generic release (JSW-141), the same file in every repo that runs it. On a PR merged into main
+# Release: the generic release (JSW-141), the same file in every repo that runs it. On a PR merged into main
 # from release/* or hotfix/*, in order:
 #   1. resolve the version: release/X.Y.Z names it (the old release/sprint-X.Y.Z still reads); hotfix/* is a patch on
 #      the latest vX.Y.Z tag; a malformed name fails the job
@@ -9,9 +9,10 @@
 #   5. delete the release/hotfix branch
 # The release writes no files: the version lives only in the tag.
 #
-# The logic is .github/release/release.sh; this file only calls it. Installed by jst-install from the jira-sdlc
-# plugin (skills/_shared/release/): change the plugin's copy, never this one. A repo's own release steps (a docs
-# snapshot, a deploy) are its own workflows on their own triggers, e.g. on: workflow_run of this one (JSW-142).
+# The logic is .github/release/release.sh; this file only calls it. Written by the stack plugin's /stack:release
+# (skills/_shared/release/): change the plugin's copy, never this one. A repo's own release steps (a docs snapshot, a
+# deploy) are its own workflows on their own triggers, e.g. on: workflow_run of this one (JSW-142). A workspace's
+# release-all.yml waits for this run's tag in each member it releases.
 # Docs: https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle
 #
 # Auth: GITHUB_TOKEN, enough while main and development are unprotected. A workspace with private members reads their

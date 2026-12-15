@@ -140,7 +140,7 @@ export type SetupAction = {
 export type SetupActions = Record<SetupActionKind, SetupAction | null>;
 
 /** A plugin onboarding skill run headless for the project (`core/setup_runs.py`, docs/onboarding.md §6.1). */
-export type SetupRunKind = "survey" | "stack";
+export type SetupRunKind = "survey" | "stack" | "release";  // release: /stack:release (JSW-143)
 /** Every kind of run: the Setup tab's steps, and the executor in an issue's worktree (slice 6a); `qa` (JSW-51) the QA
  * skill in an issue's worktree, with Claude in Chrome. */
 export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer" | "qa" | "manager" | "agent"  // a job's two (JSW-62)
@@ -358,7 +358,8 @@ export type RunAsk = {
 export type AskScope = "run" | "project";
 export type AskDecision = { answers: AskAnswer[] } | { allow: boolean; note: string; scope?: AskScope; rule?: string };
 
-export type SetupRuns = Record<SetupRunKind, SetupRun | null> & { history: SetupRun[] };
+// release (JSW-143) is optional: a server from before it sends none, and the panel reads it as no run yet.
+export type SetupRuns = Record<Exclude<SetupRunKind, "release">, SetupRun | null> & { release?: SetupRun | null; history: SetupRun[] };
 
 /** One line of a run's transcript, read from its stream-json file. */
 /** A setup run's transcript entry: the one format every transcript has (`core/transcript.py`). */
@@ -454,6 +455,25 @@ export const getRun = (id: number) => apiRequest<RunDetail>(`/runs/${id}/`);
 export type SurveyDocument = { text: string | null; source: string };
 
 export const getSurveyDocument = (slug: string) => apiRequest<SurveyDocument>(at(slug, "setup/document/"));
+
+/** A repo's latest release (`core/releases.py`, JSW-143): its highest plain vX.Y.Z tag as last fetched. */
+export type RepoRelease = {
+  name: string;
+  path: string;
+  slug: string;
+  /** false: its tags couldn't be read (never "no release"). */
+  readable: boolean;
+  latest: { tag: string; date: string; url: string } | null;
+  releases_url: string;
+};
+/** A project's releases, read-only: the root first, then its members; what a workspace pinned at its latest release. */
+export type ProjectReleases = {
+  repos: RepoRelease[];
+  pinned: { tag: string; url: string; members: { path: string; sha: string; version: string | null; url: string }[] } | null;
+  source: string;
+};
+
+export const getReleases = (slug: string) => apiRequest<ProjectReleases>(at(slug, "setup/releases/"));
 
 export const reviseRun = (slug: string, id: number, note: string) =>
   apiRequest<SetupRun>(at(slug, `runs/${id}/revise/`), send("POST", { note }));

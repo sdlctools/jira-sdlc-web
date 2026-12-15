@@ -18,6 +18,7 @@ import RunAsks, { Decided } from "./AskCards";
 import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
 import { runBadge } from "./runActivityState";
 import RunProfileField, { RunCostLine, RunProfileText } from "./RunProfileField";
+import ProjectReleases from "./ProjectReleases";
 import SurveyDocument from "./SurveyDocument";
 import { isLive, useSetupRun } from "./useSetupRun";
 
@@ -41,16 +42,16 @@ const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
 
 type Props = { slug: string; initial: SetupRuns; staff: boolean; check: StatusCheck | null };
 
-/** The statuscheck row that says what each skill left in the main checkout. */
-const REPO_ROW: Record<SetupRunKind, string> = { survey: "stack_doc", stack: "stack" };
+/** The statuscheck row that says what each skill left in the main checkout (none for the release: its Releases say). */
+const REPO_ROW: Partial<Record<SetupRunKind, string>> = { survey: "stack_doc", stack: "stack" };
 
 const repoRow = (check: StatusCheck | null, kind: SetupRunKind): CheckRow | null =>
-  check?.sections.flatMap((s) => s.rows).find((r) => r.name === REPO_ROW[kind]) ?? null;
+  REPO_ROW[kind] === undefined ? null : check?.sections.flatMap((s) => s.rows).find((r) => r.name === REPO_ROW[kind]) ?? null;
 
 /**
- * **The stack** (docs/onboarding.md §6.1): the stack plugin's two skills (JSW-132), run headless from
+ * **The stack** (docs/onboarding.md §6.1): the stack plugin's three skills (JSW-132, JSW-143), run headless from
  * here — `/stack:survey` writes `stack.d/STACK.md`, `/stack:build` builds `./stack` from it once that is
- * merged. Each commits on a local branch and never pushes; the app delivers the branch as a PR at the
+ * merged, `/stack:release` writes the release workflows (the project's releases shown read-only beside it). Each commits on a local branch and never pushes; the app delivers the branch as a PR at the
  * run's end, and merging it is the confirmation, on GitHub. One run at a time per project. A build whose
  * trial still fails says where, and the two ways on. A run asks the human here (slice 4b): its questions and the tools it may not use
  * without them come up as cards on its step, and it waits for the answer.
@@ -62,7 +63,8 @@ export default function SetupRunsPanel({ slug, initial, staff, check }: Props) {
   const { t } = useTranslation();
   const survey = useSetupRun(slug, "survey", initial.survey);
   const stack = useSetupRun(slug, "stack", initial.stack);
-  const anyLive = isLive(survey.run) || isLive(stack.run);
+  const release = useSetupRun(slug, "release", initial.release ?? null);
+  const anyLive = isLive(survey.run) || isLive(stack.run) || isLive(release.run);
   return (
     <Box component="section" aria-labelledby="setup-runs-title" data-testid="setup-runs">
       <Typography variant="h6" component="h2" id="setup-runs-title" sx={{ mb: 1 }}>{t("setup.runs.title")}</Typography>
@@ -71,6 +73,7 @@ export default function SetupRunsPanel({ slug, initial, staff, check }: Props) {
       <Stack sx={{ gap: 3, mt: 2 }}>
         <RunStep kind="survey" follow={survey} staff={staff} othersLive={anyLive && !survey.live} repo={repoRow(check, "survey")} />
         <RunStep kind="stack" follow={stack} staff={staff} othersLive={anyLive && !stack.live} repo={repoRow(check, "stack")} />
+        <RunStep kind="release" follow={release} staff={staff} othersLive={anyLive && !release.live} repo={repoRow(check, "release")} />
       </Stack>
     </Box>
   );
@@ -130,6 +133,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
       </Stack>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t(`setup.runs.${kind}.intro`)}</Typography>
       {kind === "survey" && <SurveyDocument slug={slug} testId={`${id}-document`} />}
+      {kind === "release" && <ProjectReleases slug={slug} testId={`${id}-releases`} />}
       {repo !== null && (
         <Typography variant="body2" sx={{ mb: 1 }} data-testid={`${id}-repo`}>
           {t("setup.runs.inRepo")}{" "}

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# release.sh: the release logic of jira-sdlc's generic release workflows (JSW-141). One copy: the plugin ships it at
-# skills/_shared/release/, with cut-release.yml and release.yml beside it, and jst-install copies the three into a repo
-# (.github/release/release.sh, .github/workflows/). The workflows only call it; everything that decides is here, so it
-# is tested locally (the plugin's scripts/check-release.sh) instead of on a real release run.
+# release.sh: the release logic of the generic release workflows (JSW-141; the stack plugin's since JSW-143). One copy:
+# the stack plugin ships it at skills/_shared/release/, with cut-release.yml, release.yml and release-all.yml beside
+# it, and /stack:release copies them into a repo (.github/release/release.sh, .github/workflows/). The workflows only
+# call it; everything that decides is here, so it is tested locally (the plugins repo's scripts/check-release.sh)
+# instead of on a real release run.
 # Docs: https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle
 #
 #   release.sh latest-tag [<remote>]            the latest plain vX.Y.Z tag on <remote> (default origin), or nothing
@@ -17,6 +18,21 @@
 #   release.sh member-versions                  `<path> <version>` per member gitlink at HEAD: the release tag on that
 #                                               commit, or `untagged <sha>` (`unreadable <sha>` when its tags can't be
 #                                               read). Nothing without submodules
+#   release.sh member-states                    `<path> released|unreleased <latest tag or ->` per member gitlink at
+#                                               HEAD: released when its latest vX.Y.Z tag contains the pinned commit
+#   release.sh release-config                   bump=<patch|minor|major> and members=<paths>, from stack.d/STACK.md's
+#                                               Release section (`Release bump:`, `Release members:`); unset: minor,
+#                                               and every member gitlink at HEAD
+#   release.sh release-members <bump> [<path>…] a workspace's release-all, each member named in turn (none: nothing):
+#                                               a member whose pin is in its latest release is skipped; otherwise its
+#                                               own cut-release.yml is dispatched (gh, GH_TOKEN), its release PR
+#                                               marked ready and merged, and its release.yml awaited until it tags
+#                                               vX.Y.Z, which must contain the pin. Prints `<path> skipped|released
+#                                               <tag>` per member; the first failure stops it, exit 1, naming it
+#   release.sh cut-body <X.Y.Z> <branch> <yes|no> [<members file>]
+#                                               the cut's draft PR body: the steps, each member's release (the file's
+#                                               `<path> <tag> <sha>` lines), and, opened without RELEASE_MEMBERS_TOKEN
+#                                               (no), that its checks don't run here: its content passed CI on the base
 #   release.sh back-merge <vX.Y.Z>              merges origin/<production> into origin/<base> and pushes <base>, every
 #                                               member gitlink kept at <base>'s (the release's pins never reach it);
 #                                               a conflict elsewhere pushes sync/<production>-to-<base>-<vX.Y.Z> from
@@ -25,7 +41,9 @@
 #
 # Environment: RELEASE_BASE_BRANCH (default development), RELEASE_PRODUCTION_BRANCH (default main);
 # RELEASE_MEMBERS_TOKEN, a token that reads the members' repos when they are private (an https://github.com/ member URL
-# is then read with it; never printed). Exit 0 done, 1 refused (the reason on stderr), 2 usage.
+# is then read with it; never printed); release-members: GH_TOKEN (gh's, which may run the members' workflows and merge
+# their PRs), RELEASE_WAIT_S (how long each wait may take, default 1800) and RELEASE_POLL_S (default 15).
+# Exit 0 done, 1 refused (the reason on stderr), 2 usage.
 set -euo pipefail
 
 BASE=${RELEASE_BASE_BRANCH:-development}
@@ -33,7 +51,7 @@ PROD=${RELEASE_PRODUCTION_BRANCH:-main}
 SEMVER='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
 die() { echo "release.sh: $*" >&2; exit 1; }
-usage() { sed -n '8,24p' "$0" >&2; exit 2; }
+usage() { sed -n '9,40p' "$0" >&2; exit 2; }
 
 # plain_latest: ls-remote lines on stdin → the highest plain vX.Y.Z tag name (prereleases such as vX.Y.Z-lab.N excluded)
 plain_latest() { sed -E 's#^.*refs/tags/##; s#\^\{\}$##' | grep -E "$SEMVER" | sort -u | sort -V | tail -1 || true; }
@@ -135,53 +153,186 @@ peeled() {
   echo "$c"
 }
 
+# member_state <name> <path> <pin>: STATE (released: the member's latest vX.Y.Z tag contains <pin>; unreleased: it
+# doesn't; untagged: no release yet), TAG and TAGC (that tag and its commit, empty when untagged). Dies when the
+# member's tags or the tag's history can't be read: never a guess.
+member_state() {
+  local name=$1 path=$2 pin=$3 url refs scratch rc
+  url=$(member_url "$name")
+  refs=$(mgit ls-remote --tags "$(murl "$url")") || die "$path: can't read its tags from $url (private? set RELEASE_MEMBERS_TOKEN)"
+  TAG=$(printf '%s\n' "$refs" | plain_latest) TAGC=""
+  if [ -z "$TAG" ]; then STATE=untagged; return 0; fi
+  TAGC=$(peeled "$TAG" "$refs")
+  if [ "$TAGC" = "$pin" ]; then STATE=released; return 0; fi
+  # Does the tag contain the pin? Fetch the tag's history (no blobs) into a scratch repo: the pin is in it, or not.
+  scratch=$(mktemp -d)
+  git init -q --bare "$scratch"
+  mgit -C "$scratch" fetch -q --filter=blob:none --no-tags "$(murl "$url")" "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null \
+    || mgit -C "$scratch" fetch -q --no-tags "$(murl "$url")" "refs/tags/$TAG:refs/tags/$TAG" \
+    || { rm -rf "$scratch"; die "$path: can't fetch $TAG from $url"; }
+  rc=0
+  if git -C "$scratch" cat-file -e "$pin^{commit}" 2>/dev/null; then
+    git -C "$scratch" merge-base --is-ancestor "$pin" "$TAGC" || rc=$?
+  else rc=1; fi
+  rm -rf "$scratch"
+  case $rc in
+    0) STATE=released ;;
+    1) STATE=unreleased ;;
+    *) die "$path: can't tell whether $TAG contains ${pin:0:12}" ;;
+  esac
+}
+
 pin_members() {
-  local version=$1 name path pin url refs tag tagc scratch rc fails="" plan="" line
+  local version=$1 name path pin fails="" plan=""
   [[ "v$version" =~ $SEMVER ]] || die "'$version' is not X.Y.Z"
   while read -r name path; do
     [ -n "$name" ] || continue
     pin=$(gitlink "$path")
     [ -n "$pin" ] || continue   # declared, not recorded: nothing to pin
-    url=$(member_url "$name")
-    refs=$(mgit ls-remote --tags "$(murl "$url")") || die "$path: can't read its tags from $url (private? set RELEASE_MEMBERS_TOKEN)"
-    tag=$(printf '%s\n' "$refs" | plain_latest)
-    if [ -z "$tag" ]; then
-      fails+="$path: no release yet (no vX.Y.Z tag): release it first"$'\n'; continue
-    fi
-    tagc=$(peeled "$tag" "$refs")
-    if [ "$tagc" != "$pin" ]; then
-      # Does the tag contain the pin? Fetch the tag's history (no blobs) into a scratch repo: the pin is in it, or not.
-      scratch=$(mktemp -d)
-      git init -q --bare "$scratch"
-      mgit -C "$scratch" fetch -q --filter=blob:none --no-tags "$(murl "$url")" "refs/tags/$tag:refs/tags/$tag" 2>/dev/null \
-        || mgit -C "$scratch" fetch -q --no-tags "$(murl "$url")" "refs/tags/$tag:refs/tags/$tag" \
-        || { rm -rf "$scratch"; die "$path: can't fetch $tag from $url"; }
-      rc=0
-      if git -C "$scratch" cat-file -e "$pin^{commit}" 2>/dev/null; then
-        git -C "$scratch" merge-base --is-ancestor "$pin" "$tagc" || rc=$?
-      else rc=1; fi
-      rm -rf "$scratch"
-      case $rc in
-        0) ;;
-        1) fails+="$path: its latest release, $tag, doesn't contain the commit it is pinned at (${pin:0:12}): release it first"$'\n'; continue ;;
-        *) die "$path: can't tell whether $tag contains ${pin:0:12}" ;;
-      esac
-    fi
-    plan+="$path $tag $tagc"$'\n'
+    member_state "$name" "$path" "$pin"
+    case $STATE in
+      untagged) fails+="$path: no release yet (no vX.Y.Z tag): release it first"$'\n'; continue ;;
+      unreleased) fails+="$path: its latest release, $TAG, doesn't contain the commit it is pinned at (${pin:0:12}): release it first"$'\n'; continue ;;
+    esac
+    plan+="$path $TAG $TAGC"$'\n'
   done < <(members)
   if [ -n "$fails" ]; then
     printf '%s' "$fails" | sed 's/^/release.sh: /' >&2
     exit 1
   fi
   [ -n "$plan" ] || return 0
-  while read -r path tag tagc; do
+  while read -r path TAG TAGC; do
     [ -n "$path" ] || continue
-    git update-index --cacheinfo "160000,$tagc,$path"
-    echo "$path $tag $tagc"
+    git update-index --cacheinfo "160000,$TAGC,$path"
+    echo "$path $TAG $TAGC"
   done <<<"$plan"
   if ! git diff --cached --quiet; then
     git commit -q -m "release $version: pin each member at its release" \
       -m "$(printf '%s' "$plan" | awk 'NF { print "- " $1 " " $2 }')"
+  fi
+}
+
+member_states() {
+  local name path pin
+  while read -r name path; do
+    [ -n "$name" ] || continue
+    pin=$(gitlink "$path")
+    [ -n "$pin" ] || continue
+    member_state "$name" "$path" "$pin"
+    case $STATE in released) echo "$path released $TAG" ;; *) echo "$path unreleased ${TAG:--}" ;; esac
+  done < <(members)
+}
+
+# --- a workspace's release-all (JSW-143) ---------------------------------------------------------------------------
+
+# release_config: the Release section's two lines of stack.d/STACK.md (written by /stack:release), else the defaults.
+release_config() {
+  local doc=stack.d/STACK.md bump="" list="" p known
+  if [ -f "$doc" ]; then
+    bump=$(sed -n 's/^Release bump: *\([a-z]*\) *$/\1/p' "$doc" | head -1)
+    list=$(sed -n 's/^Release members: *\(.*\)$/\1/p' "$doc" | head -1 | sed 's/ *$//')
+  fi
+  bump=${bump:-minor}
+  case $bump in patch|minor|major) ;; *) die "$doc: 'Release bump: $bump' isn't patch, minor or major" ;; esac
+  known=$(members | while read -r _ p; do [ -n "$(gitlink "$p")" ] && echo "$p"; done)
+  if [ -z "$list" ]; then list=$(printf '%s\n' "$known" | paste -sd' ' -)
+  elif [ "$list" = none ]; then list=""
+  else
+    for p in $list; do
+      printf '%s\n' "$known" | grep -qxF -- "$p" || die "$doc: 'Release members:' names $p, which isn't a member this commit pins"
+    done
+  fi
+  printf 'bump=%s\nmembers=%s\n' "$bump" "$list"
+}
+
+# slug_of <url>: owner/repo of a member's URL (https://github.com/o/r(.git), git@github.com:o/r(.git), or any path's
+# last two components)
+slug_of() {
+  local u=${1%/} rest
+  u=${u%.git}; rest=${u%/*}
+  echo "${rest##*[/:]}/${u##*/}"
+}
+
+# wait_for <what> <command…>: runs the command every RELEASE_POLL_S until it succeeds with output, which is printed;
+# exit 3 from it is a failure it found (its output says what): dies at once; RELEASE_WAIT_S without → dies.
+wait_for() {
+  local what=$1 waited=0 out rc; shift
+  while :; do
+    rc=0; out=$("$@" 2>/dev/null) || rc=$?
+    if [ "$rc" = 0 ] && [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
+    [ "$rc" != 3 ] || die "$what: $out"
+    [ "$waited" -lt "$WAIT_S" ] || die "$what: nothing after ${WAIT_S}s"
+    sleep "$POLL_S"; waited=$((waited + POLL_S))
+  done
+}
+
+release_members() {
+  local bump=$1 want name path pin url slug next branch since pr found; shift
+  case $bump in patch|minor|major) ;; *) die "the bump is patch, minor or major (got '$bump')" ;; esac
+  WAIT_S=${RELEASE_WAIT_S:-1800} POLL_S=${RELEASE_POLL_S:-15}
+  for want in "$@"; do
+    found=""
+    while read -r name path; do [ "$path" = "$want" ] && { found=$name; break; }; done < <(members)
+    [ -n "$found" ] || die "$want isn't a member (.gitmodules)"
+    name=$found path=$want
+    pin=$(gitlink "$path")
+    [ -n "$pin" ] || die "$path: this commit pins no commit there"
+    member_state "$name" "$path" "$pin"
+    if [ "$STATE" = released ]; then echo "$path skipped $TAG"; continue; fi
+    [ -n "${GH_TOKEN:-}" ] || die "$path: its pin (${pin:0:12}) isn't in a release, and releasing it needs a token that may run its workflows (the RELEASE_MEMBERS_TOKEN secret)"
+    url=$(member_url "$name"); slug=$(slug_of "$url")
+    next=$(next_version "$TAG" "$bump"); branch="release/$next"
+    # Its cut: one already open (a rerun after a stop) is taken as it is; else dispatched, and its PR awaited.
+    pr=$(gh pr list -R "$slug" --head "$branch" --base "$PROD" --state open --json number --jq '.[0].number // empty') \
+      || die "$path: can't read $slug's pull requests"
+    if [ -z "$pr" ]; then
+      since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      gh workflow run cut-release.yml -R "$slug" --ref "$BASE" -f "bump=$bump" >/dev/null \
+        || die "$path: can't run $slug's cut-release.yml (its token may not run workflows there)"
+      pr=$(wait_for "$path: $slug's release PR from $branch" cut_pr "$slug" "$branch" "$since") || exit 1
+    fi
+    gh pr ready "$pr" -R "$slug" >/dev/null 2>&1 || true   # a draft; one marked ready already is fine
+    gh pr merge "$pr" -R "$slug" --merge >/dev/null || die "$path: can't merge $slug#$pr (its checks, or a protected $PROD?)"
+    wait_for "$path: $slug's release.yml tagging v$next" mgit ls-remote --tags "$(murl "$url")" "refs/tags/v$next" >/dev/null || exit 1
+    member_state "$name" "$path" "$pin"
+    [ "$STATE" = released ] && [ "$TAG" = "v$next" ] \
+      || die "$path: v$next was tagged, but its latest release ($TAG) doesn't contain the pin ${pin:0:12} (is the pin on $BASE?)"
+    echo "$path released v$next"
+  done
+}
+
+# cut_pr <slug> <branch> <since>: the open release PR's number; a cut run started since <since> that failed: its URL,
+# exit 3. Nothing yet: exit 1.
+cut_pr() {
+  local n failed
+  n=$(gh pr list -R "$1" --head "$2" --base "$PROD" --state open --json number --jq '.[0].number // empty') || return 1
+  if [ -n "$n" ]; then echo "$n"; return 0; fi
+  failed=$(gh run list -R "$1" --workflow cut-release.yml --limit 5 --json status,conclusion,createdAt,url \
+    --jq "[.[] | select(.createdAt >= \"$3\" and .status == \"completed\" and .conclusion != \"success\")][0].url // empty") || return 1
+  [ -z "$failed" ] || { echo "its cut failed: $failed"; return 3; }
+  return 1
+}
+
+cut_body() {
+  local next=$1 branch=$2 token=$3 file=${4:-}
+  echo "Release cut from ${BASE}."
+  echo
+  echo "1. QA runs on this branch. Fixes are PRs into ${branch}; no new features go in."
+  echo "2. When it is green, mark this draft PR ready and merge it into ${PROD}."
+  echo "3. release.yml then tags v${next}, publishes the GitHub Release, merges ${PROD}"
+  echo "   back into ${BASE} and deletes this branch."
+  echo
+  echo "The version is the branch name's. To ship another one, rename or re-cut the branch."
+  if [ -n "$file" ] && [ -s "$file" ]; then
+    echo
+    echo "Members, each pinned at its release:"
+    echo
+    awk 'NF { print "- " $1 " " $2 }' "$file"
+  fi
+  if [ "$token" != yes ]; then
+    echo
+    echo "Opened with the built-in token, whose pushes start no workflows: this PR's checks don't run. Its content"
+    echo "passed CI on ${BASE}; set a RELEASE_MEMBERS_TOKEN secret for the release PR's own checks."
   fi
 }
 
@@ -243,6 +394,10 @@ case $cmd in
   parse-branch) [ $# -ge 1 ] && [ $# -le 2 ] || usage; parse_branch "$@" ;;
   pin-members) [ $# -eq 1 ] || usage; pin_members "$1" ;;
   member-versions) [ $# -eq 0 ] || usage; member_versions ;;
+  member-states) [ $# -eq 0 ] || usage; member_states ;;
+  release-config) [ $# -eq 0 ] || usage; release_config ;;
+  release-members) [ $# -ge 1 ] || usage; release_members "$@" ;;
+  cut-body) [ $# -ge 3 ] && [ $# -le 4 ] || usage; cut_body "$@" ;;
   back-merge) [ $# -eq 1 ] || usage; back_merge "$1" ;;
   *) usage ;;
 esac

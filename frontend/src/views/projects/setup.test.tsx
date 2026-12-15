@@ -39,6 +39,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   reviseRun: vi.fn(),
   resumeRun: vi.fn(),
   getSurveyDocument: vi.fn(),
+  getReleases: vi.fn(),
 }));
 vi.mock("../../api/credentialProfiles", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/credentialProfiles")>()),
@@ -144,6 +145,7 @@ function arrange(session = STAFF, setup: Setup = SETUP) {
   vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
   vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS);
   vi.mocked(grantsApi.getGrants).mockResolvedValue(grantsPayload());
+  vi.mocked(setupApi.getReleases).mockResolvedValue({ repos: [], pinned: null, source: "" });
 }
 
 afterEach(() => {
@@ -1084,6 +1086,47 @@ describe("the stack's setup runs (/stack:survey, /stack:build, JSW-132)", () => 
     expect(screen.getByTestId("setup-run-survey-note")).toHaveTextContent("Changes asked: Hard-link media/ too. And say why.");
     expect(screen.getByTestId("setup-run-survey-cancel")).toBeInTheDocument();  // the revision runs like any run
     expect(screen.queryByRole("button", { name: "Ask for changes…" })).not.toBeInTheDocument();
+  });
+
+  it("offers the Release step beside Survey and Build, with the project's releases read-only (JSW-143)", async () => {
+    const released = run({ id: 44, kind: "release", status: "done", finished: "2026-12-15T09:04:00Z", outcome: "written",
+      marker: "RELEASE WRITTEN stack/release", branch: "stack/release", pr_url: "https://github.com/o/r/pull/21" });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: null, release: released, history: [released] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(released, []));
+    vi.mocked(setupApi.getReleases).mockResolvedValue({
+      source: "the checkouts' local tags, as last fetched",
+      repos: [
+        { name: "Demo", path: "/w/demo", slug: "o/demo", readable: true, releases_url: "https://github.com/o/demo/releases",
+          latest: { tag: "v0.2.0", date: "2026-12-01T10:00:00+00:00", url: "https://github.com/o/demo/releases/tag/v0.2.0" } },
+        { name: "web", path: "/w/demo/web", slug: "o/web", readable: true, releases_url: "https://github.com/o/web/releases", latest: null },
+        { name: "lib", path: "/w/demo/lib", slug: "", readable: false, releases_url: "", latest: null },
+      ],
+      pinned: { tag: "v0.2.0", url: "https://github.com/o/demo/releases/tag/v0.2.0", members: [
+        { path: "web", sha: "0123456789abcdef0123", version: "untagged", url: "" },
+        { path: "plugin", sha: "fedcba", version: "v0.11.0", url: "https://github.com/o/plugin/releases/tag/v0.11.0" },
+      ] },
+    });
+    renderApp("/projects/demo/setup/stack");
+    const step = await screen.findByTestId("setup-run-release");
+    expect(within(step).getByRole("heading", { name: "Release" })).toBeInTheDocument();
+    expect(within(step).getByRole("button", { name: "Write the release workflows…" })).toBeEnabled();
+    expect(screen.getByTestId("setup-run-release-outcome")).toHaveTextContent("Written");
+    expect(screen.getByTestId("setup-run-release-pr")).toHaveTextContent("https://github.com/o/r/pull/21");
+    const latest = await screen.findByTestId("setup-run-release-releases-repo-Demo");
+    expect(within(latest).getByRole("link", { name: "v0.2.0" })).toHaveAttribute("href", "https://github.com/o/demo/releases/tag/v0.2.0");
+    expect(within(latest).getByRole("link", { name: "All releases" })).toHaveAttribute("href", "https://github.com/o/demo/releases");
+    expect(screen.getByTestId("setup-run-release-releases-repo-web")).toHaveTextContent("web: no release yet");
+    expect(screen.getByTestId("setup-run-release-releases-repo-lib")).toHaveTextContent("lib: its tags can't be read");
+    expect(screen.getByTestId("setup-run-release-releases-pinned")).toHaveTextContent("Members pinned at v0.2.0");
+    expect(screen.getByTestId("setup-run-release-releases-pinned-web")).toHaveTextContent("untagged (0123456789ab)");
+    expect(within(screen.getByTestId("setup-run-release-releases-pinned-plugin")).getByRole("link", { name: "v0.11.0" }))
+      .toHaveAttribute("href", "https://github.com/o/plugin/releases/tag/v0.11.0");
+    expect(within(step).queryByRole("button", { name: /^Release all|^Cut release/ })).not.toBeInTheDocument();  // releasing stays on GitHub
+    const user = userEvent.setup();
+    vi.mocked(setupApi.requestRun).mockResolvedValue(run({ id: 45, kind: "release", status: "queued" }));
+    await user.click(within(step).getByRole("button", { name: "Write the release workflows…" }));
+    await user.click(await screen.findByRole("button", { name: "Write the release workflows" }));
+    expect(setupApi.requestRun).toHaveBeenCalledWith("demo", "release", "", null);
   });
 
   it("offers changes only on a run that ended with a session", async () => {
