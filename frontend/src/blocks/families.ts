@@ -12,6 +12,7 @@ export const BLOCK_FAMILIES = [
   { id: "status", title: "Status" },
   { id: "charts", title: "Charts" },
   { id: "tables", title: "Tables" },
+  { id: "conversations", title: "Conversations" },
 ] as const;
 
 export type BlockFamilyId = (typeof BLOCK_FAMILIES)[number]["id"];

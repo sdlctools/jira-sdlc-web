@@ -37,4 +37,20 @@ describe("ExpandableRow", () => {
     expect(screen.getByRole("heading", { level: 4 })).toBeInTheDocument();
     expect(screen.getByTestId("p4-summary")).toHaveAttribute("aria-expanded", "true");
   });
+
+  it("puts its figures on a line of their own outside the button, where a link is allowed", async () => {
+    render(
+      <ExpandableRow title="Run 7" meta={<span>Done</span>} figures={<><span>12 turns</span><a href="https://example.com/pull/1">#1</a></>}
+        expanded={false} onChange={() => undefined} headingLevel={2} testId="pf">
+        <p>Body</p>
+      </ExpandableRow>,
+    );
+    const button = screen.getByRole("button", { name: /Run 7/ });
+    const figures = screen.getByTestId("pf-figures");
+    expect(screen.getByRole("heading", { level: 2 })).toContainElement(button);
+    expect(button).not.toContainElement(figures);
+    expect(figures).toHaveTextContent("12 turns#1");
+    expect(screen.getByRole("link", { name: "#1" })).toBeInTheDocument();
+    await expectNoAxeViolations(screen.getByTestId("pf"));
+  });
 });

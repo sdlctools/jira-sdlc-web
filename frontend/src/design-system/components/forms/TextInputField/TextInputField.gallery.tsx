@@ -33,6 +33,7 @@ const gallery: GalleryModule = {
     },
     { name: "A number", render: () => live("70", { label: "Order", type: "number", helperText: "Empty: not pinned." }) },
     { name: "A date", render: () => live("2026-09-14", { label: "Date", type: "date" }) },
+    { name: "A date and a time", render: () => live("2026-09-14T10:30", { label: "When", type: "datetime-local" }) },
   ],
 };
 

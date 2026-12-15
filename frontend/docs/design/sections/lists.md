@@ -49,7 +49,8 @@ Gallery: `/dev/design/lists`.
   `ariaLabel`, `orientation?: "vertical" | "horizontal"` (default
   `vertical`; across, a line joins the dots, green once the stage before
   is done), `testId` (each stage `<testId>-<id>` with `data-state`, each
-  connector `<testId>-<id>-connector`).
+  connector `<testId>-<id>-connector`). Down the page a `detail` is a
+  block (a `div`): it may hold a line of badges or a list of its own.
 - **Variations** — a pipeline under way; across the page; a failed stage.
 
 ## KeyValueList
@@ -70,9 +71,16 @@ Gallery: `/dev/design/lists`.
 - **Props** — `title`, `badge?`, `meta?` (beside the title; not interactive),
   `preview?` (`dir="auto"`), `trailing?` (hidden on narrow windows), `tone?:
   "neutral" | "info" | "success" | "warning" | "error"` (the accent; default
-  `neutral`), `expanded`, `onChange(expanded)`, `headingLevel?: 2 | 3 | 4`
-  (default 3), `children`, `testId` (`-summary`, `-details`).
-- **Variations** — a list with one open and one needing a look; title only.
+  `neutral`), `figures?` (a line of figures under the button, open or closed,
+  wrapping on narrow windows: chips, a meter, links), `expanded`,
+  `onChange(expanded)`, `headingLevel?: 2 | 3 | 4` (default 3), `children`,
+  `testId` (`-summary`, `-details`, `-figures`).
+- **Accessibility** — `figures` sits outside the button (the Accordion's heading
+  slot renders it after the heading, before the region), so a link in it is not
+  nested in the plate's button; `meta` and `preview` are inside it, never
+  interactive.
+- **Variations** — a list with one open and one needing a look; with a line of
+  figures (chips and a link); title only.
 
 ## Later additions
 

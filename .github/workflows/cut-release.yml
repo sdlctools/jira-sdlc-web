@@ -1,0 +1,144 @@
+# Cut release: jira-sdlc's generic release cut (JSW-141), the same file in every repo that runs it. Manual dispatch:
+# takes a bump level (patch / minor / major, default minor), computes the next version from the latest plain vX.Y.Z
+# tag plus that level, branches release/X.Y.Z off development, and opens a draft PR into main. The version is in the
+# branch name from here on; release.yml reads it back on the merge. To ship another version, rename or re-cut the
+# branch.
+#
+# In a workspace (a repo whose members are git submodules), the cut also pins each member at its latest release: on
+# release/X.Y.Z each member's gitlink moves to the member's latest vX.Y.Z tag, which must contain the commit
+# development pins. A member with no such release fails the cut, named, before anything is pushed: release it first.
+# Members' tags are read, never written. Private members need a RELEASE_MEMBERS_TOKEN secret that can read them.
+#
+# The logic is .github/release/release.sh; this file only calls it. Installed by jst-install from the jira-sdlc
+# plugin (skills/_shared/release/): change the plugin's copy, never this one.
+# Docs: https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle
+#
+# Prereq: Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests" on, or the draft
+# PR can't be opened.
+name: Cut release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Bump level for the release (patch / minor / major). Default minor.
+        type: choice
+        required: true
+        default: minor
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  RELEASE_BASE_BRANCH: development
+  RELEASE_PRODUCTION_BRANCH: main
+
+jobs:
+  cut:
+    name: Cut release/<version> from development
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RELEASE_BASE_BRANCH }}
+          fetch-depth: 0
+
+      - name: Configure git identity
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Resolve the version from the latest tag and the bump
+        id: resolve
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          prev="$(bash .github/release/release.sh latest-tag origin)"
+          next="$(bash .github/release/release.sh next-version "${prev}" "${BUMP}")"
+          echo "prev=${prev}" >> "$GITHUB_OUTPUT"
+          echo "next=${next}" >> "$GITHUB_OUTPUT"
+          echo "branch=release/${next}" >> "$GITHUB_OUTPUT"
+
+      - name: Create the release branch, its members pinned at their releases
+        id: create
+        env:
+          NEXT: ${{ steps.resolve.outputs.next }}
+          BRANCH: ${{ steps.resolve.outputs.branch }}
+          RELEASE_MEMBERS_TOKEN: ${{ secrets.RELEASE_MEMBERS_TOKEN }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null; then
+            echo "::error::${BRANCH} already exists on origin. Delete it first, or choose another bump."
+            exit 1
+          fi
+          git checkout -b "${BRANCH}" "origin/${RELEASE_BASE_BRANCH}"
+          # A repo without submodules: nothing. A workspace: each member at its latest release, or the cut fails here,
+          # naming the members to release first, with nothing pushed.
+          if ! bash .github/release/release.sh pin-members "${NEXT}" > members.txt 2> members.err; then
+            while IFS= read -r line; do echo "::error::${line#release.sh: }"; done < members.err
+            exit 1
+          fi
+          cat members.txt
+          {
+            echo "members<<MEMBERS_EOF"
+            awk 'NF { print "- " $1 " " $2 }' members.txt
+            echo "MEMBERS_EOF"
+          } >> "$GITHUB_OUTPUT"
+          rm -f members.txt members.err
+          git push -u origin "${BRANCH}"
+
+      - name: Open the draft PR into main
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT: ${{ steps.resolve.outputs.next }}
+          BRANCH: ${{ steps.resolve.outputs.branch }}
+          MEMBERS: ${{ steps.create.outputs.members }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Release cut from ${RELEASE_BASE_BRANCH}."
+            echo
+            echo "1. QA runs on this branch. Fixes are PRs into ${BRANCH}; no new features go in."
+            echo "2. When it is green, mark this draft PR ready and merge it into ${RELEASE_PRODUCTION_BRANCH}."
+            echo "3. release.yml then tags v${NEXT}, publishes the GitHub Release, merges ${RELEASE_PRODUCTION_BRANCH}"
+            echo "   back into ${RELEASE_BASE_BRANCH} and deletes this branch."
+            echo
+            echo "The version is the branch name's. To ship another one, rename or re-cut the branch."
+            if [ -n "${MEMBERS}" ]; then
+              echo
+              echo "Members, each pinned at its release:"
+              echo
+              echo "${MEMBERS}"
+            fi
+          } > body.md
+          url=$(gh pr create --base "${RELEASE_PRODUCTION_BRANCH}" --head "${BRANCH}" --draft \
+            --title "Release v${NEXT}" --body-file body.md)
+          echo "draft_pr=${url}" >> "$GITHUB_OUTPUT"
+          echo "${url}"
+
+      - name: Job summary
+        env:
+          NEXT: ${{ steps.resolve.outputs.next }}
+          PREV: ${{ steps.resolve.outputs.prev }}
+          BUMP: ${{ inputs.bump }}
+          BRANCH: ${{ steps.resolve.outputs.branch }}
+          MEMBERS: ${{ steps.create.outputs.members }}
+          DRAFT_PR: ${{ steps.pr.outputs.draft_pr }}
+        run: |
+          {
+            echo "## Cut release v${NEXT}"
+            echo
+            echo "- bump: ${BUMP} (from ${PREV:-no release yet})"
+            echo "- branch: \`${BRANCH}\` (cut from \`${RELEASE_BASE_BRANCH}\`)"
+            echo "- draft PR: ${DRAFT_PR}"
+            [ -z "${MEMBERS}" ] || printf '\nMembers:\n\n%s\n' "${MEMBERS}"
+            echo
+            echo "Next: QA on this branch, then merge the draft PR into \`${RELEASE_PRODUCTION_BRANCH}\`: \`release.yml\` does the rest."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createContext, useContext, type HTMLAttributes, type ReactNode } from "react";
 import ExpandMoreRoundedIcon from "@mui/icons-material/ExpandMoreRounded";
 import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
@@ -22,6 +22,9 @@ export type ExpandableRowProps = {
   preview?: ReactNode;
   /** At the end of the plate, before the chevron: a compact state (dots, a count). */
   trailing?: ReactNode;
+  /** A line of figures under the plate's button, open or closed, that wraps on narrow windows: chips, a meter, links.
+   * Outside the button (in the plate, between the heading and the region), so it may hold links. */
+  figures?: ReactNode;
   tone?: ExpandableRowTone;
   expanded: boolean;
   onChange: (expanded: boolean) => void;
@@ -40,22 +43,44 @@ const accent = (tone: ExpandableRowTone) => (theme: Theme) => {
   return tone === "neutral" ? palette.divider : palette[tone].main;
 };
 
+type Figures = { figures: ReactNode; level: 2 | 3 | 4; testId: string };
+const FiguresContext = createContext<Figures | null>(null);
+
+/** The Accordion's heading slot when the row has figures: the heading as MUI's own (`all: unset`), then the figures'
+ * line after it, outside the button. The slot's `ownerState` is MUI's, never the DOM's. */
+function HeadingWithFigures({ children, className, ownerState: _ownerState, ...rest }: HTMLAttributes<HTMLHeadingElement> & { ownerState?: unknown }) {
+  const shown = useContext(FiguresContext);
+  if (shown === null) return null;
+  return (
+    <>
+      <Box component={`h${shown.level}`} className={className} sx={{ all: "unset" }} {...rest}>{children}</Box>
+      <Box
+        data-testid={`${shown.testId}-figures`}
+        sx={{ px: 2, pb: 1.25, mt: -0.5, display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 0.75, rowGap: 0.5 }}
+      >
+        {shown.figures}
+      </Box>
+    </>
+  );
+}
+
 /**
  * **An item that opens in place** (MUI's `Accordion`, controlled): a plate with an accent along its start edge, a
  * numbered badge, the title with its chips, a one-line preview and a compact state at the end; the item's full view
  * opens under it. The plate is one button (`aria-expanded`, `aria-controls` the region). A list of them is a stack
- * of separate plates, not a joined accordion.
+ * of separate plates, not a joined accordion. `figures`, when given, is a wrapping line of its own under the button.
  */
 function ExpandableRow({
-  badge, title, meta, preview, trailing, tone = "neutral", expanded, onChange, headingLevel = 3, children, testId,
+  badge, title, meta, preview, trailing, figures, tone = "neutral", expanded, onChange, headingLevel = 3, children, testId,
 }: ExpandableRowProps) {
-  return (
+  const withFigures = figures !== undefined && figures !== null && figures !== false;
+  const row = (
     <Accordion
       expanded={expanded}
       onChange={(_, open) => onChange(open)}
       disableGutters
       variant="outlined"
-      slotProps={{ heading: { component: `h${headingLevel}` } }}
+      {...(withFigures ? { slots: { heading: HeadingWithFigures } } : { slotProps: { heading: { component: `h${headingLevel}` } } })}
       data-testid={testId}
       sx={{
         borderRadius: 2,
@@ -111,6 +136,9 @@ function ExpandableRow({
       </AccordionDetails>
     </Accordion>
   );
+  return withFigures
+    ? <FiguresContext.Provider value={{ figures, level: headingLevel, testId }}>{row}</FiguresContext.Provider>
+    : row;
 }
 
 export default ExpandableRow;

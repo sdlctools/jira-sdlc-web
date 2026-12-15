@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { Link as RouterLink } from "react-router";
+import { Link as RouterLink, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import AddRoundedIcon from "@mui/icons-material/AddRounded";
 
 import type { Project } from "../../api/types";
 import { listProjects } from "../../api/workspace";
@@ -10,15 +12,20 @@ import { InlineAlert } from "../../design-system/components/feedback";
 import { DataTable, type DataTableColumn, type DataTableSort } from "../../design-system/patterns/tables";
 import { fullNumber } from "../../lib/workspace/format";
 import { projectSlots } from "../../lib/workspace/projectSlots";
+import { useIsStaff } from "../auth/AuthProvider";
 import ScreenHeader from "../shared/ScreenHeader";
+import RegisterProjectDialog from "./RegisterProjectDialog";
 import { useLoad } from "../shared/useLoad";
 
 type Column = "key" | "name" | "base" | "commits" | "issues" | "conversations" | "worktrees" | "path";
 
-/** `/projects` — every registered project, each opening its own page. */
+/** `/projects` — every registered project, each opening its own page; staff register one here. */
 export default function ProjectsMain() {
   const { t, i18n } = useTranslation();
   const [sort, setSort] = useState<DataTableSort<Column>>({ column: "name", direction: "asc" });
+  const [registering, setRegistering] = useState(false);
+  const staff = useIsStaff();
+  const navigate = useNavigate();
   const loaded = useLoad(listProjects, "projects");
   const projects = loaded.data ?? [];
   const slot = projectSlots(projects.map((p) => p.slug));
@@ -35,7 +42,27 @@ export default function ProjectsMain() {
   ];
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2, height: "100%", minHeight: 0 }}>
-      <ScreenHeader title={t("pages.projects")} subtitle={t("projects.intro")} />
+      <ScreenHeader
+        title={t("pages.projects")}
+        subtitle={t("projects.intro")}
+        actions={
+          staff ? (
+            <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => setRegistering(true)} data-testid="projects-register">
+              {t("register.open")}
+            </Button>
+          ) : (
+            <Button component={RouterLink} to="/login?next=%2Fprojects" data-testid="projects-sign-in">
+              {t("register.signIn")}
+            </Button>
+          )
+        }
+      />
+      <RegisterProjectDialog
+        open={registering}
+        onClose={() => setRegistering(false)}
+        // Its checklist first: registration queued the first statuscheck.
+        onRegistered={(project) => navigate(`/projects/${project.slug}/setup`)}
+      />
       {loaded.error !== undefined && <InlineAlert severity="error" testId="projects-error">{t("projects.error")}</InlineAlert>}
       <DataTable<Project, Column>
         columns={columns}
@@ -43,7 +70,7 @@ export default function ProjectsMain() {
         rowId={(p) => p.slug}
         sort={sort}
         onSort={(column, direction) => setSort({ column, direction })}
-      hint={t("common.sortHint")}
+        hint={t("common.sortHint")}
         rowLink={(p) => ({ component: RouterLink, to: `/projects/${p.slug}` })}
         linkColumn="name"
         loading={loaded.loading}

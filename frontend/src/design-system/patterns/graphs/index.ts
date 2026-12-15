@@ -4,3 +4,4 @@
  * `docs/design/sections/patterns/graphs.md`.
  */
 export * from "./CommitGraph";
+export * from "./DagGraph";

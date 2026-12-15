@@ -332,6 +332,10 @@ const gallery: GalleryModule<PatternSectionId> = {
       render: () =>
         local(FEW, () => ({ sort: undefined, paging: undefined, groupEnd: (row, next) => next !== undefined && next.name[0] !== row.name[0] }), 300),
     },
+    {
+      name: "A row that waits on the reader (rowAttention — the second): its edge at the inline start",
+      render: () => local(FEW, () => ({ sort: undefined, paging: undefined, rowAttention: (row) => row.id === FEW[1].id }), 300),
+    },
     { name: "Dense", render: () => local(FEW, () => ({ density: "dense" }), 300) },
     { name: "Header not sticky", render: () => local(SIXTY, () => ({ stickyHeader: false }), 300) },
     { name: "Without paging — every row, no pager", render: () => local(FEW, () => ({ paging: undefined }), 300) },

@@ -36,8 +36,14 @@ describe("translation catalogs", () => {
 
   it("leave no string untranslated in Hebrew", () => {
     // Language names are written in each catalog's language, so `language.*` differs anyway.
-    // The brand, product names (Git, Jira) and the dash for "not measured" read the same in every language.
-    const identicalOnPurpose = new Set<string>(["app.brandText", "project.tabs.issues", "project.git", "project.jira", "common.notMeasured"]);
+    // The brand, product names (Git, Jira, GitHub, the .jst/ folder) and the dash for "not measured" read the same in every language.
+    // So do a run row's pure formats (JSW-58: "{{context}} / {{window}}", "{{tool}} · {{ago}}", JSW-66: an ask's
+    // "{{tool}}: {{text}}", JSW-73: a story feature's "{{kind}}: {{status}}", JSW-101: an environment's operation's
+    // "{{action}}: {{status}}") and GitHub's own "PRs", and "QA".
+    const identicalOnPurpose = new Set<string>(["app.brandText", "project.tabs.issues", "project.git", "project.jira", "common.notMeasured",
+      "register.jst", "setup.sections.github.title", "setup.sections.jira.title",
+      "runNumbers.contextOf", "runNumbers.lastTool", "runNumbers.prs", "jobs.asks.permission", "story.lastRun", "story.runKind.qa", "runLimits.kinds.qa", "runLimits.kinds.stack",
+      "jobs.environment.opLine"]);
     const untranslated = leafKeys(en).filter((key) => !identicalOnPurpose.has(key) && read(en, key) === read(he, key));
     expect(untranslated).toEqual([]);
   });

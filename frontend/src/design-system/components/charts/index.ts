@@ -7,4 +7,6 @@ export * from "./SeriesChart";
 export * from "./Sparkline";
 export * from "./StackedChart";
 export * from "./ShareBars";
+export * from "./MeterChip";
+export * from "./SeatTable";
 export { seriesColor } from "./seriesColor";

@@ -1,3 +1,4 @@
+import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 
@@ -33,6 +34,25 @@ const gallery: GalleryModule = {
                 </ExpandableRow>
               ))}
             </Stack>
+          )}
+        </WithState>
+      ),
+    },
+    {
+      name: "With a line of figures (chips and a link), closed",
+      render: () => (
+        <WithState initial={false}>
+          {(open, setOpen) => (
+            <ExpandableRow title="Run 223" meta={<LabelChip label="Running" tone="info" />} preview="Nov 30, 2026, 10:12"
+              figures={<>
+                <LabelChip label="opus-high" tone="secondary" />
+                <LabelChip label="42 turns" tone="secondary" />
+                <LabelChip label="$3.10" tone="secondary" />
+                <Link href="https://github.com/o/r/pull/7" target="_blank" rel="noreferrer" variant="body2" dir="ltr">o/r#7</Link>
+              </>}
+              expanded={open} onChange={setOpen} headingLevel={4} testId="gallery-expandable-figures">
+              <Typography variant="body2">What opens under it.</Typography>
+            </ExpandableRow>
           )}
         </WithState>
       ),

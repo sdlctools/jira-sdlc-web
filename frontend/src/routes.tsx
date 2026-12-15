@@ -6,8 +6,20 @@ import SettingsMain from "./views/settings/SettingsMain";
 import AboutMain from "./views/about/AboutMain";
 import OverviewMain from "./views/overview/OverviewMain";
 import IssuesMain from "./views/issues/IssuesMain";
+import IssueMain from "./views/issues/IssueMain";
+import StoryMain from "./views/stories/StoryMain";
+import EpicMain from "./views/epics/EpicMain";
+import ActiveMain from "./views/issues/ActiveMain";
+import WaitingMain from "./views/ideas/WaitingMain";
 import ProjectsMain from "./views/projects/ProjectsMain";
+import ResourcesMain from "./views/resources/ResourcesMain";
 import ProjectMain from "./views/projects/ProjectMain";
+import ConversationMain from "./views/projects/ConversationMain";
+import JobMain from "./views/jobs/JobMain";
+import JobsMain from "./views/jobs/JobsMain";
+import PlaygroundMain from "./views/projects/PlaygroundMain";
+import IssueReviewMain from "./views/projects/IssueReviewMain";
+import LoginMain from "./views/auth/LoginMain";
 
 /**
  * **The Development section's routes** — dev-only (`yarn dev`), and this
@@ -47,12 +59,48 @@ export const appRoutes: RouteObject[] = [
     element: <DefaultLayout />,
     children: [
       { index: true, element: <OverviewMain />, handle: { title: "pages.overview" } },
+      // The issues in flight, across every project (JSW-23).
+      { path: "/active", element: <ActiveMain />, handle: { title: "pages.active" } },
+      // The open questions on ideas, across every project, answerable in place (JSW-53).
+      { path: "/waiting", element: <WaitingMain />, handle: { title: "pages.waiting" } },
       { path: "/issues", element: <IssuesMain />, handle: { title: "pages.issues" } },
+      // Every project's jobs and the job kinds (JSW-63); its tab is a segment, the first when absent.
+      { path: "/jobs", element: <JobsMain />, handle: { title: "pages.jobs" } },
+      { path: "/jobs/:tab", element: <JobsMain />, handle: { title: "pages.jobs" } },
+      // An issue's own view (JSW-23); its tab is a segment, the first when absent.
+      { path: "/issues/:key", element: <IssueMain />, handle: { title: "pages.issue" } },
+      { path: "/issues/:key/:tab", element: <IssueMain />, handle: { title: "pages.issue" } },
+      // JSW-73: a story's page (its features as a graph, its order edited there, its landing).
+      { path: "/stories/:key", element: <StoryMain />, handle: { title: "pages.story" } },
+      // JSW-76: an epic's page (the whole topic, done and left).
+      { path: "/epics/:key", element: <EpicMain />, handle: { title: "pages.epic" } },
       { path: "/projects", element: <ProjectsMain />, handle: { title: "pages.projects" } },
+      { path: "/resources", element: <ResourcesMain />, handle: { title: "pages.resources" } },
       // A project's own page; its tab is a segment (`/projects/:slug/:tab`), the first when absent.
       { path: "/projects/:slug", element: <ProjectMain />, handle: { title: "pages.project" } },
       { path: "/projects/:slug/:tab", element: <ProjectMain />, handle: { title: "pages.project" } },
+      // The Setup tab's own sections (JSW-49): `/projects/:slug/setup` and an unknown section land on the first.
+      { path: "/projects/:slug/setup/:section", element: <ProjectMain />, handle: { title: "pages.project" } },
+      // A synced conversation, read (onboarding slice 4c).
+      { path: "/projects/:slug/conversations/:id", element: <ConversationMain />, handle: { title: "pages.conversation" } },
+      // A project's job (JSW-62): its plan card, its conversation grid, its report.
+      { path: "/projects/:slug/jobs/:jobId", element: <JobMain />, handle: { title: "pages.job" } },
+      // A playground's page (JSW-122): its stack and its changes per repo.
+      { path: "/projects/:slug/playgrounds/:instanceId", element: <PlaygroundMain />, handle: { title: "pages.playground" } },
+      // An issue an assigner run created, reviewed: read, edited, approved (JSW-17).
+      { path: "/projects/:slug/issues/:key", element: <IssueReviewMain />, handle: { title: "pages.issueReview" } },
+      // A paused merge conflict resolved by hand, on the three-way merge screen (JSW-34). Its own chunk, loaded on
+      // demand: only this screen carries its editor.
+      {
+        path: "/projects/:slug/instances/:instanceId/merge",
+        lazy: async () => ({ Component: (await import("./views/projects/MergeScreenMain")).default }),
+        hydrateFallbackElement: <></>,
+        // Four panes side by side: it opens with the sidebar narrowed to its rail.
+        handle: { title: "pages.mergeScreen", sidebar: "collapsed" },
+      },
       { path: "/about", element: <AboutMain />, handle: { title: "pages.about" } },
+      // Sign in (`?next=` the page to return to): every write needs a staff session.
+      { path: "/login", element: <LoginMain />, handle: { title: "pages.login" } },
       // Settings: one tab per segment. `/settings` and an unknown tab land on the first.
       { path: "/settings", element: <SettingsMain />, handle: { title: "pages.settings" } },
       { path: "/settings/:tab", element: <SettingsMain />, handle: { title: "pages.settings" } },

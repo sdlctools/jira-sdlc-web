@@ -4,10 +4,47 @@ run_coordinator:
   module: dagster._core.run_coordinator
   class: QueuedRunCoordinator
   config:
-    max_concurrent_runs: 6
+    # 10 skill runs, the 9 one-at-a-time kinds below, 7 instance ops (JSW-18, JSW-19), 5 landings,
+    # one per project (JSW-21), and 5 stations' pulls (JSW-46).
+    max_concurrent_runs: 36
+    # Dagster applies every limit a run's tags match, so the skill runs and the instance ops
+    # (jsw/kind setup-run, instance-op, landing) take their concurrency from keys of their own, and the
+    # one-at-a-time kinds are named one by one: a per-value limit on jsw/kind would hold them to
+    # one too. A new job's kind goes in this list (pipeline/tests/test_definitions.py checks).
     tag_concurrency_limits:
-      # One sync of a kind at a time (sync-git, sync-jira, sync-conversations).
-      - key: "jsw/kind"
+      # One of a kind at a time: the syncs, the liveness sweep and the onboarding checks.
+      - {key: "jsw/kind", value: "sync-git", limit: 1}
+      - {key: "jsw/kind", value: "sync-jira", limit: 1}
+      - {key: "jsw/kind", value: "sync-conversations", limit: 1}
+      - {key: "jsw/kind", value: "sync-instances", limit: 1}
+      - {key: "jsw/kind", value: "liveness", limit: 1}
+      - {key: "jsw/kind", value: "sync-project", limit: 1}
+      - {key: "jsw/kind", value: "statuscheck", limit: 1}
+      - {key: "jsw/kind", value: "setup-action", limit: 1}
+      # A story's steps (JSW-73): a plan read, a feature's cut and start, the story's worktree.
+      - {key: "jsw/kind", value: "story-action", limit: 1}
+      # Skill runs: 10 on the machine, one per checkout (a worktree, or a project's main checkout).
+      - {key: "jsw/kind", value: "setup-run", limit: 10}
+      - key: "jsw/checkout"
+        value:
+          applyLimitPerUniqueValue: true
+        limit: 1
+      # QA runs (JSW-51): one at a time on the station, which has one browser (Claude in Chrome).
+      - {key: "jsw/browser", limit: 1}
+      # Instance ops: one per instance, the instances side by side.
+      - key: "jsw/instance"
+        value:
+          applyLimitPerUniqueValue: true
+        limit: 1
+      # Stations' pulls (JSW-46): one per station, the stations side by side, 5 at most.
+      - {key: "jsw/kind", value: "station-sync", limit: 5}
+      - key: "jsw/station"
+        value:
+          applyLimitPerUniqueValue: true
+        limit: 1
+      # Landings (JSW-21): one per project, so a project's merges land one after another, in queue
+      # order; the projects side by side.
+      - key: "jsw/project"
         value:
           applyLimitPerUniqueValue: true
         limit: 1

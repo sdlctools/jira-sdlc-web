@@ -67,6 +67,24 @@ Gallery: `/dev/design/feedback`.
   `data-state={state}`).
 - **Variations** — every state as a chip; text; icon only; medium.
 
+## AttentionMark
+
+- **Purpose** — a thing waits on the reader (a step that waits on an answer): a
+  warning-coloured icon (`NotificationImportantRounded`, `warning.main`)
+  that pulses gently, so the one row or tile that needs the reader stands
+  out; still under reduced motion.
+- **Props** — `label` (its accessible name and tooltip), `size?: "small" |
+  "medium"` (default `small`), `testId`.
+- **With it** — `attentionEdge(theme)`, the marked row's or card's edge (4 px of
+  `warning.main` at the inline start, so it moves to the right in Hebrew),
+  spread into that element's `sx` (a function of the theme: a border side's
+  colour is not a key `sx` resolves from the palette). Put it on an element
+  that follows the page's direction: one with its own `dir` (a cell of user
+  data, `dir="auto"`) turns it. `ATTENTION_PALETTE`, the colour's key.
+  `DataTable`'s `rowAttention` and `ConversationGrid`'s tile `attention`
+  use both.
+- **Variations** — small; medium; with its edge.
+
 ## DurationText
 
 - **Purpose** — how long something took or has taken so far, as a `<time>`

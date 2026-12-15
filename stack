@@ -1,97 +1,202 @@
 #!/usr/bin/env bash
-# controlfreak-stack-contract: 1
-# stack: jira-sdlc-web's stack, in the main checkout (127.0.0.1) or as instance N (on its own
-# network, 10.231.N.1). Copied from controlfreak@ada8bed: stack, then owned here.
+# stack-contract: 3
+# stack: jira-sdlc-web's stack, in the main checkout (127.0.0.1 at 8590/8690/8790) or as instance
+# N (i<N>.localhost at its own three ports from the PORT_BASE block, its Postgres on its own
+# network). Copied from controlfreak@ada8bed: stack, then owned here.
 #
-#   ./stack status    [--instance N]   what runs and whether it answers; exit 0 only when every
-#                                      service answers HTTP
-#   ./stack start     [--instance N]   bootstrap, Postgres, the Dagster database, migrate, then the
-#                                      API, Dagster and the frontend; waits until they answer. An
-#                                      instance ends with its URLs as JSON on stdout
-#   ./stack stop      [--instance N]   stop the services (an instance: also its Postgres, data
+#   ./stack status    [--instance N|auto]   its first line names the instance (instance: main, instance: N
+#                                      (owner: <path>), or instance: none, exit 1), then what runs and whether it
+#                                      answers; exit 0 only when every service answers HTTP
+#   ./stack start     [--instance N|auto [--kind issue|job]]   bootstrap, Postgres, the Dagster database, migrate,
+#                                      then the API, Dagster (the runs its last stop left for dead failed
+#                                      first) and the frontend; waits until they answer. An instance ends
+#                                      with {"instance": N, "urls": {…}} on stdout
+#   ./stack stop      [--instance N|auto]   stop the services (an instance: also its Postgres, data
 #                                      kept); --infra: the main checkout's Postgres too
-#   ./stack teardown  --instance N     remove instance N: its Postgres and data, its network, its
-#                                      files (logs kept); refuses while a service still runs
-#   ./stack bootstrap [--instance N]   prepare a checkout: the env file (an instance: also the
-#                                      frontend's node_modules from the main checkout)
-#   ./stack restart <api|dagster|frontend|all> [--instance N]
-#   ./stack logs <api|dagster|frontend|postgres> [--instance N]
+#   ./stack teardown  --instance N|auto     remove instance N: its Postgres and data, its network, its
+#                                      files (logs kept), its owner file last (N is free again);
+#                                      refuses while a service still runs (exit 3), and while N is
+#                                      another existing checkout's (exit 2)
+#   ./stack bootstrap [--instance N|auto [--kind issue|job]]   prepare a checkout: the env file (an instance:
+#                                      first N recorded as this checkout's, its home's owner file, exit 3
+#                                      when N is another checkout's; then its own venv, the
+#                                      frontend's node_modules and the transcript copies from the
+#                                      main checkout)
+#
+# --instance auto (stack contract 3, JSW-133): the N this checkout holds (its owner file); in one that holds none,
+# start and bootstrap take the lowest free N of --kind's range (ISSUE_RANGE, JOB_RANGE) and record it; stop and
+# teardown have nothing to do (exit 0), status prints "instance: none" (exit 1). Never in the main checkout, never
+# with STACK_INSTANCE_HOME set (a caller that sets the home names its N). There are no claim or release verbs.
+# The main checkout runs no instance: --instance there is refused (exit 2), before anything is made, except stop and
+# teardown of an orphan's N (its checkout gone: a discard of a playground whose folder was deleted ends there), never
+# another existing checkout's. bootstrap and start begin with "Check the host" (git, Docker and Compose, curl, ss,
+# setsid; an instance also uv, Python, Node and Yarn and the main checkout's node_modules): NOT DONE lines, exit 1.
+# clone, discard and update check resources.conf's ranges first, as every instance verb does.
+#   ./stack restart <api|dagster|frontend|all> [--force] [--instance N]
+#                                      restart dagster (and all) is refused while a restart would kill
+#                                      work (JSW-97, pipeline/busy.py): any Dagster run from the queue
+#                                      on (QUEUED, NOT_STARTED, STARTING, STARTED, CANCELING) whose
+#                                      jsw/kind isn't a safe one (the syncs, liveness, statuscheck, a
+#                                      station's pull), or an app row a run claims (a skill run, an
+#                                      instance op, a setup or story action, a landing) queued or
+#                                      running. It names what runs and exits 3; what runs unreadable
+#                                      (Postgres down) exits 4. Nothing is stopped then; --force goes
+#                                      ahead anyway
+#   ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]
+#
+# The main checkout's verbs (stack contract 3, JSW-133; stack.d/main.sh, the stack plugin's, copied unchanged): its
+# progress on stderr, its JSON line last on stdout. In the jira-sdlc workspace the root ./stack has its own, which
+# span the members; these are this repository's alone (stack.d/STACK.md: Members: none).
+#   ./stack clone <name> [--base <b>]   a playground: playground/<name> from origin/<b>, its worktree in the worktrees
+#                                      folder, its N the lowest free of PLAYGROUND_RANGE, bootstrapped (not started)
+#   ./stack discard <name> [--confirm]  remove it; refused (exit 3) while it holds unpushed work, unless --confirm
+#   ./stack update                     ff-only pull, install, migrate, restart what changed; refused (exit 3; 4 can't
+#                                      tell), nothing pulled, while Dagster runs what a restart would kill
+#
+# A station's LAN bind (JSW-45, the main checkout only, off by default): JSW_LAN_BIND=<one of this
+# machine's addresses> in backend/.env.local makes the API also listen there, as a second runserver
+# of the same code at the same port (the service api-lan: started, stopped and restarted with the
+# api). Off loopback every request needs a token or a staff session (core/front_door.py). Instances,
+# the frontend, Dagster and Postgres stay on loopback. start refuses an address that isn't the
+# machine's own (or is loopback or a wildcard); status says whether it is on, and where. The
+# firewall rule that limits the port to the hub is the user's: docs/stations.md.
+#
+# An instance's number N is in one of stack.d/resources.conf's ranges (ISSUE_RANGE, PLAYGROUND_RANGE,
+# JOB_RANGE, TRIAL_RANGE: stack contract 3), aligned power-of-two blocks; a file whose ranges
+# are misaligned or overlap, or whose highest N doesn't fit the port block or the subnet (254 at most),
+# is refused before anything. An N outside them whose home still has an owner is kept until its
+# teardown. Its addresses (JSW-30, stack.d/README.md): its services bind 127.0.0.1 at
+# PORT_BASE + (N - 1) * PORTS_PER_INSTANCE + 0 (api), 1 (dagster), 2 (frontend), and
+# are named i<N>.localhost, which browsers (and curl) resolve to loopback. Django accepts only that
+# name (JSW_ALLOWED_HOSTS), so the session cookie is host-only on it: one instance's sign-in is not
+# another's, nor the main checkout's (127.0.0.1). The env file's address keys are rewritten at
+# every bootstrap, its secrets never, so an instance made at 10.231.N.1 moves at its next start.
+# Its Postgres stays at <subnet>.N.20:5432 on its own network, no host port.
 #
 # The values: stack.d/resources.conf. The helpers (named steps, services by PID file, ports):
 # stack.d/lib.sh. An instance's Postgres: stack.d/compose.instance.yml. The contract
-# (stack contract 1) is ControlFreak's: plugins/controlfreak/skills/space-init/instances/stack-contract.md.
+# (stack contract 3) is the stack plugin's: jira-sdlc-plugin/plugins/stack/skills/_shared/contract.md.
 #
 # Each service runs detached in its own process group, with a PID file and a log (the main
 # checkout: logs/stack/; an instance: its home's run/ and logs/), so stop reaches every child.
 # A process started by hand in the main checkout is recognised by its port and left alone.
 #
-# An instance's home (env file, PID files, logs, Dagster home) is JSW_INSTANCE_HOME, else
-# ~/.local/state/jsw/i<N>. Its Python, node_modules and the UI-check user come from the
-# main checkout: JSW_MAIN_CHECKOUT, else the repository's main worktree.
+# An instance's home (env file, PID files, logs, Dagster home, its owner file) is STACK_INSTANCE_HOME,
+# else ~/.local/state/jsw/i<N> (the contract's, never XDG_STATE_HOME's: the workspace's clone and
+# discard and the web app look there too). Its owner file names the checkout whose instance it is (the
+# workspace's worktree when this member runs inside one): the one record that N is in use. Its venv is its own (venv/, made with uv). Its node_modules, its
+# transcript copies (hard links), the UI-check user and, at its first start, its database (a
+# copy of the main jsw, its live work marked failed) come from the main checkout:
+# STACK_MAIN_CHECKOUT, else the repository's main worktree (found from git, inside the workspace
+# too). In the jira-sdlc workspace the root ./stack sets it to the member's (stack.d/STACK.md there).
 
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+HERE=$ROOT   # stack.d/main.sh's name for it
 # shellcheck source=stack.d/lib.sh
 . "$ROOT/stack.d/lib.sh"
 read_conf "$ROOT/stack.d/resources.conf"
+STATE_DIR="$HOME/.local/state/$NAME_PREFIX"
 
 BACKEND="$ROOT/backend"
 SERVER="$BACKEND/server"
 FRONTEND="$ROOT/frontend"
 SERVICES="api dagster frontend"
 NODE_BIN="${JSW_NODE_BIN:-$HOME/.local/share/fnm/aliases/default/bin}"
+UV="${JSW_UV:-$HOME/.local/bin/uv}"
+PYTHON_VERSION=3.14
 HEALTH_PATH=/status/health/
 
 usage() {
-  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all>|logs <api|dagster|frontend|postgres>> [--instance N]"
+  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres>> [--instance N|auto [--kind issue|job]]"
 }
 
-svc_port() { case $1 in api) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
+svc_port() { case $1 in api | api-lan) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
+# the address a service binds: the LAN listener's own, every other one's $BIND
+svc_bind() { if [ "$1" = api-lan ]; then echo "$LAN"; else echo "$BIND"; fi; }
+# the services this start runs: the LAN listener after the api, when it is on
+services() { if [ -n "$LAN" ]; then echo "api api-lan dagster frontend"; else echo "$SERVICES"; fi; }
 
 # --- the two modes: where things are --------------------------------------------------------------
 
 use_main() {
-  MODE=main N="" BIND=127.0.0.1 MAIN=$ROOT
+  MODE=main N="" BIND=127.0.0.1 HOST=127.0.0.1 MAIN=$ROOT
+  # The instance marker (JSW-29) comes only from an instance's env file: never inherited by the main app's services.
+  unset JSW_INSTANCE
   RUN="$ROOT/logs/stack" LOGS="$ROOT/logs/stack"
   ENV_FILE="$BACKEND/.env.local"
+  LAN=$(env_get JSW_LAN_BIND)   # the station's LAN bind (JSW-45): empty = off
   DAGSTER_HOME_DIR="$ROOT/pipeline/.dagster_home"
   PY="$ROOT/venv/bin/python"   # absolute: Python 3.14 warns about relative venv paths
   DAGSTER_BIN="$ROOT/venv/bin/dagster"
   export DJANGO_SETTINGS_MODULE="${DJANGO_SETTINGS_MODULE:-server.settings_local}"
 }
 
-# The repository's main worktree (where venv/ and node_modules live), from git.
+# The repository's main worktree (where node_modules and the transcript copies live), from
+# git. A plain repo's git common dir is <main>/.git. As a member of the jira-sdlc workspace
+# it is <workspace>/.git/modules/jira-sdlc-web, whose parent is not a checkout: there the
+# checkout is core.worktree, relative to that gitdir (the stack contract's main_worktree).
 main_worktree() {
-  local common
-  common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
-  [ "$(basename "$common")" = .git ] && dirname "$common" || true
+  local common wt
+  common=$(git -C "${1:-$ROOT}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  wt=$(git config --file "$common/config" core.worktree 2>/dev/null || true)
+  if [ -n "$wt" ]; then (cd "$common" && cd "$wt" && pwd); else dirname "$common"; fi
 }
 
 use_instance() {
-  local n=$1 octets
-  [[ $n =~ ^[1-9][0-9]{0,3}$ ]] && [ "$n" -ge "$INSTANCE_MIN" ] && [ "$n" -le "$INSTANCE_MAX" ] \
-    || refuse "--instance must be an integer $INSTANCE_MIN-$INSTANCE_MAX (got '$n')"
+  local n=$1 octets first
+  check_ranges
+  # An N outside the ranges whose home still has an owner is kept (a checkout keeps its N until its teardown).
+  [[ $n =~ ^[1-9][0-9]{0,3}$ ]] \
+    && { in_ranges "$n" || [ -f "${STACK_INSTANCE_HOME:-$STATE_DIR/i$n}/owner" ]; } \
+    || refuse "--instance must be auto, or an integer in ISSUE_RANGE $ISSUE_RANGE, PLAYGROUND_RANGE $PLAYGROUND_RANGE, JOB_RANGE $JOB_RANGE or TRIAL_RANGE $TRIAL_RANGE (got '$n')"
   [[ $SUBNET =~ ^([0-9]{1,3}\.[0-9]{1,3})\.0\.0/16$ ]] \
     || refuse "SUBNET in stack.d/resources.conf must be a /16 such as 10.229.0.0/16"
   octets=${BASH_REMATCH[1]}
-  MODE=instance N=$n
-  GATEWAY="$octets.$N.1" INSTANCE_SUBNET="$octets.$N.0/24" PG_IP="$octets.$N.20" BIND="$octets.$N.1"
+  [[ ${PORT_BASE:-} =~ ^[0-9]+$ && ${PORTS_PER_INSTANCE:-} =~ ^[0-9]+$ ]] && [ "$PORTS_PER_INSTANCE" -ge 3 ] \
+    || refuse "PORT_BASE and PORTS_PER_INSTANCE (3 or more) must be set in stack.d/resources.conf"
+  MODE=instance N=$n LAN=""   # an instance never binds off loopback (JSW-45)
+  # Postgres on the instance's network; the services on loopback, at its ports, named i<N>.localhost
+  GATEWAY="$octets.$N.1" INSTANCE_SUBNET="$octets.$N.0/24" PG_IP="$octets.$N.20"
+  first=$((PORT_BASE + (N - 1) * PORTS_PER_INSTANCE))
+  BIND=127.0.0.1 HOST="i$N.localhost" API_PORT=$first DAGSTER_PORT=$((first + 1)) FRONTEND_PORT=$((first + 2))
   NAME="$NAME_PREFIX-i$N" NET="$NAME_PREFIX-net-i$N"
   umask 077
-  if [ -n "${JSW_INSTANCE_HOME+set}" ]; then
-    real_dir "$JSW_INSTANCE_HOME" \
-      || refuse "JSW_INSTANCE_HOME is missing (empty, not a directory, or a symlink): '$JSW_INSTANCE_HOME'"
-    H=$JSW_INSTANCE_HOME
+  if [ -n "${STACK_INSTANCE_HOME+set}" ]; then
+    real_dir "$STACK_INSTANCE_HOME" \
+      || refuse "STACK_INSTANCE_HOME is missing (empty, not a directory, or a symlink): '$STACK_INSTANCE_HOME'"
+    H=$STACK_INSTANCE_HOME
   else
-    H="${XDG_STATE_HOME:-$HOME/.local/state}/$NAME_PREFIX/i$N"
+    H="$STATE_DIR/i$N"
     mkdir -p "$H"
     real_dir "$H" || refuse "the instance home is not a directory (or is a symlink): $H"
   fi
   RUN="$H/run" LOGS="$H/logs" ENV_FILE="$H/env" DAGSTER_HOME_DIR="$H/dagster_home"
-  MAIN=${JSW_MAIN_CHECKOUT-$(main_worktree)}
-  real_dir "$MAIN" || refuse "the main checkout is missing ('$MAIN'): set JSW_MAIN_CHECKOUT"
-  PY="$MAIN/venv/bin/python" DAGSTER_BIN="$MAIN/venv/bin/dagster"
+  MAIN=${STACK_MAIN_CHECKOUT-$(main_worktree)}
+  real_dir "$MAIN" || refuse "the main checkout is missing ('$MAIN'): set STACK_MAIN_CHECKOUT"
+  PY="$ROOT/venv/bin/python" DAGSTER_BIN="$ROOT/venv/bin/dagster"
+}
+
+# This checkout, as the owner file names it: the workspace's worktree when this member runs inside one (the stack
+# contract's "checkout" is the one a caller runs ./stack from), else this repository's.
+this_checkout() { checkout_of "$ROOT"; }
+
+# own_instance: record N as this checkout's before anything else (stack contract 3): the owner file created
+# exclusively (set -C: of two checkouts racing for one N, one wins). One naming this checkout is its own N; one
+# naming another refuses (exit 3), touching nothing: held (that checkout exists) or an orphan (gone).
+own_instance() {
+  local me owner
+  me=$(this_checkout)
+  if ( set -C; printf '%s\n' "$me" >"$H/owner" ) 2>/dev/null; then return 0; fi
+  owner=$(head -1 "$H/owner" 2>/dev/null || true)
+  [ "$(readlink -f "$owner" 2>/dev/null || echo "$owner")" = "$me" ] && return 0
+  if [ -n "$owner" ] && [ -d "$owner" ]; then
+    log "refused: instance $N is held by $owner (its owner file, $H/owner): pick another N, or tear it down there"
+  else
+    log "refused: instance $N is an orphan of ${owner:-an unnamed checkout}, which is gone: ./stack teardown --instance $N from the main checkout removes it"
+  fi
+  exit 3
 }
 
 compose() {
@@ -106,14 +211,27 @@ compose() {
 
 psql_cf() { compose exec -T postgres psql -U jsw -d jsw -tAqX -v ON_ERROR_STOP=1 -c "$1"; }
 
+# The main checkout's Postgres (read only: the source of an instance's first copy). Its compose
+# file supplies its own password default, so the instance's POSTGRES_PASSWORD is kept out.
+main_compose() { env -u POSTGRES_PASSWORD docker compose -f "$MAIN/ops/docker-compose.yml" "$@"; }
+
 # value of KEY in the env file (last assignment wins; empty if missing)
 env_get() {
   [ -f "$ENV_FILE" ] || return 0
   { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d "\"'\r"; } || true
 }
 
-# An instance's services read their settings from its env file.
-load_env() { [ "$MODE" = main ] || { set -a; . "$ENV_FILE"; set +a; }; }
+# An instance's services read their settings from its env file. The main app's Dagster sources
+# backend/.env.local, so a JSW_INSTANCE line there would make it an instance (JSW-29): refused, with
+# settings_local's reason.
+load_env() {
+  if [ "$MODE" = main ]; then
+    ! grep -qE '^[[:space:]]*(export[[:space:]]+)?JSW_INSTANCE[[:space:]]*=' "$ENV_FILE" 2>/dev/null \
+      || refuse "$ENV_FILE sets JSW_INSTANCE: only an instance's own env file may (./stack --instance N writes it), so remove that line"
+  else
+    set -a; . "$ENV_FILE"; set +a
+  fi
+}
 
 # --- the steps --------------------------------------------------------------------------------------
 
@@ -128,14 +246,49 @@ write_main_env() {
   fi
 }
 
-# The instance's env file: written once and kept until teardown (its secrets must not change).
+# The instance's env file. Its secrets are written once and kept until teardown (they must not
+# change). Its address keys come from N (the station's name and the main app's URL from the main
+# checkout) and are rewritten at every bootstrap, the rest of the file
+# kept as it is, so an instance made before JSW-30 (10.231.N.1) serves at i<N>.localhost from its
+# next start, signed-in sessions aside (their cookies were on the old host).
+ADDRESS_KEYS="JSW_ALLOWED_HOSTS JSW_CSRF_TRUSTED_ORIGINS JSW_BIND_HOST JSW_API_ORIGIN JSW_API_URL DAGSTER_GRAPHQL_URL JSW_STATION_NAME JSW_MAIN_URL"
+
+# The station an instance runs on, and its main app (JSW-126): the instance's banner and refusals name the one and link
+# the other. From the main checkout's own settings (its backend/.env.local: JSW_STATION_NAME, JSW_MAIN_URL), else the
+# host's short name and the main app's frontend on 127.0.0.1 at its resources.conf port; never from the copied database.
+main_setting() {
+  local file="$MAIN/backend/.env.local"
+  [ -f "$file" ] || return 0
+  { grep -E "^$1=" "$file" | tail -1 | cut -d= -f2- | tr -d "\"'\r"; } || true
+}
+station_name() { local v; v=$(main_setting JSW_STATION_NAME); echo "${v:-$(hostname -s 2>/dev/null || hostname)}"; }
+main_url() {
+  local v port
+  v=$(main_setting JSW_MAIN_URL)
+  if [ -n "$v" ]; then echo "${v%/}"; return; fi
+  port=$( { grep -E '^FRONTEND_PORT=' "$MAIN/stack.d/resources.conf" 2>/dev/null | tail -1 | cut -d= -f2; } || true)
+  echo "http://127.0.0.1:${port:-8790}"
+}
+ADDRESS_COMMENT="# The addresses, rewritten by ./stack at every bootstrap:"
 write_instance_env() {
   [ -x "$PY" ] || { log "  no venv python at $PY"; return 1; }
   mkdir -p "$LOGS" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
-  if [ ! -f "$ENV_FILE" ]; then
-    local tmp
+  local keys said
+  # The new file holds the secrets: removed whatever ends the step (a refusal, an errexit, a
+  # signal). Not `local`: the trap runs after the function returns, in step's subshell (the
+  # function's only caller), where a `local` would be unset and `set -u` stop the trap.
+  tmp=$(mktemp "$H/.env.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  if [ -f "$ENV_FILE" ]; then
+    keys=$(printf '%s|' $ADDRESS_KEYS)
+    # Every other line is kept (the secrets). grep's exit 1 is "no lines left"; any other failure
+    # (the file unreadable, an I/O error) fails the step, the file left as it is.
+    { grep -vxF "$ADDRESS_COMMENT" "$ENV_FILE" || [ $? -eq 1 ]; } \
+      | { grep -vE "^(${keys%|})=" || [ $? -eq 1 ]; } >"$tmp" \
+      || { log "  can't read $ENV_FILE: left as it is"; return 1; }
+    said="addresses rewritten (secrets kept): $ENV_FILE"
+  else
     token() { "$PY" -c 'import secrets; print(secrets.token_urlsafe(48))'; }
-    tmp=$(mktemp "$H/.env.XXXXXX")
     {
       printf '# jira-sdlc-web instance %s, written by ./stack. Kept until ./stack teardown.\n' "$N"
       printf '%s=%q\n' \
@@ -143,22 +296,69 @@ write_instance_env() {
         POSTGRES_PASSWORD "$(token)" \
         DJANGO_SETTINGS_MODULE server.settings_local \
         DJANGO_SECRET_KEY "$(token)" DJANGO_DEBUG 1 \
-        JSW_ALLOWED_HOSTS "$GATEWAY" \
-        JSW_CSRF_TRUSTED_ORIGINS "http://$GATEWAY:$FRONTEND_PORT" \
-        JSW_BIND_HOST "$GATEWAY" \
-        JSW_API_ORIGIN "http://$GATEWAY:$API_PORT" \
-        JSW_API_URL "http://$GATEWAY:$API_PORT/api/v1" \
         DAGSTER_POSTGRES_DB jsw_dagster \
-        DAGSTER_GRAPHQL_URL "http://$GATEWAY:$DAGSTER_PORT/graphql" \
         DAGSTER_HOME "$DAGSTER_HOME_DIR" \
         JSW_INSTANCES_HOME "$H/instances" \
-        JSW_RUNS_ROOT "$H/runs"
+        JSW_RUNS_ROOT "$H/runs" \
+        JSW_INSTANCE "$N" \
+        JSW_INSTANCE_HOME "$H"
     } >"$tmp"
-    chmod 600 "$tmp"
+    said="written: $ENV_FILE"
+  fi
+  # Django answers only to the name (a host-only cookie on it). The frontend proxies to the API by
+  # address, the Host header kept; the app's own calls to its API (a skill run's permission asks)
+  # use the name; Dagster checks no Host, so its URL is the address.
+  {
+    printf '%s\n' "$ADDRESS_COMMENT"
+    printf '%s=%q\n' \
+      JSW_ALLOWED_HOSTS "$HOST" \
+      JSW_CSRF_TRUSTED_ORIGINS "http://$HOST:$FRONTEND_PORT" \
+      JSW_BIND_HOST "$BIND" \
+      JSW_API_ORIGIN "http://$BIND:$API_PORT" \
+      JSW_API_URL "http://$HOST:$API_PORT/api/v1" \
+      DAGSTER_GRAPHQL_URL "http://$BIND:$DAGSTER_PORT/graphql" \
+      JSW_STATION_NAME "$(station_name)" \
+      JSW_MAIN_URL "$(main_url)"
+  } >>"$tmp"
+  chmod 600 "$tmp"
+  local key
+  for key in POSTGRES_PASSWORD DJANGO_SECRET_KEY; do
+    grep -q "^$key=" "$tmp" && continue
+    log "  refused: the new env file would have no $key; $ENV_FILE left as it is"
+    return 1
+  done
+  if [ -f "$ENV_FILE" ] && cmp -s "$tmp" "$ENV_FILE"; then
+    log "  present"
+  else
     mv "$tmp" "$ENV_FILE"
-    log "  written: $ENV_FILE"
+    log "  $said"
+  fi
+  # The marker the app reads to know it is instance N and never writes to the real world (JSW-126), and its home: added
+  # to a file written before it (kept until teardown), as write_main_env adds DAGSTER_POSTGRES_DB.
+  if ! grep -qE '^JSW_INSTANCE=' "$ENV_FILE"; then
+    printf '\n# This is instance %s: the app never writes to the real world (JSW-126)\n' "$N" >>"$ENV_FILE"
+    printf '%s=%q\n' JSW_INSTANCE "$N" >>"$ENV_FILE"
+    log "  added JSW_INSTANCE=$N to $ENV_FILE"
+  fi
+  if ! grep -qE '^JSW_INSTANCE_HOME=' "$ENV_FILE"; then
+    printf '%s=%q\n' JSW_INSTANCE_HOME "$H" >>"$ENV_FILE"
+    log "  added JSW_INSTANCE_HOME to $ENV_FILE"
   fi
   chmod 600 "$ENV_FILE"
+}
+
+# The instance's own venv (the workspace's stack.d/STACK.md: a branch's requirements change stays in its branch).
+# uv hard-links from its cache, so this takes seconds. The stamp, written only after a
+# successful install, holds the requirements' hash: a changed file reinstalls.
+make_venv() {
+  local stamp="$ROOT/venv/.jsw-requirements" want
+  want=$(cat "$BACKEND/requirements.txt" "$ROOT/pipeline/requirements.txt" | sha256sum | cut -d' ' -f1)
+  if [ -x "$PY" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$want" ]; then log "  present"; return 0; fi
+  [ -x "$UV" ] || { log "  no uv at $UV (set JSW_UV)"; return 1; }
+  "$UV" venv --quiet --allow-existing --python "$PYTHON_VERSION" "$ROOT/venv" >&2
+  "$UV" pip install --quiet --python "$PY" -r "$BACKEND/requirements.txt" -r "$ROOT/pipeline/requirements.txt" >&2
+  printf '%s\n' "$want" >"$stamp"
+  log "  installed in $ROOT/venv"
 }
 
 copy_node_modules() {
@@ -166,6 +366,21 @@ copy_node_modules() {
   [ -d "$MAIN/frontend/node_modules" ] || { log "  no node_modules in $MAIN/frontend"; return 1; }
   cp -a "$MAIN/frontend/node_modules" "$FRONTEND/node_modules"
   log "  copied from the main checkout"
+}
+
+# The transcript copies the copied database points at (Conversation.copy_path, relative to
+# JSW_DATA_ROOT = data/): hard links of the main checkout's data/conversations, into a temporary
+# name first. The syncs replace a file by unlink + link, never writing through a link, so the
+# main checkout's files stay as they are. data/backups is not copied.
+link_conversations() {
+  local src="$MAIN/data/conversations" dest="$ROOT/data/conversations" tmp
+  if [ -e "$dest" ]; then log "  present"; return 0; fi
+  if [ ! -d "$src" ]; then log "  none in the main checkout"; return 0; fi
+  mkdir -p "$ROOT/data"
+  tmp=$(mktemp -d "$ROOT/data/.conversations.XXXXXX")
+  cp -al "$src/." "$tmp/"
+  mv "$tmp" "$dest"
+  log "  hard-linked from $src"
 }
 
 make_network() {
@@ -185,6 +400,43 @@ make_dagster_db() {
     psql_cf "create database \"$db\"" >/dev/null
     log "  $db created"
   fi
+}
+
+# An instance's database at its first start: a copy of the main jsw (the workspace's stack.d/STACK.md), restored in
+# one transaction. The live work it holds is the main checkout's: fail_copied_live (after migrate)
+# fails it, so the instance's setup_queue sensor never repeats a push or a Jira write the main
+# checkout asked for, and its liveness sweep never shows the main app's work as lost. A database
+# that already has tables is the instance's own: kept. jsw_dagster is never copied. Only the
+# instance's Postgres is written; the main one is only dumped.
+COPIED_MARKER=jsw_copied_live_todo   # core.liveness.COPIED_MARKER: manage.py fail_copied_live refuses without it
+copy_main_db() {
+  local n
+  if [ -n "$(psql_cf "select to_regclass('public.django_migrations')")" ]; then
+    log "  present (the instance's own, kept until teardown)"
+    return 0
+  fi
+  main_compose exec -T postgres pg_isready -U jsw -d jsw >/dev/null 2>&1 || {
+    log "  the main checkout's Postgres isn't running: start it there ($MAIN/stack start), then retry"
+    return 1
+  }
+  # fail_copied_live's to do, in this database (never the main one): made before the restore, so a copy never lacks
+  # it, and dropped by fail_copied_live with its updates (a start that fails before then retries it)
+  psql_cf "create table if not exists $COPIED_MARKER ()" >/dev/null
+  main_compose exec -T postgres pg_dump -U jsw -d jsw -Fc --no-owner --no-privileges \
+    | compose exec -T postgres pg_restore -U jsw -d jsw --no-owner --no-privileges --single-transaction --exit-on-error
+  log "  copied from the main checkout"
+}
+
+# The live work the copy holds (runs, ops, checks, setup actions, landings) is failed, "copied from
+# the main database while live" (JSW-27), once the schema is this branch's (after migrate): only at
+# the start that copied it, before the services start, so none of it is the instance's own.
+fail_copied_live() {
+  local said
+  if [ -z "$(psql_cf "select to_regclass('public.$COPIED_MARKER')")" ]; then
+    log "  nothing to do (no copy at this start)"; return 0
+  fi
+  said=$(cd "$SERVER" && "$PY" manage.py fail_copied_live)
+  log "  $said"
 }
 
 migrate() { ( cd "$SERVER" && "$PY" manage.py migrate --noinput ) >&2; }
@@ -210,24 +462,76 @@ user.save()
   log "  $user"
 }
 
+# The runs the last stop left for dead (pipeline/dead_runs.py, JSW-27): failed while no Dagster runs
+# yet, before its daemon takes a run, so a one-at-a-time kind (the liveness sweep, the syncs) never
+# queues behind one for good. A run whose worker is alive is left alone. Fail-soft: Dagster starts
+# whatever it says (its output and errors in the Dagster log).
+fail_dead_runs() {
+  local said
+  mkdir -p "$LOGS"
+  if said=$(cd "$ROOT" && env "DAGSTER_HOME=$DAGSTER_HOME_DIR" bash -c 'set -a; . "$0"; set +a; exec "$@"' \
+      "$ENV_FILE" "$PY" -m pipeline.dead_runs 2>>"$LOGS/dagster.log"); then
+    log "  dagster: $said"
+  else
+    log "  dagster: $(warn "the dead-run check failed") (see $LOGS/dagster.log), started anyway"
+  fi
+}
+
+# Whether restarting Dagster now would kill work (pipeline/busy.py, JSW-97): the one busy check, run with the env
+# Dagster gets. Its line on stdout; exit 0 idle, 3 busy, 4 unknown (any other exit of the check reads as unknown:
+# never as idle).
+dagster_busy() {
+  local said rc=0
+  mkdir -p "$LOGS"
+  said=$(cd "$ROOT" && env "DAGSTER_HOME=$DAGSTER_HOME_DIR" bash -c 'set -a; . "$0"; set +a; exec "$@"' \
+    "$ENV_FILE" "$PY" -m pipeline.busy 2>>"$LOGS/dagster.log") || rc=$?
+  case $rc in
+    0 | 3 | 4) ;;
+    *) said="unknown: the check exited $rc (see $LOGS/dagster.log)" rc=4 ;;
+  esac
+  echo "$said"
+  return $rc
+}
+
+# restart's guard: a running Dagster is restarted only while dagster_busy reads idle, or with --force. Refused, the
+# verb exits 3 (busy) or 4 (unknown) and stops nothing. The line "  dagster: <busy|unknown|idle>: …" is what the
+# workspace's ./stack update reads.
+guard_dagster() {
+  local force=$1 said rc=0
+  alive dagster || return 0   # not running: nothing to kill
+  said=$(dagster_busy) || rc=$?
+  log "  dagster: $said"
+  [ "$rc" = 0 ] && return 0
+  if [ -n "$force" ]; then log "  dagster: $(warn "restarted anyway") (--force)"; return 0; fi
+  if [ "$rc" = 3 ]; then
+    log "refused: restarting Dagster would kill what runs; wait for it to finish, or --force"
+  else
+    log "refused: what Dagster runs can't be read, so it isn't restarted; --force restarts it anyway"
+  fi
+  return "$rc"
+}
+
 start_svc() {
-  local name=$1 port; port=$(svc_port "$name")
+  local name=$1 port bind; port=$(svc_port "$name") bind=$(svc_bind "$name")
   if alive "$name"; then log "  $name: already running (pid $(pid_of "$name"))"; return 0; fi
-  if port_up "$BIND" "$port"; then
+  if port_up "$bind" "$port"; then
     if [ "$MODE" = main ]; then
-      log "  $name: $(warn "$BIND:$port is taken by pid $(port_pid "$BIND" "$port")"), not started by ./stack: stop it, then ./stack start"
+      log "  $name: $(warn "$bind:$port is taken by pid $(port_pid "$bind" "$port")"), not started by ./stack: stop it, then ./stack start"
       return 0
     fi
-    log "  $name: $BIND:$port is taken by pid $(port_pid "$BIND" "$port")"
+    log "  $name: $bind:$port is taken by pid $(port_pid "$bind" "$port")"
     return 1
   fi
   case $name in
     api) launch api "$SERVER" "$PY" manage.py runserver "$BIND:$API_PORT" ;;
+    # The same api on the LAN address (JSW-45): another runserver of the same code, at the same port.
+    api-lan) launch api-lan "$SERVER" "$PY" manage.py runserver "$(addr_port "$LAN" "$API_PORT")" ;;
     dagster)
       # pipeline/dagster.yaml is checked-in config: refresh the Dagster home's copy on every
       # start. Its Postgres settings come from the env file.
       mkdir -p "$DAGSTER_HOME_DIR"
       cp "$ROOT/pipeline/dagster.yaml" "$DAGSTER_HOME_DIR/dagster.yaml"
+      fail_dead_runs
       launch dagster "$ROOT" env "DAGSTER_HOME=$DAGSTER_HOME_DIR" \
         bash -c 'set -a; . "$0"; set +a; exec "$@"' "$ENV_FILE" \
         "$DAGSTER_BIN" dev -m pipeline.definitions -h "$BIND" -p "$DAGSTER_PORT" ;;
@@ -242,17 +546,23 @@ start_svc() {
         log "  frontend: $(warn "frontend/node_modules missing"), skipped (run 'cd frontend && yarn')"
         return 0
       fi
-      launch frontend "$FRONTEND" env "PATH=$NODE_BIN:$PATH" yarn dev ;;
+      launch frontend "$FRONTEND" env "PATH=$NODE_BIN:$PATH" "JSW_FRONTEND_PORT=$FRONTEND_PORT" yarn dev ;;
   esac
 }
 
-start_services() { local s; for s in $SERVICES; do start_svc "$s"; done; }
+start_services() { local s; for s in $(services); do start_svc "$s"; done; }
+
+# ADDR:PORT, an IPv6 address in brackets
+addr_port() { if [[ $1 == *:* ]]; then echo "[$1]:$2"; else echo "$1:$2"; fi; }
 
 svc_url() {
   case $1 in
-    api) echo "http://$BIND:$API_PORT$HEALTH_PATH 200" ;;
-    dagster) echo "http://$BIND:$DAGSTER_PORT/server_info any" ;;
-    frontend) echo "http://$BIND:$FRONTEND_PORT/ 200" ;;
+    api) echo "http://$HOST:$API_PORT$HEALTH_PATH 200" ;;
+    # From this machine to its own LAN address the call isn't from loopback: the front door answers 401
+    # without a token. Anything else (a 200: the door open) is not this listener working.
+    api-lan) echo "http://$(addr_port "$LAN" "$API_PORT")$HEALTH_PATH 401" ;;
+    dagster) echo "http://$HOST:$DAGSTER_PORT/server_info any" ;;
+    frontend) echo "http://$HOST:$FRONTEND_PORT/ 200" ;;
   esac
 }
 
@@ -268,17 +578,36 @@ wait_svc() {
   wait_http "$name" "$url" "$want"
 }
 
-wait_services() { local s rc=0; for s in $SERVICES; do wait_svc "$s" || rc=1; done; return $rc; }
+wait_services() { local s rc=0; for s in $(services); do wait_svc "$s" || rc=1; done; return $rc; }
 
 # stop a service; in the main checkout, one started by hand is left alone
 stop_service() {
-  local name=$1 port; port=$(svc_port "$name")
-  if ! alive "$name" && [ "$MODE" = main ] && port_up "$BIND" "$port"; then
+  local name=$1 port bind; port=$(svc_port "$name") bind=$(svc_bind "$name")
+  # The LAN listener: off and not running, there is nothing to say (one left running is stopped, the bind off or not).
+  if [ "$name" = api-lan ] && [ -z "$LAN" ] && ! alive api-lan; then rm -f "$RUN/api-lan.pid"; return 0; fi
+  if ! alive "$name" && [ "$MODE" = main ] && port_up "$bind" "$port"; then
     rm -f "$RUN/$name.pid"
-    log "  $name: $(warn "runs outside ./stack") (pid $(port_pid "$BIND" "$port")): left alone"
+    log "  $name: $(warn "runs outside ./stack") (pid $(port_pid "$bind" "$port")): left alone"
     return 0
   fi
   stop_svc "$name"
+}
+
+# JSW_LAN_BIND (JSW-45): one of this machine's own addresses, never loopback or a wildcard.
+machine_addresses() {
+  { ip -o addr show 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }'; } || true
+  { hostname -I 2>/dev/null | tr ' ' '\n'; } || true
+}
+check_lan_bind() {
+  [[ $LAN =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ || $LAN =~ ^[0-9A-Fa-f:]+$ ]] \
+    || refuse "JSW_LAN_BIND in backend/.env.local must be an IP address (got '$LAN')"
+  case $LAN in
+    0.0.0.0 | :: | 127.* | ::1) refuse "JSW_LAN_BIND=$LAN: a LAN address of this machine, never a wildcard or loopback (the api is on loopback already)" ;;
+  esac
+  local own; own=$(machine_addresses | grep -v '^$' | sort -u)
+  grep -qxF "$LAN" <<<"$own" \
+    || refuse "JSW_LAN_BIND=$LAN isn't one of this machine's addresses ($(echo $own | tr ' ' ',')): fix backend/.env.local"
+  log "  on: the api also listens on $(addr_port "$LAN" "$API_PORT"); off loopback a token or a staff session (the firewall rule is yours: docs/stations.md)"
 }
 
 remove_network() {
@@ -292,32 +621,92 @@ remove_network() {
 
 remove_files() {
   rm -rf -- "$ENV_FILE" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
+  rm -f -- "$H/owner"   # last: N is free again
   log "  removed (logs kept in $LOGS)"
 }
 
 urls_json() {
-  printf '{"urls": {"web app": "http://%s:%s", "API docs": "http://%s:%s/api/docs/", "Dagster": "http://%s:%s"}}\n' \
-    "$BIND" "$FRONTEND_PORT" "$BIND" "$API_PORT" "$BIND" "$DAGSTER_PORT"
+  printf '{"instance": %s, "urls": {"web app": "http://%s:%s", "API docs": "http://%s:%s/api/docs/", "Dagster": "http://%s:%s"}}\n' \
+    "$N" "$HOST" "$FRONTEND_PORT" "$HOST" "$API_PORT" "$HOST" "$DAGSTER_PORT"
+}
+
+# The instance's name, i<N>.localhost: browsers and curl resolve it to loopback themselves; the
+# app's own calls to its API (JSW_API_URL) go through the system resolver, which systemd-resolved
+# answers for every *.localhost. Fail-soft: only those calls need it.
+check_name() {
+  local addr
+  addr=$( { getent ahostsv4 "$HOST" 2>/dev/null | awk 'NR == 1 { print $1 }'; } || true)
+  case $addr in
+    127.*) log "  $HOST: $addr" ;;
+    *) log "  $HOST: $(warn "the system resolver doesn't give a loopback address") (browsers still reach it; a skill run's permission asks don't): add '127.0.0.1 $HOST' to /etc/hosts" ;;
+  esac
 }
 
 # --- the verbs --------------------------------------------------------------------------------------
 
+# Check the host (the first step of bootstrap and start, read only): every prerequisite of the stack plugin's host.md
+# this stack needs, each missing one a "NOT DONE: <what>: <recipe>" line. An instance also needs what it copies or
+# makes from the main checkout's tools (uv, Python, Node and Yarn, the main checkout's node_modules).
+need() { # need <what> <recipe> <command…>: record what's missing
+  local what=$1 recipe=$2
+  shift 2
+  "$@" >/dev/null 2>&1 || MISSING+=("NOT DONE: $what: $recipe")
+}
+check_host() {
+  MISSING=()
+  need "git" "sudo apt-get install -y git" git --version
+  need "Docker Engine, usable without sudo" "install Docker Engine (docs.docker.com), then sudo usermod -aG docker \"\$USER\" and log in again" \
+    docker info --format '{{.ServerVersion}}'
+  need "Docker Compose v2" "install the docker-compose-plugin package" docker compose version
+  need "curl" "sudo apt-get install -y curl" curl --version
+  need "ss (iproute2)" "sudo apt-get install -y iproute2" ss -V
+  need "setsid (util-linux)" "sudo apt-get install -y util-linux" command -v setsid
+  if [ "$MODE" = instance ]; then
+    need "uv at $UV (JSW_UV)" "curl -LsSf https://astral.sh/uv/install.sh | sh" "$UV" --version
+    need "Python $PYTHON_VERSION through uv" "$UV python install $PYTHON_VERSION" "$UV" python find "$PYTHON_VERSION"
+    need "Node and Yarn in $NODE_BIN (JSW_NODE_BIN)" "fnm install and fnm default the Node version, then npm install -g yarn@1.22.22" \
+      test -x "$NODE_BIN/node" -a -x "$NODE_BIN/yarn"
+    need "the main checkout's frontend/node_modules ($MAIN/frontend)" "cd $MAIN/frontend && yarn" \
+      test -d "$MAIN/frontend/node_modules"
+  fi
+  if [ ${#MISSING[@]} -gt 0 ]; then printf '%s\n' "${MISSING[@]}" >&2; return 1; fi
+  log "  ok"
+}
+
+# refuse_others: another existing checkout's N is never stopped or torn down from here; an orphan's (its checkout
+# gone) is, from anywhere, the main checkout too (a discard of a playground whose folder is gone ends there).
+refuse_others() {
+  local owner
+  owner=$(head -1 "$H/owner" 2>/dev/null || true)
+  if [ -n "$owner" ] && [ -d "$owner" ] && [ "$(readlink -f "$owner")" != "$(this_checkout)" ]; then
+    refuse "instance $N is $owner's (its owner file): tear it down there"
+  fi
+}
+
 bootstrap() {
+  [ "$MODE" = main ] || own_instance   # N recorded first, before anything is touched (stack contract 3)
+  step "Check the host" check_host
   if [ "$MODE" = main ]; then
     step "Write backend/.env.local" write_main_env
   else
+    step "Make the venv" make_venv
     step "Write the instance's env file" write_instance_env
     step "Copy the frontend's node_modules" copy_node_modules
+    step "Link the transcript copies" link_conversations
   fi
 }
 
 start() {
   bootstrap
   load_env
+  [ "$MODE" = main ] || step "Check the instance's name" check_name
   [ "$MODE" = main ] || step "Create the network" make_network
   step "Start Postgres" start_postgres
   step "Create the Dagster database" make_dagster_db
+  [ "$MODE" = main ] || step "Copy the main database" copy_main_db
   step "Migrate the database" migrate
+  [ -z "$LAN" ] || step "Check the LAN bind" check_lan_bind
+  [ "$MODE" = main ] || step "Fail the copied live work" fail_copied_live
   [ "$MODE" = main ] || step "Create the UI-check staff user" ui_check_user
   step "Start the services" start_services
   step "Wait for the services" wait_services
@@ -330,7 +719,8 @@ start() {
 
 stop() {
   local infra=$1 s
-  for s in frontend dagster api; do stop_service "$s"; done
+  [ -z "${IN_MAIN:-}" ] || refuse_others   # the main checkout stops an orphan's N, never another existing checkout's
+  for s in frontend dagster api-lan api; do stop_service "$s"; done
   if [ "$MODE" = instance ]; then
     step "Stop Postgres (data kept)" compose stop
   elif [ -n "$infra" ]; then
@@ -342,6 +732,7 @@ teardown() {
   [ "$MODE" = instance ] \
     || refuse "teardown removes an instance: ./stack teardown --instance N (the main checkout: ./stack stop --infra)"
   local f p
+  refuse_others
   if [ -d "$RUN" ]; then
     for f in "$RUN"/*.pid; do
       [ -e "$f" ] || continue
@@ -358,13 +749,19 @@ teardown() {
 }
 
 restart() {
-  local which=$1 s
+  local which=$1 force=${2:-} s
   case $which in
-    api | dagster | frontend) ;;
-    all) which=$SERVICES ;;
-    *) log "usage: ./stack restart <api|dagster|frontend|all> [--instance N]"; return 2 ;;
+    api) if [ -n "$LAN" ] || alive api-lan; then which="api api-lan"; fi ;;  # the LAN listener with the api (JSW-45)
+    dagster | frontend) ;;
+    all) which=$(services) ;;
+    *) log "usage: ./stack restart <api|dagster|frontend|all> [--force] [--instance N]"; return 2 ;;
   esac
   load_env
+  # Before anything stops: restart all is refused whole while Dagster is busy (JSW-97).
+  if [[ " $which " == *" dagster "* ]]; then step "Check what Dagster runs" guard_dagster "$force"; fi
+  if [ -n "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then step "Check the LAN bind" check_lan_bind; fi
+  # The bind switched off since the start: its listener is stopped, not started again.
+  if [ -z "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then stop_service api-lan; which=${which/api-lan/}; fi
   for s in $which; do stop_service "$s"; done
   for s in $which; do step "Start $s" start_svc "$s"; done
   for s in $which; do step "Wait for $s" wait_svc "$s"; done
@@ -372,9 +769,9 @@ restart() {
 
 logs() {
   case ${1:-} in
-    api | dagster | frontend) tail -f "$LOGS/$1.log" ;;
+    api | api-lan | dagster | frontend) tail -f "$LOGS/$1.log" ;;
     postgres) compose logs -f ;;
-    *) log "usage: ./stack logs <api|dagster|frontend|postgres> [--instance N]"; return 2 ;;
+    *) log "usage: ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]"; return 2 ;;
   esac
 }
 
@@ -395,26 +792,32 @@ infra_lines() {
 
 # one service's line; returns 0 when it answers HTTP
 svc_line() {
-  local name=$1 port pid url want code
-  port=$(svc_port "$name")
+  local name=$1 port pid url want code bind
+  port=$(svc_port "$name") bind=$(svc_bind "$name")
   read -r url want <<<"$(svc_url "$name")"
   code=$(http_code "$url")
   local answers=1
   if { [ "$want" = any ] && [ -n "$code" ] && [ "$code" != 000 ]; } || [ "$code" = "$want" ]; then answers=0; fi
   if alive "$name"; then
     printf '  %-10s %s %s\n' "$name" "$( [ $answers = 0 ] && ok running || warn "running, no answer ($code)")" \
-      "$BIND:$port  pid $(pid_of "$name"), log $LOGS/$name.log"
-  elif port_up "$BIND" "$port"; then
-    pid=$(port_pid "$BIND" "$port")
-    printf '  %-10s %s %s\n' "$name" "$(warn "running, not by ./stack")" "$BIND:$port  pid ${pid:-?}: $(cmd_of "${pid:-0}")"
+      "$bind:$port  pid $(pid_of "$name"), log $LOGS/$name.log"
+  elif port_up "$bind" "$port"; then
+    pid=$(port_pid "$bind" "$port")
+    printf '  %-10s %s %s\n' "$name" "$(warn "running, not by ./stack")" "$bind:$port  pid ${pid:-?}: $(cmd_of "${pid:-0}")"
   else
-    printf '  %-10s %s %s\n' "$name" "$(bad stopped)" "$BIND:$port"
+    printf '  %-10s %s %s\n' "$name" "$(bad stopped)" "$bind:$port"
   fi
   return $answers
 }
 
 status() {
   local s rc=0
+  # The contract's first line (stack contract 3): which instance this is.
+  if [ "$MODE" = main ]; then
+    echo "instance: main"
+  else
+    echo "instance: $N (owner: $(head -1 "$H/owner" 2>/dev/null || echo none))"
+  fi
   if [ "$MODE" = main ]; then
     echo "$(b Stack): jira-sdlc-web, the main checkout  $ROOT"
   else
@@ -423,7 +826,16 @@ status() {
   echo "$(b Infrastructure)"
   infra_lines
   echo "$(b Services)"
-  for s in $SERVICES; do svc_line "$s" || rc=1; done
+  for s in $(services); do svc_line "$s" || rc=1; done
+  if [ "$MODE" = main ]; then
+    echo "$(b "LAN bind") (JSW_LAN_BIND, JSW-45)"
+    if [ -n "$LAN" ]; then
+      echo "  $(ok on): the api also listens on $(addr_port "$LAN" "$API_PORT"), a token or a staff session off loopback"
+    else
+      echo "  off: the api listens on loopback only"
+      if alive api-lan; then echo "  $(warn "api-lan still runs") (pid $(pid_of api-lan)): ./stack restart api stops it"; fi
+    fi
+  fi
   if [ "$MODE" = main ]; then
     echo "$(b Code)"
     local branch head dirty
@@ -449,39 +861,119 @@ status() {
     fi
   fi
   echo "$(b URLs)"
-  echo "  api       http://$BIND:$API_PORT/api/v1/   docs http://$BIND:$API_PORT/api/docs/"
-  echo "  admin     http://$BIND:$API_PORT/admin/"
-  echo "  dagster   http://$BIND:$DAGSTER_PORT (Dagster UI)"
-  echo "  frontend  http://$BIND:$FRONTEND_PORT"
+  echo "  api       http://$HOST:$API_PORT/api/v1/   docs http://$HOST:$API_PORT/api/docs/"
+  echo "  admin     http://$HOST:$API_PORT/admin/"
+  echo "  dagster   http://$HOST:$DAGSTER_PORT (Dagster UI)"
+  echo "  frontend  http://$HOST:$FRONTEND_PORT"
+  [ -z "$LAN" ] || echo "  lan api   http://$(addr_port "$LAN" "$API_PORT")/api/v1/   (a token: Settings → Agents, a station session)"
   return $rc
 }
+
+# --- update's hooks (stack.d/main.sh asks them, in the main checkout) ---------------------------------------------
+
+# update_needs <repo> <files>: runserver reloads Python and Vite hot-reloads front-end code, so they restart only for
+# new packages; Dagster's code server keeps pipeline/ and the core code its sensor and schedules import.
+update_needs() {
+  grep -qE '^(backend|pipeline)/requirements\.txt$' <<<"$2" && echo api dagster
+  grep -qE '^frontend/(package\.json|yarn\.lock)$' <<<"$2" && echo frontend
+  grep -qE '^(pipeline/.*\.(py|yaml)|backend/server/core/[^/]*\.py)$' <<<"$2" && echo dagster
+  return 0
+}
+update_install() {
+  local rc=0
+  if grep -qE '^(backend|pipeline)/requirements\.txt$' <<<"$2"; then
+    "$UV" pip install -q --python "$PY" -r "$BACKEND/requirements.txt" -r "$ROOT/pipeline/requirements.txt" >&2 \
+      && log "  uv pip install" || { log "  uv pip install failed"; rc=1; }
+  fi
+  if grep -qE '^frontend/(package\.json|yarn\.lock)$' <<<"$2"; then
+    (cd "$FRONTEND" && PATH="$NODE_BIN:$PATH" yarn install --frozen-lockfile --silent) >&2 \
+      && log "  yarn install" || { log "  yarn install failed"; rc=1; }
+  fi
+  return $rc
+}
+update_migrate() {
+  [ -x "$PY" ] || { log "  no venv: migrate skipped"; return 0; }
+  compose ps --status running -q postgres 2>/dev/null | grep -q . || { log "  Postgres not up: migrate skipped (./stack start migrates)"; return 0; }
+  migrate
+}
+update_running() { alive "$1"; }
+update_busy() {
+  local said rc=0
+  [ "$1" = dagster ] || { echo idle; return 0; }
+  load_env
+  said=$(dagster_busy) || rc=$?
+  said=${said#busy: }; echo "${said#unknown: }"   # what runs, as the contract's busy line names it
+  return $rc
+}
+update_restart() { ( restart "$1" ) >/dev/null; }
 
 # --- the command line -------------------------------------------------------------------------------
 
 main() {
   local verb=${1:-}
   [ $# -gt 0 ] && shift
-  local instance="" has_instance="" infra="" args=()
+  local instance="" has_instance="" infra="" force="" kind="" args=()
   while [ $# -gt 0 ]; do
     case $1 in
-      --instance) [ $# -ge 2 ] || refuse "--instance needs a number"; instance=$2 has_instance=1; shift 2 ;;
+      --instance) [ $# -ge 2 ] || refuse "--instance needs a number or auto"; instance=$2 has_instance=1; shift 2 ;;
       --instance=*) instance=${1#*=} has_instance=1; shift ;;
+      --kind) [ $# -ge 2 ] || refuse "--kind needs issue or job"; kind=$2; shift 2 ;;
+      --kind=*) kind=${1#*=}; shift ;;
       --infra) infra=1; shift ;;
+      --force) force=1; shift ;;
       *) args+=("$1"); shift ;;
     esac
   done
   case $verb in
     status | start | stop | teardown | bootstrap | restart | logs) ;;
+    clone | discard | update)
+      INSTANCE=$instance   # stack.d/main.sh refuses these with --instance
+      check_ranges         # a bad resources.conf is refused before anything is touched (stack contract 3)
+      use_main
+      # shellcheck source=stack.d/main.sh
+      . "$ROOT/stack.d/main.sh"
+      main_verb "$verb" "${args[@]}"
+      exit $? ;;
     *) usage; exit 2 ;;
   esac
-  if [ -n "$has_instance" ]; then use_instance "$instance"; else use_main; fi
+  [ -z "$kind" ] || [ "$instance" = auto ] || refuse "--kind goes only with --instance auto"
+  if [ "$instance" = auto ]; then
+    # This checkout's N (stack contract 3): the one it holds; start and bootstrap take one when it holds none.
+    check_ranges
+    [ -z "${STACK_INSTANCE_HOME+x}" ] || refuse "--instance auto with STACK_INSTANCE_HOME set: a caller that sets the home names its N"
+    instance=$(held_instance "$ROOT") || exit $?
+    if [ -z "$instance" ]; then
+      case $verb in
+        start | bootstrap)
+          [ "$(readlink -f "${STACK_MAIN_CHECKOUT:-$(main_worktree)}")" != "$ROOT" ] \
+            || refuse "this is the main checkout: an instance runs from another checkout"
+          instance=$(auto_instance "$kind" "$ROOT") || exit $? ;;
+        status) echo "instance: none"; exit 1 ;;
+        *) log "this checkout holds no instance: nothing to $verb"; exit 0 ;;
+      esac
+    fi
+  fi
+  IN_MAIN=""
+  if [ -n "$has_instance" ]; then
+    # The main checkout runs no instance: it only stops and tears down an orphan's N (its checkout gone), never another
+    # existing checkout's (refuse_others, in stop and teardown). Refused before the instance's home is made.
+    if [ "$(readlink -f "${STACK_MAIN_CHECKOUT:-$(main_worktree)}")" = "$ROOT" ]; then
+      case $verb in
+        stop | teardown) IN_MAIN=1 ;;
+        *) refuse "this is the main checkout: an instance runs from another checkout (stop and teardown of an orphan's N excepted)" ;;
+      esac
+    fi
+    use_instance "$instance"
+  else
+    use_main
+  fi
   case $verb in
     status) status ;;
     start) start ;;
     stop) stop "$infra" ;;
     teardown) teardown ;;
     bootstrap) bootstrap ;;
-    restart) restart "${args[0]:-}" ;;
+    restart) restart "${args[0]:-}" "$force" ;;
     logs) logs "${args[0]:-}" ;;
   esac
 }

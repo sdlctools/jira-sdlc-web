@@ -1,0 +1,348 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Link from "@mui/material/Link";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import EditNoteRoundedIcon from "@mui/icons-material/EditNoteRounded";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
+import StopRoundedIcon from "@mui/icons-material/StopRounded";
+
+import type { TeamRole } from "../../api/teams";
+import type { SetupRun } from "../../api/setup";
+import { ConfirmDialog, FormDialog } from "../../design-system/components/dialogs";
+import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
+import { TextInputField } from "../../design-system/components/forms";
+import InstanceCopyHint from "../shared/InstanceCopyHint";
+import SignInHint from "../shared/SignInHint";
+import TranscriptView from "../shared/TranscriptView";
+import RunAsks, { Decided } from "./AskCards";
+import FollowupChoice from "./FollowupChoice";
+import { freshNote } from "./followup";
+import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
+import { runBadge } from "./runActivityState";
+import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
+import { useRun, type RunSource } from "./useSetupRun";
+
+/** The words a skill's panel uses (the screen's translations), and what its start asks for. */
+export type SkillRunTexts = {
+  title: string;
+  intro: string;
+  none: string;
+  run: string;
+  confirmTitle: string;
+  confirm: string;
+  confirmButton: string;
+  inputLabel: string;
+  inputHelp: string;
+  /** The start needs the input (the assigner's request), or it is an optional note (the executor's). */
+  inputRequired: boolean;
+  /** How the run's input reads on it ("Note: …", "Request: …"). */
+  noteShown: (note: string) => string;
+  /** The follow-up: "Ask for changes…", or the assigner's "Reply…". */
+  revise: string;
+  reviseTitle: string;
+  reviseIntro: string;
+  reviseButton: string;
+  changesLabel: string;
+  cancelConfirm: string;
+};
+
+type Props = {
+  slug: string;
+  initial: SetupRun | null;
+  source: RunSource;
+  texts: SkillRunTexts;
+  /** The skill's role: its team's profile for it applies unless staff pick another for the run (JSW-20, JSW-61). */
+  role: TeamRole;
+  /** A staff user is signed in: without one the actions are shown disabled, with a sign-in hint (JSW-25). */
+  staff: boolean;
+  /** The run is history here (an earlier run on the issue view, or no worktree to run in): no action is offered. */
+  readOnly?: boolean;
+  /** `false` inside a row that already names the run and its state (the issue view's runs): no title, no badge. */
+  heading?: boolean;
+  /** Why a new run can't start now, said on the disabled button ("" = it can). */
+  blocked?: string;
+  /** Why this app doesn't act on the run at all (JSW-29: an instance, on a worktree not its own): every action shows
+   * disabled, with `text` (else the row's hint) under it and `reason` its tooltip. */
+  copy?: { reason: string; text?: string };
+  /** A new run starts from this panel (the default); `false` where only the shown run is followed (the issue view's
+   * assigner run: its project plans work, an issue doesn't). */
+  startable?: boolean;
+  /** How the run's input reads, when it is more than a line of text (the assigner's request, in Markdown); a
+   * follow-up's changes stay text. Absent: `texts.noteShown`. */
+  renderNote?: (note: string, testId: string) => ReactNode;
+  /** What the run made, under its meta (the assigner's issues). */
+  result?: (run: SetupRun) => ReactNode;
+  onChanged: () => void;
+  headingLevel?: "h3" | "h4";
+  testId: string;
+};
+
+/**
+ * **One of the plugin's skills, run headless from a screen** (onboarding slices 6a, 6b): staff start it (with the
+ * input `texts` asks for), follow its transcript, answer its questions and permissions as cards, stop it, or follow up
+ * (a run that resumes its session: changes for the executor, a reply for the assigner). The skill does the work; when a
+ * run starts and when it ends, `onChanged` refreshes the screen (the server has read back what it did by then).
+ */
+export default function SkillRunPanel({
+  slug, initial, source, texts, role, staff, readOnly = false, heading = true, blocked = "", copy, startable = true, renderNote, result, onChanged, headingLevel = "h4", testId,
+}: Props) {
+  const { t, i18n } = useTranslation();
+  const follow = useRun(slug, initial, source);
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume } = follow;
+  const [asking, setAsking] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [revising, setRevising] = useState(false);
+  const [note, setNote] = useState("");
+  const [profile, setProfile] = useState<number | null>(null);
+  const [changes, setChanges] = useState("");
+  // When a run this panel watched ends, the screen reads again what it changed.
+  const wasLive = useRef(live);
+  useEffect(() => {
+    if (wasLive.current && !live) onChanged();
+    wasLive.current = live;
+    // `onChanged` is a fresh closure each render; only the run's liveness matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live]);
+  const placed = useMemo(() => new Set(entries.flatMap((e) => (e.kind === "tool" && e.id !== "" ? [e.id] : []))), [entries]);
+  const afterTool = (toolId: string) => {
+    const decided = asks.filter((a) => a.tool_use_id === toolId && a.status !== "pending");
+    if (decided.length === 0) return null;
+    return (
+      <Box component="ul" sx={{ m: 0, mt: 0.5, paddingInlineStart: 2.5 }}>
+        {decided.map((a) => <Decided key={a.id} ask={a} testId={`${testId}-asks-${a.id}`} />)}
+      </Box>
+    );
+  };
+  const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
+  const why = blocked;
+  // Which actions this run offers; without staff they show disabled, the hint under them saying why.
+  const offers = {
+    cancel: !readOnly && live,
+    revise: !readOnly && !live && run !== null && run.revisable,
+    start: !readOnly && !live && startable,
+  };
+  // Resume or start fresh (JSW-38): an executor's or reviewer's finished run offers both, with what each costs.
+  const followup = offers.revise && run !== null && run.followup !== undefined ? run.followup : null;
+  const fresh = followup !== null && offers.start && run !== null && (run.kind === "executor" || run.kind === "reviewer");
+  const startFresh = (findings: string) => {
+    if (run === null) return;
+    setNote(findings.trim() === "" ? "" : freshNote(run.id, findings));
+    setRevising(false);
+    setAsking(true);
+  };
+  const copied = (copy?.reason ?? "") !== "";
+  const off = !staff || busy || copied;
+
+  return (
+    <Box
+      role="group"
+      {...(heading ? { "aria-labelledby": `${testId}-title` } : { "aria-label": texts.title })}
+      data-testid={testId}
+      sx={heading ? { borderTop: 1, borderColor: "divider", pt: 1.5 } : undefined}
+    >
+      <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap", mb: 0.5 }}>
+        {heading && <Typography variant="subtitle2" component={headingLevel} id={`${testId}-title`}>{texts.title}</Typography>}
+        {heading && run !== null && (
+          <StateBadge state={runBadge(run, t).state} label={runBadge(run, t).label} size="small" testId={`${testId}-status`} />
+        )}
+        <Box sx={{ flexGrow: 1 }} />
+        {offers.cancel && (
+          <Button size="small" variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={off} data-testid={`${testId}-cancel`}>
+            {t("setup.runs.cancel")}
+          </Button>
+        )}
+        {offers.revise && (
+          <Button size="small" variant="outlined" startIcon={<EditNoteRoundedIcon />} onClick={() => setRevising(true)} disabled={off} data-testid={`${testId}-revise`}>
+            {texts.revise}
+          </Button>
+        )}
+        {fresh && run !== null && (
+          <Box component="span" title={why || undefined}>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<RestartAltRoundedIcon />}
+              onClick={() => startFresh(run.kind === "reviewer" ? run.marker : "")}
+              disabled={off || why !== ""}
+              data-testid={`${testId}-fresh`}
+            >
+              {t("followup.startFresh")}
+            </Button>
+          </Box>
+        )}
+        {offers.start && (
+          <Box component="span" title={why || undefined}>
+            <Button size="small" variant="outlined" startIcon={<PlayArrowRoundedIcon />} onClick={() => setAsking(true)} disabled={off || why !== ""} data-testid={`${testId}-run`}>
+              {texts.run}
+            </Button>
+          </Box>
+        )}
+      </Stack>
+      {(offers.cancel || offers.revise || offers.start || (!readOnly && asks.some((a) => a.status === "pending"))) && (
+        <Box sx={{ mb: 1 }}>
+          <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
+          <InstanceCopyHint reason={copy?.reason ?? ""} text={copy?.text} testId={`${testId}-copy-hint`} />
+        </Box>
+      )}
+      {heading && <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{texts.intro}</Typography>}
+      {error !== null && (
+        <InlineAlert severity="error" title={t("setup.runs.refused")} testId={`${testId}-refused`}>
+          <span dir="auto">{error}</span>
+        </InlineAlert>
+      )}
+      {run === null ? (
+        <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-none`}>{texts.none}</Typography>
+      ) : (
+        <Stack sx={{ gap: 1 }}>
+          <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-meta`}>
+            {run.finished !== null
+              ? t("setup.runs.finished", { when: when(run.finished) })
+              : run.status === "queued" || run.status === "running" ? t(`setup.runs.live.${run.status}`) : t("setup.runs.ending")}
+            {run.requested_by !== "" && ` · ${t("setup.runs.by", { who: run.requested_by })}`}
+            {" · "}<RunProfileText run={run} testId={`${testId}-profile`} />
+            <RunCostLine run={run} testId={`${testId}-cost`} />
+          </Typography>
+          <RunActivityLine run={run} testId={`${testId}-activity`} />
+          <RunScheduled
+            run={run}
+            onResumeNow={readOnly ? undefined : () => void resume(true, run.revises ?? undefined).then(onChanged)}
+            disabled={off}
+            testId={`${testId}-scheduled`}
+          />
+          <RunLimitNotice
+            run={run}
+            canResume={!readOnly && !live && run.resumable === true}
+            disabled={off}
+            onResume={(now) => void resume(now).then(onChanged)}
+            testId={`${testId}-limit`}
+          />
+          {run.revises !== null && (
+            <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
+              {run.cache_missed === true && (
+                <Box component="span" title={t("followup.cacheMissedHelp")}>
+                  <StateBadge state="failed" label={t("followup.cacheMissed")} size="small" testId={`${testId}-cache-missed`} />
+                </Box>
+              )}
+            </Stack>
+          )}
+          <RunAllowedTools run={run} testId={`${testId}-allowed`} />
+          {run.note !== "" && run.revises === null && renderNote !== undefined && (
+            <Box data-testid={`${testId}-note`}>{renderNote(run.note, `${testId}-note-text`)}</Box>
+          )}
+          {run.note !== "" && (run.revises !== null || renderNote === undefined) && (
+            <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }} data-testid={`${testId}-note`}>
+              {run.revises !== null ? t("setup.runs.changesShown", { note: run.note }) : texts.noteShown(run.note)}
+            </Typography>
+          )}
+          {result?.(run)}
+          {followup !== null && <FollowupChoice runId={run.id} followup={followup} testId={`${testId}-followup`} />}
+          {run.pr_url !== "" && (
+            <Typography variant="body2" data-testid={`${testId}-pr`}>
+              {t("setup.runs.pr")}{" "}
+              <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
+            </Typography>
+          )}
+          {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && (
+            <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${testId}-error`}>
+              <span dir="auto">{run.error}</span>
+            </InlineAlert>
+          )}
+          <RunAsks asks={asks} staff={staff && !readOnly && !copied} onAnswer={answer} placed={placed} testId={`${testId}-asks`} />
+          <Box sx={{ maxHeight: 560, overflowY: "auto" }}>
+            <TranscriptView
+              entries={entries}
+              live={live}
+              label={t("setup.runs.transcript")}
+              emptyText={live ? t("setup.runs.waiting") : t("setup.runs.noTranscript")}
+              afterTool={afterTool}
+              testId={`${testId}-transcript`}
+            />
+          </Box>
+        </Stack>
+      )}
+      <FormDialog
+        open={asking}
+        onClose={() => setAsking(false)}
+        onSubmit={() => {
+          setAsking(false);
+          void start(note, profile).then(onChanged);
+          setNote("");
+          setProfile(null);
+        }}
+        title={texts.confirmTitle}
+        submitLabel={texts.confirmButton}
+        cancelLabel={t("register.cancel")}
+        submitDisabled={texts.inputRequired && note.trim() === ""}
+        testId={`${testId}-confirm`}
+      >
+        <Typography variant="body2" sx={{ mb: 2 }}>{texts.confirm}</Typography>
+        <TextInputField
+          label={texts.inputLabel}
+          helperText={texts.inputHelp}
+          value={note}
+          onChange={setNote}
+          multiline
+          rows={texts.inputRequired ? 5 : undefined}
+          dir="auto"
+          testId={`${testId}-note-input`}
+        />
+        <Box sx={{ mt: 2 }}>
+          <RunProfileField slug={slug} role={role} value={profile} onChange={setProfile} testId={`${testId}-profile-input`} />
+        </Box>
+      </FormDialog>
+      <FormDialog
+        open={revising}
+        onClose={() => setRevising(false)}
+        onSubmit={() => {
+          setRevising(false);
+          // The issue view lists its runs: it reads again, so the revision gets its own row.
+          void revise(changes.trim()).then(onChanged);
+          setChanges("");
+        }}
+        title={texts.reviseTitle}
+        submitLabel={texts.reviseButton}
+        cancelLabel={t("register.cancel")}
+        submitDisabled={changes.trim() === ""}
+        testId={`${testId}-revise-confirm`}
+      >
+        <Typography variant="body2" sx={{ mb: 2 }}>{texts.reviseIntro}</Typography>
+        <TextInputField label={texts.changesLabel} value={changes} onChange={setChanges} multiline rows={4} dir="auto" testId={`${testId}-changes-input`} />
+        {fresh && (
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>{t("followup.freshInstead")}</Typography>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<RestartAltRoundedIcon />}
+              onClick={() => {
+                startFresh(changes);
+                setChanges("");
+              }}
+              data-testid={`${testId}-fresh-instead`}
+            >
+              {t("followup.startFreshWith")}
+            </Button>
+          </Box>
+        )}
+      </FormDialog>
+      <ConfirmDialog
+        open={stopping}
+        onClose={() => setStopping(false)}
+        onConfirm={() => {
+          setStopping(false);
+          void cancel();
+        }}
+        title={t("setup.runs.cancelTitle")}
+        message={texts.cancelConfirm}
+        confirmLabel={t("setup.runs.cancel")}
+        cancelLabel={t("register.cancel")}
+        testId={`${testId}-cancel-confirm`}
+      />
+    </Box>
+  );
+}

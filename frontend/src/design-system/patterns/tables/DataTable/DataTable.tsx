@@ -7,6 +7,7 @@ import TableRow from "@mui/material/TableRow";
 
 import { visuallyHidden, type VisibleLabel } from "../../../components/a11y";
 import { linkProps, type LinkTarget } from "../../../components/link";
+import { attentionEdge } from "../../../components/feedback";
 import { ExpandToggle } from "../../../components/navigation";
 import {
   EmptyTableRow,
@@ -163,6 +164,13 @@ export type DataTableBaseProps<R, C extends string = string> = {
    * page (`undefined` for the last). Absent, no row does.
    */
   groupEnd?: (row: R, next: R | undefined) => boolean;
+  /**
+   * The row waits on the reader: an attention edge (`attentionEdge`) at its
+   * inline start (on its first cell: a first column with its own `dir` would
+   * turn it, so give its content the `dir`), and `data-attention` on it. The row's own words say why
+   * (an `AttentionMark` in a cell). Absent, no row is marked.
+   */
+  rowAttention?: (row: R) => boolean;
   /** Rows that are a tree: a depth indent and a chevron in the first column. Absent, a flat table. */
   tree?: DataTableTree<R>;
   /**
@@ -266,6 +274,7 @@ function DataTable<R, C extends string = string>({
   linkColumn,
   rowNote,
   groupEnd,
+  rowAttention,
   tree,
   rowTestId,
   linkTestId,
@@ -460,6 +469,7 @@ function DataTable<R, C extends string = string>({
               const rowChecked = pickOverride?.checked ?? isPicked;
               const note = rowNote?.(row);
               const closesGroup = groupEnd?.(row, shown[index + 1]) ?? false;
+              const attention = rowAttention?.(row) ?? false;
               const rowTest = rowTestId?.(row) ?? `${testId}-row-${id}`;
               return (
                 <TableRow
@@ -470,12 +480,16 @@ function DataTable<R, C extends string = string>({
                   tabIndex={keyed ? 0 : undefined}
                   onKeyDown={keyed ? (event) => onRowKey(row, event) : undefined}
                   data-testid={rowTest}
+                  data-attention={attention ? "true" : undefined}
                   sx={(theme) => ({
                     ...(clickable && { cursor: "pointer", "&:focus-visible": { ...theme.mixins.focusRing, outlineOffset: -2 } }),
                     // A group ends: a bolder line than the rows within one.
                     ...(closesGroup && {
                       "& > .MuiTableCell-root": { borderBottomWidth: 2, borderBottomStyle: "solid", borderBottomColor: "divider" },
                     }),
+                    // It waits on the reader: the edge on its first cell (the sticky header separates the borders, so a
+                    // row's own would not draw). A first column with its own `dir` would turn it: give the content the `dir`.
+                    ...(attention && { "& > .MuiTableCell-root:first-of-type": attentionEdge(theme) }),
                   })}
                 >
                   {picks !== undefined && canPick?.(row) === false && <TableCell padding="checkbox" />}

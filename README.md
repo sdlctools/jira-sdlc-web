@@ -1,9 +1,9 @@
 # jira-sdlc-web
 
 The local web control plane for projects managed with the
-[jira-sdlc plugin](https://github.com/kantorv/jira-sdlc-tools): their history (commits, Jira
-issues, assistant conversations) today; starting and following skill runs, instances and
-onboarding next. Design and build order: [docs/architecture.md](docs/architecture.md).
+[jira-sdlc plugin](https://github.com/sdlctools/plugins): their history (commits, Jira
+issues, assistant conversations) and onboarding (register a project, its `.jst/` config, the
+statuscheck checklist) today; starting and following skill runs and instances next. Design and build order: [docs/architecture.md](docs/architecture.md).
 
 Django + DRF (system of record, Postgres) and Dagster (execution only), as in ControlFreak; a
 React frontend from `react-mui-app-boilerplate-2026` with ControlFreak's design system
@@ -15,6 +15,9 @@ React frontend from `react-mui-app-boilerplate-2026` with ControlFreak's design 
 ./stack start      # Postgres (Docker) → backend/.env.local if missing → migrate → API + Dagster
 ./stack status
 ./stack stop       # --infra also stops Postgres (data kept)
+
+# one-time: the staff user every write needs (registering a project, the Setup tab's forms)
+cd backend/server && $PWD/../../venv/bin/python manage.py createsuperuser && cd ../..
 
 # one-time: the GitHub Web Viewer's history (reruns replace each project)
 cd backend/server && $PWD/../../venv/bin/python manage.py import_viewer <viewer checkout>
@@ -29,15 +32,23 @@ cd backend/server && $PWD/../../venv/bin/python manage.py import_viewer <viewer 
 
 Ports and the instance subnet are in `stack.d/resources.conf`.
 
+Everything listens on loopback. A machine a hub reads as a **station** (JSW-45) opts in to one more listener, the API
+on its LAN address (`JSW_LAN_BIND` in its `backend/.env.local`); off loopback every request then needs a token or a
+staff session. The firewall rule limiting that port to the hub is yours to add (e.g.
+`sudo ufw allow from <hub> to any port 8590 proto tcp`): [docs/stations.md](docs/stations.md).
+
 Four Dagster schedules keep the data current (git, Jira, Jira full nightly, conversations), on
-from the start; see `docs/architecture.md` → *The syncs*. Jira is read through the jira-sdlc
+from the start; see `docs/architecture.md` → *The syncs*. A sensor (`setup_queue`) runs the Setup
+tab's statuschecks and a newly registered project's first sync (§8). Jira is read through the jira-sdlc
 plugin's `jira.sh` (`JSW_PLUGIN_ROOT`, default the plugin checkout in
-`~/src/skills-dev/claude-code-plugins`).
+`~/src/skills-dev/claude-code-plugins`); the Setup tab's checklist runs its `statuscheck.sh`
+from the same place, and needs one from JST-331 on.
 
 ## Tests and lint
 
 ```bash
 cd backend/server && ../../venv/bin/pytest -q
+venv/bin/pytest -q pipeline/tests          # from the root: the Dagster definitions, pipeline/dead_runs.py and pipeline/busy.py
 ruff check . --exclude venv
 D=$(mktemp -d) && DAGSTER_HOME=$D venv/bin/dagster definitions validate -m pipeline.definitions; rm -rf "$D"
 
@@ -47,3 +58,46 @@ cd frontend && yarn test:run && yarn lint && yarn build
 
 The venv is `venv/` at the root (Python 3.14, made with `uv venv`); its pins are
 `backend/requirements.txt` and `pipeline/requirements.txt`.
+
+Local runs use SQLite (`server/settings_pytest.py`). To run the backend suite on Postgres as CI does,
+point `server.settings_pytest_pg` at a server whose user may create databases:
+
+```bash
+cd backend/server && DJANGO_SETTINGS_MODULE=server.settings_pytest_pg POSTGRES_PORT=<port> \
+  POSTGRES_PASSWORD=<password> ../../venv/bin/pytest -rs   # POSTGRES_HOST/USER/DB default 127.0.0.1/jsw/jsw
+```
+
+### CI
+
+`.github/workflows/ci.yml` runs on every PR into `development` or `main` and every push to them, on
+GitHub-hosted runners, with no secrets. Its four jobs run in parallel, and they are the checks the
+landing queue's merge check lists:
+
+| Job | Runs |
+|---|---|
+| `backend` | `pytest -rs` on Postgres 17 (a `postgres:17` service, `settings_pytest_pg`); the header's `database:` line names the server, and `JSW_NO_SKIPS=1` fails the run on a skipped test |
+| `pipeline` | `pytest pipeline/tests`, then `dagster definitions validate -m pipeline.definitions` (a throwaway `DAGSTER_HOME`) |
+| `frontend` | `yarn install --frozen-lockfile`, `yarn test:run`, `yarn lint`, `yarn build` |
+| `ruff` | `ruff check . --exclude venv` |
+
+The versions are pinned at the top of the workflow: Python 3.14, uv, Node 24.22.2 and Yarn 1.22.22
+(the dev machine's: the repo pins neither), ruff 0.15.22 (CI only, in neither requirements file).
+The backend tests run some of the plugin's scripts for real (`repos.sh`, `gh.sh` in front of a fake
+`gh`, the stack plugin's `stack-resources.sh`), so the job fetches `sdlctools/plugins` (public, anonymously) at
+`JSW_PLUGIN_REF`, the commit the workspace records for its plugin member. Bump it with that pointer.
+
+### Releases
+
+`.github/workflows/cut-release.yml` and `release.yml`, with their logic in `.github/release/release.sh`, are the
+jira-sdlc plugin's generic release pair (JSW-141), copied unchanged: never edit them here, copy the plugin's again.
+Actions → Cut release (a bump, default minor) cuts `release/<X.Y.Z>` from `development` with a draft PR into `main`;
+merging it tags `vX.Y.Z`, publishes the GitHub Release and merges `main` back into `development`. The version lives
+only in the tag (`frontend/package.json`'s `0.0.0` is never published). The workspace pins this repo at its latest
+release, so release it before the workspace. How it works and how to extend it:
+[Create a release cycle](https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle).
+
+## License
+
+[Apache License 2.0](LICENSE) (SPDX `Apache-2.0`), covering the whole repo; see also [NOTICE](NOTICE).
+
+Copyright 2026 The sdlctools authors

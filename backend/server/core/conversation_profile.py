@@ -17,6 +17,14 @@ profiler), metric for metric:
 One difference, on purpose: a line that isn't JSON is skipped, not the whole file. A session
 that is still running ends in a half-written line, and live runs are what this app watches.
 
+**A fork counts only its own turns** (JSW-56). ``claude --resume <id> --fork-session`` copies the parent's turns into
+the new transcript with their usage, most keeping the parent's ``message.id`` and ``uuid``, and names the parent in a
+``derived-from`` row (``{"id": <parent>, "via": "fork"}``). Counted as they are, the parent's tokens are counted twice
+(a probe's fork showed 163,700 of its parent's 166,702 output tokens). So ``own_records`` drops the rows whose
+``message.id`` or ``uuid`` is in the parent's transcript (beside it: the same folder); when the parent's file is gone,
+the rows from before the fork's first queued prompt (the copies carry their old times). The fork's ``cost-state`` is
+its own already.
+
 Pure: reads one file, returns plain dicts.
 """
 
@@ -43,6 +51,48 @@ def read_records(path: Path) -> list[dict]:
             if isinstance(rec, dict):
                 records.append(rec)
     return records
+
+
+def fork_parents(records: list[dict]) -> list[str]:
+    """The sessions a transcript was forked from (its ``derived-from`` rows' ``via: fork`` entries)."""
+    found = []
+    for rec in records:
+        if rec.get("type") != "derived-from":
+            continue
+        for s in rec.get("sessions") or []:
+            if isinstance(s, dict) and s.get("via") == "fork" and isinstance(s.get("id"), str) and s["id"] not in found:
+                found.append(s["id"])
+    return found
+
+
+def own_records(records: list[dict], folder: Path | None) -> list[dict]:
+    """``records`` without the turns a fork copied from its parent(s) (the module's docstring); unchanged otherwise."""
+    parents = fork_parents(records)
+    if not parents:
+        return records
+    ids, uuids, missing = set(), set(), False
+    for parent in parents:
+        path = folder / f"{parent}.jsonl" if folder is not None else None
+        if path is None or not path.is_file():
+            missing = True
+            continue
+        for rec in read_records(path):
+            mid = (rec.get("message") or {}).get("id") if isinstance(rec.get("message"), dict) else None
+            if mid:
+                ids.add(str(mid))
+            if rec.get("uuid"):
+                uuids.add(str(rec["uuid"]))
+    kept = [r for r in records
+            if not ((isinstance(r.get("message"), dict) and str(r["message"].get("id") or "") in ids)
+                    or (r.get("uuid") and str(r["uuid"]) in uuids))]
+    if missing:
+        # Without the parent's file: the copies are the turns stamped before the fork's first queued prompt.
+        starts = sorted(str(r.get("timestamp")) for r in records
+                        if r.get("type") == "queue-operation" and r.get("operation") == "enqueue" and r.get("timestamp"))
+        if starts:
+            kept = [r for r in kept if r.get("type") not in ("user", "assistant")
+                    or not r.get("timestamp") or str(r["timestamp"]) >= starts[0]]
+    return kept
 
 
 def _content_items(rec: dict) -> list:
@@ -208,7 +258,7 @@ def session_cost(records: list[dict]) -> dict | None:
 
 def profile(path: Path, *, project_key: str, known_key: str = "") -> tuple[list[dict], dict | None]:
     """``(records, cost)``: one record per skill run (or one ``no-skill`` / ``stub``), and the cost."""
-    records = read_records(path)
+    records = own_records(read_records(path), path.parent)
     versions = [r.get("version") for r in records if r.get("version")]
     base = {"session_id": path.stem, "client_version": versions[-1] if versions else ""}
     has_assistant = any(r.get("type") == "assistant" for r in records)

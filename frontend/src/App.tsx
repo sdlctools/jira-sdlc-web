@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { asAppLanguage, type AppLanguage } from "./i18n";
 import { routerBasename } from "./lib/languagePath";
 import { appRoutes } from "./routes";
+import { AuthProvider } from "./views/auth/AuthProvider";
 
 type Router = ReturnType<typeof createBrowserRouter>;
 
@@ -30,7 +31,12 @@ function App() {
   const language = asAppLanguage(i18n.language);
   // Keyed on the language: the screens remount under the new router, as the
   // language switch warns a reader with unsaved work.
-  return <RouterProvider key={language} router={routerFor(language)} />;
+  // The session outlives a language switch: the provider sits above the router.
+  return (
+    <AuthProvider>
+      <RouterProvider key={language} router={routerFor(language)} />
+    </AuthProvider>
+  );
 }
 
 export default App;

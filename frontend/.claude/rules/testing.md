@@ -34,8 +34,14 @@ error) and excluded from `tsconfig.app.json`.
 - `matchMedia` stubbed: **every query answers no** — a wide window, a light system, no reduced motion. Installed anew
   after each test, so a stub (`stubNarrowViewport`, `stubReducedMotion`) lasts for its own test only.
 - `ResizeObserver` stubbed (MUI's autosizing parts construct one).
+- `Range.getClientRects` / `getBoundingClientRect` stubbed (empty rects): CodeMirror, the merge screen's editor,
+  measures text with them. An editor's text is read with `EditorView.findFromDOM(box.closest(".cm-editor"))`, its
+  textbox is the content element (`role="textbox"`, `aria-readonly` when read only), not an `<input>`.
 - After each test: unmount, `vi.restoreAllMocks()`, `localStorage.clear()` (the language, the theme, MUI's colour
-  mode), the address back to `/`, the language back to English. So a test that changes any of them needs no cleanup.
+  mode), the address back to `/`, the language back to English, a new event hub, no fake `EventSource`, the tab
+  visible. So a test that changes any of them needs no cleanup.
+- No `EventSource` (jsdom has none): the app's event stream (`api/events.ts`, JSW-42) is never up, so every screen
+  keeps its fallback poll. A test of the live path installs the fake (`eventSource.ts`, below).
 
 ## 3. Helpers — `src/test/`
 
@@ -45,6 +51,7 @@ error) and excluded from `tsconfig.app.json`.
 | `expectNoAxeViolations(context, options?)` (`axe.ts`) | Fails on any WCAG 2.2 A/AA violation in `context`. `color-contrast` and `target-size` are off (jsdom paints and lays out nothing). For a whole page pass `document.documentElement` and `{ enable: PAGE_STRUCTURE_RULES }`. |
 | `stubNarrowViewport()` (`viewport.ts`) | Every `max-width` query answers yes: the shell is under its breakpoint and the sidebar is a drawer. |
 | `stubReducedMotion()` (`reducedMotion.ts`) | `prefers-reduced-motion: reduce` answers yes. |
+| `installEventSource()`, `openEventStream()`, `openStreams()`, `setTabHidden(hidden)`, `appEvent({type, …})` (`eventSource.ts`) | A fake `EventSource` for one test: the tab's one stream (`stream.send(appEvent(…))`, `stream.fail()`), which also carries a followed run's lines (`runs=` in its URL; `send({run, line, offset, entries}, { event: "line" })`, `{ event: "run_end" }`); `setTabHidden` hides or shows the tab (the stream closes, and resumes from its last id). With the stream up, or the tab hidden, a screen must not poll: advance the timers and count the API mock's calls (`mockClear()` it first: a module mock's calls outlive `restoreAllMocks`). |
 
 To render one component rather than the app, wrap it in `<AppThemeWithLang>` (and a `MemoryRouter` if it links), as
 `Sidebar.test.tsx` does.
@@ -67,6 +74,7 @@ To render one component rather than the app, wrap it in `<AppThemeWithLang>` (an
 | `views/main/Layout.test.tsx` | Landmarks, page title and `main`'s name, one `h1`, focus on navigation, skip link, colour toggle, not-found, the drawer under the breakpoint, the home cards, whole-page axe |
 | `views/items/items.test.tsx` | The examples: list links and localized dates, a record's page title and missing id, the back link, the form's validation and its unsaved-work guard with the language switch, About as one row; axe on each |
 | `views/settings/AppearanceTab.test.tsx` | Redirects to the tab, theme radios (apply, store, reopen), colour mode incl. system, axe |
+| `views/settings/ProfilesTab.test.tsx` | Settings → Worker profiles: the table read only without staff, create (a field's refusal), edit, retire and bring back, axe |
 | `design-system/**/<Name>.test.tsx` | Each of the 72 components: its roles and names, keyboard, every variation's prop, its ids, axe — the bulk of the suite |
 | `design-system/components/conventions.test.ts`, `patterns/conventions.test.ts` | The house rules over the source, per component (`src/test/tierConventions.ts`, see `design-system.md` §3) — most of the `unit` group's ~1,500 tests |
 | `design-system/components/a11y.test.tsx` | The accessibility contract: required names (`@ts-expect-error` cases), announcements, keyboard |

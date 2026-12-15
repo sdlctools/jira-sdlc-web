@@ -10,9 +10,27 @@ fails at the end if any project failed, so the Dagster UI shows it.
 | ``sync_jira`` | every 15 min | issues updated since the last sync (``core.jira_sync``) |
 | ``sync_jira_full`` | 03:30 daily | every issue; drops what Jira no longer has |
 | ``sync_conversations`` | every 15 min | new or grown Claude Code transcripts (``core.conversation_sync``), then the Muse Code store (``core.muse_sync``) |
+| ``sync_instances`` | every 15 min, after ``sync_git`` | each issue worktree's instance: N, owner, ``./stack status`` (``core.instances``), then the story machine read for every tracked issue not merged yet and each story among them (``core.machine.read_project``, JSW-92); beside it, the hub's stations checked (``core.stations.check_all``, JSW-45) |
+| ``liveness`` | every minute, skipped while one is still in progress | away grants past their end switched off (``core.agents.expire_away``); then per project the lost runs, ops, checks and actions finished (``core.liveness.sweep``): work that died is cleaned up without anything new being queued, and what only moves on each minute moves (asks past their time, a lost refresh request, resolutions, backlog requests, jobs; JSW-68: never on a read) |
+
+The liveness sweep is one of a kind like the syncs (``pipeline/dagster.yaml``), outside the skill
+runs' cap; its schedule skips a tick while a sweep is queued or running, so sweeps never pile up.
 """
 
-from dagster import DefaultScheduleStatus, Failure, OpExecutionContext, ScheduleDefinition, job, op
+from dagster import (
+    DagsterRunStatus,
+    DefaultScheduleStatus,
+    Failure,
+    OpExecutionContext,
+    RunRequest,
+    RunsFilter,
+    ScheduleDefinition,
+    ScheduleEvaluationContext,
+    SkipReason,
+    job,
+    op,
+    schedule,
+)
 
 from . import django_env
 
@@ -63,6 +81,46 @@ def sync_conversations_all(context: OpExecutionContext) -> dict:
     return {"claude-code": claude, "muse-code": muse}
 
 
+@op
+def sync_instances_all(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.instances import InstanceSyncError, sync_project_instances
+
+    return _each_project(context, sync_project_instances, (InstanceSyncError, OSError))
+
+
+@op
+def read_stories_all(context: OpExecutionContext, _instances: dict) -> dict:
+    """After the instances: the story machine read again for every tracked issue not merged yet, and each story among
+    them (JSW-92, ``core.machine.read_project``): a PR opened, a verdict, a merge done by hand show within the sync's
+    period, and what the machine asks for is queued."""
+    django_env.setup()
+    from core.machine import read_project
+
+    return _each_project(context, read_project, (OSError,))
+
+
+@op
+def check_stations_all(context: OpExecutionContext) -> dict:
+    """The hub's stations (JSW-45): each one's handshake, health, token expiry and live runs, recorded on its row."""
+    django_env.setup()
+    from core.stations import check_all
+
+    results = check_all(by="schedule")
+    context.log.info(str(results))
+    return results
+
+
+@op
+def sweep_liveness_all(context: OpExecutionContext) -> dict:
+    django_env.setup()
+    from core.agents import expire_away
+    from core.liveness import sweep
+
+    expire_away()  # an away mode past its end is switched off, with its event (JSW-55)
+    return _each_project(context, sweep, (OSError,))
+
+
 @job(tags={"jsw/kind": "sync-git"})
 def sync_git():
     sync_git_all()
@@ -83,12 +141,38 @@ def sync_conversations():
     sync_conversations_all()
 
 
+@job(tags={"jsw/kind": "sync-instances"})
+def sync_instances():
+    read_stories_all(sync_instances_all())
+    check_stations_all()
+
+
+@job(tags={"jsw/kind": "liveness"})
+def liveness():
+    sweep_liveness_all()
+
+
+# A sweep Dagster holds and hasn't finished: the next tick is skipped rather than queued behind it.
+SWEEP_IN_PROGRESS = [DagsterRunStatus.NOT_STARTED, DagsterRunStatus.QUEUED, DagsterRunStatus.STARTING,
+                     DagsterRunStatus.STARTED, DagsterRunStatus.CANCELING]
+
+
+@schedule(job=liveness, cron_schedule="* * * * *", default_status=DefaultScheduleStatus.RUNNING)
+def liveness_every_minute(context: ScheduleEvaluationContext):
+    if context.instance.get_runs(filters=RunsFilter(job_name="liveness", statuses=SWEEP_IN_PROGRESS), limit=1):
+        return SkipReason("a liveness sweep is still in progress")
+    return RunRequest()
+
+
 # Running from the start (the read model follows the projects without anyone switching it on),
-# staggered so the three never start in the same minute.
+# staggered so no two start in the same minute.
 _ON = DefaultScheduleStatus.RUNNING
 schedules = [
     ScheduleDefinition(job=sync_git, cron_schedule="*/15 * * * *", default_status=_ON),
     ScheduleDefinition(job=sync_jira, cron_schedule="5-59/15 * * * *", default_status=_ON),
     ScheduleDefinition(job=sync_jira_full, cron_schedule="30 3 * * *", default_status=_ON),
     ScheduleDefinition(job=sync_conversations, cron_schedule="10-59/15 * * * *", default_status=_ON),
+    # Two minutes after sync_git, so new worktrees have their rows.
+    ScheduleDefinition(job=sync_instances, cron_schedule="2-59/15 * * * *", default_status=_ON),
+    liveness_every_minute,
 ]

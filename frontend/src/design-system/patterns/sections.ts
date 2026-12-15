@@ -18,6 +18,7 @@ export const PATTERN_SECTIONS = [
   { id: "panels", title: "Panels" },
   { id: "timelines", title: "Timelines" },
   { id: "graphs", title: "Graphs" },
+  { id: "content", title: "Content" },
 ] as const;
 
 export type PatternSectionId = (typeof PATTERN_SECTIONS)[number]["id"];

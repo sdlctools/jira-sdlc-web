@@ -42,7 +42,9 @@ Gallery: `/dev/design/patterns/tables/DataTable`.
   `onRowClick?(row)`, `rowLink?(row)` + `linkColumn?`, `rowNote?(row)` (a
   row that cannot fill its columns: its words in one cell across them, its
   pick and actions kept —), `groupEnd?(row, next)` (a bolder line
-  under a row that closes a section —), `loading?` +
+  under a row that closes a section —), `rowAttention?(row)` (a row
+  that waits on the reader: `AttentionMark`'s edge at its inline start,
+  `data-attention` on it; its cells say why), `loading?` +
   `loadingLabel?`, `emptyLabel`, `noMatchLabel?` + `filtered?`, `filters?`,
   `toolbar?`, `density?`, `stickyHeader?`, a name — `ariaLabel` or `caption`
   (`TableName`, required) — a `hint` (**required with `onSort` or `picks`**,
@@ -80,7 +82,7 @@ Gallery: `/dev/design/patterns/tables/DataTable`.
 - **Variations** (one demo each) — sort and pages; picks, row actions, a row
   click and a toolbar; a filters slot with no match; sort and pages in the URL
   through `useTableUrlState`; a row link; loading; empty; no match; one row;
-  a row's note; sections; dense; header not sticky; no paging; long cell text (one line and a
+  a row's note; sections; a row that waits on the reader; dense; header not sticky; no paging; long cell text (one line and a
   sideways scroll, a wrapping column); Hebrew names (RTL); 10,000 rows.
 
 ## Later additions to `DataTable`

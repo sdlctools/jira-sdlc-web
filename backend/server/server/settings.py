@@ -40,6 +40,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Off loopback (a station's LAN bind, JSW-45), a token or a staff session, for every URL.
+    "core.front_door.FrontDoor",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -79,12 +81,29 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
+# Instance N (JSW-29): only ./stack sets these, in an instance's own env file (write_instance_env); its main mode
+# unsets JSW_INSTANCE. Read here, before settings_local loads backend/.env.local (which refuses to start when it sets
+# it, as ./stack start does), so the main app is never taken for an instance. Set: the app never writes to the real
+# world (core/instance_guard.py, JSW-126).
+JSW_INSTANCE = os.environ.get("JSW_INSTANCE", "").strip() or None
+JSW_INSTANCE_HOME = os.environ.get("JSW_INSTANCE_HOME", "") if JSW_INSTANCE else ""
+# This station's name (JSW-126; empty: the host's, core.instance_guard.station_name) and its main app's UI, as this
+# machine's browser reaches it. Set in the main checkout's backend/.env.local; ./stack copies both into an instance's
+# env file, so an instance names the station it runs on and links the main app (never from its copied database).
+JSW_STATION_NAME = os.environ.get("JSW_STATION_NAME", "").strip()
+JSW_MAIN_URL = os.environ.get("JSW_MAIN_URL", "").strip() or "http://127.0.0.1:8790"
+
 # Where the app keeps its own files: run streams, imported transcript copies.
 JSW_DATA_ROOT = Path(os.path.expanduser(os.environ.get("JSW_DATA_ROOT", str(REPO_DIR / "data"))))
+# A job's dedicated environment (JSW-101): its worktree, ``<root>/<project slug>/job-<id>``, made at its start and kept
+# after its end until the user wipes it. Outside any checkout by default: Claude Code reads the CLAUDE.md files of a
+# run's parent folders, so a job's runs under this app's checkout would take this workspace's rules.
+JOB_ENVS_DEFAULT = Path(os.path.expanduser("~/.local/share/jsw/job-envs"))
+JSW_JOB_ENVS_ROOT = Path(os.path.expanduser(os.environ.get("JSW_JOB_ENVS_ROOT", str(JOB_ENVS_DEFAULT))))
 
-# The frontend dev server (127.0.0.1:8790) proxies to this API: Vite sends Django the target
-# host while the browser sends Origin http://127.0.0.1:8790, so that origin must be trusted.
-# An instance sets its own origins in JSW_CSRF_TRUSTED_ORIGINS (a comma list).
+# The frontend dev server (127.0.0.1:8790) proxies to this API with the browser's Host kept
+# (Vite's changeOrigin: false, JSW-30), so its requests are same-origin; these defaults are
+# belt and braces. An instance sets its own origins in JSW_CSRF_TRUSTED_ORIGINS (a comma list).
 CSRF_TRUSTED_ORIGINS = [
     o.strip() for o in os.environ.get("JSW_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()
 ] or ["http://127.0.0.1:8790", "http://localhost:8790"]
@@ -99,13 +118,19 @@ STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    # An agent's bearer token on every endpoint (JSW-41): a bad one is a 401 even on a read. Sessions where a view
+    # names them (core.actors.AUTH).
+    "DEFAULT_AUTHENTICATION_CLASSES": ["core.actors.AgentTokenAuthentication"],
+    "EXCEPTION_HANDLER": "core.actors.exception_handler",
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
     "DEFAULT_FILTER_BACKENDS": ["django_filters.rest_framework.DjangoFilterBackend"],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
     "PAGE_SIZE": 50,
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_THROTTLE_RATES": {"login": "10/min"},
+    # No proxy in front of the app (JSW-45): a throttle keys on REMOTE_ADDR, never on X-Forwarded-For, which a
+    # caller writes itself (rotating it would make every login and start-code exchange a new client).
+    "NUM_PROXIES": 0,
 }
 
 SPECTACULAR_SETTINGS = {
@@ -118,8 +143,64 @@ SPECTACULAR_SETTINGS = {
 # The jira-sdlc plugin whose scripts the app runs (jira.sh, later statuscheck.sh): a checkout's
 # plugins/jira-sdlc, or an installed copy. Its scripts read each project's own credentials; the app
 # never does (docs/architecture.md, principle 5).
+# Default: the plugin member beside this one in the jira-sdlc workspace
+# (`<workspace>/jira-sdlc-plugin`); outside the workspace, the plugin checkout it used before.
+_WORKSPACE_PLUGIN = REPO_DIR.parent / "jira-sdlc-plugin" / "plugins" / "jira-sdlc"
 JSW_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get(
-    "JSW_PLUGIN_ROOT", "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
+    "JSW_PLUGIN_ROOT",
+    str(_WORKSPACE_PLUGIN) if _WORKSPACE_PLUGIN.is_dir() else "~/src/skills-dev/claude-code-plugins/plugins/jira-sdlc")))
 JSW_JIRA_SH = Path(os.environ.get("JSW_JIRA_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/jira.sh")))
+# The stack plugin (JSW-132), beside jira-sdlc in the marketplace: the Stack tab's runs load it (/stack:survey,
+# /stack:build). Default: the sibling of JSW_PLUGIN_ROOT (`plugins/stack`).
+JSW_STACK_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get("JSW_STACK_PLUGIN_ROOT", str(JSW_PLUGIN_ROOT.parent / "stack"))))
+# The Claude Code CLI setup runs launch (core/setup_runs.py), headless: `claude -p`.
+JSW_CLAUDE_BIN = os.environ.get("JSW_CLAUDE_BIN", "claude")
+# Onboarding slice 4b: a setup run's permit server (core/permit_mcp.py) files the run's questions and
+# permission prompts at this API; the human has JSW_ASK_TIMEOUT_S to answer one.
+JSW_API_URL = os.environ.get("JSW_API_URL", "http://127.0.0.1:8590/api/v1")
+JSW_ASK_TIMEOUT_S = int(os.environ.get("JSW_ASK_TIMEOUT_S", "3600"))
+JSW_PERMIT_POLL_S = float(os.environ.get("JSW_PERMIT_POLL_S", "3"))
+# JSW-47: a live run whose stream showed no line for this many minutes reads "quiet for N min" (it may have hung).
+JSW_RUN_QUIET_MIN = int(os.environ.get("JSW_RUN_QUIET_MIN", "10"))
+# Stations N1 (JSW-46, core/station_sync.py): a station whose pull had no answer for this long is stale (its row and
+# its copied runs say so); each pull run long-polls the station's outbox for this long, then ends and is launched again;
+# and each of its requests waits up to this long for an event (the outbox's wait, 0-60 s).
+JSW_STATION_STALE_S = int(os.environ.get("JSW_STATION_STALE_S", "120"))
+JSW_STATION_PULL_S = int(os.environ.get("JSW_STATION_PULL_S", "300"))
+JSW_STATION_WAIT_S = min(60, max(0, int(os.environ.get("JSW_STATION_WAIT_S", "30"))))
 # The role jira.sh authenticates as for reads (every project has the three roles).
 JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
+# JSW-88: a landing waits this long for the landing PR's checks (the workspace's contracts gate on the pair of members
+# it records) before it merges it, reading them every JSW_LANDING_CI_POLL_S; still running past it, it stops unmerged.
+JSW_LANDING_CI_WAIT_S = int(os.environ.get("JSW_LANDING_CI_WAIT_S", "1800"))
+JSW_LANDING_CI_POLL_S = int(os.environ.get("JSW_LANDING_CI_POLL_S", "30"))
+# JSW-102: the landing PR's head reading check=unknown (repos.sh land --check: GitHub not caught up with a merge seconds
+# old) is read again every JSW_LANDING_CHECK_POLL_S, up to JSW_LANDING_CHECK_WAIT_S; still unknown past it, the landing
+# stops unmerged, saying so (never "not a lander commit").
+JSW_LANDING_CHECK_WAIT_S = int(os.environ.get("JSW_LANDING_CHECK_WAIT_S", "300"))
+JSW_LANDING_CHECK_POLL_S = int(os.environ.get("JSW_LANDING_CHECK_POLL_S", "15"))
+# The role a review's writes go as (core/issue_review.py, JSW-17): an edit and the approval comment on an
+# issue an assigner run created, so its owner by default.
+JSW_REVIEW_ROLE = os.environ.get("JSW_REVIEW_ROLE", "assigner")
+# The Setup tab's checklist (core/statuscheck.py): needs a statuscheck from JST-331 on, never the
+# installed copy under ~/.claude/plugins/cache/ (it lags the checkout).
+JSW_STATUSCHECK_SH = Path(os.environ.get(
+    "JSW_STATUSCHECK_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/statuscheck.sh")))
+# A project's resources check (core/resources.py, slice 5c): the stack plugin's stack-resources.sh (JSW-133: jira-sdlc's
+# copy went with its instance helper; a project's instances are its ./stack's own, core/instances.py).
+JSW_STACK_RESOURCES_SH = Path(os.environ.get(
+    "JSW_STACK_RESOURCES_SH", str(JSW_STACK_PLUGIN_ROOT / "skills/_shared/scripts/stack-resources.sh")))
+# A wipe's gate (core/instance_ops.py, JSW-14): repos.sh remove-check, in the worktree.
+JSW_REPOS_SH = Path(os.environ.get(
+    "JSW_REPOS_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/repos.sh")))
+# The landing queue (core/landing.py, JSW-21): gh as the project's own GitHub identity, per request (JST-331).
+JSW_GH_SH = Path(os.environ.get("JSW_GH_SH", str(JSW_PLUGIN_ROOT / "skills/_shared/scripts/posix/gh.sh")))
+# Stacks on this machine the registry doesn't hold (ControlFreak's, …): their resources.conf files,
+# colon-separated, which every project's resource check is compared against too (core/resources.py).
+JSW_STACK_CONFS_EXTRA = os.environ.get("JSW_STACK_CONFS_EXTRA", "")
+# A skill run's process gets an environment built from an allow-list (core/setup_runs.py, slice 6a);
+# these names (comma-separated) are passed through too.
+JSW_RUN_ENV_PASS = os.environ.get("JSW_RUN_ENV_PASS", "")
+# The placeholder file a project's first .jst/jira-sdlc-tools.local.env starts from (core/jst_config.py).
+JSW_LOCAL_ENV_TEMPLATE = Path(os.environ.get(
+    "JSW_LOCAL_ENV_TEMPLATE", str(JSW_PLUGIN_ROOT / "skills/_shared/templates/jira-sdlc-tools.local.env.example")))

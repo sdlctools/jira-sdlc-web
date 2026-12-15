@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 
-import type { Commit, Conversation, Project, Worktree } from "../../api/types";
+import type { Commit, Project, Worktree } from "../../api/types";
 import { getProject, listCommits, listConversations, listIssues, listProjects, listWorktrees } from "../../api/workspace";
 import { ProjectKeyChip } from "../../blocks/status";
 import { IssuesTable } from "../../blocks/tables";
@@ -14,26 +14,40 @@ import { KeyValueList } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { PanelTabs } from "../../design-system/components/tabs";
 import { DataTable, type DataTableColumn, type DataTableSort } from "../../design-system/patterns/tables";
-import { compactNumber, duration, fullNumber, shortDate } from "../../lib/workspace/format";
+import { fullNumber, shortDate } from "../../lib/workspace/format";
+import { issuePath } from "../../lib/workspace/issuePath";
 import { projectSlots } from "../../lib/workspace/projectSlots";
 import { ApiError } from "../../api/client";
 import { usePageTitle } from "../main/pageTitle";
+import ConversationsTable from "../shared/ConversationsTable";
 import { issueRows } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
+import BacklogTab from "./BacklogTab";
+import EpicsTab from "./EpicsTab";
+import IdeasTab from "./IdeasTab";
+import JobsTab from "../jobs/JobsTab";
+import InstancesTab from "./InstancesTab";
+import ProjectTimelineTab from "./ProjectTimelineTab";
+import SetupTab from "./SetupTab";
+import { isSetupSection, SETUP_SECTIONS } from "./setupSections";
 import { useLoad } from "../shared/useLoad";
 
-const TABS = ["info", "commits", "issues", "conversations", "worktrees"] as const;
+const TABS = ["info", "commits", "issues", "ideas", "epics", "backlog", "jobs", "conversations", "worktrees", "instances", "timeline", "setup"] as const;
 type Tab = (typeof TABS)[number];
 
-/** `/projects/:slug/:tab?` — one project: its figures, history, issues, conversations and worktrees. */
+/** `/projects/:slug/:tab?` — one project: its figures, history, issues, ideas (JSW-53), epics (JSW-76), backlog, jobs (JSW-62), conversations, worktrees, instances, timeline
+ * (JSW-48) and setup. */
 export default function ProjectMain() {
   const { t } = useTranslation();
-  const { slug = "", tab } = useParams();
+  // `/projects/:slug/setup/:section` (JSW-49) is the Setup tab too, on one of its sections.
+  const { slug = "", tab: tabSegment, section } = useParams();
+  const tab = section !== undefined ? "setup" : tabSegment;
   const loaded = useLoad(() => Promise.all([getProject(slug), listProjects()]), `project:${slug}`);
   const project = loaded.data?.[0];
   usePageTitle(project?.name);
 
   if (tab !== undefined && !(TABS as readonly string[]).includes(tab)) return <Navigate to={`/projects/${slug}`} replace />;
+  if (section !== undefined && !isSetupSection(section)) return <Navigate to={`/projects/${slug}/setup`} replace />;
   if (loaded.loading) return <LoadingLine testId="project-loading">{t("project.loading")}</LoadingLine>;
   if (project === undefined) {
     const missing = loaded.error instanceof ApiError && loaded.error.status === 404;
@@ -59,8 +73,15 @@ export default function ProjectMain() {
       {current === "info" && <InfoTab project={project} />}
       {current === "commits" && <CommitsTab slug={slug} />}
       {current === "issues" && <IssuesTab project={project} />}
+      {current === "ideas" && <IdeasTab slug={slug} />}
+      {current === "epics" && <EpicsTab slug={slug} />}
+      {current === "backlog" && <BacklogTab slug={slug} />}
+      {current === "jobs" && <JobsTab slug={slug} />}
       {current === "conversations" && <ConversationsTab project={project} />}
       {current === "worktrees" && <WorktreesTab slug={slug} />}
+      {current === "instances" && <InstancesTab slug={slug} />}
+      {current === "timeline" && <ProjectTimelineTab key={slug} slug={slug} />}
+      {current === "setup" && <SetupTab slug={slug} section={isSetupSection(section) ? section : SETUP_SECTIONS[0]} />}
     </Box>
   );
 }
@@ -173,47 +194,19 @@ function IssuesTab({ project }: { project: Project }) {
   const { t } = useTranslation();
   const loaded = useLoad(() => listIssues({ project: project.slug }), `issues:${project.slug}`);
   if (loaded.error !== undefined) return <InlineAlert severity="error" testId="project-issues-error">{t("issues.error")}</InlineAlert>;
-  return <IssuesTable rows={issueRows(loaded.data?.results ?? [], [project])} showProject={false} loading={loaded.loading} ariaLabel={t("project.tabs.issues")} testId="project-issues" />;
+  return (
+    <IssuesTable rows={issueRows(loaded.data?.results ?? [], [project])} showProject={false} loading={loaded.loading}
+      issueLink={(row) => ({ component: RouterLink, to: issuePath(row.key, row.kind) })} ariaLabel={t("project.tabs.issues")} testId="project-issues" />
+  );
 }
 
-type ConversationColumn = "started" | "skill" | "issue" | "provider" | "turns" | "tokens" | "tools" | "duration" | "where";
-
 function ConversationsTab({ project }: { project: Project }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const loaded = useLoad(() => listConversations({ project: project.slug }), `conversations:${project.slug}`);
-  const [sort, setSort] = useState<DataTableSort<ConversationColumn>>({ column: "started", direction: "desc" });
-  const paging = usePaging("issues.rowsPerPage");
-  const dash = t("common.notMeasured");
-  const n = (v: number | null) => (v === null ? dash : fullNumber(v, i18n.language));
   if (!project.collects_conversations) return <InlineAlert severity="info" testId="project-conversations-off">{t("project.conversations.notCollected")}</InlineAlert>;
   if (loaded.error !== undefined) return <InlineAlert severity="error" testId="project-conversations-error">{t("project.error")}</InlineAlert>;
-  const columns: DataTableColumn<Conversation, ConversationColumn>[] = [
-    { id: "started", header: t("project.conversations.columns.started"), sortable: true, firstDirection: "desc", sortValue: (c) => c.first_ts, dir: "ltr", render: (c) => (c.first_ts ? shortDate(c.first_ts, i18n.language) : dash) },
-    { id: "skill", header: t("project.conversations.columns.skill"), sortable: true, sortValue: (c) => c.skill, dir: "ltr", render: (c) => c.skill || dash },
-    { id: "issue", header: t("project.conversations.columns.issue"), sortable: true, sortValue: (c) => c.issue_key, dir: "ltr", render: (c) => <Box sx={{ maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }} title={c.issue_key}>{c.issue_key || dash}</Box> },
-    { id: "provider", header: t("project.conversations.columns.provider"), sortable: true, sortValue: (c) => c.provider, dir: "ltr", render: (c) => c.provider },
-    { id: "turns", header: t("project.conversations.columns.turns"), align: "end", sortable: true, firstDirection: "desc", sortValue: (c) => c.skill_turns, render: (c) => n(c.skill_turns) },
-    { id: "tokens", header: t("project.conversations.columns.tokens"), align: "end", sortable: true, firstDirection: "desc", sortValue: (c) => c.token_total, render: (c) => (c.token_total === null ? dash : compactNumber(c.token_total, i18n.language)) },
-    { id: "tools", header: t("project.conversations.columns.tools"), align: "end", sortable: true, firstDirection: "desc", sortValue: (c) => c.tool_calls, render: (c) => n(c.tool_calls) },
-    { id: "duration", header: t("project.conversations.columns.duration"), align: "end", sortable: true, firstDirection: "desc", sortValue: (c) => c.wall_clock_s, dir: "ltr", render: (c) => (c.wall_clock_s === null ? dash : duration(c.wall_clock_s)) },
-    { id: "where", header: t("project.conversations.columns.where"), sortable: true, sortValue: (c) => c.provenance, dir: "ltr", render: (c) => c.provenance || dash },
-  ];
   return (
-    <DataTable<Conversation, ConversationColumn>
-      columns={columns}
-      rows={loaded.data?.results ?? []}
-      rowId={(c) => `${c.provider}:${c.session_id}:${c.skill}`}
-      sort={sort}
-      onSort={(column, direction) => setSort({ column, direction })}
-      hint={t("common.sortHint")}
-      paging={paging}
-      loading={loaded.loading}
-      loadingLabel={t("project.loading")}
-      emptyLabel={t("project.conversations.empty")}
-      density="dense"
-      ariaLabel={t("project.tabs.conversations")}
-      testId="project-conversations"
-    />
+    <ConversationsTable slug={project.slug} rows={loaded.data?.results ?? []} loading={loaded.loading} ariaLabel={t("project.tabs.conversations")} testId="project-conversations" />
   );
 }
 
