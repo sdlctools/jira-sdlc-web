@@ -26,8 +26,10 @@ from core.setup_runs import (
     RunRefused,
     cancel_run,
     entries_of,
+    latest_runs,
     marker_of,
     parse_deliver,
+    payload,
     queue_revision,
     queue_run,
     read_stream,
@@ -192,6 +194,41 @@ def test_a_stack_run_is_told_the_projects_settings_as_the_stack_plugins_options(
     env = json.loads(fake_claude.read_text())["env"]
     assert {"STACK_BASE", "STACK_WORKTREES_DIR", "STACK_MEMBERS", "STACK_CONFS"} <= set(env)
     assert json.loads(fake_claude.read_text())["stdin"] == "/stack:build\n"
+
+
+@pytest.mark.django_db
+def test_a_release_run_is_the_stack_plugins_release_skill_delivered_from_its_branch(project, fake_claude, delivered,
+                                                                                    monkeypatch, settings):
+    """JSW-143: the Stack tab's Release runs /stack:release beside the stack plugin's other two, its outcome read from
+    its marker, and the app delivers stack/release and no other branch."""
+    monkeypatch.setenv("FAKE_RESULT", "Wrote the release workflows.\nRELEASE WRITTEN stack/release")
+    _, answer = delivered
+    answer["out"] = DELIVERED.replace("stack/survey", "stack/release")
+    run = queue_run(project, "release", by="s")
+    assert run_setup(run.pk)["status"] == "done"
+    run.refresh_from_db()
+    assert (run.status, run.outcome, run.marker, run.error) == ("done", "written", "RELEASE WRITTEN stack/release", "")
+    called = json.loads(fake_claude.read_text())
+    assert called["stdin"] == "/stack:release\n"
+    dirs = [called["argv"][i + 1] for i, a in enumerate(called["argv"]) if a == "--plugin-dir"]
+    assert dirs == [str(settings.JSW_PLUGIN_ROOT), str(settings.JSW_STACK_PLUGIN_ROOT)]
+    calls, _ = delivered
+    argv = calls[0]["argv"]
+    assert argv[3:7] == ["--branch", "stack/release", "--title", "stack release: the release workflows"]
+    assert "Actions → Cut" in calls[0]["body"] and "RELEASE WRITTEN" not in calls[0]["body"]
+    assert payload(run)["branch"] == "stack/release"
+    assert set(latest_runs(project)) >= {"survey", "stack", "release"}
+
+
+@pytest.mark.django_db
+def test_a_release_run_with_nothing_to_change_delivers_nothing(project, fake_claude, delivered, monkeypatch):
+    monkeypatch.setenv("FAKE_RESULT", "RELEASE NOT WRITTEN: nothing to change")
+    run = queue_run(project, "release", by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.outcome, run.pr_url) == ("done", "not_written", "")
+    calls, _ = delivered
+    assert calls == []
 
 
 @pytest.mark.django_db

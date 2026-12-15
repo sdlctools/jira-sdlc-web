@@ -1,20 +1,23 @@
-# Cut release: jira-sdlc's generic release cut (JSW-141), the same file in every repo that runs it. Manual dispatch:
-# takes a bump level (patch / minor / major, default minor), computes the next version from the latest plain vX.Y.Z
-# tag plus that level, branches release/X.Y.Z off development, and opens a draft PR into main. The version is in the
-# branch name from here on; release.yml reads it back on the merge. To ship another version, rename or re-cut the
-# branch.
+# Cut release: the generic release cut (JSW-141), the same file in every repo that runs it. Manual dispatch: takes a
+# bump level (patch / minor / major, default minor), computes the next version from the latest plain vX.Y.Z tag plus
+# that level, branches release/X.Y.Z off development, and opens a draft PR into main. The version is in the branch
+# name from here on; release.yml reads it back on the merge. To ship another version, rename or re-cut the branch.
 #
 # In a workspace (a repo whose members are git submodules), the cut also pins each member at its latest release: on
 # release/X.Y.Z each member's gitlink moves to the member's latest vX.Y.Z tag, which must contain the commit
-# development pins. A member with no such release fails the cut, named, before anything is pushed: release it first.
-# Members' tags are read, never written. Private members need a RELEASE_MEMBERS_TOKEN secret that can read them.
+# development pins. A member with no such release fails the cut, named, before anything is pushed: release it first
+# (release-all.yml does, then calls this cut). Members' tags are read, never written here.
 #
-# The logic is .github/release/release.sh; this file only calls it. Installed by jst-install from the jira-sdlc
-# plugin (skills/_shared/release/): change the plugin's copy, never this one.
+# Credential: a RELEASE_MEMBERS_TOKEN secret, when set, pushes the branch and opens the PR, so the PR's checks run (a
+# push with the built-in token starts no workflow); it also reads private members' tags. Without it, the built-in
+# token, and the PR body says its content passed CI on development.
+#
+# The logic is .github/release/release.sh; this file only calls it. Written by the stack plugin's /stack:release
+# (skills/_shared/release/): change the plugin's copy, never this one.
 # Docs: https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle
 #
 # Prereq: Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests" on, or the draft
-# PR can't be opened.
+# PR can't be opened with the built-in token.
 name: Cut release
 
 on:
@@ -29,6 +32,16 @@ on:
           - patch
           - minor
           - major
+  # release-all.yml's last job (JSW-143): the same cut, once every member is released.
+  workflow_call:
+    inputs:
+      bump:
+        description: Bump level for the release (patch / minor / major).
+        type: string
+        required: true
+    secrets:
+      RELEASE_MEMBERS_TOKEN:
+        required: false
 
 permissions:
   contents: write
@@ -47,6 +60,8 @@ jobs:
         with:
           ref: ${{ env.RELEASE_BASE_BRANCH }}
           fetch-depth: 0
+          # The token the branch is pushed with: RELEASE_MEMBERS_TOKEN's, so the release PR's checks run.
+          token: ${{ secrets.RELEASE_MEMBERS_TOKEN || github.token }}
 
       - name: Configure git identity
         run: |
@@ -96,28 +111,16 @@ jobs:
       - name: Open the draft PR into main
         id: pr
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_MEMBERS_TOKEN || github.token }}
+          WITH_TOKEN: ${{ secrets.RELEASE_MEMBERS_TOKEN != '' && 'yes' || 'no' }}
           NEXT: ${{ steps.resolve.outputs.next }}
           BRANCH: ${{ steps.resolve.outputs.branch }}
           MEMBERS: ${{ steps.create.outputs.members }}
         run: |
           set -euo pipefail
-          {
-            echo "Release cut from ${RELEASE_BASE_BRANCH}."
-            echo
-            echo "1. QA runs on this branch. Fixes are PRs into ${BRANCH}; no new features go in."
-            echo "2. When it is green, mark this draft PR ready and merge it into ${RELEASE_PRODUCTION_BRANCH}."
-            echo "3. release.yml then tags v${NEXT}, publishes the GitHub Release, merges ${RELEASE_PRODUCTION_BRANCH}"
-            echo "   back into ${RELEASE_BASE_BRANCH} and deletes this branch."
-            echo
-            echo "The version is the branch name's. To ship another one, rename or re-cut the branch."
-            if [ -n "${MEMBERS}" ]; then
-              echo
-              echo "Members, each pinned at its release:"
-              echo
-              echo "${MEMBERS}"
-            fi
-          } > body.md
+          printf '%s\n' "${MEMBERS}" | sed -n 's/^- //p' > members.txt
+          bash .github/release/release.sh cut-body "${NEXT}" "${BRANCH}" "${WITH_TOKEN}" members.txt > body.md
+          rm -f members.txt
           url=$(gh pr create --base "${RELEASE_PRODUCTION_BRANCH}" --head "${BRANCH}" --draft \
             --title "Release v${NEXT}" --body-file body.md)
           echo "draft_pr=${url}" >> "$GITHUB_OUTPUT"

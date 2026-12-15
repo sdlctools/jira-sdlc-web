@@ -239,7 +239,9 @@ EXPECTED = {
     "repos-land": set(LAND),
     "qa-markers": {"note", "passed", "failed", "incomplete", "not-needed", "near-miss-count", "near-miss-no-reason"},
     "setup-markers": {"survey-written", "survey-not-written", "written", "untried", "trial-failed", "trial-failed-step-words",
-                      "skipped", "not-written", "in-a-sentence"},
+                      "skipped", "not-written", "in-a-sentence",
+                      # /stack:release's (JSW-143)
+                      "release-written", "release-not-written", "release-nothing", "release-in-a-sentence"},
     "lead-start": {"start", "start-first", "handover-late"},
     "stack-verbs": {"urls", "step-failed", "status-instance", "status-none", "status-main", "near-miss-old-urls"},
     "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",

@@ -609,6 +609,8 @@ class Run(models.Model):
       ``stack/survey``; the app delivers the branch as a PR (``core.setup_runs.deliver``);
     - ``stack``: the stack plugin's ``/stack:build``, which builds ``./stack`` from the merged document on
       ``stack/build`` and runs the trial; delivered the same way, never after a failed trial (``trial_failed``);
+    - ``release``: the stack plugin's ``/stack:release`` (JSW-143), which writes the release workflows and the document's
+      Release section on ``stack/release``; delivered the same way;
     - ``executor``: ``/jira-sdlc:jira-task-executor`` in an issue's worktree (slice 6a): it
       implements the issue, starts the worktree's instance, opens the PR, moves the issue to review;
     - ``assigner``: ``/jira-sdlc:jira-task-assigner <request>`` in the main checkout (slice 6b): it
@@ -652,7 +654,8 @@ class Run(models.Model):
     them from, as its name was then: ``built-in`` for the built-in default, empty when its profile was picked for it.
     """
 
-    KINDS = [("survey", "stack:survey"), ("stack", "stack:build"), ("executor", "jira-task-executor"),
+    KINDS = [("survey", "stack:survey"), ("stack", "stack:build"), ("release", "stack:release"),
+             ("executor", "jira-task-executor"),
              ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa"),
              ("handover", "handover"), ("manager", "job manager"), ("agent", "job agent"),
              ("convert", "playground to issue"), ("playground", "playground chat")]
