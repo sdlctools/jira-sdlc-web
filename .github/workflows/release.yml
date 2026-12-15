@@ -2,24 +2,20 @@
 # from release/* or hotfix/*, in order:
 #   1. resolve the version: release/X.Y.Z names it (the old release/sprint-X.Y.Z still reads); hotfix/* is a patch on
 #      the latest vX.Y.Z tag; a malformed name fails the job
-#   2. the repo's before-tag hook, when it has one (.github/release/before-tag/action.yml): its own release steps on
-#      main before the tag, which may commit there (the plugins repo cuts its versioned docs snapshot)
-#   3. tag vX.Y.Z on main
-#   4. publish the GitHub Release (notes generated from the PRs; a workspace's list each member's version first)
-#   5. merge main back into development, every member gitlink kept at development's (a release's pins never reach
+#   2. tag vX.Y.Z on main, at the merge commit
+#   3. publish the GitHub Release (notes generated from the PRs; a workspace's list each member's version first)
+#   4. merge main back into development, every member gitlink kept at development's (a release's pins never reach
 #      development); a conflict opens a sync PR instead, never force-pushing
-#   6. delete the release/hotfix branch
-#   7. the repo's after-release hook, when it has one (.github/release/after-release/action.yml), once the tag is out
-#      (the plugins repo dispatches its docs site and lab workflows)
+#   5. delete the release/hotfix branch
 # The release writes no files: the version lives only in the tag.
 #
 # The logic is .github/release/release.sh; this file only calls it. Installed by jst-install from the jira-sdlc
-# plugin (skills/_shared/release/): change the plugin's copy, never this one; a repo's own steps go in its hooks.
+# plugin (skills/_shared/release/): change the plugin's copy, never this one. A repo's own release steps (a docs
+# snapshot, a deploy) are its own workflows on their own triggers, e.g. on: workflow_run of this one (JSW-142).
 # Docs: https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle
 #
-# Auth: GITHUB_TOKEN, enough while main and development are unprotected. actions: write is for a hook that dispatches
-# workflows (a push made with GITHUB_TOKEN starts none); the generic steps don't use it. A workspace with private
-# members reads their tags with a RELEASE_MEMBERS_TOKEN secret, for the release notes.
+# Auth: GITHUB_TOKEN, enough while main and development are unprotected. A workspace with private members reads their
+# tags with a RELEASE_MEMBERS_TOKEN secret, for the release notes.
 name: Release
 
 on:
@@ -30,7 +26,6 @@ on:
 permissions:
   contents: write       # the tag, the GitHub Release, the back-merge, the branch delete
   pull-requests: write  # the sync PR on a back-merge conflict
-  actions: write        # a hook's workflow dispatches only
 
 env:
   RELEASE_BASE_BRANCH: development
@@ -63,24 +58,14 @@ jobs:
         id: version
         env:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           set -euo pipefail
           # The previous release: the latest plain vX.Y.Z tag reachable from the merge (no prereleases).
           prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' 2>/dev/null || true)"
           echo "prev=${prev}" >> "$GITHUB_OUTPUT"
           bash .github/release/release.sh parse-branch "${HEAD_REF}" "${prev}" >> "$GITHUB_OUTPUT"
-          # main at the merge: a hook commits on it, and a plain push fails if main moved meanwhile.
-          git checkout -q -B "${RELEASE_PRODUCTION_BRANCH}" "${MERGE_SHA}"
-
-      - name: The repo's before-tag hook
-        if: hashFiles('.github/release/before-tag/action.yml') != ''
-        uses: ./.github/release/before-tag
-        with:
-          tag: ${{ steps.version.outputs.next }}
 
       - name: Tag the release
-        id: tag
         env:
           NEXT: ${{ steps.version.outputs.next }}
         run: |
@@ -89,7 +74,7 @@ jobs:
             echo "::error::Tag ${NEXT} already exists; not overwriting it."
             exit 1
           fi
-          # HEAD: the merge commit, or the commits a before-tag hook put on top of it.
+          # HEAD: the merge commit (the checkout's ref).
           git tag -a "${NEXT}" -m "Release ${NEXT}" HEAD
           git push origin "${NEXT}"
 
@@ -145,14 +130,6 @@ jobs:
         run: |
           set -euo pipefail
           git push origin --delete "${HEAD_REF}"
-
-      - name: The repo's after-release hook
-        # Once the tag is out, even if the back-merge or the delete failed after it.
-        if: ${{ !cancelled() && steps.tag.outcome == 'success' && hashFiles('.github/release/after-release/action.yml') != '' }}
-        uses: ./.github/release/after-release
-        with:
-          tag: ${{ steps.version.outputs.next }}
-          synced: ${{ steps.sync.outputs.synced }}
 
       - name: Job summary
         if: ${{ !cancelled() }}
