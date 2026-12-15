@@ -86,6 +86,16 @@ The backend tests run some of the plugin's scripts for real (`repos.sh`, `gh.sh`
 `gh`, the stack plugin's `stack-resources.sh`), so the job fetches `sdlctools/plugins` (public, anonymously) at
 `JSW_PLUGIN_REF`, the commit the workspace records for its plugin member. Bump it with that pointer.
 
+### Releases
+
+`.github/workflows/cut-release.yml` and `release.yml`, with their logic in `.github/release/release.sh`, are the
+jira-sdlc plugin's generic release pair (JSW-141), copied unchanged: never edit them here, copy the plugin's again.
+Actions → Cut release (a bump, default minor) cuts `release/<X.Y.Z>` from `development` with a draft PR into `main`;
+merging it tags `vX.Y.Z`, publishes the GitHub Release and merges `main` back into `development`. The version lives
+only in the tag (`frontend/package.json`'s `0.0.0` is never published). The workspace pins this repo at its latest
+release, so release it before the workspace. How it works and how to extend it:
+[Create a release cycle](https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle).
+
 ## License
 
 [Apache License 2.0](LICENSE) (SPDX `Apache-2.0`), covering the whole repo; see also [NOTICE](NOTICE).
