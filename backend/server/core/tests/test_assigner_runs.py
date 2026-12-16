@@ -163,7 +163,7 @@ def test_jira_unreadable_keeps_nothing_and_says_so_until_it_answers(project, wor
 
 @pytest.mark.django_db
 def test_the_runs_end_reads_its_issues_so_run_finished_carries_its_final_outcome(project, fake_claude, monkeypatch,  # noqa: F811
-                                                                                   synced, world):
+                                                                                   synced, world):  # noqa: F811
     """JSW-144 (runs 767, 774, 781): its issues are read at its end, before its row is saved done and run.finished is
     emitted, never after after_run's syncs: a session woken by run.finished reads the run planned, its keys there."""
     monkeypatch.setenv("FAKE_CLAUDE", "assigner")
@@ -193,7 +193,7 @@ def test_the_runs_end_reads_its_issues_so_run_finished_carries_its_final_outcome
 
 @pytest.mark.django_db
 def test_jira_down_at_the_end_leaves_the_run_done_its_issues_unread_until_a_later_read(project, fake_claude,  # noqa: F811
-                                                                                         monkeypatch, synced, world):
+                                                                                         monkeypatch, synced, world):  # noqa: F811
     """JSW-144: the run is still done, its error says its issues couldn't be read, keys_kept_at stays null (the payload
     says so), and after_run, the catch-up or relink keep them later, as before."""
     monkeypatch.setenv("FAKE_CLAUDE", "assigner")
