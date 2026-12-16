@@ -1,13 +1,19 @@
-# Release: the generic release (JSW-141), the same file in every repo that runs it. On a PR merged into main
-# from release/* or hotfix/*, in order:
+# Release: the generic release (JSW-141), the same file in every repo that runs it. On a PR merged into the production
+# branch from release/* or hotfix/*, in order:
 #   1. resolve the version: release/X.Y.Z names it (the old release/sprint-X.Y.Z still reads); hotfix/* is a patch on
 #      the latest vX.Y.Z tag; a malformed name fails the job
-#   2. tag vX.Y.Z on main, at the merge commit
+#   2. tag vX.Y.Z on the production branch, at the merge commit
 #   3. publish the GitHub Release (notes generated from the PRs; a workspace's list each member's version first)
-#   4. merge main back into development, every member gitlink kept at development's (a release's pins never reach
-#      development); a conflict opens a sync PR instead, never force-pushing
+#   4. merge the production branch back into the base, every member gitlink kept at the base's (a release's pins never
+#      reach the base); a conflict opens a sync PR instead, never force-pushing
 #   5. delete the release/hotfix branch
 # The release writes no files: the version lives only in the tag.
+#
+# The branches are stack.d/STACK.md's (its `Branches: . base=<branch> production=<branch>` line, JSW-147), read by
+# release.sh at the merge commit: no branch name in this file, so it is the same in every repo, whatever its branches
+# are called. So the trigger is every closed PR, and the first job reads whether this one went into the production
+# branch (a release/* or hotfix/* PR merged anywhere else releases nothing; a merge into production with no such line
+# fails, saying what to write).
 #
 # The logic is .github/release/release.sh; this file only calls it. Written by the stack plugin's /stack:release
 # (skills/_shared/release/): change the plugin's copy, never this one. A repo's own release steps (a docs snapshot, a
@@ -15,34 +21,68 @@
 # release-all.yml waits for this run's tag in each member it releases.
 # Docs: https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle
 #
-# Auth: GITHUB_TOKEN, enough while main and development are unprotected. A workspace with private members reads their
-# tags with a RELEASE_MEMBERS_TOKEN secret, for the release notes.
+# Auth: GITHUB_TOKEN, enough while the production and base branches are unprotected. A workspace with private members
+# reads their tags with a RELEASE_MEMBERS_TOKEN secret, for the release notes.
 name: Release
 
 on:
   pull_request:
-    branches: [main]
     types: [closed]
 
 permissions:
   contents: write       # the tag, the GitHub Release, the back-merge, the branch delete
   pull-requests: write  # the sync PR on a back-merge conflict
 
-env:
-  RELEASE_BASE_BRANCH: development
-  RELEASE_PRODUCTION_BRANCH: main
-
 jobs:
-  release:
-    name: Tag, release, merge back into development, clean up
+  branches:
+    name: Read the branches (stack.d/STACK.md)
     runs-on: ubuntu-latest
-    # Only real merges from release/* or hotfix/*: never a closed PR, never a feature PR into main.
+    # Only real merges from release/* or hotfix/*: never a closed PR, never a feature PR.
     if: >-
       github.event.pull_request.merged == true
       && (
         startsWith(github.event.pull_request.head.ref, 'release/')
         || startsWith(github.event.pull_request.head.ref, 'hotfix/')
       )
+    outputs:
+      base: ${{ steps.branches.outputs.base }}
+      production: ${{ steps.branches.outputs.production }}
+      release: ${{ steps.branches.outputs.release }}
+    steps:
+      - name: Check out the merge commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Into the production branch?
+        id: branches
+        env:
+          INTO: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          if ! bash .github/release/release.sh branches > branches.txt 2> branches.err; then
+            while IFS= read -r line; do echo "::error::${line#release.sh: }"; done < branches.err
+            exit 1
+          fi
+          cat branches.txt >> "$GITHUB_OUTPUT"
+          production="$(sed -n 's/^production=//p' branches.txt)"
+          rm -f branches.txt branches.err
+          if [ "${INTO}" = "${production}" ]; then
+            echo "release=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=no" >> "$GITHUB_OUTPUT"
+            echo "::notice::${HEAD_REF} merged into ${INTO}, not into the production branch (${production}): nothing to release."
+          fi
+
+  release:
+    name: Tag, release, merge back into the base, clean up
+    needs: branches
+    if: needs.branches.outputs.release == 'yes'
+    runs-on: ubuntu-latest
+    env:
+      BASE: ${{ needs.branches.outputs.base }}
+      PRODUCTION: ${{ needs.branches.outputs.production }}
     steps:
       - name: Check out the merge commit (full history and tags)
         uses: actions/checkout@v6
@@ -100,7 +140,7 @@ jobs:
           [ -z "${notes}" ] || args+=(--notes "${notes}")
           gh release create "${NEXT}" "${args[@]}"
 
-      - name: Merge main back into development
+      - name: Merge the production branch back into the base
         id: sync
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,18 +154,18 @@ jobs:
           rm -f sync.txt
           if [ "${synced}" = conflict ]; then
             {
-              echo "Opened by release.yml: merging ${RELEASE_PRODUCTION_BRANCH} back into ${RELEASE_BASE_BRANCH}"
+              echo "Opened by release.yml: merging ${PRODUCTION} back into ${BASE}"
               echo "after ${NEXT} conflicted, and needs a person to resolve it, so the next release carries this"
-              echo "one's fixes. Keep ${RELEASE_BASE_BRANCH}'s member pointers: a release's pins stay on ${RELEASE_PRODUCTION_BRANCH}."
+              echo "one's fixes. Keep ${BASE}'s member pointers: a release's pins stay on ${PRODUCTION}."
             } > body.md
-            url=$(gh pr create --base "${RELEASE_BASE_BRANCH}" --head "${branch}" \
-              --title "chore: sync ${RELEASE_PRODUCTION_BRANCH} into ${RELEASE_BASE_BRANCH} after ${NEXT}" --body-file body.md)
+            url=$(gh pr create --base "${BASE}" --head "${branch}" \
+              --title "chore: sync ${PRODUCTION} into ${BASE} after ${NEXT}" --body-file body.md)
             echo "::warning::The back-merge conflicted; opened ${url}"
             echo "sync_pr=${url}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Delete the release/hotfix branch
-        # The PR's head ref, and the job's if: keeps it release/* or hotfix/*: never main or development.
+        # The PR's head ref, and the first job's if: keeps it release/* or hotfix/*: never the production branch or the base.
         env:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
@@ -146,12 +186,12 @@ jobs:
           {
             echo "## Release ${NEXT}"
             echo
-            echo "- merged: \`${HEAD_REF}\` into ${RELEASE_PRODUCTION_BRANCH}"
+            echo "- merged: \`${HEAD_REF}\` into ${PRODUCTION}"
             echo "- bump: ${LEVEL} (from ${PREV:-no release})"
             echo "- release: https://github.com/${REPO}/releases/tag/${NEXT}"
             case "${SYNCED}" in
-              pushed)     echo "- back-merge: ${RELEASE_PRODUCTION_BRANCH} into ${RELEASE_BASE_BRANCH}, pushed" ;;
-              up-to-date) echo "- back-merge: ${RELEASE_BASE_BRANCH} already had it" ;;
+              pushed)     echo "- back-merge: ${PRODUCTION} into ${BASE}, pushed" ;;
+              up-to-date) echo "- back-merge: ${BASE} already had it" ;;
               conflict)   echo "- back-merge: conflicted, sync PR ${SYNC_PR}" ;;
               *)          echo "- back-merge: didn't run" ;;
             esac
