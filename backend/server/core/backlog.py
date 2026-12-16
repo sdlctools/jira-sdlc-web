@@ -26,7 +26,7 @@ assigner with its text (``setup_runs.queue_assigner``; ``Epic: <KEY>`` first whe
 → ``planning``; its refusals (an instance's guard, another main-checkout run live for the project, the text's length)
 are the request's, which stays a draft.
 
-**A request's run ends** (``run_ended``, from ``setup_runs.after_run`` once its keys are filtered, from a cancel or a
+**A request's run ends** (``run_ended``, from ``setup_runs.after_run`` once its keys are kept, from a cancel or a
 run that broke; ``advance``, from the liveness sweep each minute, for a run that ended where nothing told the
 backlog). Reads only read (JSW-68): a list or a request's detail shows a request planning until one of those moves
 it. The request follows its run's revision chain, the newest run that revises it: an assigner that asked a question
@@ -43,9 +43,10 @@ without the report's line, which only says on the run whether it was there (its 
 | ``done`` with the report and no issue (``no_issues``) | ``failed``: "the assigner created no issues"; the items ``triaged`` |
 | ``failed`` / ``cancelled`` | ``failed`` with its error (or "cancelled"); the items ``triaged`` |
 
-A done run moves its request only once its keys are read from Jira (``Run.keys_kept_at``, set by
-``setup_runs.keep_made`` in ``after_run``): the sweep between the run's end and ``after_run`` leaves the request
-planning. A run whose ``after_run`` never ran, or couldn't read Jira, has its keys read by ``advance`` after
+A done run moves its request only once its keys are read from Jira (``Run.keys_kept_at``): normally at its end, in the
+same save as its status (``setup_runs.read_made``, JSW-144), so ``after_run`` moves the request before its syncs; when
+Jira didn't answer then, by ``setup_runs.keep_made`` in ``after_run``, after the syncs, and the sweep in between leaves
+the request planning. A run whose ``after_run`` never ran, or couldn't read Jira, has its keys read by ``advance`` after
 ``KEYS_GRACE`` (each sweep until Jira answers); whichever keeps them first wins, the other leaves them. ``jsw run relink``
 (``setup_runs.relink``) reads them again. Each request moves once, under its row's lock (``_move``). ``stop`` ends a planning request whose assigner waits for a
 reply nobody will give: ``failed``, its items ``triaged``, and the run's question closed (``Run.reply_closed``: no reply

@@ -468,12 +468,41 @@ def test_reads_leave_a_planning_request_whose_run_ended_unseen_and_the_sweep_mov
 
 
 @pytest.mark.django_db
+def test_the_request_is_planned_at_the_runs_end_before_after_runs_syncs(project, fake_claude, monkeypatch, synced,  # noqa: F811
+                                                                         world):
+    """JSW-144 (runs 767, 774, 781 were relinked 9 to 13 s after run.finished): the run's end reads its issues, so its
+    request is planned before after_run's Jira, git and instance syncs, with no relink."""
+    req, items = plan_one(project, monkeypatch, "assigner")
+    world.keys = ["APP-12", "APP-14"]
+    seen = []
+
+    def sync(_project):
+        seen.append(BacklogRequest.objects.get(pk=req.pk).status)
+    for target in ("core.jira_sync.sync_project_jira", "core.git_sync.sync_project_git",
+                   "core.instances.sync_project_instances"):
+        monkeypatch.setattr(target, sync)
+    setup_runs.run_setup(req.run.pk)
+    assert seen == ["planned", "planned", "planned"]
+    req.refresh_from_db()
+    assert (req.status, req.issue_keys) == ("planned", ["APP-12", "APP-14"])
+    assert Event.objects.filter(type="backlog_request.planned").count() == 1
+    assert not Event.objects.filter(type="run.relinked").exists()
+
+
+@pytest.mark.django_db
 def test_a_read_before_after_run_keeps_the_keys_leaves_it_planning(project, fake_claude, monkeypatch, synced, staff,  # noqa: F811
                                                                    world):
-    """Review of #44 (run 127): the run is saved done before after_run reads what it made from Jira (JSW-128). A read in
-    between (the panel's poll, a list, the sweep) must neither plan the request nor read it as waiting for a reply."""
+    """Review of #44 (run 127): a run whose end couldn't read Jira (JSW-144) is saved done before after_run reads what it
+    made (JSW-128). A read in between (the panel's poll, a list, the sweep) must neither plan the request nor read it as
+    waiting for a reply."""
     req, items = plan_one(project, monkeypatch, "assigner")
-    world.keys = ["APP-12", "APP-14"]  # its report also names APP-13, made before the run: Jira's are these
+    answers = iter([None, ["APP-12", "APP-14"]])  # its end: Jira down; after_run's: these (its report also names APP-13)
+
+    def jira(_run):
+        if (answer := next(answers)) is None:
+            raise RuntimeError("jira.sh exited 4: timeout")
+        return answer
+    world.keys = jira
     seen = []
 
     def read_in_the_gap(_project):  # after_run's Jira sync: the run is done, its keys not read yet

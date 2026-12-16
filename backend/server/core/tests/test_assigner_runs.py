@@ -162,6 +162,110 @@ def test_jira_unreadable_keeps_nothing_and_says_so_until_it_answers(project, wor
 
 
 @pytest.mark.django_db
+def test_the_runs_end_reads_its_issues_so_run_finished_carries_its_final_outcome(project, fake_claude, monkeypatch,  # noqa: F811
+                                                                                   synced, world):
+    """JSW-144 (runs 767, 774, 781): its issues are read at its end, before its row is saved done and run.finished is
+    emitted, never after after_run's syncs: a session woken by run.finished reads the run planned, its keys there."""
+    monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+    reads = []
+
+    def made(run):
+        reads.append(Run.objects.get(pk=run.pk).finished)  # read while the run is still unfinished: its window ends now
+        return ["APP-12", "APP-13"]
+    world.keys = made
+    seen = {}
+
+    def jira_sync(_project):  # after_run's first sync: the run is saved done with its keys already
+        row = Run.objects.get(pk=run.pk)
+        seen["row"] = (row.status, row.outcome, row.issue_keys, row.keys_kept_at is not None)
+        seen["finished"] = Event.objects.get(type="run.finished").payload
+        seen["payload"] = setup_runs.payload(row)["keys_kept_at"]
+    monkeypatch.setattr("core.jira_sync.sync_project_jira", jira_sync)
+    run = queue_assigner(project, by="s", request="Plan it.")
+    run_setup(run.pk)
+    assert seen["row"] == ("done", "planned", ["APP-12", "APP-13"], True)
+    assert seen["finished"]["outcome"] == "planned" and seen["finished"]["status"] == "done"
+    assert seen["payload"] is not None  # "read", never "not read yet"
+    assert reads == [None]  # read once, at the end: after_run doesn't read Jira again
+    run.refresh_from_db()
+    assert (run.issue_keys, run.outcome, run.error) == (["APP-12", "APP-13"], "planned", "")
+
+
+@pytest.mark.django_db
+def test_jira_down_at_the_end_leaves_the_run_done_its_issues_unread_until_a_later_read(project, fake_claude,  # noqa: F811
+                                                                                         monkeypatch, synced, world):
+    """JSW-144: the run is still done, its error says its issues couldn't be read, keys_kept_at stays null (the payload
+    says so), and after_run, the catch-up or relink keep them later, as before."""
+    monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+
+    def down(_run):
+        raise RuntimeError("jira.sh exited 3: 401")
+    world.keys = down
+    run = queue_assigner(project, by="s", request="Plan it.")
+    assert run_setup(run.pk)["status"] == "done"
+    run.refresh_from_db()
+    assert (run.status, run.outcome, run.issue_keys, run.keys_kept_at) == ("done", "", [], None)
+    assert run.error == "its issues couldn't be read from Jira: jira.sh exited 3: 401"
+    assert Event.objects.get(type="run.finished").payload["outcome"] == ""
+    assert setup_runs.payload(run)["keys_kept_at"] is None  # "not read yet", visible
+    world.keys = ["APP-12"]  # Jira answers again: the catch-up's (or relink's) read keeps them
+    assert setup_runs.keep_made(run) == ["APP-12"]
+    run.refresh_from_db()
+    assert (run.outcome, run.error) == ("planned", "")
+
+
+@pytest.mark.django_db
+def test_jira_back_by_after_run_keeps_them_after_its_syncs(project, fake_claude, monkeypatch, synced, world):  # noqa: F811
+    """JSW-144: the end couldn't read Jira; after_run reads them once its syncs ran, as before."""
+    monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+    answers = iter([RuntimeError("timeout"), ["APP-12"]])
+
+    def flaky(_run):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    world.keys = flaky
+    run = queue_assigner(project, by="s", request="Plan it.")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.issue_keys, run.outcome, run.error) == (["APP-12"], "planned", "")
+    assert Event.objects.get(type="run.finished").payload["outcome"] == ""  # its end didn't know yet
+
+
+@pytest.mark.django_db
+def test_what_the_end_kept_is_never_overwritten_by_a_later_keep(project, fake_claude, monkeypatch, synced, world):  # noqa: F811
+    """JSW-144 with JSW-128's once rule: a later after_run or the catch-up leaves the keys the end kept."""
+    monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+    world.keys = ["APP-12"]
+    run = queue_assigner(project, by="s", request="Plan it.")
+    run_setup(run.pk)
+    kept = Run.objects.get(pk=run.pk).keys_kept_at
+    world.keys = ["APP-12", "APP-99"]  # Jira moved on
+    assert setup_runs.keep_made(Run.objects.get(pk=run.pk)) == ["APP-12"]  # the catch-up's
+    setup_runs.after_run(Run.objects.get(pk=run.pk))  # a late after_run
+    run.refresh_from_db()
+    assert (run.issue_keys, run.keys_kept_at, run.outcome) == (["APP-12"], kept, "planned")
+
+
+@pytest.mark.django_db
+def test_world_keys_window_holds_while_the_run_is_unfinished(project, monkeypatch):  # noqa: F811
+    """JSW-144: the end reads before ``finished`` is set: the window ends now (plus the slack)."""
+    from datetime import timedelta, timezone as tz
+
+    from django.utils import timezone
+
+    from core.models import JiraIssue
+
+    now = timezone.now()
+    run = Run.objects.create(project=project, kind="assigner", status="running", started=now - timedelta(minutes=5))
+    jira = lambda when: when.astimezone(tz.utc).strftime("%Y-%m-%dT%H:%M:%S.000%z")  # noqa: E731
+    monkeypatch.setattr("core.jira_sync.created_by_role", lambda *_a: [
+        JiraIssue.objects.create(project=project, key="APP-1", created=jira(now - timedelta(minutes=1)))])
+    assert REAL_WORLD_KEYS(run) == ["APP-1"]
+
+
+@pytest.mark.django_db
 def test_a_backlog_requests_run_is_told_which_request_it_plans(project, fake_claude, monkeypatch):  # noqa: F811
     """JSW-128 (F2, item 104): its note's first line names the request (contract: assigner-report's note)."""
     from core.models import BacklogRequest

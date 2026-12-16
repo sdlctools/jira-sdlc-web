@@ -66,7 +66,8 @@ and waiting for none; it reads only (``HANDOVER_TOOLS``), and its final message 
 **The end**: the result event's text ends with the skill's marker line, which gives ``outcome``
 and the PR's URL. **A run's record comes from the world, never its final message's wording** (JSW-128): an executor's
 and a reviewer's PRs are their issue's on GitHub (``world_prs``: ``repos.sh next``'s repo rows), an assigner's issues
-the ones its Jira account created in its window (``world_keys``, kept once by ``keep_made``); the final message stays
+the ones its Jira account created in its window (``world_keys``, read at its end by ``read_made`` and saved with its
+status, so its ``run.finished`` carries its final outcome, JSW-144; kept once, ``keep_made``'s rule); the final message stays
 the run's report, for people. ``relink`` reads a finished run's record again (``jsw run relink``). A handover's brief and
 a job's output end with their mark (``RUN_MARKS``). ``done`` = the process ended on its own with a result; ``failed`` = an exit
 code, a timeout or no result, or anything that went wrong after the claim; ``cancelled`` = the
@@ -1155,6 +1156,7 @@ def _run_claimed(run: Run, token: str) -> dict:
     key = run.issue_key
     prs = prs_in(text)  # the PRs its report lists: a kind whose PRs GitHub has reads them there instead (JSW-128)
     prs_unread = ""  # why GitHub couldn't give them: a done run's error (JSW-128)
+    made, made_unread = None, ""  # an assigner's issues read from Jira at its end, or why not (JSW-144)
     # Its reads of GitHub (repos.sh next, the jsw/review records) beat the row while they wait: repos.sh next alone
     # can take minutes, and a row that stops beating is lost after PROCESS_GONE_AFTER (review of run 680).
     if run.kind == "convert":
@@ -1206,8 +1208,11 @@ def _run_claimed(run: Run, token: str) -> dict:
         marker, outcome, pr_url = "", "", ""
     elif run.kind == "assigner":
         # Its report's first line is the marker, read only to tell the report from a question; what it made is
-        # Jira's, read by after_run (keep_made: the issues its account created in its window, JSW-128).
+        # Jira's (the issues its account created in its window, JSW-128), read here, before the row is saved, so its
+        # run.finished carries its final outcome (JSW-144). Jira unreadable: kept later (after_run, the catch-up).
         marker, outcome, pr_url = assignment_of(text), "", ""
+        with worker_proc.beating(ending):
+            made, made_unread = read_made(run)
     else:
         # A Stack tab step (JSW-132): its marker names the branch it committed on, delivered below once it ended well.
         marker, outcome, branch = marker_of(text)
@@ -1275,6 +1280,13 @@ def _run_claimed(run: Run, token: str) -> dict:
             run.status = "failed"
             said = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
             run.error = why or (f"exit {exit_code}" + (f": {said}" if said else "")) or "no result"
+        if run.kind == "assigner":  # its issues, kept once (keep_made's rule) in the same save as its end (JSW-144)
+            if made is not None and run.keys_kept_at is None:
+                run.issue_keys, run.keys_kept_at = made, timezone.now()
+                if run.status == "done":
+                    run.outcome = assigner_outcome(run.marker, made)
+            elif made is None and run.status == "done" and not run.error:
+                run.error = made_unread  # said on the run: after_run, the catch-up or relink read them later
         run.save()
         emit(event(run, "finished"), run, {"status": run.status, "outcome": run.outcome, "pr_url": run.pr_url})
         if run.outcome == "limit_stopped":
@@ -1371,9 +1383,21 @@ def assigner_outcome(marker: str, keys: list[str]) -> str:
 UNREAD = "its issues couldn't be read from Jira"
 
 
+def read_made(run: Run) -> tuple[list[str] | None, str]:
+    """``(keys, unread)`` at an assigner run's end (JSW-144), as ``read_prs`` is an executor's: ``world_keys`` while the
+    run is still unfinished (its window ends now), kept with its end in one save. Jira unreadable: None, and ``unread``
+    says why (a done run's error, cleared by ``keep_made`` once a later read succeeds)."""
+    try:
+        return world_keys(run), ""
+    except Exception as exc:  # noqa: BLE001 - the run's end goes on: after_run, the catch-up or relink read them later
+        log.warning("run %s: %s: %s", run.pk, UNREAD, exc)
+        return None, f"{UNREAD}: {exc}"[:2000]
+
+
 def keep_made(run: Run, *, force: bool = False, found: list[str] | None = None) -> list[str] | None:
     """An assigner run's ``issue_keys``, read from Jira (``world_keys``, or ``found`` when the caller read them), kept
-    once with ``keys_kept_at`` (JSW-35): ``after_run`` calls it once its syncs ran, ``core.backlog``'s catch-up after a
+    once with ``keys_kept_at`` (JSW-35). The run's end keeps them itself (``read_made``, JSW-144); when Jira didn't
+    answer there, ``after_run`` calls this once its syncs ran, ``core.backlog``'s catch-up after a
     grace period for a run whose ``after_run`` never ran or couldn't read Jira. **Once** (JSW-128): whichever comes
     second finds the keys kept and leaves them (and so the request) as the first left them, under the row's lock;
     ``force`` (``relink``) reads them again. A done run's ``outcome`` says what was found (``assigner_outcome``). Jira
@@ -1522,7 +1546,9 @@ def after_run(run: Run) -> None:
     step that raises anything (a sync's own error, git's ``TimeoutExpired``, a database error) is logged and the rest
     still run (JSW-70, FU-2), so the QA run is queued and the resolution or backlog request moves on whatever the read
     back met; the run's outcome is kept. Read back: issues and their status from Jira, branches and worktrees from git,
-    and the instances (an executor's hook started one; an assigner's worktrees are new ones)."""
+    and the instances (an executor's hook started one; an assigner's worktrees are new ones). An assigner run whose end
+    kept its issues (JSW-144) moves its backlog request first, before those syncs; one whose end couldn't read Jira keeps
+    them after the syncs (``keep_made``), then moves it. A story it made is read after the Jira sync either way."""
     from .git_sync import sync_project_git
     from .instances import sync_project_instances
     from .jira_sync import sync_project_jira
@@ -1537,10 +1563,16 @@ def after_run(run: Run) -> None:
         sync(project)
         project.refresh_from_db()
 
+    # An assigner run whose end kept its issues (JSW-144): its backlog request moves on now, never after the syncs.
+    request_moved = run.kind == "assigner" and run.keys_kept_at is not None
+    if request_moved:
+        from .backlog import run_ended
+
+        _best_effort(run, "backlog.run_ended", run_ended, run)
     for sync in (sync_project_jira, sync_project_git, sync_project_instances):
         _best_effort(run, getattr(sync, "__name__", "a sync"), read_back, sync)
-    # Now that Jira's issues are read back, an assigner run keeps only the ones it created.
-    if run.kind == "assigner":
+    # Its end couldn't read Jira: now that Jira's issues are read back, an assigner run keeps the ones it created.
+    if run.kind == "assigner" and not request_moved:
         _best_effort(run, "keep_made", keep_made, run)
     if run.kind == "executor":
         _best_effort(run, "hook_urls", _show_hook_urls, run)
@@ -1555,10 +1587,11 @@ def after_run(run: Run) -> None:
 
         _best_effort(run, "stories.run_ended", story_run_ended, run)
     elif run.kind == "assigner":  # with its kept keys: the backlog request it plans moves on (JSW-35)
-        from .backlog import run_ended
+        if not request_moved:
+            from .backlog import run_ended
 
-        _best_effort(run, "backlog.run_ended", run_ended, run)
-        from .stories import assigner_ended  # a story it made gets its plan read (JSW-73)
+            _best_effort(run, "backlog.run_ended", run_ended, run)
+        from .stories import assigner_ended  # a story it made gets its plan read (JSW-73): after the Jira sync
 
         _best_effort(run, "stories.assigner_ended", assigner_ended, run)
 
@@ -1621,8 +1654,9 @@ def payload(run: Run | None) -> dict | None:
         "reply_closed": run.reply_closed,
         # An executor run (slice 6a): its issue, its worktree and its instance.
         "issue_key": run.issue_key, "checkout_path": run.checkout_path, "instance": run.instance_id,
-        # An assigner run (slice 6b): the issues it created.
-        "issue_keys": run.issue_keys,
+        # An assigner run (slice 6b): the issues it created, and when they were read from Jira (JSW-144: null = not
+        # read yet, at its end or after; an empty list then means none was made).
+        "issue_keys": run.issue_keys, "keys_kept_at": run.keys_kept_at,
         # A reviewer run a landing queued to review its landing PR (JSW-21): that landing's id, else null (JSW-25).
         # a landing's reviewer run, from before JSW-87 (a landing no longer runs the reviewer): "landing <pk>"
         "landing_review": (int(m.group(1)) if run.kind == "reviewer"
