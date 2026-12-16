@@ -27,16 +27,18 @@ import EpicsTab from "./EpicsTab";
 import IdeasTab from "./IdeasTab";
 import JobsTab from "../jobs/JobsTab";
 import InstancesTab from "./InstancesTab";
+import NewIssueTab from "./NewIssueTab";
 import ProjectTimelineTab from "./ProjectTimelineTab";
 import SetupTab from "./SetupTab";
 import { isSetupSection, SETUP_SECTIONS } from "./setupSections";
 import { useLoad } from "../shared/useLoad";
 
-const TABS = ["info", "commits", "issues", "ideas", "epics", "backlog", "jobs", "conversations", "worktrees", "instances", "timeline", "setup"] as const;
+const TABS = ["info", "commits", "issues", "ideas", "epics", "backlog", "new-issue", "jobs", "conversations", "worktrees", "instances", "timeline", "setup"] as const;
 type Tab = (typeof TABS)[number];
 
-/** `/projects/:slug/:tab?` — one project: its figures, history, issues, ideas (JSW-53), epics (JSW-76), backlog, jobs (JSW-62), conversations, worktrees, instances, timeline
- * (JSW-48) and setup. */
+/** `/projects/:slug/:tab?` — one project: its figures, history, issues, ideas (JSW-53), epics (JSW-76), backlog, a new
+ * issue planned from a prompt (JSW-145), jobs (JSW-62), conversations, worktrees, instances, timeline (JSW-48) and
+ * setup. */
 export default function ProjectMain() {
   const { t } = useTranslation();
   // `/projects/:slug/setup/:section` (JSW-49) is the Setup tab too, on one of its sections.
@@ -76,6 +78,7 @@ export default function ProjectMain() {
       {current === "ideas" && <IdeasTab slug={slug} />}
       {current === "epics" && <EpicsTab slug={slug} />}
       {current === "backlog" && <BacklogTab slug={slug} />}
+      {current === "new-issue" && <NewIssueTab slug={slug} />}
       {current === "jobs" && <JobsTab slug={slug} />}
       {current === "conversations" && <ConversationsTab project={project} />}
       {current === "worktrees" && <WorktreesTab slug={slug} />}

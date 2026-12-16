@@ -141,6 +141,11 @@ export const editBacklogRequest = (slug: string, id: number, fields: Partial<{ t
  * assigner run's own override (null: its team's). */
 export const planBacklogRequest = (slug: string, id: number, choice: { team?: number | null; profile?: number | null } = {}) =>
   apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/plan/`), send("POST", { team: choice.team ?? null, profile: choice.profile ?? null }));
+/** **New issue** (JSW-145, the `plan` right): a request holding only `text` (no items), titled by its first line, on
+ * `epic` (an epic's key of the project; null: none), with `team` (null: the station's default team, if any), planned at
+ * once. A refusal leaves no request. */
+export const planPrompt = (slug: string, fields: { text: string; epic: string | null; team: number | null }) =>
+  apiRequest<BacklogRequestDetail>(at(slug, "requests/prompt/"), send("POST", fields));
 /** Another team for a `planning` or `planned` request (409 otherwise): its runs not queued yet take it. */
 export const setBacklogRequestTeam = (slug: string, id: number, team: number) =>
   apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/team/`), send("POST", { team }));

@@ -26,6 +26,9 @@ assigner with its text (``setup_runs.queue_assigner``; ``Epic: <KEY>`` first whe
 → ``planning``; its refusals (an instance's guard, another main-checkout run live for the project, the text's length)
 are the request's, which stays a draft.
 
+**A request from a prompt** (``plan_prompt``, JSW-145: the project page's New issue tab): a request holding only the
+user's text, no items, made and planned in one transaction (a refusal leaves none); then a request like any other.
+
 **A request's run ends** (``run_ended``, from ``setup_runs.after_run`` once its keys are filtered, from a cancel or a
 run that broke; ``advance``, from the liveness sweep each minute, for a run that ended where nothing told the
 backlog). Reads only read (JSW-68): a list or a request's detail shows a request planning until one of those moves
@@ -507,10 +510,6 @@ def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT, a
     ``profile``: the assigner run's own pick, over its team's. ``agent``: the agent session planning it, whose run the
     assigner's is (JSW-111)."""
     from . import instance_guard
-    from .profiles import ProfileRefused
-    from .setup_runs import RunRefused, queue_assigner
-    from .epics import assigner_text
-    from .teams import station_default
 
     # First, as the assigner's own: an instance never plans (JSW-126), its 403 the app's usual one.
     instance_guard.refuse("start an assigner run", path=f"/projects/{req.project.slug}/backlog")
@@ -520,16 +519,64 @@ def plan(req: BacklogRequest, *, by: str, profile=None, team=_STATION_DEFAULT, a
         _draft(req)
         if not req.entries.exists():
             raise BacklogRefused(f"request {req.pk} has no items")
-        req.team = station_default() if team is _STATION_DEFAULT or team is None else team
-        try:
-            # On an epic (JSW-76): "Epic: <KEY>" first, so the assigner files what it creates under it.
-            run = queue_assigner(req.project, by=by[:40], request=assigner_text(req), profile=profile,
-                                 backlog_request=req, agent=agent)
-        except (RunRefused, ProfileRefused) as exc:
-            raise BacklogRefused(str(exc)) from None
-        req.status, req.run, req.error = "planning", run, ""
-        req.save()
-        emit("backlog_request.planning", req, {"by": by, "run": run.pk, "team": req.team.name if req.team else None})
+        _start_planning(req, by=by, profile=profile, team=team, agent=agent)
+    return req
+
+
+def _start_planning(req: BacklogRequest, *, by: str, profile, team, agent) -> None:
+    """``plan``'s queueing, in the caller's transaction with ``req`` locked: the team, the assigner's run, ``planning``.
+    A refusal raises ``BacklogRefused``, so the caller's transaction leaves nothing behind."""
+    from .profiles import ProfileRefused
+    from .setup_runs import RunRefused, queue_assigner
+    from .epics import assigner_text
+    from .teams import station_default
+
+    req.team = station_default() if team is _STATION_DEFAULT or team is None else team
+    try:
+        # On an epic (JSW-76): "Epic: <KEY>" first, so the assigner files what it creates under it.
+        run = queue_assigner(req.project, by=by[:40], request=assigner_text(req), profile=profile,
+                             backlog_request=req, agent=agent)
+    except (RunRefused, ProfileRefused) as exc:
+        raise BacklogRefused(str(exc)) from None
+    req.status, req.run, req.error = "planning", run, ""
+    req.save()
+    emit("backlog_request.planning", req, {"by": by, "run": run.pk, "team": req.team.name if req.team else None})
+
+
+def title_of(text: str) -> str:
+    """A prompt's request title: its first line, cut to ``TITLE_MAX``."""
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return first[:TITLE_MAX].rstrip()
+
+
+def plan_prompt(project: Project, text, *, by: str, epic=None, profile=None, team=_STATION_DEFAULT,
+                agent=None) -> BacklogRequest:
+    """The project page's **New issue** (JSW-145): a request holding only ``text`` (no items), titled by its first line
+    (``title_of``), on ``epic`` (one of the project's epics' keys; none: on none), planned at once as ``plan`` plans a
+    draft (its ``team``, ``profile`` and ``agent`` alike). One transaction: a refusal (an instance's, an empty prompt,
+    one over the assigner's limit, an epic not the project's, another main-checkout run live for the project) leaves no
+    request behind. Its run's end moves it as any request's (``_move``): it has no item to plan or to return."""
+    from . import epics, instance_guard
+
+    instance_guard.refuse("start an assigner run", path=f"/projects/{project.slug}/new-issue")  # first, as plan's
+    by = _by(by)
+    text = _text(text, "prompt", 10 * _request_max(), required=True)
+    if len(text) > _request_max():
+        raise BacklogRefused(f"the prompt is longer than {_request_max()} characters, the assigner's limit "
+                             f"({len(text)})", 400)
+    if epic is not None and not isinstance(epic, str):
+        raise BacklogRefused("epic must be an epic's key, or null", 400)
+    epic = (epic or "").strip()
+    if epic and not epics.epics_qs(project).filter(key=epic).exists():
+        raise BacklogRefused(epics.not_an_epic(epic), 400)
+    title = title_of(text)
+    with transaction.atomic():
+        req = BacklogRequest.objects.create(project=project, title=title, text=text, by=by)
+        emit("backlog_request.made", req, {"by": by, "items": [], "title": title, "via": "prompt"})
+        if epic:
+            epics.follow(project, "request", req.pk, epic, by=by, via="prompt")
+        req = _lock_request(req)
+        _start_planning(req, by=by, profile=profile, team=team, agent=agent)
     return req
 
 
