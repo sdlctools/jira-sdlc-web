@@ -200,6 +200,8 @@ export type SetupRun = {
   instance: number | null;
   /** The issues an assigner run created (slice 6b; JSW-25: not every key its report names). */
   issue_keys: string[];
+  /** When an assigner run's issues were read from Jira (JSW-144): null = not read yet, so `issue_keys` says nothing. */
+  keys_kept_at?: string | null;
   /** A reviewer run a landing queued to review its landing PR (JSW-21): that landing's id; null otherwise. */
   landing_review: number | null;
   /** Its worker profile (JSW-20), as it is now; null = the CLI's default model (and every run from before). */
