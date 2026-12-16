@@ -78,7 +78,7 @@ def screen(project, gh, tmp_path, settings):  # noqa: F811
     _git(repo, "remote", "add", "origin", str(origin))
     _git(repo, "config", "user.name", "T")
     _git(repo, "config", "user.email", "t@x")
-    (repo / ".jst" / "jira-sdlc-tools.env").write_text("DEFAULT_BASE_BRANCH=development\n")
+    (repo / ".jst" / "jira-sdlc-tools.env").write_text("PROJECT_KEY=DEM\n")  # the base: stack.d/STACK.md's (make_repo)
     (repo / "a.txt").write_text(BASE_TEXT)
     (repo / "bin.dat").write_bytes(b"\0\1base")
     _git(repo, "add", ".jst/jira-sdlc-tools.env", "a.txt", "bin.dat")

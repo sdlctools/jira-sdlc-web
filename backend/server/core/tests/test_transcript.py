@@ -116,13 +116,16 @@ def test_the_surveys_document_comes_from_its_worktree_else_its_branch_else_the_f
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "development")
     _git(repo, "commit", "-q", "--allow-empty", "-m", "first")
-    project = Project.objects.create(slug="app", name="App", repo_path=str(repo), default_base_branch="development")
+    project = Project.objects.create(slug="app", name="App", repo_path=str(repo))
     assert survey_document(project) == {"text": None, "source": ""}
 
+    # The documents record the branches (JSW-148): the base they are compared with is theirs, the survey's own until
+    # the checkout has one.
+    branches = "Branches: . base=development production=main\n"
     wt = tmp_path / "wt"
     _git(repo, "worktree", "add", "-q", "-b", "stack/survey", str(wt))
     (wt / "stack.d").mkdir()
-    (wt / "stack.d" / "STACK.md").write_text("# Stack\n\n```mermaid\nflowchart LR\n  a --> b\n```\n")
+    (wt / "stack.d" / "STACK.md").write_text("# Stack\n\n```mermaid\nflowchart LR\n  a --> b\n```\n" + branches)
     found = survey_document(project)
     assert found["text"].startswith("# Stack") and "worktree" in found["source"]
 
@@ -147,12 +150,12 @@ def test_the_surveys_document_comes_from_its_worktree_else_its_branch_else_the_f
 
     # A re-survey, then its PR squashed: the base's change comes after the branch's tip, so the base's document shows.
     _git(repo, "worktree", "add", "-q", str(wt), "stack/survey")
-    (wt / "stack.d" / "STACK.md").write_text("# Stack, surveyed again\n")
-    assert survey_document(project)["text"] == "# Stack, surveyed again\n"  # being written, in its worktree
+    (wt / "stack.d" / "STACK.md").write_text("# Stack, surveyed again\n" + branches)
+    assert survey_document(project)["text"] == "# Stack, surveyed again\n" + branches  # being written, in its worktree
     _git(wt, "commit", "-q", "-am", "survey again", at=2_000)
     _git(repo, "worktree", "remove", "--force", str(wt))
     assert survey_document(project)["source"] == "stack/survey"
-    (repo / "stack.d" / "STACK.md").write_text("# Stack, surveyed again\n\n(squashed)\n")
+    (repo / "stack.d" / "STACK.md").write_text("# Stack, surveyed again\n\n(squashed)\n" + branches)
     _git(repo, "commit", "-q", "-am", "stack survey (#2)", at=3_000)
     found = survey_document(project)
     assert found["source"] == "development" and "(squashed)" in found["text"]

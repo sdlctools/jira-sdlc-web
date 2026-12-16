@@ -26,6 +26,7 @@ from core.git_sync import sync_project_git
 from core.instances import sync_project_instances
 from core.landing import LandingRefused, behind, merge_check, queue_landing, run_landing
 from core.models import Event, Instance, JiraIssue, Landing, Project, Run
+from core.tests.stack_doc import record_branches
 from core.tests.test_instances import GIT, _git, home, make_repo, staff  # noqa: F401 - fixtures
 
 FAKE_GH = r"""#!/usr/bin/env python3
@@ -404,6 +405,8 @@ def test_every_members_base_tip_is_kept_across_the_ci_waits_calls(project, gh, s
     lander's push, and the call after the wait merges only the root. What every call merged is the landing's: its
     tips (each base, the members' too), the read after it and the other worktrees' recheck."""
     settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 30, 1
+    for member in ("lib", "web"):  # each member's base is its own stack.d/STACK.md's (JSW-148)
+        record_branches(os.path.join(project.repo_path, member))
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
     (gh / "tip").write_text("a" * 40)
@@ -415,6 +418,23 @@ def test_every_members_base_tip_is_kept_across_the_ci_waits_calls(project, gh, s
     assert landing.merged == ["o/lib#7", "o/web#9", "o/app#11"]
     assert sorted((t["repo"], t["slug"]) for t in landing.tips) == [(".", "o/app"), ("lib", "o/lib"), ("web", "o/web")]
     assert [s["step"] for s in landing.steps][-1] == "conflicts"  # the recheck ran
+
+
+@pytest.mark.django_db
+def test_a_members_tip_needs_its_own_branch_record_never_the_roots(project, gh, settings):  # noqa: F811
+    """JSW-148: a merged member PR whose base the machine didn't name is read at the member's own base; a member that
+    records none is a failed tip step naming /stack:survey, never the root's base taken for it."""
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 30, 1
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    (gh / "tip").write_text("a" * 40)
+    _answers(gh, "DEM-1", (0, f"key=DEM-1\nlanding=1 user\nmerged=lib o/lib#7 {'c' * 12}\n"
+                              f"merged=. o/app#11 {'e' * 12}\nlanded=-\nstate=merged\n"))
+    landing = _land(one)
+    assert landing.status == "done", landing.error
+    assert [(t["repo"], t["base"]) for t in landing.tips] == [(".", "development")]
+    said = [s["detail"] for s in landing.steps if s["step"] == "tip"]
+    assert any("no lib/stack.d/STACK.md" in d and "/stack:survey" in d for d in said), said
 
 
 @pytest.mark.django_db

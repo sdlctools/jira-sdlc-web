@@ -125,8 +125,9 @@ const SETUP: Setup = {
   team_config: {
     path: ".jst/jira-sdlc-tools.env", exists: true, submodules: [], branches: ["development", "main"],
     remote_branches: ["development", "main"], uncommitted: [],
+    stack_branches: { base: "development", production: "main", error: "" },
     values: {
-      PROJECT_KEY: "DEM", DEFAULT_BASE_BRANCH: "development", PRODUCTION_BRANCH: "main", STATUS_TODO: "To Do",
+      PROJECT_KEY: "DEM", STATUS_TODO: "To Do",
       STATUS_IN_PROGRESS: "In Progress", STATUS_IN_REVIEW: "In Review", STATUS_DONE: "Done", JST_MEMBERS: [],
     },
   },
@@ -484,7 +485,37 @@ describe("the team config form", () => {
     await userEvent.type(todo, "Backlog");
     await userEvent.click(screen.getByTestId("setup-team-save"));
     expect(setupApi.writeTeamConfig).toHaveBeenCalledWith("demo", expect.objectContaining({ STATUS_TODO: "Backlog", PROJECT_KEY: "DEM" }));
+    // The branches are stack.d/STACK.md's (JSW-148): the form sends no branch key.
+    const sent = vi.mocked(setupApi.writeTeamConfig).mock.calls[0][1] as Record<string, unknown>;
+    expect(Object.keys(sent).filter((k) => k.endsWith("_BRANCH"))).toEqual([]);
     await waitFor(() => expect(screen.getByTestId("setup-team-save")).toBeDisabled());
+  });
+
+  it("shows the branches stack.d/STACK.md records, read-only (JSW-148)", async () => {
+    arrange();
+    renderApp("/projects/demo/setup/config");
+    const branches = await screen.findByTestId("setup-team-branches");
+    expect(branches).toHaveTextContent("Base branch");
+    expect(branches).toHaveTextContent("development");
+    expect(branches).toHaveTextContent("main");
+    expect(screen.queryByRole("textbox", { name: /_BRANCH$/ })).toBeNull();  // no input for either: nothing to edit
+    expect(screen.queryByRole("combobox", { name: /_BRANCH$/ })).toBeNull();
+    expect(screen.queryByTestId("setup-team-branches-missing")).not.toBeInTheDocument();
+  });
+
+  it("without stack.d/STACK.md, says so and points at the Stack tab, and offers no base branch to create", async () => {
+    const error = "no stack.d/STACK.md: the stack records the repo's base and production branch there; run /stack:survey";
+    arrange(STAFF, {
+      ...SETUP,
+      team_config: { ...SETUP.team_config!, remote_branches: [], stack_branches: { base: "", production: "", error } },
+    });
+    renderApp("/projects/demo/setup/config");
+    const notice = await screen.findByTestId("setup-team-branches-missing");
+    expect(notice).toHaveTextContent("No branches recorded");
+    expect(screen.getByTestId("setup-team-branches-error")).toHaveTextContent(error);
+    expect(screen.getByTestId("setup-team-branches-stack")).toHaveAttribute("href", "/projects/demo/setup/stack#setup-runs-block");
+    expect(screen.queryByTestId("setup-team-branches")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("setup-branch")).not.toBeInTheDocument();
   });
 });
 
@@ -495,6 +526,7 @@ describe("registering a project", () => {
       repo_path: "/src/new-app", origin: "git@github.com:me/new-app.git", branches: ["development", "main"],
       current_branch: "development", submodules: [], registered: null,
       jst: { present: false, team_config: null, local_env_present: false },
+      stack_branches: { base: "", production: "", error: "no stack.d/STACK.md: the stack records the repo's base and production branch there; run /stack:survey" },
       suggested: { slug: "new-app", name: "New App", jira_key: "" },
     });
     vi.mocked(setupApi.registerProject).mockResolvedValue({ ...PROJECT, slug: "new-app", name: "New App" });
@@ -517,6 +549,7 @@ describe("registering a project", () => {
     vi.mocked(setupApi.inspectRepo).mockResolvedValue({
       repo_path: "/src/demo", origin: "", branches: [], current_branch: "", submodules: [],
       jst: { present: true, team_config: null, local_env_present: true },
+      stack_branches: { base: "development", production: "main", error: "" },
       registered: { slug: "demo", name: "Demo" }, suggested: { slug: "demo-2", name: "Demo", jira_key: "" },
     });
     renderApp("/projects");
@@ -526,6 +559,25 @@ describe("registering a project", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Look at it" }));
     expect(await within(dialog).findByTestId("register-taken")).toHaveTextContent("registered already");
     expect(within(dialog).getByRole("button", { name: "Register" })).toBeDisabled();
+  });
+
+  it.each([
+    [{ base: "trunk", production: "live", error: "" }, "configured (base trunk, production live, from stack.d/STACK.md)"],
+    [{ base: "", production: "", error: "no stack.d/STACK.md: …; run /stack:survey" }, "configured; no branches recorded yet"],
+  ])("names the branches stack.d/STACK.md records beside a configured .jst/, or says it records none (JSW-148)", async (stackBranches, said) => {
+    arrange();
+    vi.mocked(setupApi.inspectRepo).mockResolvedValue({
+      repo_path: "/src/old-app", origin: "", branches: ["trunk", "live"], current_branch: "trunk", submodules: [], registered: null,
+      jst: { present: true, team_config: SETUP.team_config!.values, local_env_present: true },
+      stack_branches: stackBranches,
+      suggested: { slug: "old-app", name: "Old App", jira_key: "DEM" },
+    });
+    renderApp("/projects");
+    await userEvent.click(await screen.findByTestId("projects-register"));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Path" }), "/src/old-app");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Look at it" }));
+    expect(await within(dialog).findByTestId("register-facts")).toHaveTextContent(said);
   });
 
   it("asks an anonymous reader to sign in instead", async () => {

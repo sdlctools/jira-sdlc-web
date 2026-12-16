@@ -3,8 +3,9 @@
 Both reach past this machine, so the Setup tab asks first and the row records exactly what was
 confirmed (``params``) and what happened (``results``, step by step).
 
-**``base_branch``** (jst-install 2b): the skills need ``DEFAULT_BASE_BRANCH`` beside
-``PRODUCTION_BRANCH``, locally and on origin. Unlike jst-install's ``git switch -c`` it never
+**``base_branch``** (jst-install 2b): the skills need the base branch beside the production branch, locally and on
+origin; both are the ones the project's ``stack.d/STACK.md`` records (JSW-148, ``core.stack_branches``: no document, no
+action, and the refusal names /stack:survey). Unlike jst-install's ``git switch -c`` it never
 touches the main checkout's working tree: a missing branch is made with ``git branch`` from the
 production branch (or, when origin has it already, tracked from there), then pushed. The push is
 a plain ``git push``: the repository's own pre-push hook runs, as it would for its developer, and
@@ -31,7 +32,7 @@ import subprocess
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard, jst_config, liveness, registration, worker_proc
+from . import instance_guard, jst_config, liveness, registration, stack_branches, worker_proc
 from .events import emit
 from .jira_board import board_statuses
 from .jira_sync import JiraError, run_jira
@@ -67,14 +68,13 @@ def remote_branches(repo: str) -> list[str]:
 
 
 def _params(project: Project, kind: str) -> dict:
-    """What the human confirms, from the team file as it is now, or ``ActionRefused``."""
-    team = jst_config.read_team_config(project.repo_path)
-    if team is None:
-        raise ActionRefused("save the team config first: it names the branches, the key and the statuses")
+    """What the human confirms, as it is now, or ``ActionRefused``: the branches from ``stack.d/STACK.md``, the key
+    and the statuses from the team file."""
     if kind == "base_branch":
-        base, production = team["DEFAULT_BASE_BRANCH"], team["PRODUCTION_BRANCH"]
-        if not base or not production or base == production:
-            raise ActionRefused("the team config needs two different branches, base and production")
+        try:
+            base, production = stack_branches.branches_of(project.repo_path)
+        except stack_branches.BranchesError as exc:
+            raise ActionRefused(str(exc)) from exc
         if not registration.origin(project.repo_path):
             raise ActionRefused("this repository has no origin remote to push to")
         has_local = _local_branch(project.repo_path, base)
@@ -83,6 +83,9 @@ def _params(project: Project, kind: str) -> dict:
         if not has_local and not _local_branch(project.repo_path, production) and not _tracked_on_origin(project.repo_path, base):
             raise ActionRefused(f"there is no local {production} to create {base} from")
         return {"base": base, "production": production, "remote": "origin"}
+    team = jst_config.read_team_config(project.repo_path)
+    if team is None:
+        raise ActionRefused("save the team config first: it names the key and the statuses")
     missing = [k for k in ("PROJECT_KEY", *jst_config.STATUS_KEYS) if not team[k]]
     if missing:
         raise ActionRefused(f"the team config lacks {', '.join(missing)}")

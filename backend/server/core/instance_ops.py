@@ -510,7 +510,7 @@ def make(op: InstanceOp) -> dict:
     checked out at their recorded commits, and for an ``instance`` environment the start (the module's table). A
     worktree already there (a make again) is checked to be this branch's worktree of the main checkout, and kept."""
     from .models import Job
-    from .statuscheck import base_branch
+    from .stack_branches import BranchesError, branches_of
     from .worker_proc import communicate
 
     instance = op.instance
@@ -550,9 +550,10 @@ def make(op: InstanceOp) -> dict:
                 raise OpError(f"{wt} is on {out or 'no branch'}, not {branch}", **fields)
             say(f"{wt} is made already: kept\n")
         else:
-            base = base_branch(project)
-            if not base:
-                raise OpError("the project has no base branch (DEFAULT_BASE_BRANCH)", **fields)
+            try:
+                base = branches_of(main).base  # the project's stack.d/STACK.md (JSW-148): no default
+            except BranchesError as exc:
+                raise OpError(f"the project has no base branch: {exc}", **fields) from exc
             fetched, _ = git("fetch", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
             start = f"origin/{base}" if git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{base}")[0] == 0 \
                 else base

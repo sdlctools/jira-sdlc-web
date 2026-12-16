@@ -29,6 +29,7 @@ from core.machine import answer_of
 from core.models import Landing
 from core.serializers import InstanceSerializer
 from core.setup_runs import RunRefused, queue_executor, queue_revision, run_setup
+from core.tests.stack_doc import record_branches
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
 from core.tests.test_landing import _approve, _land, _merges, _pr, _prs, _row, gh, project  # noqa: F401 - fixtures
 
@@ -274,7 +275,8 @@ def test_the_plugins_conflicts_finds_two_branches_editing_the_same_line(tmp_path
     _sh(tmp_path, "git", "init", "-q", "--bare", "-b", "development", str(origin))
     _sh(tmp_path, "git", "clone", "-q", str(origin), str(main))
     (main / ".jst").mkdir()
-    (main / ".jst" / "jira-sdlc-tools.env").write_text("DEFAULT_BASE_BRANCH=development\n")
+    (main / ".jst" / "jira-sdlc-tools.env").write_text("PROJECT_KEY=DEM\n")
+    record_branches(main)  # committed: the worktrees read their base from it (JSW-148)
     (main / "stack").write_text("line\n")
     _git(main, "add", ".")
     _git(main, *GIT, "commit", "-q", "-m", "first")

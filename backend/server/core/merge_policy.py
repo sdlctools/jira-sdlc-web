@@ -14,8 +14,9 @@ an issue's overriding it either way) says whether it may, and under what conditi
 1. the setting;
 2. the landing's own conditions (``landing.refusal``): no run or wipe holds the worktree, not merged already;
 3. the machine, read now (``repos.sh next``, JSW-92): a state that merges (approved, merging, landing), else its reason;
-4. each open PR's base: the project's base branch, or the issue's parent branch (a sub-task); never the production
-   branch, which is always the human's;
+4. each open PR's base: its repo's base branch, or the issue's parent branch (a sub-task); never its repo's production
+   branch, which is always the human's. A repo's two branches are its own ``stack.d/STACK.md``'s (JSW-148,
+   ``core.stack_branches``): a repo that records none is refused with the reader's reason, never given a default;
 5. with ``approved-green``, each open PR's CI as the machine reads its declared gate (``ci`` green on each head);
 6. each open head's ``jsw/review`` approval names a reviewer run the app started for the issue (``records.app_approval``;
    review run 571, the user's decision: a session's or an executor run's approval is the user's Merge to take);
@@ -35,12 +36,14 @@ doesn't hold it either).
 
 from __future__ import annotations
 
+import os
 
 from django.db import transaction
 
-from . import grants, instance_guard, jst_config, landing, qa, records
+from . import grants, instance_guard, landing, qa, records
 from .models import Instance, Landing, Project
-from .statuscheck import base_branch
+from .stack_branches import Branches, BranchesError, branches_of
+
 
 class MergeRefused(ValueError):
     """The merge isn't queued; the message names the condition that failed. ``status``: the HTTP answer."""
@@ -50,10 +53,16 @@ class MergeRefused(ValueError):
         self.status = status
 
 
-def production_branch(project: Project) -> str:
-    """The production branch as the team file names it now, else as the Project row last knew it, else ``main``."""
-    team = jst_config.read_team_config(project.repo_path) or {}
-    return team.get("PRODUCTION_BRANCH") or project.production_branch or "main"
+def repo_branches(project: Project, repo: str = ".") -> Branches:
+    """The base and production branch of the project's root (``.``) or of a member (its path), as the repo's own
+    ``stack.d/STACK.md`` records them now, or :class:`BranchesError` naming /stack:survey (no fallback, JSW-148)."""
+    path = project.repo_path if repo in ("", ".") else os.path.join(project.repo_path, repo)
+    return branches_of(path, project.repo_path)
+
+
+def production_branch(project: Project, repo: str = ".") -> str:
+    """The repo's production branch (:func:`repo_branches`; :class:`BranchesError` when it records none)."""
+    return repo_branches(project, repo).production
 
 
 def find_instance(project: Project, key: str, instance_id: int | None = None) -> Instance:
@@ -69,8 +78,10 @@ def find_instance(project: Project, key: str, instance_id: int | None = None) ->
     return rows[0]
 
 
-def _allowed_bases(project: Project, key: str) -> set[str]:
-    bases = {base_branch(project) or "development"}
+def _allowed_bases(project: Project, key: str, repo: str = ".") -> set[str]:
+    """The bases a policy merges ``key``'s PR in ``repo`` into: the repo's base branch, and a sub-task's parent's
+    branch. :class:`BranchesError` when the repo records no branches."""
+    bases = {repo_branches(project, repo).base}
     from .stories import parent_of
 
     # A sub-task's base is its parent's branch (the plugin's naming, jira-api-reference §12); an Epic parent is the
@@ -82,8 +93,13 @@ def _allowed_bases(project: Project, key: str) -> set[str]:
 
 
 def _base_refusal(project: Project, key: str, rows: list[dict]) -> str:
-    production, allowed = production_branch(project), _allowed_bases(project, key)
     for row in rows:
+        repo = row.get("repo") or "."
+        try:
+            production, allowed = production_branch(project, repo), _allowed_bases(project, key, repo)
+        except BranchesError as exc:
+            return (f"{row['slug']}#{row['number']}: its repo's base and production branch aren't known, so a merge by "
+                    f"policy can't tell where it may merge: {exc}")
         if row["base"] == production:
             return (f"{row['slug']}#{row['number']} targets {production}: into {production} it is always the human, "
                     "never a merge by policy")

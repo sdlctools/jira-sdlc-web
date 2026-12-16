@@ -115,7 +115,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from . import (agents, asks, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, run_limits,
-               statuscheck, tool_rules, transcript, worker_proc)
+               stack_branches, statuscheck, tool_rules, transcript, worker_proc)
 from .events import emit
 from .safe_git import safe_git
 from .models import Project, Run
@@ -915,8 +915,14 @@ def deliver(run: Run, branch: str, outcome: str, report: str) -> tuple[list[dict
     body.write_text(delivery_body(run, branch, outcome, report), encoding="utf-8")
     argv = ["bash", str(settings.JSW_REPOS_SH), "deliver", "--branch", branch, "--title", DELIVERY_TITLES[run.kind],
             "--body-file", str(body)]
-    if base := statuscheck.base_branch(run.project):
-        argv += ["--base", base]
+    # Into the base stack.d/STACK.md records (JSW-148): the checkout's, else (a first survey, the record not merged
+    # yet) the delivered branch's own; neither is no delivery, with the reader's reason, never a default base.
+    repo = run.project.repo_path
+    here = stack_branches.read(repo)
+    base = here["base"] or stack_branches.read_at(repo, f"refs/heads/{branch}")["base"]
+    if not base:
+        return [], "", f"{branch} wasn't delivered: {here['error']}"[:2000]
+    argv += ["--base", base]
     if outcome == "untried":
         argv.append("--draft")
     code, out, err = _run(argv, run.project.repo_path, DELIVER_TIMEOUT_S)
@@ -1819,8 +1825,12 @@ def survey_document(project: Project) -> dict:
     count only while they are ahead of the base's document (``_ahead_of_base``): both stay after the PR merged.
     ``{text, source}``; ``text`` is None when none has it."""
     repo = project.repo_path
-    base = statuscheck.base_branch(project)
-    bases = _base_refs(repo, base)
+    # The base the checkout's stack.d/STACK.md records (JSW-148), else (a first survey: no record here yet) the one the
+    # survey's own document records, on its branch or as last fetched; none is no base to compare with.
+    base = statuscheck.base_branch(project) or next(
+        (b for ref in (f"refs/heads/{SURVEY_BRANCH}", f"refs/remotes/origin/{SURVEY_BRANCH}")
+         if (b := stack_branches.read_at(repo, ref)["base"])), "")
+    bases = _base_refs(repo, base) if base else []
     if (wt := _worktree_on(repo, SURVEY_BRANCH)) is not None:
         path = Path(wt) / DOCUMENT
         writing = safe_git(wt, "status", "--porcelain", "--", DOCUMENT)

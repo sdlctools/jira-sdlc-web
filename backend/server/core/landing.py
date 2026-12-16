@@ -64,6 +64,7 @@ from .events import emit
 from .instances import stack_env
 from .models import Instance, Landing, Run, UserEntry
 from .safe_git import safe_git
+from .stack_branches import BranchesError, branches_of
 
 LIVE = liveness.LIVE
 GH_TIMEOUT_S = 60
@@ -193,17 +194,6 @@ def parse_merge(out: str) -> dict:
         elif key in ("key", "story", "refreshed", "qa", "landed", "state", "reason", "error") and key not in found:
             found[key] = "" if value == "-" and key == "landed" else value
     return found
-
-
-def team_value(project, key: str) -> str:
-    """A key of the project's committed ``.jst/jira-sdlc-tools.env`` ("" when unset): never the local env (secrets)."""
-    from .jst_config import get_value, jst_dir
-
-    try:
-        text = (jst_dir(project.repo_path) / "jira-sdlc-tools.env").read_text(encoding="utf-8")
-    except OSError:
-        return ""
-    return (get_value(text, key) or "").strip()
 
 
 # --- what an issue allows -----------------------------------------------------------------------
@@ -527,7 +517,7 @@ def policy_check(landing: Landing, progress: _Progress, landed: list[str] = (), 
                "is known")
         progress.step("merge", why, ok=False)
         raise LandingError(f"not merged: {why}")
-    rows = [{"slug": r["slug"], "number": r["pr"], "base": r["base"], "head": r["head"]}
+    rows = [{"repo": r.get("repo") or ".", "slug": r["slug"], "number": r["pr"], "base": r["base"], "head": r["head"]}
             for r in answer.get("repos") or [] if r["state"] == "OPEN" and r["pr"] is not None]
     if why := _base_refusal(landing.project, landing.issue_key, rows):
         progress.step("merge", why, ok=False)
@@ -602,7 +592,8 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
 
 def base_tips(landing: Landing, merged: list[dict], progress: _Progress) -> list[dict]:
     """Each merged PR's base tip, as GitHub has it now. Its base is the machine's last read of the issue (``repos.sh
-    next``'s rows), else the worktree's recorded base, else the project's default.
+    next``'s rows), else the worktree's recorded base, else its repo's base branch (its own ``stack.d/STACK.md``,
+    JSW-148); a repo with none of them is a failed step naming why, never a default name.
 
     The plugin's contract: ``contract: gh`` in gh.sh, its cases in ``skills/_shared/contracts/gh.txt``
     (``core/tests/test_contracts.py``).
@@ -612,13 +603,21 @@ def base_tips(landing: Landing, merged: list[dict], progress: _Progress) -> list
     answer = answer_of(landing.project, landing.issue_key)
     bases = {r["slug"]: r["base"] for r in ((answer.answer or {}).get("repos") or [] if answer else [])
              if r.get("base") not in (None, "", "-")}
-    def fallback() -> str:
-        return (base_of(landing.instance) if landing.instance else "") or team_value(
-            landing.project, "DEFAULT_BASE_BRANCH") or "development"
+    def fallback(repo: str) -> str:
+        if recorded := (base_of(landing.instance) if landing.instance else ""):
+            return recorded
+        path = landing.project.repo_path if repo in ("", ".") else os.path.join(landing.project.repo_path, repo)
+        try:
+            return branches_of(path, landing.project.repo_path).base
+        except BranchesError as exc:
+            progress.step("tip", f"{row['slug']}: its base isn't known: {exc}", ok=False)
+            return ""
 
     tips, seen = [], set()
     for row in merged:
-        base = bases.get(row["slug"]) or fallback()
+        base = bases.get(row["slug"]) or fallback(row["repo"])
+        if not base:
+            continue
         if (row["slug"], base) in seen:
             continue
         seen.add((row["slug"], base))

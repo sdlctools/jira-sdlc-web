@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
+import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import CloudDownloadRoundedIcon from "@mui/icons-material/CloudDownloadRounded";
@@ -23,8 +25,10 @@ import {
 import { ChipsAutocomplete, SuggestAutocomplete, type AutocompleteOption } from "../../design-system/components/autocompletes";
 import { InlineAlert, useSnackbar } from "../../design-system/components/feedback";
 import { SettingsSection, TextInputField } from "../../design-system/components/forms";
+import { KeyValueList } from "../../design-system/components/lists";
 import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import BaseBranchPanel from "./BaseBranchPanel";
+import { setupPath } from "./setupSections";
 
 const STATUS_KEYS = ["STATUS_TODO", "STATUS_IN_PROGRESS", "STATUS_IN_REVIEW", "STATUS_DONE"] as const;
 type StatusKey = (typeof STATUS_KEYS)[number];
@@ -51,6 +55,10 @@ type Props = { slug: string; initial: TeamConfig; branchAction: SetupAction | nu
  * writes directly, as `jst-install` does. A key's other lines and comments stay as they were; a
  * project without `.jst/` gets the folder and its `.gitignore` too.
  *
+ * **The branches are not the team file's** (JSW-148): the base and production branch are shown read-only, as the
+ * project's `stack.d/STACK.md` records them (the Stack tab's survey writes it); one that records none says so and
+ * points at the Stack tab. Nothing here writes them.
+ *
  * **Read from Jira** (jst-install 3b) offers the projects the credential sees and the chosen
  * one's own statuses, since a status is matched literally and the documented default may not
  * exist on the board. Nothing is picked for the reader; once the board is read, a key or a
@@ -72,9 +80,6 @@ export default function TeamConfigForm({ slug, initial, branchAction, staff, onS
   useUnsavedWorkGuard(dirty);
 
   const set = (key: TeamKey) => (value: string) => setValues((v) => ({ ...v, [key]: value }));
-  // The suggestions are narrowed here (the field doesn't filter them): the branches holding what is typed.
-  const branchOptions = (key: TeamKey) =>
-    saved.branches.filter((b) => b.toLowerCase().includes(values[key].trim().toLowerCase())).map((b) => ({ value: b, label: b }));
 
   const loadStatuses = async (key: string) => {
     setBoardError(null);
@@ -127,7 +132,7 @@ export default function TeamConfigForm({ slug, initial, branchAction, staff, onS
   };
   const projectOptions = narrowed((projects ?? []).map((p) => ({ value: p.key, label: `${p.key} — ${p.name} (${p.type})` })), values.PROJECT_KEY);
 
-  const complete = (["PROJECT_KEY", "DEFAULT_BASE_BRANCH", "PRODUCTION_BRANCH", ...STATUS_KEYS] as TeamKey[]).every((k) => values[k].trim() !== "");
+  const complete = (["PROJECT_KEY", ...STATUS_KEYS] as TeamKey[]).every((k) => values[k].trim() !== "");
   const onTheBoard = !keyUnknown && !STATUS_KEYS.some(offBoard);
 
   const submit = async (event: FormEvent) => {
@@ -168,7 +173,7 @@ export default function TeamConfigForm({ slug, initial, branchAction, staff, onS
     };
   };
 
-  const base = saved.values.DEFAULT_BASE_BRANCH;
+  const { base, production, error: branchesError } = saved.stack_branches;
   return (
     <Box component="form" onSubmit={submit} noValidate data-testid="setup-team">
       <SettingsSection
@@ -230,15 +235,36 @@ export default function TeamConfigForm({ slug, initial, branchAction, staff, onS
             monospace
             testId="setup-team-JIRA_ACCOUNT_URL"
           />
-          <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
-            <SuggestAutocomplete {...field("DEFAULT_BASE_BRANCH")} options={branchOptions("DEFAULT_BASE_BRANCH")} dir="ltr" optionDir="ltr" testId="setup-team-DEFAULT_BASE_BRANCH" />
-            <SuggestAutocomplete {...field("PRODUCTION_BRANCH")} options={branchOptions("PRODUCTION_BRANCH")} dir="ltr" optionDir="ltr" testId="setup-team-PRODUCTION_BRANCH" />
-          </Box>
-          {saved.exists && base !== "" && (
+          {branchesError === "" ? (
+            <Stack sx={{ gap: 0.5 }}>
+              <KeyValueList
+                testId="setup-team-branches"
+                ariaLabel={t("setup.team.branches.label")}
+                rows={[
+                  { id: "base", label: t("setup.team.branches.base"), value: base, dir: "ltr" },
+                  { id: "production", label: t("setup.team.branches.production"), value: production, dir: "ltr" },
+                ]}
+              />
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("setup.team.branches.source")}</Typography>
+            </Stack>
+          ) : (
+            <InlineAlert severity="warning" title={t("setup.team.branches.missingTitle")} testId="setup-team-branches-missing">
+              <Stack sx={{ gap: 0.5 }}>
+                <span>{t("setup.team.branches.missing")}</span>
+                <Box component="span" dir="auto" sx={{ color: "text.secondary" }} data-testid="setup-team-branches-error">{branchesError}</Box>
+                <Box>
+                  <Link component={RouterLink} to={setupPath(slug, "stack", "setup-runs-block")} data-testid="setup-team-branches-stack">
+                    {t("setup.team.branches.openStack")}
+                  </Link>
+                </Box>
+              </Stack>
+            </InlineAlert>
+          )}
+          {base !== "" && (
             <BaseBranchPanel
               slug={slug}
               base={base}
-              production={saved.values.PRODUCTION_BRANCH}
+              production={production}
               hasLocal={saved.branches.includes(base)}
               onOrigin={saved.remote_branches.includes(base)}
               initial={branchAction}
