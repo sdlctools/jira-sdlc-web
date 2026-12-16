@@ -129,9 +129,4 @@ none
   of 128.
 - 2026-12-16 JSW-147: *Branches*, the branch model the release workflows (`.github/release/release.sh branches`) read.
 - 2026-12-16 JSW-151 (stack contract 4): the members and branches move to `stack.d/stack.conf`; this document is
-  prose. The line below stays only until the workspace's main checkout runs a plugin and an app with JSW-151
-  (`./stack update` after it lands): that older plugin, and the web app, read this repo's branches from it.
-
-## Transitional (JSW-151)
-
-Branches: . base=development production=main
+  prose.
