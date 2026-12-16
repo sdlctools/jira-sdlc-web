@@ -1,6 +1,7 @@
-# stack.d/main.sh: the main checkout's verbs of the stack contract (version 3): clone, discard and update.
-# Sourced by ./stack after lib.sh and read_conf, never run. Generic: git, the members (stack.d/STACK.md's "Members:"
-# line, lib.sh's members; .gitmodules for each one's submodule name and branch) and the instance verbs; a project
+# stack.d/main.sh: the main checkout's verbs of the stack contract (version 4): clone, discard and update.
+# Sourced by ./stack after lib.sh and read_conf, never run. Generic: git, the members (stack.d/stack.conf's MEMBERS,
+# read by the stackconf_read block below, the stack plugin's one reader; each member's own stack.conf for its base;
+# .gitmodules for each one's submodule name) and the instance verbs; a project
 # copies it unchanged. What only the project knows, update asks of ./stack:
 #
 #   SERVICES                         its services, in start order (a restart's order)
@@ -14,8 +15,8 @@
 #
 # Each verb's progress goes to stderr, with the contract's step markers; its last stdout line is its JSON. ./stack
 # calls main_verb <verb> <args…> when the verb is clone, discard or update. Needs HERE (the checkout ./stack is in),
-# INSTANCE (set when --instance was given), NAME_PREFIX and PLAYGROUND_RANGE (read_conf), main_worktree, members and
-# refuse (lib.sh).
+# INSTANCE (set when --instance was given), NAME_PREFIX and PLAYGROUND_RANGE (read_conf), main_worktree and
+# refuse (lib.sh); members is its own (below, stack contract 4).
 
 # js <text>: a JSON string.
 js() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/ }; printf '"%s"' "${s//$'\n'/ }"; }
@@ -27,7 +28,86 @@ mark_failed() { printf '::step-failed::%s (exit %s)\n' "$1" "$2" >&2; }
 MAIN_STATE="$HOME/.local/state/$NAME_PREFIX"
 PG_NAME_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
 
-# main_members: the members, read once by main_verb (MAIN_MEMBERS): the survey decided them, in stack.d/STACK.md.
+# --- stack.d/stack.conf (stack contract 4) -------------------------------------------------------------------------
+# One block, byte-identical in every copy (the stack plugin's _stack.sh, its example's stack.d/main.sh, its release.sh,
+# jira-sdlc's _jst_config.sh); its cases: the stack plugin's skills/_shared/contracts/stack-conf.txt. bash 3.2 and
+# set -eu safe.
+# stackconf_read <file> <label>: SC_MEMBERS, SC_BASE, SC_PROD, SC_BUMP and SC_RELEASE (lists space-separated, empty for
+# none) from a repo's stack.d/stack.conf; return 1, SC_ERR naming <label> and the fix, when the file is missing or isn't
+# the contract's: KEY=value lines and # comments, the five keys each once and no other.
+stackconf_read() {
+  local file=$1 label=$2 line n=0 k v w seen=" " list IFS=' '
+  SC_MEMBERS="" SC_BASE="" SC_PROD="" SC_BUMP="" SC_RELEASE="" SC_ERR=""
+  if [ ! -f "$file" ]; then
+    SC_ERR="no $label: it records the repo's members, branches and release (stack contract 4); run /stack:survey"
+    return 1
+  fi
+  if [ ! -r "$file" ]; then SC_ERR="$label can't be read"; return 1; fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    case $line in *[![:space:]]*) ;; *) continue ;; esac
+    w=${line#"${line%%[![:space:]]*}"}
+    case $w in '#'*) continue ;; esac
+    k=${line%%=*} v=${line#*=}
+    case $line in *=*) ;; *) k="" ;; esac
+    case $k in ''|[![:upper:]]*|*[![:upper:][:digit:]_]*) SC_ERR="$label:$n is not KEY=value: $line"; return 1 ;; esac
+    case $v in
+      ''|' '*|*' '|*'  '*|*[\"\'\$\`\\]*|*$'\t'*|*$'\r'*)
+        SC_ERR="$label:$n: $k's value is empty or has quotes, \$, backquotes, backslashes or stray spaces (a list: single spaces; empty: none)"
+        return 1 ;;
+    esac
+    case $seen in *" $k "*) SC_ERR="$label:$n: $k is set twice"; return 1 ;; esac
+    seen="$seen$k "
+    case $k in
+      MEMBERS|RELEASE_MEMBERS)
+        list=""
+        case $v in *[![:alnum:]._/\ -]*) SC_ERR="$label:$n: $k: '$v' isn't a list of members' relative paths"; return 1 ;; esac
+        if [ "$v" != none ]; then
+          for w in $v; do
+            case $w in
+              none) SC_ERR="$label:$n: $k is 'none' or a list, not both"; return 1 ;;
+              /*|*/|*//*|.|..|./*|../*|*/.|*/..|*/./*|*/../*)
+                SC_ERR="$label:$n: $k: '$w' isn't a member's relative path"; return 1 ;;
+            esac
+            case " $list " in *" $w "*) SC_ERR="$label:$n: $k names $w twice"; return 1 ;; esac
+            list="${list:+$list }$w"
+          done
+        fi
+        if [ "$k" = MEMBERS ]; then SC_MEMBERS=$list; else SC_RELEASE=$list; fi ;;
+      BASE_BRANCH|PRODUCTION_BRANCH)
+        case $v in
+          *[![:alnum:]._/-]*|[![:alnum:]]*|*/|*.|*..*|*//*|*.lock|*/.*)
+            SC_ERR="$label:$n: $k: '$v' isn't a branch name"; return 1 ;;
+        esac
+        if [ "$k" = BASE_BRANCH ]; then SC_BASE=$v; else SC_PROD=$v; fi ;;
+      RELEASE_BUMP)
+        case $v in patch|minor|major) SC_BUMP=$v ;; *) SC_ERR="$label:$n: RELEASE_BUMP is patch, minor or major, not '$v'"; return 1 ;; esac ;;
+      *) SC_ERR="$label:$n: $k isn't a stack.conf key (MEMBERS, BASE_BRANCH, PRODUCTION_BRANCH, RELEASE_BUMP, RELEASE_MEMBERS)"; return 1 ;;
+    esac
+  done < "$file"
+  for k in MEMBERS BASE_BRANCH PRODUCTION_BRANCH RELEASE_BUMP RELEASE_MEMBERS; do
+    case $seen in *" $k "*) ;; *) SC_ERR="$label sets no $k (stack contract 4: all five keys; /stack:survey writes them)"; return 1 ;; esac
+  done
+  if [ "$SC_BASE" = "$SC_PROD" ]; then
+    SC_ERR="$label: BASE_BRANCH and PRODUCTION_BRANCH are both '$SC_BASE': they are two branches"; return 1
+  fi
+  for w in $SC_RELEASE; do
+    case " $SC_MEMBERS " in *" $w "*) ;; *) SC_ERR="$label: RELEASE_MEMBERS names $w, which MEMBERS doesn't"; return 1 ;; esac
+  done
+  return 0
+}
+# --- end of the stack.conf block ------------------------------------------------------------------------------------
+
+# --- the members (stack contract 4): stack.d/stack.conf's MEMBERS, the survey's decision ---------------------------
+# members: the member repos' paths, one per line; nothing for a single repo (MEMBERS=none). No stack.conf, or one that
+# isn't the contract's, refuses: the members are decided once, by the survey, and read from there by every reader.
+members() {
+  stackconf_read "$HERE/stack.d/stack.conf" stack.d/stack.conf || refuse "$SC_ERR"
+  [ -z "$SC_MEMBERS" ] || tr ' ' '\n' <<<"$SC_MEMBERS"
+  return 0
+}
+
+# main_members: the members, read once by main_verb (MAIN_MEMBERS): the survey decided them, in stack.d/stack.conf.
 MAIN_MEMBERS=""
 main_members() { [ -z "$MAIN_MEMBERS" ] || printf '%s\n' "$MAIN_MEMBERS"; }
 # main_submodules: every submodule path in .gitmodules, the members and the rest (a vendored library). Only discard reads
@@ -35,7 +115,7 @@ main_members() { [ -z "$MAIN_MEMBERS" ] || printf '%s\n' "$MAIN_MEMBERS"; }
 main_submodules() { git -C "$HERE" config -f "$HERE/.gitmodules" --get-regexp '\.path$' 2>/dev/null | awk '{print $2}'; }
 main_checked_out() { [ -e "$HERE/$1/.git" ]; }
 # main_member_name <path>: the member's submodule name in .gitmodules. git keys a member by its name, not its path: its
-# settings (submodule.<name>.branch) and its git dir (modules/<name>).
+# settings and its git dir (modules/<name>).
 main_member_name() {
   git -C "$HERE" config -f "$HERE/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null \
     | awk -v p="$1" '$2 == p { k = $1; sub(/^submodule\./, "", k); sub(/\.path$/, "", k); print k; exit }'
@@ -89,7 +169,8 @@ main_remote_has() {
 # --- clone <name> [--base <b>] ----------------------------------------------------------------------------------
 
 # main_make <base> <branch> <worktree>: the worktree on <branch> from origin/<base>, then each member on it from
-# origin/<its .gitmodules branch> (else <base>). 1 at the first failure (the caller takes it all back).
+# origin/<its base>: its own stack.d/stack.conf's BASE_BRANCH, at the commit <base> pins (stack contract 4; no
+# fallback). 1 at the first failure (the caller takes it all back).
 main_make() {
   local base=$1 branch=$2 wt=$3 m mb
   git -C "$HERE" fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" || return 1
@@ -99,7 +180,8 @@ main_make() {
   # vendored one checks it out itself).
   [ -z "$MAIN_MEMBERS" ] || git -C "$wt" submodule update -q --init --recursive -- $(main_members) || return 1
   for m in $(main_members); do
-    mb=$(git -C "$HERE" config -f "$HERE/.gitmodules" "submodule.$(main_member_name "$m").branch" || echo "$base")
+    stackconf_read "$wt/$m/stack.d/stack.conf" "$m/stack.d/stack.conf" || { echo "stack: $SC_ERR" >&2; return 1; }
+    mb=$SC_BASE
     git -C "$wt/$m" fetch -q origin "+refs/heads/$mb:refs/remotes/origin/$mb" || return 1
     git -C "$wt/$m" switch -q --no-track -c "$branch" "refs/remotes/origin/$mb" || return 1
   done
@@ -135,7 +217,7 @@ main_clone() {
   done
   n=$(main_free_n) || refuse "no free instance in PLAYGROUND_RANGE $PLAYGROUND_RANGE: discard a playground first"
 
-  # The worktree, then each member on the branch from origin/<its .gitmodules branch>; a failure takes it all back.
+  # The worktree, then each member on the branch from origin/<its own stack.conf's base>; a failure takes it all back.
   mark "Make the worktree"
   MAIN_ADDED=""
   if ! main_make "$base" "$branch" "$wt" >&2; then

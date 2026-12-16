@@ -6,11 +6,11 @@
 # instead of on a real release run.
 # Docs: https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle
 #
-#   release.sh branches [<path>]                base=<branch> and production=<branch>, one per line: the `Branches: .`
-#                                               line of <path>/stack.d/STACK.md (default `.`, this repo at the
-#                                               checked-out ref; a member's checked-out folder). Each repo's own document
-#                                               records its own branches, and only them (JSW-147). No document, no line,
-#                                               or a malformed one: refused, saying what to write
+#   release.sh branches [<path>]                base=<branch> and production=<branch>, one per line: BASE_BRANCH and
+#                                               PRODUCTION_BRANCH of <path>/stack.d/stack.conf (default `.`, this repo
+#                                               at the checked-out ref; a member's checked-out folder). Each repo's own
+#                                               stack.conf records its own branches, and only them (stack contract 4).
+#                                               No file, or one that isn't the contract's: refused, saying what to write
 #   release.sh latest-tag [<remote>]            the latest plain vX.Y.Z tag on <remote> (default origin), or nothing
 #   release.sh next-version <prev tag> <bump>   X.Y.Z: <prev> (vX.Y.Z, or '' for none: 0.1.0) + patch|minor|major
 #   release.sh parse-branch <head ref> [<prev>] next=vX.Y.Z and level=initial|major|minor|patch, one per line:
@@ -25,15 +25,14 @@
 #                                               read). Nothing without submodules
 #   release.sh member-states                    `<path> released|unreleased <latest tag or ->` per member gitlink at
 #                                               HEAD: released when its latest vX.Y.Z tag contains the pinned commit
-#   release.sh release-config                   bump=<patch|minor|major> and members=<paths>, from stack.d/STACK.md's
-#                                               Release section (`Release bump:`, `Release members:`); unset: minor,
-#                                               and every member gitlink at HEAD
+#   release.sh release-config                   bump=<patch|minor|major> and members=<paths>: stack.d/stack.conf's
+#                                               RELEASE_BUMP and RELEASE_MEMBERS (each a member this commit pins)
 #   release.sh release-members <bump> [<path>…] a workspace's release-all, each member named in turn (none: nothing):
 #                                               a member whose pin is in its latest release is skipped; otherwise it is
 #                                               cut here, as its own cut-release.yml would cut it (its latest tag plus
 #                                               the bump, release/X.Y.Z pushed from its base, a PR into production with
 #                                               cut-body's text; an open one is taken as it is; its branches are its own
-#                                               stack.d/STACK.md's, read at the commit this one pins, before any member
+#                                               stack.d/stack.conf's, read at the commit this one pins, before any member
 #                                               is cut: a member with none there is refused), the PR marked ready and
 #                                               merged with GH_TOKEN, which starts the member's own release.yml, and
 #                                               its tag vX.Y.Z awaited, which must contain the pin. Prints `<path>
@@ -49,7 +48,7 @@
 #                                               origin/<production> instead. Prints synced=pushed|up-to-date|conflict
 #                                               (and sync_branch=<name> on a conflict)
 #
-# Every verb that names a branch reads it from stack.d/STACK.md (`branches`): no default, no environment variable.
+# Every verb that names a branch reads it from stack.d/stack.conf (`branches`): no default, no environment variable.
 # Environment: RELEASE_MEMBERS_TOKEN, a token that reads the members' repos when they are private (an https://github.com/ member URL
 # is then read with it, and release-members pushes with it; never printed); release-members: GH_TOKEN (gh's: Contents
 # and Pull requests write on the members, to open and merge their release PRs, and Actions read, to name a failed
@@ -57,56 +56,104 @@
 # Exit 0 done, 1 refused (the reason on stderr), 2 usage.
 set -euo pipefail
 
-DOC=stack.d/STACK.md
+DOC=stack.d/stack.conf
 SEMVER='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
 die() { echo "release.sh: $*" >&2; exit 1; }
 # usage: the header's verbs and its Environment lines, up to the first line that isn't a comment
 usage() { awk 'NR >= 9 && !/^#/ { exit } NR >= 9' "$0" >&2; exit 2; }
 
-# --- the branches (JSW-147): stack.d/STACK.md's `Branches: . base=<b> production=<p>` line -------------------------
-# One record per repo: each repo's own document records its own branches, and only them. A workspace reads a member's
-# from the member's own document: locally its checked-out folder (`branches <path>`), in Release all at the commit it
-# pins (member_branches).
+# --- the branches (stack contract 4): each repo's stack.d/stack.conf, BASE_BRANCH and PRODUCTION_BRANCH -------------
+# One record per repo: each repo's own stack.conf records its own branches, and only them. A workspace reads a member's
+# from the member's own file: locally its checked-out folder (`branches <path>`), in Release all at the commit it pins
+# (member_branches).
 
-# branches_in <document text> <where>: BR_BASE and BR_PROD, the text's `Branches: .` line. The line missing, repeated or
-# malformed: return 1, BR_ERR naming <where> and what to write.
-branches_in() {
-  local where=$2 lines n line
-  BR_BASE="" BR_PROD="" BR_ERR=""
-  lines=$(printf '%s\n' "$1" | awk '$1 == "Branches:" && $2 == "."')
-  n=$(printf '%s' "$lines" | grep -c . || true)
-  if [ "$n" = 0 ]; then
-    BR_ERR="$where records no branches: its Branches section needs the line \`Branches: . base=<branch> production=<branch>\` (/stack:survey or /stack:release writes it)"
+# --- stack.d/stack.conf (stack contract 4) -------------------------------------------------------------------------
+# One block, byte-identical in every copy (the stack plugin's _stack.sh, its example's stack.d/main.sh, its release.sh,
+# jira-sdlc's _jst_config.sh); its cases: the stack plugin's skills/_shared/contracts/stack-conf.txt. bash 3.2 and
+# set -eu safe.
+# stackconf_read <file> <label>: SC_MEMBERS, SC_BASE, SC_PROD, SC_BUMP and SC_RELEASE (lists space-separated, empty for
+# none) from a repo's stack.d/stack.conf; return 1, SC_ERR naming <label> and the fix, when the file is missing or isn't
+# the contract's: KEY=value lines and # comments, the five keys each once and no other.
+stackconf_read() {
+  local file=$1 label=$2 line n=0 k v w seen=" " list IFS=' '
+  SC_MEMBERS="" SC_BASE="" SC_PROD="" SC_BUMP="" SC_RELEASE="" SC_ERR=""
+  if [ ! -f "$file" ]; then
+    SC_ERR="no $label: it records the repo's members, branches and release (stack contract 4); run /stack:survey"
     return 1
   fi
-  [ "$n" = 1 ] || { BR_ERR="$where records its branches $n times: keep one \`Branches: . …\` line"; return 1; }
-  line=$(printf '%s\n' "$lines" | sed 's/[[:space:]]*$//')
-  if ! [[ $line =~ ^Branches:[[:space:]]+\.[[:space:]]+base=([^[:space:]]+)[[:space:]]+production=([^[:space:]]+)$ ]]; then
-    BR_ERR="$where: '$line' isn't \`Branches: . base=<branch> production=<branch>\`"; return 1
+  if [ ! -r "$file" ]; then SC_ERR="$label can't be read"; return 1; fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    case $line in *[![:space:]]*) ;; *) continue ;; esac
+    w=${line#"${line%%[![:space:]]*}"}
+    case $w in '#'*) continue ;; esac
+    k=${line%%=*} v=${line#*=}
+    case $line in *=*) ;; *) k="" ;; esac
+    case $k in ''|[![:upper:]]*|*[![:upper:][:digit:]_]*) SC_ERR="$label:$n is not KEY=value: $line"; return 1 ;; esac
+    case $v in
+      ''|' '*|*' '|*'  '*|*[\"\'\$\`\\]*|*$'\t'*|*$'\r'*)
+        SC_ERR="$label:$n: $k's value is empty or has quotes, \$, backquotes, backslashes or stray spaces (a list: single spaces; empty: none)"
+        return 1 ;;
+    esac
+    case $seen in *" $k "*) SC_ERR="$label:$n: $k is set twice"; return 1 ;; esac
+    seen="$seen$k "
+    case $k in
+      MEMBERS|RELEASE_MEMBERS)
+        list=""
+        case $v in *[![:alnum:]._/\ -]*) SC_ERR="$label:$n: $k: '$v' isn't a list of members' relative paths"; return 1 ;; esac
+        if [ "$v" != none ]; then
+          for w in $v; do
+            case $w in
+              none) SC_ERR="$label:$n: $k is 'none' or a list, not both"; return 1 ;;
+              /*|*/|*//*|.|..|./*|../*|*/.|*/..|*/./*|*/../*)
+                SC_ERR="$label:$n: $k: '$w' isn't a member's relative path"; return 1 ;;
+            esac
+            case " $list " in *" $w "*) SC_ERR="$label:$n: $k names $w twice"; return 1 ;; esac
+            list="${list:+$list }$w"
+          done
+        fi
+        if [ "$k" = MEMBERS ]; then SC_MEMBERS=$list; else SC_RELEASE=$list; fi ;;
+      BASE_BRANCH|PRODUCTION_BRANCH)
+        case $v in
+          *[![:alnum:]._/-]*|[![:alnum:]]*|*/|*.|*..*|*//*|*.lock|*/.*)
+            SC_ERR="$label:$n: $k: '$v' isn't a branch name"; return 1 ;;
+        esac
+        if [ "$k" = BASE_BRANCH ]; then SC_BASE=$v; else SC_PROD=$v; fi ;;
+      RELEASE_BUMP)
+        case $v in patch|minor|major) SC_BUMP=$v ;; *) SC_ERR="$label:$n: RELEASE_BUMP is patch, minor or major, not '$v'"; return 1 ;; esac ;;
+      *) SC_ERR="$label:$n: $k isn't a stack.conf key (MEMBERS, BASE_BRANCH, PRODUCTION_BRANCH, RELEASE_BUMP, RELEASE_MEMBERS)"; return 1 ;;
+    esac
+  done < "$file"
+  for k in MEMBERS BASE_BRANCH PRODUCTION_BRANCH RELEASE_BUMP RELEASE_MEMBERS; do
+    case $seen in *" $k "*) ;; *) SC_ERR="$label sets no $k (stack contract 4: all five keys; /stack:survey writes them)"; return 1 ;; esac
+  done
+  if [ "$SC_BASE" = "$SC_PROD" ]; then
+    SC_ERR="$label: BASE_BRANCH and PRODUCTION_BRANCH are both '$SC_BASE': they are two branches"; return 1
   fi
-  BR_BASE=${BASH_REMATCH[1]} BR_PROD=${BASH_REMATCH[2]}
-  git check-ref-format --branch "$BR_BASE" >/dev/null 2>&1 || { BR_ERR="$where: '$BR_BASE' (the base) isn't a branch name"; return 1; }
-  git check-ref-format --branch "$BR_PROD" >/dev/null 2>&1 || { BR_ERR="$where: '$BR_PROD' (production) isn't a branch name"; return 1; }
-  [ "$BR_BASE" != "$BR_PROD" ] || { BR_ERR="$where: the base and production are both '$BR_BASE': they are two branches"; return 1; }
+  for w in $SC_RELEASE; do
+    case " $SC_MEMBERS " in *" $w "*) ;; *) SC_ERR="$label: RELEASE_MEMBERS names $w, which MEMBERS doesn't"; return 1 ;; esac
+  done
+  return 0
 }
+# --- end of the stack.conf block ------------------------------------------------------------------------------------
 
-# branches_of [<dir>]: BR_BASE and BR_PROD from <dir>/stack.d/STACK.md (default `.`, the checked-out ref; a member's
+# branches_of [<dir>]: BR_BASE and BR_PROD from <dir>/stack.d/stack.conf (default `.`, the checked-out ref; a member's
 # path, its checked-out folder), or dies saying what to write
 branches_of() {
   local doc=$DOC
   [ "${1:-.}" = . ] || doc="${1%/}/$DOC"
-  [ -f "$doc" ] || die "no $doc: it records the base and production branch (its Branches section, \`Branches: . base=<branch> production=<branch>\`); /stack:survey writes it, /stack:release checks it"
-  branches_in "$(cat "$doc")" "$doc" || die "$BR_ERR"
+  stackconf_read "$doc" "$doc" || die "$SC_ERR"
+  BR_BASE=$SC_BASE BR_PROD=$SC_PROD
 }
 
 # this_repo: BASE and PROD, this repo's branches
 this_repo() { branches_of .; BASE=$BR_BASE PROD=$BR_PROD; }
 
-# member_branches <name> <path> <pin>: BR_BASE and BR_PROD, the member's own stack.d/STACK.md at the commit this one pins
+# member_branches <name> <path> <pin>: BR_BASE and BR_PROD, the member's own stack.d/stack.conf at the commit this one pins
 # (fetched by its sha from the member's remote: the pin is all there is to fetch). Dies naming the member when the
 # commit can't be fetched, when it has submodules of its own (its cut would pin them: only its own Cut release does), or
-# when its document records no branches there.
+# when its stack.conf there isn't the contract's.
 member_branches() {
   local name=$1 path=$2 pin=$3 url scratch text
   url=$(member_url "$name")
@@ -118,12 +165,15 @@ member_branches() {
   if [ -n "$(git -C "$scratch" ls-tree "$pin" -- .gitmodules)" ]; then
     rm -rf "$scratch"; die "$path: it has submodules of its own: release it with its own Cut release"
   fi
-  if ! text=$(git -C "$scratch" show "$pin:$DOC" 2>/dev/null); then
-    rm -rf "$scratch"
-    die "$path: no $DOC at the commit it is pinned at (${pin:0:12}): its own document records its branches (\`Branches: . base=<branch> production=<branch>\`), which Release all and its release.yml read: run /stack:release, or write it, in $path"
+  text=$(mktemp)
+  if ! git -C "$scratch" show "$pin:$DOC" > "$text" 2>/dev/null; then
+    rm -rf "$scratch" "$text"
+    die "$path: no $DOC at the commit it is pinned at (${pin:0:12}): its own stack.conf records its branches (stack contract 4), which Release all and its release.yml read: run /stack:survey, or write it, in $path"
   fi
   rm -rf "$scratch"
-  branches_in "$text" "$path's $DOC at ${pin:0:12}" || die "$BR_ERR"
+  if ! stackconf_read "$text" "$path's $DOC at ${pin:0:12}"; then rm -f "$text"; die "$SC_ERR"; fi
+  rm -f "$text"
+  BR_BASE=$SC_BASE BR_PROD=$SC_PROD
 }
 
 # plain_latest: ls-remote lines on stdin → the highest plain vX.Y.Z tag name (prereleases such as vX.Y.Z-lab.N excluded)
@@ -298,26 +348,18 @@ member_states() {
 
 # --- a workspace's release-all (JSW-143) ---------------------------------------------------------------------------
 
-# release_config: the Release section's two lines of stack.d/STACK.md (written by /stack:release), else the defaults.
+# release_config: stack.d/stack.conf's RELEASE_BUMP and RELEASE_MEMBERS (stack contract 4; /stack:survey writes them),
+# each member one this commit pins.
 release_config() {
-  local doc=stack.d/STACK.md bump="" list="" p known
-  if [ -f "$doc" ]; then
-    bump=$(sed -n 's/^Release bump: *\([a-z]*\) *$/\1/p' "$doc" | head -1)
-    list=$(sed -n 's/^Release members: *\(.*\)$/\1/p' "$doc" | head -1 | sed 's/ *$//')
-  fi
-  bump=${bump:-minor}
-  case $bump in patch|minor|major) ;; *) die "$doc: 'Release bump: $bump' isn't patch, minor or major" ;; esac
+  local p known
+  stackconf_read "$DOC" "$DOC" || die "$SC_ERR"
   # an if, not `[ … ] && echo`: a declared submodule the commit doesn't pin, read last, must not end the loop on a 1
   # (set -e and pipefail would end the script, silently: run 783's note)
   known=$(members | while read -r _ p; do if [ -n "$(gitlink "$p")" ]; then echo "$p"; fi; done)
-  if [ -z "$list" ]; then list=$(printf '%s\n' "$known" | paste -sd' ' -)
-  elif [ "$list" = none ]; then list=""
-  else
-    for p in $list; do
-      printf '%s\n' "$known" | grep -qxF -- "$p" || die "$doc: 'Release members:' names $p, which isn't a member this commit pins"
-    done
-  fi
-  printf 'bump=%s\nmembers=%s\n' "$bump" "$list"
+  for p in $SC_RELEASE; do
+    printf '%s\n' "$known" | grep -qxF -- "$p" || die "$DOC: RELEASE_MEMBERS names $p, which isn't a member this commit pins"
+  done
+  printf 'bump=%s\nmembers=%s\n' "$SC_BUMP" "$SC_RELEASE"
 }
 
 # slug_of <url>: owner/repo of a member's URL (https://github.com/o/r(.git), git@github.com:o/r(.git), or any path's

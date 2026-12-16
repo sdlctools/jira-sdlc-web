@@ -13,23 +13,16 @@ that run skill runs, setup actions and instance ops) and a React/Vite frontend t
 
 ## Project type
 
-|  | Value | Evidence |
-| -- | -- | -- |
-| Repo layout | `single` | no submodules; in the jira-sdlc workspace it is a member, and the workspace's `./stack` delegates its instance verbs here |
-| Run pattern | `spa-api` (plus a Dagster worker) | Django API, Vite SPA, Dagster, one Postgres per instance |
-
-Members: none
+A single repo, with no submodules of its own (`MEMBERS=none` in `stack.d/stack.conf`): in the jira-sdlc workspace it
+is itself a member, and the workspace's `./stack` delegates its instance verbs here. It runs as the `spa-api` pattern,
+plus a Dagster worker: a Django API, a Vite SPA, Dagster, and one Postgres per instance.
 
 ## Branches
 
-| Repo | Base | Production | Why |
-| -- | -- | -- | -- |
-| this repo (`.`) | `development` | `main` | features merge into `development`; `main` is released. This line is the one record of them: this repo's release workflows read it, and so does the workspace's Release all, at the commit the workspace pins |
-
-Hotfixes: `hotfix/<name>` is cut from the production branch and its pull request goes into it; the merge is a patch
-release (`release.yml` tags it), merged back into the base.
-
-Branches: . base=development production=main
+Features merge into `development`, and `main` is released (`stack.d/stack.conf`'s `BASE_BRANCH` and
+`PRODUCTION_BRANCH`, the one record of them): this repo's release workflows read them, and so does the workspace's
+Release all, at the commit the workspace pins. Hotfixes: `hotfix/<name>` is cut from the production branch and its pull
+request goes into it; the merge is a patch release (`release.yml` tags it), merged back into the base.
 
 ## Components
 
@@ -135,3 +128,10 @@ none
 - 2026-12-14 JSW-136: *Instances and ports*, the stack plugin's defaults: ranges 2-31, 4 ports per instance, a block
   of 128.
 - 2026-12-16 JSW-147: *Branches*, the branch model the release workflows (`.github/release/release.sh branches`) read.
+- 2026-12-16 JSW-151 (stack contract 4): the members and branches move to `stack.d/stack.conf`; this document is
+  prose. The line below stays only until the workspace's main checkout runs a plugin and an app with JSW-151
+  (`./stack update` after it lands): that older plugin, and the web app, read this repo's branches from it.
+
+## Transitional (JSW-151)
+
+Branches: . base=development production=main

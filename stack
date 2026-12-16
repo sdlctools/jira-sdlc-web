@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# stack-contract: 3
+# stack-contract: 4
 # stack: jira-sdlc-web's stack, in the main checkout (127.0.0.1 at 8590/8690/8790) or as instance
 # N (i<N>.localhost at its own three ports from the PORT_BASE block, its Postgres on its own
 # network). Copied from controlfreak@ada8bed: stack, then owned here.
@@ -23,7 +23,7 @@
 #                                      frontend's node_modules and the transcript copies from the
 #                                      main checkout)
 #
-# --instance auto (stack contract 3, JSW-133): the N this checkout holds (its owner file); in one that holds none,
+# --instance auto (stack contract 4, JSW-133): the N this checkout holds (its owner file); in one that holds none,
 # start and bootstrap take the lowest free N of --kind's range (ISSUE_RANGE, JOB_RANGE) and record it; stop and
 # teardown have nothing to do (exit 0), status prints "instance: none" (exit 1). Never in the main checkout, never
 # with STACK_INSTANCE_HOME set (a caller that sets the home names its N). There are no claim or release verbs.
@@ -44,9 +44,9 @@
 #                                      ahead anyway
 #   ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]
 #
-# The main checkout's verbs (stack contract 3, JSW-133; stack.d/main.sh, the stack plugin's, copied unchanged): its
+# The main checkout's verbs (stack contract 4, JSW-133; stack.d/main.sh, the stack plugin's, copied unchanged): its
 # progress on stderr, its JSON line last on stdout. In the jira-sdlc workspace the root ./stack has its own, which
-# span the members; these are this repository's alone (stack.d/STACK.md: Members: none).
+# span the members; these are this repository's alone (stack.d/stack.conf: MEMBERS=none).
 #   ./stack clone <name> [--base <b>]   a playground: playground/<name> from origin/<b>, its worktree in the worktrees
 #                                      folder, its N the lowest free of PLAYGROUND_RANGE, bootstrapped (not started)
 #   ./stack discard <name> [--confirm]  remove it; refused (exit 3) while it holds unpushed work, unless --confirm
@@ -62,7 +62,7 @@
 # firewall rule that limits the port to the hub is the user's: docs/stations.md.
 #
 # An instance's number N is in one of stack.d/resources.conf's ranges (ISSUE_RANGE, PLAYGROUND_RANGE,
-# JOB_RANGE, TRIAL_RANGE: stack contract 3), aligned power-of-two blocks; a file whose ranges
+# JOB_RANGE, TRIAL_RANGE: stack contract 4), aligned power-of-two blocks; a file whose ranges
 # are misaligned or overlap, or whose highest N doesn't fit the port block or the subnet (254 at most),
 # is refused before anything. An N outside them whose home still has an owner is kept until its
 # teardown. Its addresses (JSW-30, stack.d/README.md): its services bind 127.0.0.1 at
@@ -75,7 +75,7 @@
 #
 # The values: stack.d/resources.conf. The helpers (named steps, services by PID file, ports):
 # stack.d/lib.sh. An instance's Postgres: stack.d/compose.instance.yml. The contract
-# (stack contract 3) is the stack plugin's: jira-sdlc-plugin/plugins/stack/skills/_shared/contract.md.
+# (stack contract 4) is the stack plugin's: jira-sdlc-plugin/plugins/stack/skills/_shared/contract.md.
 #
 # Each service runs detached in its own process group, with a PID file and a log (the main
 # checkout: logs/stack/; an instance: its home's run/ and logs/), so stop reaches every child.
@@ -88,7 +88,7 @@
 # transcript copies (hard links), the UI-check user and, at its first start, its database (a
 # copy of the main jsw, its live work marked failed) come from the main checkout:
 # STACK_MAIN_CHECKOUT, else the repository's main worktree (found from git, inside the workspace
-# too). In the jira-sdlc workspace the root ./stack sets it to the member's (stack.d/STACK.md there).
+# too). In the jira-sdlc workspace the root ./stack sets it to the member's.
 
 set -euo pipefail
 
@@ -182,7 +182,7 @@ use_instance() {
 # contract's "checkout" is the one a caller runs ./stack from), else this repository's.
 this_checkout() { checkout_of "$ROOT"; }
 
-# own_instance: record N as this checkout's before anything else (stack contract 3): the owner file created
+# own_instance: record N as this checkout's before anything else (stack contract 4): the owner file created
 # exclusively (set -C: of two checkouts racing for one N, one wins). One naming this checkout is its own N; one
 # naming another refuses (exit 3), touching nothing: held (that checkout exists) or an orphan (gone).
 own_instance() {
@@ -347,7 +347,7 @@ write_instance_env() {
   chmod 600 "$ENV_FILE"
 }
 
-# The instance's own venv (the workspace's stack.d/STACK.md: a branch's requirements change stays in its branch).
+# The instance's own venv (the workspace's survey, stack.d/STACK.md: a branch's requirements change stays in its branch).
 # uv hard-links from its cache, so this takes seconds. The stamp, written only after a
 # successful install, holds the requirements' hash: a changed file reinstalls.
 make_venv() {
@@ -684,7 +684,7 @@ refuse_others() {
 }
 
 bootstrap() {
-  [ "$MODE" = main ] || own_instance   # N recorded first, before anything is touched (stack contract 3)
+  [ "$MODE" = main ] || own_instance   # N recorded first, before anything is touched (stack contract 4)
   step "Check the host" check_host
   if [ "$MODE" = main ]; then
     step "Write backend/.env.local" write_main_env
@@ -812,7 +812,7 @@ svc_line() {
 
 status() {
   local s rc=0
-  # The contract's first line (stack contract 3): which instance this is.
+  # The contract's first line (stack contract 4): which instance this is.
   if [ "$MODE" = main ]; then
     echo "instance: main"
   else
@@ -928,7 +928,7 @@ main() {
     status | start | stop | teardown | bootstrap | restart | logs) ;;
     clone | discard | update)
       INSTANCE=$instance   # stack.d/main.sh refuses these with --instance
-      check_ranges         # a bad resources.conf is refused before anything is touched (stack contract 3)
+      check_ranges         # a bad resources.conf is refused before anything is touched (stack contract 4)
       use_main
       # shellcheck source=stack.d/main.sh
       . "$ROOT/stack.d/main.sh"
@@ -938,7 +938,7 @@ main() {
   esac
   [ -z "$kind" ] || [ "$instance" = auto ] || refuse "--kind goes only with --instance auto"
   if [ "$instance" = auto ]; then
-    # This checkout's N (stack contract 3): the one it holds; start and bootstrap take one when it holds none.
+    # This checkout's N (stack contract 4): the one it holds; start and bootstrap take one when it holds none.
     check_ranges
     [ -z "${STACK_INSTANCE_HOME+x}" ] || refuse "--instance auto with STACK_INSTANCE_HOME set: a caller that sets the home names its N"
     instance=$(held_instance "$ROOT") || exit $?

@@ -9,10 +9,10 @@
 #   5. delete the release/hotfix branch
 # The release writes no files: the version lives only in the tag.
 #
-# The branches are stack.d/STACK.md's (its `Branches: . base=<branch> production=<branch>` line, JSW-147), read by
-# release.sh at the merge commit: no branch name in this file, so it is the same in every repo, whatever its branches
-# are called. So the trigger is every closed PR, and the first job reads whether this one went into the production
-# branch (a release/* or hotfix/* PR merged anywhere else releases nothing; a merge into production with no such line
+# The branches are stack.d/stack.conf's (BASE_BRANCH and PRODUCTION_BRANCH, stack contract 4), read by release.sh at
+# the merge commit: no branch name in this file, so it is the same in every repo, whatever its branches are called. So
+# the trigger is every closed PR, and the first job reads whether this one went into the production branch (a
+# release/* or hotfix/* PR merged anywhere else releases nothing; a merge into production with no valid stack.conf
 # fails, saying what to write).
 #
 # The logic is .github/release/release.sh; this file only calls it. Written by the stack plugin's /stack:release
@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   branches:
-    name: Read the branches (stack.d/STACK.md)
+    name: Read the branches (stack.d/stack.conf)
     runs-on: ubuntu-latest
     # Only real merges from release/* or hotfix/*: never a closed PR, never a feature PR.
     if: >-

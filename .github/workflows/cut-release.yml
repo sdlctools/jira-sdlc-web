@@ -4,9 +4,9 @@
 # is in the branch name from here on; release.yml reads it back on the merge. To ship another version, rename or re-cut
 # the branch.
 #
-# The branches are stack.d/STACK.md's (its `Branches: . base=<branch> production=<branch>` line, JSW-147), read by
-# release.sh at the ref the run was dispatched on: no branch name in this file, so it is the same in every repo,
-# whatever its branches are called. A repo with no such line fails the cut, saying what to write.
+# The branches are stack.d/stack.conf's (BASE_BRANCH and PRODUCTION_BRANCH, stack contract 4), read by release.sh at
+# the ref the run was dispatched on: no branch name in this file, so it is the same in every repo, whatever its
+# branches are called. A repo with no valid stack.conf fails the cut, saying what to write.
 #
 # In a workspace (a repo whose members are git submodules), the cut also pins each member at its latest release: on
 # release/X.Y.Z each member's gitlink moves to the member's latest vX.Y.Z tag, which must contain the commit the base
@@ -57,7 +57,7 @@ jobs:
     name: Cut release/<version> from the base branch
     runs-on: ubuntu-latest
     steps:
-      # The ref the run was dispatched on (release-all.yml's, when it calls this): its stack.d/STACK.md names the base.
+      # The ref the run was dispatched on (release-all.yml's, when it calls this): its stack.d/stack.conf names the base.
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
@@ -69,7 +69,7 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Read the branches (stack.d/STACK.md)
+      - name: Read the branches (stack.d/stack.conf)
         id: branches
         run: |
           set -euo pipefail
@@ -109,7 +109,7 @@ jobs:
           git checkout -b "${BRANCH}" "origin/${BASE}"
           # The base's own record decides from here (the PR body reads it): it must name the same branches.
           if [ "$(bash .github/release/release.sh branches 2>&1)" != "$(printf 'base=%s\nproduction=%s' "${BASE}" "${PRODUCTION}")" ]; then
-            echo "::error::${BASE}'s stack.d/STACK.md doesn't record base=${BASE} production=${PRODUCTION} as ${GITHUB_REF_NAME}'s does: dispatch Cut release from ${BASE}, or make the two agree."
+            echo "::error::${BASE}'s stack.d/stack.conf doesn't record base=${BASE} production=${PRODUCTION} as ${GITHUB_REF_NAME}'s does: dispatch Cut release from ${BASE}, or make the two agree."
             exit 1
           fi
           # A repo without submodules: nothing. A workspace: each member at its latest release, or the cut fails here,
