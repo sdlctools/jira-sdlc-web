@@ -582,6 +582,8 @@ GUARDED = {
         "summary": "New", "base": {"summary": "Old", "description": ""}}),
     ("post", "ProjectViewSet.issue_approve"): ("projects/demo/issues/DEM-2/review/approve/", {}),
     ("post", "ProjectViewSet.backlog_request_plan"): ("projects/demo/backlog/requests/{backlog_request}/plan/", {}),
+    # The New issue tab (JSW-145): a request of a prompt, planned at once by the assigner.
+    ("post", "ProjectViewSet.backlog_request_prompt"): ("projects/demo/backlog/requests/prompt/", {"text": "Fix it"}),
     # A new epic (JSW-76) is made in the project's Jira.
     ("post", "ProjectEpicsView.post"): ("projects/demo/epics/", {"summary": "Teams"}),
     # A project's jobs (JSW-62): their runs work in the project's checkout.
