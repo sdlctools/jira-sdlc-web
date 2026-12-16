@@ -5,7 +5,7 @@ environment built from an allow-list, the op's own log, the URLs from the last l
 
 | action | runs, in the instance's checkout |
 | -- | -- |
-| ``start`` | ``./stack start --instance auto --kind issue`` (``--kind job`` for a job's environment; a playground's own N, ``--instance N``): the N the worktree holds, or the lowest free one of its kind's range, which ./stack records (stack contract 3, JSW-133; a refusal is the op's reason: a full range, several Ns held) |
+| ``start`` | ``./stack start --instance auto --kind issue`` (``--kind job`` for a job's environment; a playground's own N, ``--instance N``): the N the worktree holds, or the lowest free one of its kind's range, which ./stack records (stack contract 4, JSW-133; a refusal is the op's reason: a full range, several Ns held) |
 | ``stop`` | ``./stack stop --instance N`` |
 | ``teardown`` | ``./stack teardown --instance N`` (the contract refuses, exit 3, while a service runs); it frees N |
 | ``wipe`` | ``repos.sh remove-check`` in the worktree, which must read ``safe=yes`` (else nothing is touched); the teardown (when the worktree has a stack and holds N); ``git worktree remove --force`` and ``git branch -D <issue branch>`` in the main checkout; the instance home removed. Never the remote branch |
@@ -14,7 +14,7 @@ environment built from an allow-list, the op's own log, the URLs from the last l
 **A playground** (an ``Instance`` of kind ``playground``, JSW-122, ``core.playgrounds``): made by New playground, started
 and stopped as any instance, and discarded by a wipe that runs no ``remove-check`` (nothing of a playground is pushed, so
 it would refuse always): the API asks for ``confirm: true`` instead, once the UI has shown what goes. When the project's
-``./stack`` follows the stack contract 3, the main checkout's ``./stack discard <name> --confirm`` does the
+``./stack`` follows the stack contract 4, the main checkout's ``./stack discard <name> --confirm`` does the
 removal (its instance stopped and torn down, the worktree, ``playground/<name>`` in every repo), and the wipe then removes
 the home; otherwise it stops every service first (a Discard works on a running playground), then tears down,
 removes the worktree and deletes ``playground/<name>`` in the main checkout: only for a project with no ``./stack``;
@@ -32,7 +32,7 @@ started instance), deletes its own branch, ``job/<id>``, and retires a row whose
 reads issue worktrees): the op's own read after it keeps its row current.
 
 **N is the worktree's own** (JSW-31): the row's ``n`` is what ``./stack status --instance auto`` read, and a stop,
-teardown or wipe first checks that N's ``owner`` file (./stack's record, stack contract 3) still names the row's
+teardown or wipe first checks that N's ``owner`` file (./stack's record, stack contract 4) still names the row's
 worktree, refusing otherwise; nothing here computes N from the issue key, which two keys can share.
 
 The checkout is the worktree; a stale instance's (its worktree gone) is the main checkout, whose
@@ -109,8 +109,8 @@ HEARTBEAT_S = liveness.HEARTBEAT_S
 TAIL_BYTES = 256 * 1024
 LOG_READ_BYTES = 64 * 1024
 STEP_FAILED_RE = re.compile(r"^::step-failed::(.+?)(?: \(exit \d+\))?\s*$", re.M)
-OLD_STACK = "this project's ./stack isn't under the stack contract 3: regenerate it with the stack plugin's /stack:build"
-# ./stack discard's last stdout line (stack contract 3, the contract stack-main-verbs).
+OLD_STACK = "this project's ./stack isn't under the stack contract 4: move it with the stack plugin's /stack:survey (contract 3), or regenerate it with /stack:build"
+# ./stack discard's last stdout line (stack contract 4, the contract stack-main-verbs).
 DISCARDED_RE = re.compile(r'^\{"discarded": \{.*\}\}\s*$', re.M)
 SECRET_KEY_RE = re.compile(r"PASSWORD|SECRET|TOKEN|_KEY$|^KEY$|CREDENTIAL|PRIVATE", re.I)
 ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -168,7 +168,7 @@ def refusal(instance: Instance, action: str) -> str:
     if not checkout_for(instance):
         return "this worktree has no ./stack (its branch predates the project's stack)"
     if action == "start" and not contract_stack(checkout_for(instance)):
-        return "this worktree's ./stack isn't under the stack contract 3: regenerate it with the stack plugin's /stack:build"
+        return "this worktree's ./stack isn't under the stack contract 4: move it with the stack plugin's /stack:survey (contract 3), or regenerate it with /stack:build"
     if action == "start" and instance.kind == "playground" and instance.n is None:
         return "this playground holds no instance: discard it and make it again"
     if action == "start" and instance.state == "stale":
@@ -338,7 +338,7 @@ def read_tail(path: Path, size: int = TAIL_BYTES) -> str:
 
 
 def parse_urls(output: str) -> dict:
-    """The ``urls`` of the last line that parses as ``{"instance": N, "urls": {...}}`` (a start's, stack contract 3; a
+    """The ``urls`` of the last line that parses as ``{"instance": N, "urls": {...}}`` (a start's, stack contract 4; a
     project hook's ``{"urls": …}`` too): only label → http(s) URL pairs.
 
     The plugin's contract: ``contract: stack-verbs`` in the stack plugin's contract.md, its cases in
@@ -359,7 +359,7 @@ def parse_urls(output: str) -> dict:
 
 
 def parse_start_instance(output: str) -> int | None:
-    """The N of a start's last ``{"instance": N, "urls": {...}}`` line (stack contract 3: ``--instance auto`` names the N
+    """The N of a start's last ``{"instance": N, "urls": {...}}`` line (stack contract 4: ``--instance auto`` names the N
     it took there), None when there is none.
 
     The plugin's contract: ``contract: stack-verbs`` in the stack plugin's contract.md, its cases in
@@ -411,7 +411,7 @@ def claim_refusal(instance: Instance, checkout: str, conf: str, n: int) -> str:
 
 
 def start_target(instance: Instance) -> list[str]:
-    """``./stack start``'s instance arguments for ``instance`` (stack contract 3): a playground's own N (``./stack
+    """``./stack start``'s instance arguments for ``instance`` (stack contract 4): a playground's own N (``./stack
     clone`` recorded it); any other worktree ``--instance auto`` with its kind, so ./stack takes the lowest free N of
     the kind's range, or the one the worktree holds already."""
     if instance.kind == "playground":
@@ -551,7 +551,7 @@ def make(op: InstanceOp) -> dict:
             say(f"{wt} is made already: kept\n")
         else:
             try:
-                base = branches_of(main).base  # the project's stack.d/STACK.md (JSW-148): no default
+                base = branches_of(main).base  # the project's stack.d/stack.conf (JSW-148, JSW-151): no default
             except BranchesError as exc:
                 raise OpError(f"the project has no base branch: {exc}", **fields) from exc
             fetched, _ = git("fetch", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
@@ -574,10 +574,10 @@ def make(op: InstanceOp) -> dict:
         if not has_stack(wt):
             raise OpError(f"{wt} has no ./stack: an instance needs one", **fields)
         if not contract_stack(wt):
-            raise OpError(f"{wt}'s ./stack isn't under the stack contract 3: regenerate it with the stack plugin's "
-                          f"/stack:build", **fields)
+            raise OpError(f"{wt}'s ./stack isn't under the stack contract 4: move it with the stack plugin's "
+                          f"/stack:survey (contract 3), or regenerate it with /stack:build", **fields)
         conf = resources_conf(wt, main)
-        # ./stack takes the job's N itself (stack contract 3): the lowest free one of JOB_RANGE, or the one it holds.
+        # ./stack takes the job's N itself (stack contract 4): the lowest free one of JOB_RANGE, or the one it holds.
         say("$ ./stack start --instance auto --kind job\n")
         result = run_in_group(
             [str(Path(wt) / "stack"), "start", "--instance", "auto", "--kind", "job"],
@@ -600,7 +600,7 @@ def make(op: InstanceOp) -> dict:
 
 def make_playground(op: InstanceOp) -> dict:
     """A playground (JSW-122, ``core.playgrounds``): ``repos.sh playground <name>`` in the main checkout (with a stack
-    under the contract 3: ``./stack clone``, which makes the worktree and ``playground/<name>`` in every repo and records
+    under the contract 4: ``./stack clone``, which makes the worktree and ``playground/<name>`` in every repo and records
     its instance, then ``./stack start --instance N``, JSW-133; a project with no stack: git, then its bootstrap), the
     row's path then the one it printed, the start's URLs the op's. A refusal (exit 1) made nothing; a make that isn't
     ready (exit 3: the start failed) leaves its worktree, which Discard removes, and Start tries again. One cut off (a
@@ -656,7 +656,7 @@ def make_playground(op: InstanceOp) -> dict:
             if code != 0 or not got["worktree"]:
                 said = (err.strip().splitlines() or [f"exit {code}"])[-1][:300]
                 raise OpError(f"repos.sh playground failed: {said}", **fields)
-            # repos.sh playground started the instance itself (stack contract 3: ./stack clone, then ./stack start
+            # repos.sh playground started the instance itself (stack contract 4: ./stack clone, then ./stack start
             # --instance N, JSW-133); its start's last line is its urls=.
             if got["instance"] is None:
                 say("made: a worktree with no instance\n")
@@ -673,7 +673,7 @@ def make_playground(op: InstanceOp) -> dict:
 
 
 def claimed_home(wt: str, main: str) -> str:
-    """The home of the one instance ``wt`` holds (its ``owner`` file names it: ./stack's record, stack contract 3), ""
+    """The home of the one instance ``wt`` holds (its ``owner`` file names it: ./stack's record, stack contract 4), ""
     when it holds none, several, or they can't be read."""
     conf = resources_conf(wt, main)
     held = held_by(conf, wt)
@@ -768,7 +768,7 @@ def wipe(op: InstanceOp) -> dict:
                 moved, error = left_repos(instance)
                 if error:
                     raise OpError(f"can't read which branch each repo is on, nothing was removed: {error}")
-            # A playground's Discard, when the project's stack follows the stack contract 3: its own
+            # A playground's Discard, when the project's stack follows the stack contract 4: its own
             # ./stack discard --confirm in the main checkout stops and tears its instance down, removes the worktree and
             # playground/<name> in every repo (the confirm is the asker's, given after the UI showed what goes). A
             # ./stack under an older contract has no discard: refused, nothing removed (the project regenerates its

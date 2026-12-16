@@ -1,5 +1,5 @@
 """Slice 5a (JSW-6): instances read from the issue worktrees, through ./stack status --instance auto and the owner files
-(stack contract 3, JSW-133: ./stack hands out its own numbers; the tests' fake stacks do it with core.tests.stack_fake)."""
+(stack contract 4, JSW-133: ./stack hands out its own numbers; the tests' fake stacks do it with core.tests.stack_fake)."""
 
 import os
 import subprocess
@@ -37,7 +37,7 @@ def _git(repo, *args):
 
 
 def _number(repo, key):
-    """The N a start would take now (stack contract 3: the lowest free N of ISSUE_RANGE): never what a row shows,
+    """The N a start would take now (stack contract 4: the lowest free N of ISSUE_RANGE): never what a row shows,
     unless it was taken."""
     base = state_dir(os.environ["HOME"])
     return next(n for n in range(16, 32) if not (base / f"i{n}" / "owner").exists())
@@ -130,7 +130,7 @@ def release(repo, n):
 def test_each_issue_worktree_gets_its_n_and_state(project, home):
     repo = project.repo_path
     n1, n2 = assign(Path(repo), "DEM-1"), assign(Path(repo), "DEM-2")  # the fixture's, read back
-    assert (n1, n2) == (16, 17)  # the lowest free of ISSUE_RANGE, in the order they were taken (stack contract 3)
+    assert (n1, n2) == (16, 17)  # the lowest free of ISSUE_RANGE, in the order they were taken (stack contract 4)
     (home / f"status-{n1}").write_text("0")
     # DEM-2: not answering, but its home holds more than logs (stopped, not torn down).
     (home / ".local/state/demo" / f"i{n2}" / "logs").mkdir(parents=True)
@@ -181,7 +181,7 @@ def test_a_worktree_whose_stack_cant_run_and_holds_nothing_has_no_instance_yet(p
     sync_project_instances(project)
     wt = Path(_row(project, "DEM-2").worktree_path)
     release(project.repo_path, _row(project, "DEM-2").n)
-    (wt / "stack").write_text('#!/usr/bin/env bash\n# stack-contract: 3\nexec "$(dirname "$0")/member/stack" "$@"\n')
+    (wt / "stack").write_text('#!/usr/bin/env bash\n# stack-contract: 4\nexec "$(dirname "$0")/member/stack" "$@"\n')
     sync_project_instances(project)
     two = _row(project, "DEM-2")
     assert (two.n, two.state, two.status_exit, two.status_text) == (None, "absent", None, "")
@@ -273,7 +273,7 @@ def test_another_checkouts_claim_of_the_keys_n_is_not_this_rows_and_a_stale_clai
 
 @pytest.mark.django_db
 def test_two_keys_with_one_n_each_show_their_own(tmp_path, home):
-    # In ISSUE_RANGE 6-7, DEM-3 takes 6 first and DEM-1 the next free, 7 (stack contract 3: the lowest free N, never
+    # In ISSUE_RANGE 6-7, DEM-3 takes 6 first and DEM-1 the next free, 7 (stack contract 4: the lowest free N, never
     # the key's). Each row shows the N its own owner file names; DEM-3's branch predates the stack.
     conf = "NAME_PREFIX=demo\nISSUE_RANGE=6-7\nPLAYGROUND_RANGE=8-15\nJOB_RANGE=16-31\nTRIAL_RANGE=4-5\n"
     repo = make_repo(tmp_path, conf=conf, claim=("DEM-3", "DEM-1"))

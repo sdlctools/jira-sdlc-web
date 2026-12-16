@@ -1,9 +1,9 @@
-"""The tests' fake stacks under the stack contract 3 (JSW-133): ./stack hands out its own instance numbers.
+"""The tests' fake stacks under the stack contract 4 (JSW-133): ./stack hands out its own instance numbers.
 
 A test's fake ``./stack`` keeps its own behaviour (``$1`` the verb, ``$3`` the N, as before) behind ``contract3``'s
 prelude, which does the contract's part the app now relies on, as the stack plugin's example does:
 
-- line 2 is ``# stack-contract: 3`` (``core.instances.contract_stack``);
+- line 2 is ``# stack-contract: 4`` (``core.instances.contract_stack``);
 - ``--instance auto`` is this checkout's N, the one its ``owner`` file names under ``$HOME/.local/state/<NAME_PREFIX>``;
   in a checkout that holds none, ``start`` and ``bootstrap`` take the lowest free N of ``--kind``'s range (a full range
   refuses, exit 2, ``full:``), ``status`` prints ``instance: none`` (exit 1), anything else has nothing to do (exit 0);
@@ -21,7 +21,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-PRELUDE = r'''# stack-contract: 3
+PRELUDE = r'''# stack-contract: 4
 # --- the tests' contract-3 numbers (core/tests/stack_fake.py) ---
 __v=${1:-} __n="" __had="" __kind="" __here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 __a=("$@"); for ((__i = 0; __i < ${#__a[@]}; __i++)); do

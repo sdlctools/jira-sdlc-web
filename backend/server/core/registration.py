@@ -182,7 +182,7 @@ def inspect_repo(raw_path) -> dict:
         "current_branch": current_branch(top),
         "submodules": submodules(top),
         "jst": jst,
-        # The base and production branch (JSW-148): its stack.d/STACK.md's, {base, production, error}.
+        # The base and production branch (JSW-148): its stack.d/stack.conf's, {base, production, error}.
         "stack_branches": stack_branches.read(top),
         "registered": {"slug": existing.slug, "name": existing.name} if existing is not None else None,
         "suggested": {

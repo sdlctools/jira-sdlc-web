@@ -15,7 +15,7 @@ an issue's overriding it either way) says whether it may, and under what conditi
 2. the landing's own conditions (``landing.refusal``): no run or wipe holds the worktree, not merged already;
 3. the machine, read now (``repos.sh next``, JSW-92): a state that merges (approved, merging, landing), else its reason;
 4. each open PR's base: its repo's base branch, or the issue's parent branch (a sub-task); never its repo's production
-   branch, which is always the human's. A repo's two branches are its own ``stack.d/STACK.md``'s (JSW-148,
+   branch, which is always the human's. A repo's two branches are its own ``stack.d/stack.conf``'s (JSW-148,
    ``core.stack_branches``): a repo that records none is refused with the reader's reason, never given a default;
 5. with ``approved-green``, each open PR's CI as the machine reads its declared gate (``ci`` green on each head);
 6. each open head's ``jsw/review`` approval names a reviewer run the app started for the issue (``records.app_approval``;
@@ -55,7 +55,7 @@ class MergeRefused(ValueError):
 
 def repo_branches(project: Project, repo: str = ".") -> Branches:
     """The base and production branch of the project's root (``.``) or of a member (its path), as the repo's own
-    ``stack.d/STACK.md`` records them now, or :class:`BranchesError` naming /stack:survey (no fallback, JSW-148)."""
+    ``stack.d/stack.conf`` records them now, or :class:`BranchesError` naming /stack:survey (no fallback, JSW-148)."""
     path = project.repo_path if repo in ("", ".") else os.path.join(project.repo_path, repo)
     return branches_of(path, project.repo_path)
 

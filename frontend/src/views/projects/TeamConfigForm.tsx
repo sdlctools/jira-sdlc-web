@@ -22,7 +22,7 @@ import {
   type TeamConfigValues,
   type TeamKey,
 } from "../../api/setup";
-import { ChipsAutocomplete, SuggestAutocomplete, type AutocompleteOption } from "../../design-system/components/autocompletes";
+import { SuggestAutocomplete, type AutocompleteOption } from "../../design-system/components/autocompletes";
 import { InlineAlert, useSnackbar } from "../../design-system/components/feedback";
 import { SettingsSection, TextInputField } from "../../design-system/components/forms";
 import { KeyValueList } from "../../design-system/components/lists";
@@ -55,9 +55,9 @@ type Props = { slug: string; initial: TeamConfig; branchAction: SetupAction | nu
  * writes directly, as `jst-install` does. A key's other lines and comments stay as they were; a
  * project without `.jst/` gets the folder and its `.gitignore` too.
  *
- * **The branches are not the team file's** (JSW-148): the base and production branch are shown read-only, as the
- * project's `stack.d/STACK.md` records them (the Stack tab's survey writes it); one that records none says so and
- * points at the Stack tab. Nothing here writes them.
+ * **The branches and the members are not the team file's** (JSW-148, JSW-151): the base and production branch and
+ * the members are shown read-only, as the project's `stack.d/stack.conf` records them (the Stack tab's survey writes
+ * it); one that records none says so and points at the Stack tab. Nothing here writes them.
  *
  * **Read from Jira** (jst-install 3b) offers the projects the credential sees and the chosen
  * one's own statuses, since a status is matched literally and the documented default may not
@@ -243,6 +243,12 @@ export default function TeamConfigForm({ slug, initial, branchAction, staff, onS
                 rows={[
                   { id: "base", label: t("setup.team.branches.base"), value: base, dir: "ltr" },
                   { id: "production", label: t("setup.team.branches.production"), value: production, dir: "ltr" },
+                  {
+                    id: "members",
+                    label: t("setup.team.branches.members"),
+                    value: saved.stack_members.members.length > 0 ? saved.stack_members.members.join(" ") : t("setup.team.branches.membersNone"),
+                    dir: saved.stack_members.members.length > 0 ? "ltr" : "auto",
+                  },
                 ]}
               />
               <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("setup.team.branches.source")}</Typography>
@@ -288,18 +294,6 @@ export default function TeamConfigForm({ slug, initial, branchAction, staff, onS
               ),
             )}
           </Box>
-          {saved.submodules.length > 0 && (
-            <ChipsAutocomplete
-              label="JST_MEMBERS"
-              value={values.JST_MEMBERS}
-              onChange={(members) => setValues((v) => ({ ...v, JST_MEMBERS: members }))}
-              options={saved.submodules}
-              disabled={!staff}
-              testId="setup-team-JST_MEMBERS"
-            />
-          )}
-          {errors.JST_MEMBERS !== undefined && <Typography variant="caption" sx={{ color: "error.main" }} dir="auto">{errors.JST_MEMBERS}</Typography>}
-          {saved.submodules.length > 0 && <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("setup.team.help.JST_MEMBERS")}</Typography>}
           {saved.uncommitted.length > 0 && (
             <InlineAlert severity="info" title={t("setup.team.uncommitted")} testId="setup-team-uncommitted">
               {t("setup.team.uncommittedHelp")}

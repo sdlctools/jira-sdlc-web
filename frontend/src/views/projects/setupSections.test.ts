@@ -13,9 +13,10 @@ const check = (sections: StatusCheck["sections"]): StatusCheck => ({
 const team = (values: Partial<TeamConfig["values"]> = {}, exists = true): TeamConfig => ({
   path: ".jst/jira-sdlc-tools.env", exists, submodules: [], branches: [], remote_branches: [], uncommitted: [],
   stack_branches: { base: "development", production: "main", error: "" },
+  stack_members: { members: [], error: "" },
   values: {
     PROJECT_KEY: "DEM", STATUS_TODO: "To Do",
-    STATUS_IN_PROGRESS: "In Progress", STATUS_IN_REVIEW: "In Review", STATUS_DONE: "Done", JST_MEMBERS: [], ...values,
+    STATUS_IN_PROGRESS: "In Progress", STATUS_IN_REVIEW: "In Review", STATUS_DONE: "Done", ...values,
   },
 });
 
@@ -57,7 +58,7 @@ describe("the Setup sections", () => {
       bootstrap: "stack#setup-runs-block",
     });
     expect(rowTarget("member_repo[jira-sdlc-web]", "github")?.section).toBe("config");
-    // JSW-148: the branches are stack.d/STACK.md's, which the stack's survey writes; there is no branch_pair row.
+    // JSW-148, JSW-151: the branches are stack.d/stack.conf's, which the stack's survey writes; there is no branch_pair row.
     expect(rowTarget("base_branch", "github")?.section).toBe("stack");
     expect(rowTarget("branch_pair", "github")).toBeNull();
     for (const name of ["platform", "git_repo", "worktree", "branch", "current_pr", "instance"]) expect(rowTarget(name, "tooling")).toBeNull();

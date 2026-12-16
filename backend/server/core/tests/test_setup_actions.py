@@ -29,7 +29,7 @@ def repo(tmp_path):
     _git(r, "push", "-q", "origin", "main")
     (r / ".jst").mkdir()
     (r / ".jst" / "jira-sdlc-tools.env").write_text(TEAM)
-    record_branches(r)  # the base and production branch: stack.d/STACK.md's (JSW-148)
+    record_branches(r)  # the base and production branch: stack.d/stack.conf's (JSW-148, JSW-151)
     return r
 
 
@@ -80,17 +80,17 @@ def test_base_branch_on_origin_only_is_tracked_not_recreated(project, repo, tmp_
 
 @pytest.mark.django_db
 def test_the_base_branch_comes_from_the_stacks_record_with_no_default(project, repo, staff):
-    """JSW-148: both names are stack.d/STACK.md's, the team file's old keys ignored; no document is a refusal naming
+    """JSW-148: both names are stack.d/stack.conf's, the team file's old keys ignored; no document is a refusal naming
     /stack:survey, and so is one branch named twice."""
     (repo / ".jst" / "jira-sdlc-tools.env").write_text(TEAM + "DEFAULT_BASE_BRANCH=dev\nPRODUCTION_BRANCH=prod\n")
     record_branches(repo, "trunk", "main")
     action, _ = queue_action(project, "base_branch", by="s")
     assert action.params == {"base": "trunk", "production": "main", "remote": "origin"}
     SetupAction.objects.all().delete()
-    (repo / "stack.d" / "STACK.md").unlink()
+    (repo / "stack.d" / "stack.conf").unlink()
     r = staff.post("/api/v1/projects/app/setup/actions/", {"kind": "base_branch"}, format="json")
     assert r.status_code == 400 and r.json()["error"] == (
-        "no stack.d/STACK.md: the stack records the repo's base and production branch there; run /stack:survey")
+        "no stack.d/stack.conf: it records the repo's members, branches and release (stack contract 4); run /stack:survey")
     record_branches(repo, "main", "main")
     with pytest.raises(ActionRefused, match="they are two branches"):
         queue_action(project, "base_branch", by="s")

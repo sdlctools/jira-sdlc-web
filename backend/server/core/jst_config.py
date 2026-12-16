@@ -2,12 +2,13 @@
 
 | file | holds | here |
 | -- | -- | -- |
-| ``jira-sdlc-tools.env`` | ``PROJECT_KEY``, the site (``JIRA_ACCOUNT_URL``), the four ``STATUS_*``, ``JST_MEMBERS``, ``JST_CREDENTIALS`` (committed, secret-free) | read freely, written from the team-config form |
+| ``jira-sdlc-tools.env`` | ``PROJECT_KEY``, the site (``JIRA_ACCOUNT_URL``), the four ``STATUS_*``, ``JST_CREDENTIALS`` (committed, secret-free) | read freely, written from the team-config form |
 | ``jira-sdlc-tools.local.env`` | ``WORKTREES_DIR``, maybe a ``JIRA_ACCOUNT_URL`` override, and the credential group — the three Jira role pairs and ``GITHUB_PAT_TOKEN`` — unless a credential profile supplies it (gitignored) | **write-only** (principle 5) |
 
-**The branches are not here** (JSW-148): a repo's base and production branch are its ``stack.d/STACK.md``'s
-(``core.stack_branches``), the keys that held them in this file before are retired, with no fallback, and the form
-neither asks for them nor writes them.
+**The branches and the members are not here** (JSW-148, JSW-151): a repo's base and production branch, and a
+workspace's members, are its ``stack.d/stack.conf``'s (``core.stack_conf``, ``core.stack_branches``); the keys that
+held them in this file before (``DEFAULT_BASE_BRANCH``, ``PRODUCTION_BRANCH``, ``JST_MEMBERS``) are retired, with no
+fallback, and the form neither asks for them nor writes them (a line left in the file is kept as it is, unread).
 
 **The credential group comes from one source** (the plugin's ``_jst_config.sh``, JSW-37): this file when it sets
 any of the seven keys (then all seven), else the profile ``JST_CREDENTIALS`` names (``core.credential_profiles``),
@@ -54,7 +55,7 @@ STATUS_KEYS = ("STATUS_TODO", "STATUS_IN_PROGRESS", "STATUS_IN_REVIEW", "STATUS_
 REQUIRED_TEAM_KEYS = ("PROJECT_KEY", *STATUS_KEYS)
 # Optional: a form that leaves one out keeps the file's line; an empty value removes it.
 OPTIONAL_TEAM_KEYS = ("JIRA_ACCOUNT_URL", "JST_CREDENTIALS")
-TEAM_KEYS = (*REQUIRED_TEAM_KEYS, *OPTIONAL_TEAM_KEYS, "JST_MEMBERS")
+TEAM_KEYS = (*REQUIRED_TEAM_KEYS, *OPTIONAL_TEAM_KEYS)
 ROLES = ("assigner", "executor", "reviewer")
 SECRET_KEYS = ("GITHUB_PAT_TOKEN", *(f"JIRA_{r.upper()}_TOKEN" for r in ROLES))
 # The credential group (the plugin's JST_CRED_KEYS): one source for all seven, never mixed per key.
@@ -206,20 +207,19 @@ def jst_git_status(repo: str) -> list[str]:
 
 
 def read_team_config(repo: str) -> dict | None:
-    """The team file's values (``""`` for a key it lacks; ``JST_MEMBERS`` a list), None without the file."""
+    """The team file's values (``""`` for a key it lacks), None without the file."""
     try:
         text = _read(jst_dir(repo) / TEAM_FILE)
     except OSError:
         return None
     if text is None:
         return None
-    values = {key: get_value(text, key) or "" for key in TEAM_KEYS}
-    values["JST_MEMBERS"] = values["JST_MEMBERS"].split()
-    return values
+    return {key: get_value(text, key) or "" for key in TEAM_KEYS}
 
 
 def config_fields(values: dict | None) -> dict:
-    """The ``Project`` fields the team file decides; nothing when there is no file."""
+    """The ``Project`` fields the team file decides; nothing when there is no file. (Its members and kind are
+    ``stack.d/stack.conf``'s: ``core.stack_branches.cache_fields``.)"""
     if values is None:
         return {}
     statuses = [values[k] for k in STATUS_KEYS if values[k]]
@@ -228,12 +228,10 @@ def config_fields(values: dict | None) -> dict:
         **site,
         "jira_key": values["PROJECT_KEY"],
         "statuses": statuses,
-        "members": values["JST_MEMBERS"],
-        "kind": "submodules" if values["JST_MEMBERS"] else "single",
     }
 
 
-def checked_team_config(repo: str, data, submodule_paths: list[str]) -> dict:
+def checked_team_config(repo: str, data) -> dict:
     """The values to write, cleaned, or ``ConfigError`` with a message per field."""
     if not isinstance(data, dict):
         raise ConfigError("body must be an object")
@@ -263,17 +261,6 @@ def checked_team_config(repo: str, data, submodule_paths: list[str]) -> dict:
     key = out.get("PROJECT_KEY")
     if key and not PROJECT_KEY_RE.match(key):
         errors["PROJECT_KEY"] = "a Jira project key: capital letters and digits, starting with a letter (2-10)"
-    members = data.get("JST_MEMBERS", [])
-    if isinstance(members, str):
-        members = members.split()
-    if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
-        errors["JST_MEMBERS"] = "a list of submodule paths"
-    else:
-        members = list(dict.fromkeys(m.strip().rstrip("/") for m in members if m.strip()))
-        unknown = [m for m in members if m not in submodule_paths]
-        if unknown:
-            errors["JST_MEMBERS"] = f"not a top-level submodule: {', '.join(unknown)}"
-        out["JST_MEMBERS"] = members
     if errors:
         raise ConfigError("the team config has problems", errors)
     return out
@@ -290,7 +277,6 @@ def write_team_config(repo: str, values: dict) -> list[str]:
         made.append(f"{JST_DIR}/{TEAM_FILE}")
     updates: dict[str, str | None] = {k: values[k] for k in REQUIRED_TEAM_KEYS}
     updates.update({k: values[k] or None for k in OPTIONAL_TEAM_KEYS if k in values})
-    updates["JST_MEMBERS"] = " ".join(values["JST_MEMBERS"]) or None
     _write_atomic(path, set_values(text, updates), _mode_of(path, 0o644))
     return made
 

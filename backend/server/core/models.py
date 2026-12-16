@@ -26,11 +26,11 @@ class Project(models.Model):
     Its config fields (``jira_key``, ``statuses``, ``members``) mirror the project's
     ``.jst/jira-sdlc-tools.env``: refreshed from that file on registration, after the app writes
     it, and on every git sync (``core.jst_config.config_fields``). Its two branch fields are a display
-    copy of what its ``stack.d/STACK.md`` records (JSW-148, ``core.stack_branches.cache_fields``), refreshed
+    copy of what its ``stack.d/stack.conf`` records (JSW-148, ``core.stack_branches.cache_fields``), refreshed
     at the same moments, "" when it records none; nothing that acts reads them: it reads the document.
     """
 
-    KINDS = [("single", "single repository"), ("submodules", "submodules (JST_MEMBERS)")]
+    KINDS = [("single", "single repository"), ("submodules", "submodules (stack.d/stack.conf's MEMBERS)")]
 
     slug = models.SlugField(max_length=80, unique=True)
     name = models.CharField(max_length=200)
@@ -40,10 +40,10 @@ class Project(models.Model):
     jira_url = models.CharField(max_length=300, blank=True, help_text="the site's browse host")
     statuses = models.JSONField(default=list, blank=True, help_text="the board's workflow statuses")
     kind = models.CharField(max_length=20, choices=KINDS, default="single")
-    members = models.JSONField(default=list, blank=True, help_text="JST_MEMBERS: the member submodules' paths")
+    members = models.JSONField(default=list, blank=True, help_text="stack.d/stack.conf's MEMBERS (JSW-151): the member submodules' paths, a display copy")
     # git
     remote = models.CharField(max_length=500, blank=True)
-    # A display copy of stack.d/STACK.md's branches (JSW-148): shown, never acted on.
+    # A display copy of stack.d/stack.conf's branches (JSW-148, JSW-151): shown, never acted on.
     default_base_branch = models.CharField(max_length=200, blank=True)
     production_branch = models.CharField(max_length=200, blank=True)
     current_branch = models.CharField(max_length=200, blank=True)
@@ -104,7 +104,7 @@ class Instance(models.Model):
     """An issue worktree's instance of the project's stack (docs/onboarding.md §5, §6.2; slice 5a).
 
     A read model like ``Worktree``: ``core.instances`` writes it from the synced worktrees and
-    ``./stack status --instance auto`` (stack contract 3, JSW-133: its first line ``n`` and ``owner``, the N ./stack
+    ``./stack status --instance auto`` (stack contract 4, JSW-133: its first line ``n`` and ``owner``, the N ./stack
     handed the worktree, none before one; its exit code, its output kept in ``status_text``), ``home`` the contract's
     home of N, and the stale numbers from the owner files.
     ``state`` is what was seen, not a lifecycle the app drives:
@@ -114,7 +114,7 @@ class Instance(models.Model):
     - ``absent``: it didn't, and nothing of the instance is left (never started, or torn down), or the worktree has
       no instance yet (``status`` said ``instance: none``: ``n`` is null);
     - ``stale``: an N whose owner worktree is gone (D10: reported, never removed);
-    - ``no_stack``: the worktree has no ``./stack`` under the stack contract 3 (its branch predates the stack);
+    - ``no_stack``: the worktree has no ``./stack`` under the stack contract 4 (its branch predates the stack);
     - ``error``: ``status`` refused (exit 2: the worktree holds several Ns, a bad conf), or timed out.
 
     Two more are kept for the record once the worktree is gone (JSW-26), both observed, never driven:
@@ -212,7 +212,7 @@ class InstanceOp(models.Model):
 
     Run by Dagster (``core.instance_ops.run_op``): ``./stack <action> --instance N`` in the
     instance's worktree (a stale instance's teardown in the main checkout), a start's ``--instance auto --kind
-    issue|job`` letting ./stack take N (stack contract 3). ``log_path`` is the op's own log in the instance home's ``logs/``
+    issue|job`` letting ./stack take N (stack contract 4). ``log_path`` is the op's own log in the instance home's ``logs/``
     (``0600``, secret-named values scrubbed); ``failed_step`` is the stack's ``::step-failed::``
     marker; ``urls`` are a start's last line. ``prior_state`` is the instance's state when asked. ``left`` is what a
     wipe couldn't remove once the worktree went (the branch, the home: JSW-26). A wipe's log is in the app's data dir,
@@ -515,7 +515,7 @@ class SetupAction(models.Model):
     """A setup step the app does for a human who confirmed it (docs/architecture.md §8), run by Dagster.
 
     - ``base_branch`` (jst-install 2b): create the base branch from the production branch, both as the project's
-      ``stack.d/STACK.md`` records them (JSW-148), in the main checkout (never switching it) and push it to origin.
+      ``stack.d/stack.conf`` records them (JSW-148, JSW-151), in the main checkout (never switching it) and push it to origin.
     - ``workflow_trial`` (jst-install 3d): one scratch issue on the board, walked through the four
       configured statuses, then deleted and the deletion verified.
 

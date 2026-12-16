@@ -96,12 +96,12 @@ def test_inspect_proposes_and_reads_the_team_config_never_the_local_file(repo):
     assert proposal["jst"] == {"present": False, "team_config": None, "local_env_present": False}
 
     (repo / ".jst").mkdir()
-    (repo / ".jst" / "jira-sdlc-tools.env").write_text("PROJECT_KEY=APP\nSTATUS_TODO=Backlog\nJST_MEMBERS=a b\n")
+    (repo / ".jst" / "jira-sdlc-tools.env").write_text("PROJECT_KEY=APP\nSTATUS_TODO=Backlog\nJST_MEMBERS=a b\n")  # retired: unread
     (repo / ".jst" / "jira-sdlc-tools.local.env").write_text(f"JIRA_EXECUTOR_TOKEN={SECRET}\n")
     proposal = inspect_repo(str(repo))
     assert proposal["suggested"]["jira_key"] == "APP"
     assert proposal["jst"]["team_config"]["STATUS_TODO"] == "Backlog"
-    assert proposal["jst"]["team_config"]["JST_MEMBERS"] == ["a", "b"]
+    assert "JST_MEMBERS" not in proposal["jst"]["team_config"]  # JSW-151: the members are stack.d/stack.conf's
     assert proposal["jst"]["local_env_present"] is True
     assert SECRET not in json.dumps(proposal)
 
@@ -136,7 +136,7 @@ def test_register_needs_staff_then_creates_the_project_and_queues_a_check(repo, 
     r = staff.post("/api/v1/projects/register/", body, format="json")
     assert r.status_code == 201, r.content
     p = Project.objects.get(slug="my-app")
-    # the team file wins over a typed key; the branches are stack.d/STACK.md's (a display copy, JSW-148)
+    # the team file wins over a typed key; the branches are stack.d/stack.conf's (a display copy, JSW-148)
     assert (p.jira_key, p.default_base_branch, p.production_branch, p.kind) == ("APP", "development", "main", "single")
     assert p.statuses == ["To Do", "In Progress", "In Review", "Done"]
     assert p.status_checks.get().status == "queued"
@@ -158,10 +158,10 @@ def test_register_refuses_a_bad_slug_and_a_reserved_one(repo, staff):
 # --- the team config ---------------------------------------------------------------------------
 
 
-NO_DOC = "no stack.d/STACK.md: the stack records the repo's base and production branch there; run /stack:survey"
+NO_DOC = "no stack.d/stack.conf: it records the repo's members, branches and release (stack contract 4); run /stack:survey"
 TEAM = {"PROJECT_KEY": "APP",
         "STATUS_TODO": "Backlog", "STATUS_IN_PROGRESS": "In Progress", "STATUS_IN_REVIEW": "In Review",
-        "STATUS_DONE": "Done", "JST_MEMBERS": []}
+        "STATUS_DONE": "Done"}
 
 
 @pytest.mark.django_db
@@ -187,16 +187,16 @@ def test_team_config_form_scaffolds_writes_and_mirrors_into_the_project(repo, st
 @pytest.mark.django_db
 def test_team_config_refuses_bad_values_per_field(repo, staff):
     Project.objects.create(slug="app", name="App", repo_path=str(repo))
-    bad = {**TEAM, "PROJECT_KEY": "app", "STATUS_DONE": "", "JST_MEMBERS": ["vendor/lib"]}
+    bad = {**TEAM, "PROJECT_KEY": "app", "STATUS_DONE": "", "JST_MEMBERS": ["vendor/lib"]}  # JSW-151: members unread
     r = staff.put("/api/v1/projects/app/setup/team-config/", bad, format="json")
     assert r.status_code == 400
-    assert set(r.json()["fields"]) == {"PROJECT_KEY", "STATUS_DONE", "JST_MEMBERS"}
+    assert set(r.json()["fields"]) == {"PROJECT_KEY", "STATUS_DONE"}
     assert not (repo / ".jst").exists()
 
 
 @pytest.mark.django_db
 def test_the_team_config_neither_asks_for_nor_writes_the_branches(repo, staff):
-    """JSW-148: the branches are stack.d/STACK.md's. The form saves without them, a sent one is not written, and the
+    """JSW-148: the branches are stack.d/stack.conf's. The form saves without them, a sent one is not written, and the
     setup shows the document's branches read-only, or its absence with the reader's reason (never a default)."""
     p = Project.objects.create(slug="app", name="App", repo_path=str(repo), default_base_branch="stale",
                                production_branch="stale2")
@@ -410,7 +410,7 @@ def test_a_check_fetches_the_base_first_and_says_how_far_the_checkout_is_behind(
     # the document's base, as it is now; none recorded is no base, not the row's or a default (JSW-148)
     record_branches(repo, "trunk", "main")
     assert base_branch(p) == "trunk"
-    (repo / "stack.d" / "STACK.md").unlink()
+    (repo / "stack.d" / "stack.conf").unlink()
     p.default_base_branch = "development"
     assert base_branch(p) == "" and check_payload(check)["base_sync"] is None
 

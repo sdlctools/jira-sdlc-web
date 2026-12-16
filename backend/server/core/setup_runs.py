@@ -751,21 +751,21 @@ def worktrees_dir(project: Project) -> str:
 def stack_options(project: Project) -> dict[str, str]:
     """What a Stack tab run is told (JSW-132), as the stack plugin's own options (its skills read them with
     ``printenv``; an unset one takes the plugin's default): ``STACK_BASE``, the project's base branch;
-    ``STACK_WORKTREES_DIR``, where its worktrees go (``worktrees_dir``); ``STACK_MEMBERS``, its ``JST_MEMBERS`` (a
-    suggestion: the survey decides the members and records them in ``stack.d/STACK.md``); ``STACK_CONFS``, every other
+    ``STACK_WORKTREES_DIR``, where its worktrees go (``worktrees_dir``); ``STACK_MEMBERS``, the members its
+    ``stack.d/stack.conf`` records now, if any (a suggestion: the survey decides the members and records them there,
+    JSW-151); ``STACK_CONFS``, every other
     stack's ``resources.conf`` on the station (the registry's and ``JSW_STACK_CONFS_EXTRA``'s), for the build's clash
     check."""
-    from . import jst_config, resources
+    from . import resources, stack_conf
 
     options: dict[str, str] = {}
     if base := statuscheck.base_branch(project):
         options["STACK_BASE"] = base
     if folder := worktrees_dir(project):
         options["STACK_WORKTREES_DIR"] = folder
-    team = jst_config.read_team_config(project.repo_path) or {}
-    if members := team.get("JST_MEMBERS"):
+    if members := stack_conf.members_of(project.repo_path):
         options["STACK_MEMBERS"] = " ".join(members)
-    own = os.path.realpath(os.path.join(project.repo_path, "stack.d", "resources.conf"))
+    own = os.path.realpath(resources.conf_path(project) or os.path.join(project.repo_path, "stack.d", "resources.conf"))
     if confs := [c for c in resources.all_confs() if os.path.realpath(c) != own]:
         options["STACK_CONFS"] = ":".join(confs)
     return options
@@ -916,7 +916,7 @@ def deliver(run: Run, branch: str, outcome: str, report: str) -> tuple[list[dict
     body.write_text(delivery_body(run, branch, outcome, report), encoding="utf-8")
     argv = ["bash", str(settings.JSW_REPOS_SH), "deliver", "--branch", branch, "--title", DELIVERY_TITLES[run.kind],
             "--body-file", str(body)]
-    # Into the base stack.d/STACK.md records (JSW-148): the checkout's, else (a first survey, the record not merged
+    # Into the base stack.d/stack.conf records (JSW-148): the checkout's, else (a first survey, the record not merged
     # yet) the delivered branch's own; neither is no delivery, with the reader's reason, never a default base.
     repo = run.project.repo_path
     here = stack_branches.read(repo)
@@ -1859,7 +1859,7 @@ def survey_document(project: Project) -> dict:
     count only while they are ahead of the base's document (``_ahead_of_base``): both stay after the PR merged.
     ``{text, source}``; ``text`` is None when none has it."""
     repo = project.repo_path
-    # The base the checkout's stack.d/STACK.md records (JSW-148), else (a first survey: no record here yet) the one the
+    # The base the checkout's stack.d/stack.conf records (JSW-148), else (a first survey: no record here yet) the one the
     # survey's own document records, on its branch or as last fetched; none is no base to compare with.
     base = statuscheck.base_branch(project) or next(
         (b for ref in (f"refs/heads/{SURVEY_BRANCH}", f"refs/remotes/origin/{SURVEY_BRANCH}")

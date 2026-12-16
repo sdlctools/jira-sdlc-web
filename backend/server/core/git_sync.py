@@ -1,6 +1,6 @@
 """Read a project's git facts into the read model: commits, branches, worktrees, tip, the
 config fields its checkout's ``.jst/jira-sdlc-tools.env`` decides (``jst_config.config_fields``), and
-the display copy of its base and production branch, from its ``stack.d/STACK.md`` (``stack_branches.cache_fields``,
+the display copy of its base and production branch and members, from its ``stack.d/stack.conf`` (``stack_branches.cache_fields``,
 JSW-148).
 
 Git is the system of record: each sync replaces the project's commits, branches and worktrees

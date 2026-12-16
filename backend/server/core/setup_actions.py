@@ -4,7 +4,7 @@ Both reach past this machine, so the Setup tab asks first and the row records ex
 confirmed (``params``) and what happened (``results``, step by step).
 
 **``base_branch``** (jst-install 2b): the skills need the base branch beside the production branch, locally and on
-origin; both are the ones the project's ``stack.d/STACK.md`` records (JSW-148, ``core.stack_branches``: no document, no
+origin; both are the ones the project's ``stack.d/stack.conf`` records (JSW-148, ``core.stack_branches``: no document, no
 action, and the refusal names /stack:survey). Unlike jst-install's ``git switch -c`` it never
 touches the main checkout's working tree: a missing branch is made with ``git branch`` from the
 production branch (or, when origin has it already, tracked from there), then pushed. The push is
@@ -68,7 +68,7 @@ def remote_branches(repo: str) -> list[str]:
 
 
 def _params(project: Project, kind: str) -> dict:
-    """What the human confirms, as it is now, or ``ActionRefused``: the branches from ``stack.d/STACK.md``, the key
+    """What the human confirms, as it is now, or ``ActionRefused``: the branches from ``stack.d/stack.conf``, the key
     and the statuses from the team file."""
     if kind == "base_branch":
         try:
