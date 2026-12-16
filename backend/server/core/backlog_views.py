@@ -9,6 +9,7 @@
 | ``POST projects/<slug>/backlog/items/<id>/done/`` ``{issue}`` | staff | done by an issue's work (JSW-127, ``backlog.done_by_issue``): planned with the key in its ``issue_keys``; 409 in a request, merged or rejected; 400 a malformed key |
 | ``GET projects/<slug>/backlog/requests/`` | anyone | the requests, newest first |
 | ``POST projects/<slug>/backlog/requests/`` ``{items: [id…], title}`` | staff | combine triaged items into a draft, its text prefilled: 201 |
+| ``POST projects/<slug>/backlog/requests/prompt/`` ``{text, epic?, team?, profile?}`` | staff | the page's New issue (JSW-145): a request holding only ``text`` (no items), titled by its first line, on ``epic`` (an epic's key of the project), planned at once as ``…/plan/`` plans: 201, the request planning; a refusal leaves no request |
 | ``GET/PATCH projects/<slug>/backlog/requests/<id>/`` ``{title?, text?, items?}`` | anyone / staff | a request in full (its run, its history); edit a draft |
 | ``POST projects/<slug>/backlog/requests/<id>/plan/`` ``{team?, profile?}`` | staff | queue the assigner with its text: the request, planning; a refusal leaves it a draft. ``team`` a team's id (JSW-61; none: the station's default team), ``profile`` the assigner run's own |
 | ``POST projects/<slug>/backlog/requests/<id>/team/`` ``{team}`` | staff | switch a planning or planned request's team (JSW-61): the runs not yet queued take it |
@@ -228,6 +229,27 @@ class ProjectBacklogActions:
                                        by=actor_name(request))
         except backlog.BacklogRefused as exc:
             return _refused(exc)
+        return Response(backlog.request_payload(req, detail=True), status=201)
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"], url_path="backlog/requests/prompt", authentication_classes=AUTH)
+    def backlog_request_prompt(self, request, slug=None):
+        """The project page's New issue (JSW-145): a request holding only the prompt, made and planned at once; a refusal
+        leaves none."""
+        if (refused := _staff(request, "plan a request")) is not None:
+            return refused
+        project = self.get_object()
+        body = _body(request)
+        try:
+            req = backlog.plan_prompt(project, body.get("text"), by=actor_name(request), epic=body.get("epic"),
+                                      profile=profiles.pick(body.get("profile")), team=teams.pick(body.get("team")),
+                                      agent=agent_session_of(request))
+        except backlog.BacklogRefused as exc:
+            return _refused(exc)
+        except profiles.ProfileRefused as exc:
+            return Response({"error": str(exc)}, status=400)
+        except teams.TeamRefused as exc:
+            return Response({"error": str(exc), **({"fields": exc.fields} if exc.fields else {})}, status=exc.status)
         return Response(backlog.request_payload(req, detail=True), status=201)
 
     @extend_schema(**JSON)

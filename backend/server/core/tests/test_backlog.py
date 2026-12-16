@@ -616,6 +616,143 @@ def test_a_text_over_the_assigners_limit_is_refused_when_planned_too(project):  
     assert BacklogRequest.objects.get(pk=req.pk).status == "draft"
 
 
+# --- a request from a prompt: the project page's New issue (JSW-145) -----------------------------
+
+PROMPT = f"{REQUESTS}prompt/"
+
+
+def epics_of(project):  # noqa: F811
+    for key, kind in (("APP-50", "Epic"), ("APP-51", "Task")):
+        JiraIssue.objects.create(project=project, key=key, type=kind, status="To Do", status_category="new",
+                                 summary=f"{kind} {key}")
+
+
+@pytest.mark.django_db
+def test_a_prompt_makes_a_request_of_its_text_alone_and_plans_it_on_its_epic_with_its_team(project, staff):  # noqa: F811
+    from core.tests.test_teams import seeded, team
+
+    team("station", default=True, assigner="fable-high")
+    other = team("other", assigner="opus-high")
+    epics_of(project)
+    text = "Add a dark mode to the settings\n\nThe toggle sits in Appearance."
+    r = staff.post(PROMPT, {"text": f"  {text}\n", "epic": "APP-50", "team": other.pk}, format="json")
+    assert r.status_code == 201, r.json()
+    got = r.json()
+    assert list(got) == [*REQUEST_KEYS, "run_detail", "history"]  # a request's payload, as the others
+    assert (got["title"], got["text"], got["items"], got["status"]) == (
+        "Add a dark mode to the settings", text, [], "planning")
+    assert got["epic"] == {"key": "APP-50", "summary": "Epic APP-50"}
+    assert got["team"] == {"id": other.pk, "name": "other"}
+    run = Run.objects.get(pk=got["run"])
+    assert run.kind == "assigner" and (run.profile, run.team) == (seeded("opus-high"), "other")
+    assert run.note == f"backlog-request={got['id']}\nEpic: APP-50\n\n{text}"  # the epic's line first, as Plan it's
+    req = BacklogRequest.objects.get(pk=got["id"])
+    assert types(req) == ["backlog_request.made", "backlog_request.planning"]
+    made = Event.objects.get(type="backlog_request.made").payload
+    assert made == {"by": "s", "items": [], "title": "Add a dark mode to the settings", "via": "prompt"}
+    assert Event.objects.get(type="epic.linked").payload | {"target": ""} == {
+        "key": "APP-50", "kind": "request", "target": "", "by": "s", "via": "prompt"}
+    # None named: the station's default team; no epic: on none, and the text as it is.
+    Run.objects.all().delete()
+    got = staff.post(PROMPT, {"text": "Fix the login"}, format="json").json()
+    assert (got["team"]["name"], got["epic"], got["title"]) == ("station", None, "Fix the login")
+    assert Run.objects.get(pk=got["run"]).note == f"backlog-request={got['id']}\nFix the login"
+    # Both are requests like any other: listed with the rest.
+    assert [r["id"] for r in staff.get(REQUESTS).json()["requests"]] == [got["id"], req.pk]
+
+
+@pytest.mark.django_db
+def test_a_prompts_title_is_its_first_line_cut_to_the_title_limit(project):  # noqa: F811
+    assert backlog.title_of("\n\n  First line  \nsecond") == "First line"
+    long = "x" * (backlog.TITLE_MAX + 50)
+    req = backlog.plan_prompt(project, f"{long}\nmore", by="s")
+    assert req.title == "x" * backlog.TITLE_MAX and req.text == f"{long}\nmore"
+
+
+@pytest.mark.django_db
+def test_a_refused_prompt_leaves_no_request_behind(project, staff, monkeypatch):  # noqa: F811
+    epics_of(project)
+
+    def refused(body, status, says):
+        r = staff.post(PROMPT, body, format="json")
+        assert r.status_code == status, (body, r.json())
+        assert says in r.json()["error"], r.json()
+        assert not BacklogRequest.objects.exists() and not Event.objects.filter(type__startswith="backlog_request")
+        assert not Run.objects.filter(kind="assigner").exists()
+
+    refused({"text": "   "}, 400, "say the prompt")
+    refused({}, 400, "say the prompt")
+    refused({"text": "x" * (setup_runs.REQUEST_MAX + 1)}, 400, f"longer than {setup_runs.REQUEST_MAX} characters")
+    refused({"text": "T", "epic": "APP-51"}, 400, "APP-51 isn't an Epic of this project")  # a task, not an epic
+    refused({"text": "T", "epic": "NOPE-1"}, 400, "isn't an Epic of this project")
+    refused({"text": "T", "epic": 50}, 400, "epic must be an epic's key")
+    refused({"text": "T", "team": 999}, 400, "no team 999")
+    refused({"text": "T", "profile": 999}, 400, "no profile 999")
+    survey = setup_runs.queue_run(project, "survey", by="s")  # another main-checkout run, live
+    refused({"text": "T", "epic": "APP-50"}, 409, f"a stack:survey run is queued for this project (run {survey.pk})")
+    assert not Event.objects.filter(type="epic.linked").exists()  # the epic's link went with it
+    Run.objects.update(status="done")
+    monkeypatch.setattr("core.instance_guard.instance", lambda: 7)  # an instance never plans (JSW-126)
+    refused({"text": "T"}, 403, "doesn't start an assigner run")
+
+
+@pytest.mark.django_db
+def test_a_prompt_is_the_plan_right_staff_and_the_lead_never_a_member_or_a_manager(project, member):  # noqa: F811
+    from core.tests.test_agents import client, lead_for, token_for
+
+    assert APIClient().post(PROMPT, {"text": "T"}, format="json").status_code == 403
+    assert member.post(PROMPT, {"text": "T"}, format="json").status_code == 403
+    manager = client(token_for(scopes=("read", "run", "backlog"), label="manager-2")[0])
+    assert manager.post(PROMPT, {"text": "T"}, format="json").status_code == 403
+    assert not BacklogRequest.objects.exists()
+    lead, session = lead_for(label="lead-3")
+    got = lead.post(PROMPT, {"text": "From the lead"}, format="json")
+    assert got.status_code == 201, got.json()
+    assert got.json()["by"].startswith("lead-3")
+    assert Run.objects.get(pk=got.json()["run"]).agent_session == session  # the lead's run (JSW-111)
+
+
+@pytest.mark.django_db
+def test_a_prompts_request_is_planned_or_failed_by_its_run_with_no_items(project, fake_claude, monkeypatch, synced,  # noqa: F811
+                                                                         world):
+    monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+    req = backlog.plan_prompt(project, "Plan this", by="s")
+    world.keys = ["APP-12"]
+    setup_runs.run_setup(req.run.pk)
+    req.refresh_from_db()
+    assert (req.status, req.issue_keys, req.entries.count()) == ("planned", ["APP-12"], 0)
+    assert Event.objects.filter(type="backlog_request.planned").get().payload["keys"] == ["APP-12"]
+    monkeypatch.setenv("FAKE_CLAUDE", "fail")
+    failed = backlog.plan_prompt(project, "And this", by="s")
+    setup_runs.run_setup(failed.run.pk)
+    failed.refresh_from_db()
+    assert failed.status == "failed" and "boom" in failed.error
+    assert not Event.objects.filter(type="backlog_item.returned").exists()  # nothing to return
+    assert {r["status"] for r in backlog.list_requests(project)["requests"]} == {"planned", "failed"}
+
+
+@pytest.mark.django_db
+def test_a_prompts_request_is_planned_at_its_runs_end_before_after_runs_syncs(project, fake_claude, monkeypatch,  # noqa: F811
+                                                                              synced, world):  # noqa: F811
+    """JSW-144 with JSW-145: a request made by plan_prompt (no items) moves on at its run's end, as plan's does, before
+    after_run's Jira, git and instance syncs."""
+    monkeypatch.setenv("FAKE_CLAUDE", "assigner")
+    req = backlog.plan_prompt(project, "Plan this", by="s")
+    world.keys = ["APP-12"]
+    seen = []
+
+    def sync(_project):
+        seen.append(BacklogRequest.objects.get(pk=req.pk).status)
+    for target in ("core.jira_sync.sync_project_jira", "core.git_sync.sync_project_git",
+                   "core.instances.sync_project_instances"):
+        monkeypatch.setattr(target, sync)
+    setup_runs.run_setup(req.run.pk)
+    assert seen == ["planned", "planned", "planned"]
+    req.refresh_from_db()
+    assert (req.status, req.issue_keys, req.entries.count()) == ("planned", ["APP-12"], 0)
+    assert Event.objects.get(type="run.finished").payload["outcome"] == "planned"
+
+
 # --- the command's output, which sessions parse -------------------------------------------------
 
 ITEM_KEYS = ["id", "project", "title", "what", "why", "urgency", "impact", "source", "by", "added_by_user", "run",
@@ -656,6 +793,6 @@ def test_the_backlog_is_in_the_openapi_schema(project):  # noqa: F811
     paths = APIClient().get("/api/schema/", {"format": "json"}).json()["paths"]
     for path in ("backlog/items/", "backlog/items/{item_id}/", "backlog/items/{item_id}/triage/",
                  "backlog/items/{item_id}/merge/", "backlog/items/{item_id}/reject/", "backlog/items/{item_id}/reopen/",
-                 "backlog/items/{item_id}/done/", "backlog/requests/", "backlog/requests/{request_id}/", "backlog/requests/{request_id}/plan/",
+                 "backlog/items/{item_id}/done/", "backlog/requests/", "backlog/requests/prompt/", "backlog/requests/{request_id}/", "backlog/requests/{request_id}/plan/",
                  "backlog/requests/{request_id}/discard/", "backlog/requests/{request_id}/stop/"):
         assert f"/api/v1/projects/{{slug}}/{path}" in paths, path
