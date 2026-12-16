@@ -35,7 +35,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard, jst_config, liveness, worker_proc
+from . import instance_guard, liveness, stack_branches, worker_proc
 from .events import emit
 from .models import Project, StatusCheck
 from .safe_git import safe_git
@@ -52,8 +52,9 @@ RERUN_HINT = "run the checks again from the Setup tab"
 # the rows each of its first three sections settles. Section 4 is every row, for all three roles.
 SECTIONS = (
     ("tooling", ("jst_dir", "env_local", "env_local_ignored", "credentials", "platform")),
-    ("github", ("git_repo", "gh_auth", "gh_repo_access", "base_branch", "production_branch", "branch_pair",
-                "worktrees_dir", "repo_strategy", "member_repo")),
+    # base_branch FAILs, naming /stack:survey, when stack.d/STACK.md records no branches (JSW-148: no branch_pair row).
+    ("github", ("git_repo", "gh_auth", "gh_repo_access", "base_branch", "production_branch", "worktrees_dir",
+                "repo_strategy", "member_repo")),
     ("jira", ("env_config", "jira_account_url", "jira_auth", "jira_project")),
 )
 # Rows about running an issue, not installing: right as INFO/WARN in a main checkout on the base branch.
@@ -145,9 +146,9 @@ def run_role(repo: str, role: str) -> dict:
 
 
 def base_branch(project: Project) -> str:
-    """The base branch as the team file names it now, else as the Project row last knew it."""
-    team = jst_config.read_team_config(project.repo_path) or {}
-    return team.get("DEFAULT_BASE_BRANCH") or project.default_base_branch
+    """The base branch as the project's ``stack.d/STACK.md`` records it now (JSW-148), or "" when it records none
+    (``stack_branches.branches_of`` says why): never a default name."""
+    return stack_branches.base_of(project.repo_path)
 
 
 def fetch_base(project: Project) -> None:

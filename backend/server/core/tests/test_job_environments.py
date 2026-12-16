@@ -14,6 +14,7 @@ from django.utils import timezone
 from core import asks, jobs, setup_runs, tool_rules
 from core.instance_ops import run_op
 from core.models import Event, Instance, InstanceOp, Job, Run, RunAsk
+from core.tests.stack_doc import record_branches
 from core.tests.test_instance_ops import _branches, project  # noqa: F401 - fixtures
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
 
@@ -28,9 +29,7 @@ PLAN = [{"id": "a", "title": "A", "brief": "Probe the login."}, {"id": "b", "tit
 def envs(settings, tmp_path, project):  # noqa: F811
     settings.JSW_JOB_ENVS_ROOT = tmp_path / "job-envs"
     settings.JSW_DATA_ROOT = tmp_path / "data"
-    project.default_base_branch = "development"
-    project.save()
-    return tmp_path / "job-envs"
+    return tmp_path / "job-envs"  # the project's stack.d/STACK.md records development (make_repo)
 
 
 def start(project, environment="main", tools=None, **more):  # noqa: F811
@@ -268,8 +267,7 @@ def test_a_worktree_environment_has_no_instance_and_its_wipe_is_an_api_call(proj
 
 @pytest.mark.django_db
 def test_a_make_that_fails_stops_the_job_and_retry_makes_it_again(project, envs):  # noqa: F811
-    project.default_base_branch = "release"  # no such branch, here or on origin
-    project.save()
+    record_branches(project.repo_path, base="release")  # no such branch, here or on origin
     job = made(start(project, "worktree"))
     assert job.state == "stopped" and job.stop_reason.startswith("its environment couldn't be made: git worktree add")
     assert jobs.detail(job)["environment"]["state"] == "failed" and not job.runs.exists()
@@ -531,8 +529,7 @@ def test_a_half_started_instance_is_stopped_at_the_jobs_end(project, envs, home)
 
 @pytest.mark.django_db
 def test_an_environment_whose_make_failed_early_can_still_be_wiped(project, envs):  # noqa: F811
-    project.default_base_branch = "release"  # no such branch: the worktree is never made
-    project.save()
+    record_branches(project.repo_path, base="release")  # no such branch: the worktree is never made
     job = made(start(project, "worktree"))
     jobs.cancel(job, by="s")
     job = Job.objects.get(pk=job.pk)

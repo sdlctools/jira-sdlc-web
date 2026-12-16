@@ -1,5 +1,7 @@
-"""Read a project's git facts into the read model: commits, branches, worktrees, tip, and the
-config fields its checkout's ``.jst/jira-sdlc-tools.env`` decides (``jst_config.config_fields``).
+"""Read a project's git facts into the read model: commits, branches, worktrees, tip, the
+config fields its checkout's ``.jst/jira-sdlc-tools.env`` decides (``jst_config.config_fields``), and
+the display copy of its base and production branch, from its ``stack.d/STACK.md`` (``stack_branches.cache_fields``,
+JSW-148).
 
 Git is the system of record: each sync replaces the project's commits, branches and worktrees
 in one transaction. Same collection as the GitHub Web Viewer's import (``git log --all`` with
@@ -13,7 +15,7 @@ from pathlib import Path
 from django.db import transaction
 from django.utils import timezone
 
-from . import jst_config
+from . import jst_config, stack_branches
 from .events import emit
 from .models import Branch, Commit, Project, Worktree
 
@@ -100,7 +102,8 @@ def read_repo(repo: str) -> dict:
 def sync_project_git(project: Project) -> dict:
     """Read the repository (outside any transaction), then replace the rows in one."""
     facts = read_repo(project.repo_path)
-    config = jst_config.config_fields(jst_config.read_team_config(project.repo_path))
+    config = {**jst_config.config_fields(jst_config.read_team_config(project.repo_path)),
+              **stack_branches.cache_fields(project.repo_path)}
     with transaction.atomic():
         Commit.objects.filter(project=project).delete()
         Branch.objects.filter(project=project).delete()

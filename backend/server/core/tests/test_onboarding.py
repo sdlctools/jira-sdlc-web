@@ -15,6 +15,7 @@ from core import jst_config
 from core.models import Event, Project, StatusCheck
 from core.registration import RepoPathError, inspect_repo
 from core.statuscheck import base_branch, check_payload, checklist, parse_output, queue_check, run_check
+from core.tests.stack_doc import record_branches
 
 SECRET = "ATATT3x-very-secret-token-value"
 
@@ -71,7 +72,7 @@ def staff():
 
 
 def test_the_plugins_grammar_last_line_wins_and_both_key_spellings():
-    text = "PROJECT-KEY = OLD\n# PROJECT_KEY=COMMENTED\nDEFAULT_BASE_BRANCH=dev\nPROJECT_KEY=NEW  \n"
+    text = "PROJECT-KEY = OLD\n# PROJECT_KEY=COMMENTED\nSTATUS_TODO=To Do\nPROJECT_KEY=NEW  \n"
     assert jst_config.get_value(text, "PROJECT_KEY") == "NEW"
     assert jst_config.get_value(text, "STATUS_DONE") is None
     assert jst_config.get_value("STATUS_DONE=\n", "STATUS_DONE") == ""
@@ -124,14 +125,18 @@ def test_register_needs_staff_then_creates_the_project_and_queues_a_check(repo, 
 
     (repo / ".jst").mkdir()
     (repo / ".jst" / "jira-sdlc-tools.env").write_text(
-        "PROJECT_KEY=APP\nDEFAULT_BASE_BRANCH=development\nPRODUCTION_BRANCH=main\nSTATUS_TODO=To Do\n"
-        "STATUS_IN_PROGRESS=In Progress\nSTATUS_IN_REVIEW=In Review\nSTATUS_DONE=Done\n")
-    assert staff.post("/api/v1/projects/inspect/", {"path": str(repo)}, format="json").json()["suggested"]["slug"] == "my-app"
+        "PROJECT_KEY=APP\nSTATUS_TODO=To Do\nSTATUS_IN_PROGRESS=In Progress\nSTATUS_IN_REVIEW=In Review\nSTATUS_DONE=Done\n")
+    inspected = staff.post("/api/v1/projects/inspect/", {"path": str(repo)}, format="json").json()
+    assert inspected["suggested"]["slug"] == "my-app"
+    assert inspected["stack_branches"] == {"base": "", "production": "", "error": NO_DOC}  # JSW-148: no default
+    record_branches(repo)
+    assert staff.post("/api/v1/projects/inspect/", {"path": str(repo)}, format="json").json()["stack_branches"] == {
+        "base": "development", "production": "main", "error": ""}
     body = {"slug": "my-app", "name": "My App", "repo_path": str(repo), "jira_key": "IGNORED"}
     r = staff.post("/api/v1/projects/register/", body, format="json")
     assert r.status_code == 201, r.content
     p = Project.objects.get(slug="my-app")
-    # the team file wins over a typed key
+    # the team file wins over a typed key; the branches are stack.d/STACK.md's (a display copy, JSW-148)
     assert (p.jira_key, p.default_base_branch, p.production_branch, p.kind) == ("APP", "development", "main", "single")
     assert p.statuses == ["To Do", "In Progress", "In Review", "Done"]
     assert p.status_checks.get().status == "queued"
@@ -153,7 +158,8 @@ def test_register_refuses_a_bad_slug_and_a_reserved_one(repo, staff):
 # --- the team config ---------------------------------------------------------------------------
 
 
-TEAM = {"PROJECT_KEY": "APP", "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main",
+NO_DOC = "no stack.d/STACK.md: the stack records the repo's base and production branch there; run /stack:survey"
+TEAM = {"PROJECT_KEY": "APP",
         "STATUS_TODO": "Backlog", "STATUS_IN_PROGRESS": "In Progress", "STATUS_IN_REVIEW": "In Review",
         "STATUS_DONE": "Done", "JST_MEMBERS": []}
 
@@ -181,12 +187,35 @@ def test_team_config_form_scaffolds_writes_and_mirrors_into_the_project(repo, st
 @pytest.mark.django_db
 def test_team_config_refuses_bad_values_per_field(repo, staff):
     Project.objects.create(slug="app", name="App", repo_path=str(repo))
-    bad = {**TEAM, "PROJECT_KEY": "app", "PRODUCTION_BRANCH": "development", "STATUS_DONE": "",
-           "JST_MEMBERS": ["vendor/lib"]}
+    bad = {**TEAM, "PROJECT_KEY": "app", "STATUS_DONE": "", "JST_MEMBERS": ["vendor/lib"]}
     r = staff.put("/api/v1/projects/app/setup/team-config/", bad, format="json")
     assert r.status_code == 400
-    assert set(r.json()["fields"]) == {"PROJECT_KEY", "PRODUCTION_BRANCH", "STATUS_DONE", "JST_MEMBERS"}
+    assert set(r.json()["fields"]) == {"PROJECT_KEY", "STATUS_DONE", "JST_MEMBERS"}
     assert not (repo / ".jst").exists()
+
+
+@pytest.mark.django_db
+def test_the_team_config_neither_asks_for_nor_writes_the_branches(repo, staff):
+    """JSW-148: the branches are stack.d/STACK.md's. The form saves without them, a sent one is not written, and the
+    setup shows the document's branches read-only, or its absence with the reader's reason (never a default)."""
+    p = Project.objects.create(slug="app", name="App", repo_path=str(repo), default_base_branch="stale",
+                               production_branch="stale2")
+    r = staff.put("/api/v1/projects/app/setup/team-config/",
+                  {**TEAM, "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main"}, format="json")
+    assert r.status_code == 200, r.content
+    text = (repo / ".jst" / "jira-sdlc-tools.env").read_text()
+    assert "BRANCH" not in text
+    assert r.json()["stack_branches"] == {"base": "", "production": "", "error": NO_DOC}
+    assert set(r.json()["values"]) == set(jst_config.TEAM_KEYS)
+    p.refresh_from_db()
+    assert (p.default_base_branch, p.production_branch) == ("", "")  # the display copy follows the document
+
+    record_branches(repo, "trunk", "live")
+    r = staff.put("/api/v1/projects/app/setup/team-config/", TEAM, format="json")
+    assert r.json()["stack_branches"] == {"base": "trunk", "production": "live", "error": ""}
+    assert staff.get("/api/v1/projects/app/setup/").json()["team_config"]["stack_branches"]["base"] == "trunk"
+    p.refresh_from_db()
+    assert (p.default_base_branch, p.production_branch) == ("trunk", "live")
 
 
 # --- the secrets -------------------------------------------------------------------------------
@@ -360,7 +389,8 @@ def test_a_check_runs_every_role_in_the_checkout_and_groups_the_rows(tmp_path, s
 @pytest.mark.django_db
 def test_a_check_fetches_the_base_first_and_says_how_far_the_checkout_is_behind(tmp_path, settings, repo, no_fetch):
     _fake_plugin(tmp_path, settings)
-    p = Project.objects.create(slug="app", name="App", repo_path=str(repo), default_base_branch="development")
+    record_branches(repo)  # development (JSW-148)
+    p = Project.objects.create(slug="app", name="App", repo_path=str(repo))
     check, _ = queue_check(p, by="s")
     assert check_payload(check)["base_sync"] is None  # origin/development never fetched
     run_check(check.pk)
@@ -377,10 +407,12 @@ def test_a_check_fetches_the_base_first_and_says_how_far_the_checkout_is_behind(
     check.refresh_from_db()
     assert check_payload(check)["base_sync"] == {"base": "development", "ahead": 1, "behind": 2}
 
-    # the team file's base wins over the row's
-    (repo / ".jst").mkdir()
-    (repo / ".jst" / "jira-sdlc-tools.env").write_text("DEFAULT_BASE_BRANCH=main\n")
-    assert base_branch(p) == "main"
+    # the document's base, as it is now; none recorded is no base, not the row's or a default (JSW-148)
+    record_branches(repo, "trunk", "main")
+    assert base_branch(p) == "trunk"
+    (repo / "stack.d" / "STACK.md").unlink()
+    p.default_base_branch = "development"
+    assert base_branch(p) == "" and check_payload(check)["base_sync"] is None
 
 
 def test_fetch_base_fetches_only_origins_base_into_its_remote_ref(tmp_path, monkeypatch):
@@ -393,7 +425,8 @@ def test_fetch_base_fetches_only_origins_base_into_its_remote_ref(tmp_path, monk
     clone = tmp_path / "clone"
     _git(tmp_path, "init", "-q", "-b", "development", str(clone))
     _git(clone, "remote", "add", "origin", str(upstream))
-    p = Project(slug="c", name="C", repo_path=str(clone), default_base_branch="development")
+    record_branches(clone)  # development (JSW-148)
+    p = Project(slug="c", name="C", repo_path=str(clone))
     monkeypatch.undo()  # the real fetch_base, against a local "origin"
     statuscheck.fetch_base(p)
     refs = subprocess.run(["git", "-C", str(clone), "for-each-ref", "--format=%(refname)"], capture_output=True, text=True).stdout.split()

@@ -14,11 +14,12 @@ const send = (method: "POST" | "PUT", body?: unknown): RequestInit => ({
 });
 const at = (slug: string, rest: string) => `/projects/${encodeURIComponent(slug)}/${rest}`;
 
-/** The team file's keys (`.jst/jira-sdlc-tools.env`); `JST_MEMBERS` is a list of submodule paths. */
+/**
+ * The team file's keys (`.jst/jira-sdlc-tools.env`); `JST_MEMBERS` is a list of submodule paths. The branches are not
+ * among them (JSW-148): they are `stack.d/STACK.md`'s (`StackBranches`).
+ */
 export const TEAM_KEYS = [
   "PROJECT_KEY",
-  "DEFAULT_BASE_BRANCH",
-  "PRODUCTION_BRANCH",
   "STATUS_TODO",
   "STATUS_IN_PROGRESS",
   "STATUS_IN_REVIEW",
@@ -42,6 +43,12 @@ export const LOCAL_KEYS = [
 ] as const;
 export type LocalKey = (typeof LOCAL_KEYS)[number];
 
+/**
+ * A repo's base and production branch (JSW-148): its `stack.d/STACK.md`'s `Branches: .` line, the one record (the
+ * stack plugin's survey writes it). Both "" and `error` the reason, naming /stack:survey, when it records none.
+ */
+export type StackBranches = { base: string; production: string; error: string };
+
 export type Submodule = { name: string; path: string; url: string; branch: string };
 
 export type Inspection = {
@@ -51,6 +58,7 @@ export type Inspection = {
   current_branch: string;
   submodules: Submodule[];
   jst: { present: boolean; team_config: TeamConfigValues | null; local_env_present: boolean };
+  stack_branches: StackBranches;
   registered: { slug: string; name: string } | null;
   suggested: { slug: string; name: string; jira_key: string };
 };
@@ -59,6 +67,8 @@ export type TeamConfig = {
   path: string;
   exists: boolean;
   values: TeamConfigValues;
+  /** The branches, read-only here: `stack.d/STACK.md`'s, never the team file's. */
+  stack_branches: StackBranches;
   submodules: string[];
   branches: string[];
   /** The branches origin has, as last fetched (`refs/remotes/origin/*`): no network call. */

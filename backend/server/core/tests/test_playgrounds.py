@@ -15,6 +15,7 @@ from core.instances import sync_project_instances
 from core.issue_work import active_issues
 from core.models import Event, Instance, Project
 from core.setup_runs import RunRefused, queue_executor
+from core.tests.stack_doc import record_branches
 from core.tests.stack_fake import contract3, owner
 from core.tests.test_instance_ops import STACK, _branches
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
@@ -69,11 +70,11 @@ def pg(tmp_path, home, settings):  # noqa: F811
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "development")
     (repo / ".jst").mkdir()
-    (repo / ".jst" / "jira-sdlc-tools.env").write_text(
-        "PROJECT_KEY=DEM\nDEFAULT_BASE_BRANCH=development\nPRODUCTION_BRANCH=main\n")
+    (repo / ".jst" / "jira-sdlc-tools.env").write_text("PROJECT_KEY=DEM\n")
     (repo / ".jst" / "jira-sdlc-tools.local.env").write_text(f"WORKTREES_DIR={tmp_path / 'wts'}\n")
     (repo / ".gitignore").write_text(".jst/jira-sdlc-tools.local.env\n")
     (repo / "stack.d").mkdir()
+    record_branches(repo)  # development and main (JSW-148)
     (repo / "stack.d" / "resources.conf").write_text("NAME_PREFIX=demo\nISSUE_RANGE=16-31\nPLAYGROUND_RANGE=8-15\nJOB_RANGE=4-7\nTRIAL_RANGE=2-3\n")
     (repo / "stack").write_text(MARKED)
     (repo / "stack").chmod(0o755)
@@ -82,8 +83,7 @@ def pg(tmp_path, home, settings):  # noqa: F811
     _git(repo, "remote", "add", "origin", str(origin))
     _git(repo, "push", "-q", "origin", "development")
     (tmp_path / "wts").mkdir()
-    project = Project.objects.create(slug="demo", name="Demo", repo_path=str(repo), jira_key="DEM",
-                                     default_base_branch="development")
+    project = Project.objects.create(slug="demo", name="Demo", repo_path=str(repo), jira_key="DEM")
     sync_project_git(project)
     return project
 

@@ -130,7 +130,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 
 | Entity | Key fields | Notes |
 |---|---|---|
-| `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env` |
+| `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `production_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env`; the two branch fields are only a display copy of its `stack.d/STACK.md`'s `Branches: .` line (JSW-148: nothing that acts reads them, it reads the document, `core/stack_branches.py`) |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
 | `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground`, a worktree with no issue, JSW-122), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32; its base rows' `sensitive` column names the conflicted files a human resolves, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44); its issue's phase, merged state and pause are the machine's (`MachineAnswer`), never kept here (JSW-93 deleted the `gate_*` copy of `repos.sh gate`'s answer) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
@@ -907,15 +907,24 @@ registration to copy).
    machine. The server inspects it read-only (git never runs the repo's hooks or
    fsmonitor, as ControlFreak's `inspect_repo`): the main checkout's top level
    (a linked worktree is refused), origin, branches, members from
-   `.gitmodules`, and, when `.jst/` exists, `PROJECT_KEY`, the branch names,
-   the four statuses and `JST_MEMBERS` from `.jst/jira-sdlc-tools.env`. It
+   `.gitmodules`, when `.jst/` exists, `PROJECT_KEY`, the four statuses and
+   `JST_MEMBERS` from `.jst/jira-sdlc-tools.env`, and the base and production
+   branch from `stack.d/STACK.md` (JSW-148). It
    proposes slug, name and key; on confirm the Project row is created and the
    git, Jira and conversation syncs run for it. A path already registered is
    refused.
 2. **Team config** (`.jst/jira-sdlc-tools.env`, committed, secret-free): a form
    the app writes directly, as `jst-install` does. A project with no `.jst/`
    gets it from the plugin's own templates (`skills/_shared/templates/`), with
-   `.jst/.gitignore` covering the local file.
+   `.jst/.gitignore` covering the local file. **The branches are not in it**
+   (JSW-148): a repo's base and production branch are the `Branches: . base=<b>
+   production=<b>` line of its own `stack.d/STACK.md`, written by the stack
+   plugin's `/stack:survey` (the Stack tab), read by the plugin's scripts and by
+   `core/stack_branches.py` with the same rules and messages (the
+   `stack-branches` contract), with no fallback: the `.jst/` keys that held
+   them are retired. The form shows them read-only, or, when the document
+   records none, a notice with the reader's reason and a link to the Stack tab.
+   A member's branches are its own `stack.d/STACK.md`'s.
 3. **Secrets** (`.jst/jira-sdlc-tools.local.env`): the write-only form
    (principle 5) for the three Jira role tokens, `GITHUB_PAT_TOKEN`,
    `WORKTREES_DIR` and `JIRA_ACCOUNT_URL`. Writing one key keeps the others, so
@@ -985,8 +994,8 @@ registration to copy).
 - **Steps the app does once asked** (`SetupAction`, `core/setup_actions.py`, the `setup_action`
   Dagster job from the same sensor): each asks in a dialog first, records what was confirmed
   (`params`) and what happened, step by step (`results`).
-  - **The base branch** (2b), offered while the saved `DEFAULT_BASE_BRANCH` is missing here or
-    on origin (as last fetched). Unlike jst-install's `git switch -c` it never moves the main
+  - **The base branch** (2b), offered while the base branch `stack.d/STACK.md` records is missing
+    here or on origin (as last fetched); refused, naming `/stack:survey`, while it records none. Unlike jst-install's `git switch -c` it never moves the main
     checkout: `git branch <base> <production>`, then `git push --set-upstream`; when origin
     has the branch already, it is fetched and tracked instead. The push is a plain one: the
     repository's pre-push hook runs, credentials are the machine's, no prompt

@@ -37,6 +37,7 @@ from django.utils.dateparse import parse_datetime
 from . import events as outbox
 from .models import AgentSession, Commit, Conversation, Event, JiraStatusChange, Landing, Project, Run
 from .safe_git import safe_git
+from .stack_branches import BranchesError, branches_of
 
 DEFAULT_WINDOW = timedelta(hours=24)
 EVENTS_MAX = 300
@@ -287,10 +288,15 @@ def _git(w: dict, gaps: list[str]) -> list[dict]:
     when git can't run."""
     out = []
     for project in _projects(w):
-        base = project.default_base_branch or "development"
         repos = [("", project.repo_path)] + [(m, os.path.join(project.repo_path, m)) for m in (project.members or [])]
         for name, path in repos:
-            rows, error = _git_log(path, base, w)
+            # Each repo's own base, its stack.d/STACK.md's (JSW-148): one that records none is a gap, never a default.
+            try:
+                base = branches_of(path, project.repo_path).base
+            except BranchesError as exc:
+                base, rows, error = "", [], str(exc)
+            else:
+                rows, error = _git_log(path, base, w)
             if error and not name:
                 kept = Commit.objects.filter(project=project).order_by("-date")[:COMMITS_MAX * 2]
                 rows = [{"sha": c.sha, "author": c.author, "date": c.date, "subject": c.subject, "at": _parse_ts(c.date)}

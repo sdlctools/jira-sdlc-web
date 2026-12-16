@@ -37,6 +37,7 @@ from core.setup_runs import (
     stack_options,
     trial_step,
 )
+from core.tests.stack_doc import record_branches
 
 FAKE = r'''#!PYTHON
 import json, os, sys, time
@@ -69,7 +70,7 @@ if os.environ.get("FAKE_COMMIT"):  # as the stack plugin does: commits on its br
     git = ["git", "-c", "user.name=T", "-c", "user.email=t@x"]
     subprocess.run(git + ["worktree", "add", "-q", "-b", branch, wt, "development"], check=True)
     os.makedirs(os.path.join(wt, "stack.d"), exist_ok=True)
-    open(os.path.join(wt, "stack.d", "STACK.md"), "w").write("# Stack\n")
+    open(os.path.join(wt, "stack.d", "STACK.md"), "w").write("# Stack\n\nBranches: . base=development production=main\n")
     subprocess.run(git + ["-C", wt, "add", "stack.d"], check=True)
     subprocess.run(git + ["-C", wt, "commit", "-q", "-m", "stack survey: stack.d/STACK.md"], check=True)
 last = os.environ.get("FAKE_RESULT") or ("SURVEY NOT WRITTEN: Windows: run it in WSL" if mode == "not_written"
@@ -130,6 +131,7 @@ def delivered(monkeypatch):
 def project(tmp_path):
     repo = tmp_path / "app"
     repo.mkdir()
+    record_branches(repo)  # a delivery goes into its base: stack.d/STACK.md's (JSW-148)
     return Project.objects.create(slug="app", name="App", repo_path=str(repo), jira_key="APP")
 
 
@@ -179,7 +181,8 @@ def test_a_stack_run_is_told_the_projects_settings_as_the_stack_plugins_options(
     from core.models import StatusCheck
 
     (tmp_path / "app" / ".jst").mkdir()
-    (tmp_path / "app" / ".jst" / "jira-sdlc-tools.env").write_text("DEFAULT_BASE_BRANCH=trunk\nJST_MEMBERS=web api\n")
+    (tmp_path / "app" / ".jst" / "jira-sdlc-tools.env").write_text("JST_MEMBERS=web api\n")
+    record_branches(tmp_path / "app", "trunk", "main")  # STACK_BASE: stack.d/STACK.md's base (JSW-148)
     StatusCheck.objects.create(project=project, requested_by="s", status="done", finished=timezone.now(), results={
         "assigner": {"rows": [{"name": "worktrees_dir", "status": "INFO", "detail": "/w/app-worktrees (present)"}]}})
     other = tmp_path / "other" / "stack.d"
@@ -262,6 +265,21 @@ def test_an_untried_stack_is_delivered_as_a_draft_and_a_failed_delivery_is_said(
 
 
 @pytest.mark.django_db
+def test_a_delivery_into_no_recorded_base_is_not_tried(project, fake_claude, delivered, monkeypatch):
+    """JSW-148: the delivery's base is stack.d/STACK.md's, here or on the delivered branch; with neither, repos.sh deliver
+    isn't run and the run says why, naming /stack:survey (never a default base)."""
+    os.unlink(os.path.join(project.repo_path, "stack.d", "STACK.md"))
+    monkeypatch.setenv("FAKE_RESULT", "STACK WRITTEN stack/build")
+    calls, _ = delivered
+    run = queue_run(project, "stack", by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert calls == [] and run.pr_url == ""
+    assert run.error == ("stack/build wasn't delivered: no stack.d/STACK.md: the stack records the repo's base and "
+                         "production branch there; run /stack:survey")
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("kind,marker,named", [
     ("stack", "STACK WRITTEN main", "main"),                   # a base: a delivery may replace origin's copy
     ("stack", "STACK SKIPPED stack/survey", "stack/survey"),   # the other step's branch
@@ -314,9 +332,11 @@ def test_a_stack_tab_run_delivers_its_branch_for_real_over_the_agents_socket(pro
                        capture_output=True)
 
     git("init", "-q", "--bare", str(origin), cwd=tmp_path)
+    (repo / "stack.d" / "STACK.md").unlink()
     git("init", "-q", "-b", "development")
     (repo / ".jst").mkdir()
-    (repo / ".jst" / "jira-sdlc-tools.env").write_text("PROJECT-KEY=APP\nDEFAULT_BASE_BRANCH=development\n")
+    # No stack.d/STACK.md on development (a first survey, JSW-148): the delivery's base is the delivered branch's record.
+    (repo / ".jst" / "jira-sdlc-tools.env").write_text("PROJECT-KEY=APP\n")
     (repo / ".jst" / ".gitignore").write_text("jira-sdlc-tools.local.env\n")
     (repo / ".jst" / "jira-sdlc-tools.local.env").write_text(  # fake values only: the delivery's gh.sh reads its PAT
         "JIRA_ACCOUNT_URL=example.atlassian.net\nGITHUB_PAT_TOKEN=fake-token\n" + "".join(
@@ -326,8 +346,6 @@ def test_a_stack_tab_run_delivers_its_branch_for_real_over_the_agents_socket(pro
     git("remote", "add", "origin", "git@github.com:o/r.git")
     git("config", f"url.{origin}.insteadOf", "git@github.com:o/r.git")  # the github.com URL, served from the bare repo
     git("push", "-q", "-u", "origin", "development")
-    project.default_base_branch = "development"
-    project.save()
 
     bin_dir = tmp_path / "bin"
     log = bin_dir / "gh.log"

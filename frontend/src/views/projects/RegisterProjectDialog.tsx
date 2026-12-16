@@ -128,8 +128,11 @@ export default function RegisterProjectDialog({ open, onClose, onRegistered }: P
                 {
                   id: "jst",
                   label: t("register.jst"),
+                  // The branches are the stack's record (stack.d/STACK.md, JSW-148), never the team file's.
                   value: team
-                    ? t("register.jstConfigured", { base: team.DEFAULT_BASE_BRANCH || "—", production: team.PRODUCTION_BRANCH || "—" })
+                    ? inspection.stack_branches.error === ""
+                      ? t("register.jstConfigured", { base: inspection.stack_branches.base, production: inspection.stack_branches.production })
+                      : t("register.jstConfiguredNoBranches")
                     : inspection.jst.present
                       ? t("register.jstNoTeam")
                       : t("register.jstAbsent"),
