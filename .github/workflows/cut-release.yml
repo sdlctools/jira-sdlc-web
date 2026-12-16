@@ -1,16 +1,21 @@
 # Cut release: the generic release cut (JSW-141), the same file in every repo that runs it. Manual dispatch: takes a
 # bump level (patch / minor / major, default minor), computes the next version from the latest plain vX.Y.Z tag plus
-# that level, branches release/X.Y.Z off development, and opens a draft PR into main. The version is in the branch
-# name from here on; release.yml reads it back on the merge. To ship another version, rename or re-cut the branch.
+# that level, branches release/X.Y.Z off the base branch, and opens a draft PR into the production branch. The version
+# is in the branch name from here on; release.yml reads it back on the merge. To ship another version, rename or re-cut
+# the branch.
+#
+# The branches are stack.d/STACK.md's (its `Branches: . base=<branch> production=<branch>` line, JSW-147), read by
+# release.sh at the ref the run was dispatched on: no branch name in this file, so it is the same in every repo,
+# whatever its branches are called. A repo with no such line fails the cut, saying what to write.
 #
 # In a workspace (a repo whose members are git submodules), the cut also pins each member at its latest release: on
-# release/X.Y.Z each member's gitlink moves to the member's latest vX.Y.Z tag, which must contain the commit
-# development pins. A member with no such release fails the cut, named, before anything is pushed: release it first
+# release/X.Y.Z each member's gitlink moves to the member's latest vX.Y.Z tag, which must contain the commit the base
+# pins. A member with no such release fails the cut, named, before anything is pushed: release it first
 # (release-all.yml does, then calls this cut). Members' tags are read, never written here.
 #
 # Credential: a RELEASE_MEMBERS_TOKEN secret, when set, pushes the branch and opens the PR, so the PR's checks run (a
 # push with the built-in token starts no workflow); it also reads private members' tags. Without it, the built-in
-# token, and the PR body says its content passed CI on development.
+# token, and the PR body says its content passed CI on the base.
 #
 # The logic is .github/release/release.sh; this file only calls it. Written by the stack plugin's /stack:release
 # (skills/_shared/release/): change the plugin's copy, never this one.
@@ -47,18 +52,14 @@ permissions:
   contents: write
   pull-requests: write
 
-env:
-  RELEASE_BASE_BRANCH: development
-  RELEASE_PRODUCTION_BRANCH: main
-
 jobs:
   cut:
-    name: Cut release/<version> from development
+    name: Cut release/<version> from the base branch
     runs-on: ubuntu-latest
     steps:
+      # The ref the run was dispatched on (release-all.yml's, when it calls this): its stack.d/STACK.md names the base.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_BASE_BRANCH }}
           fetch-depth: 0
           # The token the branch is pushed with: RELEASE_MEMBERS_TOKEN's, so the release PR's checks run.
           token: ${{ secrets.RELEASE_MEMBERS_TOKEN || github.token }}
@@ -67,6 +68,17 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Read the branches (stack.d/STACK.md)
+        id: branches
+        run: |
+          set -euo pipefail
+          if ! bash .github/release/release.sh branches > branches.txt 2> branches.err; then
+            while IFS= read -r line; do echo "::error::${line#release.sh: }"; done < branches.err
+            exit 1
+          fi
+          tee -a "$GITHUB_OUTPUT" < branches.txt
+          rm -f branches.txt branches.err
 
       - name: Resolve the version from the latest tag and the bump
         id: resolve
@@ -85,6 +97,8 @@ jobs:
         env:
           NEXT: ${{ steps.resolve.outputs.next }}
           BRANCH: ${{ steps.resolve.outputs.branch }}
+          BASE: ${{ steps.branches.outputs.base }}
+          PRODUCTION: ${{ steps.branches.outputs.production }}
           RELEASE_MEMBERS_TOKEN: ${{ secrets.RELEASE_MEMBERS_TOKEN }}
         run: |
           set -euo pipefail
@@ -92,7 +106,12 @@ jobs:
             echo "::error::${BRANCH} already exists on origin. Delete it first, or choose another bump."
             exit 1
           fi
-          git checkout -b "${BRANCH}" "origin/${RELEASE_BASE_BRANCH}"
+          git checkout -b "${BRANCH}" "origin/${BASE}"
+          # The base's own record decides from here (the PR body reads it): it must name the same branches.
+          if [ "$(bash .github/release/release.sh branches 2>&1)" != "$(printf 'base=%s\nproduction=%s' "${BASE}" "${PRODUCTION}")" ]; then
+            echo "::error::${BASE}'s stack.d/STACK.md doesn't record base=${BASE} production=${PRODUCTION} as ${GITHUB_REF_NAME}'s does: dispatch Cut release from ${BASE}, or make the two agree."
+            exit 1
+          fi
           # A repo without submodules: nothing. A workspace: each member at its latest release, or the cut fails here,
           # naming the members to release first, with nothing pushed.
           if ! bash .github/release/release.sh pin-members "${NEXT}" > members.txt 2> members.err; then
@@ -108,20 +127,21 @@ jobs:
           rm -f members.txt members.err
           git push -u origin "${BRANCH}"
 
-      - name: Open the draft PR into main
+      - name: Open the draft PR into the production branch
         id: pr
         env:
           GH_TOKEN: ${{ secrets.RELEASE_MEMBERS_TOKEN || github.token }}
           WITH_TOKEN: ${{ secrets.RELEASE_MEMBERS_TOKEN != '' && 'yes' || 'no' }}
           NEXT: ${{ steps.resolve.outputs.next }}
           BRANCH: ${{ steps.resolve.outputs.branch }}
+          PRODUCTION: ${{ steps.branches.outputs.production }}
           MEMBERS: ${{ steps.create.outputs.members }}
         run: |
           set -euo pipefail
           printf '%s\n' "${MEMBERS}" | sed -n 's/^- //p' > members.txt
           bash .github/release/release.sh cut-body "${NEXT}" "${BRANCH}" "${WITH_TOKEN}" members.txt > body.md
           rm -f members.txt
-          url=$(gh pr create --base "${RELEASE_PRODUCTION_BRANCH}" --head "${BRANCH}" --draft \
+          url=$(gh pr create --base "${PRODUCTION}" --head "${BRANCH}" --draft \
             --title "Release v${NEXT}" --body-file body.md)
           echo "draft_pr=${url}" >> "$GITHUB_OUTPUT"
           echo "${url}"
@@ -132,6 +152,8 @@ jobs:
           PREV: ${{ steps.resolve.outputs.prev }}
           BUMP: ${{ inputs.bump }}
           BRANCH: ${{ steps.resolve.outputs.branch }}
+          BASE: ${{ steps.branches.outputs.base }}
+          PRODUCTION: ${{ steps.branches.outputs.production }}
           MEMBERS: ${{ steps.create.outputs.members }}
           DRAFT_PR: ${{ steps.pr.outputs.draft_pr }}
         run: |
@@ -139,9 +161,9 @@ jobs:
             echo "## Cut release v${NEXT}"
             echo
             echo "- bump: ${BUMP} (from ${PREV:-no release yet})"
-            echo "- branch: \`${BRANCH}\` (cut from \`${RELEASE_BASE_BRANCH}\`)"
+            echo "- branch: \`${BRANCH}\` (cut from \`${BASE}\`)"
             echo "- draft PR: ${DRAFT_PR}"
             [ -z "${MEMBERS}" ] || printf '\nMembers:\n\n%s\n' "${MEMBERS}"
             echo
-            echo "Next: QA on this branch, then merge the draft PR into \`${RELEASE_PRODUCTION_BRANCH}\`: \`release.yml\` does the rest."
+            echo "Next: QA on this branch, then merge the draft PR into \`${PRODUCTION}\`: \`release.yml\` does the rest."
           } >> "$GITHUB_STEP_SUMMARY"

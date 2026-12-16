@@ -373,7 +373,7 @@ def test_setup_writes_are_refused(demo, be_instance, staff, tmp_path):
     _git(scratch, "init", "-q", "-b", "main")
     _git(scratch, *GIT, "commit", "-q", "--allow-empty", "-m", "first")
     base = "/api/v1/projects/demo/setup"
-    team = {"PROJECT_KEY": "DEM", "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main"}
+    team = {"PROJECT_KEY": "DEM"}
     for response in (staff.put(f"{base}/team-config/", team, format="json"),
                      staff.post(f"{base}/secrets/", {"JIRA_ACCOUNT_URL": "x.atlassian.net"}, format="json"),
                      staff.post(f"{base}/check/", {}, format="json"),
@@ -569,8 +569,7 @@ GUARDED = {
     ("post", "ProjectViewSet.setup_check"): ("projects/demo/setup/check/", {}),
     ("post", "ProjectViewSet.setup_actions"): ("projects/demo/setup/actions/", {"kind": "base_branch"}),
     ("put", "ProjectViewSet.story_qa"): ("projects/demo/setup/story-qa/", {"JST_QA": "required"}),  # JSW-92
-    ("put", "ProjectViewSet.team_config"): ("projects/demo/setup/team-config/", {
-        "PROJECT_KEY": "DEM", "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main"}),
+    ("put", "ProjectViewSet.team_config"): ("projects/demo/setup/team-config/", {"PROJECT_KEY": "DEM"}),
     ("post", "ProjectViewSet.secrets"): ("projects/demo/setup/secrets/", {"JIRA_ACCOUNT_URL": "x.atlassian.net"}),
     ("post", "ProjectViewSet.credentials"): ("projects/demo/setup/credentials/", {"profile": None}),
     # The machine's credential profiles (JSW-37): real files outside the instance's home.

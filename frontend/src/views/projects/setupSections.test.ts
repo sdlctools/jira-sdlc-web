@@ -12,8 +12,9 @@ const check = (sections: StatusCheck["sections"]): StatusCheck => ({
 
 const team = (values: Partial<TeamConfig["values"]> = {}, exists = true): TeamConfig => ({
   path: ".jst/jira-sdlc-tools.env", exists, submodules: [], branches: [], remote_branches: [], uncommitted: [],
+  stack_branches: { base: "development", production: "main", error: "" },
   values: {
-    PROJECT_KEY: "DEM", DEFAULT_BASE_BRANCH: "development", PRODUCTION_BRANCH: "main", STATUS_TODO: "To Do",
+    PROJECT_KEY: "DEM", STATUS_TODO: "To Do",
     STATUS_IN_PROGRESS: "In Progress", STATUS_IN_REVIEW: "In Review", STATUS_DONE: "Done", JST_MEMBERS: [], ...values,
   },
 });
@@ -38,9 +39,8 @@ describe("the Setup sections", () => {
     expect(Object.fromEntries(Object.entries(ROW_TARGETS).map(([name, target]) => [name, `${target.section}#${target.anchor}`]))).toEqual({
       jst_dir: "config#setup-team-block",
       env_config: "config#setup-team-block",
-      base_branch: "config#setup-team-block",
-      production_branch: "config#setup-team-block",
-      branch_pair: "config#setup-team-block",
+      base_branch: "stack#setup-runs-block",
+      production_branch: "stack#setup-runs-block",
       repo_strategy: "config#setup-team-block",
       member_repo: "config#setup-team-block",
       jira_project: "config#setup-team-block",
@@ -57,6 +57,9 @@ describe("the Setup sections", () => {
       bootstrap: "stack#setup-runs-block",
     });
     expect(rowTarget("member_repo[jira-sdlc-web]", "github")?.section).toBe("config");
+    // JSW-148: the branches are stack.d/STACK.md's, which the stack's survey writes; there is no branch_pair row.
+    expect(rowTarget("base_branch", "github")?.section).toBe("stack");
+    expect(rowTarget("branch_pair", "github")).toBeNull();
     for (const name of ["platform", "git_repo", "worktree", "branch", "current_pr", "instance"]) expect(rowTarget(name, "tooling")).toBeNull();
     // Each role's healthcheck row is its whole run: never a link, whatever its name.
     expect(rowTarget("executor", "healthcheck")).toBeNull();
@@ -91,7 +94,7 @@ describe("the Setup sections' badges", () => {
 
   it("count the team file's keys left empty, and every one without the file", () => {
     expect(sectionBadges({ ...input, team: team({ PROJECT_KEY: "", STATUS_DONE: "" }) }).config.unset).toBe(2);
-    expect(sectionBadges({ ...input, team: team({ PROJECT_KEY: "", DEFAULT_BASE_BRANCH: "", PRODUCTION_BRANCH: "", STATUS_TODO: "", STATUS_IN_PROGRESS: "", STATUS_IN_REVIEW: "", STATUS_DONE: "" }, false) }).config.unset).toBe(7);
+    expect(sectionBadges({ ...input, team: team({ PROJECT_KEY: "", STATUS_TODO: "", STATUS_IN_PROGRESS: "", STATUS_IN_REVIEW: "", STATUS_DONE: "" }, false) }).config.unset).toBe(5);
   });
 
   it("count the local file's credential keys unset or still the template's, while that file is their source", () => {

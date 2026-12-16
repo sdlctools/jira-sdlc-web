@@ -15,6 +15,7 @@ from core import instances
 from core.git_sync import sync_project_git
 from core.instances import issue_key_of, stack_env, sync_project_instances
 from core.models import Event, Instance, Project
+from core.tests.stack_doc import record_branches
 from core.tests.stack_fake import contract3, free, own, state_dir, take
 
 GIT = ["-c", "user.name=T", "-c", "user.email=t@x"]
@@ -74,6 +75,7 @@ def make_repo(tmp_path, conf="NAME_PREFIX=demo\nISSUE_RANGE=16-31\nPLAYGROUND_RA
     _git(r, "branch", "feature/DEM-3-old")
     (r / "stack.d").mkdir()
     (r / "stack.d" / "resources.conf").write_text(conf)
+    record_branches(r)  # its base and production branch (JSW-148)
     (r / "stack").write_text(contract3(stack))
     (r / "stack").chmod(0o755)
     _git(r, "add", ".")

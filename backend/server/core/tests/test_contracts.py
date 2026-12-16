@@ -23,7 +23,7 @@ from django.utils import timezone
 
 from core import (conflicts, convert, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jobs, jst_config,
                   landing, lead_start, machine, merge_screen, playgrounds, qa, records, resolutions, resources, setup_runs,
-                  statuscheck, stories, version)
+                  stack_branches, statuscheck, stories, version)
 from core.models import Run
 
 CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
@@ -132,6 +132,11 @@ STATUSCHECK_ASK = {"ask-missing": "WARN", "ask-present": "OK", "ask-unreadable":
 # The worktrees folder's row (JSW-132): the folder a Stack tab run is told (STACK_WORKTREES_DIR), "" when none.
 STATUSCHECK_WORKTREES = {"worktrees-unset": ("WARN", ""), "worktrees-missing": ("WARN", ""),
                          "worktrees-present": ("INFO", "/lab/own-worktrees")}
+# The branch rows (JSW-148): base_branch and production_branch from stack.d/STACK.md, no branch_pair row. Each case's
+# two statuses, and the document the FAIL's detail is the reader's message for (None: no document).
+STATUSCHECK_BRANCHES = {"branches-read": (("INFO", "INFO"), "Branches: . base=development production=main\n"),
+                        "branches-missing": (("FAIL", "INFO"), None),
+                        "branches-same": (("FAIL", "INFO"), "Branches: . base=main production=main\n")}
 # user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
@@ -216,12 +221,16 @@ CONVERT = {"note": ("", []), "not-converted": ("", []),
            "converted": ("XX-9", ["https://github.com/acme/app/pull/31", "https://github.com/acme/server/pull/12"]),
            "converted-single": ("XX-10", ["https://github.com/acme/solo/pull/4"]),
            "near-miss-no-pr": ("", []), "near-miss-lower-key": ("", []), "near-miss-no-reason": ("", [])}
+# A repo's branches (JSW-148): each case's document read as written on its === line, or refused (reads=invalid).
+STACK_BRANCHES = {"usual": ("development", "main"), "other-names": ("trunk", "release/stable"),
+                  "spaced": ("develop", "master"), "none": None, "twice": None, "malformed": None, "base-only": None,
+                  "member-line": None, "same": None}
 EXPECTED = {
     "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
     "repos-next": set(NEXT), "repos-story": set(STORY),
     "jira-links": set(LINKS),
-    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES),
+    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "backlog", "relink"},
@@ -254,6 +263,7 @@ EXPECTED = {
     "assigner-report": {"report", "report-heading", "report-after-a-sentence", "near-miss-in-a-sentence",
                         "near-miss-question", "note"},
     "run-marks": {"handover", "job", "near-miss-in-a-sentence", "near-miss-lower-case"},
+    "stack-branches": set(STACK_BRANCHES),
 }
 
 
@@ -616,6 +626,32 @@ def test_statuscheck_worktrees_dir_row(name):
     assert setup_runs.worktrees_dir_from(report["rows"]) == folder
 
 
+@pytest.mark.parametrize("name", STATUSCHECK_BRANCHES)
+def test_statuscheck_branch_rows(name, tmp_path):
+    """The branch rows (JSW-148) sit in the checklist's GitHub section; no ``branch_pair``. A FAIL's detail is word for
+    word the app's own reader's message for the same document (``core.stack_branches``: one rule, one wording), and
+    its remedy names /stack:survey; production then reads unread."""
+    report = statuscheck.parse_output(cases("statuscheck")[name].stdout)
+    assert [r["name"] for r in report["rows"]] == ["base_branch", "production_branch"]
+    statuses, document = STATUSCHECK_BRANCHES[name]
+    assert tuple(r["status"] for r in report["rows"]) == statuses
+    assert all(statuscheck._section_of(r["name"]) == "github" for r in report["rows"])
+    base, production = report["rows"]
+    if document is not None:
+        (tmp_path / "stack.d").mkdir()
+        (tmp_path / "stack.d" / "STACK.md").write_text(document, encoding="utf-8")
+    if statuses[0] == "INFO":
+        found = stack_branches.branches_of(str(tmp_path))
+        assert (base["detail"], production["detail"]) == (f"{found.base} (stack.d/STACK.md)",
+                                                           f"{found.production} (stack.d/STACK.md)")
+        assert not base["remedy"]
+        return
+    with pytest.raises(stack_branches.BranchesError) as refused:
+        stack_branches.branches_of(str(tmp_path))
+    assert base["detail"] == str(refused.value)
+    assert "/stack:survey" in base["remedy"] and production["detail"] == "unread (see base_branch)"
+
+
 def _gh_from(*named: str):
     """A fake ``landing.gh``: each named case of contracts/gh.txt answers the call it is the answer to."""
     found = cases("gh")
@@ -783,6 +819,32 @@ def test_credential_profile_as_the_app_writes_it(tmp_path, monkeypatch):
     credential_profiles.create_profile({"name": "contract", **values}, by="test")
     text = credential_profiles.profile_path("contract").read_text()
     assert {k: jst_config.get_value(text, k) for k in values} == values
+
+
+@pytest.mark.parametrize("name", STACK_BRANCHES)
+def test_stack_branches(name, tmp_path):
+    """A repo's base and production branch (JSW-148): the document's ``Branches: .`` line, read as the case's ===
+    line says, or refused; the same through ``branches_of`` on a checkout holding the document."""
+    case = cases("stack-branches")[name]
+    want = None if case.attrs.get("reads") == "invalid" else (case.attrs["base"], case.attrs["production"])
+    assert want == STACK_BRANCHES[name]
+    (tmp_path / "stack.d").mkdir()
+    (tmp_path / "stack.d" / "STACK.md").write_text(case.text, encoding="utf-8")
+    if want is None:
+        with pytest.raises(stack_branches.BranchesError):
+            stack_branches.parse_branches(case.text, "stack.d/STACK.md")
+        with pytest.raises(stack_branches.BranchesError):
+            stack_branches.branches_of(str(tmp_path))
+    else:
+        assert tuple(stack_branches.parse_branches(case.text, "stack.d/STACK.md")) == want
+        assert tuple(stack_branches.branches_of(str(tmp_path))) == want
+
+
+def test_stack_branches_no_document_names_the_survey(tmp_path):
+    """No ``stack.d/STACK.md``: refused, naming /stack:survey, as the contract's header says (no fallback)."""
+    assert "/stack:survey" in " ".join(load("stack-branches")[0]["what"])
+    with pytest.raises(stack_branches.BranchesError, match="/stack:survey"):
+        stack_branches.branches_of(str(tmp_path))
 
 
 def test_env_template_has_every_key_the_app_reads():

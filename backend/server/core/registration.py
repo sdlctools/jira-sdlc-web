@@ -22,7 +22,7 @@ from pathlib import Path
 
 from django.db import transaction
 
-from . import instance_guard, jst_config
+from . import instance_guard, jst_config, stack_branches
 from .events import emit
 from .models import Project, StatusCheck
 from .safe_git import safe_git
@@ -182,6 +182,8 @@ def inspect_repo(raw_path) -> dict:
         "current_branch": current_branch(top),
         "submodules": submodules(top),
         "jst": jst,
+        # The base and production branch (JSW-148): its stack.d/STACK.md's, {base, production, error}.
+        "stack_branches": stack_branches.read(top),
         "registered": {"slug": existing.slug, "name": existing.name} if existing is not None else None,
         "suggested": {
             "slug": _free_slug(suggested_slug(os.path.basename(top))),
@@ -224,7 +226,7 @@ def register_project(data: dict, *, by: str) -> Project:
     top = values["repo_path"]
     # Its first statuscheck fetches in the checkout, and its .jst/ may be written (JSW-126).
     instance_guard.refuse("register a project", path="/projects")
-    config = jst_config.config_fields(jst_config.read_team_config(top))
+    config = {**jst_config.config_fields(jst_config.read_team_config(top)), **stack_branches.cache_fields(top)}
     if not config.get("jira_key"):
         config["jira_key"] = values["jira_key"]
     facts = {"remote": origin(top), "current_branch": current_branch(top)}

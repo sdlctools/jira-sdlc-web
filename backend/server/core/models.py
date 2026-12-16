@@ -23,9 +23,11 @@ from django.utils import timezone
 class Project(models.Model):
     """One repository managed with the jira-sdlc plugin.
 
-    Its config fields (``jira_key``, the branches, ``statuses``, ``members``) mirror the project's
+    Its config fields (``jira_key``, ``statuses``, ``members``) mirror the project's
     ``.jst/jira-sdlc-tools.env``: refreshed from that file on registration, after the app writes
-    it, and on every git sync (``core.jst_config.config_fields``).
+    it, and on every git sync (``core.jst_config.config_fields``). Its two branch fields are a display
+    copy of what its ``stack.d/STACK.md`` records (JSW-148, ``core.stack_branches.cache_fields``), refreshed
+    at the same moments, "" when it records none; nothing that acts reads them: it reads the document.
     """
 
     KINDS = [("single", "single repository"), ("submodules", "submodules (JST_MEMBERS)")]
@@ -41,6 +43,7 @@ class Project(models.Model):
     members = models.JSONField(default=list, blank=True, help_text="JST_MEMBERS: the member submodules' paths")
     # git
     remote = models.CharField(max_length=500, blank=True)
+    # A display copy of stack.d/STACK.md's branches (JSW-148): shown, never acted on.
     default_base_branch = models.CharField(max_length=200, blank=True)
     production_branch = models.CharField(max_length=200, blank=True)
     current_branch = models.CharField(max_length=200, blank=True)
@@ -511,8 +514,8 @@ class StatusCheck(models.Model):
 class SetupAction(models.Model):
     """A setup step the app does for a human who confirmed it (docs/architecture.md §8), run by Dagster.
 
-    - ``base_branch`` (jst-install 2b): create ``DEFAULT_BASE_BRANCH`` from ``PRODUCTION_BRANCH``
-      in the main checkout (never switching it) and push it to origin.
+    - ``base_branch`` (jst-install 2b): create the base branch from the production branch, both as the project's
+      ``stack.d/STACK.md`` records them (JSW-148), in the main checkout (never switching it) and push it to origin.
     - ``workflow_trial`` (jst-install 3d): one scratch issue on the board, walked through the four
       configured statuses, then deleted and the deletion verified.
 

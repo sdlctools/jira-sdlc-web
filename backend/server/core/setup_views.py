@@ -37,7 +37,7 @@ from django.views.decorators.debug import sensitive_variables
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from . import credential_profiles, instance_guard, jst_config, registration
+from . import credential_profiles, instance_guard, jst_config, registration, stack_branches
 from .actors import AUTH, actor_allows, actor_name, actor_of, agent_session_of, signed_in
 from .auth_views import object_body_response
 from .events import emit
@@ -97,13 +97,15 @@ def team_config_payload(project: Project) -> dict:
         "exists": values is not None,
         # A project without the file yet: the form starts from what the Project row knows.
         "values": values or {
-            "PROJECT_KEY": project.jira_key, "DEFAULT_BASE_BRANCH": project.default_base_branch,
-            "PRODUCTION_BRANCH": project.production_branch,
+            "PROJECT_KEY": project.jira_key,
             **{k: (project.statuses[i] if i < len(project.statuses) else "") for i, k in enumerate(jst_config.STATUS_KEYS)},
             "JST_MEMBERS": project.members,
             "JIRA_ACCOUNT_URL": project.jira_url, "JST_CREDENTIALS": "",
         },
         "submodules": [m["path"] for m in registration.submodules(project.repo_path)],
+        # The base and production branch, never this file's (JSW-148): stack.d/STACK.md's, read-only here,
+        # ``{base, production, error}`` ("" and the reader's reason, naming /stack:survey, when it records none).
+        "stack_branches": stack_branches.read(project.repo_path),
         "branches": registration.branches(project.repo_path),
         # As last fetched: whether origin has a branch, without a network call.
         "remote_branches": remote_branches(project.repo_path),
@@ -173,7 +175,8 @@ class ProjectSetupActions:
             made = jst_config.write_team_config(project.repo_path, values)
         except jst_config.ConfigError as exc:
             return _refused(exc)
-        fields = jst_config.config_fields(jst_config.read_team_config(project.repo_path))
+        fields = {**jst_config.config_fields(jst_config.read_team_config(project.repo_path)),
+                  **stack_branches.cache_fields(project.repo_path)}
         with transaction.atomic():
             for field, value in fields.items():
                 setattr(project, field, value)

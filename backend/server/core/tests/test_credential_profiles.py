@@ -231,7 +231,7 @@ def test_a_new_local_file_without_credentials_leaves_the_templates_placeholders_
 def test_the_team_form_keeps_the_optional_keys_it_was_not_sent_and_checks_them(staff, repo):
     p = Project.objects.create(slug="app", name="App", repo_path=str(repo))
     _git(repo, "branch", "development")
-    body = {"PROJECT_KEY": "APP", "DEFAULT_BASE_BRANCH": "development", "PRODUCTION_BRANCH": "main",
+    body = {"PROJECT_KEY": "APP",
             "STATUS_TODO": "To Do", "STATUS_IN_PROGRESS": "In Progress", "STATUS_IN_REVIEW": "In Review",
             "STATUS_DONE": "Done", "JST_MEMBERS": []}
     r = staff.put("/api/v1/projects/app/setup/team-config/", {**body, "JIRA_ACCOUNT_URL": "https://site.atlassian.net/",

@@ -23,8 +23,9 @@ type Props = {
 };
 
 /**
- * **The base branch** (jst-install 2b): the skills branch every issue from `DEFAULT_BASE_BRANCH`,
- * so it must exist here and on origin. Shown while the saved one is missing from either. Creating it
+ * **The base branch** (jst-install 2b): the skills branch every issue from the base branch the project's
+ * `stack.d/STACK.md` records (JSW-148; `base` and `production` are that document's, never the team file's), so it
+ * must exist here and on origin. Shown while it is missing from either. Creating it from the production branch
  * pushes a branch other people see, so it asks first; the main checkout stays on its branch.
  */
 export default function BaseBranchPanel({ slug, base, production, hasLocal, onOrigin, initial, staff, onCreated }: Props) {

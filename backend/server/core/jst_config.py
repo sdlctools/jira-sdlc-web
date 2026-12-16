@@ -2,8 +2,12 @@
 
 | file | holds | here |
 | -- | -- | -- |
-| ``jira-sdlc-tools.env`` | ``PROJECT_KEY``, the site (``JIRA_ACCOUNT_URL``), the two branches, the four ``STATUS_*``, ``JST_MEMBERS``, ``JST_CREDENTIALS`` (committed, secret-free) | read freely, written from the team-config form |
+| ``jira-sdlc-tools.env`` | ``PROJECT_KEY``, the site (``JIRA_ACCOUNT_URL``), the four ``STATUS_*``, ``JST_MEMBERS``, ``JST_CREDENTIALS`` (committed, secret-free) | read freely, written from the team-config form |
 | ``jira-sdlc-tools.local.env`` | ``WORKTREES_DIR``, maybe a ``JIRA_ACCOUNT_URL`` override, and the credential group — the three Jira role pairs and ``GITHUB_PAT_TOKEN`` — unless a credential profile supplies it (gitignored) | **write-only** (principle 5) |
+
+**The branches are not here** (JSW-148): a repo's base and production branch are its ``stack.d/STACK.md``'s
+(``core.stack_branches``), the keys that held them in this file before are retired, with no fallback, and the form
+neither asks for them nor writes them.
 
 **The credential group comes from one source** (the plugin's ``_jst_config.sh``, JSW-37): this file when it sets
 any of the seven keys (then all seven), else the profile ``JST_CREDENTIALS`` names (``core.credential_profiles``),
@@ -47,7 +51,7 @@ LOCAL_FILE = "jira-sdlc-tools.local.env"
 GITIGNORE_RULE = LOCAL_FILE
 
 STATUS_KEYS = ("STATUS_TODO", "STATUS_IN_PROGRESS", "STATUS_IN_REVIEW", "STATUS_DONE")
-REQUIRED_TEAM_KEYS = ("PROJECT_KEY", "DEFAULT_BASE_BRANCH", "PRODUCTION_BRANCH", *STATUS_KEYS)
+REQUIRED_TEAM_KEYS = ("PROJECT_KEY", *STATUS_KEYS)
 # Optional: a form that leaves one out keeps the file's line; an empty value removes it.
 OPTIONAL_TEAM_KEYS = ("JIRA_ACCOUNT_URL", "JST_CREDENTIALS")
 TEAM_KEYS = (*REQUIRED_TEAM_KEYS, *OPTIONAL_TEAM_KEYS, "JST_MEMBERS")
@@ -223,17 +227,10 @@ def config_fields(values: dict | None) -> dict:
     return {
         **site,
         "jira_key": values["PROJECT_KEY"],
-        "default_base_branch": values["DEFAULT_BASE_BRANCH"],
-        "production_branch": values["PRODUCTION_BRANCH"],
         "statuses": statuses,
         "members": values["JST_MEMBERS"],
         "kind": "submodules" if values["JST_MEMBERS"] else "single",
     }
-
-
-def _branch_problem(repo: str, name: str) -> str | None:
-    result = safe_git(repo, "check-ref-format", "--branch", name)
-    return None if result.returncode == 0 else "not a valid branch name"
 
 
 def checked_team_config(repo: str, data, submodule_paths: list[str]) -> dict:
@@ -266,11 +263,6 @@ def checked_team_config(repo: str, data, submodule_paths: list[str]) -> dict:
     key = out.get("PROJECT_KEY")
     if key and not PROJECT_KEY_RE.match(key):
         errors["PROJECT_KEY"] = "a Jira project key: capital letters and digits, starting with a letter (2-10)"
-    for name in ("DEFAULT_BASE_BRANCH", "PRODUCTION_BRANCH"):
-        if out.get(name) and (problem := _branch_problem(repo, out[name])):
-            errors[name] = problem
-    if out.get("DEFAULT_BASE_BRANCH") and out.get("DEFAULT_BASE_BRANCH") == out.get("PRODUCTION_BRANCH"):
-        errors["PRODUCTION_BRANCH"] = "must differ from the base branch: Gitflow needs two long-lived branches"
     members = data.get("JST_MEMBERS", [])
     if isinstance(members, str):
         members = members.split()
