@@ -24,7 +24,7 @@ Members: none
 
 | Repo | Base | Production | Why |
 | -- | -- | -- | -- |
-| this repo (`.`) | `development` | `main` | features merge into `development`; `main` is released. The workspace's `stack.d/STACK.md` records the same for this member: its Release all reads that one, this repo's own release workflows this one |
+| this repo (`.`) | `development` | `main` | features merge into `development`; `main` is released. This line is the one record of them: this repo's release workflows read it, and so does the workspace's Release all, at the commit the workspace pins |
 
 Hotfixes: `hotfix/<name>` is cut from the production branch and its pull request goes into it; the merge is a patch
 release (`release.yml` tags it), merged back into the base.

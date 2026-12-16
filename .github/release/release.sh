@@ -6,10 +6,11 @@
 # instead of on a real release run.
 # Docs: https://sdlctools.github.io/plugins/docs/step-by-step-installation/create-a-release-cycle
 #
-#   release.sh branches [<repo>]                base=<branch> and production=<branch>, one per line: <repo>'s (default
-#                                               `.`, this repo; a member's path) `Branches:` line of stack.d/STACK.md at
-#                                               the checked-out ref (JSW-147: /stack:survey or /stack:release writes it).
-#                                               No document, no line, or a malformed one: refused, saying what to write
+#   release.sh branches [<path>]                base=<branch> and production=<branch>, one per line: the `Branches: .`
+#                                               line of <path>/stack.d/STACK.md (default `.`, this repo at the
+#                                               checked-out ref; a member's checked-out folder). Each repo's own document
+#                                               records its own branches, and only them (JSW-147). No document, no line,
+#                                               or a malformed one: refused, saying what to write
 #   release.sh latest-tag [<remote>]            the latest plain vX.Y.Z tag on <remote> (default origin), or nothing
 #   release.sh next-version <prev tag> <bump>   X.Y.Z: <prev> (vX.Y.Z, or '' for none: 0.1.0) + patch|minor|major
 #   release.sh parse-branch <head ref> [<prev>] next=vX.Y.Z and level=initial|major|minor|patch, one per line:
@@ -31,9 +32,9 @@
 #                                               a member whose pin is in its latest release is skipped; otherwise it is
 #                                               cut here, as its own cut-release.yml would cut it (its latest tag plus
 #                                               the bump, release/X.Y.Z pushed from its base, a PR into production with
-#                                               cut-body's text; an open one is taken as it is; its branches are this
-#                                               document's `Branches: <path>` line, which its own stack.d/STACK.md at its
-#                                               base must agree with, or it is refused), the PR marked ready and
+#                                               cut-body's text; an open one is taken as it is; its branches are its own
+#                                               stack.d/STACK.md's, read at the commit this one pins, before any member
+#                                               is cut: a member with none there is refused), the PR marked ready and
 #                                               merged with GH_TOKEN, which starts the member's own release.yml, and
 #                                               its tag vX.Y.Z awaited, which must contain the pin. Prints `<path>
 #                                               skipped|released <tag>` per member; the first failure stops it, exit 1,
@@ -63,40 +64,67 @@ die() { echo "release.sh: $*" >&2; exit 1; }
 # usage: the header's verbs and its Environment lines, up to the first line that isn't a comment
 usage() { awk 'NR >= 9 && !/^#/ { exit } NR >= 9' "$0" >&2; exit 2; }
 
-# --- the branches (JSW-147): stack.d/STACK.md's `Branches: <repo> base=<b> production=<p>` lines --------------------
+# --- the branches (JSW-147): stack.d/STACK.md's `Branches: . base=<b> production=<p>` line -------------------------
+# One record per repo: each repo's own document records its own branches, and only them. A workspace reads a member's
+# from the member's own document: locally its checked-out folder (`branches <path>`), in Release all at the commit it
+# pins (member_branches).
 
-# branches_in <repo> <document text> <where>: BR_BASE and BR_PROD, <repo>'s line of the text (`.`: the document's own
-# repo; a member's path in a workspace's). The line missing, repeated or malformed: return 1, BR_ERR naming <where> and
-# what to write.
+# branches_in <document text> <where>: BR_BASE and BR_PROD, the text's `Branches: .` line. The line missing, repeated or
+# malformed: return 1, BR_ERR naming <where> and what to write.
 branches_in() {
-  local repo=$1 where=$3 lines n line r
-  r=$(if [ "$repo" = . ]; then echo "this repo"; else echo "$repo"; fi)
+  local where=$2 lines n line
   BR_BASE="" BR_PROD="" BR_ERR=""
-  lines=$(printf '%s\n' "$2" | awk -v r="$repo" '$1 == "Branches:" && $2 == r')
+  lines=$(printf '%s\n' "$1" | awk '$1 == "Branches:" && $2 == "."')
   n=$(printf '%s' "$lines" | grep -c . || true)
   if [ "$n" = 0 ]; then
-    BR_ERR="$where records no branches for $r: its Branches section needs the line \`Branches: $repo base=<branch> production=<branch>\` (/stack:survey or /stack:release writes it)"
+    BR_ERR="$where records no branches: its Branches section needs the line \`Branches: . base=<branch> production=<branch>\` (/stack:survey or /stack:release writes it)"
     return 1
   fi
-  [ "$n" = 1 ] || { BR_ERR="$where records ${r}'s branches $n times: keep one \`Branches: $repo …\` line"; return 1; }
+  [ "$n" = 1 ] || { BR_ERR="$where records its branches $n times: keep one \`Branches: . …\` line"; return 1; }
   line=$(printf '%s\n' "$lines" | sed 's/[[:space:]]*$//')
-  if ! [[ $line =~ ^Branches:[[:space:]]+[^[:space:]]+[[:space:]]+base=([^[:space:]]+)[[:space:]]+production=([^[:space:]]+)$ ]]; then
-    BR_ERR="$where: '$line' isn't \`Branches: $repo base=<branch> production=<branch>\`"; return 1
+  if ! [[ $line =~ ^Branches:[[:space:]]+\.[[:space:]]+base=([^[:space:]]+)[[:space:]]+production=([^[:space:]]+)$ ]]; then
+    BR_ERR="$where: '$line' isn't \`Branches: . base=<branch> production=<branch>\`"; return 1
   fi
   BR_BASE=${BASH_REMATCH[1]} BR_PROD=${BASH_REMATCH[2]}
-  git check-ref-format --branch "$BR_BASE" >/dev/null 2>&1 || { BR_ERR="$where: '$BR_BASE' (${r}'s base) isn't a branch name"; return 1; }
-  git check-ref-format --branch "$BR_PROD" >/dev/null 2>&1 || { BR_ERR="$where: '$BR_PROD' (${r}'s production) isn't a branch name"; return 1; }
-  [ "$BR_BASE" != "$BR_PROD" ] || { BR_ERR="$where: ${r}'s base and production are both '$BR_BASE': they are two branches"; return 1; }
+  git check-ref-format --branch "$BR_BASE" >/dev/null 2>&1 || { BR_ERR="$where: '$BR_BASE' (the base) isn't a branch name"; return 1; }
+  git check-ref-format --branch "$BR_PROD" >/dev/null 2>&1 || { BR_ERR="$where: '$BR_PROD' (production) isn't a branch name"; return 1; }
+  [ "$BR_BASE" != "$BR_PROD" ] || { BR_ERR="$where: the base and production are both '$BR_BASE': they are two branches"; return 1; }
 }
 
-# branches_of <repo>: BR_BASE and BR_PROD from stack.d/STACK.md at the checked-out ref, or dies saying what to write
+# branches_of [<dir>]: BR_BASE and BR_PROD from <dir>/stack.d/STACK.md (default `.`, the checked-out ref; a member's
+# path, its checked-out folder), or dies saying what to write
 branches_of() {
-  [ -f "$DOC" ] || die "no $DOC here: it records the base and production branch (its Branches section, \`Branches: $1 base=<branch> production=<branch>\`); /stack:survey writes it, /stack:release checks it"
-  branches_in "$1" "$(cat "$DOC")" "$DOC" || die "$BR_ERR"
+  local doc=$DOC
+  [ "${1:-.}" = . ] || doc="${1%/}/$DOC"
+  [ -f "$doc" ] || die "no $doc: it records the base and production branch (its Branches section, \`Branches: . base=<branch> production=<branch>\`); /stack:survey writes it, /stack:release checks it"
+  branches_in "$(cat "$doc")" "$doc" || die "$BR_ERR"
 }
 
 # this_repo: BASE and PROD, this repo's branches
 this_repo() { branches_of .; BASE=$BR_BASE PROD=$BR_PROD; }
+
+# member_branches <name> <path> <pin>: BR_BASE and BR_PROD, the member's own stack.d/STACK.md at the commit this one pins
+# (fetched by its sha from the member's remote: the pin is all there is to fetch). Dies naming the member when the
+# commit can't be fetched, when it has submodules of its own (its cut would pin them: only its own Cut release does), or
+# when its document records no branches there.
+member_branches() {
+  local name=$1 path=$2 pin=$3 url scratch text
+  url=$(member_url "$name")
+  scratch=$(mktemp -d)
+  git init -q --bare "$scratch"
+  mgit -C "$scratch" fetch -q --depth 1 --no-tags "$(murl "$url")" "$pin" 2>/dev/null \
+    || mgit -C "$scratch" fetch -q --no-tags "$(murl "$url")" "$pin" 2>/dev/null \
+    || { rm -rf "$scratch"; die "$path: can't fetch the commit it is pinned at (${pin:0:12}) from $url"; }
+  if [ -n "$(git -C "$scratch" ls-tree "$pin" -- .gitmodules)" ]; then
+    rm -rf "$scratch"; die "$path: it has submodules of its own: release it with its own Cut release"
+  fi
+  if ! text=$(git -C "$scratch" show "$pin:$DOC" 2>/dev/null); then
+    rm -rf "$scratch"
+    die "$path: no $DOC at the commit it is pinned at (${pin:0:12}): its own document records its branches (\`Branches: . base=<branch> production=<branch>\`), which Release all and its release.yml read: run /stack:release, or write it, in $path"
+  fi
+  rm -rf "$scratch"
+  branches_in "$text" "$path's $DOC at ${pin:0:12}" || die "$BR_ERR"
+}
 
 # plain_latest: ls-remote lines on stdin → the highest plain vX.Y.Z tag name (prereleases such as vX.Y.Z-lab.N excluded)
 plain_latest() { sed -E 's#^.*refs/tags/##; s#\^\{\}$##' | grep -E "$SEMVER" | sort -u | sort -V | tail -1 || true; }
@@ -313,30 +341,20 @@ wait_for() {
   done
 }
 
-# cut_member <name> <path> <url> <slug> <next> <base> <production>: release/<next> on the member's origin, from its base
-# (pushed with RELEASE_MEMBERS_TOKEN when its URL is GitHub's), as its own cut-release.yml cuts it. Its own
-# stack.d/STACK.md at that base must record the same branches as this document (its release.yml reads its own on the
-# merge). A member with submodules of its own is refused: its cut would pin them, which only its own Cut release does.
+# cut_member <name> <path> <url> <slug> <next> <base>: release/<next> on the member's origin, from its base (pushed with
+# RELEASE_MEMBERS_TOKEN when its URL is GitHub's), as its own cut-release.yml cuts it. A member with submodules of its
+# own is refused: its cut would pin them, which only its own Cut release does.
 cut_member() {
-  local name=$1 path=$2 url=$3 slug=$4 next=$5 base=$6 prod=$7 scratch tip own
+  local name=$1 path=$2 url=$3 slug=$4 next=$5 base=$6 scratch tip
   scratch=$(mktemp -d)
   git init -q --bare "$scratch"
-  # The tip alone (its tree's files read below): the push needs no history, the member's origin has it.
+  # The tip alone: the push needs no history, the member's origin has it.
   mgit -C "$scratch" fetch -q --depth 1 --no-tags "$(murl "$url")" "+refs/heads/$base:refs/heads/$base" 2>/dev/null \
     || mgit -C "$scratch" fetch -q --no-tags "$(murl "$url")" "+refs/heads/$base:refs/heads/$base" \
-    || { rm -rf "$scratch"; die "$path: can't fetch $base from $slug (its base, as $DOC records it)"; }
+    || { rm -rf "$scratch"; die "$path: can't fetch $base from $slug (its base, as its own $DOC records it)"; }
   tip=$(git -C "$scratch" rev-parse "refs/heads/$base")
   if [ -n "$(git -C "$scratch" ls-tree "$tip" -- .gitmodules)" ]; then
     rm -rf "$scratch"; die "$path: it has submodules of its own: release it with its own Cut release"
-  fi
-  if ! own=$(git -C "$scratch" show "$tip:$DOC" 2>/dev/null); then
-    rm -rf "$scratch"
-    die "$path: no $DOC at its $base: its release.yml reads its branches there (\`Branches: . base=$base production=$prod\`): run /stack:release, or write it, in $path"
-  fi
-  if ! branches_in . "$own" "$path's $DOC at its $base"; then rm -rf "$scratch"; die "$BR_ERR"; fi
-  if [ "$BR_BASE $BR_PROD" != "$base $prod" ]; then
-    rm -rf "$scratch"
-    die "$path: this repo's $DOC records its base=$base production=$prod, its own (at its $base) base=$BR_BASE production=$BR_PROD: make them agree"
   fi
   mgit -C "$scratch" push -q "$(murl "$url")" "$tip:refs/heads/release/$next" 2>/dev/null \
     || { rm -rf "$scratch"; die "$path: can't push release/$next to $slug (the token needs Contents: write there)"; }
@@ -345,11 +363,12 @@ cut_member() {
 
 release_members() {
   # BASE and PROD local: each member's own, which cut_body reads
-  local bump=$1 want name path pin url slug next branch since pr found body BASE PROD; shift
+  local bump=$1 want name path pin url slug next branch since pr found body BASE PROD i n=0; shift
+  local -a M_NAME M_PATH M_PIN M_STATE M_TAG M_BASE M_PROD
   case $bump in patch|minor|major) ;; *) die "the bump is patch, minor or major (got '$bump')" ;; esac
   WAIT_S=${RELEASE_WAIT_S:-1800} POLL_S=${RELEASE_POLL_S:-15}
-  # Every member's branches first: a record missing one stops it before anything is done.
-  for want in "$@"; do branches_of "$want"; done
+  # Read first, touch nothing: each member's state, and each unreleased one's branches from its own document at its
+  # pin. A member that isn't one, or whose document records no branches, stops it before any member is cut.
   for want in "$@"; do
     found=""
     while read -r name path; do [ "$path" = "$want" ] && { found=$name; break; }; done < <(members)
@@ -358,16 +377,22 @@ release_members() {
     pin=$(gitlink "$path")
     [ -n "$pin" ] || die "$path: this commit pins no commit there"
     member_state "$name" "$path" "$pin"
-    if [ "$STATE" = released ]; then echo "$path skipped $TAG"; continue; fi
+    BR_BASE="" BR_PROD=""
+    [ "$STATE" = released ] || member_branches "$name" "$path" "$pin"
+    M_NAME[n]=$name M_PATH[n]=$path M_PIN[n]=$pin M_STATE[n]=$STATE M_TAG[n]=$TAG M_BASE[n]=$BR_BASE M_PROD[n]=$BR_PROD
+    n=$((n + 1))
+  done
+  for ((i = 0; i < n; i++)); do
+    name=${M_NAME[i]} path=${M_PATH[i]} pin=${M_PIN[i]} TAG=${M_TAG[i]} BASE=${M_BASE[i]} PROD=${M_PROD[i]}
+    if [ "${M_STATE[i]}" = released ]; then echo "$path skipped $TAG"; continue; fi
     [ -n "${GH_TOKEN:-}" ] || die "$path: its pin (${pin:0:12}) isn't in a release, and releasing it needs a token that may push to it and merge its PR (the RELEASE_MEMBERS_TOKEN secret)"
     url=$(member_url "$name"); slug=$(slug_of "$url")
-    branches_of "$path"; BASE=$BR_BASE PROD=$BR_PROD
     next=$(next_version "$TAG" "$bump"); branch="release/$next"
     # Its cut, here: one already open (a rerun after a stop) is taken as it is; else its branch and its PR.
     pr=$(gh pr list -R "$slug" --head "$branch" --base "$PROD" --state open --json number --jq '.[0].number // empty') \
       || die "$path: can't read $slug's pull requests"
     if [ -z "$pr" ]; then
-      cut_member "$name" "$path" "$url" "$slug" "$next" "$BASE" "$PROD"
+      cut_member "$name" "$path" "$url" "$slug" "$next" "$BASE"
       body=$(mktemp)
       cut_body "$next" "$branch" yes > "$body"
       pr=$(gh pr create -R "$slug" --base "$PROD" --head "$branch" --draft --title "Release v$next" --body-file "$body") \
