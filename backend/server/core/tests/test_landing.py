@@ -438,6 +438,38 @@ def test_a_members_tip_needs_its_own_branch_record_never_the_roots(project, gh, 
 
 
 @pytest.mark.django_db
+def test_a_hotfix_lands_into_production_each_repos_tip_read_on_its_own_production(project, gh, settings):  # noqa: F811
+    """JSW-149: a hotfix with members. Each member's PR merged into its own production (lib's main, web's live: each
+    repo's own stack.d/STACK.md), the lander's commit on the workspace's hotfix branch, and its landing PR into the
+    workspace's main merged last, once its CI passed. The app keeps no hotfix rule of its own: the bases are the
+    machine's (repos.sh next's rows), each tip is read on them, and a worktree based on development isn't behind them."""
+    from core.models import MachineAnswer
+
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 30, 1
+    one = _row(project, "DEM-1")
+    MachineAnswer.objects.create(project=project, issue_key="DEM-1", kind="single", state="approved", answer={
+        "key": "DEM-1", "kind": "single", "branch": "hotfix/DEM-1-prod-fix", "base": "main", "state": "approved",
+        "repos": [{"repo": ".", "slug": "o/app", "pr": "11", "state": "OPEN", "base": "main"},
+                  {"repo": "lib", "slug": "o/lib", "pr": "7", "state": "OPEN", "base": "main"},
+                  {"repo": "web", "slug": "o/web", "pr": "9", "state": "OPEN", "base": "live"}]})
+    _prs(gh, "DEM-1", _pr(".", 11))
+    (gh / "tip").write_text("a" * 40)
+    _answers(gh, "DEM-1",
+             (1, f"entry=1 user\nkey=DEM-1\nmerged=lib o/lib#7 {'c' * 12}\nmerged=web o/web#9 {'d' * 12}\n"
+                 "landed=eeeeeeeeeeee\nci=pending o/app#11 eeeeeeeeeeee\nerror=the landing PR's CI is running\n"),
+             (0, f"entry=2 user\nkey=DEM-1\nmerged=. o/app#11 {'f' * 12}\nlanded=-\nnotice=DEM-1 ready-for-done\n"
+                 "state=merged\n"))
+    landing = _land(one)
+    assert landing.status == "done", landing.error
+    assert landing.merged == ["o/lib#7", "o/web#9", "o/app#11"]
+    assert [s["step"] for s in landing.steps][:5] == ["merge", "merge", "land", "ci", "merge"]
+    assert sorted((t["repo"], t["base"]) for t in landing.tips) == [(".", "main"), ("lib", "main"), ("web", "live")]
+    reads = sorted(line.split()[1] for line in (gh / "log").read_text().splitlines() if "/branches/" in line)
+    assert reads == ["repos/o/app/branches/main", "repos/o/lib/branches/main", "repos/o/web/branches/live"]
+    assert not landings.same_base("main", "development") and not landings.same_base("live", "development")
+
+
+@pytest.mark.django_db
 def test_a_story_lands_with_land_and_a_lands_qa_stop_is_said(project, gh):  # noqa: F811
     from core.models import MachineAnswer
 
