@@ -20,6 +20,17 @@ that run skill runs, setup actions and instance ops) and a React/Vite frontend t
 
 Members: none
 
+## Branches
+
+| Repo | Base | Production | Why |
+| -- | -- | -- | -- |
+| this repo (`.`) | `development` | `main` | features merge into `development`; `main` is released. The workspace's `stack.d/STACK.md` records the same for this member: its Release all reads that one, this repo's own release workflows this one |
+
+Hotfixes: `hotfix/<name>` is cut from the production branch and its pull request goes into it; the merge is a patch
+release (`release.yml` tags it), merged back into the base.
+
+Branches: . base=development production=main
+
 ## Components
 
 | Component | What it does | Runs as | Listens on (main) | Ready when |
@@ -123,3 +134,4 @@ none
   checks them; the main checkout refuses an instance (stop and teardown of an orphan's N excepted).
 - 2026-12-14 JSW-136: *Instances and ports*, the stack plugin's defaults: ranges 2-31, 4 ports per instance, a block
   of 128.
+- 2026-12-16 JSW-147: *Branches*, the branch model the release workflows (`.github/release/release.sh branches`) read.
