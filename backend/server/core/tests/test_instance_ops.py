@@ -1,4 +1,4 @@
-"""Slice 5b (JSW-7): start, stop and teardown, with a contract-shaped ./stack (stack contract 3, JSW-133: its own
+"""Slice 5b (JSW-7): start, stop and teardown, with a contract-shaped ./stack (stack contract 4, JSW-133: its own
 numbers, core.tests.stack_fake's prelude)."""
 
 import os
@@ -102,7 +102,7 @@ def test_start_stop_teardown(project, home):  # noqa: F811
     assert down.status == "done", down.error
     assert (one.state, one.n, one.home) == ("absent", None, "")  # freed: no instance until the next start
     assert sorted(os.listdir(instance_home)) == ["logs"] and len(os.listdir(f"{instance_home}/logs")) == 3
-    assert owner(home, n) == ""  # the teardown freed N (stack contract 3: no release verb)
+    assert owner(home, n) == ""  # the teardown freed N (stack contract 4: no release verb)
     again = _do(one, "start")  # takes one again: the lowest free N, this one once more
     assert (again.status, one.n, one.state) == ("done", n, "running")
     kinds = list(Event.objects.filter(type__startswith="instance_op.").values_list("type", flat=True))
@@ -394,7 +394,7 @@ def test_an_instance_under_an_older_stack_is_stopped_from_the_app_and_never_wipe
     one.refresh_from_db()
     assert (one.n, one.state, one.owner) == (n, "running", os.path.realpath(wt))
     assert refusal(one, "wipe") == "stop it first: a wipe tears the instance down"
-    assert refusal(one, "start").startswith("this worktree's ./stack isn't under the stack contract 3")
+    assert refusal(one, "start").startswith("this worktree's ./stack isn't under the stack contract 4")
     stop = _do(one, "stop")
     assert (stop.status, one.n, one.state) == ("done", n, "stopped"), stop.error
     wipe = _do(one, "wipe")

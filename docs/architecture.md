@@ -58,8 +58,7 @@ pipelines.
 7. **One actor model** (JSW-41). A write's caller is a staff session or an
    agent session's bearer token (`core/agents.py`: a start code from Settings →
    Agents, single use and ten minutes, traded at `POST agent/exchange/`; only
-   sha256s kept). Every write asks `core.actors.actor_allows(request, scope,
-   issue)`: staff may do everything, and is never refused; an agent only its scopes
+   sha256s kept). Every write asks `core.actors.actor_allows(request, scope, issue)`: staff may do everything, and is never refused; an agent only its scopes
    (`read`, `run`, `answer` on an issue run's question cards, `sync`,
    `command`, `plan` for the lead conversation, which an assigner's
    question cards need too, `merge`), a manager only on its lane's issues
@@ -96,7 +95,7 @@ pipelines.
 here. Each copied file starts with `# copied from controlfreak@<sha>: <path>`.
 
 | Area | What |
-|---|---|
+| -- | -- |
 | Stack | `./stack` + `stack.d/` (stack contract v1), `ops/docker-compose.yml`, the settings split (`settings.py` / `settings_local.py` / `settings_pytest.py`), `.env.local` handling |
 | Backend | DRF + drf-spectacular, Django session auth (and the app's own agent tokens, JSW-41), the `Event` outbox (`emit()` with the advisory lock) and long-poll `events/?after=&wait=` (since JSW-42 a documented contract, [events.md](events.md), woken by `LISTEN`/`NOTIFY` and streamed as server-sent events) |
 | Execution | the `run_turn` op's `claude -p --output-format stream-json --verbose` argv and `--resume`, the growing-stream reader (`pipeline/limits.py`), the `instance_op` job (allow-listed env, scrubbed logs, URLs from the last line), the sweeps, later `permit_mcp.py` |
@@ -129,7 +128,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 ## 5. Entities (first cut)
 
 | Entity | Key fields | Notes |
-|---|---|---|
+| -- | -- | -- |
 | `Project` | `slug`, `name`, `repo_path`, `jira_key`, `default_base_branch`, `production_branch`, `kind` (`single` / `submodules`), `members`, `color` | one jira-sdlc managed repo; config values come from its `.jst/jira-sdlc-tools.env`; the two branch fields are only a display copy of its `stack.d/STACK.md`'s `Branches: .` line (JSW-148: nothing that acts reads them, it reads the document, `core/stack_branches.py`) |
 | `StatusCheck` | `project`, `status` (`queued` → `running` → `done` / `failed`), `results` (per role: exit code, rows, remedies), `plugin_sha` | one run of statuscheck for the three roles: the Setup tab's checklist (§8) |
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
@@ -172,8 +171,7 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   with `mode=playground-to-issue` in the playground's worktree, holding it as an issue's runs do; its marker moves the
   playground's row to the issue it made (§7).
 - **A handover run** (JSW-56): the Lead view's "Make the handover" for a lead
-  with no brief queues a `handover` run, `claude -p --resume <its
-  conversation> --fork-session` with `/jira-sdlc:handover mode=late`, where that
+  with no brief queues a `handover` run, `claude -p --resume <its conversation> --fork-session` with `/jira-sdlc:handover mode=late`, where that
   conversation ran: read-only tools, no checkout held. Its final message is
   stored as the lead's brief (`LeadHandover`, `late`), unless it is over the
   brief's budget (JSW-59: not stored, never clipped; outcome `brief_too_long`); the old conversation
@@ -333,7 +331,7 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   `entries.confirm`) that the entry is that command's, for this issue, unused (the confirm uses it), and its landing
   still running (a merge by policy: the setting still allows it); a call carrying a session's or a run's token, or a
   Claude Code conversation, is refused, so an
-agent can't confirm one (D16: every merge traces to the user's decision in the app). Then merge reads the issue in
+  agent can't confirm one (D16: every merge traces to the user's decision in the app). Then merge reads the issue in
   full, merges only what a `jsw/review` success covers (each PR pinned to its head), the member PRs first, the lander,
   the landing PR last, under the landing lock (a story's QA hold refuses it, naming the story: item 250), and runs
   `advance` once the set has merged (ready for Done, a hold released and the next features cut at once). The app keeps
@@ -430,8 +428,7 @@ agent can't confirm one (D16: every merge traces to the user's decision in the a
 - **The three-way merge screen** (JSW-34, `core/merge_screen.py`, `/projects/<slug>/instances/<id>/merge`):
   "Resolve it myself" on the card. **Start the merge** merges the base in the issue's worktree the executor's way,
   only in the repos whose conflict rows name a base conflict: `repos.sh sync` for members (it commits the clean ones
-  and stops at the first conflict, in that member's own git directory), `git merge --no-ff --no-commit
-  origin/<base>` in the root. It is a `Resolution` (`by=hand`, its `screen` set) that stays `resolving` while the user
+  and stops at the first conflict, in that member's own git directory), `git merge --no-ff --no-commit origin/<base>` in the root. It is a `Resolution` (`by=hand`, its `screen` set) that stays `resolving` while the user
   works, and holds the worktree: no worktree run (`setup_runs.queue_run`), agent resolution, landing, Merge
   (`landing.paused` says who is resolving it) or wipe starts meanwhile, and `advance` never takes it for a lost run.
   Per conflicted file the screen shows git's stages (`:1:` base, `:2:` ours, `:3:` theirs, from `git ls-files -u` and
@@ -541,20 +538,21 @@ Work for the system itself (an architecture review, an investigation, an audit) 
 the work; every one an app run, with its row, heartbeats, liveness, cards, activity and cost.
 
 - **Steps, not lifecycles.** The `Job` row is the job's state; each action on it is a run: the manager's **plan** step
-  (`kind` `manager`, `job_node` `plan`) proposes the plan (`jsw job plan --propose`: nodes `{id, title, size, brief,
-  role}`); the user shapes it on the **plan card** (merge, drop, add, a node's seat; nothing runs before **Run**, which
+  (`kind` `manager`, `job_node` `plan`) proposes the plan (`jsw job plan --propose`: nodes `{id, title, size, brief, role}`); the user shapes it on the **plan card** (merge, drop, add, a node's seat; nothing runs before **Run**, which
   records the plan as run and the edits that made it; or **Revise with a note**, the plan step again); the **start**
   step starts each node's agent (`jsw job agent start`, never sub-agents of its own); the **agents** (`kind` `agent`,
   `job_node` the node) do their node's work; once every one ended, the **report** step verifies and hands the report
   (`jsw job report JOB -`, its text on stdin, kept under the app's data root, JSW-101; a terminal job's conversation
   may hand a file in the notes folder instead). The skill learns the job's state from `jsw job show`, never from
   markers the app parses.
+
 - **Who drives**, chosen at the start: `fresh` (a fresh manager run per step, each started with the skill's
   invocation, or a prompt job's instruction: slice 2), `continue` (one manager conversation, the first step's session, resumed step by step), or `terminal`
   (the user's own conversation, the lead since starting a job is `plan`, runs the skill and drives the same job
   through its jsw session; the app runs the agents and keeps the record; the plan it proposed is run or revised by
   the user on the plan card, never from that conversation, whatever session it holds and after a Take over too, JSW-100; **Take over**, once that conversation has gone quiet, resumes its session headless, where it
   ran, as `continue`).
+
 - **The step mover** (`jobs.advance`): reads the row and its runs and queues what is due, under the job's row lock;
   called when a job's run ends (`setup_runs` → `jobs.run_ended`), on each write, and on the liveness sweep's minute
   (`core.liveness.sweep`), so a job moves on after a restart. **Resumable by itself**: a node's run stopped on the
@@ -566,6 +564,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   cancelled run, a plan step with no plan, a node left without an agent, a report step with no report) **stop** the
   job (`job.stopped`, which wakes whoever drives: `jsw job wait`, the job page), and **Retry** queues that step or
   node again. A single run's resume after the limit (item 23) can reuse `_resume`.
+
 - **Where the runs work** (JSW-101, review 02's D1; R-4, R-11, R-17). A job's **environment** is chosen at its start
   (the kind's default, `JobKind.environment`; New job and `jsw job start --environment` override it):
 
@@ -596,8 +595,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   EnterWorktree): the **manager**, in every environment, `Read`, `Grep`, `Glob`, `jsw` and AskUserQuestion, fixed: no
   rule a human set reaches it, and any other call is refused by the app on the server without a card
   (`jobs.tool_refusal`, recorded `denied` by `environment`). `jsw` is allowed by the app's own rule
-  (`tool_rules.is_jsw_call`, an allow-list): the plugin's `jsw.sh` by its absolute path, the manager's verbs only (`job
-  show|plan|agent|report|wait`, `run show`, `backlog add`), plain words and quoted strings, no option before the verb,
+  (`tool_rules.is_jsw_call`, an allow-list): the plugin's `jsw.sh` by its absolute path, the manager's verbs only (`job show|plan|agent|report|wait`, `run show`, `backlog add`), plain words and quoted strings, no option before the verb,
   no `--url` (and `jsw.sh` itself sends `JSW_TOKEN` to `JSW_URL` only), and every file operand `-` (`--propose`,
   `--edits`, `--brief-file`, `--what-file`, `--why-file`, `job report`'s FILE: a path would carry any file the run can
   read, past Read's deny rules, into the app). It hands the plan, a brief and the report on
@@ -616,10 +614,12 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   holds none either: it reads a forked conversation (R-17). Profiles: the job's team (else the station's default), the
   **manager seat** for the manager (a team's fifth role; built-in opus/high; a kind may name another seat), each agent
   its node's role's seat.
+
 - **The run token.** A manager run gets `JSW_TOKEN` (with `JSW_URL`, `JSW_JOB`, `JSW_PROJECT`): its hash on the run,
   good only while it runs, only from its own session (`X-Jsw-Conversation`, which a headless run sets from its
   `--session-id`), and only for its own job's verb of its step (`core.jobs.refusal`); every scope in `core.actors`
   refuses it.
+
 - **The job page** (`/projects/<slug>/jobs/<id>`, the project's **Jobs** tab lists them): the state and what waits on
   whom (the plan card; a stop and Retry; a pause; a terminal job's Take over), the plan as proposed and as run with
   each node's state, cost and time, the **conversation grid** and the report. The grid is a block
@@ -662,8 +662,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
 
 A request the assigner plans as a story (the plugin's JSW-72: a Jira Story whose features are its sub-tasks, ordered
 by "depends on", Jira's Blocks links) gets a page, `/stories/<KEY>`, linked from the request and from the story's issue
-view. **What a story is, and everything about its process, is the plugin's story machine's** (JSW-92): `repos.sh next
-<KEY>` reads every kind of issue (single, feature, story: its `kind`, a feature's `story`, the state, the next action
+view. **What a story is, and everything about its process, is the plugin's story machine's** (JSW-92): `repos.sh next <KEY>` reads every kind of issue (single, feature, story: its `kind`, a feature's `story`, the state, the next action
 and who takes it), kept per issue on a `MachineAnswer` row (`core/machine.py`); `repos.sh story <KEY>` reads a story
 with its features, what it waits for and its open findings, kept on the `Story` row; `repos.sh cut` cuts what it says
 to cut. The app keeps no rule of its own for any of it: `stories.is_story` / `stories_among` read the kept answers, so an
@@ -762,8 +761,7 @@ epic at most (a link elsewhere moves it); a ref may be on several (`core/epics.p
   one epic is on it, and a request on an epic sends its assigner `Epic: <KEY>` first, which files the issue or story it
   creates under that epic (JSW-75), so the issues are the epic's children in Jira.
 - **Who**: reads are anyone's; links and a new epic are `plan` (a staff session, or the lead), as the backlog's. Every
-  link change is an event (`epic.linked`, `epic.unlinked`, `epic.created`; [events.md](events.md)). `jsw epic
-  list|show|add|link|unlink` is the session's verb.
+  link change is an event (`epic.linked`, `epic.unlinked`, `epic.created`; [events.md](events.md)). `jsw epic list|show|add|link|unlink` is the session's verb.
 - **Every issue link opens its kind's page** (JSW-96): an Epic `/epics/<KEY>`, a story `/stories/<KEY>`, any other
   issue `/issues/<KEY>`. The kind is the server's (`stories.kinds_of`: `kind` on the issues list, the active rows and
   an issue's read, `parent_kind` on its work), and one frontend helper (`lib/workspace/issuePath.ts`) turns it into the
@@ -838,8 +836,7 @@ tears down, releases, removes the worktree (the members' git dirs, and with them
 it: the plugin's finding) and deletes `playground/<name>` in the main checkout. The confirm alone holds only while
 every repo is still on `playground/<name>`: one `repos.sh to-issue` renamed (a CLI conversion, JSW-121, or a Convert
 that failed after the rename) holds an issue's work, so its Discard runs `remove-check` as any worktree's. A make cut
-off (a timeout, a lost op) that never said where its worktree is: the row takes the one on `playground/<name>` (`git
-worktree list`), never after a make the plugin refused (exit 1: that branch is someone else's), so the Discard removes
+off (a timeout, a lost op) that never said where its worktree is: the row takes the one on `playground/<name>` (`git worktree list`), never after a make the plugin refused (exit 1: that branch is someone else's), so the Discard removes
 it in full. Its page
 (`/projects/<slug>/playgrounds/<id>`) shows its stack and its changes per repo; `/active` lists every project's. The instances sync
 reads a made playground's state by its own path (`gone` once its worktree is), and makes no issue row at a path a
@@ -907,24 +904,29 @@ registration to copy).
    machine. The server inspects it read-only (git never runs the repo's hooks or
    fsmonitor, as ControlFreak's `inspect_repo`): the main checkout's top level
    (a linked worktree is refused), origin, branches, members from
-   `.gitmodules`, when `.jst/` exists, `PROJECT_KEY`, the four statuses and
-   `JST_MEMBERS` from `.jst/jira-sdlc-tools.env`, and the base and production
-   branch from `stack.d/STACK.md` (JSW-148). It
+   `.gitmodules`, when `.jst/` exists, `PROJECT_KEY` and the four statuses from
+   `.jst/jira-sdlc-tools.env`, and the members and the base and production
+   branch from `stack.d/stack.conf` (JSW-148, JSW-151). It
    proposes slug, name and key; on confirm the Project row is created and the
    git, Jira and conversation syncs run for it. A path already registered is
    refused.
 2. **Team config** (`.jst/jira-sdlc-tools.env`, committed, secret-free): a form
    the app writes directly, as `jst-install` does. A project with no `.jst/`
    gets it from the plugin's own templates (`skills/_shared/templates/`), with
-   `.jst/.gitignore` covering the local file. **The branches are not in it**
-   (JSW-148): a repo's base and production branch are the `Branches: . base=<b>
-   production=<b>` line of its own `stack.d/STACK.md`, written by the stack
+   `.jst/.gitignore` covering the local file. **The branches and the members are
+   not in it** (JSW-148, JSW-151): a repo's base and production branch, and a
+   workspace's members, are its own `stack.d/stack.conf`'s (`BASE_BRANCH`,
+   `PRODUCTION_BRANCH`, `MEMBERS`: stack contract 4), written by the stack
    plugin's `/stack:survey` (the Stack tab), read by the plugin's scripts and by
-   `core/stack_branches.py` with the same rules and messages (the
-   `stack-branches` contract), with no fallback: the `.jst/` keys that held
-   them are retired. The form shows them read-only, or, when the document
-   records none, a notice with the reader's reason and a link to the Stack tab.
-   A member's branches are its own `stack.d/STACK.md`'s.
+   `core/stack_conf.py` (`core/stack_branches.py` its branch view) with the same
+   rules and messages (the stack plugin's `contracts/stack-conf.txt` cases), with
+   no fallback: the `.jst/` keys that held them (`DEFAULT_BASE_BRANCH`,
+   `PRODUCTION_BRANCH`, `JST_MEMBERS`) are retired. The form shows them
+   read-only, or, when the file records none, a notice with the reader's reason
+   and a link to the Stack tab. A member's branches are its own
+   `stack.d/stack.conf`'s. A workspace whose `./stack` hands its instances to a
+   member's has no `stack.d/resources.conf` of its own: the Resources page and
+   the instances read the one member's (`core.resources.conf_path`).
 3. **Secrets** (`.jst/jira-sdlc-tools.local.env`): the write-only form
    (principle 5) for the three Jira role tokens, `GITHUB_PAT_TOKEN`,
    `WORKTREES_DIR` and `JIRA_ACCOUNT_URL`. Writing one key keeps the others, so
@@ -994,7 +996,7 @@ registration to copy).
 - **Steps the app does once asked** (`SetupAction`, `core/setup_actions.py`, the `setup_action`
   Dagster job from the same sensor): each asks in a dialog first, records what was confirmed
   (`params`) and what happened, step by step (`results`).
-  - **The base branch** (2b), offered while the base branch `stack.d/STACK.md` records is missing
+  - **The base branch** (2b), offered while the base branch `stack.d/stack.conf` records is missing
     here or on origin (as last fetched); refused, naming `/stack:survey`, while it records none. Unlike jst-install's `git switch -c` it never moves the main
     checkout: `git branch <base> <production>`, then `git push --set-upstream`; when origin
     has the branch already, it is fetched and tracked instead. The push is a plain one: the
@@ -1012,9 +1014,9 @@ Designed in [onboarding.md](onboarding.md) (2026-11-24): slices 2–6.
 
 | Step | How | Gate |
 | -- | -- | -- |
-| Survey | the stack plugin's `/stack:survey` (JSW-132) writes `stack.d/STACK.md`: project type (repo layout + run pattern), the members, components, resources in the main checkout / another checkout (instance N), a diagram, on the local branch `stack/survey` | the app delivers the branch (`repos.sh deliver`): its PR to `development`, merged by you |
+| Survey | the stack plugin's `/stack:survey` (JSW-132) writes `stack.d/STACK.md` and `stack.d/stack.conf` (JSW-151: the members and branches): project type (repo layout + run pattern), the members, components, resources in the main checkout / another checkout (instance N), a diagram, on the local branch `stack/survey` | the app delivers the branch (`repos.sh deliver`): its PR to `development`, merged by you |
 | Stack | the stack plugin's `/stack:build` writes `./stack` + `stack.d/` against the stack contract on `stack/build`; resources checked across projects (§7) | the trial runs every verb, then the app delivers the branch: its PR, merged by you. A trial still failing is a failed run, its branch kept, undelivered |
-| Release | the stack plugin's `/stack:release` (JSW-143) writes the release workflows (the generic pair, a workspace's `release-all.yml`) and `stack.d/STACK.md`'s Release section on `stack/release`; the project's releases shown read-only beside it (`core.releases`: each repo's latest `vX.Y.Z`, the members a workspace release pinned) | the app delivers the branch: its PR, merged by you. Releasing itself stays on GitHub (Actions → Cut release, Release all) |
+| Release | the stack plugin's `/stack:release` (JSW-143) writes the release workflows (the generic pair, a workspace's `release-all.yml`) and the release decisions (`stack.d/stack.conf`'s `RELEASE_BUMP`, `RELEASE_MEMBERS`; `stack.d/STACK.md`'s Release section, the why) on `stack/release`; the project's releases shown read-only beside it (`core.releases`: each repo's latest `vX.Y.Z`, the members a workspace release pinned) | the app delivers the branch: its PR, merged by you. Releasing itself stays on GitHub (Actions → Cut release, Release all) |
 
 An already-onboarded project (`.jst/` present) lands on the checklist directly,
 like ControlFreak's "kept earlier init". `jst-install` stays as the CLI path for
@@ -1128,6 +1130,7 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
   files: 6.7 s cold, 1.0 s warm). It finds sessions of removed worktrees too:
   140 records against the viewer's 27. Parity: the 27 imported records match
   the port field for field.
+
 2. **Onboarding**: the Setup tab, steps 1–4 and 7 on statuscheck. *Slice 1 done*
    (§8: registration, team config, secrets, the checklist).
 3. **Onboarding slices 2–3, in the plugin**: the survey and stack skills (since JSW-132 the stack plugin's),
@@ -1150,7 +1153,7 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 ## 12. Decisions
 
 | Date | Decision |
-|---|---|
+| -- | -- |
 | 2026-11-24 | Rewrite on Django + Dagster, not on the viewer's Next.js; frontend from the boilerplate + ControlFreak's blocks |
 | 2026-11-24 | Dagster is in: instances make a run a multi-step pipeline (§7) |
 | 2026-11-24 | Import the viewer's history once (§9) |
@@ -1170,6 +1173,7 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-11-24 | An instance's number comes from the issue key; the app checks and records it. The executor starts the issue's instance in step 1; teardown stays the human's |
 | 2026-11-24 | Setup outputs land as a branch + PR to `development` |
 | 2026-12-13 | JSW-132: the survey and the stack are the stack plugin's `/stack:survey` and `/stack:build` (jira-sdlc's skills removed); the document is `stack.d/STACK.md`; the skills never push, the app delivers their branch with jira-sdlc's credentials (`repos.sh deliver`); a trial still failing after a run's fix rounds is a failed run (`STACK WRITTEN, TRIAL FAILED: <step> <branch>`) |
+| 2026-12-16 | JSW-151: a repo's machine-read stack values are its `stack.d/stack.conf` (stack contract 4: `MEMBERS`, `BASE_BRANCH`, `PRODUCTION_BRANCH`, `RELEASE_BUMP`, `RELEASE_MEMBERS`), read by `core/stack_conf.py` against the stack plugin's cases; `stack.d/STACK.md` is for people only; `.jst/`'s `JST_MEMBERS` retired (the team-config form shows the members read-only); a workspace's `resources.conf` is its one member's |
 | 2026-12-15 | JSW-143: the Stack tab's third step, Release (`/stack:release`, marker `RELEASE WRITTEN <branch>` / `RELEASE NOT WRITTEN: <reason>`, branch `stack/release` delivered as the other two), and the project's releases read-only (`GET projects/<slug>/setup/releases/`, from local tags; no start button: releasing needs a token that may run workflows) |
 | 2026-11-26 | An issue's review (JSW-17) is read and written live in Jira; its approval is a comment marker, information only, never a gate; the description is edited as Markdown through our own converter (no new dependency) |
 | 2026-11-27 | The app merges (JSW-21): one landing at a time per project, through Dagster (`jsw/project`); what to merge is `repos.sh gate`'s; the gate's checks are shown before a merge, not enforced (gate deleted in JSW-93: the machine's answer since) |

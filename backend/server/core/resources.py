@@ -1,6 +1,6 @@
 """The host resources every project's instances claim, side by side (docs/onboarding.md §5, §6.2; slice 5c, JSW-8).
 
-Every project's ``stack.d/resources.conf`` (stack contract 3) names its instances' ports and
+Every project's ``stack.d/resources.conf`` (stack contract 4; a workspace's, its one member's: :func:`conf_path`) names its instances' ports and
 names: ``NAME_PREFIX``, the instance ranges (``ISSUE_RANGE``, ``PLAYGROUND_RANGE``, ``JOB_RANGE``, ``TRIAL_RANGE``), the port block (``PORT_BASE``, ``PORT_COUNT``,
 ``PORTS_PER_INSTANCE``) and an optional ``SUBNET``. All projects' instances run on this one
 machine, so no two may overlap. Whether they do is the plugin's to say, not the app's:
@@ -42,8 +42,21 @@ CHECK_TIMEOUT_S = 60
 
 
 def conf_path(project: Project) -> str:
-    path = Path(project.repo_path) / "stack.d" / "resources.conf"
-    return str(path) if path.is_file() else ""
+    """The project's ``stack.d/resources.conf``; a workspace whose ``./stack`` hands its instances to a member's has
+    none of its own (stack contract 4, JSW-151): the one member's, of its ``stack.d/stack.conf``'s ``MEMBERS``, that has
+    one. "" when there is none, or several members have one (the contract refuses: which is a person's call)."""
+    return conf_path_of(project.repo_path)
+
+
+def conf_path_of(repo_path: str) -> str:
+    """:func:`conf_path` for a checkout."""
+    from . import stack_conf
+
+    path = Path(repo_path) / "stack.d" / "resources.conf"
+    if path.is_file():
+        return str(path)
+    found = [p for m in stack_conf.members_of(repo_path) if (p := Path(repo_path) / m / "stack.d" / "resources.conf").is_file()]
+    return str(found[0]) if len(found) == 1 else ""
 
 
 def extra_confs() -> list[str]:

@@ -23,10 +23,12 @@ from django.utils import timezone
 
 from core import (conflicts, convert, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jobs, jst_config,
                   landing, lead_start, machine, merge_screen, playgrounds, qa, records, resolutions, resources, setup_runs,
-                  stack_branches, statuscheck, stories, version)
+                  stack_branches, stack_conf, statuscheck, stories, version)
 from core.models import Run
 
 CONTRACTS = Path(settings.JSW_PLUGIN_ROOT) / "skills/_shared/contracts"
+# The stack plugin's own cases (JSW-151): stack.d/stack.conf, beside jira-sdlc in the plugins repo.
+STACK_CONTRACTS = Path(settings.JSW_PLUGIN_ROOT).parent / "stack" / "skills/_shared/contracts"
 HEADER_KEYS = ("contract", "kind", "planned", "source", "parser", "checked-by", "literal", "shape", "what")
 
 
@@ -41,12 +43,12 @@ class Case:
     text: str = field(default="")
 
 
-def load(name: str) -> tuple[dict[str, list[str]], dict[str, Case]]:
+def load(name: str, folder: Path = CONTRACTS) -> tuple[dict[str, list[str]], dict[str, Case]]:
     """A contract file: its header (``key: [values]``) and its cases by name, in order."""
     header: dict[str, list[str]] = {}
     found: dict[str, Case] = {}
     case, last = None, ""
-    for line in (CONTRACTS / f"{name}.txt").read_text(encoding="utf-8").splitlines():
+    for line in (folder / f"{name}.txt").read_text(encoding="utf-8").splitlines():
         if line.startswith("=== "):
             words = line[4:].split()
             case = Case(words[0], dict(w.split("=", 1) for w in words[1:] if "=" in w), [])
@@ -132,11 +134,11 @@ STATUSCHECK_ASK = {"ask-missing": "WARN", "ask-present": "OK", "ask-unreadable":
 # The worktrees folder's row (JSW-132): the folder a Stack tab run is told (STACK_WORKTREES_DIR), "" when none.
 STATUSCHECK_WORKTREES = {"worktrees-unset": ("WARN", ""), "worktrees-missing": ("WARN", ""),
                          "worktrees-present": ("INFO", "/lab/own-worktrees")}
-# The branch rows (JSW-148): base_branch and production_branch from stack.d/STACK.md, no branch_pair row. Each case's
+# The branch rows (JSW-148): base_branch and production_branch from stack.d/stack.conf (JSW-151), no branch_pair row. Each case's
 # two statuses, and the document the FAIL's detail is the reader's message for (None: no document).
-STATUSCHECK_BRANCHES = {"branches-read": (("INFO", "INFO"), "Branches: . base=development production=main\n"),
+STATUSCHECK_BRANCHES = {"branches-read": (("INFO", "INFO"), "MEMBERS=none\nBASE_BRANCH=development\nPRODUCTION_BRANCH=main\nRELEASE_BUMP=minor\nRELEASE_MEMBERS=none\n"),
                         "branches-missing": (("FAIL", "INFO"), None),
-                        "branches-same": (("FAIL", "INFO"), "Branches: . base=main production=main\n")}
+                        "branches-same": (("FAIL", "INFO"), "MEMBERS=none\nBASE_BRANCH=main\nPRODUCTION_BRANCH=main\nRELEASE_BUMP=minor\nRELEASE_MEMBERS=none\n")}
 # user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
@@ -222,9 +224,6 @@ CONVERT = {"note": ("", []), "not-converted": ("", []),
            "converted-single": ("XX-10", ["https://github.com/acme/solo/pull/4"]),
            "near-miss-no-pr": ("", []), "near-miss-lower-key": ("", []), "near-miss-no-reason": ("", [])}
 # A repo's branches (JSW-148): each case's document read as written on its === line, or refused (reads=invalid).
-STACK_BRANCHES = {"usual": ("development", "main"), "other-names": ("trunk", "release/stable"),
-                  "spaced": ("develop", "master"), "none": None, "twice": None, "malformed": None, "base-only": None,
-                  "member-line": None, "same": None}
 EXPECTED = {
     "repos-conflicts": set(CONFLICTS), "repos-sync": set(SYNC),
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
@@ -263,7 +262,6 @@ EXPECTED = {
     "assigner-report": {"report", "report-heading", "report-after-a-sentence", "near-miss-in-a-sentence",
                         "near-miss-question", "note"},
     "run-marks": {"handover", "job", "near-miss-in-a-sentence", "near-miss-lower-case"},
-    "stack-branches": set(STACK_BRANCHES),
 }
 
 
@@ -628,9 +626,9 @@ def test_statuscheck_worktrees_dir_row(name):
 
 @pytest.mark.parametrize("name", STATUSCHECK_BRANCHES)
 def test_statuscheck_branch_rows(name, tmp_path):
-    """The branch rows (JSW-148) sit in the checklist's GitHub section; no ``branch_pair``. A FAIL's detail is word for
-    word the app's own reader's message for the same document (``core.stack_branches``: one rule, one wording), and
-    its remedy names /stack:survey; production then reads unread."""
+    """The branch rows (JSW-148, JSW-151) sit in the checklist's GitHub section; no ``branch_pair``. A FAIL's detail is
+    word for word the app's own reader's message for the same stack.conf (``core.stack_conf``: one rule, one wording),
+    and its remedy names /stack:survey; production then reads unread."""
     report = statuscheck.parse_output(cases("statuscheck")[name].stdout)
     assert [r["name"] for r in report["rows"]] == ["base_branch", "production_branch"]
     statuses, document = STATUSCHECK_BRANCHES[name]
@@ -639,11 +637,11 @@ def test_statuscheck_branch_rows(name, tmp_path):
     base, production = report["rows"]
     if document is not None:
         (tmp_path / "stack.d").mkdir()
-        (tmp_path / "stack.d" / "STACK.md").write_text(document, encoding="utf-8")
+        (tmp_path / "stack.d" / "stack.conf").write_text(document, encoding="utf-8")
     if statuses[0] == "INFO":
         found = stack_branches.branches_of(str(tmp_path))
-        assert (base["detail"], production["detail"]) == (f"{found.base} (stack.d/STACK.md)",
-                                                           f"{found.production} (stack.d/STACK.md)")
+        assert (base["detail"], production["detail"]) == (f"{found.base} (stack.d/stack.conf)",
+                                                           f"{found.production} (stack.d/stack.conf)")
         assert not base["remedy"]
         return
     with pytest.raises(stack_branches.BranchesError) as refused:
@@ -821,28 +819,39 @@ def test_credential_profile_as_the_app_writes_it(tmp_path, monkeypatch):
     assert {k: jst_config.get_value(text, k) for k in values} == values
 
 
-@pytest.mark.parametrize("name", STACK_BRANCHES)
-def test_stack_branches(name, tmp_path):
-    """A repo's base and production branch (JSW-148): the document's ``Branches: .`` line, read as the case's ===
-    line says, or refused; the same through ``branches_of`` on a checkout holding the document."""
-    case = cases("stack-branches")[name]
-    want = None if case.attrs.get("reads") == "invalid" else (case.attrs["base"], case.attrs["production"])
-    assert want == STACK_BRANCHES[name]
+def stack_conf_cases() -> dict[str, Case]:
+    """The stack plugin's stack.d/stack.conf cases (JSW-151, stack contract 4), as a contract file's."""
+    return load("stack-conf", STACK_CONTRACTS)[1]
+
+
+def _canon(items) -> str:
+    return ",".join(items) or "none"
+
+
+@pytest.mark.skipif(not (STACK_CONTRACTS / "stack-conf.txt").is_file(), reason="the plugin predates JSW-151")
+def test_stack_conf_cases_are_read_as_they_say():
+    """Every case of the stack plugin's contracts/stack-conf.txt, through ``core.stack_conf.parse``: the values its ===
+    line names, or refused; and the same through ``conf_of`` on a checkout holding it (JSW-151)."""
+    header, found = load("stack-conf", STACK_CONTRACTS)
+    assert header["contract"] == ["stack-conf"] and found
+    assert "/stack:survey" in " ".join(header["what"])
+    for name, case in found.items():
+        if case.attrs.get("reads") == "invalid":
+            with pytest.raises(stack_conf.StackConfError):
+                stack_conf.parse(case.text, "stack.d/stack.conf")
+            continue
+        conf = stack_conf.parse(case.text, "stack.d/stack.conf")
+        got = {"members": _canon(conf.members), "base": conf.base, "production": conf.production, "bump": conf.bump,
+               "release": _canon(conf.release)}
+        assert got == {k: case.attrs[k] for k in got}, name
+
+
+def test_stack_conf_none_names_the_survey(tmp_path):
+    """No ``stack.d/stack.conf``: refused, naming /stack:survey (no fallback: never stack.d/STACK.md)."""
     (tmp_path / "stack.d").mkdir()
-    (tmp_path / "stack.d" / "STACK.md").write_text(case.text, encoding="utf-8")
-    if want is None:
-        with pytest.raises(stack_branches.BranchesError):
-            stack_branches.parse_branches(case.text, "stack.d/STACK.md")
-        with pytest.raises(stack_branches.BranchesError):
-            stack_branches.branches_of(str(tmp_path))
-    else:
-        assert tuple(stack_branches.parse_branches(case.text, "stack.d/STACK.md")) == want
-        assert tuple(stack_branches.branches_of(str(tmp_path))) == want
-
-
-def test_stack_branches_no_document_names_the_survey(tmp_path):
-    """No ``stack.d/STACK.md``: refused, naming /stack:survey, as the contract's header says (no fallback)."""
-    assert "/stack:survey" in " ".join(load("stack-branches")[0]["what"])
+    (tmp_path / "stack.d" / "STACK.md").write_text("Branches: . base=development production=main\n", encoding="utf-8")
+    with pytest.raises(stack_conf.StackConfError, match="/stack:survey"):
+        stack_conf.conf_of(str(tmp_path))
     with pytest.raises(stack_branches.BranchesError, match="/stack:survey"):
         stack_branches.branches_of(str(tmp_path))
 
@@ -1274,7 +1283,7 @@ def test_stack_main_verbs():
 
 
 def test_stack_verbs():
-    """A project's ./stack (stack contract 3, JSW-133): a start's last line (its N and its URLs), a failed step, and
+    """A project's ./stack (stack contract 4, JSW-133): a start's last line (its N and its URLs), a failed step, and
     status's first line, which names the instance (``instances.parse_status_instance``: the Instances tab's N and owner).
     An old contract's URL line (no N) gives no N."""
     found = cases("stack-verbs")

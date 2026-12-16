@@ -405,7 +405,7 @@ def test_every_members_base_tip_is_kept_across_the_ci_waits_calls(project, gh, s
     lander's push, and the call after the wait merges only the root. What every call merged is the landing's: its
     tips (each base, the members' too), the read after it and the other worktrees' recheck."""
     settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 30, 1
-    for member in ("lib", "web"):  # each member's base is its own stack.d/STACK.md's (JSW-148)
+    for member in ("lib", "web"):  # each member's base is its own stack.d/stack.conf's (JSW-148, JSW-151)
         record_branches(os.path.join(project.repo_path, member))
     one = _row(project, "DEM-1")
     _prs(gh, "DEM-1", _pr(".", 11))
@@ -434,13 +434,13 @@ def test_a_members_tip_needs_its_own_branch_record_never_the_roots(project, gh, 
     assert landing.status == "done", landing.error
     assert [(t["repo"], t["base"]) for t in landing.tips] == [(".", "development")]
     said = [s["detail"] for s in landing.steps if s["step"] == "tip"]
-    assert any("no lib/stack.d/STACK.md" in d and "/stack:survey" in d for d in said), said
+    assert any("no lib/stack.d/stack.conf" in d and "/stack:survey" in d for d in said), said
 
 
 @pytest.mark.django_db
 def test_a_hotfix_lands_into_production_each_repos_tip_read_on_its_own_production(project, gh, settings):  # noqa: F811
     """JSW-149: a hotfix with members. Each member's PR merged into its own production (lib's main, web's live: each
-    repo's own stack.d/STACK.md), the lander's commit on the workspace's hotfix branch, and its landing PR into the
+    repo's own stack.d/stack.conf), the lander's commit on the workspace's hotfix branch, and its landing PR into the
     workspace's main merged last, once its CI passed. The app keeps no hotfix rule of its own: the bases are the
     machine's (repos.sh next's rows), each tip is read on them, and a worktree based on development isn't behind them."""
     from core.models import MachineAnswer

@@ -13,7 +13,7 @@ bad() { printf "${C_BAD}%s${C_0}" "$*"; }
 log() { printf '%s\n' "$*" >&2; }
 refuse() { log "refused: $*"; exit 2; }
 
-# step NAME COMMAND...: run one named step of a verb. The markers (stack contract 3) say which
+# step NAME COMMAND...: run one named step of a verb. The markers (stack contract 4) say which
 # step failed: "::step::NAME" before it, "::step-failed::NAME (exit CODE)" if it fails, and the
 # verb then ends with the step's exit code. The command runs in a subshell with `set -e`, so
 # any failing line inside it fails the step; a step can't set variables for the next one.
@@ -46,7 +46,7 @@ read_conf() {
   done <"$file"
 }
 
-# --- the instance ranges (stack contract 3) ---------------------------------------------------------
+# --- the instance ranges (stack contract 4) ---------------------------------------------------------
 # ISSUE_RANGE, PLAYGROUND_RANGE, JOB_RANGE and TRIAL_RANGE are <first>-<last>, each an aligned power-of-two block
 # (its size a power of two, <first> a multiple of it: with SUBNET each kind is one CIDR), within 1-1000, not
 # overlapping; the highest N's ports fit the block (N * PORTS_PER_INSTANCE <= PORT_COUNT) and, with SUBNET, it is 254
@@ -106,7 +106,7 @@ in_ranges() {
   return 1
 }
 
-# --- ./stack's own numbers (stack contract 3, JSW-133): --instance auto -------------------------------------------
+# --- ./stack's own numbers (stack contract 4, JSW-133): --instance auto -------------------------------------------
 # From the stack plugin's example (plugins/stack/skills/_shared/examples/vite-spa/stack.d/lib.sh), then owned here.
 # STATE_DIR (~/.local/state/<NAME_PREFIX>, set by ./stack after read_conf) holds every instance's home, and N's home's
 # owner file is the one record that N is in use. A function that refuses exits its command substitution: call each as
@@ -183,17 +183,8 @@ auto_instance() {
   refuse "full: no free instance in the $kind range $range: tear down one that is done (./stack teardown --instance N)"
 }
 
-# --- the members (stack contract 3): stack.d/STACK.md's "Members:" line, the survey's decision -----------------
-# members: the member repos' paths, one per line; nothing for a single repo ("Members: none"). No document, or no line
-# in it, refuses: the members are decided once, by the survey, and read from there by every reader.
-members() {
-  local doc="$HERE/stack.d/STACK.md" line
-  [ -f "$doc" ] || refuse "no stack.d/STACK.md: the members are the survey's (/stack:survey)"
-  line=$(sed -n 's/^Members:[[:space:]]*//p' "$doc" | head -1)
-  [ -n "$line" ] || refuse "stack.d/STACK.md has no 'Members:' line"
-  [ "$line" = none ] || tr ' ' '\n' <<<"$line" | grep .
-  return 0
-}
+# The members (stack contract 4): stack.d/stack.conf's MEMBERS, read by stack.d/main.sh's members (the stack plugin's
+# reader, copied unchanged), never here.
 
 # a directory that exists and is not a symlink
 real_dir() { [ -n "$1" ] && [ -d "$1" ] && [ ! -L "$1" ]; }

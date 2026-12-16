@@ -5,8 +5,10 @@ cloned alone or as the jira-sdlc workspace's member. Written for stack contract 
 `stack.d/STACK.md` at `cb96564`, by hand after `/stack:build`'s writing guide and the stack plugin's example (its
 `lib.sh` numbering and `main.sh`); the decisions are the jira-sdlc workspace survey's (2026-11-24). The human's
 answers there: an instance's database is a copy of main's, each instance gets its own venv, and the trial was run.
+Moved to stack contract 4 by JSW-151 on 2026-12-16: the members and branches in `stack.d/stack.conf`, `main.sh` and the
+release files copied again, `./stack`'s marker 4.
 
-`../stack` runs the app in the main checkout or as instance N (stack contract 3, the stack plugin's
+`../stack` runs the app in the main checkout or as instance N (stack contract 4, the stack plugin's
 `skills/_shared/contract.md`), and hands out its own instance numbers: `--instance auto --kind issue|job` takes the
 lowest free N of the kind's range in a checkout that holds none, records it in N's home's `owner` file, and `teardown`
 frees it. The main checkout runs no instance: `--instance` there is refused, except `stop` and `teardown` of an
@@ -15,10 +17,11 @@ orphan's N (its checkout gone), never another existing checkout's.
 | File | What it holds |
 | -- | -- |
 | `../stack` | the verbs, each a list of named steps (`status`, `start`, `stop [--infra]`, `teardown`, `bootstrap`, `restart [--force]`, `logs`), the first step of `bootstrap` and `start` "Check the host"; `update`'s hooks; `restart dagster` (and `restart all`) is refused (exit 3 busy, 4 unknown) while `pipeline/busy.py` reads work a restart would kill, `--force` restarting anyway |
-| `resources.conf` | the host resources: the name prefix, the main checkout's ports, `SHARED_PORTS`, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the stack plugin's `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root `stack.d/resources.conf` is a copy: change both together |
-| `STACK.md` | the survey's document for this repository on its own: its decisions and its `Members: none` line (read by `clone`, `discard`, `update` and the trial) |
-| `lib.sh` | the helpers (named steps, `read_conf`, the ranges, `--instance auto`'s numbers, the members, services by PID file, ports, HTTP waits) |
-| `main.sh` | the main checkout's `clone`, `discard` and `update`: the stack plugin's, copied unchanged; `../stack` supplies `update`'s hooks. `clone`, `discard` and `update` check the ranges first, as every instance verb does |
+| `resources.conf` | the host resources: the name prefix, the main checkout's ports, `SHARED_PORTS`, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the stack plugin's `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root has none of its own (stack contract 4): its callers read this one |
+| `stack.conf` | the survey's machine-read values: `MEMBERS=none` (read by `clone`, `discard`, `update` and the trial), the base and production branch (the release workflows, the workspace's Release all, jira-sdlc), the release's bump and members |
+| `STACK.md` | the survey's document for this repository on its own, for people: its decisions and why |
+| `lib.sh` | the helpers (named steps, `read_conf`, the ranges, `--instance auto`'s numbers, services by PID file, ports, HTTP waits) |
+| `main.sh` | the main checkout's `clone`, `discard` and `update`, with the members (`stack.conf`'s reader): the stack plugin's, copied unchanged; `../stack` supplies `update`'s hooks. `clone`, `discard` and `update` check the ranges first, as every instance verb does |
 | `compose.instance.yml` | an instance's Postgres |
 | `../ops/docker-compose.yml` | the main checkout's Postgres |
 

@@ -290,7 +290,7 @@ def _git(w: dict, gaps: list[str]) -> list[dict]:
     for project in _projects(w):
         repos = [("", project.repo_path)] + [(m, os.path.join(project.repo_path, m)) for m in (project.members or [])]
         for name, path in repos:
-            # Each repo's own base, its stack.d/STACK.md's (JSW-148): one that records none is a gap, never a default.
+            # Each repo's own base, its stack.d/stack.conf's (JSW-148, JSW-151): one that records none is a gap, never a default.
             try:
                 base = branches_of(path, project.repo_path).base
             except BranchesError as exc:

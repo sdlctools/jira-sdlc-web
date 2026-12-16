@@ -15,8 +15,8 @@ const send = (method: "POST" | "PUT", body?: unknown): RequestInit => ({
 const at = (slug: string, rest: string) => `/projects/${encodeURIComponent(slug)}/${rest}`;
 
 /**
- * The team file's keys (`.jst/jira-sdlc-tools.env`); `JST_MEMBERS` is a list of submodule paths. The branches are not
- * among them (JSW-148): they are `stack.d/STACK.md`'s (`StackBranches`).
+ * The team file's keys (`.jst/jira-sdlc-tools.env`). The branches and the members are not among them (JSW-148,
+ * JSW-151): they are `stack.d/stack.conf`'s (`StackBranches`, `StackMembers`).
  */
 export const TEAM_KEYS = [
   "PROJECT_KEY",
@@ -27,7 +27,7 @@ export const TEAM_KEYS = [
 ] as const;
 export type TeamKey = (typeof TEAM_KEYS)[number];
 /** Optional: left out, the file keeps its line (JSW-37: the site is the project's; the profile it runs on). */
-export type TeamConfigValues = Record<TeamKey, string> & { JST_MEMBERS: string[]; JIRA_ACCOUNT_URL?: string; JST_CREDENTIALS?: string };
+export type TeamConfigValues = Record<TeamKey, string> & { JIRA_ACCOUNT_URL?: string; JST_CREDENTIALS?: string };
 
 /** The local file's keys (`.jst/jira-sdlc-tools.local.env`), in the form's order. */
 export const LOCAL_KEYS = [
@@ -44,10 +44,13 @@ export const LOCAL_KEYS = [
 export type LocalKey = (typeof LOCAL_KEYS)[number];
 
 /**
- * A repo's base and production branch (JSW-148): its `stack.d/STACK.md`'s `Branches: .` line, the one record (the
- * stack plugin's survey writes it). Both "" and `error` the reason, naming /stack:survey, when it records none.
+ * A repo's base and production branch (JSW-148, JSW-151): its `stack.d/stack.conf`'s `BASE_BRANCH` and
+ * `PRODUCTION_BRANCH`, the one record (the stack plugin's survey writes it). Both "" and `error` the reason, naming
+ * /stack:survey, when it records none.
  */
 export type StackBranches = { base: string; production: string; error: string };
+/** A workspace's members (JSW-151): its `stack.d/stack.conf`'s `MEMBERS`; [] for a single repo, and when unreadable (`error`). */
+export type StackMembers = { members: string[]; error: string };
 
 export type Submodule = { name: string; path: string; url: string; branch: string };
 
@@ -67,8 +70,10 @@ export type TeamConfig = {
   path: string;
   exists: boolean;
   values: TeamConfigValues;
-  /** The branches, read-only here: `stack.d/STACK.md`'s, never the team file's. */
+  /** The branches, read-only here: `stack.d/stack.conf`'s, never the team file's. */
   stack_branches: StackBranches;
+  /** The members, read-only here: `stack.d/stack.conf`'s, never the team file's (JSW-151). */
+  stack_members: StackMembers;
   submodules: string[];
   branches: string[];
   /** The branches origin has, as last fetched (`refs/remotes/origin/*`): no network call. */

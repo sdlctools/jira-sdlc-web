@@ -11,6 +11,7 @@ from rest_framework.test import APIClient
 from core import transcript
 from core.models import Conversation, Project
 from core.setup_runs import survey_document
+from core.tests.stack_doc import record_branches
 
 CLAUDE_SESSION = [
     {"type": "file-history-snapshot", "snapshot": {}},
@@ -119,17 +120,18 @@ def test_the_surveys_document_comes_from_its_worktree_else_its_branch_else_the_f
     project = Project.objects.create(slug="app", name="App", repo_path=str(repo))
     assert survey_document(project) == {"text": None, "source": ""}
 
-    # The documents record the branches (JSW-148): the base they are compared with is theirs, the survey's own until
-    # the checkout has one.
-    branches = "Branches: . base=development production=main\n"
+    # The survey records the branches beside its document (stack.d/stack.conf, JSW-148, JSW-151): the base they are
+    # compared with is theirs, the survey's own until the checkout has one.
+    branches = "\n(the branches: stack.d/stack.conf)\n"
     wt = tmp_path / "wt"
     _git(repo, "worktree", "add", "-q", "-b", "stack/survey", str(wt))
     (wt / "stack.d").mkdir()
     (wt / "stack.d" / "STACK.md").write_text("# Stack\n\n```mermaid\nflowchart LR\n  a --> b\n```\n" + branches)
+    record_branches(wt)
     found = survey_document(project)
     assert found["text"].startswith("# Stack") and "worktree" in found["source"]
 
-    _git(wt, "add", "stack.d/STACK.md")
+    _git(wt, "add", "stack.d")
     _git(wt, "commit", "-q", "-m", "survey", at=1_000)
     found = survey_document(project)  # committed, still in its worktree
     assert "worktree" in found["source"]

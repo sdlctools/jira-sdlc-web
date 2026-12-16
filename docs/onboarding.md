@@ -14,8 +14,7 @@ folded tool calls, a decided ask under its call); the Survey step renders the st
 Slice 4 is done; 5 and 6 are not started. **Since JSW-132** the two skills are the stack plugin's, `/stack:survey` and
 `/stack:build` (jira-sdlc's own are gone): the document is `stack.d/STACK.md`, with the members it decided; the skills
 commit on local branches (`stack/survey`, `stack/build`) and never push; jira-sdlc delivers each branch as its PR (the
-app at the run's end, `repos.sh deliver`); and a build whose trial still fails ends `STACK WRITTEN, TRIAL FAILED: <step>
-<branch>`, a failed run. The sections below are the design as built, brought up to date where JSW-132 changed it. Slice 1 (registration, team config,
+app at the run's end, `repos.sh deliver`); and a build whose trial still fails ends `STACK WRITTEN, TRIAL FAILED: <step> <branch>`, a failed run. The sections below are the design as built, brought up to date where JSW-132 changed it. Slice 1 (registration, team config,
 secrets, the statuscheck checklist) is in [architecture.md §8](architecture.md#8-onboarding-replaces-running-jst-install-by-hand).
 Work branch: `feature/onboarding-survey-stack` in both members.
 
@@ -36,7 +35,7 @@ To get there, onboarding has to learn two things about a project, then produce t
 | Produce | Where, in the target repo |
 | -- | -- |
 | the stack document: components, resources by place, a diagram, open questions | `stack.d/STACK.md` (JSW-132) |
-| the stack tool, against stack contract 3 (the stack plugin's `/stack:build`) | `./stack` + `stack.d/` at the root |
+| the stack tool, against stack contract 4 (the stack plugin's `/stack:build`) | `./stack` + `stack.d/` at the root |
 | no hook: the executor, the reviewer's cleanup, the QA skill and the app run `./stack`'s verbs themselves (`start --instance auto --kind issue`, `teardown`; JSW-133) | — |
 
 ## 2. Decisions (2026-11-24)
@@ -101,6 +100,7 @@ different jobs with a human gate between them:
   never gets a stack. The stack can be built from a `STACK.md` written by hand.
 
 What two skills cost, and how the skills cover it: you have to know the order.
+
 - The survey ends by naming the next step.
 - The build refuses to start without a confirmed document.
 - The shared pieces (the resource checks, the trial) live in the stack plugin's `skills/_shared/scripts/` (JSW-131);
@@ -110,6 +110,7 @@ What two skills cost, and how the skills cover it: you have to know the order.
 
 A new skill, interactive by default. It reads the repo "as a new team member would",
 in CF's order:
+
 1. README/docs
 2. manifests
 3. compose files and Dockerfiles
@@ -120,6 +121,7 @@ in CF's order:
 
 It then asks only what the repo can't tell it: one `AskUserQuestion` call with at most 4
 questions, each with its evidence and a recommendation. Typical questions:
+
 - should an instance's database start empty and migrated (the default, D9), or as a copy of
   the main one? A copy brings the main DB's queued jobs with it (the old draft's warning), so
   the stack must then clear them before the instance's workers start.
@@ -138,8 +140,8 @@ questions, each with its evidence and a recommendation. Typical questions:
 
 | Repo layout (picks the plugin's flow) | Detected from | Plugin today |
 | -- | -- | -- |
-| `single` (a monorepo counts as single) | no `JST_MEMBERS` | supported |
-| `submodules` | `JST_MEMBERS` (set by jst-install 2e), never `.gitmodules` alone: SUB's members have SSH URLs, which CF's relative-URL rule would call vendored | supported (`repos.sh`) |
+| `single` (a monorepo counts as single) | `MEMBERS=none` in `stack.d/stack.conf` | supported |
+| `submodules` | `stack.d/stack.conf`'s `MEMBERS` (the survey's decision, JSW-151; `.jst/`'s `JST_MEMBERS` before it), never `.gitmodules` alone: SUB's members have SSH URLs, which CF's relative-URL rule would call vendored | supported (`repos.sh`) |
 | `ignored-members` (git-ignored clones of other repos) | ignored top-level folders that are git repos | not supported: the survey records it and recommends converting to submodules (the draft's `MEMBER_LAYOUT=ignored` is the fallback) |
 
 | Run pattern (picks the shape of the stack) | Typical instance |
@@ -152,6 +154,7 @@ questions, each with its evidence and a recommendation. Typical questions:
 | `multi-repo-workers` | host workers, a shared broker with topics and groups named per instance, a serialized scarce resource (GPU) |
 
 **Document sections** (CF's template, adapted):
+
 - What it is
 - **Project type** (layout + pattern, and the evidence for each)
 - Components (component, what it does, runs as, listens on, ready when)
@@ -193,7 +196,7 @@ writes:
     while running.
   - Steps are reported as `::step::<name>` on stderr.
 - `stack.d/resources.conf`: `NAME_PREFIX`, the instance ranges (`ISSUE_RANGE`, `PLAYGROUND_RANGE`,
-  `JOB_RANGE`, `TRIAL_RANGE`: aligned power-of-two blocks, stack contract 3), `SUBNET`, `PORT_BASE`,
+  `JOB_RANGE`, `TRIAL_RANGE`: aligned power-of-two blocks, stack contract 4), `SUBNET`, `PORT_BASE`,
   `PORT_COUNT`, `PORTS_PER_INSTANCE`. A free block is proposed by the resource script
   (§4.3), checked against every registered project's `resources.conf`, the host's listening
   ports, docker networks and the ephemeral range.
@@ -201,7 +204,7 @@ writes:
 - No `.jst/bootstrap.sh` / `.jst/teardown.sh`: a stack project has no hooks (JSW-133); the executor, the reviewer's
   cleanup, the QA skill and the app run `./stack` themselves (§4.4). jira-sdlc removes them (JSW-137): delivering the
   build (`repos.sh deliver`, at the run's end) commits the removal of whichever of them (and their `.ps1` twins) the
-  branch tracks, when its `./stack` is under contract 3, so the build's PR carries it. The stack plugin never touches
+  branch tracks, when its `./stack` is under contract 4, so the build's PR carries it. The stack plugin never touches
   them, and the survey never asks about them (no card, no Open question).
 - The contract's environment (`STACK_INSTANCE_HOME`, `STACK_MAIN_CHECKOUT`, `STACK_WORKTREES_DIR`) is optional and has
   defaults (`~/.local/state/<prefix>/i<N>`, the main worktree, `<main checkout>-worktrees`). jira-sdlc sets only
@@ -230,9 +233,7 @@ and `shellcheck`.
 | `stack-trial.sh [--ref <sha>] [--instance N]` | CF's lifecycle, as TRIAL_RANGE's lowest free N, run in a throwaway detached worktree at the commit, with these steps: `bootstrap` → `start` (the URLs line) → each URL answers → `start` again (idempotent) → `teardown` while running must exit 3 → `stop` (ports free) → `start` → `stop` → `teardown` → `teardown` again → leak check (no processes, listeners, containers, networks or volumes named `<prefix>-iN`); then the main checkout's `clone`, `discard` and `update` in a scratch main checkout. Prints a markdown report |
 | `stack-resources.sh propose --prefix <p> [--services K] [--range <KIND>=<a-b>]… [--subnet] [--current <conf> [--keep-base]] [--other <conf>]…` / `check [<conf>] [--other <conf>]…` | CF's `host_resources` + `stack_resources` checks, in shell, against the other projects' `resources.conf` (`STACK_CONFS`: the web app passes its registry's). `propose` writes the default ranges (trials 2-3, jobs 4-7, playgrounds 8-15, issues 16-31; `--range` sets one apart), `PORTS_PER_INSTANCE` the K long-running services rounded up to a power of two and a block of 32 × that; `--current` is the project's own file (its instances' listeners aren't a clash), `--keep-base` keeps its `PORT_BASE` when the block still fits. `check` prints the Resources page's rows (`keys`, `port_block`, `subnet`, `other_conf`, `others`) |
 
-There is no instance script any more (JSW-133): `./stack` hands out its own numbers (`--instance auto --kind
-issue|job`, the owner file in N's home its one record), and reports the one a checkout holds (`./stack status
---instance auto`'s first line).
+There is no instance script any more (JSW-133): `./stack` hands out its own numbers (`--instance auto --kind issue|job`, the owner file in N's home its one record), and reports the one a checkout holds (`./stack status --instance auto`'s first line).
 
 ### 4.4 Changes to the existing skills and scripts
 
@@ -240,24 +241,28 @@ issue|job`, the owner file in N's home its one record), and reports the one a ch
   `./stack start --instance auto --kind issue` itself (no hook): `./stack` takes the lowest free N of `ISSUE_RANGE`
   (or the one the worktree holds) and ends on `{"instance": N, "urls": …}`, which the executor reports. It stays
   fail-soft. A project with no stack keeps its hand-written hook, with the six `JST_*` variables.
+
 - **Teardown**: no skill runs it (D3). The reviewer's report, where it says the worktree
   can go (`templates/review-report.md`), says: `./stack stop --instance auto`, then `./stack teardown --instance auto`
   in it first (a project with no stack: its own `.jst/teardown.sh`). Removing a worktree with a running instance leaks
   containers and ports.
+
 - **statuscheck**: new INFO rows:
-  - `stack_doc`: `stack.d/STACK.md` present, with its layout, pattern and members (JSW-132);
+
+  - `stack_doc`: `stack.d/STACK.md` and `stack.d/stack.conf` present, with its members (JSW-132, JSW-151: STACK.md is never parsed);
   - `stack`: the contract marker, a valid `resources.conf`, the instance ranges.
 
   No `instance` row and no `bootstrap` row for a stack project since JSW-133 (`./stack status --instance auto` says
   the N).
 
   The web app's checklist row map adds them (a contract change, made in the same issue).
+
 - **jst-install 4e** stops sending people to write the hook by hand. It offers
   the stack plugin's `/stack:survey`, then `/stack:build` (JSW-132).
 
 ## 5. Instances and their numbers (D2, superseded by JSW-31, then by item 410, then by JSW-133)
 
-- **`./stack` hands out N from its kind's range** (stack contract 3, the contract's "Instance numbers"). Instance 0 is
+- **`./stack` hands out N from its kind's range** (stack contract 4, the contract's "Instance numbers"). Instance 0 is
   the main checkout. `resources.conf` gives each kind an aligned power-of-two block (here, the stack plugin's
   defaults since JSW-136: issues 16-31, playgrounds 8-15, jobs 4-7, the trial 2-3; the rest spare). `./stack start --instance auto --kind issue` (the
   executor's step 1a, and the app's Start on a row with no N) takes the lowest free N of `ISSUE_RANGE`, `--kind job`
@@ -292,6 +297,7 @@ issue|job`, the owner file in N's home its one record), and reports the one a ch
 | follow-up (4c, built) | `--resume <session id>` | "Ask for changes" on a setup step queues a revision run (`SetupRun.revises`): the same session id, the human's note in `STACK_REVISION_PROMPT` (make the changes on the same branch and commit them, never push: the app delivers the branch again, so the same PR updates; ask if unclear; end with the marker). Only the step's latest run, once it ended with a session |
 
 **The Setup tab** gains two steps after the checklist:
+
 - **Survey**: run it, follow it live, answer its questions, then read the rendered
   `STACK.md` with the Mermaid diagram (CF's `MermaidDiagram`).
 - **Stack**: run it, follow it, read the trial report.
@@ -308,7 +314,7 @@ teardown, 5c (JSW-8) the cross-project resources view.
 | -- | -- | -- |
 | rows (5a, built) | — | `Instance` (architecture.md §5), written by `core/instances.py`: an issue worktree is one whose branch is `feature/<KEY>-…` or `hotfix/<KEY>-…` (another tool's worktree, CF's `cf/<KEY>`, is not); N and its owner from the first line of `./stack status --instance auto` in the worktree (JSW-133; none: "no instance yet"; several: an `error` until a human tears one down; never the key's hash, which two keys can share: JSW-31), the home the contract's, stale numbers from the owner files (an owner that no longer exists), the state from that status's exit code (`running`; `stopped` or `absent` by whether the instance home holds more than logs; `no_stack` when the worktree's branch predates the stack; `error`), its output kept. Conflicts: N owned by another checkout (`held`); two worktrees can't share an N, each being its own claim (`shares_n` went with JSW-31). Every 15 min after the git sync (`sync_instances`), and on a staff refresh (`sync_instances_project`: git, then instances). The stack gets an allow-listed environment (`stack_env`), no `STACK_INSTANCE_HOME`/`STACK_MAIN_CHECKOUT` (the contract's defaults, the same home the executor uses) |
 | tab (5a, 5b, built) | — | the project's Instances tab: per worktree N, issue, state, conflicts, the facts, the status report; "Read them now" for staff; Start / Stop / Tear down / Wipe for staff (each off with the server's reason, teardown and wipe confirmed; the wipe's confirm lists what goes and warns when the issue isn't Done), the last op with its log, the URLs as links |
-| ops (5b, built) | `pipeline/instance_ops.py` | `InstanceOp` (`core/instance_ops.py`, the `instance_op` job, one per queued op; one live op per instance; a queued one Dagster never took is given up after 10 min, a running one whose heartbeat stopped after 45 s, by `core/liveness.py`'s rule, at the next op's queueing or the sweep every minute, JSW-19): start = `./stack start --instance auto --kind issue|job` (JSW-133: the N the worktree holds, else the lowest free one of its kind's range, which ./stack records; a refusal shows the stack's reason: `full:`, several held; a playground's own N, `--instance N`); stop; teardown (only when stopped, confirmed); a stop, teardown or wipe first reads N's owner file and refuses unless it names the row's worktree (JSW-31). Allow-listed env, a `0600` log per op under the home's `logs/` scrubbed against the instance's own env file only (the app never reads `.jst/…local.env`), the URLs from the last line, the failed step from `::step-failed::`. A start refuses while `stack` or `stack.d/` differ from the worktree's commit (CF's SEC-016). A stale instance (its worktree gone) is torn down from the main checkout. After the op the instance is read again; a teardown frees N itself. **Wipe** (JSW-14), once an issue is done: the plugin's `repos.sh remove-check` first (`safe=yes`, else nothing is touched), then the teardown, `git worktree remove --force`, the local issue branch (`git branch -D`; never the remote one) and the instance home; refused while running or while an executor or reviewer run holds the worktree, and no such run starts during one. Its log is under `<JSW_DATA_ROOT>/instance-ops/`; the row is kept as `wiped`, read-only (JSW-26; the op keeps `left`; events `instance_op.finished` with `left`, `instance.gone` with `wiped_by`) |
+| ops (5b, built) | `pipeline/instance_ops.py` | `InstanceOp` (`core/instance_ops.py`, the `instance_op` job, one per queued op; one live op per instance; a queued one Dagster never took is given up after 10 min, a running one whose heartbeat stopped after 45 s, by `core/liveness.py`'s rule, at the next op's queueing or the sweep every minute, JSW-19): start = \`./stack start --instance auto --kind issue |
 | resources (5c, built) | — | `core/resources.py`: each project's `stack.d/resources.conf` (read by the contract's grammar, only to show it) and the plugin's `stack-resources.sh check` of it, with `JST_STACK_CONFS` = every other registered project's conf plus `JSW_STACK_CONFS_EXTRA` (stacks the registry doesn't hold: ControlFreak's); the rows kept on `Project.resources`, checked with the instance sync. Workspace → **Resources**: per project its prefix, range, block, subnet, the main checkout's ports, the claimed N's with their ports, the check; a FAIL row is a clash, flagged there and on the project's Instances tab. architecture.md §7's table became this page |
 
 Setup runs' conversations (from `worktree-stack-survey` and `worktree-stack-build`) read as

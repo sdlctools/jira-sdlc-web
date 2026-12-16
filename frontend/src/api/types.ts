@@ -25,7 +25,7 @@ export type Project = {
   jira_key: string;
   jira_url: string;
   statuses: string[];
-  /** `submodules` when the team config names members (`JST_MEMBERS`). */
+  /** `submodules` when the project's `stack.d/stack.conf` names members (`MEMBERS`, JSW-151). */
   kind: "single" | "submodules";
   members: string[];
   remote: string;

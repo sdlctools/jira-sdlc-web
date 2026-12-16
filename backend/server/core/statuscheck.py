@@ -52,7 +52,7 @@ RERUN_HINT = "run the checks again from the Setup tab"
 # the rows each of its first three sections settles. Section 4 is every row, for all three roles.
 SECTIONS = (
     ("tooling", ("jst_dir", "env_local", "env_local_ignored", "credentials", "platform")),
-    # base_branch FAILs, naming /stack:survey, when stack.d/STACK.md records no branches (JSW-148: no branch_pair row).
+    # base_branch FAILs, naming /stack:survey, when stack.d/stack.conf records no branches (JSW-148: no branch_pair row).
     ("github", ("git_repo", "gh_auth", "gh_repo_access", "base_branch", "production_branch", "worktrees_dir",
                 "repo_strategy", "member_repo")),
     ("jira", ("env_config", "jira_account_url", "jira_auth", "jira_project")),
@@ -146,7 +146,7 @@ def run_role(repo: str, role: str) -> dict:
 
 
 def base_branch(project: Project) -> str:
-    """The base branch as the project's ``stack.d/STACK.md`` records it now (JSW-148), or "" when it records none
+    """The base branch as the project's ``stack.d/stack.conf`` records it now (JSW-148, JSW-151), or "" when it records none
     (``stack_branches.branches_of`` says why): never a default name."""
     return stack_branches.base_of(project.repo_path)
 

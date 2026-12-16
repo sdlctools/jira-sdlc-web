@@ -37,7 +37,7 @@ from django.views.decorators.debug import sensitive_variables
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from . import credential_profiles, instance_guard, jst_config, registration, stack_branches
+from . import credential_profiles, instance_guard, jst_config, registration, stack_branches, stack_conf
 from .actors import AUTH, actor_allows, actor_name, actor_of, agent_session_of, signed_in
 from .auth_views import object_body_response
 from .events import emit
@@ -99,13 +99,15 @@ def team_config_payload(project: Project) -> dict:
         "values": values or {
             "PROJECT_KEY": project.jira_key,
             **{k: (project.statuses[i] if i < len(project.statuses) else "") for i, k in enumerate(jst_config.STATUS_KEYS)},
-            "JST_MEMBERS": project.members,
             "JIRA_ACCOUNT_URL": project.jira_url, "JST_CREDENTIALS": "",
         },
         "submodules": [m["path"] for m in registration.submodules(project.repo_path)],
-        # The base and production branch, never this file's (JSW-148): stack.d/STACK.md's, read-only here,
+        # The base and production branch, never this file's (JSW-148): stack.d/stack.conf's, read-only here,
         # ``{base, production, error}`` ("" and the reader's reason, naming /stack:survey, when it records none).
         "stack_branches": stack_branches.read(project.repo_path),
+        # The members, never this file's (JSW-151, JST_MEMBERS retired): stack.d/stack.conf's MEMBERS, read-only here,
+        # ``{members, error}`` ([] for a single repo; [] and the reader's reason when it can't be read).
+        "stack_members": {k: v for k, v in stack_conf.read(project.repo_path).items() if k in ("members", "error")},
         "branches": registration.branches(project.repo_path),
         # As last fetched: whether origin has a branch, without a network call.
         "remote_branches": remote_branches(project.repo_path),
@@ -169,9 +171,8 @@ class ProjectSetupActions:
         project = self.get_object()
         # Before the checks (JSW-126).
         instance_guard.refuse("write a project's checkout", path=f"/projects/{project.slug}/setup")
-        submodule_paths = [m["path"] for m in registration.submodules(project.repo_path)]
         try:
-            values = jst_config.checked_team_config(project.repo_path, request.data, submodule_paths)
+            values = jst_config.checked_team_config(project.repo_path, request.data)
             made = jst_config.write_team_config(project.repo_path, values)
         except jst_config.ConfigError as exc:
             return _refused(exc)

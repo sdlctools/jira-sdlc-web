@@ -6,14 +6,14 @@ the plugin and the project's own stack, never decided here:
 | fact | from |
 | -- | -- |
 | the issue key | the worktree's branch (``feature/<KEY>-…``), else its directory name |
-| ``n``, ``owner`` | the owner files under ``~/.local/state/<NAME_PREFIX>/`` (``held_by``, stack contract 3, JSW-133): the N whose ``owner`` names the worktree, the one ``./stack`` handed it (the executor's or a start's ``--instance auto``), none before that; never the key's hash, which two keys can share (JSW-31) |
+| ``n``, ``owner`` | the owner files under ``~/.local/state/<NAME_PREFIX>/`` (``held_by``, stack contract 4, JSW-133): the N whose ``owner`` names the worktree, the one ``./stack`` handed it (the executor's or a start's ``--instance auto``), none before that; never the key's hash, which two keys can share (JSW-31) |
 | ``home`` | the contract's home of N, ``~/.local/state/<NAME_PREFIX>/i<N>`` (``resources.conf``'s prefix) |
 | stale numbers | the same owner files: one naming a checkout that no longer exists |
 | ``state`` | the exit code of ``./stack status --instance N`` in the worktree (0 only when every service answers, 2 refused), then whether the instance home holds more than logs; never run for a worktree that holds no N |
 
 There is no registry and no claim verb: N's home's ``owner`` file is ./stack's one record of it (the stack plugin's
 ``skills/_shared/contract.md``, *Instance numbers*), read first, so a held N stays on its row whatever ``status`` does
-(hangs, refuses, or the worktree's ``./stack`` predates the contract 3: its status still says the state, as every
+(hangs, refuses, or the worktree's ``./stack`` predates the contract 4: its status still says the state, as every
 contract's does). A worktree holding no N is ``absent`` ("no instance yet"), or ``no_stack`` without a contract-3
 ``./stack`` (its branch predates the stack, or an older one: a start is refused); one holding two is an ``error``
 (``./stack`` refuses ``auto``) until a human tears one down.
@@ -121,7 +121,7 @@ def _run(argv: list[str], cwd: str, timeout: int) -> tuple[int | None, str, str]
     return done.returncode, done.stdout, done.stderr
 
 
-# ``./stack status``'s first line (stack contract 3): which instance this checkout's is. What follows N is the stack's.
+# ``./stack status``'s first line (stack contract 4): which instance this checkout's is. What follows N is the stack's.
 STATUS_FIRST_RE = re.compile(r"^instance: ([0-9]+|main|none)(?: \(owner: (.*)\))?")
 
 
@@ -160,7 +160,7 @@ def home_of(conf: str, n: int) -> str:
 
 def owner_of(conf: str, n: int) -> tuple[str, str]:
     """``(owner, problem)``: the checkout N's ``owner`` file names ("" when N has none: it is free), or why it can't be
-    read. The file is ./stack's one record that N is in use (stack contract 3)."""
+    read. The file is ./stack's one record that N is in use (stack contract 4)."""
     home = home_of(conf, n)
     if not home:
         return "", f"can't read NAME_PREFIX from {conf or 'no resources.conf'}"
@@ -213,11 +213,13 @@ def issue_key_of(project: Project, branch: str, path: str) -> str:
 
 
 def resources_conf(checkout: str, main: str) -> str:
-    """The ``resources.conf`` read for ``checkout``: its own, else the main checkout's."""
+    """The ``resources.conf`` read for ``checkout``: its own, else the main checkout's; in a workspace whose ``./stack``
+    hands its instances to a member's, the one member's that has one (stack contract 4: ``resources.conf_path_of``)."""
+    from .resources import conf_path_of
+
     for root in (checkout, main):
-        conf = Path(root) / "stack.d" / "resources.conf"
-        if conf.is_file():
-            return str(conf)
+        if conf := conf_path_of(root):
+            return conf
     return ""
 
 
@@ -226,11 +228,11 @@ def has_stack(checkout: str) -> bool:
     return stack.is_file() and os.access(stack, os.X_OK)
 
 
-STACK_MARKER = "# stack-contract: 3"  # line 2 of a ./stack under the stack contract (JSW-133; no older one is read)
+STACK_MARKER = "# stack-contract: 4"  # line 2 of a ./stack under the stack contract (JSW-133, JSW-151; no older one is read)
 
 
 def contract_stack(checkout: str) -> bool:
-    """Whether ``checkout``'s ./stack follows the stack contract 3: it hands out its own instance numbers and has the
+    """Whether ``checkout``'s ./stack follows the stack contract 4: it hands out its own instance numbers and has the
     main checkout's verbs (clone, discard, update). An older one is refused: no compatibility."""
     if not has_stack(checkout):
         return False
@@ -252,7 +254,7 @@ def home_in_use(home: str) -> bool:
 def read_instance(project: Project, path: str, branch: str, key: str) -> Seen:
     """The worktree's instance. N, its owner and its home come from the owner files (``held_by``), whatever the
     worktree's ``./stack`` is; ``./stack status --instance N`` only says its state (every contract has that verb and
-    its exit codes). So a held N is never dropped: not when the worktree's ``./stack`` is older than the contract 3
+    its exit codes). So a held N is never dropped: not when the worktree's ``./stack`` is older than the contract 4
     (its Stop and Teardown still run it, and a wipe tears N down or refuses), nor when status hangs or refuses.
     A worktree that holds no N runs nothing: "no instance yet", or ``no_stack`` without a contract-3 ``./stack``."""
     seen = Seen(worktree_path=path, branch=branch, issue_key=key)

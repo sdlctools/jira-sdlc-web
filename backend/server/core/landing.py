@@ -592,7 +592,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
 
 def base_tips(landing: Landing, merged: list[dict], progress: _Progress) -> list[dict]:
     """Each merged PR's base tip, as GitHub has it now. Its base is the machine's last read of the issue (``repos.sh
-    next``'s rows), else the worktree's recorded base, else its repo's base branch (its own ``stack.d/STACK.md``,
+    next``'s rows), else the worktree's recorded base, else its repo's base branch (its own ``stack.d/stack.conf``,
     JSW-148); a repo with none of them is a failed step naming why, never a default name.
 
     The plugin's contract: ``contract: gh`` in gh.sh, its cases in ``skills/_shared/contracts/gh.txt``

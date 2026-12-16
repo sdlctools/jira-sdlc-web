@@ -22,7 +22,7 @@ from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fix
 
 # The instance-ops tests' contract-shaped stack, behind the contract-3 prelude (its second line, as the plugin's
 # statuscheck and repos.sh playground read it; its own numbers, core.tests.stack_fake), with the main checkout's clone and
-# discard as the contract says them (stack contract 3; a single repo): repos.sh playground runs its clone, then
+# discard as the contract says them (stack contract 4; a single repo): repos.sh playground runs its clone, then
 # ./stack start --instance N, the Discard its discard.
 MAIN_VERBS = r"""
 state="$HOME/.local/state/demo"
@@ -126,7 +126,7 @@ def test_new_playground_makes_the_worktree_starts_it_and_shows_it(pg, staff, tmp
     assert row.n is not None and row.state == "running" and row.owner == os.path.realpath(wt)
     assert row.urls == make.urls == {"web": f"http://127.0.0.1:2000{row.n}/"}  # ./stack start's last line
     log = open(make.log_path).read()
-    # repos.sh playground ran the clone, then ./stack start --instance N itself (stack contract 3: no hook)
+    # repos.sh playground ran the clone, then ./stack start --instance N itself (stack contract 4: no hook)
     assert "repos.sh playground tab-layout" in log and "::step::Write the env file" in log and "bootstrap=ok" in log
     # The Instances tab and /active show it, with its age (created) and state.
     listed = staff.get("/api/v1/projects/demo/instances/").json()["instances"]
@@ -420,17 +420,17 @@ def test_a_failed_makes_log_is_scrubbed(pg, home):  # noqa: F811
 
 @pytest.mark.django_db
 def test_a_discard_under_an_older_stack_is_refused_and_removes_nothing(pg, staff, home):  # noqa: F811
-    """No compatibility (stack contract 3): a main checkout whose ./stack is under an older contract refuses the Discard
+    """No compatibility (stack contract 4): a main checkout whose ./stack is under an older contract refuses the Discard
     (regenerate it with /stack:build), touching nothing; the git path is only for a project with no ./stack at all."""
     row = _made(pg)
     wt = row.worktree_path
-    old = MARKED.replace("# stack-contract: 3\n", "# stack-contract: 2\n", 1)
+    old = MARKED.replace("# stack-contract: 4\n", "# stack-contract: 2\n", 1)
     (open(os.path.join(pg.repo_path, "stack"), "w")).write(old)  # the main checkout's stack, as an older project has it
     r = staff.post(f"/api/v1/projects/demo/instances/{row.pk}/ops/", {"action": "wipe", "confirm": True}, format="json")
     assert r.status_code == 201, r.json()
     summary = run_op(r.json()["id"])
     op = row.ops.get(action="wipe")
-    assert summary["status"] == "failed" and op.error.startswith("this project's ./stack isn't under the stack contract 3")
+    assert summary["status"] == "failed" and op.error.startswith("this project's ./stack isn't under the stack contract 4")
     assert "/stack:build" in op.error and os.path.isdir(wt) and "playground/tab-layout" in _branches(pg.repo_path)
     row.refresh_from_db()
     assert row.state == "running"
