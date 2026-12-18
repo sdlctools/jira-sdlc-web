@@ -43,7 +43,7 @@ describe("translation catalogs", () => {
     const identicalOnPurpose = new Set<string>(["app.brandText", "project.tabs.issues", "project.git", "project.jira", "common.notMeasured",
       "register.jst", "setup.sections.github.title", "setup.sections.jira.title",
       "runNumbers.contextOf", "runNumbers.lastTool", "runNumbers.prs", "jobs.asks.permission", "story.lastRun", "story.runKind.qa", "runLimits.kinds.qa", "runLimits.kinds.stack",
-      "jobs.environment.opLine"]);
+      "jobs.environment.opLine", "playgrounds.side.github"]);
     const untranslated = leafKeys(en).filter((key) => !identicalOnPurpose.has(key) && read(en, key) === read(he, key));
     expect(untranslated).toEqual([]);
   });

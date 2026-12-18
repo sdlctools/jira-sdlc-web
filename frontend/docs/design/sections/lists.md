@@ -82,6 +82,38 @@ Gallery: `/dev/design/lists`.
 - **Variations** — a list with one open and one needing a look; with a line of
   figures (chips and a link); title only.
 
+## ClampedContent
+
+- **Purpose** — content cut to a few lines and opened in place (a chat turn's
+  message and reply): taller than `collapsedHeight` by more than a quarter of it,
+  it stands at that height, its last lines fading out (a mask, so any background
+  works), with a "Show more" button under it; open, "Show less". Shorter, it is
+  shown whole with no button. Measured as it lays out (`ResizeObserver`).
+- **Props** — `children`, `collapsedHeight` (px), `moreLabel`, `lessLabel`,
+  `expanded?` (controlled), `defaultExpanded?` (default false),
+  `onExpandedChange?(expanded)`, `testId` (`-content`, `-toggle`; `data-clamped`
+  on the root).
+- **Accessibility** — the button carries `aria-expanded` and `aria-controls` the
+  content; clamped content stays in the page, so find in page and a screen
+  reader still reach it.
+- **Variations** — long (clamped); short (whole, no button); open at first, on a
+  sunken background, in Hebrew.
+
+## DisclosureRow
+
+- **Purpose** — a one-line row that opens what it names under it, lighter than
+  `ExpandableRow`'s plate: a full-width text button, a chevron at its start
+  (the way the text runs, down when open, mirrored under RTL), the title cut
+  with an ellipsis, `meta` at its end. Its content renders only while open, so a
+  stack of them is a cheap outline (a repo's folders, a report behind its name).
+- **Props** — `title` (required, the button's name), `meta?` (inside the button,
+  never interactive), `expanded?` (controlled), `defaultExpanded?`,
+  `onExpandedChange?(expanded)`, `children`, `testId` (`-toggle`, `-region`).
+- **Accessibility** — `aria-expanded` on the button, `aria-controls` the region
+  while open; the chevron is `aria-hidden`.
+- **Variations** — an outline of folders with counts and chips; open at first; a
+  long title cut; a Hebrew report.
+
 ## Later additions
 
 - `RecordRow`, `RecordCard`, `FolderRow`, `FolderCard` — `openTestId`,

@@ -1556,6 +1556,36 @@ const en = {
       notFound: "There is no such playground in this project.",
       loadError: "The playground could not be loaded.",
       loadingPage: "Loading the playground…",
+      topLevel: "Top level",
+      files_one: "{{count}} file",
+      files_other: "{{count}} files",
+      commitsCount: "Commits ({{count}})",
+      filesCount: "Files changed ({{count}})",
+      uncommittedCount: "Uncommitted ({{count}})",
+      status: { A: "Added", M: "Modified", D: "Deleted", R: "Renamed", C: "Copied", T: "Type changed", U: "Unmerged", "?": "Untracked" },
+      statusOther: "Changed",
+      aheadBehind: "{{ahead}} ahead · {{behind}} behind {{base}}",
+    },
+    /** The page's side panel (views/projects/PlaygroundSide): its tabs beside the chat. */
+    side: {
+      tabs: "The playground's panels",
+      stack: "Stack",
+      changes: "Changes",
+      changesCount: "Changes ({{count}})",
+      github: "GitHub",
+      convert: "Convert",
+      convertNotMade: "Its worktree isn't made yet: it can be converted once it is.",
+    },
+    /** The GitHub tab: what each repo's branch holds against its base; nothing of a playground is pushed. */
+    github: {
+      notPushed: "Nothing of a playground is pushed: GitHub has none of it yet. Convert to issue pushes its branches and opens their pull requests; those and their checks show on the issue's page then.",
+      branch: "Branch",
+      base: "Base",
+      position: "Against its base",
+      commits: "Commits not on {{base}} ({{count}})",
+      noCommits: "No commits ahead of {{base}}.",
+      showAll_one: "Show the other commit",
+      showAll_other: "Show the other {{count}} commits",
     },
     /** A playground's chat (views/projects/PlaygroundChat, JSW-124): its live session, a turn per message. */
     chat: {
@@ -1576,6 +1606,14 @@ const en = {
       send: "Send",
       refused: "Could not send it",
       showTurn: "Show the whole turn",
+      showMore: "Show more",
+      showLess: "Show less",
+      reply: "Reply",
+      session: "Session {{id}} · started {{when}}",
+      sessionFull: "Session {{id}}",
+      ownCost: "This turn's own cost; the session's so far: {{session}}",
+      resumes: "The next message resumes session {{id}}.",
+      startsNew: "The next message starts a new session.",
       hideTurn: "Show the reply only",
       transcriptLoading: "Loading the turn…",
       transcriptError: "The turn's transcript could not be read.",
@@ -1827,7 +1865,13 @@ const en = {
       logTruncated: "Its last 64 KiB:",
       logEmpty: "(empty)",
     },
-    fields: { worktree: "Worktree", branch: "Branch", home: "Instance home", owner: "Claimed by", urls: "URLs", checked: "Read at" },
+    fields: { worktree: "Worktree", branch: "Branch", home: "Instance home", owner: "Claimed by", urls: "URLs", checked: "Read at", instance: "Instance" },
+    /** The compact stack (a playground's Stack tab): its URLs as buttons, the rest behind a disclosure. */
+    compact: {
+      urls: "Its services",
+      details: "./stack status and where it lives",
+      openUrl: "Open {{name}}: {{url}}",
+    },
   },
   /** Workspace → Resources (views/resources/ResourcesMain, onboarding slice 5c). */
   resources: {
@@ -1933,6 +1977,8 @@ const en = {
     endedError: "Ended with an error",
     showAll: "Show all ({{count}} characters)",
     showLess: "Show less",
+    earlier_one: "Show the earlier step",
+    earlier_other: "Show the {{count}} earlier steps",
   },
   issueReview: {
     loading: "Reading the issue from Jira…",

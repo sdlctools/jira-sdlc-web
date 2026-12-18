@@ -1,0 +1,139 @@
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
+import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
+import Paper from "@mui/material/Paper";
+
+import type { SetupRun } from "../../api/setup";
+import type { Instance, InstanceChanges } from "../../api/types";
+import { getInstanceChanges } from "../../api/workspace";
+import { InlineAlert } from "../../design-system/components/feedback";
+import { LoadingLine } from "../../design-system/components/states";
+import { PanelTabs, tabPanelProps } from "../../design-system/components/tabs";
+import ConvertPanel from "./ConvertPanel";
+import InstanceStack from "./InstanceStack";
+import { opLive, type When } from "./instanceState";
+import PlaygroundChanges, { PlaygroundGitHub, type ChangesRead } from "./PlaygroundChanges";
+import { isLive } from "./useSetupRun";
+
+const SIDE_TABS = ["stack", "changes", "github", "convert"] as const;
+type SideTab = (typeof SIDE_TABS)[number];
+const isSideTab = (v: string | null): v is SideTab => SIDE_TABS.includes(v as SideTab);
+
+type Props = {
+  slug: string;
+  instance: Instance;
+  staff: boolean;
+  when: When;
+  /** Its worktree is made: its changes can be read, and it can be converted. */
+  made: boolean;
+  making: boolean;
+  /** Its convert runs' latest (JSW-123): undefined while read, null when it has none. */
+  convertLatest: SetupRun | null | undefined;
+  /** Bumped each time a chat turn ends: what the worktree holds may have changed (its commits). */
+  turnsEnded: number;
+  onChanged: () => void;
+  /** Sticky beside the chat, scrolling on its own (the page's wide layout). */
+  sticky: boolean;
+  testId: string;
+};
+
+/**
+ * **A playground page's side panel**: its tabs beside the chat, sticky while the chat scrolls: **Stack** (its URLs,
+ * Start, Stop, Discard, where it lives and `./stack status` folded), **Changes** (per repo, files by folder), **GitHub**
+ * (each repo's branch against its base; nothing is pushed until Convert) and **Convert** (to an issue, JSW-123). The tab
+ * is in the address (`?tab=`), so a link opens it; without one, Convert while a conversion runs, else Stack. Its changes
+ * (`repos.sh diff`) are read once for both tabs that show them, again after each op of it and each chat turn, and on
+ * request; the last answer stays on screen while they are read again.
+ */
+export default function PlaygroundSide({ slug, instance, staff, when, made, making, convertLatest, turnsEnded, onChanged, sticky, testId }: Props) {
+  const { t } = useTranslation();
+  const [params, setParams] = useSearchParams();
+  const asked = params.get("tab");
+  const converting = convertLatest != null && isLive(convertLatest);
+  const tab: SideTab = isSideTab(asked) ? asked : converting ? "convert" : "stack";
+  const pick = (next: string) => setParams((p) => { const q = new URLSearchParams(p); q.set("tab", next); return q; }, { replace: true });
+
+  const [version, setVersion] = useState(0);
+  const key = `${slug}:${instance.id}:${instance.last_op?.id ?? 0}:${instance.last_op?.status ?? ""}:${turnsEnded}:${version}`;
+  const [changes, setChanges] = useState<{ key: string; data?: InstanceChanges; error?: unknown }>({ key: "" });
+  useEffect(() => {
+    if (!made) return;
+    let live = true;
+    getInstanceChanges(slug, instance.id).then(
+      (data) => live && setChanges({ key, data }),
+      (error: unknown) => live && setChanges((prev) => ({ key, data: prev.data, error })),
+    );
+    return () => { live = false; };
+    // `key` names everything the read depends on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, made]);
+  const read: ChangesRead = { data: changes.data, error: changes.error, loading: changes.key !== key, reread: () => setVersion((v) => v + 1) };
+  const fileCount = changes.data?.repos.reduce((n, r) => n + r.files.length + r.uncommitted.length, 0);
+
+  const tabs = [
+    { id: "stack", label: t("playgrounds.side.stack") },
+    { id: "changes", label: fileCount === undefined ? t("playgrounds.side.changes") : t("playgrounds.side.changesCount", { count: fileCount }) },
+    { id: "github", label: t("playgrounds.side.github") },
+    { id: "convert", label: t("playgrounds.side.convert") },
+  ];
+  const notMade = <InlineAlert severity="info" testId={`${testId}-not-made`}>{t("playgrounds.page.notMade")}</InlineAlert>;
+  const panel = (() => {
+    switch (tab) {
+      case "stack":
+        return (
+          <>
+            {!made && !making && instance.last_op?.status === "failed" && (
+              <Box sx={{ mb: 1.5 }}><InlineAlert severity="warning" testId="playground-make-failed">{t("playgrounds.makeFailed")}</InlineAlert></Box>
+            )}
+            <InstanceStack slug={slug} instance={instance} staff={staff} when={when} onChanged={onChanged} compact testId="playground-stack" />
+          </>
+        );
+      case "changes":
+        return made ? <PlaygroundChanges read={read} testId="playground-changes" /> : notMade;
+      case "github":
+        return made ? <PlaygroundGitHub read={read} testId="playground-github" /> : notMade;
+      case "convert":
+        if (!made) return <InlineAlert severity="info" testId={`${testId}-convert-not-made`}>{t("playgrounds.side.convertNotMade")}</InlineAlert>;
+        if (convertLatest === undefined) return <LoadingLine testId={`${testId}-convert-loading`}>{t("playgrounds.page.loading")}</LoadingLine>;
+        return (
+          <Box data-testid="playground-convert-section">
+            <ConvertPanel
+              slug={slug}
+              instanceId={instance.id}
+              initial={convertLatest}
+              staff={staff}
+              blocked={opLive(instance.last_op) ? t("playgrounds.convert.opLive") : ""}
+              onChanged={onChanged}
+              testId="playground-convert"
+            />
+          </Box>
+        );
+    }
+  })();
+
+  return (
+    <Paper
+      variant="outlined"
+      data-testid={testId}
+      sx={{
+        borderRadius: 2,
+        minWidth: 0,
+        overflow: "hidden",
+        display: "flex",
+        flexDirection: "column",
+        ...(sticky && {
+          position: "sticky",
+          top: 0,
+          // The window less the shell's header and footer and the page's padding: the panel scrolls on its own.
+          maxHeight: "calc(100dvh - 150px)",
+        }),
+      }}
+    >
+      <PanelTabs tabs={tabs} value={tab} onChange={pick} ariaLabel={t("playgrounds.side.tabs")} idPrefix={testId} testId={`${testId}-tabs`} />
+      <Box {...tabPanelProps(testId, tab)} data-testid={`${testId}-panel-${tab}`} sx={{ p: 2, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
+        {panel}
+      </Box>
+    </Paper>
+  );
+}
