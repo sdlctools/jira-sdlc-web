@@ -1566,6 +1566,20 @@ const en = {
       statusOther: "Changed",
       aheadBehind: "{{ahead}} ahead · {{behind}} behind {{base}}",
     },
+    /** The Services block (views/projects/PlaygroundServices), above the side panel's tabs: always in view. */
+    services: {
+      title: "Services",
+      readAt: "read {{when}}",
+      refresh: "Read the status again",
+      refreshError: "Could not ask for a new read",
+      none: "No service read yet: they show once its ./stack status names them.",
+      notRunning: "Its instance isn't running: Start it on the Stack tab.",
+      app: "App",
+      open: "Open {{name}}: {{url}}",
+      health: "Health check of {{name}}: {{url}}",
+      pid: "pid {{pid}}",
+      state: { answering: "Running, answering", running: "Running", down: "Not running", unknown: "Unknown" },
+    },
     /** The page's side panel (views/projects/PlaygroundSide): its tabs beside the chat. */
     side: {
       tabs: "The playground's panels",
@@ -1879,11 +1893,9 @@ const en = {
       logEmpty: "(empty)",
     },
     fields: { worktree: "Worktree", branch: "Branch", home: "Instance home", owner: "Claimed by", urls: "URLs", checked: "Read at", instance: "Instance" },
-    /** The compact stack (a playground's Stack tab): its URLs as buttons, the rest behind a disclosure. */
+    /** The compact stack (a playground's Stack tab): where it lives, the rest behind a disclosure. */
     compact: {
-      urls: "Its services",
       details: "./stack status and where it lives",
-      openUrl: "Open {{name}}: {{url}}",
     },
   },
   /** Workspace → Resources (views/resources/ResourcesMain, onboarding slice 5c). */

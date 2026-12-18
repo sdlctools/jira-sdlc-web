@@ -1555,6 +1555,19 @@ const he: typeof en = {
       statusOther: "שונה",
       aheadBehind: "{{ahead}} לפני · {{behind}} אחרי {{base}}",
     },
+    services: {
+      title: "שירותים",
+      readAt: "נקרא {{when}}",
+      refresh: "קריאת המצב מחדש",
+      refreshError: "לא ניתן היה לבקש קריאה חדשה",
+      none: "עוד לא נקרא שירות: הם יופיעו כש-./stack status שלו יציין אותם.",
+      notRunning: "המופע שלו לא רץ: אפשר להפעיל אותו בלשונית הסביבה.",
+      app: "אפליקציה",
+      open: "פתיחת {{name}}: {{url}}",
+      health: "בדיקת התקינות של {{name}}: {{url}}",
+      pid: "pid {{pid}}",
+      state: { answering: "רץ ועונה", running: "רץ", down: "לא רץ", unknown: "לא ידוע" },
+    },
     side: {
       tabs: "הלוחות של מגרש המשחקים",
       stack: "סביבה",
@@ -1866,9 +1879,7 @@ const he: typeof en = {
     },
     fields: { worktree: "עץ עבודה", branch: "ענף", home: "תיקיית המופע", owner: "נתפס על ידי", urls: "כתובות", checked: "נקרא ב", instance: "מופע" },
     compact: {
-      urls: "השירותים שלו",
       details: "./stack status והמקום שבו הוא נמצא",
-      openUrl: "פתיחת {{name}}: {{url}}",
     },
   },
   /** Workspace → Resources (views/resources/ResourcesMain, onboarding slice 5c). */

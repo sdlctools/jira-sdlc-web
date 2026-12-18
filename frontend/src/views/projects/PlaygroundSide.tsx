@@ -14,6 +14,7 @@ import ConvertPanel from "./ConvertPanel";
 import InstanceStack from "./InstanceStack";
 import { opLive, type When } from "./instanceState";
 import PlaygroundChanges, { PlaygroundGitHub, type ChangesRead } from "./PlaygroundChanges";
+import PlaygroundServices from "./PlaygroundServices";
 import { isLive } from "./useSetupRun";
 
 const SIDE_TABS = ["stack", "changes", "github", "convert"] as const;
@@ -39,8 +40,9 @@ type Props = {
 };
 
 /**
- * **A playground page's side panel**: its tabs beside the chat, sticky while the chat scrolls: **Stack** (its URLs,
- * Start, Stop, Discard, where it lives and `./stack status` folded), **Changes** (per repo, files by folder), **GitHub**
+ * **A playground page's side panel**: beside the chat, sticky while the chat scrolls, its **Services** (always in view:
+ * each service's health, its page and its port, `PlaygroundServices`), then its tabs: **Stack** (Start, Stop, Discard,
+ * where it lives and `./stack status` folded), **Changes** (per repo, files by folder), **GitHub**
  * (each repo's branch against its base; nothing is pushed until Convert) and **Convert** (to an issue, JSW-123). The tab
  * is in the address (`?tab=`), so a link opens it; without one, Convert while a conversion runs, else Stack. Its changes
  * (`repos.sh diff`) are read once for both tabs that show them, again after each op of it and each chat turn, and on
@@ -112,28 +114,32 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
     }
   })();
 
-  return (
-    <Paper
-      variant="outlined"
-      data-testid={testId}
-      sx={{
-        borderRadius: 2,
-        minWidth: 0,
-        overflow: "hidden",
-        display: "flex",
-        flexDirection: "column",
-        ...(sticky && {
-          position: "sticky",
-          top: 0,
-          // The window less the shell's header and footer and the page's padding: the panel scrolls on its own.
-          maxHeight: "calc(100dvh - 150px)",
-        }),
-      }}
-    >
+  const tabsCard = (
+    <Paper variant="outlined" data-testid={testId} sx={{ borderRadius: 2, flex: "0 1 auto", minWidth: 0, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
       <PanelTabs tabs={tabs} value={tab} onChange={pick} ariaLabel={t("playgrounds.side.tabs")} idPrefix={testId} testId={`${testId}-tabs`} />
       <Box {...tabPanelProps(testId, tab)} data-testid={`${testId}-panel-${tab}`} sx={{ p: 2, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
         {panel}
       </Box>
     </Paper>
+  );
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 2,
+        minWidth: 0,
+        ...(sticky && {
+          position: "sticky",
+          top: 0,
+          // The window less the shell's header and footer and the page's padding: the tabs scroll on their own.
+          maxHeight: "calc(100dvh - 150px)",
+        }),
+      }}
+    >
+      {/* Its services, always in view whatever tab is open (round 2 of idea 45). */}
+      {made && <Box sx={{ flex: "none" }}><PlaygroundServices slug={slug} instance={instance} staff={staff} when={when} testId="playground-services" /></Box>}
+      {tabsCard}
+    </Box>
   );
 }

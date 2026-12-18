@@ -21,6 +21,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   newPlayground: vi.fn(),
   requestInstanceOp: vi.fn(),
   getActiveIssues: vi.fn(),
+  refreshInstances: vi.fn(),
   getPlaygroundChat: vi.fn(),
   sayToPlayground: vi.fn(),
 }));
@@ -65,7 +66,13 @@ const playground = (over: Partial<Instance>): Instance => ({
   status_text: "web up", conflicts: [], urls: { "web app": "http://i31.localhost:2031/" }, checked_at: CREATED,
   last_op: op({}), refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "" },
   last_run: null, last_review: null, issue: null, last_landing: null, landing_refusal: "this worktree isn't on an issue branch",
-  behind: [], machine: null, created: CREATED, retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE, ...over,
+  behind: [], machine: null, created: CREATED, retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE,
+  services: [
+    { name: "postgres", state: "running", url: "", health_url: "", port: 5431, pid: null, primary: false },
+    { name: "web", state: "answering", url: "http://i31.localhost:2031/", health_url: "http://i31.localhost:2031/health", port: 2031, pid: null, primary: true },
+    { name: "worker", state: "down", url: "", health_url: "", port: null, pid: 42, primary: false },
+  ],
+  ...over,
 });
 
 const CHANGES: InstanceChanges = {
@@ -187,7 +194,7 @@ describe("playgrounds (JSW-122)", () => {
     // The side panel's tabs: Stack first, its URLs as buttons named for their service.
     const tabs = screen.getByRole("tablist", { name: "The playground's panels" });
     expect(within(tabs).getByRole("tab", { name: "Stack", selected: true })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open web app: http://i31.localhost:2031/" })).toHaveAttribute("href", "http://i31.localhost:2031/");
+    expect(screen.getByRole("link", { name: "Open web: http://i31.localhost:2031/" })).toHaveAttribute("href", "http://i31.localhost:2031/");
     // ./stack status is folded.
     expect(screen.queryByTestId("playground-stack-report")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "./stack status (exit 0)" }));
@@ -207,6 +214,35 @@ describe("playgrounds (JSW-122)", () => {
     expect(screen.getByTestId("playground-changes-repo-root")).toHaveTextContent("No changes.");
     expect(workspace.getInstanceChanges).toHaveBeenCalledTimes(1);
     await expectNoAxeViolations(screen.getByTestId("playground"));
+  });
+
+  it("keeps its services in view above every tab: health, page, health check, port or pid, and Read again", async () => {
+    vi.mocked(workspace.refreshInstances).mockResolvedValue(INSTANCES([playground({})]));
+    const user = userEvent.setup();
+    renderApp("/projects/cta/playgrounds/5?tab=github");
+    const block = await screen.findByRole("region", { name: "Services" });
+    const rows = within(block).getAllByRole("listitem");
+    expect(rows.map((r) => r.getAttribute("data-state"))).toEqual(["running", "answering", "down"]);
+    expect(rows[0]).toHaveTextContent(/^Runningpostgres:5431$/);
+    expect(rows[1]).toHaveTextContent("Running, answering");
+    expect(rows[1]).toHaveTextContent("App"); // the instance's app, marked
+    expect(within(rows[1]).getByRole("link", { name: "Health check of web: http://i31.localhost:2031/health" })).toHaveAttribute("target", "_blank");
+    expect(rows[2]).toHaveTextContent(/^Not runningworkerpid 42$/);
+    expect(within(block).getByTestId("playground-services-read-at")).toHaveTextContent(/^read /);
+    // Whatever tab is open.
+    await user.click(screen.getByRole("tab", { name: "Convert" }));
+    expect(screen.getByRole("region", { name: "Services" })).toBeInTheDocument();
+    await user.click(within(block).getByRole("button", { name: "Read the status again" }));
+    expect(workspace.refreshInstances).toHaveBeenCalledWith("cta");
+    await expectNoAxeViolations(block);
+  });
+
+  it("says when its services aren't read yet, or its instance isn't running", async () => {
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ state: "stopped", urls: {}, services: [] }));
+    renderApp("/projects/cta/playgrounds/5");
+    const block = await screen.findByRole("region", { name: "Services" });
+    expect(within(block).getByTestId("playground-services-not-running")).toHaveTextContent("isn't running");
+    expect(within(block).getByTestId("playground-services-none")).toHaveTextContent("No service read yet");
   });
 
   it("groups a repo's files by top-level folder, each folded with its count and kinds", async () => {
@@ -322,7 +358,7 @@ describe("playgrounds (JSW-122)", () => {
       renderApp("/projects/cta/playgrounds/5");
       const section = await screen.findByRole("region", { name: "Chat" });
       expect(await within(section).findByTestId("playground-chat-empty")).toHaveTextContent("the first one starts the session");
-      expect(screen.getByRole("link", { name: "Open web app: http://i31.localhost:2031/" })).toBeInTheDocument(); // the stack beside it
+      expect(screen.getByRole("link", { name: "Open web: http://i31.localhost:2031/" })).toBeInTheDocument(); // the stack beside it
       expect(within(section).getByTestId("playground-chat-next-session")).toHaveTextContent("The next message starts a new session.");
       const send = within(section).getByRole("button", { name: "Send" });
       expect(send).toBeDisabled();

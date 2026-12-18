@@ -6,7 +6,6 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import DeleteForeverRoundedIcon from "@mui/icons-material/DeleteForeverRounded";
 import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
-import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
@@ -45,8 +44,8 @@ type Props = {
   afterExplain?: ReactNode;
   /** Shown before `./stack status`'s report (the Instances tab's run and merge panels). */
   beforeReport?: ReactNode;
-  /** A side panel's (a playground's Stack tab): its URLs as buttons first, a short list of where it lives, and
-   * `./stack status` with the rest behind a disclosure. */
+  /** A side panel's (a playground's Stack tab, its URLs in the page's Services block): a short list of where it
+   * lives, and `./stack status` with the rest behind a disclosure. */
   compact?: boolean;
   testId: string;
 };
@@ -85,7 +84,6 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
   return (
     <>
       <Stack sx={{ gap: 1.5 }}>
-        {compact && <UrlButtons urls={urls} testId={`${testId}-urls`} />}
         <Typography variant="body2" sx={compact ? { color: "text.secondary" } : undefined} data-testid={`${testId}-explain`}>{instance.n === null && instance.state === "absent" ? t("instances.explain.noInstance") : t(`instances.explain.${instance.state}`, { n: instance.n })}</Typography>
         {afterExplain}
         {/* Without staff they show disabled, the hint under them saying why (JSW-25). */}
@@ -230,35 +228,6 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
         )}
       </ConfirmDialog>
     </>
-  );
-}
-
-/** The instance's services as link buttons, each named for its service (its URL on hover and in its name). */
-function UrlButtons({ urls, testId }: { urls: [string, string][]; testId: string }) {
-  const { t } = useTranslation();
-  if (urls.length === 0) {
-    return <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={testId}>{t("instances.fields.urls")}: {t("instances.noUrls")}</Typography>;
-  }
-  return (
-    <Stack direction="row" component="ul" aria-label={t("instances.compact.urls")} sx={{ listStyle: "none", m: 0, p: 0, gap: 1, flexWrap: "wrap" }} data-testid={testId}>
-      {urls.map(([label, url]) => (
-        <li key={label}>
-          <Button
-            size="small"
-            variant="outlined"
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            endIcon={<OpenInNewRoundedIcon />}
-            title={url}
-            aria-label={t("instances.compact.openUrl", { name: label, url })}
-            data-testid={`${testId}-${label.replace(/\W+/g, "-")}`}
-          >
-            <span dir="auto">{label}</span>
-          </Button>
-        </li>
-      ))}
-    </Stack>
   );
 }
 
