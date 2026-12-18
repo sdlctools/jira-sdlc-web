@@ -21,6 +21,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   newPlayground: vi.fn(),
   requestInstanceOp: vi.fn(),
   getActiveIssues: vi.fn(),
+  refreshInstances: vi.fn(),
   getPlaygroundChat: vi.fn(),
   sayToPlayground: vi.fn(),
 }));
@@ -65,7 +66,13 @@ const playground = (over: Partial<Instance>): Instance => ({
   status_text: "web up", conflicts: [], urls: { "web app": "http://i31.localhost:2031/" }, checked_at: CREATED,
   last_op: op({}), refusals: { start: "", stop: "", teardown: "stop it first: teardown refuses while a service runs", wipe: "" },
   last_run: null, last_review: null, issue: null, last_landing: null, landing_refusal: "this worktree isn't on an issue branch",
-  behind: [], machine: null, created: CREATED, retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE, ...over,
+  behind: [], machine: null, created: CREATED, retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE,
+  services: [
+    { name: "postgres", state: "running", url: "", health_url: "", port: 5431, pid: null, primary: false },
+    { name: "web", state: "answering", url: "http://i31.localhost:2031/", health_url: "http://i31.localhost:2031/health", port: 2031, pid: null, primary: true },
+    { name: "worker", state: "down", url: "", health_url: "", port: null, pid: 42, primary: false },
+  ],
+  ...over,
 });
 
 const CHANGES: InstanceChanges = {
@@ -179,19 +186,107 @@ describe("playgrounds (JSW-122)", () => {
   });
 
   it("shows its page: its stack, its URLs and its changes per repo", async () => {
-    renderApp("/projects/cta/playgrounds/5");
+    const user = userEvent.setup();
+    const { router } = renderApp("/projects/cta/playgrounds/5");
     expect(await screen.findByRole("heading", { level: 1, name: "tab-layout" })).toBeInTheDocument();
     await waitFor(() => expect(document.title).toMatch(/^tab-layout — Playground/));
     expect(screen.getByTestId("playground-state")).toHaveTextContent("Running");
-    expect(screen.getByRole("link", { name: "http://i31.localhost:2031/" })).toBeInTheDocument();
-    const changes = await screen.findByTestId("playground-changes-repo-app");
+    // The side panel's tabs: Stack first, its URLs as buttons named for their service.
+    const tabs = screen.getByRole("tablist", { name: "The playground's panels" });
+    expect(within(tabs).getByRole("tab", { name: "Stack", selected: true })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open web: http://i31.localhost:2031/" })).toHaveAttribute("href", "http://i31.localhost:2031/");
+    // ./stack status is folded.
+    expect(screen.queryByTestId("playground-stack-report")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "./stack status (exit 0)" }));
+    expect(screen.getByTestId("playground-stack-report")).toHaveTextContent("web up");
+    // Changes: read once, its count on the tab, the files by folder.
     expect(workspace.getInstanceChanges).toHaveBeenCalledWith("cta", 5);
+    await user.click(await within(tabs).findByRole("tab", { name: "Changes (2)" }));
+    expect(router.state.location.search).toBe("?tab=changes");
+    const changes = await screen.findByTestId("playground-changes-repo-app");
     expect(changes).toHaveTextContent("1 ahead, 0 behind origin/development");
-    expect(within(changes).getByTestId("playground-changes-repo-app-commits")).toHaveTextContent("0123456789 tab layout");
+    expect(within(changes).queryByText("tab layout")).not.toBeInTheDocument(); // commits folded
+    await user.click(within(changes).getByRole("button", { name: "Commits (1)" }));
+    expect(within(changes).getByTestId("playground-changes-repo-app-commits")).toHaveTextContent(/0123456789\s*tab layout/);
+    // One folder (the top level): open; uncommitted work, when short: open.
     expect(within(changes).getByTestId("playground-changes-repo-app-files")).toHaveTextContent("tabs.txt");
     expect(within(changes).getByTestId("playground-changes-repo-app-uncommitted")).toHaveTextContent("notes.txt");
     expect(screen.getByTestId("playground-changes-repo-root")).toHaveTextContent("No changes.");
+    expect(workspace.getInstanceChanges).toHaveBeenCalledTimes(1);
     await expectNoAxeViolations(screen.getByTestId("playground"));
+  });
+
+  it("keeps its services in view above every tab: health, page, health check, port or pid, and Read again", async () => {
+    vi.mocked(workspace.refreshInstances).mockResolvedValue(INSTANCES([playground({})]));
+    const user = userEvent.setup();
+    renderApp("/projects/cta/playgrounds/5?tab=github");
+    const block = await screen.findByRole("region", { name: "Services" });
+    const rows = within(block).getAllByRole("listitem");
+    expect(rows.map((r) => r.getAttribute("data-state"))).toEqual(["running", "answering", "down"]);
+    expect(rows[0]).toHaveTextContent(/^Runningpostgres:5431$/);
+    expect(rows[1]).toHaveTextContent("Running, answering");
+    expect(rows[1]).toHaveTextContent("App"); // the instance's app, marked
+    expect(within(rows[1]).getByRole("link", { name: "Health check of web: http://i31.localhost:2031/health" })).toHaveAttribute("target", "_blank");
+    expect(rows[2]).toHaveTextContent(/^Not runningworkerpid 42$/);
+    expect(within(block).getByTestId("playground-services-read-at")).toHaveTextContent(/^read /);
+    // Whatever tab is open.
+    await user.click(screen.getByRole("tab", { name: "Convert" }));
+    expect(screen.getByRole("region", { name: "Services" })).toBeInTheDocument();
+    await user.click(within(block).getByRole("button", { name: "Read the status again" }));
+    expect(workspace.refreshInstances).toHaveBeenCalledWith("cta");
+    await expectNoAxeViolations(block);
+  });
+
+  it("says when its services aren't read yet, or its instance isn't running", async () => {
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ state: "stopped", urls: {}, services: [] }));
+    renderApp("/projects/cta/playgrounds/5");
+    const block = await screen.findByRole("region", { name: "Services" });
+    expect(within(block).getByTestId("playground-services-not-running")).toHaveTextContent("isn't running");
+    expect(within(block).getByTestId("playground-services-none")).toHaveTextContent("No service read yet");
+  });
+
+  it("groups a repo's files by top-level folder, each folded with its count and kinds", async () => {
+    vi.mocked(workspace.getInstanceChanges).mockResolvedValue({
+      ...CHANGES,
+      repos: [{
+        ...CHANGES.repos[1], uncommitted: [],
+        files: [{ status: "M", path: "README.md" }, { status: "A", path: "web/src/a-very/long/path/to/a/file.tsx" }, { status: "D", path: "web/old.ts" }, { status: "M", path: "api/views.py" }],
+      }],
+    });
+    const user = userEvent.setup();
+    renderApp("/projects/cta/playgrounds/5?tab=changes");
+    const files = await screen.findByTestId("playground-changes-repo-app-files");
+    expect(files).toHaveTextContent("Files changed (4)");
+    const groups = within(files).getAllByRole("button");
+    expect(groups.map((g) => g.textContent)).toEqual(["Top level1 fileMModified1", "api/1 fileMModified1", "web/2 filesAAdded1DDeleted1"]);
+    expect(groups.every((g) => g.getAttribute("aria-expanded") === "false")).toBe(true);
+    expect(within(files).queryByText("old.ts")).not.toBeInTheDocument();
+    await user.click(groups[2]);
+    // Under its folder, each path without it; its kind read by name.
+    expect(within(files).getByText("old.ts")).toBeInTheDocument();
+    expect(within(files).getByText("src/a-very/long/path/to/a/file.tsx")).toBeInTheDocument();
+    expect(within(files).getAllByTitle("Deleted").length).toBeGreaterThan(0);
+  });
+
+  it("shows on its GitHub tab each repo's branch against its base, its commits and what landed on the base", async () => {
+    const commits = Array.from({ length: 10 }, (_, i) => ({ sha: `${i}`.repeat(12), subject: `change ${i}` }));
+    vi.mocked(workspace.getInstanceChanges).mockResolvedValue({ ...CHANGES, repos: [CHANGES.repos[0], { ...CHANGES.repos[1], ahead: 10, behind: 3, commits }] });
+    const user = userEvent.setup();
+    renderApp("/projects/cta/playgrounds/5?tab=github");
+    const panel = await screen.findByRole("tabpanel", { name: "GitHub" });
+    expect(panel).toHaveTextContent("nothing of a playground is pushed");
+    expect(panel).not.toHaveTextContent(/pull request/i); // after Convert the page is the issue's
+    const app = await within(panel).findByTestId("playground-github-repo-app");
+    expect(within(app).getByTestId("playground-github-repo-app-facts")).toHaveTextContent("playground/tab-layout");
+    expect(within(app).getByTestId("playground-github-repo-app-facts-ahead")).toHaveTextContent("10 commits");
+    expect(within(app).getByTestId("playground-github-repo-app-facts-behind")).toHaveTextContent("3 commits since it was cut: it is behind");
+    expect(within(panel).getByTestId("playground-github-repo-root-facts-behind")).toHaveTextContent("nothing since it was cut");
+    expect(app).toHaveTextContent("Commits not on development (10)");
+    expect(within(app).getAllByRole("listitem")).toHaveLength(8);
+    await user.click(within(app).getByRole("button", { name: "Show the other 2 commits" }));
+    expect(within(app).getAllByRole("listitem")).toHaveLength(10);
+    expect(within(panel).getByTestId("playground-github-repo-root")).toHaveTextContent("No commits ahead of development.");
+    await expectNoAxeViolations(panel);
   });
 
   it("asks before a Discard, names what goes, and asks with confirm", async () => {
@@ -263,13 +358,14 @@ describe("playgrounds (JSW-122)", () => {
       renderApp("/projects/cta/playgrounds/5");
       const section = await screen.findByRole("region", { name: "Chat" });
       expect(await within(section).findByTestId("playground-chat-empty")).toHaveTextContent("the first one starts the session");
-      expect(screen.getByRole("link", { name: "http://i31.localhost:2031/" })).toBeInTheDocument(); // the stack beside it
+      expect(screen.getByRole("link", { name: "Open web: http://i31.localhost:2031/" })).toBeInTheDocument(); // the stack beside it
+      expect(within(section).getByTestId("playground-chat-next-session")).toHaveTextContent("The next message starts a new session.");
       const send = within(section).getByRole("button", { name: "Send" });
       expect(send).toBeDisabled();
       await user.type(within(section).getByRole("textbox", { name: "Message" }), "Move the tabs to the left.");
       vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({ status: "queued", finished: null, reply: "" })]));
       await user.click(send);
-      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.");
+      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.", false);
       expect(await within(section).findByTestId("playground-chat-turn-60-message")).toHaveTextContent("Move the tabs to the left.");
       expect(within(section).getByRole("textbox", { name: "Message" })).toHaveValue("");
       await expectNoAxeViolations(section);
@@ -301,6 +397,76 @@ describe("playgrounds (JSW-122)", () => {
       expect(setupApi.getRunStream).toHaveBeenCalledWith("cta", 60, 0);
     });
 
+    it("clamps earlier turns, keeps the latest reply open, and marks where each session starts", async () => {
+      // jsdom lays nothing out: every message and reply is as tall as this.
+      vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1000);
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([
+        turn({ id: 60, session_id: "aaaa1111-0c34" }),
+        turn({ id: 61, session_id: "aaaa1111-0c34", revises: 60, cost_usd: 0.65, own_cost_usd: 0.25, session_cost_usd: 0.65 }),
+        turn({ id: 62, session_id: "bbbb2222-4de8" }),
+      ], { session_id: "bbbb2222-4de8" }));
+      const user = userEvent.setup();
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      const first = await within(section).findByTestId("playground-chat-turn-60");
+      expect(within(first).getByTestId("playground-chat-turn-60-message-clamp")).toHaveAttribute("data-clamped", "true");
+      const reply = within(first).getByTestId("playground-chat-turn-60-reply-clamp");
+      expect(reply).toHaveAttribute("data-clamped", "true");
+      await user.click(within(reply).getByRole("button", { name: "Show more" }));
+      expect(reply).toHaveAttribute("data-clamped", "false");
+      expect(within(reply).getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+      // The latest: its reply open (its message still clamped, later).
+      const latest = within(section).getByTestId("playground-chat-turn-62");
+      expect(await within(latest).findByTestId("playground-chat-turn-62-reply-clamp")).toHaveAttribute("data-clamped", "false");
+      // A resumed turn's own cost; a session's start marked where it changes.
+      expect(within(section).getByTestId("playground-chat-turn-61-cost")).toHaveTextContent("$0.25");
+      expect(within(section).getByTestId("playground-chat-turn-60-session")).toHaveTextContent(/^Session aaaa1111 · started /);
+      expect(within(section).queryByTestId("playground-chat-turn-61-session")).not.toBeInTheDocument();
+      expect(within(section).getByTestId("playground-chat-turn-62-session")).toHaveTextContent(/^Session bbbb2222 · started /);
+      expect(within(section).getByRole("combobox", { name: "Session" })).toHaveTextContent(/^Resume bbbb2222$/); // no resume figures
+      await expectNoAxeViolations(section);
+    });
+
+    it("resumes the last session by default, or starts a new one when chosen (backlog 688)", async () => {
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({ session_id: "9914df6d-0c34" })], {
+        session_id: "9914df6d-0c34", resume: { session_id: "9914df6d-0c34", turn: 60, turns: 3, context: 120000, window: 1000000 } }));
+      vi.mocked(workspace.sayToPlayground).mockResolvedValue(turn({ id: 61, status: "queued", finished: null, reply: "" }));
+      const user = userEvent.setup();
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      const choice = await within(section).findByRole("combobox", { name: "Session" });
+      expect(choice).toHaveTextContent("Resume 9914df6d (3 turns · 120K of 1M context)");
+      expect(within(section).queryByTestId("playground-chat-next-session")).not.toBeInTheDocument();
+      const box = within(section).getByRole("textbox", { name: "Message" });
+      await user.type(box, "Go on.");
+      await user.click(within(section).getByRole("button", { name: "Send" }));
+      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Go on.", false);
+      await user.click(choice);
+      await user.click(await screen.findByRole("option", { name: "New session" }));
+      expect(choice).toHaveTextContent("New session");
+      await user.type(box, "Something else.");
+      await user.click(within(section).getByRole("button", { name: "Send" }));
+      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Something else.", true);
+      // Sent: back to resuming, which is then the new session.
+      await waitFor(() => expect(choice).toHaveTextContent(/^Resume/));
+      await expectNoAxeViolations(section);
+    });
+
+    it("shows a working turn's latest steps, the earlier ones on request", async () => {
+      const live = turn({ id: 61, status: "running", finished: null, reply: "" });
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([live]));
+      vi.mocked(setupApi.getRunStream).mockResolvedValue({
+        entries: Array.from({ length: 9 }, (_, i) => ({ kind: "text" as const, text: `step ${i + 1}` })), offset: 10, status: "running", run: live as SetupRun, asks: [],
+      });
+      const user = userEvent.setup();
+      renderApp("/projects/cta/playgrounds/5");
+      const latest = await screen.findByTestId("playground-chat-turn-61");
+      expect(await within(latest).findByText("step 9")).toBeInTheDocument();
+      expect(within(latest).queryByText("step 3")).not.toBeInTheDocument();
+      await user.click(within(latest).getByRole("button", { name: "Show the 3 earlier steps" }));
+      expect(within(latest).getByText("step 1")).toBeInTheDocument();
+    });
+
     it("is read only without staff, and for a discarded playground", async () => {
       signIn(false);
       vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({})]));
@@ -319,7 +485,8 @@ describe("playgrounds (JSW-122)", () => {
       expect(within(section).getByRole("button", { name: "Send" })).toBeDisabled();
       // Its fallback poll reads the chat again while the convert holds it (no event stream in jsdom): Send comes back.
       vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({})]));
-      await waitFor(() => expect(within(section).getByText("What to try next. The session keeps what was said before.")).toBeInTheDocument(), { timeout: 8000 });
+      await waitFor(() => expect(within(section).queryByText("a playground to issue run is running in this worktree (run 40): wait for it to end")).not.toBeInTheDocument(), { timeout: 8000 });
+      expect(within(section).getByRole("textbox", { name: "Message" })).toHaveAttribute("placeholder", "What to try next. The session keeps what was said before.");
     }, 20000);
 
     it("keeps a discarded playground's chat, with no composer", async () => {
@@ -351,7 +518,7 @@ describe("Convert to issue (JSW-123)", () => {
     vi.mocked(setupApi.requestConvertRun).mockResolvedValue(queued);
     vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "queued", run: queued, asks: [] });
     const user = userEvent.setup();
-    renderApp("/projects/cta/playgrounds/5");
+    renderApp("/projects/cta/playgrounds/5?tab=convert");
     const panel = await screen.findByTestId("playground-convert");
     expect(setupApi.getConvertRuns).toHaveBeenCalledWith("cta", 5);
     expect(panel).toHaveTextContent("Not converted yet.");
@@ -365,7 +532,7 @@ describe("Convert to issue (JSW-123)", () => {
 
   it("shows what was asked without the mode line, and nothing when the note is only that", async () => {
     vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun({ note: "mode=playground-to-issue\nasked: tabs" }), history: [] });
-    renderApp("/projects/cta/playgrounds/5");
+    renderApp("/projects/cta/playgrounds/5?tab=convert");
     expect(await screen.findByTestId("playground-convert-note-text")).toHaveTextContent(/^Asked: asked: tabs$/);
   });
 
@@ -380,7 +547,7 @@ describe("Convert to issue (JSW-123)", () => {
       latest: convertRun({ outcome: "converted", issue_key: "CTA-9", issue_keys: ["CTA-9"], marker: "CONVERTED CTA-9 https://github.com/o/app/pull/31",
         prs: [{ url: "https://github.com/o/app/pull/31", slug: "o/app", number: 31 }] }), history: [],
     });
-    renderApp("/projects/cta/playgrounds/5");
+    renderApp("/projects/cta/playgrounds/5?tab=convert");
     const result = await screen.findByTestId("playground-convert-result");
     expect(within(result).getByTestId("playground-convert-result-issue")).toHaveAttribute("href", "/issues/CTA-9");
     expect(within(result).getByTestId("playground-convert-result-prs")).toHaveTextContent("o/app#31");
@@ -392,7 +559,7 @@ describe("Convert to issue (JSW-123)", () => {
     [{}, "The run ended without its marker", null],
   ])("says why a run that didn't convert left the playground as it was (%#)", async (over, says, detail) => {
     vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun(over), history: [] });
-    renderApp("/projects/cta/playgrounds/5");
+    renderApp("/projects/cta/playgrounds/5?tab=convert");
     const result = await screen.findByTestId("playground-convert-result");
     expect(result).toHaveTextContent(says);
     // An end with no marker may come after the issue was made: Reply carries the same conversion on (a new Convert
@@ -408,7 +575,7 @@ describe("Convert to issue (JSW-123)", () => {
     vi.mocked(setupApi.getConvertRuns).mockResolvedValue({
       latest: convertRun({ status: "cancelled", revisable: false, error: "cancelled by s" }), history: [],
     });
-    renderApp("/projects/cta/playgrounds/5");
+    renderApp("/projects/cta/playgrounds/5?tab=convert");
     const result = await screen.findByTestId("playground-convert-result");
     expect(within(result).getByTestId("playground-convert-result-again"))
       .toHaveTextContent("look in Jira before converting again: a new Convert would create a second Jira issue.");
@@ -416,7 +583,7 @@ describe("Convert to issue (JSW-123)", () => {
 
   it("holds Convert while an op of the playground runs", async () => {
     vi.mocked(workspace.getInstance).mockResolvedValue(playground({ last_op: op({ action: "stop", status: "running", finished: null }) }));
-    renderApp("/projects/cta/playgrounds/5");
+    renderApp("/projects/cta/playgrounds/5?tab=convert");
     const panel = await screen.findByTestId("playground-convert");
     expect(within(panel).getByRole("button", { name: "Convert to issue" })).toBeDisabled();
   });

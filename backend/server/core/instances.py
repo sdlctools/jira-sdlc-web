@@ -351,6 +351,83 @@ def read_project_instances(project: Project) -> list[Seen]:
 FIELDS = ("branch", "issue_key", "n", "state", "owner", "home", "status_exit", "status_text", "conflicts")
 
 
+def last_urls(row: Instance) -> dict:
+    """A running row's URLs when the sync finds none: its latest op's that has some (a start's or a make's last line,
+    ``{"instance": N, "urls": …}``, stack contract 4). The sync clears a row's URLs while it doesn't run; an instance
+    then started outside the app (a playground chat's turn, a terminal) runs again with no op of the app's to give them
+    back. Its ports are N's (``resources.conf``), so the last start's URLs are the ones it answers on. ``{}`` when no op
+    of it had any."""
+    op = row.ops.exclude(urls={}).order_by("-created", "-pk").first()
+    return dict(op.urls) if op is not None else {}
+
+
+# ``./stack status``'s service lines are the stack's own (the contract fixes only the first line): agentic-state's
+# ``api: running, answers on http://…/health``, this app's own ``  api        running 127.0.0.1:23028  pid 2017893``.
+# ``services`` reads what any of them says the same way: a line that starts with a name and says running or not.
+_SERVICE_RE = re.compile(r"^\s*([A-Za-z][\w.-]*):?\s+(.*)$")
+_URL_RE = re.compile(r"https?://[^\s,;)]+")
+_PID_RE = re.compile(r"\bpid\s+([0-9]+)")
+_PORT_RE = re.compile(r"\b(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|localhost|[\w.-]+\.localhost):([0-9]{2,5})\b")
+_HEALTH_PATH = re.compile(r"/(?:api/)?health/?$")
+_APP_NAMES = ("userapp", "app", "web", "frontend", "ui", "site")
+
+
+def _state_of(rest: str) -> str | None:
+    """What a service line says of it: ``answering`` (it runs and answers), ``running``, ``down`` (not running,
+    stopped, exited, failed); None for a line that says none of these (a heading, a URL list)."""
+    low = rest.lower()
+    if re.search(r"\b(not running|stopped|exited|down|failed|dead|not answering)\b", low):
+        return "down"
+    if re.search(r"\b(running|healthy|up)\b", low):
+        return "answering" if re.search(r"\b(answers|answering|healthy)\b", low) else "running"
+    return None
+
+
+def services(status_text: str, urls: dict, running: bool) -> list[dict]:
+    """The instance's services for its page's Services block (round 2 of idea 45): one per ``./stack status`` service
+    line, in its order, then each URL the status names no service for. Each ``{name, state, url, health_url, port,
+    pid, primary}``: ``state`` ``answering`` / ``running`` / ``down`` / ``unknown`` (a URL with no line, or none read
+    while it runs); ``url`` the page to open (its URL from the last start, a health URL's origin when that is all
+    there is) and ``health_url`` the URL its status checks; ``primary`` the instance's app (a service named as one,
+    else the first with a page that isn't a health check). Read from text no contract fixes, so a line it can't read is
+    left out, never guessed: the raw report stays on the page."""
+    rows: list[dict] = []
+    for line in (status_text or "").splitlines()[1:]:  # the first is the contract's ``instance: N``
+        m = _SERVICE_RE.match(line)
+        if not m or line.strip().startswith(("http", "#")):
+            continue
+        name, rest = m.group(1), m.group(2)
+        state = _state_of(rest)
+        if state is None or any(r["name"] == name for r in rows):
+            continue
+        found = _URL_RE.search(rest)
+        port = _PORT_RE.search(rest)
+        pid = _PID_RE.search(rest)
+        rows.append({"name": name, "state": state, "health_url": found.group(0) if found else "",
+                     "port": int(port.group(1)) if port else None, "pid": int(pid.group(1)) if pid else None})
+    named = {r["name"] for r in rows}
+    for label in urls or {}:
+        if label not in named:
+            port = _PORT_RE.search(urls[label])
+            rows.append({"name": label, "state": "unknown", "health_url": "", "port": int(port.group(1)) if port else None,
+                         "pid": None})
+    pages = []
+    for r in rows:
+        url = (urls or {}).get(r["name"], "") or r["health_url"]
+        if url and _HEALTH_PATH.search(url.split("?")[0]):
+            r["health_url"] = r["health_url"] or url
+            url = re.sub(r"^(https?://[^/]+).*$", r"\1/", url)  # the service itself, not its health check
+        elif url:
+            pages.append(r)  # a page of its own: what the instance's app is picked from
+        r["url"] = url
+        if not running and r["state"] != "down":
+            r["state"] = "unknown"
+    primary = next((r for r in pages if r["name"].lower() in _APP_NAMES), pages[0] if pages else None)
+    for r in rows:
+        r["primary"] = r is primary
+    return rows
+
+
 def sync_project_instances(project: Project) -> dict:
     """Read the project's instances and replace its rows: ``{instances, running, changed}``."""
     # The playgrounds first: one removed outside the app is gone before its claim, stale now, makes a row at its path.
@@ -399,6 +476,8 @@ def sync_project_instances(project: Project) -> dict:
                 setattr(row, name, getattr(s, name))
             if row.state != "running":
                 row.urls = {}  # a start's URLs hold only while it runs
+            elif not row.urls and row.pk is not None:
+                row.urls = last_urls(row)  # started outside the app: its last start's (round 2 of idea 45)
             row.checked_at = now
             # Only what the sync owns: a conflict check or a merged-outside mark may land meanwhile, and is kept.
             owned = [*FIELDS, "urls", "checked_at"]
@@ -470,6 +549,8 @@ def sync_playgrounds(project: Project) -> int:
                     setattr(row, name, getattr(seen, name))
             if row.state != "running":
                 row.urls = {}
+            elif not row.urls:
+                row.urls = last_urls(row)  # started outside the app (its chat's turn, a terminal): its last start's
             row.checked_at = now
             row.save()
             if row.state != before:

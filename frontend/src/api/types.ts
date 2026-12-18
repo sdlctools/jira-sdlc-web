@@ -136,6 +136,23 @@ export type Instance = {
   /** Why this app doesn't act on the row ("" = it does): an instance acts only on its own worktree (JSW-29). Its
    * actions show disabled, with the hint, not hidden. */
   read_only: string;
+  /** Its services, read from `./stack status`'s report and its URLs (`core.instances.services`): the playground page's
+   * Services block. Absent from a server before it. */
+  services?: InstanceService[];
+};
+
+/** One service of an instance's stack, as its status says (a line no contract fixes: one it can't read is left out). */
+export type InstanceService = {
+  name: string;
+  /** Runs and answers; runs (no answer checked); not running; unknown (the instance doesn't run, or no line names it). */
+  state: "answering" | "running" | "down" | "unknown";
+  /** The page to open ("" for none: a database, a worker), and the URL its status checks ("" for none). */
+  url: string;
+  health_url: string;
+  port: number | null;
+  pid: number | null;
+  /** The instance's app: the one to open first. */
+  primary: boolean;
 };
 
 export type InstanceMachine = {
@@ -857,6 +874,9 @@ export type Overview = {
  * turn's final text, "" until it ends). */
 export type ChatTurn = SetupRun & { message: string; reply: string };
 
+/** The session a playground chat's next message resumes (backlog 688). */
+export type ChatResume = { session_id: string; turn: number; turns: number; context: number | null; window: number | null };
+
 /** A playground's chat (JSW-124, `GET playgrounds/<id>/chat/`): its turns, oldest first, the session they share, the
  * live one, and why no message can be sent now ("" = one can). Kept, read only, after Convert to issue. */
 export type PlaygroundChat = {
@@ -873,6 +893,10 @@ export type PlaygroundChat = {
   };
   /** The session the next message resumes: the last one claude made; null = the next message starts one. */
   session_id: string | null;
+  /** That session, for the composer's choice to resume it or start a new one (backlog 688): its turns, and its last
+   * turn's context and the model's window (null = unmeasured); null when the next message starts one. Absent from a
+   * server before it. */
+  resume?: ChatResume | null;
   turns: ChatTurn[];
   count: number;
   live: number | null;

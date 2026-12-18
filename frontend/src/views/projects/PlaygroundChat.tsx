@@ -1,21 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import Avatar from "@mui/material/Avatar";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
+import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
+import PersonRoundedIcon from "@mui/icons-material/PersonRounded";
 import SendRoundedIcon from "@mui/icons-material/SendRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import { refusalText } from "../../api/client";
 import { isActivity, type AppEvent } from "../../api/events";
 import { getRunStream, type RunEntry } from "../../api/setup";
-import type { ChatTurn, PlaygroundChat as Chat } from "../../api/types";
+import type { ChatResume, ChatTurn, PlaygroundChat as Chat } from "../../api/types";
 import { getPlaygroundChat, sayToPlayground } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
-import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
-import { TextInputField } from "../../design-system/components/forms";
+import { DurationText, InlineAlert, StateBadge } from "../../design-system/components/feedback";
+import { SelectField, TextInputField } from "../../design-system/components/forms";
+import { compactNumber } from "../../lib/workspace/format";
+import { ClampedContent } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { MarkdownText } from "../../design-system/patterns/content";
 import SignInHint from "../shared/SignInHint";
@@ -26,6 +32,7 @@ import RunAsks, { Decided } from "./AskCards";
 import { RunActivityLine, RunLimitNotice } from "./RunActivity";
 import { runBadge } from "./runActivityState";
 import { isLive, useRun } from "./useSetupRun";
+import { ID_MARK, sessionStarts, shortSession, TURN_CLAMP } from "./playgroundChatState";
 
 type Props = {
   slug: string;
@@ -56,13 +63,15 @@ const aboutChat = (slug: string, runs: ReadonlySet<number>) => (event: AppEvent)
  * say`, and its turns show here as they are queued.
  */
 export default function PlaygroundChat({ slug, instanceId, staff, readOnly = false, onTurnEnded, headingLevel = "h2", testId }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { direction } = useTheme();  // the send arrow points the way the text runs
   const [chat, setChat] = useState<{ id: number; data: Chat } | null>(null);
   const [error, setError] = useState<unknown>(undefined);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  // The next message's session (backlog 688): resume the last one (the default, when there is one) or start anew.
+  const [fresh, setFresh] = useState(false);
   const shown = chat?.id === instanceId ? chat.data : null;
   const load = () =>
     getPlaygroundChat(instanceId).then((data) => { setChat({ id: instanceId, data }); setError(undefined); }, (cause: unknown) => setError(cause));
@@ -77,23 +86,25 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
     return <InlineAlert severity="error" testId={`${testId}-error`}>{t("playgrounds.chat.loadError")}</InlineAlert>;
   }
   const turns = shown.turns;
+  const starts = sessionStarts(turns);
   const latest = turns.length > 0 ? turns[turns.length - 1] : null;
-  const earlier = turns.slice(0, -1);
   const closed = readOnly || shown.playground.kind !== "playground";
+  const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const send = () => {
     const message = draft.trim();
     if (message === "") return;
     setSending(true);
     setRefused(null);
-    sayToPlayground(instanceId, message).then(
-      () => { setDraft(""); void load(); },
+    const resumable = shown.session_id !== null;
+    sayToPlayground(instanceId, message, resumable && fresh).then(
+      () => { setDraft(""); setFresh(false); void load(); },
       (cause: unknown) => setRefused(refusalText(cause)),
     ).finally(() => setSending(false));
   };
   const Heading = headingLevel;
 
   return (
-    <Box component="section" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ display: "flex", flexDirection: "column", gap: 1.5, minWidth: 0 }}>
+    <Box component="section" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
       <Box>
         <Typography variant="h6" component={Heading} id={`${testId}-title`}>{t("playgrounds.chat.title")}</Typography>
         <Typography variant="body2" sx={{ color: "text.secondary" }}>{t(closed ? "playgrounds.chat.introKept" : "playgrounds.chat.intro")}</Typography>
@@ -105,38 +116,70 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
         <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-empty`}>{t(closed ? "playgrounds.chat.emptyKept" : "playgrounds.chat.empty")}</Typography>
       ) : (
         <Box component="ol" aria-label={t("playgrounds.chat.turns")} sx={{ listStyle: "none", m: 0, p: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-          {earlier.map((turn) => (
-            <Box component="li" key={turn.id}><EarlierTurn slug={slug} turn={turn} testId={`${testId}-turn-${turn.id}`} /></Box>
-          ))}
-          {latest !== null && (
-            <Box component="li" key={latest.id}>
-              <LatestTurn
-                key={latest.id}
-                slug={slug}
-                instanceId={instanceId}
-                turn={latest}
-                staff={staff && !closed}
-                onEnded={() => { void load(); onTurnEnded?.(); }}
-                testId={`${testId}-turn-${latest.id}`}
-              />
-            </Box>
-          )}
+          {turns.map((turn) => {
+            const id = `${testId}-turn-${turn.id}`;
+            return (
+              <Box component="li" key={turn.id} sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                {starts.has(turn.id) && <SessionDivider turn={turn} when={when} testId={`${id}-session`} />}
+                {turn === latest ? (
+                  <LatestTurn
+                    key={turn.id}
+                    slug={slug}
+                    instanceId={instanceId}
+                    turn={turn}
+                    staff={staff && !closed}
+                    when={when}
+                    onEnded={() => { void load(); onTurnEnded?.(); }}
+                    testId={id}
+                  />
+                ) : <EarlierTurn slug={slug} turn={turn} when={when} testId={id} />}
+              </Box>
+            );
+          })}
         </Box>
       )}
       {!closed && (
-        <Box component="form" onSubmit={(e) => { e.preventDefault(); send(); }} sx={{ display: "flex", flexDirection: "column", gap: 1 }} data-testid={`${testId}-composer`}>
+        // Sticky at the bottom of the page's scroll while the chat is in view: the next message is always at hand.
+        <Paper
+          component="form"
+          variant="outlined"
+          onSubmit={(e) => { e.preventDefault(); send(); }}
+          sx={{ position: "sticky", bottom: 0, zIndex: 2, p: 1.5, borderRadius: 2, boxShadow: 4, display: "flex", flexDirection: "column", gap: 1 }}
+          data-testid={`${testId}-composer`}
+        >
           <TextInputField
             label={t("playgrounds.chat.message")}
-            helperText={shown.refusal !== "" ? shown.refusal : t("playgrounds.chat.messageHelp")}
+            helperText={shown.refusal !== "" ? shown.refusal : undefined}
+            placeholder={t("playgrounds.chat.messageHelp")}
             value={draft}
             onChange={setDraft}
             multiline
-            rows={3}
+            rows={2}
             dir="auto"
             disabled={!staff}
             testId={`${testId}-message`}
           />
-          <Stack direction="row" sx={{ gap: 1, alignItems: "center" }}>
+          <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+            <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
+            <Box sx={{ flexGrow: 1 }} />
+            {shown.session_id === null ? (
+              <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-next-session`}>{t("playgrounds.chat.startsNew")}</Typography>
+            ) : (
+              // Resume the last session (its turns and context, to choose by) or start a new one (backlog 688).
+              <Box sx={{ minWidth: 0, maxWidth: 420, flex: "0 1 auto" }}>
+                <SelectField
+                  label={t("playgrounds.chat.sessionChoice")}
+                  value={fresh ? "new" : "resume"}
+                  onChange={(v) => setFresh(v === "new")}
+                  options={[
+                    { value: "resume", label: <ResumeLabel id={shown.session_id} resume={shown.resume ?? null} /> },
+                    { value: "new", label: t("playgrounds.chat.newSession") },
+                  ]}
+                  disabled={!staff}
+                  testId={`${testId}-session-choice`}
+                />
+              </Box>
+            )}
             <Button
               type="submit"
               variant="contained"
@@ -146,25 +189,138 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
             >
               {t("playgrounds.chat.send")}
             </Button>
-            <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
           </Stack>
           {refused !== null && (
             <InlineAlert severity="error" title={t("playgrounds.chat.refused")} testId={`${testId}-refused`}><span dir="auto">{refused}</span></InlineAlert>
           )}
-        </Box>
+        </Paper>
       )}
     </Box>
   );
 }
 
-/** The message a turn was sent, as the person (or the lead) wrote it. */
-function Message({ turn, testId }: { turn: ChatTurn; testId: string }) {
-  const { t, i18n } = useTranslation();
-  const when = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(turn.created));
+/** A sentence with a session's short id in it (at `ID_MARK`), the id left to right, the whole id on hover. */
+function SessionText({ text, id }: { text: string; id: string }) {
+  const [before, after = ""] = text.split(ID_MARK);
   return (
-    <Box sx={{ bgcolor: "background.sunken", borderRadius: 1, px: 1.5, py: 1 }} data-testid={`${testId}-message`}>
-      <Typography variant="caption" sx={{ color: "text.secondary" }}>{t("playgrounds.chat.from", { who: turn.requested_by || t("playgrounds.chat.someone"), when })}</Typography>
-      <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }}>{turn.message}</Typography>
+    <>
+      {before}
+      <Box component="span" dir="ltr" title={id} sx={{ fontFamily: "monospace" }}>{shortSession(id)}</Box>
+      {after}
+    </>
+  );
+}
+
+/** The resume choice's words: the session's short id, how many turns it has had, and its last context against the
+ * model's window when measured. */
+function ResumeLabel({ id, resume }: { id: string; resume: ChatResume | null }) {
+  const { t, i18n } = useTranslation();
+  const n = (v: number) => compactNumber(v, i18n.language);
+  const details = [
+    ...(resume === null ? [] : [t("playgrounds.chat.turnsCount", { count: resume.turns })]),
+    ...(resume?.context == null ? [] : [resume.window == null ? t("playgrounds.chat.contextOnly", { context: n(resume.context) })
+      : t("playgrounds.chat.contextOf", { context: n(resume.context), window: n(resume.window) })]),
+  ];
+  return (
+    <>
+      <SessionText text={t("playgrounds.chat.resumeSession", { id: ID_MARK })} id={id} />
+      {details.length > 0 && <Box component="span" sx={{ color: "text.secondary" }}>{` (${details.join(" · ")})`}</Box>}
+    </>
+  );
+}
+
+/** Where a turn starts a session the turn before didn't run in: its short id and when it started. */
+function SessionDivider({ turn, when, testId }: { turn: ChatTurn; when: (v: string) => string; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <Stack direction="row" sx={{ alignItems: "center", gap: 1.5 }} data-testid={testId}>
+      <Box sx={{ flex: 1, borderTop: 1, borderColor: "divider" }} />
+      <Typography variant="caption" sx={{ color: "text.secondary", textAlign: "center" }}>
+        <SessionText text={t("playgrounds.chat.session", { id: ID_MARK, when: when(turn.started ?? turn.created) })} id={turn.session_id} />
+      </Typography>
+      <Box sx={{ flex: 1, borderTop: 1, borderColor: "divider" }} />
+    </Stack>
+  );
+}
+
+/** A turn's card: who sent it and when, its figures (how long, its own cost, its session) and its state, then what it holds. */
+function TurnCard({ turn, when, actions, children, testId }: {
+  turn: ChatTurn; when: (v: string) => string; actions?: ReactNode; children: ReactNode; testId: string;
+}) {
+  const { t, i18n } = useTranslation();
+  const badge = runBadge(turn, t);
+  const usd = (v: number) => new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(v);
+  // A turn resumes the session: its own share is what it cost (JSW-38); the first turn's is its whole cost.
+  const own = turn.revises === null ? turn.cost_usd : (turn.own_cost_usd ?? null);
+  const who = turn.requested_by || t("playgrounds.chat.someone");
+  return (
+    <Paper variant="outlined" sx={{ borderRadius: 2, p: { xs: 1.5, sm: 2 }, display: "flex", flexDirection: "column", gap: 1.25, minWidth: 0 }} data-testid={testId}>
+      <Stack direction="row" sx={{ alignItems: "center", gap: 1, flexWrap: "wrap", rowGap: 0.5 }}>
+        <Avatar sx={{ width: 26, height: 26, bgcolor: "action.selected", color: "text.secondary" }}><PersonRoundedIcon sx={{ fontSize: 18 }} /></Avatar>
+        <Typography variant="subtitle2" component="span" dir="auto">{who}</Typography>
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>{when(turn.created)}</Typography>
+        <Box sx={{ flexGrow: 1 }} />
+        <Stack direction="row" component="span" sx={{ alignItems: "center", gap: 1, color: "text.secondary", "& time": { typography: "caption" } }} data-testid={`${testId}-figures`}>
+          {turn.started !== null && (
+            <DurationText start={Date.parse(turn.started)} end={turn.finished === null ? (isLive(turn) ? null : Date.parse(turn.started)) : Date.parse(turn.finished)} testId={`${testId}-duration`} />
+          )}
+          {own !== null && (
+            <Typography variant="caption" component="span" dir="ltr" title={turn.revises === null ? undefined : t("playgrounds.chat.ownCost", { session: usd(turn.session_cost_usd ?? turn.cost_usd ?? own) })} data-testid={`${testId}-cost`}>
+              {usd(own)}
+            </Typography>
+          )}
+          {turn.session_id !== "" && (
+            <Typography variant="caption" component="span" dir="ltr" title={t("playgrounds.chat.sessionFull", { id: turn.session_id })} sx={{ fontFamily: "monospace" }} data-testid={`${testId}-session-id`}>
+              {shortSession(turn.session_id)}
+            </Typography>
+          )}
+        </Stack>
+        <StateBadge state={badge.state} label={badge.label} size="small" testId={`${testId}-status`} />
+        {actions}
+      </Stack>
+      {children}
+    </Paper>
+  );
+}
+
+/** The message a turn was sent, as the person (or the lead) wrote it: Markdown, clamped to a few lines (the latest
+ * turn's to a dozen). */
+function Message({ turn, latest, testId }: { turn: ChatTurn; latest: boolean; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <Box sx={{ bgcolor: "background.sunken", borderRadius: 2, px: 1.5, py: 1, minWidth: 0 }} data-testid={`${testId}-message`}>
+      <ClampedContent
+        // The latest turn's message is clamped later: it is open, yet its reply is what's new.
+        collapsedHeight={latest ? TURN_CLAMP.latestMessage : TURN_CLAMP.message}
+        moreLabel={t("playgrounds.chat.showMore")}
+        lessLabel={t("playgrounds.chat.showLess")}
+        testId={`${testId}-message-clamp`}
+      >
+        <MarkdownText markdown={turn.message} headingOffset={3} dense testId={`${testId}-message-text`} />
+      </ClampedContent>
+    </Box>
+  );
+}
+
+/** A turn's reply (its final text), clamped to about a dozen lines unless `open`. */
+function Reply({ turn, open, testId }: { turn: ChatTurn; open: boolean; testId: string }) {
+  const { t } = useTranslation();
+  if (turn.reply === "") return null;
+  return (
+    <Box sx={{ display: "flex", gap: 1.25, minWidth: 0 }} data-testid={`${testId}-reply`}>
+      <Avatar sx={{ width: 26, height: 26, bgcolor: "primary.main", color: "primary.contrastText", flex: "none" }}><AutoAwesomeRoundedIcon sx={{ fontSize: 16 }} /></Avatar>
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography variant="caption" component="p" sx={{ color: "text.secondary", m: 0, mb: 0.25 }}>{t("playgrounds.chat.reply")}</Typography>
+        <ClampedContent
+          collapsedHeight={TURN_CLAMP.reply}
+          defaultExpanded={open}
+          moreLabel={t("playgrounds.chat.showMore")}
+          lessLabel={t("playgrounds.chat.showLess")}
+          testId={`${testId}-reply-clamp`}
+        >
+          <MarkdownText markdown={turn.reply} headingOffset={3} dense testId={`${testId}-reply-text`} />
+        </ClampedContent>
+      </Box>
     </Box>
   );
 }
@@ -176,8 +332,21 @@ function TurnError({ turn, testId }: { turn: ChatTurn; testId: string }) {
   return <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${testId}-error`}><span dir="auto">{turn.error}</span></InlineAlert>;
 }
 
-/** An earlier turn: its message, its reply, and its whole transcript when asked for (read once, from its stream). */
-function EarlierTurn({ slug, turn, testId }: { slug: string; turn: ChatTurn; testId: string }) {
+/** "Show the whole turn": its transcript, its latest steps first in view. */
+function WholeTurnToggle({ open, onToggle, testId }: { open: boolean; onToggle: () => void; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <Box>
+      <Button size="small" onClick={onToggle} aria-expanded={open} data-testid={`${testId}-toggle`} sx={{ marginInlineStart: -0.75 }}>
+        {t(open ? "playgrounds.chat.hideTurn" : "playgrounds.chat.showTurn")}
+      </Button>
+    </Box>
+  );
+}
+
+/** An earlier turn: its message and its reply, both clamped, and its whole transcript when asked for (read once, from
+ * its stream). */
+function EarlierTurn({ slug, turn, when, testId }: { slug: string; turn: ChatTurn; when: (v: string) => string; testId: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [entries, setEntries] = useState<RunEntry[] | null>(null);
@@ -188,36 +357,30 @@ function EarlierTurn({ slug, turn, testId }: { slug: string; turn: ChatTurn; tes
       getRunStream(slug, turn.id, 0).then((stream) => setEntries(stream.entries), () => setFailed(true));
     }
   };
-  const badge = runBadge(turn, t);
   return (
-    <Stack sx={{ gap: 1 }} data-testid={testId}>
-      <Message turn={turn} testId={testId} />
-      <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
-        {turn.status !== "done" && <StateBadge state={badge.state} label={badge.label} size="small" testId={`${testId}-status`} />}
-        <Button size="small" onClick={toggle} aria-expanded={open} data-testid={`${testId}-toggle`}>
-          {t(open ? "playgrounds.chat.hideTurn" : "playgrounds.chat.showTurn")}
-        </Button>
-      </Stack>
+    <TurnCard turn={turn} when={when} testId={testId}>
+      <Message turn={turn} latest={false} testId={testId} />
       <TurnError turn={turn} testId={testId} />
       {open ? (
         failed ? <InlineAlert severity="error" testId={`${testId}-transcript-error`}>{t("playgrounds.chat.transcriptError")}</InlineAlert>
           : entries === null ? <LoadingLine testId={`${testId}-transcript-loading`}>{t("playgrounds.chat.transcriptLoading")}</LoadingLine>
-            : <TranscriptView entries={entries} label={t("setup.runs.transcript")} emptyText={t("setup.runs.noTranscript")} testId={`${testId}-transcript`} />
-      ) : turn.reply !== "" && (
-        <Box data-testid={`${testId}-reply`}><MarkdownText markdown={turn.reply} headingOffset={3} dense testId={`${testId}-reply-text`} /></Box>
-      )}
-    </Stack>
+            : <TranscriptView entries={entries} tail={TURN_CLAMP.steps} label={t("setup.runs.transcript")} emptyText={t("setup.runs.noTranscript")} testId={`${testId}-transcript`} />
+      ) : <Reply turn={turn} open={false} testId={testId} />}
+      <WholeTurnToggle open={open} onToggle={toggle} testId={testId} />
+    </TurnCard>
   );
 }
 
-/** The latest turn, followed live (`useRun`): its transcript as it comes, its cards, Stop while it works. */
-function LatestTurn({ slug, instanceId, turn, staff, onEnded, testId }: {
-  slug: string; instanceId: number; turn: ChatTurn; staff: boolean; onEnded: () => void; testId: string;
+/** The latest turn, open and followed live (`useRun`): its message and reply whole; while it works (or when it ended
+ * with no reply) its latest steps as they come, its cards, and Stop. */
+function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, testId }: {
+  slug: string; instanceId: number; turn: ChatTurn; staff: boolean; when: (v: string) => string; onEnded: () => void; testId: string;
 }) {
   const { t } = useTranslation();
   const follow = useRun(slug, turn, { start: (note) => sayToPlayground(instanceId, note) });
   const { run, entries, asks, live, error, busy, cancel, answer, resume } = follow;
   const [stopping, setStopping] = useState(false);
+  const [whole, setWhole] = useState(false);
   const wasLive = useRef(isLive(turn));
   useEffect(() => {
     if (wasLive.current && !live) onEnded();
@@ -236,19 +399,31 @@ function LatestTurn({ slug, instanceId, turn, staff, onEnded, testId }: {
     );
   };
   const current: ChatTurn = run === null ? turn : { ...turn, ...run };
-  const badge = runBadge(current, t);
+  // Ended with a reply: the reply, its transcript on request. Working, or ended without one: its latest steps.
+  const replied = !live && current.reply !== "";
+  const transcript = (
+    <TranscriptView
+      entries={entries}
+      live={live}
+      tail={whole ? TURN_CLAMP.steps : TURN_CLAMP.liveSteps}
+      label={t("setup.runs.transcript")}
+      emptyText={live ? t("setup.runs.waiting") : t("setup.runs.noTranscript")}
+      afterTool={afterTool}
+      testId={`${testId}-transcript`}
+    />
+  );
   return (
-    <Stack sx={{ gap: 1 }} data-testid={testId}>
-      <Message turn={current} testId={testId} />
-      <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
-        <StateBadge state={badge.state} label={badge.label} size="small" testId={`${testId}-status`} />
-        <Box sx={{ flexGrow: 1 }} />
-        {live && (
-          <Button size="small" variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={!staff || busy} data-testid={`${testId}-cancel`}>
-            {t("playgrounds.chat.stop")}
-          </Button>
-        )}
-      </Stack>
+    <TurnCard
+      turn={current}
+      when={when}
+      testId={testId}
+      actions={live && (
+        <Button size="small" variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={!staff || busy} data-testid={`${testId}-cancel`}>
+          {t("playgrounds.chat.stop")}
+        </Button>
+      )}
+    >
+      <Message turn={current} latest testId={testId} />
       <RunActivityLine run={current} testId={`${testId}-activity`} />
       <RunLimitNotice run={current} canResume={staff && !live && current.resumable === true} disabled={!staff || busy} onResume={(now) => void resume(now).then(onEnded)} testId={`${testId}-limit`} />
       {error !== null && (
@@ -256,16 +431,12 @@ function LatestTurn({ slug, instanceId, turn, staff, onEnded, testId }: {
       )}
       <TurnError turn={current} testId={testId} />
       <RunAsks asks={asks} staff={staff} onAnswer={answer} placed={placed} testId={`${testId}-asks`} />
-      <Box sx={{ maxHeight: 560, overflowY: "auto" }}>
-        <TranscriptView
-          entries={entries}
-          live={live}
-          label={t("setup.runs.transcript")}
-          emptyText={live ? t("setup.runs.waiting") : t("setup.runs.noTranscript")}
-          afterTool={afterTool}
-          testId={`${testId}-transcript`}
-        />
-      </Box>
+      {replied ? (
+        <>
+          {whole ? transcript : <Reply turn={current} open testId={testId} />}
+          <WholeTurnToggle open={whole} onToggle={() => setWhole(!whole)} testId={testId} />
+        </>
+      ) : transcript}
       <ConfirmDialog
         open={stopping}
         onClose={() => setStopping(false)}
@@ -276,6 +447,6 @@ function LatestTurn({ slug, instanceId, turn, staff, onEnded, testId }: {
         cancelLabel={t("register.cancel")}
         testId={`${testId}-cancel-confirm`}
       />
-    </Stack>
+    </TurnCard>
   );
 }

@@ -23,6 +23,8 @@ type Props = {
   emptyText: string;
   /** Something to draw under a tool call, by its id: a setup run's question or permission, as it was decided. */
   afterTool?: (id: string) => ReactNode;
+  /** Show only its last this many steps, with "Show earlier steps (N)" above them; absent, every step. */
+  tail?: number;
   testId: string;
 };
 
@@ -33,30 +35,41 @@ type Props = {
  * by id, since a result can arrive in a later read), notes, and the end. A subagent's entries are
  * indented. Machine text (commands, paths, output) reads left to right; prose follows its letters.
  */
-export default function TranscriptView({ entries, live = false, label, emptyText, afterTool, testId }: Props) {
+export default function TranscriptView({ entries, live = false, label, emptyText, afterTool, tail, testId }: Props) {
+  const { t } = useTranslation();
   const rows = useMemo(() => joinResults(entries), [entries]);
+  const [all, setAll] = useState(false);
   if (rows.length === 0) {
     return <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-empty`}>{emptyText}</Typography>;
   }
+  // The earlier steps folded away: the page keeps one scroll, the latest steps in view.
+  const hidden = tail === undefined || all ? 0 : Math.max(0, rows.length - tail);
   return (
-    <Box
-      component="ol"
-      aria-label={label}
-      aria-live={live ? "polite" : undefined}
-      data-testid={testId}
-      sx={{ listStyle: "none", m: 0, p: 1.5, bgcolor: "background.sunken", borderRadius: 1, display: "flex", flexDirection: "column", gap: 1.25 }}
-    >
-      {rows.map((row, i) => (
-        <Box
-          component="li"
-          key={i}
-          data-kind={row.entry.kind}
-          data-sidechain={row.entry.sidechain ? "true" : undefined}
-          sx={row.entry.sidechain ? { paddingInlineStart: 2, borderInlineStart: "2px solid", borderColor: "divider" } : undefined}
-        >
-          <EntryView row={row} live={live} afterTool={afterTool} testId={`${testId}-${i}`} />
-        </Box>
-      ))}
+    <Box sx={{ minWidth: 0, bgcolor: "background.sunken", borderRadius: 1 }}>
+      {hidden > 0 && (
+        <Button size="small" onClick={() => setAll(true)} sx={{ mx: 1, mt: 1 }} data-testid={`${testId}-earlier`}>
+          {t("transcript.earlier", { count: hidden })}
+        </Button>
+      )}
+      <Box
+        component="ol"
+        aria-label={label}
+        aria-live={live ? "polite" : undefined}
+        data-testid={testId}
+        sx={{ listStyle: "none", m: 0, p: 1.5, display: "flex", flexDirection: "column", gap: 1.25 }}
+      >
+        {rows.map((row, i) => i < hidden ? null : (
+          <Box
+            component="li"
+            key={i}
+            data-kind={row.entry.kind}
+            data-sidechain={row.entry.sidechain ? "true" : undefined}
+            sx={row.entry.sidechain ? { paddingInlineStart: 2, borderInlineStart: "2px solid", borderColor: "divider" } : undefined}
+          >
+            <EntryView row={row} live={live} afterTool={afterTool} testId={`${testId}-${i}`} />
+          </Box>
+        ))}
+      </Box>
     </Box>
   );
 }

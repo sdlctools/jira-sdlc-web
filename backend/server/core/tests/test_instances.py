@@ -377,3 +377,63 @@ def test_the_instance_sync_moves_no_resolution_on(project, monkeypatch):
 
     monkeypatch.setattr("core.resolutions.advance", boom)
     sync_project_instances(project)
+
+
+@pytest.mark.django_db
+def test_an_instance_started_outside_the_app_gets_its_last_starts_urls_back(project, home):
+    """The sync clears a row's URLs while it doesn't run; started again outside the app (a playground chat's turn, a
+    terminal), no op of the app's gives them back: the sync takes its latest op's (its ports are N's)."""
+    from core.models import InstanceOp
+
+    n1 = assign(Path(project.repo_path), "DEM-1")
+    (home / f"status-{n1}").write_text("0")
+    sync_project_instances(project)
+    row = _row(project, "DEM-1")
+    urls = {"api": f"http://127.0.0.1:2{n1}4/api/health", "userapp": f"http://127.0.0.1:2{n1}6/"}
+    InstanceOp.objects.create(instance=row, action="start", status="done", requested_by="s", urls=urls)
+    InstanceOp.objects.create(instance=row, action="stop", status="done", requested_by="s", urls={})
+    (home / f"status-{n1}").write_text("1")  # stopped: no URLs while it doesn't run
+    sync_project_instances(project)
+    assert _row(project, "DEM-1").urls == {}
+    (home / f"status-{n1}").write_text("0")  # started from a terminal: the app ran no start
+    sync_project_instances(project)
+    assert _row(project, "DEM-1").urls == urls
+
+
+AGENTIC = """instance: 128 (owner: /w)
+postgres: running (agentic-state-i128) on 127.0.0.1:29032
+api: running, answers on http://127.0.0.1:29034/api/health
+worker: running (pid 1970458)
+runtime: not running
+userapp: running, answers on http://127.0.0.1:29036/"""
+
+OWN = """instance: 8 (owner: /w)
+Stack: jira-sdlc-web, instance 8 (jsw-i8)  /w  home /h
+Infrastructure
+  postgres   running (healthy) 10.231.8.20:5432
+Services
+  api        running 127.0.0.1:23028  pid 2017893, log /h/logs/api.log
+  dagster    not running
+URLs
+  api       http://i8.localhost:23028/api/v1/"""
+
+
+def test_services_are_read_from_either_stacks_status_and_the_urls():
+    urls = {"api": "http://127.0.0.1:29034/api/health", "demo": "http://127.0.0.1:29035/", "userapp": "http://127.0.0.1:29036/"}
+    rows = instances.services(AGENTIC, urls, running=True)
+    assert [(r["name"], r["state"]) for r in rows] == [
+        ("postgres", "running"), ("api", "answering"), ("worker", "running"), ("runtime", "down"),
+        ("userapp", "answering"), ("demo", "unknown")]  # status's order, then a URL it names no service for
+    by = {r["name"]: r for r in rows}
+    # A health check's service opens at its origin, the health URL beside it; an app opens itself.
+    assert (by["api"]["url"], by["api"]["health_url"], by["api"]["port"]) == (
+        "http://127.0.0.1:29034/", "http://127.0.0.1:29034/api/health", 29034)
+    assert (by["worker"]["pid"], by["worker"]["url"]) == (1970458, "")
+    assert [r["name"] for r in rows if r["primary"]] == ["userapp"]
+    # This app's own table: headings and the URL list are no services.
+    own = instances.services(OWN, {}, running=True)
+    assert [(r["name"], r["state"], r["port"], r["pid"]) for r in own] == [
+        ("postgres", "answering", 5432, None), ("api", "running", 23028, 2017893), ("dagster", "down", None, None)]
+    # Not running: nothing it said before is vouched for, but what is down stays down.
+    assert {r["name"]: r["state"] for r in instances.services(AGENTIC, urls, running=False)}["api"] == "unknown"
+    assert instances.services("", {}, running=False) == []

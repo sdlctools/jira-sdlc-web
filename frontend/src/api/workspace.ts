@@ -79,11 +79,12 @@ export const getPlaygroundChat = (instanceId: number) => apiRequest<PlaygroundCh
 
 /** Send a playground's session a message (the run scope, JSW-124): the next turn, queued in its worktree; a 409 says
  * why not now (a turn under way, a converted or discarded playground). */
-export const sayToPlayground = (instanceId: number, message: string) =>
+export const sayToPlayground = (instanceId: number, message: string, fresh = false) =>
   apiRequest<ChatTurn>(`/playgrounds/${instanceId}/chat/`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
+    // fresh (backlog 688): the turn starts a new session rather than resuming the last one.
+    body: JSON.stringify(fresh ? { message, fresh: true } : { message }),
   });
 
 /** An op's log as the server keeps it (scrubbed; its last 64 KiB). */

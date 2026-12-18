@@ -67,13 +67,21 @@ class InstanceSerializer(serializers.ModelSerializer):
     job = serializers.SerializerMethodField()
     playground = serializers.SerializerMethodField()
     chat_turns = serializers.SerializerMethodField()
+    services = serializers.SerializerMethodField()
 
     class Meta:
         model = Instance
         fields = ["id", "kind", "worktree_path", "branch", "issue_key", "n", "state", "owner", "home", "status_exit",
                   "status_text", "conflicts", "urls", "checked_at", "last_op", "refusals", "last_run", "last_review", "last_qa",
                   "issue", "last_landing", "landing_refusal", "behind", "machine", "merge", "created", "retired_at", "retired_by",
-                  "ops", "read_only", "job", "playground", "chat_turns"]
+                  "ops", "read_only", "job", "playground", "chat_turns", "services"]
+
+    def get_services(self, obj):
+        """Its services, read from ``./stack status``'s report and its URLs (``core.instances.services``): the
+        playground page's Services block. Empty for a retired row."""
+        from .instances import services
+
+        return [] if obj.retired else services(obj.status_text, obj.urls, obj.state == "running")
 
     def _light(self, obj) -> bool:
         """The issue view's read (JSW-23) gives the costly fields to the instance it shows only (``full_ids``)."""
