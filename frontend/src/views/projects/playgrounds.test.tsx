@@ -232,15 +232,19 @@ describe("playgrounds (JSW-122)", () => {
     expect(within(files).getAllByTitle("Deleted").length).toBeGreaterThan(0);
   });
 
-  it("shows on its GitHub tab each repo's branch against its base and its commits, and that nothing is pushed", async () => {
+  it("shows on its GitHub tab each repo's branch against its base, its commits and what landed on the base", async () => {
     const commits = Array.from({ length: 10 }, (_, i) => ({ sha: `${i}`.repeat(12), subject: `change ${i}` }));
-    vi.mocked(workspace.getInstanceChanges).mockResolvedValue({ ...CHANGES, repos: [CHANGES.repos[0], { ...CHANGES.repos[1], ahead: 10, commits }] });
+    vi.mocked(workspace.getInstanceChanges).mockResolvedValue({ ...CHANGES, repos: [CHANGES.repos[0], { ...CHANGES.repos[1], ahead: 10, behind: 3, commits }] });
     const user = userEvent.setup();
     renderApp("/projects/cta/playgrounds/5?tab=github");
     const panel = await screen.findByRole("tabpanel", { name: "GitHub" });
-    expect(within(panel).getByTestId("playground-github-not-pushed")).toHaveTextContent("Nothing of a playground is pushed");
+    expect(panel).toHaveTextContent("nothing of a playground is pushed");
+    expect(panel).not.toHaveTextContent(/pull request/i); // after Convert the page is the issue's
     const app = await within(panel).findByTestId("playground-github-repo-app");
     expect(within(app).getByTestId("playground-github-repo-app-facts")).toHaveTextContent("playground/tab-layout");
+    expect(within(app).getByTestId("playground-github-repo-app-facts-ahead")).toHaveTextContent("10 commits");
+    expect(within(app).getByTestId("playground-github-repo-app-facts-behind")).toHaveTextContent("3 commits since it was cut: it is behind");
+    expect(within(panel).getByTestId("playground-github-repo-root-facts-behind")).toHaveTextContent("nothing since it was cut");
     expect(app).toHaveTextContent("Commits not on development (10)");
     expect(within(app).getAllByRole("listitem")).toHaveLength(8);
     await user.click(within(app).getByRole("button", { name: "Show the other 2 commits" }));
@@ -325,7 +329,7 @@ describe("playgrounds (JSW-122)", () => {
       await user.type(within(section).getByRole("textbox", { name: "Message" }), "Move the tabs to the left.");
       vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({ status: "queued", finished: null, reply: "" })]));
       await user.click(send);
-      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.");
+      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.", false);
       expect(await within(section).findByTestId("playground-chat-turn-60-message")).toHaveTextContent("Move the tabs to the left.");
       expect(within(section).getByRole("textbox", { name: "Message" })).toHaveValue("");
       await expectNoAxeViolations(section);
@@ -383,7 +387,32 @@ describe("playgrounds (JSW-122)", () => {
       expect(within(section).getByTestId("playground-chat-turn-60-session")).toHaveTextContent(/^Session aaaa1111 · started /);
       expect(within(section).queryByTestId("playground-chat-turn-61-session")).not.toBeInTheDocument();
       expect(within(section).getByTestId("playground-chat-turn-62-session")).toHaveTextContent(/^Session bbbb2222 · started /);
-      expect(within(section).getByTestId("playground-chat-next-session")).toHaveTextContent("The next message resumes session bbbb2222.");
+      expect(within(section).getByRole("combobox", { name: "Session" })).toHaveTextContent(/^Resume bbbb2222$/); // no resume figures
+      await expectNoAxeViolations(section);
+    });
+
+    it("resumes the last session by default, or starts a new one when chosen (backlog 688)", async () => {
+      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({ session_id: "9914df6d-0c34" })], {
+        session_id: "9914df6d-0c34", resume: { session_id: "9914df6d-0c34", turn: 60, turns: 3, context: 120000, window: 1000000 } }));
+      vi.mocked(workspace.sayToPlayground).mockResolvedValue(turn({ id: 61, status: "queued", finished: null, reply: "" }));
+      const user = userEvent.setup();
+      renderApp("/projects/cta/playgrounds/5");
+      const section = await screen.findByRole("region", { name: "Chat" });
+      const choice = await within(section).findByRole("combobox", { name: "Session" });
+      expect(choice).toHaveTextContent("Resume 9914df6d (3 turns · 120K of 1M context)");
+      expect(within(section).queryByTestId("playground-chat-next-session")).not.toBeInTheDocument();
+      const box = within(section).getByRole("textbox", { name: "Message" });
+      await user.type(box, "Go on.");
+      await user.click(within(section).getByRole("button", { name: "Send" }));
+      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Go on.", false);
+      await user.click(choice);
+      await user.click(await screen.findByRole("option", { name: "New session" }));
+      expect(choice).toHaveTextContent("New session");
+      await user.type(box, "Something else.");
+      await user.click(within(section).getByRole("button", { name: "Send" }));
+      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Something else.", true);
+      // Sent: back to resuming, which is then the new session.
+      await waitFor(() => expect(choice).toHaveTextContent(/^Resume/));
       await expectNoAxeViolations(section);
     });
 

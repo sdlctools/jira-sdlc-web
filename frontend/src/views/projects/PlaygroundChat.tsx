@@ -15,11 +15,12 @@ import StopRoundedIcon from "@mui/icons-material/StopRounded";
 import { refusalText } from "../../api/client";
 import { isActivity, type AppEvent } from "../../api/events";
 import { getRunStream, type RunEntry } from "../../api/setup";
-import type { ChatTurn, PlaygroundChat as Chat } from "../../api/types";
+import type { ChatResume, ChatTurn, PlaygroundChat as Chat } from "../../api/types";
 import { getPlaygroundChat, sayToPlayground } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { DurationText, InlineAlert, StateBadge } from "../../design-system/components/feedback";
-import { TextInputField } from "../../design-system/components/forms";
+import { SelectField, TextInputField } from "../../design-system/components/forms";
+import { compactNumber } from "../../lib/workspace/format";
 import { ClampedContent } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { MarkdownText } from "../../design-system/patterns/content";
@@ -69,6 +70,8 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  // The next message's session (backlog 688): resume the last one (the default, when there is one) or start anew.
+  const [fresh, setFresh] = useState(false);
   const shown = chat?.id === instanceId ? chat.data : null;
   const load = () =>
     getPlaygroundChat(instanceId).then((data) => { setChat({ id: instanceId, data }); setError(undefined); }, (cause: unknown) => setError(cause));
@@ -92,8 +95,9 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
     if (message === "") return;
     setSending(true);
     setRefused(null);
-    sayToPlayground(instanceId, message).then(
-      () => { setDraft(""); void load(); },
+    const resumable = shown.session_id !== null;
+    sayToPlayground(instanceId, message, resumable && fresh).then(
+      () => { setDraft(""); setFresh(false); void load(); },
       (cause: unknown) => setRefused(refusalText(cause)),
     ).finally(() => setSending(false));
   };
@@ -156,14 +160,26 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
             testId={`${testId}-message`}
           />
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
-            <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-next-session`}>
-              {shown.session_id === null
-                ? t("playgrounds.chat.startsNew")
-                : <SessionText text={t("playgrounds.chat.resumes", { id: ID_MARK })} id={shown.session_id} />}
-            </Typography>
             <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
             <Box sx={{ flexGrow: 1 }} />
-            {/* Room for the next message's session choice (new or resumed, backlog 688), beside Send. */}
+            {shown.session_id === null ? (
+              <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-next-session`}>{t("playgrounds.chat.startsNew")}</Typography>
+            ) : (
+              // Resume the last session (its turns and context, to choose by) or start a new one (backlog 688).
+              <Box sx={{ minWidth: 0, maxWidth: 420, flex: "0 1 auto" }}>
+                <SelectField
+                  label={t("playgrounds.chat.sessionChoice")}
+                  value={fresh ? "new" : "resume"}
+                  onChange={(v) => setFresh(v === "new")}
+                  options={[
+                    { value: "resume", label: <ResumeLabel id={shown.session_id} resume={shown.resume ?? null} /> },
+                    { value: "new", label: t("playgrounds.chat.newSession") },
+                  ]}
+                  disabled={!staff}
+                  testId={`${testId}-session-choice`}
+                />
+              </Box>
+            )}
             <Button
               type="submit"
               variant="contained"
@@ -191,6 +207,24 @@ function SessionText({ text, id }: { text: string; id: string }) {
       {before}
       <Box component="span" dir="ltr" title={id} sx={{ fontFamily: "monospace" }}>{shortSession(id)}</Box>
       {after}
+    </>
+  );
+}
+
+/** The resume choice's words: the session's short id, how many turns it has had, and its last context against the
+ * model's window when measured. */
+function ResumeLabel({ id, resume }: { id: string; resume: ChatResume | null }) {
+  const { t, i18n } = useTranslation();
+  const n = (v: number) => compactNumber(v, i18n.language);
+  const details = [
+    ...(resume === null ? [] : [t("playgrounds.chat.turnsCount", { count: resume.turns })]),
+    ...(resume?.context == null ? [] : [resume.window == null ? t("playgrounds.chat.contextOnly", { context: n(resume.context) })
+      : t("playgrounds.chat.contextOf", { context: n(resume.context), window: n(resume.window) })]),
+  ];
+  return (
+    <>
+      <SessionText text={t("playgrounds.chat.resumeSession", { id: ID_MARK })} id={id} />
+      {details.length > 0 && <Box component="span" sx={{ color: "text.secondary" }}>{` (${details.join(" · ")})`}</Box>}
     </>
   );
 }

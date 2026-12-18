@@ -3,7 +3,8 @@
 Each message is one **turn**: a ``Run`` of kind ``playground`` in the playground's worktree (``instance``), whose prompt
 is the message as it was written. The first turn starts a Claude session there; every later one resumes it (``revises``
 the last turn whose session claude made, ``--resume`` its session id: ``core.setup_runs``), so the chat is one
-conversation and its transcript is the turns' streams in order. A session id is chosen when a turn starts, before
+conversation and its transcript is the turns' streams in order. A message sent **fresh** (backlog 688) starts a new
+session instead: its turn resumes nothing (no ``revises``), and the turns after it resume it. A session id is chosen when a turn starts, before
 claude does; a turn that never got as far as claude's first message (it failed to spawn, was refused after its claim,
 was stopped first) made no session, and its id is never resumed (``resumable_turn``): the next message resumes the
 turn before it, or starts a new session when none made one. A turn holds the worktree as any worktree run does (``setup_runs.HOLDS_WORKTREE``): one
@@ -17,8 +18,8 @@ renames, and what ``repos.sh diff`` shows on its page.
 
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/chat/`` | anyone: the chat (``read``): its turns, oldest first, each its run (``setup_runs.payload``) with its ``message`` and ``reply`` (the turn's final text, "" until it ends), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``) |
-| ``POST playgrounds/<id>/chat/`` ``{message}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``): 201 with its run, 409 with the reason |
+| ``GET playgrounds/<id>/chat/`` | anyone: the chat (``read``): its turns, oldest first, each its run (``setup_runs.payload``) with its ``message`` and ``reply`` (the turn's final text, "" until it ends), the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``) |
+| ``POST playgrounds/<id>/chat/`` ``{message, fresh?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), resuming the session (``resumable_turn``), or starting a new one with ``fresh: true``: 201 with its run, 409 with the reason |
 
 **After Convert to issue** the row is an issue's (its ``kind`` ``issue``, JSW-123), at the same path: its turns stay
 its own (by ``instance``), so the chat is read on the issue view, and no new turn is taken (``refusal``): the issue's
@@ -134,10 +135,11 @@ def resumable_turn(instance: Instance) -> Run | None:
     return None
 
 
-def say(instance: Instance, message, *, by: str, agent=None) -> Run:
+def say(instance: Instance, message, *, by: str, agent=None, fresh: bool = False) -> Run:
     """The next turn: ``message`` sent to the playground's session, queued as a run in its worktree. The first starts
-    the session; a later one resumes the last turn whose session claude made (``resumable_turn``). :class:`ChatRefused`
-    with the reason, nothing queued."""
+    the session; a later one resumes the last turn whose session claude made (``resumable_turn``), unless ``fresh``
+    (backlog 688): then it resumes nothing and claude starts a new session, which the turns after it resume.
+    :class:`ChatRefused` with the reason, nothing queued."""
     from .setup_runs import RunRefused, queue_run
 
     # Before the row's own refusals (JSW-126): an instance runs no claude in a worktree.
@@ -147,9 +149,11 @@ def say(instance: Instance, message, *, by: str, agent=None) -> Run:
         raise ChatRefused("say something: the message is empty")
     if len(message) > MESSAGE_MAX:
         raise ChatRefused(f"the message is longer than {MESSAGE_MAX} characters")
+    if not isinstance(fresh, bool):
+        raise ChatRefused("fresh is true (start a new session) or false (resume the last one)")
     if reason := refusal(instance):
         raise ChatRefused(reason)
-    previous = resumable_turn(instance)
+    previous = None if fresh else resumable_turn(instance)
     try:
         return queue_run(instance.project, "playground", by=by, note=message, instance=instance, revises=previous,
                          agent=agent)
@@ -173,6 +177,22 @@ def turn_payload(run: Run) -> dict:
     return {**payload(run), "message": run.note, "reply": run.report}
 
 
+def resume_of(turn: Run | None) -> dict | None:
+    """What the next message would resume (``turn``, ``resumable_turn``'s), for the composer's choice: its session id,
+    how many turns ran in it, and its last turn's context and the model's window as its stream last showed them
+    (``Run.activity``, JSW-47/58; null = unmeasured). None when the next message starts a new session."""
+    if turn is None:
+        return None
+    activity = turn.activity or {}
+    return {
+        "session_id": turn.session_id,
+        "turn": turn.pk,
+        "turns": turns(turn.instance).filter(session_id=turn.session_id).count(),
+        "context": activity.get("context"),
+        "window": activity.get("window"),
+    }
+
+
 def read(instance: Instance) -> dict:
     """The chat: the playground, its turns (the last ``TURNS_MAX``, oldest first), the session they share, and why no
     message can be sent now ("" = one can)."""
@@ -191,6 +211,7 @@ def read(instance: Instance) -> dict:
             "project": {"slug": instance.project.slug, "name": instance.project.name},
         },
         "session_id": resumed.session_id if resumed is not None else None,  # the session the next message resumes
+        "resume": resume_of(resumed),  # and what it holds, for the choice to resume it or start anew (backlog 688)
         "turns": [turn_payload(r) for r in rows],
         "count": turns(instance).count(),
         "live": live,

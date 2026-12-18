@@ -1000,7 +1000,8 @@ def test_jsw_api_playground(tmp_path, settings, monkeypatch):
             method, url = word, rest.replace("<id>", str(row.pk))
             sent = {}
         elif word == "sends":
-            sent = {key.lstrip("."): "Move the tabs to the left." for key in rest.split()}
+            # `fresh` (backlog 688, --fresh) is a yes: a first message starts a session either way.
+            sent = {key.lstrip("."): True if key == ".fresh" else "Move the tabs to the left." for key in rest.split()}
         elif word == "reads":
             response = api.post(url, sent, format="json") if method == "POST" else api.get(url)
             assert response.status_code in (200, 201), (url, response.json())
@@ -1009,6 +1010,7 @@ def test_jsw_api_playground(tmp_path, settings, monkeypatch):
                 at(answer, key)  # a key the app doesn't answer raises here
     posted = answers[("POST", f"/api/v1/playgrounds/{row.pk}/chat/")]
     assert posted["status"] == "queued" and posted["id"] == playground_chat.turns(row).get().pk
+    assert posted["revises"] is None
     chat = answers[("GET", f"/api/v1/playgrounds/{row.pk}/chat/")]
     assert chat["turns"][0]["message"] == "Move the tabs to the left." and chat["live"] == posted["id"]
     assert at(answers[("GET", "/api/v1/active/")], ".playgrounds[].id") == row.pk

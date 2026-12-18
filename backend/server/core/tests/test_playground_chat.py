@@ -225,3 +225,45 @@ def test_no_turn_beside_a_convert_holding_the_worktree(playground, staff, fake_c
     chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
     assert (chat["held_by"], chat["refusal"]) == (None, "")
     assert _say(staff, playground, "Hi.").status_code == 201
+
+
+@pytest.mark.django_db
+def test_a_fresh_message_starts_a_new_session_and_the_next_resumes_that(playground, staff, fake_claude):  # noqa: F811
+    first = playground_chat.say(playground, "Start.", by="s")
+    run_setup(first.pk)
+    first.refresh_from_db()
+    Run.objects.filter(pk=first.pk).update(activity={"context": 120000, "window": 1000000, "turns": 4})
+    chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
+    # What the composer offers to resume: the session, its turns, its last context and the model's window.
+    assert chat["resume"] == {"session_id": first.session_id, "turn": first.pk, "turns": 1, "context": 120000,
+                              "window": 1000000}
+
+    r = staff.post(f"/api/v1/playgrounds/{playground.pk}/chat/", {"message": "Something else.", "fresh": True},
+                   format="json")
+    assert r.status_code == 201, r.json()
+    fresh = Run.objects.get(pk=r.json()["id"])
+    assert fresh.revises_id is None  # resumes nothing: claude starts a new session
+    run_setup(fresh.pk)
+    argv = json.loads(fake_claude.read_text())["argv"]
+    assert "--session-id" in argv and "--resume" not in argv
+    fresh.refresh_from_db()
+    assert fresh.session_id not in ("", first.session_id)
+
+    # Without fresh, the next message resumes the newest session, not the first.
+    third = playground_chat.say(playground, "Go on.", by="s")
+    assert third.revises_id == fresh.pk
+    chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
+    assert chat["resume"]["session_id"] == fresh.session_id and chat["resume"]["turns"] == 1
+    assert chat["resume"]["context"] is None  # unmeasured, never made up
+
+
+@pytest.mark.django_db
+def test_fresh_is_a_yes_or_no_and_a_chat_with_no_session_offers_none(playground, staff, fake_claude):  # noqa: F811
+    chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
+    assert chat["session_id"] is None and chat["resume"] is None
+    r = staff.post(f"/api/v1/playgrounds/{playground.pk}/chat/", {"message": "Start.", "fresh": "yes"}, format="json")
+    assert r.status_code == 409 and "fresh is true" in r.json()["error"]
+    assert not playground_chat.turns(playground).exists()
+    # Fresh with no session to resume is the same as the first message.
+    first = playground_chat.say(playground, "Start.", by="s", fresh=True)
+    assert first.revises_id is None

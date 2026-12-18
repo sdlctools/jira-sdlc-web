@@ -857,6 +857,9 @@ export type Overview = {
  * turn's final text, "" until it ends). */
 export type ChatTurn = SetupRun & { message: string; reply: string };
 
+/** The session a playground chat's next message resumes (backlog 688). */
+export type ChatResume = { session_id: string; turn: number; turns: number; context: number | null; window: number | null };
+
 /** A playground's chat (JSW-124, `GET playgrounds/<id>/chat/`): its turns, oldest first, the session they share, the
  * live one, and why no message can be sent now ("" = one can). Kept, read only, after Convert to issue. */
 export type PlaygroundChat = {
@@ -873,6 +876,10 @@ export type PlaygroundChat = {
   };
   /** The session the next message resumes: the last one claude made; null = the next message starts one. */
   session_id: string | null;
+  /** That session, for the composer's choice to resume it or start a new one (backlog 688): its turns, and its last
+   * turn's context and the model's window (null = unmeasured); null when the next message starts one. Absent from a
+   * server before it. */
+  resume?: ChatResume | null;
   turns: ChatTurn[];
   count: number;
   live: number | null;

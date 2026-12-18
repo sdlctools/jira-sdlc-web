@@ -205,16 +205,16 @@ function CommitList({ commits }: { commits: RepoChanges["commits"] }) {
 const COMMITS_SHOWN = 8;
 
 /**
- * **A playground's GitHub tab**: per repo, its branch, its base and where it stands against it, and the commits it
- * holds that its base doesn't. A playground is never pushed, so GitHub has none of it: its pull requests and their
- * checks come with Convert to issue, on the issue's page.
+ * **A playground's GitHub tab**: per repo, its branch and its base, how far ahead it is (the commits it holds that its
+ * base doesn't, listed) and what landed on the base since it was cut (behind: a count, all `repos.sh diff` gives). Its
+ * local git, read now: a playground is never pushed. After Convert to issue the page is the issue's, so nothing here
+ * speaks of pull requests.
  */
 export function PlaygroundGitHub({ read, testId }: { read: ChangesRead; testId: string }) {
   const { t } = useTranslation();
   return (
     <Box data-testid={testId}>
-      <InlineAlert severity="info" testId={`${testId}-not-pushed`}>{t("playgrounds.github.notPushed")}</InlineAlert>
-      <Box sx={{ mt: 1.5 }}><ReadBar intro="" read={read} testId={testId} /></Box>
+      <ReadBar intro={t("playgrounds.github.notPushed")} read={read} testId={testId} />
       <ReadState read={read} testId={testId} />
       {read.data !== undefined && (
         <Stack sx={{ gap: 2 }} divider={<Box sx={{ borderTop: 1, borderColor: "divider" }} />}>
@@ -242,7 +242,15 @@ function GitHubRepo({ repo, testId }: { repo: RepoChanges; testId: string }) {
             rows={[
               { id: "branch", label: t("playgrounds.github.branch"), value: repo.branch, dir: "ltr" },
               { id: "base", label: t("playgrounds.github.base"), value: repo.base, dir: "ltr" },
-              { id: "position", label: t("playgrounds.github.position"), value: t("playgrounds.page.counts", { ahead: repo.ahead ?? "?", behind: repo.behind ?? "?", base: repo.base }) },
+              { id: "ahead", label: t("playgrounds.github.position"), value: repo.ahead === null ? t("playgrounds.github.landedUnknown") : t("playgrounds.github.aheadCount", { count: repo.ahead }) },
+              // What landed on the base since the playground was cut: a count (repos.sh diff names no subjects).
+              {
+                id: "behind",
+                label: t("playgrounds.github.landed"),
+                value: repo.behind === null ? t("playgrounds.github.landedUnknown") : repo.behind === 0 ? t("playgrounds.github.landedNone") : (
+                  <Box component="span" sx={{ color: "warning.main", fontWeight: 600 }}>{t("playgrounds.github.landedCount", { count: repo.behind })}</Box>
+                ),
+              },
             ]}
             testId={`${testId}-facts`}
           />
