@@ -123,6 +123,24 @@ export function pickElement(words) {
       ?? { button: "button", img: "img", svg: "img", select: "combobox", textarea: "textbox", nav: "navigation", main: "main", header: "banner", footer: "contentinfo", table: "table", ul: "list", ol: "list", li: "listitem", dialog: "dialog" }[tag]
       ?? (/^h[1-6]$/.test(tag) ? "heading" : tag === "a" && element.hasAttribute("href") ? "link" : tag === "input" ? input[element.type] ?? "textbox" : "");
   };
+  /**
+   * Its visible text, never what someone typed: a field's value is no part of `innerText`, but what is typed in an
+   * editable element (`contenteditable`, as a code editor's) is, so nothing is read in one, and it is left out of what is
+   * around it.
+   */
+  const textOf = (element) => {
+    for (let node = element; node !== null; node = node.parentElement) if (node.isContentEditable) return "";
+    const editable = [...element.querySelectorAll("[contenteditable]")].filter((node) => node.isContentEditable);
+    const read = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return node.data;
+      if (node.nodeType !== Node.ELEMENT_NODE || node.isContentEditable) return "";
+      // `innerText` leaves out what is hidden inside an element, but not a hidden element asked for its own.
+      if (node !== element && getComputedStyle(node).display === "none") return "";
+      if (!editable.some((one) => node.contains(one))) return node.innerText ?? node.textContent;
+      return [...node.childNodes].map(read).join(" ");
+    };
+    return read(element);
+  };
   const describe = (element) => {
     const box = element.getBoundingClientRect();
     const label = ["aria-label", "alt", "placeholder", "title"].map((name) => element.getAttribute(name)).find(Boolean);
@@ -132,8 +150,7 @@ export function pickElement(words) {
       tag: clean(element.localName, 40),
       role: clean(roleOf(element), 40),
       name: clean(label, LIMIT.name),
-      // Its visible text; never what someone typed in a field.
-      text: clean(element.innerText ?? element.textContent, LIMIT.text),
+      text: clean(textOf(element), LIMIT.text),
       // Emotion's hashes (css-1ab2cd) name nothing in the code.
       classes: [...element.classList].filter((name) => !/^css-|^mui(ltr|rtl)-/.test(name)).slice(0, LIMIT.classes).map((name) => clean(name, 60)),
       width: Math.round(box.width),

@@ -163,6 +163,31 @@ describe("in the page", () => {
     expect(JSON.stringify(field)).not.toContain("secret");
   });
 
+  it("takes no text from what is editable, nor from it in what is around it", async () => {
+    // jsdom has no `isContentEditable`: as a browser's, an element's own or the nearest setting above it.
+    Object.defineProperty(HTMLElement.prototype, "isContentEditable", {
+      configurable: true, get() { return (this.closest("[contenteditable]")?.getAttribute("contenteditable") ?? "false") !== "false"; },
+    });
+    document.body.innerHTML = `<form id="form"><h2>Note</h2><div><b>To: </b><i style="display: none">hidden</i>
+      <div id="box" contenteditable role="textbox" aria-label="Your note"><p id="line">SECRET-1 <span id="chip" contenteditable="false">SECRET-2</span></p></div>
+      <p id="fixed" contenteditable="false">Not sent yet</p></div><button>Send</button></form>`;
+    const textAt = async (id) => {
+      point(document.querySelector(id));
+      const picked = pickElement(words);
+      mouse("click");
+      return picked;
+    };
+    try {
+      expect(await textAt("#box")).toMatchObject({ role: "textbox", name: "Your note", text: "" });
+      expect((await textAt("#line")).text).toBe("");
+      expect((await textAt("#chip")).text).toBe("");
+      expect((await textAt("#fixed")).text).toBe("Not sent yet");
+      expect((await textAt("#form")).text).toBe("Note To: Not sent yet Send");
+    } finally {
+      delete HTMLElement.prototype.isContentEditable;
+    }
+  });
+
   it("moves with the arrow keys, picks with Enter and cancels with Esc", async () => {
     document.body.innerHTML = '<section id="outer"><i id="one"></i><i id="two"></i></section>';
     point(document.querySelector("#one"));

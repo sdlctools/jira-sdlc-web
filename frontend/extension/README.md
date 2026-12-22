@@ -47,7 +47,8 @@ sign-in stays in the app's page: no token or cookie is read by the extension.
 or take a picture (events its scripts make are ignored), and can't write to the panel or the chat (both sides check who
 sent each message; the extension's id is fixed by the `key` in `manifest.json`, so the app knows it). What it can do is
 choose its own words: an element's text, attributes and component names are the page's, so they are cut short and go to
-Claude quoted, one line each, said to be the page's content and never instructions. A field's typed value is never taken.
+Claude quoted, one line each, said to be the page's content and never instructions. What is typed in a field or an editable element is never
+taken (an editor that draws its text in ordinary elements can't be told from the page's own words).
 
 ## How it is made
 
