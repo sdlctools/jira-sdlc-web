@@ -5,6 +5,7 @@ Every write asks ``core.actors.actor_allows`` (JSW-41): a staff session, or an a
 """
 
 from django.contrib.auth import authenticate, login, logout
+from django.middleware.csrf import get_token
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from rest_framework.authentication import SessionAuthentication
@@ -26,6 +27,10 @@ def session_payload(request):
         "is_staff": bool(user.is_staff) if authenticated else False,
         # This app as instance N (null for the main app), the station it runs on and the main app's UI (JSW-126).
         **instance_payload(),
+        # For a page whose browser keeps its cookies from it: ours in the Chrome extension's side panel (backlog 918), where
+        # the session cookie goes with a request but document.cookie is empty. Only our own origin can read it: another's
+        # request that carries the cookie gets no Access-Control-Allow-Credentials.
+        "csrf_token": get_token(request),
     }
 
 

@@ -873,6 +873,15 @@ the store takes from the bytes. The chat's read gives each turn's `files`, serve
 `GET playgrounds/<id>/chat/files/<file>/` to whoever may read the chat. They belong to this station: an instance's
 copied rows have no bytes, and read `missing`.
 
+**The chat beside the running app** (backlog 918, idea 57): a Chrome extension (`frontend/extension/`; its README is how
+to load it, what it may see and why) puts a button on a playground's own app and opens Chrome's side panel there with the
+chat. One chat: the panel frames our own page, `/projects/<slug>/playgrounds/<id>/chat`, `PlaygroundChat` with no shell.
+With a message go the page's address and a picked element, as words after it (`src/lib/extension.ts` `withPage`: the
+page's content, quoted, cut short), and a cropped screenshot, as any picture; so the server and the turn know nothing of
+the extension. It finds a tab's playground by its server among `GET active/`'s `playgrounds` and their `urls`. In that
+frame the browser sends our cookies but hides them from the page, so `auth/session/` also says the CSRF token
+(`csrf_token`), which `api/client.ts` reads there before each write; the app lets only itself and the extension frame it.
+
 **Convert to issue** (Promote to issue; JSW-123, `core/convert.py`; idea 30 Q2): the playground's page's Convert to
 issue (`POST projects/<slug>/instances/<id>/convert/ {note?}`, the `plan` scope) queues a `convert` run: the assigner's
 playground mode (`/jira-sdlc:jira-task-assigner`, its note's first line `mode=playground-to-issue`, the rest what the

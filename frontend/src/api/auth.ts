@@ -13,6 +13,8 @@ export type Session = {
   instance: string | null;
   station: string;
   main_url: string;
+  /** What `client.ts` sends with a write from a frame that can't read its cookies (the Chrome extension's side panel). */
+  csrf_token?: string;
 };
 
 const json = (body: unknown): RequestInit => ({

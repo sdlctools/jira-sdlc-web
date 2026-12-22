@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "jira-sdlc playground chat",
+  "version": "0.1.0",
+  "minimum_chrome_version": "120",
+  "description": "A playground’s chat in the side panel, beside its running app.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAl/BTRNsmBEdwkd18kLLpgd75F/BpHjXfIW2ZpuWWeM1uVFktyd46bD4edI2tPai/DIePIdQeY/A/vrpsCBZHp/kFvMiYDs3Km0WioLld/iBA0D5SRRgn8I2CPbemRhQfuuoq45Xbsfa/EVr0TpUw8j75M+w3xJOzOFHZBVbaKnlskt3RKB/NBntm7orETf8p74G5jpwx9O2c6bojxvUSYxz3oK3/z7QSwuB4XRTyFGby0x4t+K8k6CIMJomALxzD2SMxnzKfwo/rVGFbFYmL4W1nlHOoR9hfa1+6x97X37Cj4ZbNfrJCxnvjP6wbmEm67Lu/F1ac8+iwzUgTl1sHlwIDAQAB",
+  "permissions": [
+    "sidePanel",
+    "scripting",
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://*.localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Playground chat"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+J"
+      }
+    }
+  },
+  "icons": {
+    "128": "icon.png"
+  },
+  "options_ui": {
+    "page": "options.html"
+  }
+}

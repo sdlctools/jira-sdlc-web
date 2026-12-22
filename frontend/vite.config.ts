@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { configDefaults, defineConfig } from 'vitest/config'
 
+import { EXTENSION_ORIGIN } from './src/lib/extension.ts'
+
 /*
   An instance (./stack --instance N) serves at its own port, named i<N>.localhost (stack.d/README.md),
   and proxies to its own API: JSW_BIND_HOST, JSW_FRONTEND_PORT and JSW_API_ORIGIN. Unset or empty: the
@@ -28,6 +30,9 @@ export default defineConfig({
     host: bindHost,
     port,
     strictPort: true,
+    // Framed by itself and by the playground chat's extension (extension/), by no other page: another app on 127.0.0.1
+    // is the same site to the browser, so in its frame a click would be the signed-in user's.
+    headers: { 'Content-Security-Policy': `frame-ancestors 'self' ${EXTENSION_ORIGIN}` },
     proxy: { '/api': toApi, '/admin': toApi, '/static': toApi },
   },
   /*
@@ -49,12 +54,13 @@ export default defineConfig({
     testTimeout: 20000,
     /*
       Two groups, split by file name so no test moves to join one:
-      - `unit`: every `*.test.ts` — pure logic; none renders (`yarn test:unit`).
+      - `unit`: every `*.test.ts` — pure logic; none renders (`yarn test:unit`) — and the Chrome extension's
+        (`extension/*.test.js`, plain JavaScript as it is loaded).
       - `ui`: every `*.test.tsx` — components and screens on jsdom (`yarn test:ui`).
       `yarn test:run` runs both once; `yarn test` watches.
     */
     projects: [
-      { extends: true, test: { name: 'unit', include: ['src/**/*.test.ts'] } },
+      { extends: true, test: { name: 'unit', include: ['src/**/*.test.ts', 'extension/*.test.js'] } },
       { extends: true, test: { name: 'ui', include: ['src/**/*.test.tsx'] } },
     ],
     exclude: [...configDefaults.exclude],

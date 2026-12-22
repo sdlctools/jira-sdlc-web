@@ -19,7 +19,7 @@ written out). Two projects, split **by file name**, so a test never moves to joi
 
 | Group | Files | What | Command |
 | --- | --- | --- | --- |
-| `unit` | `src/**/*.test.ts` | Pure logic: nothing renders | `yarn test:unit` |
+| `unit` | `src/**/*.test.ts`, `extension/*.test.js` | Pure logic: nothing renders; the Chrome extension | `yarn test:unit` |
 | `ui` | `src/**/*.test.tsx` | Components and screens rendered on jsdom | `yarn test:ui` |
 
 `yarn test:run` runs both once — about 2,000 tests in ~15 s — (the gate, with `yarn lint` and `yarn build`); `yarn test` watches;

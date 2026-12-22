@@ -18,6 +18,7 @@ import ConversationMain from "./views/projects/ConversationMain";
 import JobMain from "./views/jobs/JobMain";
 import JobsMain from "./views/jobs/JobsMain";
 import PlaygroundMain from "./views/projects/PlaygroundMain";
+import PlaygroundPanelMain from "./views/projects/PlaygroundPanelMain";
 import IssueReviewMain from "./views/projects/IssueReviewMain";
 import LoginMain from "./views/auth/LoginMain";
 
@@ -109,4 +110,6 @@ export const appRoutes: RouteObject[] = [
       { path: "*", element: <NotFoundMain />, handle: { title: "pages.notFound" } },
     ],
   },
+  // A playground's chat alone, with no shell: the Chrome extension's side panel frames it (frontend/extension/).
+  { path: "/projects/:slug/playgrounds/:instanceId/chat", element: <PlaygroundPanelMain />, handle: { title: "pages.playgroundChat" } },
 ];

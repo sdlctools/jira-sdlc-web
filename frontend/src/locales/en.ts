@@ -82,6 +82,7 @@ const en = {
     issueReview: "Issue review",
     job: "Job",
     playground: "Playground",
+    playgroundChat: "Playground chat",
     mergeScreen: "Merge screen",
     designSystem: "Design system",
     about: "About",
@@ -1508,6 +1509,14 @@ const en = {
   },
   /** Playgrounds (JSW-122): New playground, their rows, a playground's page and its Discard (views/projects/Playground*). */
   playgrounds: {
+    /** The chat alone, in the Chrome extension's side panel (views/projects/PlaygroundPanelMain, backlog 918). */
+    panel: {
+      openPage: "Open the playground's page",
+      notFound: "This playground isn't here any more. If its app still answers in the tab, it is an old one: close the tab.",
+      converted: "This playground became an issue, so its chat takes no more messages. Its work goes on in",
+      kept: "This playground was discarded: its chat is kept, read only. Make a new one to go on.",
+      signedOut: "You aren't signed in here, so nothing can be sent. Sign in, in a tab, then come back:",
+    },
     new: "New playground",
     newIntro: "A worktree with no issue: playground/<name> in the root and every member, cut from the base branch, with its own instance started. Try things live; nothing of it is pushed until it becomes an issue.",
     name: "Name",
@@ -1654,6 +1663,24 @@ const en = {
         notImage: "{{name}} was not added: only PNG, JPEG, GIF and WebP pictures.",
         tooLarge: "{{name}} was not added: it is larger than {{mb}} MB.",
         tooMany: "{{name}} was not added: a message takes up to {{max}} pictures.",
+      },
+      /** What the Chrome extension adds in its side panel (views/projects/PageToolsParts, backlog 918). */
+      page: {
+        goes: "From the page, to send with the message",
+        removeAddress: "Don't send the page's address",
+        removeElement: "Don't send the picked element",
+        pick: "Pick element",
+        picture: "Screenshot",
+        cancel: "Cancel",
+        choosing: {
+          pick: "Click the element you mean in the page. Esc cancels.",
+          picture: "Drag over the area in the page. Esc cancels.",
+        },
+        problem: {
+          leave: "Chrome allows a picture of this tab only after you click the extension's icon in the toolbar. Click it, and the screenshot goes on.",
+          leaveShortcut: "Chrome allows a picture of this tab only after you click the extension's icon in the toolbar, or press {{shortcut}}. Do either, and the screenshot goes on.",
+          page: "The page could not be reached. Reload it and try again.",
+        },
       },
       hideTurn: "Show the reply only",
       transcriptLoading: "Loading the turn…",

@@ -53,6 +53,9 @@ covers its children.
 
 The last child is `path: "*"` → `NotFoundMain`, inside the shell so the sidebar is still there. Keep it last.
 
+One screen is outside the shell: `/projects/:slug/playgrounds/:instanceId/chat` (`PlaygroundPanelMain`), which the
+Chrome extension's side panel frames (`extension/README.md`). It renders its own `<title>`, `<main>` and `h1`.
+
 Static segments rank above dynamic ones regardless of order (`/items/new` beats `/items/:itemId`).
 
 ## 3. One router per language — `App.tsx`

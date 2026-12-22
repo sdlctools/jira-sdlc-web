@@ -22,6 +22,7 @@ import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { DurationText, InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { FileInputButton, SelectField, TextInputField } from "../../design-system/components/forms";
 import { compactNumber } from "../../lib/workspace/format";
+import { withPage } from "../../lib/extension";
 import { ClampedContent } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
 import { MarkdownText } from "../../design-system/patterns/content";
@@ -31,10 +32,12 @@ import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import RunAsks, { Decided } from "./AskCards";
 import { PendingPictures, TurnPictures } from "./ChatPictures";
+import { PageActions, PageChips, PageStatus } from "./PageToolsParts";
 import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePendingPictures } from "./chatPictures";
 import { RunActivityLine, RunLimitNotice } from "./RunActivity";
 import { runBadge } from "./runActivityState";
 import { isLive, useRun } from "./useSetupRun";
+import type { PageTools } from "./usePageTools";
 import { ID_MARK, sessionStarts, shortSession, TURN_CLAMP } from "./playgroundChatState";
 
 type Props = {
@@ -47,6 +50,10 @@ type Props = {
   /** A turn ended: what the worktree holds may have changed (its commits). */
   onTurnEnded?: () => void;
   headingLevel?: "h2" | "h3";
+  /** In the Chrome extension's side panel (`PlaygroundPanelMain`): no introduction, and it opens at its latest turn. */
+  panel?: boolean;
+  /** What the extension adds there: the page beside the chat, and choosing in it. */
+  tools?: PageTools | null;
   testId: string;
 };
 
@@ -65,9 +72,10 @@ const aboutChat = (slug: string, runs: ReadonlySet<number>) => (event: AppEvent)
  * the turn before has ended; the server says why it can't (`refusal`). The lead sends the same through `jsw playground
  * say`, and its turns show here as they are queued. Pictures (backlog 917) are pasted, dropped on the composer or
  * picked, shown there with a Remove each, and sent with the message in one request, so a refusal leaves both in place;
- * a paste with text in it stays a text paste.
+ * a paste with text in it stays a text paste. In the Chrome extension's side panel (`tools`) the page's address, an
+ * element picked in it and pictures of it go too, the first two as words after the message (`withPage`).
  */
-export default function PlaygroundChat({ slug, instanceId, staff, readOnly = false, onTurnEnded, headingLevel = "h2", testId }: Props) {
+export default function PlaygroundChat({ slug, instanceId, staff, readOnly = false, onTurnEnded, headingLevel = "h2", panel = false, tools = null, testId }: Props) {
   const { t, i18n } = useTranslation();
   const { direction } = useTheme();  // the send arrow points the way the text runs
   const [chat, setChat] = useState<{ id: number; data: Chat } | null>(null);
@@ -88,6 +96,16 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
   const runIds = useMemo(() => new Set([...(shown?.turns ?? []).map((turn) => turn.id), ...(shown?.held_by != null ? [shown.held_by] : [])]), [shown]);
   useEventRefresh(aboutChat(slug, runIds), () => void load(), { active: shown?.live != null || shown?.held_by != null, fallbackMs: LIVE_POLL_MS });
 
+  // A picture taken in the page is the composer's as any other: through the latest `addPictures`, which counts them.
+  const takePicture = useRef(addPictures);
+  useEffect(() => { takePicture.current = addPictures; });
+  const onPicture = tools?.onPicture;
+  useEffect(() => onPicture?.((file) => takePicture.current([file])), [onPicture]);
+  const end = useRef<HTMLDivElement>(null);
+  // Again once the extension's part has joined the composer, which it makes taller.
+  const drawn = shown === null ? "" : tools === null ? "chat" : "chat and tools";
+  useEffect(() => { if (panel && drawn !== "") end.current?.scrollIntoView?.({ block: "end" }); }, [panel, drawn, instanceId]);
+
   if (shown === null) {
     if (error === undefined) return <LoadingLine testId={`${testId}-loading`}>{t("playgrounds.chat.loading")}</LoadingLine>;
     return <InlineAlert severity="error" testId={`${testId}-error`}>{t("playgrounds.chat.loadError")}</InlineAlert>;
@@ -103,8 +121,8 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
     setSending(true);
     setRefused(null);
     const resumable = shown.session_id !== null;
-    sayToPlayground(instanceId, message, resumable && fresh, pictures.map((p) => p.file)).then(
-      () => { setDraft(""); removePictures(pictures); setFresh(false); void load(); },
+    sayToPlayground(instanceId, tools === null ? message : withPage(message, tools), resumable && fresh, pictures.map((p) => p.file)).then(
+      () => { setDraft(""); removePictures(pictures); tools?.sent(); setFresh(false); void load(); },
       (cause: unknown) => setRefused(refusalText(cause)),
     ).finally(() => setSending(false));
   };
@@ -133,7 +151,7 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
     <Box component="section" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
       <Box>
         <Typography variant="h6" component={Heading} id={`${testId}-title`}>{t("playgrounds.chat.title")}</Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>{t(closed ? "playgrounds.chat.introKept" : "playgrounds.chat.intro")}</Typography>
+        {!panel && <Typography variant="body2" sx={{ color: "text.secondary" }}>{t(closed ? "playgrounds.chat.introKept" : "playgrounds.chat.intro")}</Typography>}
       </Box>
       {shown.count > turns.length && (
         <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-older`}>{t("playgrounds.chat.older", { count: shown.count - turns.length })}</Typography>
@@ -180,6 +198,7 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
           }}
           data-testid={`${testId}-composer`}
         >
+          {tools !== null && <PageChips tools={tools} onRemoved={() => document.getElementById(messageId)?.focus()} testId={`${testId}-page`} />}
           <TextInputField
             label={t("playgrounds.chat.message")}
             helperText={shown.refusal !== "" ? shown.refusal : undefined}
@@ -206,7 +225,9 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
               ))}
             </InlineAlert>
           )}
+          {tools !== null && <PageStatus tools={tools} testId={`${testId}-page-actions`} />}
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+            {tools !== null && <PageActions tools={tools} disabled={!staff} testId={`${testId}-page-actions`} />}
             <FileInputButton
               label={t("playgrounds.chat.pictures.add")}
               accept={PICTURE_TYPES}
@@ -253,6 +274,7 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
           )}
         </Paper>
       )}
+      <Box ref={end} aria-hidden />
     </Box>
   );
 }
