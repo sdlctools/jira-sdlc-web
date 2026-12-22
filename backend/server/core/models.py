@@ -605,6 +605,25 @@ class Team(models.Model):
         return self.name
 
 
+class StoredFile(models.Model):
+    """A file someone gave the app (backlog 917, ``core.files``): its bytes are kept once by ``sha256`` under
+    ``JSW_DATA_ROOT/files/``, and a row is one giving of it, with its own caption. It doesn't say where it is used: what
+    uses it points here (``Run.files``)."""
+
+    sha256 = models.CharField(max_length=64, db_index=True)
+    name = models.CharField(max_length=200, help_text="as it was sent, made one safe line")
+    type = models.CharField(max_length=100, help_text="its media type, read from its bytes")
+    size = models.PositiveBigIntegerField(help_text="bytes")
+    caption = models.TextField(blank=True, help_text="what its giver said of it: in a chat, the message it came with")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["pk"]
+
+    def __str__(self):
+        return f"{self.name} ({self.type}, {self.size})"
+
+
 class Run(models.Model):
     """A headless run of one of the plugin's skills for a project (docs/onboarding.md §6.1, §6.3).
 
@@ -696,6 +715,9 @@ class Run(models.Model):
     status = models.CharField(max_length=20, choices=STATUSES, default="queued")
     requested_by = models.CharField(max_length=40, blank=True)
     note = models.TextField(blank=True, help_text="what the human asked for, passed to the skill")
+    files = models.ManyToManyField(
+        StoredFile, blank=True, related_name="runs",
+        help_text="a playground's chat turn: the pictures sent with its message (backlog 917)")
     created = models.DateTimeField(auto_now_add=True)
     started = models.DateTimeField(null=True, blank=True)
     finished = models.DateTimeField(null=True, blank=True)

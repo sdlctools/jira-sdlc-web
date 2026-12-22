@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import Avatar from "@mui/material/Avatar";
 import Box from "@mui/material/Box";
@@ -7,6 +7,7 @@ import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
+import AddPhotoAlternateRoundedIcon from "@mui/icons-material/AddPhotoAlternateRounded";
 import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
 import PersonRoundedIcon from "@mui/icons-material/PersonRounded";
 import SendRoundedIcon from "@mui/icons-material/SendRounded";
@@ -19,7 +20,7 @@ import type { ChatResume, ChatTurn, PlaygroundChat as Chat } from "../../api/typ
 import { getPlaygroundChat, sayToPlayground } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { DurationText, InlineAlert, StateBadge } from "../../design-system/components/feedback";
-import { SelectField, TextInputField } from "../../design-system/components/forms";
+import { FileInputButton, SelectField, TextInputField } from "../../design-system/components/forms";
 import { compactNumber } from "../../lib/workspace/format";
 import { ClampedContent } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
@@ -29,6 +30,8 @@ import TranscriptView from "../shared/TranscriptView";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import RunAsks, { Decided } from "./AskCards";
+import { PendingPictures, TurnPictures } from "./ChatPictures";
+import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePendingPictures } from "./chatPictures";
 import { RunActivityLine, RunLimitNotice } from "./RunActivity";
 import { runBadge } from "./runActivityState";
 import { isLive, useRun } from "./useSetupRun";
@@ -60,7 +63,9 @@ const aboutChat = (slug: string, runs: ReadonlySet<number>) => (event: AppEvent)
  * as one conversation: each earlier turn its message and its reply (its whole transcript on request), the latest one
  * followed live (its transcript, its question and permission cards, Stop). The composer sends the next message once
  * the turn before has ended; the server says why it can't (`refusal`). The lead sends the same through `jsw playground
- * say`, and its turns show here as they are queued.
+ * say`, and its turns show here as they are queued. Pictures (backlog 917) are pasted, dropped on the composer or
+ * picked, shown there with a Remove each, and sent with the message in one request, so a refusal leaves both in place;
+ * a paste with text in it stays a text paste.
  */
 export default function PlaygroundChat({ slug, instanceId, staff, readOnly = false, onTurnEnded, headingLevel = "h2", testId }: Props) {
   const { t, i18n } = useTranslation();
@@ -72,6 +77,8 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
   const [refused, setRefused] = useState<string | null>(null);
   // The next message's session (backlog 688): resume the last one (the default, when there is one) or start anew.
   const [fresh, setFresh] = useState(false);
+  const { pictures, refused: picturesRefused, add: addPictures, remove: removePictures } = usePendingPictures();
+  const [dropping, setDropping] = useState(false);
   const shown = chat?.id === instanceId ? chat.data : null;
   const load = () =>
     getPlaygroundChat(instanceId).then((data) => { setChat({ id: instanceId, data }); setError(undefined); }, (cause: unknown) => setError(cause));
@@ -92,15 +99,34 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const send = () => {
     const message = draft.trim();
-    if (message === "") return;
+    if (message === "" && pictures.length === 0) return;
     setSending(true);
     setRefused(null);
     const resumable = shown.session_id !== null;
-    sayToPlayground(instanceId, message, resumable && fresh).then(
-      () => { setDraft(""); setFresh(false); void load(); },
+    sayToPlayground(instanceId, message, resumable && fresh, pictures.map((p) => p.file)).then(
+      () => { setDraft(""); removePictures(pictures); setFresh(false); void load(); },
       (cause: unknown) => setRefused(refusalText(cause)),
     ).finally(() => setSending(false));
   };
+  const paste = (e: ClipboardEvent) => {
+    const found = staff ? pastedPictures(e.clipboardData) : [];
+    if (found.length === 0) return;
+    e.preventDefault();
+    addPictures(found);
+  };
+  // Files only: dragged text still drops into the message. A file is always taken here, or the browser would open it.
+  const dragOver = (e: DragEvent) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    setDropping(staff);
+  };
+  const drop = (e: DragEvent) => {
+    setDropping(false);
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    if (staff) addPictures([...e.dataTransfer.files]);
+  };
+  const messageId = `${testId}-message-box`;
   const Heading = headingLevel;
 
   return (
@@ -144,7 +170,14 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
           component="form"
           variant="outlined"
           onSubmit={(e) => { e.preventDefault(); send(); }}
-          sx={{ position: "sticky", bottom: 0, zIndex: 2, p: 1.5, borderRadius: 2, boxShadow: 4, display: "flex", flexDirection: "column", gap: 1 }}
+          onPaste={paste}
+          onDragOver={dragOver}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
+          onDrop={drop}
+          sx={{
+            position: "sticky", bottom: 0, zIndex: 2, p: 1.5, borderRadius: 2, boxShadow: 4, display: "flex", flexDirection: "column", gap: 1,
+            ...(dropping ? { borderColor: "primary.main", bgcolor: "action.hover" } : {}),
+          }}
           data-testid={`${testId}-composer`}
         >
           <TextInputField
@@ -157,9 +190,34 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
             rows={2}
             dir="auto"
             disabled={!staff}
+            id={messageId}
             testId={`${testId}-message`}
           />
+          <PendingPictures
+            pictures={pictures}
+            onRemove={(picture) => removePictures([picture])}
+            onEmptied={() => document.getElementById(messageId)?.focus()}
+            testId={`${testId}-pictures`}
+          />
+          {picturesRefused.length > 0 && (
+            <InlineAlert severity="warning" testId={`${testId}-pictures-refused`}>
+              {picturesRefused.map(({ why, name }, i) => (
+                <Box component="span" key={i} dir="auto" sx={{ display: "block" }}>{t(`playgrounds.chat.pictures.${why}`, { name, mb: PICTURE_MAX_MB, max: PICTURES_MAX })}</Box>
+              ))}
+            </InlineAlert>
+          )}
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+            <FileInputButton
+              label={t("playgrounds.chat.pictures.add")}
+              accept={PICTURE_TYPES}
+              onFiles={addPictures}
+              multiple
+              variant="outlined"
+              size="small"
+              startIcon={<AddPhotoAlternateRoundedIcon />}
+              disabled={!staff}
+              testId={`${testId}-add-pictures`}
+            />
             <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
             <Box sx={{ flexGrow: 1 }} />
             {shown.session_id === null ? (
@@ -184,7 +242,7 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
               type="submit"
               variant="contained"
               startIcon={<SendRoundedIcon style={direction === "rtl" ? { transform: "scaleX(-1)" } : undefined} />}
-              disabled={!staff || sending || draft.trim() === "" || shown.refusal !== ""}
+              disabled={!staff || sending || (draft.trim() === "" && pictures.length === 0) || shown.refusal !== ""}
               data-testid={`${testId}-send`}
             >
               {t("playgrounds.chat.send")}
@@ -284,20 +342,23 @@ function TurnCard({ turn, when, actions, children, testId }: {
 }
 
 /** The message a turn was sent, as the person (or the lead) wrote it: Markdown, clamped to a few lines (the latest
- * turn's to a dozen). */
+ * turn's to a dozen), and the pictures sent with it (a message may be only pictures). */
 function Message({ turn, latest, testId }: { turn: ChatTurn; latest: boolean; testId: string }) {
   const { t } = useTranslation();
   return (
-    <Box sx={{ bgcolor: "background.sunken", borderRadius: 2, px: 1.5, py: 1, minWidth: 0 }} data-testid={`${testId}-message`}>
-      <ClampedContent
-        // The latest turn's message is clamped later: it is open, yet its reply is what's new.
-        collapsedHeight={latest ? TURN_CLAMP.latestMessage : TURN_CLAMP.message}
-        moreLabel={t("playgrounds.chat.showMore")}
-        lessLabel={t("playgrounds.chat.showLess")}
-        testId={`${testId}-message-clamp`}
-      >
-        <MarkdownText markdown={turn.message} headingOffset={3} dense testId={`${testId}-message-text`} />
-      </ClampedContent>
+    <Box sx={{ bgcolor: "background.sunken", borderRadius: 2, px: 1.5, py: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }} data-testid={`${testId}-message`}>
+      {turn.message !== "" && (
+        <ClampedContent
+          // The latest turn's message is clamped later: it is open, yet its reply is what's new.
+          collapsedHeight={latest ? TURN_CLAMP.latestMessage : TURN_CLAMP.message}
+          moreLabel={t("playgrounds.chat.showMore")}
+          lessLabel={t("playgrounds.chat.showLess")}
+          testId={`${testId}-message-clamp`}
+        >
+          <MarkdownText markdown={turn.message} headingOffset={3} dense testId={`${testId}-message-text`} />
+        </ClampedContent>
+      )}
+      <TurnPictures files={turn.files ?? []} testId={`${testId}-pictures`} />
     </Box>
   );
 }

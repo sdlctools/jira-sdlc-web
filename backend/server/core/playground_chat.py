@@ -16,10 +16,19 @@ work in the worktree, **commit every change on** ``playground/<name>`` (in the r
 make an issue (Convert to issue, JSW-123, does that). The playground's history is then its branch's: what Convert
 renames, and what ``repos.sh diff`` shows on its page.
 
+**Pictures** (backlog 917): a message can bring up to ``IMAGES_MAX`` images, sent in the same request, so none is
+uploaded that isn't sent. All or nothing: a refused image, or a refused turn, queues no run and keeps no file. Each is
+kept in the app's file store (``core.files``; the message is its caption) and the turn's run points at it
+(``Run.files``); the turn's prompt names each one's path (``prompt``), which claude opens with Read, an allowed tool
+wherever the file is, so no permission card. Pictures alone are a message too: its text is empty, and the prompt says so.
+The files stay, and their paths are in the session's own conversation, so a resume after the usage limit, or any later
+turn, can open them again.
+
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/chat/`` | anyone: the chat (``read``): its turns, oldest first, each its run (``setup_runs.payload``) with its ``message`` and ``reply`` (the turn's final text, "" until it ends), the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``) |
-| ``POST playgrounds/<id>/chat/`` ``{message, fresh?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), resuming the session (``resumable_turn``), or starting a new one with ``fresh: true``: 201 with its run, 409 with the reason |
+| ``GET playgrounds/<id>/chat/`` | anyone: the chat (``read``): its turns, oldest first, each its run (``setup_runs.payload``) with its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) and ``reply`` (the turn's final text, "" until it ends), the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``) |
+| ``POST playgrounds/<id>/chat/`` ``{message, fresh?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), resuming the session (``resumable_turn``), or starting a new one with ``fresh: true``: 201 with its run, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``fresh`` (``true`` / ``false``) and an ``images`` part per picture |
+| ``GET playgrounds/<id>/chat/files/<file>/`` | anyone, as the chat: one picture of this chat's, with the type its bytes were read as; 404 for any other file, or one whose bytes aren't here |
 
 **After Convert to issue** the row is an issue's (its ``kind`` ``issue``, JSW-123), at the same path: its turns stay
 its own (by ``instance``), so the chat is read on the issue view, and no new turn is taken (``refusal``): the issue's
@@ -33,11 +42,14 @@ from __future__ import annotations
 import json
 import os
 
-from . import instance_guard
-from .models import Instance, Run
+from django.urls import reverse
+
+from . import files, instance_guard
+from .models import Instance, Run, StoredFile
 
 MESSAGE_MAX = 16000  # setup_runs.NOTE_MAX: a turn's message is its run's note
 TURNS_MAX = 200
+IMAGES_MAX = 5  # a message's pictures, files.SIZE_MAX each
 
 RULES = """You are working in a playground of the project {project}: a git worktree at {worktree} on the branch {branch} \
 (in the root and in every member repo), with no Jira issue yet. Someone is working with you live from the jira-sdlc \
@@ -135,8 +147,9 @@ def resumable_turn(instance: Instance) -> Run | None:
     return None
 
 
-def say(instance: Instance, message, *, by: str, agent=None, fresh: bool = False) -> Run:
-    """The next turn: ``message`` sent to the playground's session, queued as a run in its worktree. The first starts
+def say(instance: Instance, message, *, by: str, agent=None, fresh: bool = False, images=()) -> Run:
+    """The next turn: ``message``, with the uploaded ``images`` (it may be empty when there are any), sent to the
+    playground's session, queued as a run in its worktree. The first starts
     the session; a later one resumes the last turn whose session claude made (``resumable_turn``), unless ``fresh``
     (backlog 688): then it resumes nothing and claude starts a new session, which the turns after it resume.
     :class:`ChatRefused` with the reason, nothing queued."""
@@ -145,19 +158,21 @@ def say(instance: Instance, message, *, by: str, agent=None, fresh: bool = False
     # Before the row's own refusals (JSW-126): an instance runs no claude in a worktree.
     instance_guard.refuse("send a playground's chat turn",
                           path=f"/projects/{instance.project.slug}/playgrounds/{instance.pk}")
-    if not isinstance(message, str) or not message.strip():
+    if not isinstance(message, str) or not (message.strip() or images):
         raise ChatRefused("say something: the message is empty")
     if len(message) > MESSAGE_MAX:
         raise ChatRefused(f"the message is longer than {MESSAGE_MAX} characters")
     if not isinstance(fresh, bool):
         raise ChatRefused("fresh is true (start a new session) or false (resume the last one)")
+    if len(images) > IMAGES_MAX:
+        raise ChatRefused(f"a message takes at most {IMAGES_MAX} images")
     if reason := refusal(instance):
         raise ChatRefused(reason)
     previous = None if fresh else resumable_turn(instance)
     try:
         return queue_run(instance.project, "playground", by=by, note=message, instance=instance, revises=previous,
-                         agent=agent)
-    except RunRefused as exc:
+                         agent=agent, images=[files.check(image) for image in images])
+    except (RunRefused, files.FileRefused) as exc:
         raise ChatRefused(str(exc)) from None
 
 
@@ -170,11 +185,32 @@ def rules(run: Run) -> str:
     return RULES.format(project=run.project.name, worktree=run.checkout_path, branch=branch, urls=urls)
 
 
+def prompt(run: Run) -> str:
+    """A turn's prompt: its message as it was written, then where each picture sent with it is."""
+    message, pictures = run.note.rstrip(), list(run.files.all())
+    if not pictures:
+        return message + "\n"
+    sent = "a picture" if len(pictures) == 1 else f"{len(pictures)} pictures"
+    if message:
+        intro = f"{message}\n\nThe person sent {sent} with this message. Open each with Read before you act on it:"
+    else:
+        intro = (f"The person sent {sent} and no words. Open each with Read, and ask (AskUserQuestion) if what they want "
+                 "isn't clear from it:")
+    return "\n".join([intro, *(f"- {files.path_of(f)} (sent as {f.name})" for f in pictures)]) + "\n"
+
+
 def turn_payload(run: Run) -> dict:
-    """A turn: its run as every run reads (``setup_runs.payload``), with the message it was sent and its reply."""
+    """A turn: its run as every run reads (``setup_runs.payload``), with the message it was sent, the pictures sent with
+    it and its reply."""
     from .setup_runs import payload
 
-    return {**payload(run), "message": run.note, "reply": run.report}
+    sent = [files.payload(f, reverse("playground-chat-file", args=[run.instance_id, f.pk])) for f in run.files.all()]
+    return {**payload(run), "message": run.note, "files": sent, "reply": run.report}
+
+
+def picture(instance_id: int, file_id: int) -> StoredFile | None:
+    """A file sent in this chat, or None: the chat serves no other."""
+    return StoredFile.objects.filter(pk=file_id, runs__kind="playground", runs__instance_id=instance_id).first()
 
 
 def resume_of(turn: Run | None) -> dict | None:
@@ -198,7 +234,8 @@ def read(instance: Instance) -> dict:
     message can be sent now ("" = one can)."""
     from .playgrounds import made, name_of
 
-    rows = list(turns(instance).select_related("profile", "project").order_by("-created", "-pk")[:TURNS_MAX])[::-1]
+    rows = list(turns(instance).select_related("profile", "project").prefetch_related("files")
+                .order_by("-created", "-pk")[:TURNS_MAX])[::-1]
     resumed = resumable_turn(instance)
     from .setup_runs import LIVE
 
