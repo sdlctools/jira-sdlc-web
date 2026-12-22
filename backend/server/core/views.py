@@ -630,10 +630,11 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
         body = request.data if isinstance(request.data, dict) else {}
         message, fresh, images = body.get("message", ""), body.get("fresh", False), []
         if isinstance(body, QueryDict):  # multipart, with pictures: its values are text, its line ends CRLF
-            fresh = {"true": True, "false": False}.get(fresh, fresh)
-            message, images = message.replace("\r\n", "\n"), request.FILES.getlist("images")
-            if len(images) != sum(len(sent) for _, sent in request.FILES.lists()):
-                return Response({"error": "a message's pictures go in its images parts"}, status=409)
+            images = request.FILES.getlist("images")
+            if len(images) != sum(len(sent) for _, sent in request.FILES.lists()):  # a file as message or fresh too
+                return Response({"error": "a message's pictures go in its images parts; message and fresh are text"},
+                                status=409)
+            message, fresh = message.replace("\r\n", "\n"), {"true": True, "false": False}.get(fresh, fresh)
         try:
             run = playground_chat.say(instance, message, by=actor_name(request), agent=agent_session_of(request),
                                       fresh=fresh, images=images)
