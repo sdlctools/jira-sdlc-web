@@ -5,7 +5,8 @@ profiles). A profile is never deleted: old runs keep pointing at it. A retired o
 put in a team; and a profile a team holds can't be retired (JSW-61): the refusal names the teams.
 
 **Which profile a run gets** (``resolve``, at queue time): a revision keeps the run it revises' profile, model, effort
-and team (it resumes that session); else the profile picked for the run; else its team's (``core.teams``: the request's
+and team (it resumes that session; a playground's chat turn may take another profile with its message, the session
+kept: ``CHANGES_PROFILE``); else the profile picked for the run; else its team's (``core.teams``: the request's
 team, else the station's default team, else the built-in default). The run records the model and effort its profile
 said then (``Run.model``, ``Run.effort``) and the team (``Run.team``), so a later edit doesn't rewrite what it ran
 with; ``setup_runs.command`` passes them as ``--model`` and ``--effort``. (A project's own role defaults, and the
@@ -26,6 +27,8 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 # A model's name or alias as ``claude --model`` takes it ("claude-opus-5-5", "opus", "claude-opus-5-5[1m]").
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$")
 NOTE_MAX = 500
+# The kinds whose revision may run on another profile: a playground's chat, whose person picks the model it goes on with.
+CHANGES_PROFILE = ("playground",)
 
 
 class ProfileRefused(ValueError):
@@ -125,9 +128,9 @@ def resolve(project: Project, kind: str, *, chosen: WorkerProfile | None = None,
             issue_key: str = "", request: BacklogRequest | None = None, role: str = "",
             team=None) -> tuple[WorkerProfile | None, str, str, str]:
     """``(profile, model, effort, team)`` a new run of ``kind`` gets: its revised run's, else the one chosen for it
-    (``team`` empty), else its team's (``core.teams.resolve``: ``request``'s team, else that of the request ``issue_key``
+    (``team`` empty; before its revised run's for ``CHANGES_PROFILE``'s kinds), else its team's (``core.teams.resolve``: ``request``'s team, else that of the request ``issue_key``
     belongs to, else the station's default, else the built-in default)."""
-    if revises is not None:
+    if revises is not None and (chosen is None or kind not in CHANGES_PROFILE):
         if chosen is not None and chosen.pk != revises.profile_id:
             raise ProfileRefused("a revision keeps its run's profile")
         return revises.profile, revises.model, revises.effort, revises.team
