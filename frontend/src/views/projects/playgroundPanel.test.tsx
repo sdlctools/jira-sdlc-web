@@ -106,6 +106,24 @@ describe("a playground's chat alone (backlog 918)", () => {
     expect(await screen.findByTestId("playground-panel-chat-page-address")).toHaveTextContent("games/2");
   });
 
+  it("keeps for the next message what is picked, or left out, while one is being sent", async () => {
+    let arrive = () => {};
+    vi.mocked(workspace.sayToPlayground).mockReturnValue(new Promise((resolve) => { arrive = () => resolve({} as never); }));
+    const { say } = inPanel();
+    await open();
+    say({ type: "jsw:address", address: ADDRESS });
+    say({ type: "jsw:element", element: ELEMENT });
+    await userEvent.type(screen.getByRole("textbox", { name: "Message" }), "first");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    say({ type: "jsw:element", element: { ...ELEMENT, selector: "#other", text: "Other" } });
+    await userEvent.click(screen.getByRole("button", { name: "Don't send the page's address" }));
+    await act(async () => arrive());
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(""));
+    expect(screen.getByTestId("playground-panel-chat-page-element")).toHaveTextContent("Other");
+    expect(screen.queryByTestId("playground-panel-chat-page-address")).toBeNull();
+    expect(vi.mocked(workspace.sayToPlayground).mock.calls[0][1]).toContain("element: #save\n");
+  });
+
   it("takes a picture of the page as any picture, and keeps everything when the send is refused", async () => {
     vi.mocked(workspace.sayToPlayground).mockRejectedValue(new ApiError(409, "x", { error: "turn 7 is running" }));
     const { say } = inPanel();

@@ -18,7 +18,8 @@ export type PageTools = {
   cancel: () => void;
   removeAddress: () => void;
   removeElement: () => void;
-  /** The message went: the element with it, and the address goes with the next one again. */
+  /** The message went, with what these tools held as it was sent: that element goes, one picked since stays for the next
+   * message; the address, if it was left out of this one, goes with the next again. */
   sent: () => void;
 };
 
@@ -84,6 +85,10 @@ export function usePageTools(): PageTools | null {
     cancel: () => say({ type: "jsw:cancel" }),
     removeAddress: () => setAddressRemoved(true),
     removeElement: () => setElement(null),
-    sent: () => { setElement(null); setAddressRemoved(false); },
+    // `element` and `addressRemoved` are this render's: the sender calls the `sent` it had when it sent.
+    sent: () => {
+      setElement((now) => (now === element ? null : now));
+      if (addressRemoved) setAddressRemoved(false);
+    },
   };
 }
