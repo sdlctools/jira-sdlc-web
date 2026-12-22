@@ -3,10 +3,12 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
-import type { Instance, PlaygroundChat } from "../../api/types";
+import type { Instance } from "../../api/types";
 import i18n from "../../i18n";
 import { EXTENSION_ORIGIN } from "../../lib/extension";
 import { expectNoAxeViolations, PAGE_STRUCTURE_RULES } from "../../test/axe";
+import { chatSummary, chatTurn, playgroundChat } from "../../test/chats";
+import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -15,6 +17,10 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   getInstance: vi.fn(),
   getPlaygroundChat: vi.fn(),
   sayToPlayground: vi.fn(),
+}));
+vi.mock("../../api/profiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/profiles")>()),
+  getProfiles: vi.fn(async () => ({ profiles: PROFILES })),
 }));
 import * as authApi from "../../api/auth";
 import * as workspace from "../../api/workspace";
@@ -25,10 +31,7 @@ const ROW = {
   id: 5, kind: "playground", playground: { name: "tab-layout", made: true }, branch: "playground/tab-layout", issue_key: "", state: "running",
   last_op: null, urls: {}, retired_at: null,
 } as unknown as Instance;
-const CHAT = {
-  playground: { id: 5, kind: "playground", name: "tab-layout", project: { slug: "cta", name: "Chess trainer" } },
-  session_id: null, turns: [], count: 0, live: null, held_by: null, refusal: "",
-} as unknown as PlaygroundChat;
+const CHAT = playgroundChat([]);
 const PATH = "/projects/cta/playgrounds/5/chat";
 const ADDRESS = "http://127.0.0.1:20014/games";
 const ELEMENT = {
@@ -53,7 +56,7 @@ beforeEach(() => {
   vi.mocked(authApi.getSession).mockReset().mockResolvedValue(SESSION);
   vi.mocked(workspace.getInstance).mockReset().mockResolvedValue(ROW);
   vi.mocked(workspace.getPlaygroundChat).mockReset().mockResolvedValue(CHAT);
-  vi.mocked(workspace.sayToPlayground).mockReset().mockResolvedValue({} as never);
+  vi.mocked(workspace.sayToPlayground).mockReset().mockResolvedValue(chatTurn({ chat: 60 }));
   Object.assign(URL, { createObjectURL: vi.fn(() => "blob:x"), revokeObjectURL: vi.fn() });
 });
 
@@ -66,7 +69,7 @@ describe("a playground's chat alone (backlog 918)", () => {
     expect(screen.queryByRole("button", { name: "Pick element" })).toBeNull();
     await userEvent.type(screen.getByRole("textbox", { name: "Message" }), "as written");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "as written", false, []);
+    expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "as written", { fresh: true, images: [] });
   });
 
   it("sends the page's address and the picked element after the words, then keeps the address alone", async () => {
@@ -102,13 +105,13 @@ describe("a playground's chat alone (backlog 918)", () => {
     expect(screen.queryByTestId("playground-panel-chat-page-address")).toBeNull();
     await userEvent.type(screen.getByRole("textbox", { name: "Message" }), "only this");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "only this", false, []);
+    expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "only this", { fresh: true, images: [] });
     expect(await screen.findByTestId("playground-panel-chat-page-address")).toHaveTextContent("games/2");
   });
 
   it("keeps for the next message what is picked, or left out, while one is being sent", async () => {
     let arrive = () => {};
-    vi.mocked(workspace.sayToPlayground).mockReturnValue(new Promise((resolve) => { arrive = () => resolve({} as never); }));
+    vi.mocked(workspace.sayToPlayground).mockReturnValue(new Promise((resolve) => { arrive = () => resolve(chatTurn({ chat: 60 })); }));
     const { say } = inPanel();
     await open();
     say({ type: "jsw:address", address: ADDRESS });
@@ -133,7 +136,7 @@ describe("a playground's chat alone (backlog 918)", () => {
     expect(await screen.findByRole("img", { name: "Picture 1: page-1.png" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByTestId("playground-panel-chat-refused")).toHaveTextContent("turn 7 is running");
-    expect(vi.mocked(workspace.sayToPlayground).mock.calls[0][3]?.map((file) => file.name)).toEqual(["page-1.png"]);
+    expect(vi.mocked(workspace.sayToPlayground).mock.calls[0][2]?.images?.map((file) => file.name)).toEqual(["page-1.png"]);
     expect(screen.getByRole("img", { name: "Picture 1: page-1.png" })).toBeInTheDocument();
     expect(screen.getByTestId("playground-panel-chat-page-element")).toBeInTheDocument();
   });
@@ -157,13 +160,19 @@ describe("a playground's chat alone (backlog 918)", () => {
     expect(screen.queryByRole("list", { name: /Attached|Pictures to send/ })).toBeNull();
   });
 
-  it("gives the session to resume whole on hover, where the panel cuts it", async () => {
-    vi.mocked(workspace.getPlaygroundChat).mockResolvedValue({ ...CHAT, session_id: "d1031ded-1111", resume: { turns: 1, context: 86800, window: 1000000 } } as unknown as PlaygroundChat);
+  it("has the chat's header in the panel too: the model, the context, a new chat and the previous ones", async () => {
+    const old = chatSummary([chatTurn({ id: 50, chat: 50, message: "An earlier one." })]);
+    const turns = [chatTurn({ model: "claude-opus-5-5", effort: "high", profile: PROFILES[2] })];
+    const here = chatSummary(turns, { context: 64500, window: 1000000 });
+    vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(playgroundChat(turns, { chats: [here, old] }));
     inPanel();
     await open();
-    const whole = "Resume d1031ded (1 turn · 86.8K of 1M context)";
-    expect(screen.getByRole("combobox", { name: /Session/ })).toHaveTextContent(whole);
-    expect(screen.getByTitle(whole)).toBeInTheDocument();
+    const header = screen.getByTestId("playground-panel-chat-header");
+    await waitFor(() => expect(within(header).getByRole("combobox", { name: "Model" })).toHaveTextContent("Opus 5.5, high · opus-high"));
+    expect(within(header).getByRole("meter", { name: "Context" })).toHaveTextContent("64.5K of 1M");
+    expect(within(header).getByRole("button", { name: "New chat" })).toBeEnabled();
+    expect(within(header).getByRole("button", { name: "Previous chats (1)" })).toBeEnabled();
+    await expectNoAxeViolations(document.documentElement, { enable: PAGE_STRUCTURE_RULES });
   });
 
   it("says what is being chosen, cancels it with Esc, and says what Chrome wants first", async () => {

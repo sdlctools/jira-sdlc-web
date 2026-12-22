@@ -74,24 +74,30 @@ export const newPlayground = (slug: string, name: string) =>
 export const getInstanceChanges = (slug: string, instanceId: number) =>
   apiRequest<InstanceChanges>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/changes/`);
 
-/** A playground's chat (JSW-124): its turns, oldest first, and why no message can be sent now. */
-export const getPlaygroundChat = (instanceId: number) => apiRequest<PlaygroundChat>(`/playgrounds/${instanceId}/chat/`);
+/** One of a playground's chats (JSW-124, backlog 930), by its id or the latest: its turns, oldest first, every chat's
+ * line, and why no message can be sent now. */
+export const getPlaygroundChat = (instanceId: number, chat: number | "latest") =>
+  apiRequest<PlaygroundChat>(`/playgrounds/${instanceId}/chat/?chat=${chat}`);
 
-/** Send a playground's session a message (the run scope, JSW-124): the next turn, queued in its worktree; a 409 says
- * why not now (a turn under way, a converted or discarded playground). `fresh` (backlog 688): the turn starts a new
- * session rather than resuming the last one. `images` (backlog 917) go in the same request, as a form: all or nothing. */
-export const sayToPlayground = (instanceId: number, message: string, fresh = false, images: readonly File[] = []) => {
+/** Where a message goes, and with what: on with `chat`, or in a new one (`fresh`); on the worker profile `profile` from
+ * here on (absent: the chat's own, or the default); with `images`. */
+export type SayOptions = { chat?: number; fresh?: boolean; profile?: number; images?: readonly File[] };
+
+/** Send a playground's chat a message (the run scope, JSW-124): the next turn, queued in its worktree; a 409 says why
+ * not now (a turn under way, a converted or discarded playground). Pictures (backlog 917) go in the same request, as a
+ * form: all or nothing. */
+export const sayToPlayground = (instanceId: number, message: string, { images = [], ...where }: SayOptions = {}) => {
   const path = `/playgrounds/${instanceId}/chat/`;
   if (images.length === 0) {
     return apiRequest<ChatTurn>(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(fresh ? { message, fresh: true } : { message }),
+      body: JSON.stringify({ message, ...where }),
     });
   }
   const form = new FormData();
   form.set("message", message);
-  form.set("fresh", String(fresh));
+  for (const [name, value] of Object.entries(where)) if (value !== undefined) form.set(name, String(value));
   for (const image of images) form.append("images", image);
   return apiRequest<ChatTurn>(path, { method: "POST", body: form });  // the browser writes the form's Content-Type
 };

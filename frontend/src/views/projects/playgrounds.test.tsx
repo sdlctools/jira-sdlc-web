@@ -3,10 +3,11 @@ import { createEvent, fireEvent, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 
 import type { SetupRun } from "../../api/setup";
-import type { ChatTurn, Instance, InstanceChanges, InstanceOp, Instances, PlaygroundBrief, PlaygroundChat, Project } from "../../api/types";
+import type { ChatTurn, Instance, InstanceChanges, InstanceOp, Instances, PlaygroundBrief, Project } from "../../api/types";
 import { ApiError } from "../../api/client";
 import { expectNoAxeViolations } from "../../test/axe";
 import { NO_MERGE } from "../../test/mergeConflicts";
+import { chatTurn, playgroundChat } from "../../test/chats";
 import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
 import { RUN_DEFAULTS } from "../../test/runs";
@@ -99,23 +100,8 @@ const brief = (over: Partial<PlaygroundBrief>): PlaygroundBrief => ({
   worktree_path: "/w/worktree-playground-tab-layout", n: 31, state: "running", urls: {}, created: CREATED, last_op: op({}), ...over,
 });
 
-const turn = (over: Partial<ChatTurn>): ChatTurn => ({
-  id: 60, kind: "playground", status: "done", requested_by: "s", note: "Move the tabs to the left.", created: CREATED,
-  started: CREATED, finished: CREATED, session_id: "5e1d", exit_code: 0, outcome: "", marker: "", pr_url: "", cost_usd: 0.4,
-  error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "/w/worktree-playground-tab-layout",
-  instance: 5, issue_keys: [], landing_review: null, profile: null, model: "", effort: "", ...RUN_DEFAULTS,
-  message: "Move the tabs to the left.", reply: "Moved them; committed **abc123** on playground/tab-layout.", ...over,
-});
-
-const chat = (turns: ChatTurn[], over: Partial<PlaygroundChat> = {}): PlaygroundChat => ({
-  playground: {
-    id: 5, kind: "playground", name: "tab-layout", branch: "playground/tab-layout", issue_key: "", state: "running",
-    urls: { "web app": "http://i31.localhost:2031/" }, worktree_path: "/w/worktree-playground-tab-layout",
-    project: { slug: "cta", name: "Chess trainer" },
-  },
-  session_id: turns.length > 0 ? "5e1d" : null, turns, count: turns.length,
-  live: turns.find((t) => t.status === "queued" || t.status === "running")?.id ?? null, held_by: null, refusal: "", ...over,
-});
+const turn = (over: Partial<ChatTurn>) => chatTurn({ created: CREATED, started: CREATED, finished: CREATED, ...over });
+const chat = playgroundChat;
 
 const convertRun = (over: Partial<SetupRun> = {}): SetupRun => ({
   id: 40, kind: "convert", status: "done", requested_by: "s", note: "mode=playground-to-issue", created: CREATED,
@@ -358,15 +344,14 @@ describe("playgrounds (JSW-122)", () => {
       const user = userEvent.setup();
       renderApp("/projects/cta/playgrounds/5");
       const section = await screen.findByRole("region", { name: "Chat" });
-      expect(await within(section).findByTestId("playground-chat-empty")).toHaveTextContent("the first one starts the session");
+      expect(await within(section).findByTestId("playground-chat-empty")).toHaveTextContent("the first one starts the chat");
       expect(screen.getByRole("link", { name: "Open web: http://i31.localhost:2031/" })).toBeInTheDocument(); // the stack beside it
-      expect(within(section).getByTestId("playground-chat-next-session")).toHaveTextContent("The next message starts a new session.");
       const send = within(section).getByRole("button", { name: "Send" });
       expect(send).toBeDisabled();
       await user.type(within(section).getByRole("textbox", { name: "Message" }), "Move the tabs to the left.");
       vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({ status: "queued", finished: null, reply: "" })]));
       await user.click(send);
-      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.", false, []);
+      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.", { fresh: true, images: [] });
       expect(await within(section).findByTestId("playground-chat-turn-60-message")).toHaveTextContent("Move the tabs to the left.");
       expect(within(section).getByRole("textbox", { name: "Message" })).toHaveValue("");
       await expectNoAxeViolations(section);
@@ -398,14 +383,14 @@ describe("playgrounds (JSW-122)", () => {
       expect(setupApi.getRunStream).toHaveBeenCalledWith("cta", 60, 0);
     });
 
-    it("clamps earlier turns, keeps the latest reply open, and marks where each session starts", async () => {
+    it("clamps earlier turns, keeps the latest reply open, and says what each turn cost and ran on", async () => {
       // jsdom lays nothing out: every message and reply is as tall as this.
       vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1000);
       vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([
-        turn({ id: 60, session_id: "aaaa1111-0c34" }),
+        turn({ id: 60, session_id: "aaaa1111-0c34", model: "claude-opus-5-5", effort: "high", profile: PROFILES[2] }),
         turn({ id: 61, session_id: "aaaa1111-0c34", revises: 60, cost_usd: 0.65, own_cost_usd: 0.25, session_cost_usd: 0.65 }),
-        turn({ id: 62, session_id: "bbbb2222-4de8" }),
-      ], { session_id: "bbbb2222-4de8" }));
+        turn({ id: 62, session_id: "aaaa1111-0c34", revises: 61 }),
+      ]));
       const user = userEvent.setup();
       renderApp("/projects/cta/playgrounds/5");
       const section = await screen.findByRole("region", { name: "Chat" });
@@ -419,37 +404,12 @@ describe("playgrounds (JSW-122)", () => {
       // The latest: its reply open (its message still clamped, later).
       const latest = within(section).getByTestId("playground-chat-turn-62");
       expect(await within(latest).findByTestId("playground-chat-turn-62-reply-clamp")).toHaveAttribute("data-clamped", "false");
-      // A resumed turn's own cost; a session's start marked where it changes.
+      // A resumed turn's own cost, and the model each ran on, its profile's name on hover.
       expect(within(section).getByTestId("playground-chat-turn-61-cost")).toHaveTextContent("$0.25");
-      expect(within(section).getByTestId("playground-chat-turn-60-session")).toHaveTextContent(/^Session aaaa1111 · started /);
-      expect(within(section).queryByTestId("playground-chat-turn-61-session")).not.toBeInTheDocument();
-      expect(within(section).getByTestId("playground-chat-turn-62-session")).toHaveTextContent(/^Session bbbb2222 · started /);
-      expect(within(section).getByRole("combobox", { name: "Session" })).toHaveTextContent(/^Resume bbbb2222$/); // no resume figures
-      await expectNoAxeViolations(section);
-    });
-
-    it("resumes the last session by default, or starts a new one when chosen (backlog 688)", async () => {
-      vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({ session_id: "9914df6d-0c34" })], {
-        session_id: "9914df6d-0c34", resume: { session_id: "9914df6d-0c34", turn: 60, turns: 3, context: 120000, window: 1000000 } }));
-      vi.mocked(workspace.sayToPlayground).mockResolvedValue(turn({ id: 61, status: "queued", finished: null, reply: "" }));
-      const user = userEvent.setup();
-      renderApp("/projects/cta/playgrounds/5");
-      const section = await screen.findByRole("region", { name: "Chat" });
-      const choice = await within(section).findByRole("combobox", { name: "Session" });
-      expect(choice).toHaveTextContent("Resume 9914df6d (3 turns · 120K of 1M context)");
-      expect(within(section).queryByTestId("playground-chat-next-session")).not.toBeInTheDocument();
-      const box = within(section).getByRole("textbox", { name: "Message" });
-      await user.type(box, "Go on.");
-      await user.click(within(section).getByRole("button", { name: "Send" }));
-      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Go on.", false, []);
-      await user.click(choice);
-      await user.click(await screen.findByRole("option", { name: "New session" }));
-      expect(choice).toHaveTextContent("New session");
-      await user.type(box, "Something else.");
-      await user.click(within(section).getByRole("button", { name: "Send" }));
-      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Something else.", true, []);
-      // Sent: back to resuming, which is then the new session.
-      await waitFor(() => expect(choice).toHaveTextContent(/^Resume/));
+      const model = within(first).getByTestId("playground-chat-turn-60-model");
+      expect(model).toHaveTextContent(/^Opus 5\.5, high$/);
+      expect(model).toHaveAttribute("title", "opus-high");
+      expect(within(section).queryByTestId("playground-chat-turn-61-model")).not.toBeInTheDocument();  // one of before profiles
       await expectNoAxeViolations(section);
     });
 
@@ -540,7 +500,7 @@ describe("pictures in its chat (backlog 917)", () => {
     expect(names(section)).toEqual(["Picture 1: c.webp"]);
     await user.type(box, "Like this.");
     await user.click(within(section).getByRole("button", { name: "Send" }));
-    expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Like this.", false, [dropped]);
+    expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Like this.", { fresh: true, images: [dropped] });
     await waitFor(() => expect(names(section)).toEqual([]));
     expect(box).toHaveValue("");
     expect(revoked.mock.calls.map(([url]) => url)).toEqual(["blob:1", "blob:2", "blob:3"]);

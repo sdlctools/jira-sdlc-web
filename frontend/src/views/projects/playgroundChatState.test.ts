@@ -1,16 +1,25 @@
 import { describe, expect, it } from "vitest";
 
 import { groupByFolder, kindOf } from "./playgroundFormat";
-import { sessionStarts, shortSession } from "./playgroundChatState";
+import { modelText, shortSession, unsent } from "./playgroundChatState";
 
-describe("a playground chat's sessions", () => {
-  it("marks the first turn of each session, skipping turns with none", () => {
-    const turns = [
-      { id: 1, session_id: "aaaa-1" }, { id: 2, session_id: "aaaa-1" }, { id: 3, session_id: "" },
-      { id: 4, session_id: "bbbb-2" }, { id: 5, session_id: "bbbb-2" }, { id: 6, session_id: "aaaa-1" },
-    ];
-    expect([...sessionStarts(turns)]).toEqual([1, 4, 6]);
-    expect([...sessionStarts([{ id: 1, session_id: "" }])]).toEqual([]);
+describe("a playground's chat", () => {
+  it("says a model as people do, and one of another shape as it is", () => {
+    const said = (model: string, effort = "") => modelText({ model, effort });
+    expect(said("claude-opus-5-6", "high")).toBe("Opus 5.6, high");
+    expect(said("claude-sonnet-5")).toBe("Sonnet 5");
+    expect(said("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
+    expect(said("claude-opus-4-20250514")).toBe("Opus 4");
+    expect(said("claude-opus-5-6[1m]", "max")).toBe("Opus 5.6 1M, max");
+    expect(said("opus", "high")).toBe("Opus, high");
+    expect(said("arn:aws:bedrock/x-1", "low")).toBe("arn:aws:bedrock/x-1, low");
+    expect(said("", "high")).toBe("");
+  });
+
+  it("takes out of the field what was sent, and nothing typed since", () => {
+    expect(unsent("Go on.", "Go on.")).toBe("");
+    expect(unsent("Go on.\nAnd this.", "Go on.")).toBe("And this.");
+    expect(unsent("Go right on.", "Go on.")).toBe("Go right on.");
   });
 
   it("shows a session's first block", () => {
