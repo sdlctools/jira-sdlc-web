@@ -10,7 +10,8 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action, confirm?}`` | staff | start, stop, tear down or wipe (slice 5b): 201 with the op, 409 with the reason it can't now; a playground's wipe (its Discard, JSW-122) needs ``confirm: true``, else 409 saying what it loses |
 | ``GET/POST projects/<slug>/playgrounds/`` ``{name}`` | anyone / staff | the project's live playgrounds (JSW-122, ``core.playgrounds``); New playground: its row and its make queued (``repos.sh playground <name>``, then ``./stack start``): 201 with the instance, 409 with the reason |
 | ``GET/POST projects/<slug>/instances/<id>/convert/`` ``{note?, profile?}`` | anyone / staff (``plan``) | a playground's Convert to issue (JSW-123, ``core.convert``): its convert runs (``latest``, ``history``); queue one, the assigner's playground mode in its worktree (``note``: the session's requests, context for the issue): 201 with the run, 400 with the reason |
-| ``GET/POST playgrounds/<id>/chat/`` ``{message, fresh?}`` | anyone / ``run`` | a playground's chat (JSW-124, ``core.playground_chat``): its turns, oldest first, each a run with its ``message`` and ``reply``, ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none), ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, resuming its session, or starting a new one with ``fresh: true`` (backlog 688): 201 with the turn, 409 with the reason. Kept, read only, after Convert to issue |
+| ``GET/POST playgrounds/<id>/chat/`` ``{message, fresh?}`` | anyone / ``run`` | a playground's chat (JSW-124, ``core.playground_chat``): its turns, oldest first, each a run with its ``message``, ``files`` (its pictures, backlog 917) and ``reply``, ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none), ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, resuming its session, or starting a new one with ``fresh: true`` (backlog 688): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (``message``, ``fresh``, ``images`` parts). Kept, read only, after Convert to issue |
+| ``GET playgrounds/<id>/chat/files/<file>/`` | anyone | a picture sent in that chat (backlog 917, ``core.files``), with its checked type; else 404 |
 | ``GET projects/<slug>/instances/<id>/changes/`` | anyone | what its worktree changed per repo, ``repos.sh diff`` read now (a playground's page, its Discard's confirm): ``{repos, error, lost}`` |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?, profile?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
@@ -41,7 +42,9 @@ import time
 from pathlib import Path
 
 from django.conf import settings
+from django.http import FileResponse, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404
+from django.views import View
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -65,6 +68,7 @@ from .resources import clash_rows, conf_path, workspace_payload
 from . import profiles
 from .setup_runs import RunRefused, assigner_runs, instance_runs, queue_assigner, queue_executor
 from .setup_runs import payload as run_payload
+from .stream_views import _token_refusal
 from .transcript import file_transcript
 from .serializers import (
     BranchSerializer,
@@ -624,12 +628,40 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
             return refused
         instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
         body = request.data if isinstance(request.data, dict) else {}
+        message, fresh, images = body.get("message", ""), body.get("fresh", False), []
+        if isinstance(body, QueryDict):  # multipart, with pictures: its values are text, its line ends CRLF
+            fresh = {"true": True, "false": False}.get(fresh, fresh)
+            message, images = message.replace("\r\n", "\n"), request.FILES.getlist("images")
+            if len(images) != sum(len(sent) for _, sent in request.FILES.lists()):
+                return Response({"error": "a message's pictures go in its images parts"}, status=409)
         try:
-            run = playground_chat.say(instance, body.get("message"), by=actor_name(request),
-                                      agent=agent_session_of(request), fresh=body.get("fresh", False))
+            run = playground_chat.say(instance, message, by=actor_name(request), agent=agent_session_of(request),
+                                      fresh=fresh, images=images)
         except playground_chat.ChatRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(playground_chat.turn_payload(run), status=201)
+
+
+class PlaygroundChatFile(View):
+    """``GET playgrounds/<id>/chat/files/<file>/`` (backlog 917): a picture sent in this chat, to an ``<img>``."""
+
+    def get(self, request, instance_id: int, file_id: int):
+        from . import files, playground_chat
+
+        if (refused := _token_refusal(request)) is not None:
+            return refused
+        found = playground_chat.picture(instance_id, file_id)
+        if found is None:
+            return JsonResponse({"error": f"no file {file_id} in this chat"}, status=404)
+        try:
+            content = open(files.path_of(found), "rb")
+        except OSError:
+            return JsonResponse({"error": f"file {file_id} isn't on this machine"}, status=404)
+        response = FileResponse(content, content_type=found.type, filename=found.name)  # shown inline
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"
+        response["Cache-Control"] = "private, max-age=60"
+        return response
 
 
 class ActiveView(APIView):

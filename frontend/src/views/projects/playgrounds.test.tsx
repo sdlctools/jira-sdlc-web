@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { SetupRun } from "../../api/setup";
 import type { ChatTurn, Instance, InstanceChanges, InstanceOp, Instances, PlaygroundBrief, PlaygroundChat, Project } from "../../api/types";
+import { ApiError } from "../../api/client";
 import { expectNoAxeViolations } from "../../test/axe";
 import { NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
@@ -365,7 +366,7 @@ describe("playgrounds (JSW-122)", () => {
       await user.type(within(section).getByRole("textbox", { name: "Message" }), "Move the tabs to the left.");
       vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([turn({ status: "queued", finished: null, reply: "" })]));
       await user.click(send);
-      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.", false);
+      expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Move the tabs to the left.", false, []);
       expect(await within(section).findByTestId("playground-chat-turn-60-message")).toHaveTextContent("Move the tabs to the left.");
       expect(within(section).getByRole("textbox", { name: "Message" })).toHaveValue("");
       await expectNoAxeViolations(section);
@@ -440,13 +441,13 @@ describe("playgrounds (JSW-122)", () => {
       const box = within(section).getByRole("textbox", { name: "Message" });
       await user.type(box, "Go on.");
       await user.click(within(section).getByRole("button", { name: "Send" }));
-      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Go on.", false);
+      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Go on.", false, []);
       await user.click(choice);
       await user.click(await screen.findByRole("option", { name: "New session" }));
       expect(choice).toHaveTextContent("New session");
       await user.type(box, "Something else.");
       await user.click(within(section).getByRole("button", { name: "Send" }));
-      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Something else.", true);
+      expect(workspace.sayToPlayground).toHaveBeenLastCalledWith(5, "Something else.", true, []);
       // Sent: back to resuming, which is then the new session.
       await waitFor(() => expect(choice).toHaveTextContent(/^Resume/));
       await expectNoAxeViolations(section);
@@ -498,6 +499,123 @@ describe("playgrounds (JSW-122)", () => {
       expect(within(section).queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
       expect(section).toHaveTextContent("kept read only");
     });
+  });
+});
+
+describe("pictures in its chat (backlog 917)", () => {
+  const picture = (name = "shot.png", type = "image/png") => new File(["bytes"], name, { type });
+  const revoked = vi.fn();
+  beforeEach(() => {
+    let n = 0;
+    revoked.mockClear();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => `blob:${++n}`, revokeObjectURL: revoked }));
+  });
+  const composer = async () => {
+    const view = renderApp("/projects/cta/playgrounds/5");
+    const section = await screen.findByRole("region", { name: "Chat" });
+    return { ...view, section, box: await within(section).findByRole("textbox", { name: "Message" }) };
+  };
+  const paste = (at: HTMLElement, files: File[], text = "") => {
+    const event = createEvent.paste(at, { clipboardData: { files, getData: () => text } });
+    fireEvent(at, event);
+    return event.defaultPrevented;
+  };
+  const names = (section: HTMLElement) => within(section).queryAllByRole("img", { name: /^Picture/ }).map((i) => i.getAttribute("alt"));
+
+  it("pastes, picks and drops them, removes each, and sends them with the message", async () => {
+    vi.mocked(workspace.sayToPlayground).mockResolvedValue(turn({ status: "queued", finished: null, reply: "" }));
+    const user = userEvent.setup();
+    const { section, box } = await composer();
+    expect(paste(box, [picture()])).toBe(true);
+    await user.upload(within(section).getByTestId("playground-chat-add-pictures-input"), [picture("b.gif", "image/gif")]);
+    const dropped = picture("c.webp", "image/webp");
+    fireEvent.drop(within(section).getByTestId("playground-chat-composer"), { dataTransfer: { types: ["Files"], files: [dropped] } });
+    expect(names(section)).toEqual(["Picture 1: shot.png", "Picture 2: b.gif", "Picture 3: c.webp"]);
+    await expectNoAxeViolations(section);
+    // Removed: its preview's address goes, and focus moves on to the next one's Remove.
+    await user.click(within(section).getByRole("button", { name: "Remove picture 1: shot.png" }));
+    expect(revoked).toHaveBeenCalledWith("blob:1");
+    expect(within(section).getByRole("button", { name: "Remove picture 1: b.gif" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(names(section)).toEqual(["Picture 1: c.webp"]);
+    await user.type(box, "Like this.");
+    await user.click(within(section).getByRole("button", { name: "Send" }));
+    expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "Like this.", false, [dropped]);
+    await waitFor(() => expect(names(section)).toEqual([]));
+    expect(box).toHaveValue("");
+    expect(revoked.mock.calls.map(([url]) => url)).toEqual(["blob:1", "blob:2", "blob:3"]);
+  });
+
+  it("sends a picture with no words, and gives the message focus once the last is removed", async () => {
+    const user = userEvent.setup();
+    const { section, box, unmount } = await composer();
+    const send = within(section).getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    paste(box, [picture()]);
+    expect(send).toBeEnabled();
+    await user.click(within(section).getByRole("button", { name: "Remove picture 1: shot.png" }));
+    expect(box).toHaveFocus();
+    expect(send).toBeDisabled();
+    paste(box, [picture()]);
+    unmount();
+    expect(revoked).toHaveBeenLastCalledWith("blob:2");  // what was never sent goes with the page
+  });
+
+  it("keeps the message and the pictures when the send is refused", async () => {
+    vi.mocked(workspace.sayToPlayground).mockRejectedValue(new ApiError(403, "refused", { error: "instance 8 is a copy", reason: "instance" }));
+    const user = userEvent.setup();
+    const { section, box } = await composer();
+    paste(box, [picture()]);
+    await user.type(box, "Like this.");
+    await user.click(within(section).getByRole("button", { name: "Send" }));
+    expect(await within(section).findByTestId("playground-chat-refused")).toHaveTextContent("instance 8 is a copy");
+    expect(names(section)).toEqual(["Picture 1: shot.png"]);
+    expect(box).toHaveValue("Like this.");
+    expect(revoked).not.toHaveBeenCalled();
+  });
+
+  it("leaves text pastes and drops alone, and says why a file isn't taken", async () => {
+    const { section, box } = await composer();
+    expect(paste(box, [picture()], "A1\tB1")).toBe(false);
+    const form = within(section).getByTestId("playground-chat-composer");
+    const words = createEvent.drop(form, { dataTransfer: { types: ["text/plain"], files: [] } });
+    fireEvent(form, words);
+    expect(words.defaultPrevented).toBe(false);
+    fireEvent.drop(form, { dataTransfer: { types: ["Files"], files: [picture("notes.pdf", "application/pdf")] } });
+    expect(within(section).getByTestId("playground-chat-pictures-refused")).toHaveTextContent("notes.pdf was not added: only PNG, JPEG, GIF and WebP pictures.");
+    paste(box, Array.from({ length: 6 }, (_, i) => picture(`${i}.png`)));
+    expect(names(section)).toHaveLength(5);
+    expect(within(section).getByTestId("playground-chat-pictures-refused")).toHaveTextContent("5.png was not added: a message takes up to 5 pictures.");
+  });
+
+  it("takes none without staff", async () => {
+    signIn(false);
+    const { section, box } = await composer();
+    paste(box, [picture()]);
+    fireEvent.drop(within(section).getByTestId("playground-chat-composer"), { dataTransfer: { types: ["Files"], files: [picture()] } });
+    expect(names(section)).toEqual([]);
+    expect(within(section).getByTestId("playground-chat-add-pictures-input")).toBeDisabled();
+  });
+
+  it("shows a turn's pictures, opens one larger, and says which aren't on this machine", async () => {
+    const sent = (id: number, missing = false) => ({ id, name: `p${id}.png`, type: "image/png", size: 5, url: `/api/v1/playgrounds/5/chat/files/${id}/`, missing });
+    const only = turn({ message: "", files: [sent(1), sent(2, true), sent(3)] });
+    vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([only]));
+    vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: only as SetupRun, asks: [] });
+    const user = userEvent.setup();
+    renderApp("/projects/cta/playgrounds/5");
+    const list = await screen.findByRole("list", { name: "Pictures sent with the message" });
+    expect(screen.queryByTestId("playground-chat-turn-60-message-text")).not.toBeInTheDocument();  // no words
+    expect(within(list).getByTestId("playground-chat-turn-60-pictures-missing-2")).toHaveTextContent("p2.pngNot on this machine");
+    fireEvent.error(within(within(list).getByRole("button", { name: "Open picture 3: p3.png" })).getByRole("presentation"));
+    expect(within(list).getByTestId("playground-chat-turn-60-pictures-missing-3")).toBeInTheDocument();
+    await expectNoAxeViolations(list);
+    const open = within(list).getByRole("button", { name: "Open picture 1: p1.png" });
+    await user.click(open);
+    const dialog = await screen.findByRole("dialog", { name: "p1.png" });
+    expect(within(dialog).getByRole("img", { name: "p1.png" })).toHaveAttribute("src", "/api/v1/playgrounds/5/chat/files/1/");
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(open).toHaveFocus());
   });
 });
 

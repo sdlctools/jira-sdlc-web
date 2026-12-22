@@ -93,7 +93,8 @@ JSW_INSTANCE_HOME = os.environ.get("JSW_INSTANCE_HOME", "") if JSW_INSTANCE else
 JSW_STATION_NAME = os.environ.get("JSW_STATION_NAME", "").strip()
 JSW_MAIN_URL = os.environ.get("JSW_MAIN_URL", "").strip() or "http://127.0.0.1:8790"
 
-# Where the app keeps its own files: run streams, imported transcript copies.
+# Where the app keeps its own files: run streams (runs/), transcript copies (conversations/), job reports (jobs/), instance
+# op logs (instance-ops/), and the pictures people send, by their hash (files/, core.files).
 JSW_DATA_ROOT = Path(os.path.expanduser(os.environ.get("JSW_DATA_ROOT", str(REPO_DIR / "data"))))
 # A job's dedicated environment (JSW-101): its worktree, ``<root>/<project slug>/job-<id>``, made at its start and kept
 # after its end until the user wipes it. Outside any checkout by default: Claude Code reads the CLAUDE.md files of a

@@ -78,14 +78,23 @@ export const getInstanceChanges = (slug: string, instanceId: number) =>
 export const getPlaygroundChat = (instanceId: number) => apiRequest<PlaygroundChat>(`/playgrounds/${instanceId}/chat/`);
 
 /** Send a playground's session a message (the run scope, JSW-124): the next turn, queued in its worktree; a 409 says
- * why not now (a turn under way, a converted or discarded playground). */
-export const sayToPlayground = (instanceId: number, message: string, fresh = false) =>
-  apiRequest<ChatTurn>(`/playgrounds/${instanceId}/chat/`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    // fresh (backlog 688): the turn starts a new session rather than resuming the last one.
-    body: JSON.stringify(fresh ? { message, fresh: true } : { message }),
-  });
+ * why not now (a turn under way, a converted or discarded playground). `fresh` (backlog 688): the turn starts a new
+ * session rather than resuming the last one. `images` (backlog 917) go in the same request, as a form: all or nothing. */
+export const sayToPlayground = (instanceId: number, message: string, fresh = false, images: readonly File[] = []) => {
+  const path = `/playgrounds/${instanceId}/chat/`;
+  if (images.length === 0) {
+    return apiRequest<ChatTurn>(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fresh ? { message, fresh: true } : { message }),
+    });
+  }
+  const form = new FormData();
+  form.set("message", message);
+  form.set("fresh", String(fresh));
+  for (const image of images) form.append("images", image);
+  return apiRequest<ChatTurn>(path, { method: "POST", body: form });  // the browser writes the form's Content-Type
+};
 
 /** An op's log as the server keeps it (scrubbed; its last 64 KiB). */
 export const getInstanceOpLog = (slug: string, instanceId: number, opId: number) =>

@@ -870,9 +870,13 @@ export type Overview = {
   issues_by_status: Breakdown;
 };
 
-/** A playground chat's turn (JSW-124): its run (kind `playground`), with the message it was sent and its reply (the
- * turn's final text, "" until it ends). */
-export type ChatTurn = SetupRun & { message: string; reply: string };
+/** A picture sent with a chat's message (backlog 917): `url` serves it (a path on the API's origin); `missing`: its
+ * bytes aren't on this machine (an instance's copy of the chat). */
+export type ChatFile = { id: number; name: string; type: string; size: number; url: string; missing: boolean };
+
+/** A playground chat's turn (JSW-124): its run (kind `playground`), with the message it was sent, the pictures sent
+ * with it (absent from a server before them) and its reply (the turn's final text, "" until it ends). */
+export type ChatTurn = SetupRun & { message: string; files?: ChatFile[]; reply: string };
 
 /** The session a playground chat's next message resumes (backlog 688). */
 export type ChatResume = { session_id: string; turn: number; turns: number; context: number | null; window: number | null };

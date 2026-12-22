@@ -115,7 +115,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import (agents, asks, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, run_limits,
+from . import (agents, asks, files, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, run_limits,
                stack_branches, statuscheck, tool_rules, transcript, worker_proc)
 from .events import emit
 from .safe_git import safe_git
@@ -295,7 +295,7 @@ def note_held(run_ids: list[int]) -> int:
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
               instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
               lead=None, checkout: str = "", model: str = "", backlog_request=None,
-              resume_now: bool = False, agent=None) -> Run:
+              resume_now: bool = False, agent=None, images=()) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else its team's, ``core.profiles.resolve``: the team of
@@ -312,7 +312,9 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     carries on keeps its session while that session is live, whoever asks, so a chain stays in the watch of the session
     that began it. A chain whose session has ended (a lead handed over) is the asking session's, so the new lead watches
     the revision it queues; with no asker (the user's resume, the app's) it stays where it was. One that began as no
-    session's becomes the asking session's (``_owner``)."""
+    session's becomes the asking session's (``_owner``).
+    ``images``: a chat turn's pictures (``files.Checked``), kept with the run, their caption its note; ``FileRefused``
+    when one can't be, and no run is queued."""
     if kind in JOB_KINDS:
         raise RunRefused("a job's runs are queued by its job (core.jobs), not here")
     if kind not in COMMANDS and kind != PLAYGROUND:
@@ -408,6 +410,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             # Recorded like the profile's model (JSW-38): the rules in force now, and a revision's chain's run rules.
             allowed_tools=_allowed(kind, tool_rules.allowed_for(project, key, revises)), not_before=not_before,
             limit_resume=limit_resume, agent_session=owner)
+        if images:
+            run.files.set([files.keep(image, caption=note) for image in images])
         if resolution is not None and revises is not None:  # the resume carries the resolution on (JSW-47)
             from .models import Resolution
 
@@ -675,7 +679,11 @@ def prompt(run: Run) -> str:
             return RESUME_PROMPT.format(note=run.note)
         if run.lost_resume:  # JSW-62: a job's run the app lost, resumed once
             return jobs.LOST_PROMPT.format(note=run.note)
-    if run.kind in ("manager", PLAYGROUND):  # its note is the whole prompt (core.jobs.manager_note; a chat's message)
+    if run.kind == PLAYGROUND:  # its message, and where the pictures sent with it are
+        from .playground_chat import prompt as chat_prompt
+
+        return chat_prompt(run)
+    if run.kind == "manager":  # its note is the whole prompt (core.jobs.manager_note)
         return run.note.rstrip() + "\n"
     if run.kind == "agent":
         return jobs.agent_prompt(run)
