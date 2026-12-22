@@ -11,6 +11,7 @@ import { StateBadge } from "../../design-system/components/feedback";
 import { issuePath } from "../../lib/workspace/issuePath";
 import { useInstance } from "../auth/AuthProvider";
 import { askedOf, notConvertedWhy } from "./convertState";
+import type { GoOnDraft } from "./RunStopped";
 import SkillRunPanel from "./SkillRunPanel";
 
 type Props = {
@@ -24,6 +25,9 @@ type Props = {
   /** The issue view's run row (JSW-23): the run that made the issue, shown, never acted on; no heading of its own. */
   readOnly?: boolean;
   heading?: boolean;
+  /** Continue's words, not sent yet, kept by the screen (none where the panel is read only). */
+  draft?: GoOnDraft | null;
+  onDraft?: (draft: GoOnDraft) => void;
   onChanged: () => void;
   testId: string;
 };
@@ -35,7 +39,7 @@ type Props = {
  * playground becomes that issue (its page opens the issue view); a run that ends without the marker leaves the
  * playground a playground, and this panel says why, with Continue (the same conversion goes on) and Start over.
  */
-export default function ConvertPanel({ slug, instanceId, initial, staff, blocked = "", readOnly = false, heading, onChanged, testId }: Props) {
+export default function ConvertPanel({ slug, instanceId, initial, staff, blocked = "", readOnly = false, heading, draft = null, onDraft = () => undefined, onChanged, testId }: Props) {
   const { t } = useTranslation();
   // An instance never creates a Jira issue (JSW-29): it converts nothing, as it plans nothing.
   const instance = useInstance();
@@ -63,6 +67,9 @@ export default function ConvertPanel({ slug, instanceId, initial, staff, blocked
           const why = notConvertedWhy(run);
           return why === null ? null : <NotConverted run={run} why={why} testId={`${testId}-why`} />;
         },
+        badge: t("playgrounds.convert.notConverted"),
+        draft,
+        onDraft,
         overTitle: t("playgrounds.convert.overTitle"),
         overWarning: t("playgrounds.convert.overWarning"),
       }}

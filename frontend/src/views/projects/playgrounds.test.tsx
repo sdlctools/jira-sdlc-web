@@ -780,6 +780,23 @@ describe("Convert to issue (JSW-123)", () => {
       expect(buttons()).toEqual(["Stop the run"]);
     });
 
+    it("keeps what was written to go on with, on another tab and back, until a newer run takes its place", async () => {
+      installEventSource();
+      const box = await openStopped(convertRun(ENDED));
+      const stream = await openEventStream();
+      const user = userEvent.setup();
+      await user.type(within(box).getByRole("textbox"), "I fixed the");
+      await user.click(tab("Stack"));
+      await user.click(tab("Convert"));
+      const field = within(await screen.findByTestId("playground-convert-stopped")).getByRole("textbox");
+      expect(field).toHaveValue("I fixed the");
+      await user.type(field, " login");
+      expect(field).toHaveValue("I fixed the login");
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun({ ...ENDED, id: 41 }), history: [] });
+      stream.send(appEvent({ id: 900, type: "run.queued", subject_type: "Run", subject_id: 41, project_slug: "cta", payload: { kind: "convert" } }));
+      await waitFor(() => expect(within(screen.getByTestId("playground-convert-stopped")).getByRole("textbox")).toHaveValue(""));
+    });
+
     it("shows a newer one queued elsewhere, on the open tab and on coming back to it", async () => {
       installEventSource();
       await openStopped(convertRun(ENDED));
@@ -871,6 +888,27 @@ describe("Convert to issue (JSW-123)", () => {
       await userEvent.setup().click(within(error).getByRole("button", { name: "Read again" }));
       expect(await screen.findByTestId("playground-convert")).toHaveTextContent("Not converted yet.");
     });
+  });
+
+  it.each([
+    [ENDED, "Not converted", "waiting"],
+    [{}, "Not converted", "waiting"],
+    [{ status: "failed" as const, error: "boom" }, "Failed", "failed"],
+    [{ status: "cancelled" as const, revisable: false }, "Cancelled", "cancelled"],
+    [{ status: "failed" as const, outcome: "limit_stopped" as const, resumable: true }, "Stopped: usage limit", "waiting"],
+    [{ outcome: "converted" as const, issue_key: "CTA-9" }, "Finished", "done"],
+  ])("badges a run by how it ended, never done when it didn't convert (%#)", async (over, label, state) => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun(over), history: [] });
+    renderApp("/projects/cta/playgrounds/5?tab=convert");
+    const badge = await screen.findByTestId("playground-convert-status");
+    expect(badge).toHaveTextContent(label);
+    expect(badge).toHaveAttribute("data-state", state);
+  });
+
+  it("names a run's model once when its profile has no name", async () => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun({ model: "claude-opus-5-6", effort: "high" }), history: [] });
+    renderApp("/projects/cta/playgrounds/5?tab=convert");
+    expect(await screen.findByTestId("playground-convert-meta")).toHaveTextContent(/started by s · claude-opus-5-6, high/);
   });
 
   it("holds Convert while an op of the playground runs", async () => {

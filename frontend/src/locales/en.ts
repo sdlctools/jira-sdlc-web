@@ -1726,6 +1726,7 @@ const en = {
       readAgain: "Read again",
       opLive: "An operation on this playground is under way: convert it once that has ended.",
       converted: "Converted",
+      notConverted: "Not converted",
       prs: "Pull requests:",
       why: {
         reason: "Not converted: this is still a playground.",

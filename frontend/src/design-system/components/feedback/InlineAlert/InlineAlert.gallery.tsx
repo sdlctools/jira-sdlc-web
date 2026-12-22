@@ -1,3 +1,4 @@
+import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 
 import type { GalleryModule } from "../../../gallery/types";
@@ -32,6 +33,26 @@ const gallery: GalleryModule = {
         >
           This invoice cannot be sent: the customer has no address.
         </InlineAlert>
+      ),
+    },
+    {
+      name: "Two actions, in a narrow panel: they go under the words",
+      render: () => (
+        <Box sx={{ width: 280 }}>
+          <InlineAlert
+            severity="warning"
+            title="Paused"
+            action={
+              <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+                <Button color="inherit" size="small">Resume at six</Button>
+                <Button color="inherit" size="small">Resume now</Button>
+              </Box>
+            }
+            testId="gallery-alert-narrow"
+          >
+            The import waits for the rate limit to reset.
+          </InlineAlert>
+        </Box>
       ),
     },
     { name: "Info, dense, dismissible", render: () => <InlineAlert severity="info" dense onClose={() => {}} testId="gallery-alert-info">Nothing is written until you confirm.</InlineAlert> },

@@ -23,7 +23,7 @@ import FollowupChoice from "./FollowupChoice";
 import { freshNote } from "./followup";
 import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
 import { runBadge } from "./runActivityState";
-import RunStopped, { StartOverButton } from "./RunStopped";
+import RunStopped, { StartOverButton, type GoOnDraft } from "./RunStopped";
 import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
 import { useRun, type RunSource } from "./useSetupRun";
 
@@ -63,6 +63,10 @@ export type SkillReviseTexts = {
 export type SkillGoOn = {
   /** Why the run stopped short, in the skill's words; null when it didn't. */
   why: (run: SetupRun) => ReactNode;
+  /** Its badge's word for a run that finished but stopped short ("Not converted"), which "Finished" would call done. */
+  badge: string;
+  draft: GoOnDraft | null;
+  onDraft: (draft: GoOnDraft) => void;
   /** Start over's confirmation: its title, and what a second run from the top may do twice. */
   overTitle: string;
   overWarning: string;
@@ -139,6 +143,9 @@ export default function SkillRunPanel({
   const why = blocked;
   // It stopped short (a skill with `goOn`): why; and whether its way on is the usage limit's own resume.
   const stopped = goOn !== undefined && run !== null && !live ? goOn.why(run) : null;
+  // A run that failed, was stopped or met the usage limit says so itself; one that finished didn't get done.
+  const badge = run === null ? null
+    : goOn !== undefined && stopped !== null && run.status === "done" ? { state: "waiting" as const, label: goOn.badge } : runBadge(run, t);
   const canResume = run !== null && !live && run.outcome === "limit_stopped" && run.resumable === true;
   // Which actions this run offers; without staff they show disabled, the hint under them saying why.
   const offers = {
@@ -169,8 +176,8 @@ export default function SkillRunPanel({
     >
       <Stack direction="row" sx={{ alignItems: "center", gap: 2, flexWrap: "wrap", mb: 0.5 }}>
         {heading && <Typography variant="subtitle2" component={headingLevel} id={`${testId}-title`}>{texts.title}</Typography>}
-        {heading && run !== null && (
-          <StateBadge state={runBadge(run, t).state} label={runBadge(run, t).label} size="small" testId={`${testId}-status`} />
+        {heading && badge !== null && (
+          <StateBadge state={badge.state} label={badge.label} size="small" testId={`${testId}-status`} />
         )}
         <Box sx={{ flexGrow: 1 }} />
         {offers.cancel && (
@@ -268,12 +275,13 @@ export default function SkillRunPanel({
           )}
           {stopped !== null && !canResume && (
             <RunStopped
-              key={run.id}
               run={run}
               why={stopped}
               acts={offers.goOn}
               off={off}
               blocked={why}
+              message={goOn?.draft?.run === run.id ? goOn.draft.text : ""}
+              onMessage={(text) => goOn?.onDraft({ run: run.id, text })}
               onContinue={(message) => void revise(message).then(onChanged)}
               onStartOver={() => setAsking(true)}
               testId={`${testId}-stopped`}

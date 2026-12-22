@@ -15,6 +15,7 @@ import InstanceStack from "./InstanceStack";
 import { opLive, type When } from "./instanceState";
 import PlaygroundChanges, { PlaygroundGitHub, type ChangesRead } from "./PlaygroundChanges";
 import PlaygroundServices from "./PlaygroundServices";
+import type { GoOnDraft } from "./RunStopped";
 import { isLive, useNewestConvert } from "./useSetupRun";
 
 const SIDE_TABS = ["stack", "changes", "github", "convert"] as const;
@@ -52,6 +53,7 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
   const [params, setParams] = useSearchParams();
   const asked = params.get("tab");
   const { latest: convertLatest, failed: convertUnread, reread: rereadConvert } = useNewestConvert(slug, instance.id);
+  const [goOnDraft, setGoOnDraft] = useState<GoOnDraft | null>(null);  // kept here: the Convert tab may be left and come back to
   // Chosen once, by the first read: a conversion that starts or ends later never moves the reader to another tab.
   const [opening, setOpening] = useState<SideTab | null>(null);
   if (opening === null && convertLatest !== undefined) setOpening(isLive(convertLatest) ? "convert" : "stack");
@@ -125,6 +127,8 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
               initial={convertLatest}
               staff={staff}
               blocked={opLive(instance.last_op) ? t("playgrounds.convert.opLive") : ""}
+              draft={goOnDraft}
+              onDraft={setGoOnDraft}
               onChanged={rereadConvert}
               testId="playground-convert"
             />

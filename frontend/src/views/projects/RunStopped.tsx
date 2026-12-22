@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -14,6 +14,10 @@ import { TextInputField } from "../../design-system/components/forms";
 /** What Continue sends when nothing is written: claude reads it, so it is the same words in every language. */
 export const GO_ON = "Fixed, go on";
 
+/** What is written to go on with run `run`, not sent yet: the screen keeps it while the panel is off it (another tab
+ * open), and it is that run's only, so a newer run starts with none. */
+export type GoOnDraft = { run: number; text: string };
+
 type Props = {
   run: SetupRun;
   /** Why it stopped, in the skill's words. */
@@ -24,6 +28,9 @@ type Props = {
   off: boolean;
   /** Why the worktree takes no run now, said on the disabled buttons ("" = it takes one). */
   blocked: string;
+  /** What is written in Continue's field, kept by the screen (`GoOnDraft`). */
+  message: string;
+  onMessage: (message: string) => void;
   onContinue: (message: string) => void;
   onStartOver: () => void;
   testId: string;
@@ -35,9 +42,8 @@ type Props = {
  * (`GO_ON` when nothing is written). **Start over** is the quiet one, behind its confirmation. A run with no session
  * to go on with says why, and offers Start over alone.
  */
-export default function RunStopped({ run, why, acts, off, blocked, onContinue, onStartOver, testId }: Props) {
+export default function RunStopped({ run, why, acts, off, blocked, message, onMessage, onContinue, onStartOver, testId }: Props) {
   const { t } = useTranslation();
-  const [message, setMessage] = useState("");
   const held = off || blocked !== "";
   const send = () => {
     if (!held) onContinue(message.trim() || GO_ON);
@@ -59,7 +65,7 @@ export default function RunStopped({ run, why, acts, off, blocked, onContinue, o
             placeholder={t("setup.runs.goOn.example")}
             helperText={t("setup.runs.goOn.help")}
             value={message}
-            onChange={setMessage}
+            onChange={onMessage}
             multiline
             dir="auto"
             disabled={off}
