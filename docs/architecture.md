@@ -916,8 +916,9 @@ reads it as the issue's own row (matched by real path too), and one whose git re
 its worktree is there and git still reads it on `playground/<name>` (once git reads another branch that names no
 issue, it is gone as any issue row's); so no second row ever appears at the path. A run whose end the app missed is adopted by the
 next sync (`convert.pending`). `NOT CONVERTED: <reason>`, a failure, a stop or no marker leave the playground as it
-was, and its page says why (after a stop or a failure: Reply carries the same conversion on, since a new Convert
-would create a second Jira issue). Once converted, the playground's page opens the issue view (JSW-23): its stack, its runs
+was, and its page says why, with **Continue**, which carries the same conversion on in its session, and **Start over**,
+which warns that it may create a second Jira issue (backlog 935; a run stopped by hand, or one with no session, can only
+be started over). The page follows the playground's newest conversion, whoever started it (backlog 783). Once converted, the playground's page opens the issue view (JSW-23): its stack, its runs
 (the convert run is the run that made the issue, beside the assigner's), its PRs; the reviewer and the landing take it
 unchanged. Wherever the app reads the run that made an issue, a convert run counts as its assigner run
 (`convert.MAKER_KINDS`): the review screen (its Description tab and approval), the timeline (a hub's or a station's
