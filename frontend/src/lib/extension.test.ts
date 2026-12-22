@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { elementLabel, readMessage, withPage, type PickedElement } from "./extension";
+import { elementParts, readMessage, withPage, type PickedElement } from "./extension";
 
 const ELEMENT: PickedElement = {
   selector: '[data-testid="save"]', inside: "#form", tag: "button", role: "button", name: "", text: "Save it", classes: ["MuiButton-root"],
@@ -63,9 +63,8 @@ describe("what the extension's messages may hold", () => {
     expect(element({ width: "wide", height: Infinity })).toMatchObject({ width: 0, height: 0 });
   });
 
-  it("names an element by what it says, else by where it is", () => {
-    expect(elementLabel(ELEMENT)).toBe("button “Save it”");
-    expect(elementLabel({ ...ELEMENT, name: "Save", role: "" })).toBe("button “Save”");
-    expect(elementLabel({ ...ELEMENT, text: "" })).toBe('button [data-testid="save"]');
+  it("tells an element's tile what it is, what it says and where it is", () => {
+    expect(elementParts(ELEMENT)).toEqual({ what: "button", says: "Save it", where: "Form" });
+    expect(elementParts({ ...ELEMENT, role: "", name: "Save", components: [] })).toEqual({ what: "button", says: "Save", where: '[data-testid="save"]' });
   });
 });

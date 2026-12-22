@@ -1652,7 +1652,8 @@ const he: typeof en = {
       },
       /** What the Chrome extension adds in its side panel (views/projects/PageToolsParts, backlog 918). */
       page: {
-        goes: "מהדף, לשליחה עם ההודעה",
+        attached: "מצורף להודעה",
+        element: "הרכיב שנבחר: {{element}}",
         removeAddress: "לא לשלוח את כתובת הדף",
         removeElement: "לא לשלוח את הרכיב שנבחר",
         pick: "בחירת רכיב",

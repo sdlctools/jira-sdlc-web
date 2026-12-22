@@ -35,4 +35,13 @@ describe("FileInputButton", () => {
     fireEvent.change(screen.getByTestId("probe-input"), { target: { files: [] } });
     expect(onFiles).not.toHaveBeenCalled();
   });
+
+  it("is its icon alone in a narrow place, still named by its label", () => {
+    const onFiles = vi.fn();
+    render(<FileInputButton label="Add pictures" accept=".png" onFiles={onFiles} iconOnly testId="probe" />);
+    expect(screen.getByTestId("probe")).toHaveAccessibleName("Add pictures");
+    const file = new File(["x"], "a.png");
+    fireEvent.change(screen.getByTestId("probe-input"), { target: { files: [file] } });
+    expect(onFiles).toHaveBeenCalledWith([file]);
+  });
 });

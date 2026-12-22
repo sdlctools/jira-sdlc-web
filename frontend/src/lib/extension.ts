@@ -97,8 +97,10 @@ export function withPage(message: string, page: { address: string | null; elemen
   ].join("\n");
 }
 
-/** The picked element in a few words, for its chip: what it is and what it says, or where it is when it says nothing. */
-export const elementLabel = ({ role, tag, name, text, selector }: PickedElement): string => {
-  const says = name === "" ? text : name;
-  return `${role === "" ? tag : role} ${says === "" ? line(selector, 40) : `“${line(says, 40)}”`}`;
-};
+/** The picked element for its tile: what it is, what it says ("" for nothing) and where it is, its nearest component
+ * (without its file) or else its selector. */
+export const elementParts = ({ role, tag, name, text, components, selector }: PickedElement): { what: string; says: string; where: string } => ({
+  what: role === "" ? tag : role,
+  says: name === "" ? text : name,
+  where: components[components.length - 1]?.replace(/ \(.*$/, "") ?? selector,
+});

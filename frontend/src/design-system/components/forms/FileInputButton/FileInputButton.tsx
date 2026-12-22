@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
+import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
 import UploadFileRoundedIcon from "@mui/icons-material/UploadFileRounded";
 
-import type { VisibleLabel } from "../../a11y";
+import { visuallyHidden, type VisibleLabel } from "../../a11y";
 
 export type FileInputButtonProps = {
   label: VisibleLabel;
@@ -16,6 +19,8 @@ export type FileInputButtonProps = {
   /** The icon at the start; `null` for none. */
   startIcon?: ReactNode;
   disabled?: boolean;
+  /** Its icon alone, for a narrow place: the label is its tooltip and its accessible name. */
+  iconOnly?: boolean;
   /** On the button; the hidden input is `<testId>-input`. */
   testId: string;
   /**
@@ -40,32 +45,43 @@ function FileInputButton({
   size = "medium",
   startIcon,
   disabled = false,
+  iconOnly = false,
   testId,
   inputTestId = `${testId}-input`,
 }: FileInputButtonProps) {
-  return (
-    <Button
-      component="label"
-      variant={variant}
-      size={size}
+  const icon = startIcon === undefined ? <UploadFileRoundedIcon /> : startIcon;
+  const input = (
+    <input
+      hidden
+      type="file"
+      accept={typeof accept === "string" ? accept : accept.join(",")}
+      multiple={multiple}
       disabled={disabled}
-      startIcon={startIcon === undefined ? <UploadFileRoundedIcon /> : startIcon}
-      data-testid={testId}
-    >
+      data-testid={inputTestId}
+      onChange={(event) => {
+        const files = [...(event.target.files ?? [])];
+        event.target.value = "";
+        if (files.length > 0) onFiles(files);
+      }}
+    />
+  );
+  if (iconOnly) {
+    return (
+      <Tooltip title={label}>
+        <Box component="span" sx={{ display: "inline-flex", flexShrink: 0 }}>
+          <IconButton component="label" size="small" color="primary" disabled={disabled} data-testid={testId}>
+            {icon}
+            <Box component="span" sx={visuallyHidden}>{label}</Box>
+            {input}
+          </IconButton>
+        </Box>
+      </Tooltip>
+    );
+  }
+  return (
+    <Button component="label" variant={variant} size={size} disabled={disabled} startIcon={icon} data-testid={testId}>
       {label}
-      <input
-        hidden
-        type="file"
-        accept={typeof accept === "string" ? accept : accept.join(",")}
-        multiple={multiple}
-        disabled={disabled}
-        data-testid={inputTestId}
-        onChange={(event) => {
-          const files = [...(event.target.files ?? [])];
-          event.target.value = "";
-          if (files.length > 0) onFiles(files);
-        }}
-      />
+      {input}
     </Button>
   );
 }

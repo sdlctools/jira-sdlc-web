@@ -21,7 +21,7 @@ and sign-in as on the playground's page, and nothing of it is written, or kept, 
   (or Alt+Shift+J) opens the panel too, and brings the button back.
 - **The page's address** goes with each message, shown above it; × leaves it out of this one.
 - **Pick element**: click the thing you mean; the page doesn't get the click. The arrow keys move to its parent, first
-  child or neighbours, Enter picks, Esc cancels. The message says how to find it: a selector, its role and text, its
+  child or neighbours, Enter picks, Esc cancels. It becomes a tile beside the pictures. The message says how to find it: a selector, its role and text, its
   size, its lasting classes, and in a React dev build the components and files that draw it.
 - **Screenshot**: drag over the area (Enter: the whole view; Esc cancels). The crop becomes one of the message's
   pictures. Chrome gives a picture of a tab only after a click on the extension's **toolbar icon** (or its shortcut)
@@ -62,7 +62,7 @@ change together, and `yarn test:run` and `yarn lint` cover both. Plain JavaScrip
 | `options.html`, `options.js`, `strings.js` | the address; the extension's own words, in the app's language |
 
 The app's side: `src/views/projects/PlaygroundPanelMain.tsx` (the page), `usePageTools.ts` (hears the extension),
-`PageToolsParts.tsx` (the chips and buttons), `src/lib/extension.ts` (the messages, and the words Claude gets).
+`PageToolsParts.tsx` (the address, the element's tile, the buttons), `src/lib/extension.ts` (the messages, and the words Claude gets).
 
 **The write's CSRF token.** In the panel Chrome sends the app's cookies with the frame's requests, but gives the page an
 empty `document.cookie`. So a framed page takes its CSRF token from `GET auth/session/` (`csrf_token`) before each write

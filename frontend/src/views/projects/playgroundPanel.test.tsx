@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
@@ -77,7 +77,9 @@ describe("a playground's chat alone (backlog 918)", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Pick element" }));
     expect(parent.postMessage).toHaveBeenLastCalledWith({ type: "jsw:pick" }, EXTENSION_ORIGIN);
     say({ type: "jsw:element", element: ELEMENT });
-    expect(screen.getByRole("list", { name: "From the page, to send with the message" })).toHaveTextContent("127.0.0.1:20014/gamesbutton “Save it”");
+    expect(screen.getByTestId("playground-panel-chat-page-address")).toHaveTextContent("127.0.0.1:20014/games");
+    const tile = within(screen.getByRole("list", { name: "Attached to the message" })).getByRole("img", { name: "Picked element: button · “Save it” · #save" });
+    expect(tile).toHaveTextContent("buttonSave it#save");
     await expectNoAxeViolations(document.documentElement, { enable: PAGE_STRUCTURE_RULES });
     await userEvent.type(screen.getByRole("textbox", { name: "Message" }), "make this smaller");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -97,7 +99,7 @@ describe("a playground's chat alone (backlog 918)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Don't send the page's address" }));
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
     say({ type: "jsw:address", address: `${ADDRESS}/2` });
-    expect(screen.queryByTestId("playground-panel-chat-page")).toBeNull();
+    expect(screen.queryByTestId("playground-panel-chat-page-address")).toBeNull();
     await userEvent.type(screen.getByRole("textbox", { name: "Message" }), "only this");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(workspace.sayToPlayground).toHaveBeenCalledWith(5, "only this", false, []);
@@ -116,6 +118,34 @@ describe("a playground's chat alone (backlog 918)", () => {
     expect(vi.mocked(workspace.sayToPlayground).mock.calls[0][3]?.map((file) => file.name)).toEqual(["page-1.png"]);
     expect(screen.getByRole("img", { name: "Picture 1: page-1.png" })).toBeInTheDocument();
     expect(screen.getByTestId("playground-panel-chat-page-element")).toBeInTheDocument();
+  });
+
+  it("shows the element as a tile before the pictures, and moves the focus on as each is removed", async () => {
+    const { say } = inPanel();
+    await open();
+    say({ type: "jsw:address", address: ADDRESS });
+    say({ type: "jsw:picture", picture: new Blob(["png"], { type: "image/png" }) });
+    say({ type: "jsw:element", element: { ...ELEMENT, components: ["App (/src/App.tsx)", "Toolbar (/src/Toolbar.tsx)"] } });
+    const list = screen.getByRole("list", { name: "Attached to the message" });
+    const [element, picture] = within(list).getAllByRole("img");
+    expect(element).toHaveTextContent("buttonSave itToolbar");
+    expect(element).toHaveAttribute("title", "Picked element: button · “Save it” · Toolbar (/src/Toolbar.tsx) · #save");
+    expect(picture).toHaveAccessibleName("Picture 1: page-1.png");
+    await userEvent.click(screen.getByRole("button", { name: "Don't send the picked element" }));
+    const removePicture = screen.getByRole("button", { name: "Remove picture 1: page-1.png" });
+    expect(removePicture).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+    expect(screen.queryByRole("list", { name: /Attached|Pictures to send/ })).toBeNull();
+  });
+
+  it("gives the session to resume whole on hover, where the panel cuts it", async () => {
+    vi.mocked(workspace.getPlaygroundChat).mockResolvedValue({ ...CHAT, session_id: "d1031ded-1111", resume: { turns: 1, context: 86800, window: 1000000 } } as unknown as PlaygroundChat);
+    inPanel();
+    await open();
+    const whole = "Resume d1031ded (1 turn · 86.8K of 1M context)";
+    expect(screen.getByRole("combobox", { name: /Session/ })).toHaveTextContent(whole);
+    expect(screen.getByTitle(whole)).toBeInTheDocument();
   });
 
   it("says what is being chosen, cancels it with Esc, and says what Chrome wants first", async () => {
@@ -138,7 +168,7 @@ describe("a playground's chat alone (backlog 918)", () => {
     say(forged, { origin: "http://127.0.0.1:20014" });
     say(forged, { origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
     say(forged, { source: window });
-    expect(screen.queryByTestId("playground-panel-chat-page")).toBeNull();
+    expect(screen.queryByTestId("playground-panel-chat-page-address")).toBeNull();
     expect(screen.queryByRole("button", { name: "Pick element" })).toBeNull();
   });
 

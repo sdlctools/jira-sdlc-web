@@ -108,7 +108,8 @@ Gallery: `/dev/design/forms`.
   `<input type="file">`, emptied after each pick so the same file reads again.
 - **Props** — `label`, `accept` (a string or a list), `onFiles(files)`,
   `multiple?`, `variant?`, `size?`, `startIcon?` (`null` for none),
-  `disabled?`, `testId` (the button; the input is `-input`), `inputTestId?`
+  `disabled?`, `iconOnly?` (its icon alone, the label its tooltip and name),
+  `testId` (the button; the input is `-input`), `inputTestId?`
   ( — the input's own id, for a screen whose tests named it).
 
 ## SettingsSection / SettingsFrame (+ `useDraft`)

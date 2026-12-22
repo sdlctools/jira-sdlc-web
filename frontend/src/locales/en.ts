@@ -1666,7 +1666,8 @@ const en = {
       },
       /** What the Chrome extension adds in its side panel (views/projects/PageToolsParts, backlog 918). */
       page: {
-        goes: "From the page, to send with the message",
+        attached: "Attached to the message",
+        element: "Picked element: {{element}}",
         removeAddress: "Don't send the page's address",
         removeElement: "Don't send the picked element",
         pick: "Pick element",

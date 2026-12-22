@@ -31,8 +31,8 @@ import TranscriptView from "../shared/TranscriptView";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import RunAsks, { Decided } from "./AskCards";
-import { PendingPictures, TurnPictures } from "./ChatPictures";
-import { PageActions, PageChips, PageStatus } from "./PageToolsParts";
+import { PendingAttachments, TurnPictures } from "./ChatPictures";
+import { ElementTile, PageActions, PageAddress, PageStatus } from "./PageToolsParts";
 import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePendingPictures } from "./chatPictures";
 import { RunActivityLine, RunLimitNotice } from "./RunActivity";
 import { runBadge } from "./runActivityState";
@@ -198,7 +198,7 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
           }}
           data-testid={`${testId}-composer`}
         >
-          {tools !== null && <PageChips tools={tools} onRemoved={() => document.getElementById(messageId)?.focus()} testId={`${testId}-page`} />}
+          {tools !== null && <PageAddress tools={tools} onRemoved={() => document.getElementById(messageId)?.focus()} testId={`${testId}-page-address`} />}
           <TextInputField
             label={t("playgrounds.chat.message")}
             helperText={shown.refusal !== "" ? shown.refusal : undefined}
@@ -212,7 +212,14 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
             id={messageId}
             testId={`${testId}-message`}
           />
-          <PendingPictures
+          <PendingAttachments
+            first={tools === null || tools.element === null ? null : {
+              id: "element",
+              tile: <ElementTile element={tools.element} testId={`${testId}-page-element`} />,
+              remove: t("playgrounds.chat.page.removeElement"),
+              onRemove: tools.removeElement,
+              testId: `${testId}-page-element-remove`,
+            }}
             pictures={pictures}
             onRemove={(picture) => removePictures([picture])}
             onEmptied={() => document.getElementById(messageId)?.focus()}
@@ -235,7 +242,8 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
               multiple
               variant="outlined"
               size="small"
-              startIcon={<AddPhotoAlternateRoundedIcon />}
+              startIcon={<AddPhotoAlternateRoundedIcon fontSize="small" />}
+              iconOnly={tools !== null}
               disabled={!staff}
               testId={`${testId}-add-pictures`}
             />
@@ -301,11 +309,13 @@ function ResumeLabel({ id, resume }: { id: string; resume: ChatResume | null }) 
     ...(resume?.context == null ? [] : [resume.window == null ? t("playgrounds.chat.contextOnly", { context: n(resume.context) })
       : t("playgrounds.chat.contextOf", { context: n(resume.context), window: n(resume.window) })]),
   ];
+  const more = details.length > 0 ? ` (${details.join(" · ")})` : "";
   return (
-    <>
+    // Where it is cut (a narrow panel), the whole of it on hover.
+    <span title={`${t("playgrounds.chat.resumeSession", { id: shortSession(id) })}${more}`}>
       <SessionText text={t("playgrounds.chat.resumeSession", { id: ID_MARK })} id={id} />
-      {details.length > 0 && <Box component="span" sx={{ color: "text.secondary" }}>{` (${details.join(" · ")})`}</Box>}
-    </>
+      {more !== "" && <Box component="span" sx={{ color: "text.secondary" }}>{more}</Box>}
+    </span>
   );
 }
 
@@ -337,7 +347,7 @@ function TurnCard({ turn, when, actions, children, testId }: {
     <Paper variant="outlined" sx={{ borderRadius: 2, p: { xs: 1.5, sm: 2 }, display: "flex", flexDirection: "column", gap: 1.25, minWidth: 0 }} data-testid={testId}>
       <Stack direction="row" sx={{ alignItems: "center", gap: 1, flexWrap: "wrap", rowGap: 0.5 }}>
         <Avatar sx={{ width: 26, height: 26, bgcolor: "action.selected", color: "text.secondary" }}><PersonRoundedIcon sx={{ fontSize: 18 }} /></Avatar>
-        <Typography variant="subtitle2" component="span" dir="auto">{who}</Typography>
+        <Typography variant="subtitle2" component="span" dir="auto" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>{who}</Typography>
         <Typography variant="caption" sx={{ color: "text.secondary" }}>{when(turn.created)}</Typography>
         <Box sx={{ flexGrow: 1 }} />
         <Stack direction="row" component="span" sx={{ alignItems: "center", gap: 1, color: "text.secondary", "& time": { typography: "caption" } }} data-testid={`${testId}-figures`}>

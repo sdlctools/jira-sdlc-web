@@ -104,8 +104,9 @@ export default function PlaygroundPanelMain() {
     );
   }
 
+  // `overflowWrap`: a long link or path breaks rather than widening the panel; a wide table keeps its own scroll.
   return (
-    <Box component="main" aria-label={heading} onClickCapture={openInTab} sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, minHeight: "100vh", p: 1.5, bgcolor: "background.default", color: "text.primary" }} data-testid="playground-panel">
+    <Box component="main" aria-label={heading} onClickCapture={openInTab} sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, minHeight: "100vh", p: 1.5, overflowWrap: "break-word", bgcolor: "background.default", color: "text.primary" }} data-testid="playground-panel">
       <title>{`${heading} — ${t("app.brandText")}`}</title>
       <Stack component="header" direction="row" sx={{ alignItems: "center", gap: 1, minWidth: 0 }}>
         <Typography variant="subtitle1" component="h1" noWrap dir="auto" sx={{ fontWeight: 700, minWidth: 0 }}>{heading}</Typography>
