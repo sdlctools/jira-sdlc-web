@@ -85,7 +85,8 @@ function SelectField({
         inputLabel: { shrink: true, ...(labelHidden && { sx: visuallyHidden }) },
         ...(labelHidden && { input: { notched: false } }),
       }}
-      sx={{ minWidth: SELECT_MIN_WIDTH }}
+      // Never wider than its container: a long choice is cut with an ellipsis.
+      sx={{ minWidth: SELECT_MIN_WIDTH, maxWidth: "100%" }}
     >
       {emptyOption !== undefined && (
         <MenuItem value="" data-testid={`${testId}-option`}>

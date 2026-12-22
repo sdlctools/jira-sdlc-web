@@ -32,6 +32,9 @@ cd backend/server && $PWD/../../venv/bin/python manage.py import_viewer <viewer 
 
 Ports and the instance subnet are in `stack.d/resources.conf`.
 
+A playground's chat can also sit beside the playground's own running app, in Chrome's side panel: load the extension in
+[frontend/extension/](frontend/extension/README.md).
+
 Everything listens on loopback. A machine a hub reads as a **station** (JSW-45) opts in to one more listener, the API
 on its LAN address (`JSW_LAN_BIND` in its `backend/.env.local`); off loopback every request then needs a token or a
 staff session. The firewall rule limiting that port to the hub is yours to add (e.g.

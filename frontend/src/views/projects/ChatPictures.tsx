@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -16,27 +16,44 @@ import type { PendingPicture } from "./chatPictures";
 const LIST_SX = { listStyle: "none", m: 0, p: 0, display: "flex", flexWrap: "wrap", gap: 1 } as const;
 const FRAME_SX = { border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden", bgcolor: "background.paper" } as const;
 
-/** The composer's pictures before they are sent, each with its Remove. Focus goes on to the next one's when a picture
- * is removed, and to where `onEmptied` puts it after the last. */
-export function PendingPictures({ pictures, onRemove, onEmptied, testId }: {
-  pictures: PendingPicture[]; onRemove: (picture: PendingPicture) => void; onEmptied: () => void; testId: string;
+/** The side of an attachment's tile in the composer, px. */
+export const TILE_PX = 72;
+
+/** Something other than a picture among the composer's attachments: what its tile holds (`TILE_PX` square), and its Remove. */
+export type Attachment = { id: string; tile: ReactNode; remove: string; onRemove: () => void; testId: string };
+
+/** What goes with the message, before it is sent: `first` (in the extension's panel, the element picked in the page),
+ * then the pictures, a tile each with its Remove. Focus goes on to the next one's when one is removed, and to where
+ * `onEmptied` puts it after the last. */
+export function PendingAttachments({ first, pictures, onRemove, onEmptied, testId }: {
+  first?: Attachment | null; pictures: PendingPicture[]; onRemove: (picture: PendingPicture) => void; onEmptied: () => void; testId: string;
 }) {
   const { t } = useTranslation();
   const list = useRef<HTMLUListElement>(null);
-  if (pictures.length === 0) return null;
+  const items: Attachment[] = [
+    ...(first == null ? [] : [first]),
+    ...pictures.map((picture, index) => ({
+      id: String(picture.id),
+      tile: <Box component="img" src={picture.url} alt={t("playgrounds.chat.pictures.alt", { n: index + 1, name: picture.file.name })} sx={{ width: TILE_PX, height: TILE_PX, objectFit: "cover", display: "block" }} />,
+      remove: t("playgrounds.chat.pictures.remove", { n: index + 1, name: picture.file.name }),
+      onRemove: () => onRemove(picture),
+      testId: `${testId}-remove-${index}`,
+    })),
+  ];
+  if (items.length === 0) return null;
   const remove = (index: number) => {
     const buttons = list.current?.querySelectorAll("button") ?? [];
     const next = buttons[index + 1] ?? buttons[index - 1];
     if (next === undefined) onEmptied();
     else next.focus();
-    onRemove(pictures[index]);
+    items[index].onRemove();
   };
   return (
-    <Box component="ul" ref={list} aria-label={t("playgrounds.chat.pictures.pending")} sx={LIST_SX} data-testid={testId}>
-      {pictures.map(({ id, file, url }, index) => (
+    <Box component="ul" ref={list} aria-label={t(first == null ? "playgrounds.chat.pictures.pending" : "playgrounds.chat.page.attached")} sx={LIST_SX} data-testid={testId}>
+      {items.map(({ id, tile, remove: label, testId: removeId }, index) => (
         <Box component="li" key={id} sx={{ ...FRAME_SX, display: "flex", alignItems: "flex-start" }}>
-          <Box component="img" src={url} alt={t("playgrounds.chat.pictures.alt", { n: index + 1, name: file.name })} sx={{ width: 72, height: 72, objectFit: "cover", display: "block" }} />
-          <IconAction label={t("playgrounds.chat.pictures.remove", { n: index + 1, name: file.name })} onClick={() => remove(index)} testId={`${testId}-remove-${index}`}>
+          {tile}
+          <IconAction label={label} onClick={() => remove(index)} testId={removeId}>
             <CloseRoundedIcon fontSize="small" />
           </IconAction>
         </Box>

@@ -101,4 +101,18 @@ describe("apiRequest CSRF", () => {
     await apiRequest("/auth/session/");
     expect((fetchMock.mock.calls[0] as unknown as [string, { headers: Headers }])[1].headers.get("X-CSRFToken")).toBeNull();
   });
+
+  it("asks the server for the token before each write in a frame, where the page can't read its cookies", async () => {
+    document.cookie = "jsw_csrftoken=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    const fetchMock = vi.fn(async (url: string) => jsonResponse(url.endsWith("/auth/session/") ? { csrf_token: "said-by-the-server" } : { ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const headersOf = (call: number) => (fetchMock.mock.calls[call] as unknown as [string, { headers: Headers }])[1].headers.get("X-CSRFToken");
+    await apiRequest("/plans/", { method: "POST", body: "{}" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(headersOf(0)).toBeNull();
+    vi.spyOn(window, "parent", "get").mockReturnValue({} as Window);
+    await apiRequest("/plans/", { method: "POST", body: "{}" });
+    expect(fetchMock.mock.calls.map(([url]) => url).slice(1)).toEqual(["/api/v1/auth/session/", "/api/v1/plans/"]);
+    expect(headersOf(2)).toBe("said-by-the-server");
+  });
 });

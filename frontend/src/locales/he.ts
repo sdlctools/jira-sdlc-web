@@ -74,6 +74,7 @@ const he: typeof en = {
     issueReview: "סקירת משימה",
     job: "עבודה",
     playground: "מגרש משחקים",
+    playgroundChat: "שיחת מגרש משחקים",
     mergeScreen: "מסך מיזוג",
     designSystem: "מערכת העיצוב",
     about: "אודות",
@@ -1497,6 +1498,14 @@ const he: typeof en = {
   },
   /** Playgrounds (JSW-122): New playground, their rows, a playground's page and its Discard (views/projects/Playground*). */
   playgrounds: {
+    /** The chat alone, in the Chrome extension's side panel (views/projects/PlaygroundPanelMain, backlog 918). */
+    panel: {
+      openPage: "פתיחת הדף של מגרש המשחקים",
+      notFound: "מגרש המשחקים הזה כבר לא כאן. אם האפליקציה שלו עדיין עונה בכרטיסייה, היא ישנה: סגרו את הכרטיסייה.",
+      converted: "מגרש המשחקים הזה הפך למשימה, ולכן השיחה שלו לא מקבלת עוד הודעות. העבודה ממשיכה ב-",
+      kept: "מגרש המשחקים הזה נמחק: השיחה שלו נשמרה לקריאה בלבד. צרו חדש כדי להמשיך.",
+      signedOut: "אין כאן כניסה פעילה, ולכן אי אפשר לשלוח. היכנסו בכרטיסייה וחזרו לכאן:",
+    },
     new: "מגרש משחקים חדש",
     newIntro: "עץ עבודה בלי משימה: playground/<name> בשורש ובכל חבר, מענף הבסיס, עם מופע משלו שמופעל. נסו דברים בשידור חי; שום דבר ממנו לא נדחף עד שהוא הופך למשימה.",
     name: "שם",
@@ -1640,6 +1649,25 @@ const he: typeof en = {
         notImage: "התמונה {{name}} לא נוספה: אפשר רק תמונות PNG, JPEG, GIF ו-WebP.",
         tooLarge: "התמונה {{name}} לא נוספה: היא גדולה מ-{{mb}} MB.",
         tooMany: "התמונה {{name}} לא נוספה: אפשר עד {{max}} תמונות בהודעה.",
+      },
+      /** What the Chrome extension adds in its side panel (views/projects/PageToolsParts, backlog 918). */
+      page: {
+        attached: "מצורף להודעה",
+        element: "הרכיב שנבחר: {{element}}",
+        removeAddress: "לא לשלוח את כתובת הדף",
+        removeElement: "לא לשלוח את הרכיב שנבחר",
+        pick: "בחירת רכיב",
+        picture: "צילום מסך",
+        cancel: "ביטול",
+        choosing: {
+          pick: "לחצו בדף על הרכיב הרצוי. Esc מבטל.",
+          picture: "גררו בדף מעל האזור. Esc מבטל.",
+        },
+        problem: {
+          leave: "Chrome מאפשר לצלם את הכרטיסייה הזו רק אחרי לחיצה על סמל התוסף בסרגל הכלים. לחצו עליו, והצילום ימשיך.",
+          leaveShortcut: "Chrome מאפשר לצלם את הכרטיסייה הזו רק אחרי לחיצה על סמל התוסף בסרגל הכלים, או על {{shortcut}}. עשו אחד מהם, והצילום ימשיך.",
+          page: "לא ניתן היה להגיע לדף. טענו אותו מחדש ונסו שוב.",
+        },
       },
       hideTurn: "הצגת התשובה בלבד",
       transcriptLoading: "טוען את התור…",

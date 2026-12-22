@@ -2,10 +2,13 @@
 worktree, the first starting it and every later one resuming it; the turn holds the worktree; its rules go with every
 turn; an agent sends one under the ``run`` scope; after Convert to issue the chat is kept, read only."""
 
+import functools
 import json
 
 import pytest
+from django.contrib.auth.models import User
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from core import playground_chat
 from core.models import Event, Instance, Run, RunAsk
@@ -267,3 +270,23 @@ def test_fresh_is_a_yes_or_no_and_a_chat_with_no_session_offers_none(playground,
     # Fresh with no session to resume is the same as the first message.
     first = playground_chat.say(playground, "Start.", by="s", fresh=True)
     assert first.revises_id is None
+
+
+@pytest.mark.django_db
+def test_a_page_that_cant_read_its_cookies_writes_with_the_sessions_token(playground):
+    """In the Chrome extension's side panel (backlog 918) the browser sends our cookies but hides them from the page: the
+    session's answer says the CSRF token, the one a write needs, to our own origin alone."""
+    User.objects.create_user("p", password="pw-long-enough-1", is_staff=True)
+    api = APIClient(enforce_csrf_checks=True)
+    say = functools.partial(_say, api, playground, "Move the tabs.")
+    login = {"username": "p", "password": "pw-long-enough-1"}
+    token = api.get("/api/v1/auth/session/").json()["csrf_token"]
+    signed_in = api.post("/api/v1/auth/login/", login, format="json", HTTP_X_CSRFTOKEN=token)
+    assert signed_in.status_code == 200
+    refused = say()
+    assert refused.status_code == 403 and "CSRF" in refused.json()["error"]
+    # A sign-in changes the token: read anew, it is the one that holds.
+    session = api.get("/api/v1/auth/session/", HTTP_ORIGIN="http://127.0.0.1:20007")
+    assert "Access-Control-Allow-Credentials" not in session and "Access-Control-Allow-Origin" not in session
+    api.credentials(HTTP_X_CSRFTOKEN=session.json()["csrf_token"])
+    assert say().status_code == 201

@@ -56,6 +56,18 @@ export function csrfToken(): string | null {
   return null;
 }
 
+/**
+ * The CSRF token of a page in a frame, where the browser keeps `document.cookie` from it: in the Chrome extension's side
+ * panel (`frontend/extension/`) the session cookie goes with each request, but the page can't read its own cookies.
+ * The server says it to its own origin (`auth/session/`'s `csrf_token`), read anew for each write: a sign-in in another
+ * tab changes it.
+ */
+async function framedCsrfToken(): Promise<string | null> {
+  if (typeof window === "undefined" || window.parent === window) return null;
+  const session = await apiRequest<{ csrf_token?: string }>("/auth/session/");
+  return session.csrf_token ?? null;
+}
+
 /** `GET`/`POST` … `/api/v1<path>`; resolves to the JSON body (`undefined` for 204), rejects with `ApiError`. */
 /** The server's own words for a refusal (`{"error": …}`), English, shown as data. */
 export function refusalText(cause: unknown): string {
@@ -68,7 +80,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   const method = (init?.method ?? "GET").toUpperCase();
   const headers = new Headers(init?.headers);
   if (method !== "GET" && method !== "HEAD" && !headers.has("X-CSRFToken")) {
-    const token = csrfToken();
+    const token = csrfToken() ?? (await framedCsrfToken());
     if (token !== null) headers.set("X-CSRFToken", token);
   }
   let response: Response;
