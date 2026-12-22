@@ -656,8 +656,8 @@ class Run(models.Model):
       pushed, its PRs open) and ends on its marker (``outcome`` ``converted`` / ``not_converted``); on ``converted`` the
       playground's ``Instance`` row becomes the issue's (``issue_key`` here and in ``issue_keys``).
     - ``playground``: one turn of a playground's chat (JSW-124, ``core.playground_chat``): no skill, the message is its
-      prompt, in the playground's worktree (``instance``), holding it like the executor; each turn after the first
-      resumes the one before it (``revises``), so the chat is one Claude session.
+      prompt, in the playground's worktree (``instance``), holding it like the executor; a turn that goes on
+      with a chat resumes its last one (``revises``), so each of the playground's chats is one Claude session.
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in

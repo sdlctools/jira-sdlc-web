@@ -36,6 +36,7 @@ Gallery: `/dev/design/feedback`.
 
 - **Purpose** — an alert in the page's flow, with an optional title, action,
   close, and a **detail block** — machine words in monospace, pinned `dir="ltr"`.
+  The action goes under the words when the alert is too narrow for both.
 - **Props** — `severity`, `title?`, `children`, `detail?`, `action?`,
   `onClose?`, `variant?: "standard" | "outlined"`, `dense?`, `testId`
   (`-detail`).

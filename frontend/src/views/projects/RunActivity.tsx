@@ -109,7 +109,7 @@ export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: L
       action={canResume ? (
         <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
           <Box component="span" title={t("setup.runs.limit.resumeHelp")}>
-            <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={() => onResume(false)} disabled={disabled} sx={{ whiteSpace: "nowrap" }} data-testid={`${testId}-resume`}>
+            <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={() => onResume(false)} disabled={disabled} sx={{ textAlign: "start" }} data-testid={`${testId}-resume`}>
               {passed ? t("setup.runs.limit.resumeNow") : t("setup.runs.limit.resume")}
             </Button>
           </Box>

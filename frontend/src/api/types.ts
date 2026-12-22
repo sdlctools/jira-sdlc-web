@@ -874,15 +874,40 @@ export type Overview = {
  * bytes aren't on this machine (an instance's copy of the chat). */
 export type ChatFile = { id: number; name: string; type: string; size: number; url: string; missing: boolean };
 
-/** A playground chat's turn (JSW-124): its run (kind `playground`), with the message it was sent, the pictures sent
- * with it (absent from a server before them) and its reply (the turn's final text, "" until it ends). */
-export type ChatTurn = SetupRun & { message: string; files?: ChatFile[]; reply: string };
+/** A playground chat's turn (JSW-124): its run (kind `playground`), with the chat it is in, the message it was sent, the
+ * pictures sent with it (absent from a server before them) and its reply (the turn's final text, "" until it ends). */
+export type ChatTurn = SetupRun & { chat: number; message: string; files?: ChatFile[]; reply: string };
+
+/** What a chat runs on: its worker profile (null: a built-in default), and the model and effort that was then ("" = the
+ * CLI's default). */
+export type ChatModel = Pick<SetupRun, "profile" | "model" | "effort">;
+
+/** One of a playground's chats (backlog 930), without its turns; null = not measured. The model is its latest turn's. */
+export type ChatSummary = ChatModel & {
+  /** Its first turn's id. */
+  id: number;
+  /** The session its next message resumes; null when claude made none, and `resumable` is false: a message starts a new chat. */
+  session_id: string | null;
+  resumable: boolean;
+  turns: number;
+  started: string;
+  last: string;
+  /** Its first message on one line, cut; "" when it was only pictures (`files` counts them). */
+  first_message: string;
+  files: number;
+  cost_usd: number | null;
+  context: number | null;
+  window: number | null;
+  /** Its turn under way. */
+  live: number | null;
+};
 
 /** The session a playground chat's next message resumes (backlog 688). */
 export type ChatResume = { session_id: string; turn: number; turns: number; context: number | null; window: number | null };
 
-/** A playground's chat (JSW-124, `GET playgrounds/<id>/chat/`): its turns, oldest first, the session they share, the
- * live one, and why no message can be sent now ("" = one can). Kept, read only, after Convert to issue. */
+/** A playground's chat (JSW-124, `GET playgrounds/<id>/chat/?chat=…`): one chat's turns, oldest first, with their `count`
+ * and the session they share; and of the playground, every chat's line, what a new one runs on, the turn under way in
+ * any of them, and why no message can be sent now ("" = one can). Kept, read only, after Convert to issue. */
 export type PlaygroundChat = {
   playground: {
     id: number;
@@ -895,14 +920,18 @@ export type PlaygroundChat = {
     worktree_path: string;
     project: { slug: string; name: string };
   };
+  /** The chat the turns are of; null when there is none yet. */
+  chat: number | null;
   /** The session the next message resumes: the last one claude made; null = the next message starts one. */
   session_id: string | null;
-  /** That session, for the composer's choice to resume it or start a new one (backlog 688): its turns, and its last
-   * turn's context and the model's window (null = unmeasured); null when the next message starts one. Absent from a
-   * server before it. */
+  /** That session (backlog 688): its turns, and its last turn's context and the model's window (null = unmeasured); null
+   * when the next message starts one. */
   resume?: ChatResume | null;
   turns: ChatTurn[];
   count: number;
+  /** Every chat, the one with the newest turn first. */
+  chats: ChatSummary[];
+  default_profile: ChatModel;
   live: number | null;
   /** Another run holding its worktree (a Convert to issue's id, JSW-123), beside which no turn is taken; else null. */
   held_by: number | null;

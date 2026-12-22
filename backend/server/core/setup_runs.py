@@ -300,7 +300,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else its team's, ``core.profiles.resolve``: the team of
     ``backlog_request``, the request an assigner run plans, or of the request the issue belongs to, JSW-61); a revision
-    keeps its run's. ``resolution``: a reviewer run that is that merge-conflict
+    keeps its run's (a playground's chat turn may bring another). ``resolution``: a reviewer run that is that merge-conflict
     resolution's review (JSW-33), the one review the pause lets start; with ``revises``, the resolution whose resolver or
     review run that was, which this run takes over (a resume after the usage limit, JSW-47). ``not_before``: a queued
     row not started before then; ``limit_resume``: the run resumes one stopped on the usage limit (JSW-47);
@@ -391,14 +391,15 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             if reason := paused(instance, review_of=resolution):
                 raise RunRefused(reason)
         if revises is not None:
-            if kind == PLAYGROUND:  # the last turn whose session claude made: the one the chat resumes (JSW-124)
-                from .playground_chat import resumable_turn
+            if kind == PLAYGROUND:  # the last turn of its chat whose session claude made (JSW-124, backlog 930)
+                from .playground_chat import chat_of, resumable_turn
 
-                latest = resumable_turn(instance)
+                latest = resumable_turn(instance, chat_of(revises))
             else:
                 latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
             if latest is None or latest.pk != revises.pk:
-                raise RunRefused(f"only the latest {revises.get_kind_display()} run can be revised")
+                raise RunRefused("only the last turn of a chat can be resumed" if kind == PLAYGROUND else
+                                 f"only the latest {revises.get_kind_display()} run can be revised")
             if latest.reply_closed:  # under the project's lock: a Stop that just closed it wins (JSW-35)
                 raise RunRefused(latest.reply_closed)
         key = instance.issue_key if in_worktree else ""
@@ -676,10 +677,15 @@ def write_mcp_config(path: Path, run: Run, token: str) -> None:
 def prompt(run: Run) -> str:
     if run.revises_id:
         if run.limit_resume:  # JSW-47: whatever the skill, it carries on as it was asked to
-            return RESUME_PROMPT.format(note=run.note)
+            text = RESUME_PROMPT.format(note=run.note)
+            if run.kind == PLAYGROUND:  # an older chat's: what the others did meanwhile, first (backlog 930)
+                from .playground_chat import others_note
+
+                return others_note(run) + text
+            return text
         if run.lost_resume:  # JSW-62: a job's run the app lost, resumed once
             return jobs.LOST_PROMPT.format(note=run.note)
-    if run.kind == PLAYGROUND:  # its message, and where the pictures sent with it are
+    if run.kind == PLAYGROUND:  # its message, with what an older chat must know and where its pictures are
         from .playground_chat import prompt as chat_prompt
 
         return chat_prompt(run)

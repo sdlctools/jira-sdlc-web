@@ -7,7 +7,6 @@ import useMediaQuery from "@mui/material/useMediaQuery";
 import type { Theme } from "@mui/material/styles";
 
 import { ApiError } from "../../api/client";
-import { getConvertRuns, type SetupRun } from "../../api/setup";
 import type { Instance } from "../../api/types";
 import { getInstance } from "../../api/workspace";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
@@ -44,13 +43,7 @@ export default function PlaygroundMain() {
   // Each chat turn that ends may have committed: the changes are read again (their key).
   const [turnsEnded, setTurnsEnded] = useState(0);
   const instance = row?.id === id ? row.data : null;
-  // Its convert runs' latest (JSW-123), read once per playground: the panel follows it from there.
-  const [converts, setConverts] = useState<{ id: number; latest: SetupRun | null } | null>(null);
-  const convertLatest = converts?.id === id ? converts : null;
   usePageTitle(instance?.playground?.name);
-  useEffect(() => {
-    void getConvertRuns(slug, id).then((data) => setConverts({ id, latest: data.latest }), () => setConverts({ id, latest: null }));
-  }, [slug, id]);
 
   const load = () =>
     getInstance(slug, id).then((data) => { setRow({ id, data }); setError(undefined); }, (cause: unknown) => setError(cause));
@@ -101,13 +94,13 @@ export default function PlaygroundMain() {
           </InlineAlert>
         ) : (
           <PlaygroundSide
+            key={instance.id}
             slug={slug}
             instance={instance}
             staff={staff}
             when={when}
             made={made}
             making={making}
-            convertLatest={convertLatest === null ? undefined : convertLatest.latest}
             turnsEnded={turnsEnded}
             onChanged={() => void load()}
             sticky={made && wide}

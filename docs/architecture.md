@@ -857,12 +857,30 @@ rules as `--append-system-prompt` on every turn (a resumed or compacted session 
 **commit every change on `playground/<name>`** in the repo it is in, never push, open a PR or make an issue, ask when
 unclear. So the playground's history is its branch's, which `repos.sh diff` shows and Convert renames. Its asks and
 permissions are cards like any run's; Stop and the usage-limit resume are any run's too; a revision isn't (the next
-message is the follow-up). `GET playgrounds/<id>/chat/` reads it (each turn its run with its `message` and `reply`, the
-turn's final text) and `POST` sends a message (the `run` scope: a session with a lane is refused, a playground is on no
+message is the follow-up). `GET playgrounds/<id>/chat/` reads it (each turn its run with its `chat`, its `message` and
+`reply`, the turn's final text) and `POST` sends a message (the `run` scope: a session with a lane is refused, a playground is on no
 issue; 409 while a turn is under way): the lead's `jsw playground say|chat`. After Convert to issue the row is an issue's
 at the same path, and its turns stay its own (by `instance`): the issue view's Stack tab shows the chat, read only
 (`chat_turns` on the instance), and no new turn is taken, nor a usage-limit resume of one (`queue_run` refuses a
 `playground` run on a row that isn't a playground).
+
+**A playground's chats** (backlog 930): a chat is a chain of turns through `revises`, its id its first turn's (a queued
+first turn has no session yet, and one that failed before claude answered never made one). A message goes to the chat it
+names (`chat`), however old, and resumes that chat's session; with `fresh` it starts a new one; naming neither, it goes to
+the one claude last answered in (`jsw`'s default). One turn at a time in the worktree still, whichever chat it is in. An
+older chat doesn't know what the later ones changed: when other chats' turns ran since the turn it resumes, its prompt
+starts by saying so (read the files and the commits since again), the usage-limit resume's too; the note, which the page
+shows, stays as written. The read gives every chat's line (`chats`: its first words, turns, cost, context, model, whether
+it works now) and, with `?chat=<id>` or `?chat=latest`, one chat's turns alone, so an old chat's aren't lost past
+`TURNS_MAX`. The page shows one chat at a time, and which one is **pinned** once loaded: a turn in another (another tab,
+`jsw`) never moves the person, it is said above the composer, with a way there. Its header names the model that answers,
+how full the chat's context is, New chat (which sends nothing: the first message starts it) and Previous chats.
+
+**A chat's model** (backlog 934): a new chat runs on the kind's default (`default_profile`), or on the worker profile sent
+with its first message; a later message may bring another (`profile`): the session is kept, the run records that profile's
+model and effort, and the chat goes on with it. This kind alone (`profiles.CHANGES_PROFILE`): every other revision keeps
+its run's profile. A retired profile can't be picked; a chat already on one goes on. The first message on another model
+costs more, since that model has none of the conversation cached: the page says so beside the choice.
 
 **Pictures in the chat** (backlog 917): the composer takes up to five images (PNG, JPEG, GIF, WebP, told by their
 bytes; 10 MB each), pasted, dropped or picked, and sends them in the message's own request (`multipart/form-data`,
@@ -898,8 +916,9 @@ reads it as the issue's own row (matched by real path too), and one whose git re
 its worktree is there and git still reads it on `playground/<name>` (once git reads another branch that names no
 issue, it is gone as any issue row's); so no second row ever appears at the path. A run whose end the app missed is adopted by the
 next sync (`convert.pending`). `NOT CONVERTED: <reason>`, a failure, a stop or no marker leave the playground as it
-was, and its page says why (after a stop or a failure: Reply carries the same conversion on, since a new Convert
-would create a second Jira issue). Once converted, the playground's page opens the issue view (JSW-23): its stack, its runs
+was, and its page says why, with **Continue**, which carries the same conversion on in its session, and **Start over**,
+which warns that it may create a second Jira issue (backlog 935; a run stopped by hand, or one with no session, can only
+be started over). The page follows the playground's newest conversion, whoever started it (backlog 783). Once converted, the playground's page opens the issue view (JSW-23): its stack, its runs
 (the convert run is the run that made the issue, beside the assigner's), its PRs; the reviewer and the landing take it
 unchanged. Wherever the app reads the run that made an issue, a convert run counts as its assigner run
 (`convert.MAKER_KINDS`): the review screen (its Description tab and approval), the timeline (a hub's or a station's

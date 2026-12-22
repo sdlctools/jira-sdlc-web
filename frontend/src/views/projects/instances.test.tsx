@@ -955,7 +955,7 @@ describe("the Instances tab", () => {
     expect(await screen.findByTestId("instance-CTA-1-run-profile")).toHaveTextContent("opus-high · claude-opus-5-5, high");
     expect(screen.getByTestId("instance-CTA-1-run-meta")).toHaveTextContent("$1.20 API-equivalent");
     expect(screen.getByTestId("instance-CTA-1-run-profile-team")).toHaveTextContent("team acme");
-    expect(screen.getByTestId("instance-CTA-1-review-profile")).toHaveTextContent("· sonnet, high");
+    expect(screen.getByTestId("instance-CTA-1-review-profile")).toHaveTextContent(/^sonnet, high$/);
     expect(screen.getByTestId("instance-CTA-1-review-profile-team")).toHaveTextContent("team built-in");
     await userEvent.click(screen.getByTestId("instance-CTA-2-summary"));
     expect(await screen.findByTestId("instance-CTA-2-run-profile")).toHaveTextContent("default model");

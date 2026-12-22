@@ -36,11 +36,14 @@ describe("sending them", () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}", { status: 201 }));
     vi.stubGlobal("fetch", fetch);
     const shot = file("a.png", "image/png");
-    await sayToPlayground(5, "See this.", true, [shot, shot]);
+    await sayToPlayground(5, "See this.", { fresh: true, images: [shot, shot] });
     const form = fetch.mock.calls[0][1].body as FormData;
-    expect([form.get("message"), form.get("fresh"), form.getAll("images").length]).toEqual(["See this.", "true", 2]);
+    expect([form.get("message"), form.get("fresh"), form.has("chat"), form.getAll("images").length]).toEqual(["See this.", "true", false, 2]);
     expect(new Headers(fetch.mock.calls[0][1].headers).has("Content-Type")).toBe(false);  // the browser's, with the boundary
-    await sayToPlayground(5, "Words.");
-    expect(fetch.mock.calls[1][1].body).toBe('{"message":"Words."}');
+    await sayToPlayground(5, "Words.", { chat: 60, profile: 2 });
+    expect(fetch.mock.calls[1][1].body).toBe('{"message":"Words.","chat":60,"profile":2}');
+    await sayToPlayground(5, "Again.", { chat: 60, profile: 2, images: [shot] });
+    const again = fetch.mock.calls[2][1].body as FormData;
+    expect([again.get("chat"), again.get("profile"), again.has("fresh")]).toEqual(["60", "2", false]);
   });
 });

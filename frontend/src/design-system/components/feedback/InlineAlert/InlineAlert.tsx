@@ -16,7 +16,7 @@ export type InlineAlertProps = {
    * monospace and pinned left to right, so they are never mirrored.
    */
   detail?: string;
-  /** A button at its end ("Retry"). */
+  /** A button or two at its end ("Retry"): beside the words, or under them when there is no room for both. */
   action?: ReactNode;
   /** Its close button; absent, it cannot be dismissed. */
   onClose?: () => void;
@@ -32,11 +32,13 @@ export type InlineAlertProps = {
  * **An alert in the page's flow**: MUI's `Alert` with an optional
  * title, action, close button, and an LTR detail block — a problem and
  * what exactly went wrong, the one inline error. Its role is
- * MUI's: `alert`.
+ * MUI's: `alert`. Its words take the whole row, so a field put among them
+ * is as wide as the alert; an action sits beside them only while they keep a
+ * readable width.
  */
 function InlineAlert({ severity, title, children, detail, action, onClose, variant = "standard", dense = false, testId }: InlineAlertProps) {
-  return (
-    <Alert severity={severity} variant={variant} action={action} onClose={onClose} data-testid={testId} sx={dense ? { py: 0.25 } : undefined}>
+  const words = (
+    <>
       {title !== undefined && <AlertTitle sx={{ mb: 0.25 }}>{title}</AlertTitle>}
       {children}
       {detail !== undefined && (
@@ -55,6 +57,17 @@ function InlineAlert({ severity, title, children, detail, action, onClose, varia
           }}
         >
           {detail}
+        </Box>
+      )}
+    </>
+  );
+  return (
+    <Alert severity={severity} variant={variant} onClose={onClose} data-testid={testId} sx={{ ...(dense && { py: 0.25 }), "& .MuiAlert-message": { flexGrow: 1 } }}>
+      {action == null ? words : (
+        // `rem`, not a breakpoint: the alert's own width decides, wherever it sits.
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", columnGap: 2, rowGap: 1 }}>
+          <Box sx={{ flex: "1 1 12rem", minWidth: 0 }}>{words}</Box>
+          <Box sx={{ flex: "0 1 auto", minWidth: 0, mt: -0.5 }}>{action}</Box>
         </Box>
       )}
     </Alert>

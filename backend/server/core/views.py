@@ -10,7 +10,7 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action, confirm?}`` | staff | start, stop, tear down or wipe (slice 5b): 201 with the op, 409 with the reason it can't now; a playground's wipe (its Discard, JSW-122) needs ``confirm: true``, else 409 saying what it loses |
 | ``GET/POST projects/<slug>/playgrounds/`` ``{name}`` | anyone / staff | the project's live playgrounds (JSW-122, ``core.playgrounds``); New playground: its row and its make queued (``repos.sh playground <name>``, then ``./stack start``): 201 with the instance, 409 with the reason |
 | ``GET/POST projects/<slug>/instances/<id>/convert/`` ``{note?, profile?}`` | anyone / staff (``plan``) | a playground's Convert to issue (JSW-123, ``core.convert``): its convert runs (``latest``, ``history``); queue one, the assigner's playground mode in its worktree (``note``: the session's requests, context for the issue): 201 with the run, 400 with the reason |
-| ``GET/POST playgrounds/<id>/chat/`` ``{message, fresh?}`` | anyone / ``run`` | a playground's chat (JSW-124, ``core.playground_chat``): its turns, oldest first, each a run with its ``message``, ``files`` (its pictures, backlog 917) and ``reply``, ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none), ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, resuming its session, or starting a new one with ``fresh: true`` (backlog 688): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (``message``, ``fresh``, ``images`` parts). Kept, read only, after Convert to issue |
+| ``GET/POST playgrounds/<id>/chat/`` ``?chat=<id>`` / ``{message, chat?, fresh?, profile?}`` | anyone / ``run`` | a playground's chats (JSW-124, ``core.playground_chat``): the turns, oldest first, of every chat or of one (``?chat=<id>``, ``?chat=latest``; 404 for an unknown one), each a run with its ``chat``, ``message``, ``files`` (its pictures, backlog 917) and ``reply``; ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none); ``chats``, each one's line (backlog 930), and ``default_profile``, what a new one runs on; ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, in ``chat``, in a new one with ``fresh: true`` (backlog 688), else in the last one, on ``profile`` from then on when given (backlog 934): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (the same fields, ``images`` parts). Kept, read only, after Convert to issue |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone | a picture sent in that chat (backlog 917, ``core.files``), with its checked type; else 404 |
 | ``GET projects/<slug>/instances/<id>/changes/`` | anyone | what its worktree changed per repo, ``repos.sh diff`` read now (a playground's page, its Discard's confirm): ``{repos, error, lost}`` |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
@@ -607,8 +607,13 @@ class IssueTimelineView(APIView):
         return timeline_response(request, project, key)
 
 
+def _number(text: str | None) -> int | str | None:
+    """An id sent as text (a query's, a form's) as the number it is; anything else as it came, for its reader to refuse."""
+    return int(text) if text and text.isascii() and text.isdigit() else text
+
+
 class PlaygroundChatView(CsrfErrorMixin, APIView):
-    """A playground's chat (JSW-124, ``core.playground_chat``): its turns, read by anyone; a message sent, the ``run``
+    """A playground's chats (JSW-124, ``core.playground_chat``): their turns, read by anyone; a message sent, the ``run``
     scope (a playground is on no issue, so a session with a lane is refused)."""
 
     authentication_classes = AUTH
@@ -619,7 +624,11 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
         instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
         if not playground_chat.turns(instance).exists() and instance.kind != "playground":
             return Response({"error": f"instance {instance_id} isn't a playground, and has no chat"}, status=404)
-        return Response(playground_chat.read(instance))
+        asked = request.query_params.get("chat")
+        try:
+            return Response(playground_chat.read(instance, _number(asked)))
+        except playground_chat.NoSuchChat as exc:
+            return Response({"error": str(exc)}, status=404)
 
     def post(self, request, instance_id):
         from . import playground_chat
@@ -629,16 +638,18 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
         instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
         body = request.data if isinstance(request.data, dict) else {}
         message, fresh, images = body.get("message", ""), body.get("fresh", False), []
+        chat, profile = body.get("chat"), body.get("profile")
         if isinstance(body, QueryDict):  # multipart, with pictures: its values are text, its line ends CRLF
             images = request.FILES.getlist("images")
             if len(images) != sum(len(sent) for _, sent in request.FILES.lists()):  # a file as message or fresh too
-                return Response({"error": "a message's pictures go in its images parts; message and fresh are text"},
+                return Response({"error": "a message's pictures go in its images parts; its other fields are text"},
                                 status=409)
             message, fresh = message.replace("\r\n", "\n"), {"true": True, "false": False}.get(fresh, fresh)
+            chat, profile = _number(chat), _number(profile)
         try:
             run = playground_chat.say(instance, message, by=actor_name(request), agent=agent_session_of(request),
-                                      fresh=fresh, images=images)
-        except playground_chat.ChatRefused as exc:
+                                      chat=chat, fresh=fresh, profile=profiles.pick(profile), images=images)
+        except (playground_chat.ChatRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(playground_chat.turn_payload(run), status=201)
 

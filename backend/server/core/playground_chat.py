@@ -2,13 +2,26 @@
 
 Each message is one **turn**: a ``Run`` of kind ``playground`` in the playground's worktree (``instance``), whose prompt
 is the message as it was written. The first turn starts a Claude session there; every later one resumes it (``revises``
-the last turn whose session claude made, ``--resume`` its session id: ``core.setup_runs``), so the chat is one
-conversation and its transcript is the turns' streams in order. A message sent **fresh** (backlog 688) starts a new
-session instead: its turn resumes nothing (no ``revises``), and the turns after it resume it. A session id is chosen when a turn starts, before
+the last turn whose session claude made, ``--resume`` its session id: ``core.setup_runs``), so a chat is one
+conversation and its transcript is the turns' streams in order. A session id is chosen when a turn starts, before
 claude does; a turn that never got as far as claude's first message (it failed to spawn, was refused after its claim,
 was stopped first) made no session, and its id is never resumed (``resumable_turn``): the next message resumes the
-turn before it, or starts a new session when none made one. A turn holds the worktree as any worktree run does (``setup_runs.HOLDS_WORKTREE``): one
-at a time, never beside an executor, a Convert to issue, a wipe or a Discard (the chat takes no message meanwhile). Its asks and permissions are cards (``core.asks``), answered as
+turn before it, or starts a new session when none made one.
+
+**A playground has chats** (backlog 930): a chat is a chain of turns through ``revises``, and its id is its first turn's
+(never the session's: a queued first turn has none yet, and one that failed before claude answered never made one). A
+message goes to the chat it names (``chat``), however old, and resumes that chat's session; sent **fresh** (backlog 688)
+it starts a new one; naming neither, it goes to the chat claude last answered in (``jsw playground say``). A named chat
+whose session claude never made has nothing to resume: the message starts a new chat, which the answer names. An older
+chat doesn't know what the later ones changed, so a turn resumed after other chats' turns ran is told so before its
+message (``others_note``: read the files and the commits since again), in its prompt alone, never in the note.
+
+**The model is a chat's own** (backlog 934): a new chat runs on what the kind's team gives (``profiles.resolve``) or on
+the worker profile sent with its message (``profile``); each later turn keeps its last turn's, until a message brings
+another profile, from which turn on it is that one's, the session kept.
+
+A turn holds the worktree as any worktree run does (``setup_runs.HOLDS_WORKTREE``): one
+at a time whichever chat it is in, never beside an executor, a Convert to issue, a wipe or a Discard (the chat takes no message meanwhile). Its asks and permissions are cards (``core.asks``), answered as
 any run's (``projects/<slug>/runs/<id>/asks/<ask>/answer/``); its stop and its usage-limit resume are any run's too.
 
 Its rules (``RULES``) go with every turn as ``--append-system-prompt``, so a resumed or compacted session keeps them:
@@ -26,8 +39,8 @@ turn, can open them again.
 
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/chat/`` | anyone: the chat (``read``): its turns, oldest first, each its run (``setup_runs.payload``) with its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) and ``reply`` (the turn's final text, "" until it ends), the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``) |
-| ``POST playgrounds/<id>/chat/`` ``{message, fresh?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), resuming the session (``resumable_turn``), or starting a new one with ``fresh: true``: 201 with its run, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``fresh`` (``true`` / ``false``) and an ``images`` part per picture |
+| ``GET playgrounds/<id>/chat/`` ``?chat=<id>`` / ``?chat=latest`` | anyone: the turns (``read``), oldest first, the last ``TURNS_MAX`` of every chat's, or of that chat's alone (``latest``: the one of the newest turn; 404 for an unknown one). Each is its run (``setup_runs.payload``) with its ``chat``, its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) and ``reply`` (the turn's final text, "" until it ends). Of the turns it answers about: ``chat`` (that chat's id, null for every chat's), ``count``, the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one). Of the playground, whichever is asked: ``chats`` (``chats_payload``), ``default_profile`` (what a new chat runs on: ``{profile, model, effort}``), the turn under way (``live``), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``) |
+| ``POST playgrounds/<id>/chat/`` ``{message, chat?, fresh?, profile?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), in ``chat``, or in a new one with ``fresh: true`` (never both), or in the last one; on the worker profile ``profile`` (its id) when given: 201 with its run and its ``chat``, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``chat``, ``fresh`` (``true`` / ``false``), ``profile`` and an ``images`` part per picture |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone, as the chat: one picture of this chat's, with the type its bytes were read as; 404 for any other file, or one whose bytes aren't here |
 
 **After Convert to issue** the row is an issue's (its ``kind`` ``issue``, JSW-123), at the same path: its turns stay
@@ -41,15 +54,19 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
+from datetime import timezone as dt_timezone
 
 from django.urls import reverse
 
-from . import files, instance_guard
+from . import files, instance_guard, profiles
 from .models import Instance, Run, StoredFile
 
 MESSAGE_MAX = 16000  # setup_runs.NOTE_MAX: a turn's message is its run's note
 TURNS_MAX = 200
 IMAGES_MAX = 5  # a message's pictures, files.SIZE_MAX each
+FIRST_WORDS_MAX = 120  # a chat's first words, as the list of chats names it
+LATEST = "latest"  # the chat of the newest turn, for ``read``
 
 RULES = """You are working in a playground of the project {project}: a git worktree at {worktree} on the branch {branch} \
 (in the root and in every member repo), with no Jira issue yet. Someone is working with you live from the jira-sdlc \
@@ -69,8 +86,20 @@ history is its branch's.
 CONVERTED = "this playground was converted to an issue: its chat is kept, read only, and its work is the issue's now"
 
 
+# What an older chat is told before a message, when others worked in its worktree since its last turn.
+OTHERS_NOTE = """(From the app, not from the person: since your last turn here ended, {at}, other chats worked in this \
+worktree. What you remember of its files may be out of date: before you act, read them again, and the commits made since \
+then in the root and in every member repo.)
+
+"""
+
+
 class ChatRefused(Exception):
     pass
+
+
+class NoSuchChat(LookupError):
+    """``read`` was asked for a chat this playground doesn't have."""
 
 
 def not_a_playground(instance: Instance) -> str:
@@ -138,21 +167,72 @@ def session_made(run: Run) -> bool:
     return False
 
 
-def resumable_turn(instance: Instance) -> Run | None:
-    """The turn the next message resumes: the latest whose session claude made (``session_made``); None when none did,
-    and the next message starts a new session."""
-    for run in turns(instance).exclude(session_id="").order_by("-created", "-pk"):
-        if session_made(run):
-            return run
-    return None
+def chat_ids(rows) -> dict[int, int]:
+    """Each turn's chat, by the turns' ids: the first turn of its chain through ``revises``. ``rows``: ``(id, revises_id)``
+    of a playground's turns, oldest first (a turn only ever revises an older one)."""
+    found: dict[int, int] = {}
+    for pk, revises in rows:
+        found[pk] = found.get(revises, pk)
+    return found
 
 
-def say(instance: Instance, message, *, by: str, agent=None, fresh: bool = False, images=()) -> Run:
-    """The next turn: ``message``, with the uploaded ``images`` (it may be empty when there are any), sent to the
-    playground's session, queued as a run in its worktree. The first starts
-    the session; a later one resumes the last turn whose session claude made (``resumable_turn``), unless ``fresh``
-    (backlog 688): then it resumes nothing and claude starts a new session, which the turns after it resume.
-    :class:`ChatRefused` with the reason, nothing queued."""
+def _light(instance: Instance) -> list[Run]:
+    """Every turn, oldest first, without what only a turn's own reading needs (its reply, its usage)."""
+    return list(turns(instance).select_related("profile").defer("report", "usage", "allowed_tools"))
+
+
+def chats_of(instance: Instance) -> dict[int, list[Run]]:
+    """The playground's chats: each one's turns, oldest first, by its id."""
+    rows = _light(instance)
+    ids, chats = chat_ids((r.pk, r.revises_id) for r in rows), {}
+    for run in rows:
+        chats.setdefault(ids[run.pk], []).append(run)
+    return chats
+
+
+def chat_of(run: Run) -> int:
+    """The chat ``run``, a turn, is in."""
+    return chat_ids(turns(run.instance).values_list("pk", "revises_id"))[run.pk]
+
+
+def _resumable(rows: list[Run]) -> Run | None:
+    """The latest of ``rows`` (oldest first) whose session claude made."""
+    return next((run for run in reversed(rows) if run.session_id and session_made(run)), None)
+
+
+def resumable_turn(instance: Instance, chat: int | None = None) -> Run | None:
+    """The turn the next message resumes: the latest whose session claude made (``session_made``), in ``chat``, else in
+    the whole playground; None when none did, and the next message starts a new session."""
+    return _resumable(_light(instance) if chat is None else chats_of(instance).get(chat, []))
+
+
+def others_since(run: Run) -> bool:
+    """Whether another chat's turn ran in the worktree between ``run`` and the turn it resumes: the one thing its session
+    can't know. A turn that made no session did nothing."""
+    if run.revises_id is None:
+        return False
+    rows = _light(run.instance)
+    ids = chat_ids((r.pk, r.revises_id) for r in rows)
+    order = [r.pk for r in rows]
+    between = rows[order.index(run.revises_id) + 1:order.index(run.pk)]
+    return any(ids[r.pk] != ids[run.pk] and session_made(r) for r in between)
+
+
+def others_note(run: Run) -> str:
+    """``OTHERS_NOTE`` for a turn that needs it, else "": what its prompt starts with."""
+    if not others_since(run):
+        return ""
+    ended = run.revises.finished or run.revises.created
+    return OTHERS_NOTE.format(at=ended.astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+
+
+def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = None, fresh: bool = False, profile=None,
+        images=()) -> Run:
+    """The next turn: ``message``, with the uploaded ``images`` (it may be empty when there are any), queued as a run in
+    the playground's worktree. It goes on with ``chat``, resuming its last turn whose session claude made
+    (``resumable_turn``), or starts a new chat with ``fresh``; with neither, it goes on with the last session of the
+    playground's. Where there is none to resume, it starts a new one. ``profile``: the ``WorkerProfile`` it runs on from
+    here (None: the chat's own, or the default). :class:`ChatRefused` with the reason, nothing queued."""
     from .setup_runs import RunRefused, queue_run
 
     # Before the row's own refusals (JSW-126): an instance runs no claude in a worktree.
@@ -164,14 +244,28 @@ def say(instance: Instance, message, *, by: str, agent=None, fresh: bool = False
         raise ChatRefused(f"the message is longer than {MESSAGE_MAX} characters")
     if not isinstance(fresh, bool):
         raise ChatRefused("fresh is true (start a new session) or false (resume the last one)")
+    if chat is not None and (not isinstance(chat, int) or isinstance(chat, bool)):
+        raise ChatRefused("chat is the id of the chat to go on with")
+    if chat is not None and fresh:
+        raise ChatRefused("a message goes on with a chat or starts a new one (fresh), not both")
     if len(images) > IMAGES_MAX:
         raise ChatRefused(f"a message takes at most {IMAGES_MAX} images")
     if reason := refusal(instance):
         raise ChatRefused(reason)
-    previous = None if fresh else resumable_turn(instance)
+    if fresh:
+        previous = None
+    elif chat is None:
+        previous = resumable_turn(instance)
+    else:
+        rows = chats_of(instance).get(chat)
+        if rows is None:
+            raise ChatRefused(f"this playground has no chat {chat}")
+        previous = _resumable(rows)
+        if previous is None and profile is None and not rows[-1].team and rows[-1].profile and not rows[-1].profile.retired:
+            profile = rows[-1].profile  # nothing to resume: a new chat, still on the profile picked for this one
     try:
         return queue_run(instance.project, "playground", by=by, note=message, instance=instance, revises=previous,
-                         agent=agent, images=[files.check(image) for image in images])
+                         profile=profile, agent=agent, images=[files.check(image) for image in images])
     except (RunRefused, files.FileRefused) as exc:
         raise ChatRefused(str(exc)) from None
 
@@ -186,26 +280,27 @@ def rules(run: Run) -> str:
 
 
 def prompt(run: Run) -> str:
-    """A turn's prompt: its message as it was written, then where each picture sent with it is."""
-    message, pictures = run.note.rstrip(), list(run.files.all())
+    """A turn's prompt: what an older chat must be told first (``others_note``), its message as it was written, then
+    where each picture sent with it is."""
+    message, pictures, first = run.note.rstrip(), list(run.files.all()), others_note(run)
     if not pictures:
-        return message + "\n"
+        return f"{first}{message}\n"
     sent = "a picture" if len(pictures) == 1 else f"{len(pictures)} pictures"
     if message:
         intro = f"{message}\n\nThe person sent {sent} with this message. Open each with Read before you act on it:"
     else:
         intro = (f"The person sent {sent} and no words. Open each with Read, and ask (AskUserQuestion) if what they want "
                  "isn't clear from it:")
-    return "\n".join([intro, *(f"- {files.path_of(f)} (sent as {f.name})" for f in pictures)]) + "\n"
+    return first + "\n".join([intro, *(f"- {files.path_of(f)} (sent as {f.name})" for f in pictures)]) + "\n"
 
 
-def turn_payload(run: Run) -> dict:
-    """A turn: its run as every run reads (``setup_runs.payload``), with the message it was sent, the pictures sent with
-    it and its reply."""
+def turn_payload(run: Run, chat: int | None = None) -> dict:
+    """A turn: its run as every run reads (``setup_runs.payload``), with the chat it is in (``chat``, when the caller
+    knows it), the message it was sent, the pictures sent with it and its reply."""
     from .setup_runs import payload
 
     sent = [files.payload(f, reverse("playground-chat-file", args=[run.instance_id, f.pk])) for f in run.files.all()]
-    return {**payload(run), "message": run.note, "files": sent, "reply": run.report}
+    return {**payload(run), "chat": chat or chat_of(run), "message": run.note, "files": sent, "reply": run.report}
 
 
 def picture(instance_id: int, file_id: int) -> StoredFile | None:
@@ -214,7 +309,7 @@ def picture(instance_id: int, file_id: int) -> StoredFile | None:
 
 
 def resume_of(turn: Run | None) -> dict | None:
-    """What the next message would resume (``turn``, ``resumable_turn``'s), for the composer's choice: its session id,
+    """What the next message would resume (``turn``, ``resumable_turn``'s), for ``jsw playground chat``: its session id,
     how many turns ran in it, and its last turn's context and the model's window as its stream last showed them
     (``Run.activity``, JSW-47/58; null = unmeasured). None when the next message starts a new session."""
     if turn is None:
@@ -229,17 +324,61 @@ def resume_of(turn: Run | None) -> dict | None:
     }
 
 
-def read(instance: Instance) -> dict:
-    """The chat: the playground, its turns (the last ``TURNS_MAX``, oldest first), the session they share, and why no
-    message can be sent now ("" = one can)."""
-    from .playgrounds import made, name_of
+def _first_words(text: str) -> str:
+    """A chat's first message on one line, cut."""
+    words = " ".join(text.split())
+    return words if len(words) <= FIRST_WORDS_MAX else words[:FIRST_WORDS_MAX - 1].rstrip() + "…"
 
-    rows = list(turns(instance).select_related("profile", "project").prefetch_related("files")
-                .order_by("-created", "-pk")[:TURNS_MAX])[::-1]
-    resumed = resumable_turn(instance)
+
+def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -> list[dict]:
+    """The chats, the one with the newest turn first: ``id``, the session its next message resumes (``session_id``, null
+    and ``resumable`` false when claude made none), how many ``turns``, when it ``started`` and when its ``last`` turn
+    ended (or began), its ``first_message`` cut to a line and how many pictures came with it (``files``), what it cost so
+    far (Claude Code's running total for the session), how full it is (``context`` of ``window``), each as its latest
+    turn that measured it says (null = none did); then its latest turn's ``profile``, ``model`` and ``effort``, and
+    ``live``, that turn's id while it is under way."""
     from .setup_runs import LIVE
 
-    live = next((r.pk for r in reversed(rows) if r.status in LIVE), None)
+    sent = Counter(Run.files.through.objects.filter(run_id__in=list(chats)).values_list("run_id", flat=True))
+    found = []
+    for chat, rows in sorted(chats.items(), key=lambda one: (one[1][-1].created, one[1][-1].pk), reverse=True):
+        first, latest = rows[0], rows[-1]
+        measured = next((r.activity for r in reversed(rows) if (r.activity or {}).get("context") is not None), {})
+        found.append({
+            "id": chat, "session_id": resumed[chat].session_id if resumed[chat] else None,
+            "resumable": resumed[chat] is not None, "turns": len(rows), "started": first.created,
+            "last": latest.finished or latest.started or latest.created,
+            "first_message": _first_words(first.note), "files": sent[chat],
+            "cost_usd": next((r.cost_usd for r in reversed(rows) if r.cost_usd is not None), None),
+            "context": measured.get("context"), "window": measured.get("window"),
+            "profile": profiles.payload(latest.profile), "model": latest.model, "effort": latest.effort,
+            "live": latest.pk if latest.status in LIVE else None,
+        })
+    return found
+
+
+def read(instance: Instance, chat: int | str | None = None) -> dict:
+    """The playground's chats: its turns (the last ``TURNS_MAX``, oldest first; ``chat``'s alone when given, by its id or
+    as ``LATEST``), the session the next message of those resumes, every chat's line, and why no message can be sent now
+    ("" = one can). :class:`NoSuchChat` for a chat it doesn't have; the latest of none is an empty one."""
+    from .playgrounds import made, name_of
+    from .setup_runs import LIVE
+
+    chats = chats_of(instance)
+    resumed = {one: _resumable(rows) for one, rows in chats.items()}
+    listed = chats_payload(chats, resumed)
+    if chat == LATEST:
+        chat = listed[0]["id"] if listed else None
+    elif chat is not None and chat not in chats:
+        raise NoSuchChat(f"this playground has no chat {chat}")
+    every = sorted((r for rows in chats.values() for r in rows), key=lambda r: (r.created, r.pk))
+    about = every if chat is None else chats[chat]
+    ids = {r.pk: one for one, rows in chats.items() for r in rows}
+    shown = (turns(instance).filter(pk__in=[r.pk for r in about[-TURNS_MAX:]])
+             .select_related("profile", "project", "revises").prefetch_related("files"))
+    last = (resumed[chat] if chat is not None else
+            max((r for r in resumed.values() if r), key=lambda r: (r.created, r.pk), default=None))
+    profile, model, effort, _ = profiles.resolve(instance.project, "playground")
     return {
         "playground": {
             "id": instance.pk, "kind": instance.kind, "name": name_of(instance), "branch": instance.branch,
@@ -247,11 +386,14 @@ def read(instance: Instance) -> dict:
             "worktree_path": instance.worktree_path if made(instance) else "",
             "project": {"slug": instance.project.slug, "name": instance.project.name},
         },
-        "session_id": resumed.session_id if resumed is not None else None,  # the session the next message resumes
-        "resume": resume_of(resumed),  # and what it holds, for the choice to resume it or start anew (backlog 688)
-        "turns": [turn_payload(r) for r in rows],
-        "count": turns(instance).count(),
-        "live": live,
+        "chat": chat,
+        "session_id": last.session_id if last is not None else None,  # the session the next message resumes
+        "resume": resume_of(last),  # and what it holds (backlog 688)
+        "turns": [turn_payload(r, ids[r.pk]) for r in shown],
+        "count": len(about),
+        "chats": listed,
+        "default_profile": {"profile": profiles.payload(profile), "model": model, "effort": effort},
+        "live": next((r.pk for r in reversed(every) if r.status in LIVE), None),
         "held_by": held.pk if (held := holder(instance)) is not None else None,  # its events re-read the chat
         "refusal": refusal(instance),
     }

@@ -154,13 +154,13 @@ def test_a_picture_under_another_field_is_said_not_dropped(playground, staff):  
     assert not Run.objects.exists()
 
 
-@pytest.mark.parametrize("field", ["message", "fresh"])
+@pytest.mark.parametrize("field", ["message", "fresh", "chat", "profile"])
 @pytest.mark.parametrize("images", [0, 1])
 @pytest.mark.django_db
 def test_a_text_part_sent_as_a_file_is_refused(playground, staff, data_root, field, images):  # noqa: F811
     r = _send(staff, playground, [_image() for _ in range(images)],
               **{field: SimpleUploadedFile("note.txt", b"true", content_type="text/plain")})
-    assert r.status_code == 409 and "message and fresh are text" in r.json()["error"]
+    assert r.status_code == 409 and "its other fields are text" in r.json()["error"]
     assert not Run.objects.exists() and not StoredFile.objects.exists() and _kept(data_root) == []
 
 

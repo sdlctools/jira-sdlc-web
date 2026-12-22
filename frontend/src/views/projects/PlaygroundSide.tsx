@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Paper from "@mui/material/Paper";
 
-import type { SetupRun } from "../../api/setup";
 import type { Instance, InstanceChanges } from "../../api/types";
 import { getInstanceChanges } from "../../api/workspace";
 import { InlineAlert } from "../../design-system/components/feedback";
@@ -15,7 +15,8 @@ import InstanceStack from "./InstanceStack";
 import { opLive, type When } from "./instanceState";
 import PlaygroundChanges, { PlaygroundGitHub, type ChangesRead } from "./PlaygroundChanges";
 import PlaygroundServices from "./PlaygroundServices";
-import { isLive } from "./useSetupRun";
+import type { GoOnDraft } from "./RunStopped";
+import { isLive, useNewestConvert } from "./useSetupRun";
 
 const SIDE_TABS = ["stack", "changes", "github", "convert"] as const;
 type SideTab = (typeof SIDE_TABS)[number];
@@ -29,8 +30,6 @@ type Props = {
   /** Its worktree is made: its changes can be read, and it can be converted. */
   made: boolean;
   making: boolean;
-  /** Its convert runs' latest (JSW-123): undefined while read, null when it has none. */
-  convertLatest: SetupRun | null | undefined;
   /** Bumped each time a chat turn ends: what the worktree holds may have changed (its commits). */
   turnsEnded: number;
   onChanged: () => void;
@@ -44,16 +43,31 @@ type Props = {
  * each service's health, its page and its port, `PlaygroundServices`), then its tabs: **Stack** (Start, Stop, Discard,
  * where it lives and `./stack status` folded), **Changes** (per repo, files by folder), **GitHub**
  * (each repo's branch against its base; nothing is pushed until Convert) and **Convert** (to an issue, JSW-123). The tab
- * is in the address (`?tab=`), so a link opens it; without one, Convert while a conversion runs, else Stack. Its changes
- * (`repos.sh diff`) are read once for both tabs that show them, again after each op of it and each chat turn, and on
- * request; the last answer stays on screen while they are read again.
+ * is in the address (`?tab=`), so a link opens it; without one, Convert when a conversion runs as the page opens, else
+ * Stack. Its newest conversion is held here, whichever tab is open (`useNewestConvert`), so Convert always opens on it,
+ * whoever started it (backlog 783). Its changes (`repos.sh diff`) are read once for both tabs that show them, again
+ * after each op of it and each chat turn, and on request; the last answer stays on screen while they are read again.
  */
-export default function PlaygroundSide({ slug, instance, staff, when, made, making, convertLatest, turnsEnded, onChanged, sticky, testId }: Props) {
+export default function PlaygroundSide({ slug, instance, staff, when, made, making, turnsEnded, onChanged, sticky, testId }: Props) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const asked = params.get("tab");
-  const converting = convertLatest != null && isLive(convertLatest);
-  const tab: SideTab = isSideTab(asked) ? asked : converting ? "convert" : "stack";
+  const { latest: convertLatest, failed: convertUnread, reread: rereadConvert } = useNewestConvert(slug, instance.id);
+  const [goOnDraft, setGoOnDraft] = useState<GoOnDraft | null>(null);  // kept here: the Convert tab may be left and come back to
+  // Chosen once, by the first read: a conversion that starts or ends later never moves the reader to another tab.
+  const [opening, setOpening] = useState<SideTab | null>(null);
+  if (opening === null && convertLatest !== undefined) setOpening(isLive(convertLatest) ? "convert" : "stack");
+  const tab: SideTab = isSideTab(asked) ? asked : opening ?? "stack";
+  // A conversion that started or ended, whichever tab is open: the page reads its playground again (converted, it is the
+  // issue's, and the page opens it).
+  const convertAt = convertLatest === undefined ? null : `${convertLatest?.id ?? 0}:${isLive(convertLatest)}`;
+  const convertWas = useRef(convertAt);
+  useEffect(() => {
+    if (convertWas.current !== null && convertAt !== convertWas.current) onChanged();
+    convertWas.current = convertAt;
+    // `onChanged` is a fresh closure each render; only the conversion's start and end matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [convertAt]);
   const pick = (next: string) => setParams((p) => { const q = new URLSearchParams(p); q.set("tab", next); return q; }, { replace: true });
 
   const [version, setVersion] = useState(0);
@@ -97,6 +111,13 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
         return made ? <PlaygroundGitHub read={read} testId="playground-github" /> : notMade;
       case "convert":
         if (!made) return <InlineAlert severity="info" testId={`${testId}-convert-not-made`}>{t("playgrounds.side.convertNotMade")}</InlineAlert>;
+        if (convertUnread) {
+          return (
+            <InlineAlert severity="error" testId={`${testId}-convert-error`} action={<Button size="small" color="inherit" onClick={rereadConvert}>{t("playgrounds.convert.readAgain")}</Button>}>
+              {t("playgrounds.convert.readError")}
+            </InlineAlert>
+          );
+        }
         if (convertLatest === undefined) return <LoadingLine testId={`${testId}-convert-loading`}>{t("playgrounds.page.loading")}</LoadingLine>;
         return (
           <Box data-testid="playground-convert-section">
@@ -106,7 +127,9 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
               initial={convertLatest}
               staff={staff}
               blocked={opLive(instance.last_op) ? t("playgrounds.convert.opLive") : ""}
-              onChanged={onChanged}
+              draft={goOnDraft}
+              onDraft={setGoOnDraft}
+              onChanged={rereadConvert}
               testId="playground-convert"
             />
           </Box>

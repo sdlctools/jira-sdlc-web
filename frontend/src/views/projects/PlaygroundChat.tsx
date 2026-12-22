@@ -16,12 +16,11 @@ import StopRoundedIcon from "@mui/icons-material/StopRounded";
 import { refusalText } from "../../api/client";
 import { isActivity, type AppEvent } from "../../api/events";
 import { getRunStream, type RunEntry } from "../../api/setup";
-import type { ChatResume, ChatTurn, PlaygroundChat as Chat } from "../../api/types";
-import { getPlaygroundChat, sayToPlayground } from "../../api/workspace";
+import type { ChatTurn } from "../../api/types";
+import { sayToPlayground } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { DurationText, InlineAlert, StateBadge } from "../../design-system/components/feedback";
-import { FileInputButton, SelectField, TextInputField } from "../../design-system/components/forms";
-import { compactNumber } from "../../lib/workspace/format";
+import { FileInputButton, TextInputField } from "../../design-system/components/forms";
 import { withPage } from "../../lib/extension";
 import { ClampedContent } from "../../design-system/components/lists";
 import { LoadingLine } from "../../design-system/components/states";
@@ -29,16 +28,19 @@ import { MarkdownText } from "../../design-system/patterns/content";
 import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
+import { CONTEXT_LEVELS_DEFAULT } from "../shared/runNumbers";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import RunAsks, { Decided } from "./AskCards";
+import ChatHeader, { ModelName } from "./ChatHeader";
 import { PendingAttachments, TurnPictures } from "./ChatPictures";
 import { ElementTile, PageActions, PageAddress, PageStatus } from "./PageToolsParts";
 import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePendingPictures } from "./chatPictures";
 import { RunActivityLine, RunLimitNotice } from "./RunActivity";
 import { runBadge } from "./runActivityState";
 import { isLive, useRun } from "./useSetupRun";
+import { useOpenChat, type OpenChat } from "./useOpenChat";
 import type { PageTools } from "./usePageTools";
-import { ID_MARK, sessionStarts, shortSession, TURN_CLAMP } from "./playgroundChatState";
+import { shortSession, TURN_CLAMP, unsent } from "./playgroundChatState";
 
 type Props = {
   slug: string;
@@ -47,7 +49,7 @@ type Props = {
   staff: boolean;
   /** The playground's worktree is gone, or it was converted to an issue: the chat is read, never sent to. */
   readOnly?: boolean;
-  /** A turn ended: what the worktree holds may have changed (its commits). */
+  /** A turn ended, in whichever chat: what the worktree holds may have changed (its commits). */
   onTurnEnded?: () => void;
   headingLevel?: "h2" | "h3";
   /** In the Chrome extension's side panel (`PlaygroundPanelMain`): no introduction, and it opens at its latest turn. */
@@ -57,7 +59,7 @@ type Props = {
   testId: string;
 };
 
-/** An event that may change the chat: a turn of it or the run holding its worktree (`held_by`), or a new playground
+/** An event that may change the chats: a turn of one or the run holding its worktree (`held_by`), or a new playground
  * turn or Convert to issue queued in its project (another tab, `jsw playground say`; a convert holds the worktree, so
  * the chat takes no message while it runs). Never a run's activity, which the live turn patches in itself. */
 const aboutChat = (slug: string, runs: ReadonlySet<number>) => (event: AppEvent) =>
@@ -65,36 +67,47 @@ const aboutChat = (slug: string, runs: ReadonlySet<number>) => (event: AppEvent)
   (runs.has(event.subject_id) || (event.project_slug === slug && (event.payload.kind === "playground" || event.payload.kind === "convert")));
 
 /**
- * **A playground's chat** (JSW-124): its live session, a turn per message. Each message is a run in the playground's
- * worktree (kind `playground`), the first starting a Claude session and every later one resuming it, so the turns read
- * as one conversation: each earlier turn its message and its reply (its whole transcript on request), the latest one
- * followed live (its transcript, its question and permission cards, Stop). The composer sends the next message once
- * the turn before has ended; the server says why it can't (`refusal`). The lead sends the same through `jsw playground
- * say`, and its turns show here as they are queued. Pictures (backlog 917) are pasted, dropped on the composer or
- * picked, shown there with a Remove each, and sent with the message in one request, so a refusal leaves both in place;
- * a paste with text in it stays a text paste. In the Chrome extension's side panel (`tools`) the page's address, an
- * element picked in it and pictures of it go too, the first two as words after the message (`withPage`).
+ * **A playground's chat** (JSW-124): a Claude session in its worktree, a turn per message. Each message is a run (kind
+ * `playground`), the first starting a session and every later one resuming it, so the turns read as one conversation:
+ * each earlier turn its message and its reply (its whole transcript on request), the latest one followed live (its
+ * transcript, its question and permission cards, Stop). The composer sends the next message once the turn before has
+ * ended; the server says why it can't (`refusal`). The lead sends the same through `jsw playground say`.
+ *
+ * A playground has **several chats** (backlog 930), one shown at a time (`useOpenChat`): its header (`ChatHeader`) opens a
+ * new one or a previous one, and a message goes to the chat that is open, on the model picked for it there. One turn at a
+ * time in the worktree: while another chat works, that is said here, with a way to it. What is being written, its
+ * pictures included, stays in the composer whichever chat is open.
+ *
+ * Pictures (backlog 917) are pasted, dropped on the composer or picked, shown there with a Remove each, and sent with the
+ * message in one request, so a refusal leaves both in place; a paste with text in it stays a text paste. In the Chrome
+ * extension's side panel (`tools`) the page's address, an element picked in it and pictures of it go too, the first two as
+ * words after the message (`withPage`).
  */
-export default function PlaygroundChat({ slug, instanceId, staff, readOnly = false, onTurnEnded, headingLevel = "h2", panel = false, tools = null, testId }: Props) {
+export default function PlaygroundChat(props: Props) {
+  return <Chats key={props.instanceId} {...props} />;  // another playground's chats start from nothing of this one's
+}
+
+function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, headingLevel = "h2", panel = false, tools = null, testId }: Props) {
   const { t, i18n } = useTranslation();
   const { direction } = useTheme();  // the send arrow points the way the text runs
-  const [chat, setChat] = useState<{ id: number; data: Chat } | null>(null);
-  const [error, setError] = useState<unknown>(undefined);
+  const { data: shown, error, open, before, turns, load, show, sent } = useOpenChat(instanceId);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  // The next message's session (backlog 688): resume the last one (the default, when there is one) or start anew.
-  const [fresh, setFresh] = useState(false);
+  // The profile picked for each chat's next message, until it goes.
+  const [picks, setPicks] = useState<Partial<Record<OpenChat, { id: number; model: string }>>>({});
   const { pictures, refused: picturesRefused, add: addPictures, remove: removePictures } = usePendingPictures();
   const [dropping, setDropping] = useState(false);
-  const shown = chat?.id === instanceId ? chat.data : null;
-  const load = () =>
-    getPlaygroundChat(instanceId).then((data) => { setChat({ id: instanceId, data }); setError(undefined); }, (cause: unknown) => setError(cause));
+  const live = shown?.live ?? null;
+  const runIds = useMemo(() => new Set([...(turns ?? []).map((turn) => turn.id), ...[live, shown?.held_by ?? null].filter((id) => id !== null)]), [turns, live, shown]);
+  useEventRefresh(aboutChat(slug, runIds), () => void load(), { active: live !== null || shown?.held_by != null, fallbackMs: LIVE_POLL_MS });
+  const wasLive = useRef(live);
   useEffect(() => {
-    void getPlaygroundChat(instanceId).then((data) => { setChat({ id: instanceId, data }); setError(undefined); }, (cause: unknown) => setError(cause));
-  }, [instanceId]);
-  const runIds = useMemo(() => new Set([...(shown?.turns ?? []).map((turn) => turn.id), ...(shown?.held_by != null ? [shown.held_by] : [])]), [shown]);
-  useEventRefresh(aboutChat(slug, runIds), () => void load(), { active: shown?.live != null || shown?.held_by != null, fallbackMs: LIVE_POLL_MS });
+    if (wasLive.current !== null && wasLive.current !== live) onTurnEnded?.();
+    wasLive.current = live;
+    // `onTurnEnded` is a fresh closure each render; only the turn under way matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live]);
 
   // A picture taken in the page is the composer's as any other: through the latest `addPictures`, which counts them.
   const takePicture = useRef(addPictures);
@@ -102,27 +115,46 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
   const onPicture = tools?.onPicture;
   useEffect(() => onPicture?.((file) => takePicture.current([file])), [onPicture]);
   const end = useRef<HTMLDivElement>(null);
-  // Again once the extension's part has joined the composer, which it makes taller.
-  const drawn = shown === null ? "" : tools === null ? "chat" : "chat and tools";
-  useEffect(() => { if (panel && drawn !== "") end.current?.scrollIntoView?.({ block: "end" }); }, [panel, drawn, instanceId]);
+  // A chat opens at its latest turn: in the panel from the start, on a page once the person has gone to another. Again
+  // once the extension's part has joined the composer, which it makes taller.
+  const [moved, setMoved] = useState(false);
+  const drawn = turns === null ? "" : `${open}${tools === null ? "" : " and tools"}`;
+  useEffect(() => { if ((panel || moved) && drawn !== "") end.current?.scrollIntoView?.({ block: "end" }); }, [panel, moved, drawn]);
 
-  if (shown === null) {
+  if (shown === null || open === null) {
     if (error === undefined) return <LoadingLine testId={`${testId}-loading`}>{t("playgrounds.chat.loading")}</LoadingLine>;
     return <InlineAlert severity="error" testId={`${testId}-error`}>{t("playgrounds.chat.loadError")}</InlineAlert>;
   }
-  const turns = shown.turns;
-  const starts = sessionStarts(turns);
-  const latest = turns.length > 0 ? turns[turns.length - 1] : null;
+  const latest = turns?.at(-1) ?? null;
+  const chat = shown.chats.find((one) => one.id === open);
+  const runsOn = chat ?? shown.default_profile;
+  const picked = picks[open] ?? null;
+  const working = shown.chats.find((one) => one.live !== null && one.id !== open);
   const closed = readOnly || shown.playground.kind !== "playground";
+  const messageId = `${testId}-message-box`;
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
+  const go = (to: OpenChat) => {
+    setMoved(true);
+    setRefused(null);
+    void show(to);
+  };
   const send = () => {
     const message = draft.trim();
     if (message === "" && pictures.length === 0) return;
     setSending(true);
     setRefused(null);
-    const resumable = shown.session_id !== null;
-    sayToPlayground(instanceId, tools === null ? message : withPage(message, tools), resumable && fresh, pictures.map((p) => p.file)).then(
-      () => { setDraft(""); removePictures(pictures); tools?.sent(); setFresh(false); void load(); },
+    sayToPlayground(instanceId, tools === null ? message : withPage(message, tools), {
+      ...(open === "new" ? { fresh: true } : { chat: open }),
+      ...(picked === null ? {} : { profile: picked.id }),
+      images: pictures.map((p) => p.file),
+    }).then(
+      (turn) => {
+        setDraft((now) => unsent(now, draft));
+        removePictures(pictures);
+        tools?.sent();
+        // The chat runs on what was picked once it is read again; one picked meanwhile is the next message's.
+        void sent(open, turn.chat).then(() => setPicks((now) => ((now[open] ?? null) === picked ? { ...now, [open]: undefined } : now)));
+      },
       (cause: unknown) => setRefused(refusalText(cause)),
     ).finally(() => setSending(false));
   };
@@ -144,27 +176,43 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
     e.preventDefault();
     if (staff) addPictures([...e.dataTransfer.files]);
   };
-  const messageId = `${testId}-message-box`;
-  const Heading = headingLevel;
 
   return (
-    <Box component="section" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-      <Box>
-        <Typography variant="h6" component={Heading} id={`${testId}-title`}>{t("playgrounds.chat.title")}</Typography>
-        {!panel && <Typography variant="body2" sx={{ color: "text.secondary" }}>{t(closed ? "playgrounds.chat.introKept" : "playgrounds.chat.intro")}</Typography>}
-      </Box>
-      {shown.count > turns.length && (
+    <Box component="section" aria-labelledby={`${testId}-header-title`} data-testid={testId} sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+      <ChatHeader
+        open={open}
+        chats={shown.chats}
+        runsOn={runsOn}
+        picked={picked?.id ?? null}
+        onPick={(profile) => setPicks((now) => ({ ...now, [open]: profile ?? undefined }))}
+        costsMore={picked !== null && chat?.resumable === true && picked.model !== chat.model}
+        levels={latest?.context_levels ?? CONTEXT_LEVELS_DEFAULT}
+        closed={closed}
+        staff={staff}
+        onNew={() => { go("new"); document.getElementById(messageId)?.focus(); }}
+        onBack={open === "new" && before !== null ? () => go(before) : null}
+        onOpen={go}
+        titleHidden={panel}
+        headingLevel={headingLevel}
+        testId={`${testId}-header`}
+      />
+      {!panel && <Typography variant="body2" sx={{ color: "text.secondary" }}>{t(closed ? "playgrounds.chat.introKept" : "playgrounds.chat.intro")}</Typography>}
+      {turns !== null && shown.count > turns.length && open !== "new" && (
         <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-older`}>{t("playgrounds.chat.older", { count: shown.count - turns.length })}</Typography>
       )}
-      {turns.length === 0 ? (
-        <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-empty`}>{t(closed ? "playgrounds.chat.emptyKept" : "playgrounds.chat.empty")}</Typography>
+      {turns === null ? (
+        error === undefined ? <LoadingLine testId={`${testId}-loading`}>{t("playgrounds.chat.loading")}</LoadingLine>
+          : <InlineAlert severity="error" testId={`${testId}-error`}>{t("playgrounds.chat.loadError")}</InlineAlert>
+      ) : turns.length === 0 ? (
+        <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-empty`}>
+          {t(closed ? "playgrounds.chat.emptyKept" : shown.chats.length > 0 ? "playgrounds.chat.emptyNew" : "playgrounds.chat.empty")}
+        </Typography>
       ) : (
         <Box component="ol" aria-label={t("playgrounds.chat.turns")} sx={{ listStyle: "none", m: 0, p: 0, display: "flex", flexDirection: "column", gap: 2 }}>
           {turns.map((turn) => {
             const id = `${testId}-turn-${turn.id}`;
             return (
-              <Box component="li" key={turn.id} sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                {starts.has(turn.id) && <SessionDivider turn={turn} when={when} testId={`${id}-session`} />}
+              <Box component="li" key={turn.id} sx={{ minWidth: 0 }}>
                 {turn === latest ? (
                   <LatestTurn
                     key={turn.id}
@@ -173,7 +221,7 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
                     turn={turn}
                     staff={staff && !closed}
                     when={when}
-                    onEnded={() => { void load(); onTurnEnded?.(); }}
+                    onEnded={() => void load()}
                     testId={id}
                   />
                 ) : <EarlierTurn slug={slug} turn={turn} when={when} testId={id} />}
@@ -198,16 +246,22 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
           }}
           data-testid={`${testId}-composer`}
         >
+          {working !== undefined && (
+            <InlineAlert severity="info" dense testId={`${testId}-other-working`}>
+              {t("playgrounds.chat.otherWorking")}{" "}
+              <Button size="small" onClick={() => go(working.id)} data-testid={`${testId}-open-working`}>{t("playgrounds.chat.openWorking")}</Button>
+            </InlineAlert>
+          )}
           {tools !== null && <PageAddress tools={tools} onRemoved={() => document.getElementById(messageId)?.focus()} testId={`${testId}-page-address`} />}
           <TextInputField
             label={t("playgrounds.chat.message")}
-            helperText={shown.refusal !== "" ? shown.refusal : undefined}
-            placeholder={t("playgrounds.chat.messageHelp")}
+            helperText={shown.refusal !== "" && working === undefined ? shown.refusal : undefined}
+            placeholder={t(open === "new" ? "playgrounds.chat.messageNew" : "playgrounds.chat.messageHelp")}
             value={draft}
             onChange={setDraft}
             multiline
             rows={2}
-            dir="auto"
+            dir={draft === "" ? undefined : "auto"}  // empty, "auto" would lay a Hebrew placeholder out left to right
             disabled={!staff}
             id={messageId}
             testId={`${testId}-message`}
@@ -249,29 +303,14 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
             />
             <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
             <Box sx={{ flexGrow: 1 }} />
-            {shown.session_id === null ? (
-              <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-next-session`}>{t("playgrounds.chat.startsNew")}</Typography>
-            ) : (
-              // Resume the last session (its turns and context, to choose by) or start a new one (backlog 688).
-              <Box sx={{ minWidth: 0, maxWidth: 420, flex: "0 1 auto" }}>
-                <SelectField
-                  label={t("playgrounds.chat.sessionChoice")}
-                  value={fresh ? "new" : "resume"}
-                  onChange={(v) => setFresh(v === "new")}
-                  options={[
-                    { value: "resume", label: <ResumeLabel id={shown.session_id} resume={shown.resume ?? null} /> },
-                    { value: "new", label: t("playgrounds.chat.newSession") },
-                  ]}
-                  disabled={!staff}
-                  testId={`${testId}-session-choice`}
-                />
-              </Box>
+            {chat !== undefined && !chat.resumable && chat.live === null && (
+              <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-starts-new`}>{t("playgrounds.chat.startsNew")}</Typography>
             )}
             <Button
               type="submit"
               variant="contained"
               startIcon={<SendRoundedIcon style={direction === "rtl" ? { transform: "scaleX(-1)" } : undefined} />}
-              disabled={!staff || sending || (draft.trim() === "" && pictures.length === 0) || shown.refusal !== ""}
+              disabled={!staff || sending || turns === null || (draft.trim() === "" && pictures.length === 0) || shown.refusal !== ""}
               data-testid={`${testId}-send`}
             >
               {t("playgrounds.chat.send")}
@@ -287,53 +326,7 @@ export default function PlaygroundChat({ slug, instanceId, staff, readOnly = fal
   );
 }
 
-/** A sentence with a session's short id in it (at `ID_MARK`), the id left to right, the whole id on hover. */
-function SessionText({ text, id }: { text: string; id: string }) {
-  const [before, after = ""] = text.split(ID_MARK);
-  return (
-    <>
-      {before}
-      <Box component="span" dir="ltr" title={id} sx={{ fontFamily: "monospace" }}>{shortSession(id)}</Box>
-      {after}
-    </>
-  );
-}
-
-/** The resume choice's words: the session's short id, how many turns it has had, and its last context against the
- * model's window when measured. */
-function ResumeLabel({ id, resume }: { id: string; resume: ChatResume | null }) {
-  const { t, i18n } = useTranslation();
-  const n = (v: number) => compactNumber(v, i18n.language);
-  const details = [
-    ...(resume === null ? [] : [t("playgrounds.chat.turnsCount", { count: resume.turns })]),
-    ...(resume?.context == null ? [] : [resume.window == null ? t("playgrounds.chat.contextOnly", { context: n(resume.context) })
-      : t("playgrounds.chat.contextOf", { context: n(resume.context), window: n(resume.window) })]),
-  ];
-  const more = details.length > 0 ? ` (${details.join(" · ")})` : "";
-  return (
-    // Where it is cut (a narrow panel), the whole of it on hover.
-    <span title={`${t("playgrounds.chat.resumeSession", { id: shortSession(id) })}${more}`}>
-      <SessionText text={t("playgrounds.chat.resumeSession", { id: ID_MARK })} id={id} />
-      {more !== "" && <Box component="span" sx={{ color: "text.secondary" }}>{more}</Box>}
-    </span>
-  );
-}
-
-/** Where a turn starts a session the turn before didn't run in: its short id and when it started. */
-function SessionDivider({ turn, when, testId }: { turn: ChatTurn; when: (v: string) => string; testId: string }) {
-  const { t } = useTranslation();
-  return (
-    <Stack direction="row" sx={{ alignItems: "center", gap: 1.5 }} data-testid={testId}>
-      <Box sx={{ flex: 1, borderTop: 1, borderColor: "divider" }} />
-      <Typography variant="caption" sx={{ color: "text.secondary", textAlign: "center" }}>
-        <SessionText text={t("playgrounds.chat.session", { id: ID_MARK, when: when(turn.started ?? turn.created) })} id={turn.session_id} />
-      </Typography>
-      <Box sx={{ flex: 1, borderTop: 1, borderColor: "divider" }} />
-    </Stack>
-  );
-}
-
-/** A turn's card: who sent it and when, its figures (how long, its own cost, its session) and its state, then what it holds. */
+/** A turn's card: who sent it and when, its figures (the model it ran on, how long, its own cost, its session) and its state, then what it holds. */
 function TurnCard({ turn, when, actions, children, testId }: {
   turn: ChatTurn; when: (v: string) => string; actions?: ReactNode; children: ReactNode; testId: string;
 }) {
@@ -350,7 +343,8 @@ function TurnCard({ turn, when, actions, children, testId }: {
         <Typography variant="subtitle2" component="span" dir="auto" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>{who}</Typography>
         <Typography variant="caption" sx={{ color: "text.secondary" }}>{when(turn.created)}</Typography>
         <Box sx={{ flexGrow: 1 }} />
-        <Stack direction="row" component="span" sx={{ alignItems: "center", gap: 1, color: "text.secondary", "& time": { typography: "caption" } }} data-testid={`${testId}-figures`}>
+        <Stack direction="row" component="span" sx={{ alignItems: "center", flexWrap: "wrap", columnGap: 1, color: "text.secondary", "& time": { typography: "caption" } }} data-testid={`${testId}-figures`}>
+          {turn.model !== "" && <ModelName model={turn} testId={`${testId}-model`} />}
           {turn.started !== null && (
             <DurationText start={Date.parse(turn.started)} end={turn.finished === null ? (isLive(turn) ? null : Date.parse(turn.started)) : Date.parse(turn.finished)} testId={`${testId}-duration`} />
           )}
@@ -470,7 +464,7 @@ function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, testId }: {
   slug: string; instanceId: number; turn: ChatTurn; staff: boolean; when: (v: string) => string; onEnded: () => void; testId: string;
 }) {
   const { t } = useTranslation();
-  const follow = useRun(slug, turn, { start: (note) => sayToPlayground(instanceId, note) });
+  const follow = useRun(slug, turn, { start: (note) => sayToPlayground(instanceId, note, { chat: turn.chat }) });
   const { run, entries, asks, live, error, busy, cancel, answer, resume } = follow;
   const [stopping, setStopping] = useState(false);
   const [whole, setWhole] = useState(false);

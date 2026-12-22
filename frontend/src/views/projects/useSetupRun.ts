@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { refusalText } from "../../api/client";
 import { eventHub, isActivity, type AppEvent } from "../../api/events";
 import {
   answerAsk,
   cancelRun,
+  getConvertRuns,
   getRun,
   getRunStream,
   requestRun,
@@ -14,10 +15,11 @@ import {
   type RunActivity,
   type RunAsk,
   type RunEntry,
+  type RunKind,
   type SetupRun,
   type SetupRunKind,
 } from "../../api/setup";
-import { RUN_POLL_MS } from "../shared/pollPeriods";
+import { LIVE_POLL_MS, RUN_POLL_MS } from "../shared/pollPeriods";
 import { useEventRefresh, useStreamState } from "../shared/useEventRefresh";
 
 /** An event about run `runId`: its own (`run.*`, `setup_run.*`), or one of its asks'; never its activity (JSW-47),
@@ -54,9 +56,10 @@ export const isLive = (run: SetupRun | null) => run !== null && (run.status === 
 /** How a run starts: with the profile picked for it, or null for the project's default. */
 export type RunSource = { start: (note: string, profile: number | null) => Promise<SetupRun> };
 
-/** A run of this project's Setup step `kind` queued after run `after` (`setup_run.queued`: its payload names the kind). */
-export const newerSetupRun = (slug: string, kind: SetupRunKind, after: number | null) => (event: AppEvent) =>
-  event.type === "setup_run.queued" && event.project_slug === slug && event.payload.kind === kind &&
+/** A run of this project's `kind` queued after run `after` (a Setup step's is `setup_run.queued`, any other's
+ * `run.queued`; its payload names the kind, not the worktree). */
+const newerRun = (slug: string, kind: RunKind, after: number | null) => (event: AppEvent) =>
+  (event.type === "setup_run.queued" || event.type === "run.queued") && event.project_slug === slug && event.payload.kind === kind &&
   event.subject_type === "Run" && (after === null || event.subject_id > after);
 
 /**
@@ -67,11 +70,36 @@ export const newerSetupRun = (slug: string, kind: SetupRunKind, after: number | 
 export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun | null) {
   const follow = useRun(slug, initial, { start: (note, profile) => requestRun(slug, kind, note, profile) });
   const { show } = follow;
-  useEventRefresh(newerSetupRun(slug, kind, follow.run?.id ?? null), (events) => {
+  useEventRefresh(newerRun(slug, kind, follow.run?.id ?? null), (events) => {
     const newest = Math.max(...events.map((e) => e.subject_id));
     getRun(newest).then(show, () => undefined);
   });
   return follow;
+}
+
+/**
+ * **A playground's newest conversion** (JSW-123), whoever started it and wherever (this tab, another, `jsw`; backlog
+ * 783): read on opening, when one is queued in its project and as this one moves; its page holds it whichever of its
+ * tabs is open, and the Convert tab's panel shows it (`useRun` takes a newer `initial`). While the stream is down it is
+ * polled, whether or not one runs: a conversion started elsewhere has no other way to show. An answer asked before one
+ * already shown is dropped. `latest` is undefined until read, null when it has none; `failed`: it couldn't be read.
+ */
+export function useNewestConvert(slug: string, instanceId: number) {
+  const [held, setHeld] = useState<{ latest: SetupRun | null | undefined; failed: boolean }>({ latest: undefined, failed: false });
+  const order = useRef<Order>({ next: 0, applied: -1 });
+  const reread = useCallback(() => {
+    const n = take(order.current);
+    void getConvertRuns(slug, instanceId).then(
+      (data) => { if (applies(order.current, n)) setHeld({ latest: data.latest, failed: false }); },
+      () => setHeld((before) => (before.latest === undefined ? { latest: undefined, failed: true } : before)),
+    );
+  }, [slug, instanceId]);
+  useEffect(() => reread(), [reread]);
+  const id = held.latest?.id ?? null;
+  const newer = newerRun(slug, "convert", id);
+  const own = aboutRun(id);
+  useEventRefresh((event) => newer(event) || own(event), reread, { active: true, fallbackMs: LIVE_POLL_MS });
+  return { ...held, reread };
 }
 
 /**
@@ -83,14 +111,22 @@ export function useSetupRun(slug: string, kind: SetupRunKind, initial: SetupRun 
  * and the run and its asks read again on its events (JSW-42). While the stream is down, all of it is asked again every
  * `RUN_POLL_MS`; while the tab is hidden, nothing (the stream resumes from the run's last line once it is visible);
  * once the run ends, the tail is read one last time. Its answers apply in the order they were asked (JSW-67): one asked
- * before an answer already shown is dropped, so a slow poll never undoes a newer state.
+ * before an answer already shown is dropped, so a slow poll never undoes a newer state. It only ever moves to a newer
+ * run: an `initial` newer than the shown one is taken, and a late answer about an older one is dropped (backlog 783).
  */
 export function useRun(slug: string, initial: SetupRun | null, source: RunSource) {
   const [run, setRun] = useState(initial);
+  // The screen may read a newer run later (one queued elsewhere): it is shown in this one's place, never an older one.
+  const [given, setGiven] = useState(initial?.id ?? null);
+  if (initial !== null && initial.id !== given) {
+    setGiven(initial.id);
+    if (run === null || initial.id > run.id) setRun(initial);
+  }
   // The transcript belongs to one run: a new run starts with none (derived, not reset in an effect).
   const [log, setLog] = useState<{ runId: number | null; entries: RunEntry[] }>({ runId: null, entries: [] });
   const [asked, setAsked] = useState<{ runId: number | null; asks: RunAsk[] }>({ runId: null, asks: [] });
-  const [error, setError] = useState<string | null>(null);
+  // A refusal belongs to the run it was asked on: a newer run shown since isn't said to be refused.
+  const [refused, setRefused] = useState<{ runId: number | null; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   // Where the last read of which run ended (a byte offset, and the line it is: null when a read didn't say), so a new
   // run's first read starts at byte 0, and the run's stream can take over from the JSON follow.
@@ -102,6 +138,7 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
   const live = isLive(run);
   const entries = log.runId === runId ? log.entries : [];
   const asks = asked.runId === runId ? asked.asks : [];
+  const error = refused !== null && refused.runId === runId ? refused.text : null;
   const reads = useRef<{ all: () => void; state: () => void }>({ all: () => undefined, state: () => undefined });
   // Every answer that sets the run (a read, an action's) takes a number when it is asked; one asked before the newest
   // applied is dropped (JSW-67, F-15): a slow poll doesn't bring back a card already answered, or a cancelled run.
@@ -201,37 +238,27 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
     };
   }, [runId, running]);
 
-  const start = async (note: string, profile: number | null = null) => {
+  /** Ask for something of the run (a start, a revision, a cancel…) and show the run it answers: a newer one always,
+   * this one unless a read asked later already showed it, an older one never. */
+  const act = async (ask: () => Promise<SetupRun>) => {
     setBusy(true);
-    setError(null);
+    setRefused(null);
     try {
-      const was = run?.id;
       const n = take(order.current);
-      const next = await source.start(note, profile);
-      // A new run always shows (the order holds within one run: the old one's late reads are dropped with it).
-      if (applies(order.current, n) || next.id !== was) setRun(next);
+      const next = await ask();
+      const current = applies(order.current, n);
+      setRun((before) => (before === null || next.id > before.id || (next.id === before.id && current) ? next : before));
     } catch (cause) {
-      setError(refusalText(cause));
+      setRefused({ runId, text: refusalText(cause) });
     } finally {
       setBusy(false);
     }
   };
 
+  const start = (note: string, profile: number | null = null) => act(() => source.start(note, profile));
+
   const revise = async (note: string) => {
-    if (run === null) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const was = run?.id;
-      const n = take(order.current);
-      const next = await reviseRun(slug, run.id, note);
-      // A new run always shows (the order holds within one run: the old one's late reads are dropped with it).
-      if (applies(order.current, n) || next.id !== was) setRun(next);
-    } catch (cause) {
-      setError(refusalText(cause));
-    } finally {
-      setBusy(false);
-    }
+    if (run !== null) await act(() => reviseRun(slug, run.id, note));
   };
 
   /**
@@ -239,35 +266,11 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
    * `now` (JSW-65): Resume now; `of` the stopped run (a held resume's `revises`: it is released, not queued twice).
    */
   const resume = async (now = false, of?: number) => {
-    if (run === null) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const was = run?.id;
-      const n = take(order.current);
-      const next = await resumeRun(slug, of ?? run.id, now);
-      // A new run always shows (the order holds within one run: the old one's late reads are dropped with it).
-      if (applies(order.current, n) || next.id !== was) setRun(next);
-    } catch (cause) {
-      setError(refusalText(cause));
-    } finally {
-      setBusy(false);
-    }
+    if (run !== null) await act(() => resumeRun(slug, of ?? run.id, now));
   };
 
   const cancel = async () => {
-    if (run === null) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const n = take(order.current);
-      const next = await cancelRun(slug, run.id);
-      if (applies(order.current, n)) setRun(next);
-    } catch (cause) {
-      setError(refusalText(cause));
-    } finally {
-      setBusy(false);
-    }
+    if (run !== null) await act(() => cancelRun(slug, run.id));
   };
 
   /** Answer one of the run's asks; a refusal is thrown for the card to show. */

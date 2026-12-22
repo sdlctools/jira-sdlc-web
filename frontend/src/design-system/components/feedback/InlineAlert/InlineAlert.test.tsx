@@ -33,6 +33,13 @@ describe("InlineAlert", () => {
     expect(screen.getByTestId("probe-detail")).toHaveTextContent("1. e4 ??");
   });
 
+  it("keeps its words a readable width: an action wraps under them", () => {
+    render(<InlineAlert severity="warning" title="Paused" action={<button type="button">Resume</button>} testId="probe">It waits.</InlineAlert>);
+    const slot = screen.getByRole("button", { name: "Resume" }).parentElement!;
+    expect(slot.parentElement).toHaveStyle({ display: "flex", flexWrap: "wrap" });
+    expect(slot.previousElementSibling).toHaveTextContent("PausedIt waits.");
+  });
+
   it("closes only when it can be", () => {
     const onClose = vi.fn();
     const { rerender } = render(<InlineAlert severity="info" testId="probe">x</InlineAlert>);
