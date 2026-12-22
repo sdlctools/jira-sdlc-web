@@ -32,11 +32,12 @@ export type InlineAlertProps = {
  * **An alert in the page's flow**: MUI's `Alert` with an optional
  * title, action, close button, and an LTR detail block — a problem and
  * what exactly went wrong, the one inline error. Its role is
- * MUI's: `alert`.
+ * MUI's: `alert`. Its words take the whole row, so a field put among them
+ * is as wide as the alert.
  */
 function InlineAlert({ severity, title, children, detail, action, onClose, variant = "standard", dense = false, testId }: InlineAlertProps) {
   return (
-    <Alert severity={severity} variant={variant} action={action} onClose={onClose} data-testid={testId} sx={dense ? { py: 0.25 } : undefined}>
+    <Alert severity={severity} variant={variant} action={action} onClose={onClose} data-testid={testId} sx={{ ...(dense && { py: 0.25 }), "& .MuiAlert-message": { flexGrow: 1 } }}>
       {title !== undefined && <AlertTitle sx={{ mb: 0.25 }}>{title}</AlertTitle>}
       {children}
       {detail !== undefined && (

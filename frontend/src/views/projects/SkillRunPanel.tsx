@@ -23,6 +23,7 @@ import FollowupChoice from "./FollowupChoice";
 import { freshNote } from "./followup";
 import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
 import { runBadge } from "./runActivityState";
+import RunStopped, { StartOverButton } from "./RunStopped";
 import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
 import { useRun, type RunSource } from "./useSetupRun";
 
@@ -41,20 +42,36 @@ export type SkillRunTexts = {
   inputRequired: boolean;
   /** How the run's input reads on it ("Note: …", "Request: …"). */
   noteShown: (note: string) => string;
-  /** The follow-up: "Ask for changes…", or the assigner's "Reply…". */
+  cancelConfirm: string;
+};
+
+/** The follow-up's words: "Ask for changes…", or the assigner's "Reply…". */
+export type SkillReviseTexts = {
   revise: string;
   reviseTitle: string;
   reviseIntro: string;
   reviseButton: string;
   changesLabel: string;
-  cancelConfirm: string;
+};
+
+/**
+ * **Continue** (backlog 935), for a skill that opts in: a run that stopped short of its end says why in one box, with
+ * its ways on in it (`RunStopped`): Continue, the same session told what changed meanwhile, and Start over. They take
+ * the place of the follow-up and of the start button, which is then the first run's alone. A run stopped on the usage
+ * limit keeps its own resume, with Start over under it.
+ */
+export type SkillGoOn = {
+  /** Why the run stopped short, in the skill's words; null when it didn't. */
+  why: (run: SetupRun) => ReactNode;
+  /** Start over's confirmation: its title, and what a second run from the top may do twice. */
+  overTitle: string;
+  overWarning: string;
 };
 
 type Props = {
   slug: string;
   initial: SetupRun | null;
   source: RunSource;
-  texts: SkillRunTexts;
   /** The skill's role: its team's profile for it applies unless staff pick another for the run (JSW-20, JSW-61). */
   role: TeamRole;
   /** A staff user is signed in: without one the actions are shown disabled, with a sign-in hint (JSW-25). */
@@ -79,16 +96,17 @@ type Props = {
   onChanged: () => void;
   headingLevel?: "h3" | "h4";
   testId: string;
-};
+} & ({ texts: SkillRunTexts & SkillReviseTexts; goOn?: undefined } | { texts: SkillRunTexts; goOn: SkillGoOn });
 
 /**
  * **One of the plugin's skills, run headless from a screen** (onboarding slices 6a, 6b): staff start it (with the
  * input `texts` asks for), follow its transcript, answer its questions and permissions as cards, stop it, or follow up
- * (a run that resumes its session: changes for the executor, a reply for the assigner). The skill does the work; when a
- * run starts and when it ends, `onChanged` refreshes the screen (the server has read back what it did by then).
+ * (a run that resumes its session: changes for the executor, a reply for the assigner; Continue, for a skill with
+ * `goOn`). The skill does the work; when a run starts and when it ends, `onChanged` refreshes the screen (the server
+ * has read back what it did by then).
  */
 export default function SkillRunPanel({
-  slug, initial, source, texts, role, staff, readOnly = false, heading = true, blocked = "", copy, startable = true, renderNote, result, onChanged, headingLevel = "h4", testId,
+  slug, initial, source, texts, goOn, role, staff, readOnly = false, heading = true, blocked = "", copy, startable = true, renderNote, result, onChanged, headingLevel = "h4", testId,
 }: Props) {
   const { t, i18n } = useTranslation();
   const follow = useRun(slug, initial, source);
@@ -119,11 +137,15 @@ export default function SkillRunPanel({
   };
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const why = blocked;
+  // It stopped short (a skill with `goOn`): why; and whether its way on is the usage limit's own resume.
+  const stopped = goOn !== undefined && run !== null && !live ? goOn.why(run) : null;
+  const canResume = run !== null && !live && run.outcome === "limit_stopped" && run.resumable === true;
   // Which actions this run offers; without staff they show disabled, the hint under them saying why.
   const offers = {
     cancel: !readOnly && live,
-    revise: !readOnly && !live && run !== null && run.revisable,
-    start: !readOnly && !live && startable,
+    revise: goOn === undefined && !readOnly && !live && run !== null && run.revisable,
+    start: !readOnly && !live && startable && (goOn === undefined || run === null),
+    goOn: !readOnly && stopped !== null,
   };
   // Resume or start fresh (JSW-38): an executor's or reviewer's finished run offers both, with what each costs.
   const followup = offers.revise && run !== null && run.followup !== undefined ? run.followup : null;
@@ -136,6 +158,7 @@ export default function SkillRunPanel({
   };
   const copied = (copy?.reason ?? "") !== "";
   const off = !staff || busy || copied;
+  const over = goOn !== undefined && run !== null ? goOn : null;  // its start dialog is Start over's
 
   return (
     <Box
@@ -155,7 +178,7 @@ export default function SkillRunPanel({
             {t("setup.runs.cancel")}
           </Button>
         )}
-        {offers.revise && (
+        {goOn === undefined && offers.revise && (
           <Button size="small" variant="outlined" startIcon={<EditNoteRoundedIcon />} onClick={() => setRevising(true)} disabled={off} data-testid={`${testId}-revise`}>
             {texts.revise}
           </Button>
@@ -182,7 +205,7 @@ export default function SkillRunPanel({
           </Box>
         )}
       </Stack>
-      {(offers.cancel || offers.revise || offers.start || (!readOnly && asks.some((a) => a.status === "pending"))) && (
+      {(offers.cancel || offers.revise || offers.start || offers.goOn || (!readOnly && asks.some((a) => a.status === "pending"))) && (
         <Box sx={{ mb: 1 }}>
           <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
           <InstanceCopyHint reason={copy?.reason ?? ""} text={copy?.text} testId={`${testId}-copy-hint`} />
@@ -215,7 +238,7 @@ export default function SkillRunPanel({
           />
           <RunLimitNotice
             run={run}
-            canResume={!readOnly && !live && run.resumable === true}
+            canResume={!readOnly && canResume}
             disabled={off}
             onResume={(now) => void resume(now).then(onChanged)}
             testId={`${testId}-limit`}
@@ -240,6 +263,22 @@ export default function SkillRunPanel({
             </Typography>
           )}
           {result?.(run)}
+          {offers.goOn && canResume && (
+            <Box><StartOverButton off={off} blocked={why} onClick={() => setAsking(true)} testId={`${testId}-start-over`} /></Box>
+          )}
+          {stopped !== null && !canResume && (
+            <RunStopped
+              key={run.id}
+              run={run}
+              why={stopped}
+              acts={offers.goOn}
+              off={off}
+              blocked={why}
+              onContinue={(message) => void revise(message).then(onChanged)}
+              onStartOver={() => setAsking(true)}
+              testId={`${testId}-stopped`}
+            />
+          )}
           {followup !== null && <FollowupChoice runId={run.id} followup={followup} testId={`${testId}-followup`} />}
           {run.pr_url !== "" && (
             <Typography variant="body2" data-testid={`${testId}-pr`}>
@@ -247,7 +286,7 @@ export default function SkillRunPanel({
               <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
             </Typography>
           )}
-          {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && (
+          {run.error !== "" && stopped === null && run.status !== "cancelled" && run.outcome !== "limit_stopped" && (
             <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${testId}-error`}>
               <span dir="auto">{run.error}</span>
             </InlineAlert>
@@ -274,12 +313,13 @@ export default function SkillRunPanel({
           setNote("");
           setProfile(null);
         }}
-        title={texts.confirmTitle}
-        submitLabel={texts.confirmButton}
+        title={over !== null ? over.overTitle : texts.confirmTitle}
+        submitLabel={over !== null ? t("setup.runs.goOn.startOver") : texts.confirmButton}
         cancelLabel={t("register.cancel")}
         submitDisabled={texts.inputRequired && note.trim() === ""}
         testId={`${testId}-confirm`}
       >
+        {over !== null && <InlineAlert severity="warning" testId={`${testId}-over-warning`}>{over.overWarning}</InlineAlert>}
         <Typography variant="body2" sx={{ mb: 2 }}>{texts.confirm}</Typography>
         <TextInputField
           label={texts.inputLabel}
@@ -295,7 +335,7 @@ export default function SkillRunPanel({
           <RunProfileField slug={slug} role={role} value={profile} onChange={setProfile} testId={`${testId}-profile-input`} />
         </Box>
       </FormDialog>
-      <FormDialog
+      {goOn === undefined && <FormDialog
         open={revising}
         onClose={() => setRevising(false)}
         onSubmit={() => {
@@ -329,7 +369,7 @@ export default function SkillRunPanel({
             </Button>
           </Box>
         )}
-      </FormDialog>
+      </FormDialog>}
       <ConfirmDialog
         open={stopping}
         onClose={() => setStopping(false)}

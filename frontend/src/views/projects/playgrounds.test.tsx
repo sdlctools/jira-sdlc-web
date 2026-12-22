@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { SetupRun } from "../../api/setup";
 import type { ChatTurn, Instance, InstanceChanges, InstanceOp, Instances, PlaygroundBrief, Project } from "../../api/types";
 import { ApiError } from "../../api/client";
+import i18n from "../../i18n";
 import { expectNoAxeViolations } from "../../test/axe";
-import { NO_MERGE } from "../../test/mergeConflicts";
 import { chatTurn, playgroundChat } from "../../test/chats";
+import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
+import { NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
 import { RUN_DEFAULTS } from "../../test/runs";
@@ -34,6 +36,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   cancelRun: vi.fn(),
   getConvertRuns: vi.fn(),
   requestConvertRun: vi.fn(),
+  reviseRun: vi.fn(),
 }));
 vi.mock("../../api/jobs", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api/jobs")>()), listJobsIn: vi.fn() }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
@@ -631,32 +634,243 @@ describe("Convert to issue (JSW-123)", () => {
     expect(within(result).getByTestId("playground-convert-result-prs")).toHaveTextContent("o/app#31");
   });
 
-  it.each([
-    [{ outcome: "not_converted" as const, marker: "NOT CONVERTED: the playground has no changes against its base" }, "Not converted: the playground is as it was.", "the playground has no changes against its base"],
-    [{ status: "failed" as const, error: "exit 3: boom" }, "The run ended without converting", "exit 3: boom"],
-    [{}, "The run ended without its marker", null],
-  ])("says why a run that didn't convert left the playground as it was (%#)", async (over, says, detail) => {
-    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun(over), history: [] });
+  const ENDED = { outcome: "not_converted" as const, marker: "NOT CONVERTED: CTA-9 created, nothing renamed: the SSH key is locked" };
+  /** The page's Convert tab on `latest`, once it says why it stopped. */
+  const openStopped = async (latest: SetupRun) => {
+    vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest, history: [] });
     renderApp("/projects/cta/playgrounds/5?tab=convert");
-    const result = await screen.findByTestId("playground-convert-result");
-    expect(result).toHaveTextContent(says);
-    // An end with no marker may come after the issue was made: Reply carries the same conversion on (a new Convert
-    // would make a second issue); NOT CONVERTED made none.
-    const again = within(result).queryByTestId("playground-convert-result-again");
-    if ("outcome" in over) expect(again).not.toBeInTheDocument();
-    else expect(again).toHaveTextContent("Reply to carry on this conversion: a new Convert would create a second Jira issue.");
-    if (detail === null) expect(within(result).queryByTestId("playground-convert-result-detail")).not.toBeInTheDocument();
-    else expect(within(result).getByTestId("playground-convert-result-detail")).toHaveTextContent(detail);
+    return screen.findByTestId("playground-convert-stopped");
+  };
+  /** What a conversion queued from here (or a Continue) answers, and what is read from then on. */
+  const queues = (mock: "requestConvertRun" | "reviseRun", run: SetupRun) =>
+    vi.mocked(setupApi[mock]).mockImplementation(async () => {
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: run, history: [] });
+      return run;
+    });
+  const live = (over: Partial<SetupRun> = {}) => convertRun({ status: "running", finished: null, exit_code: null, revisable: false, ...over });
+
+  it.each([
+    [ENDED, "Not converted: this is still a playground.", "CTA-9 created, nothing renamed: the SSH key is locked"],
+    [{ status: "failed" as const, error: "exit 3: boom" }, "The run ended without converting", "exit 3: boom"],
+    [{}, "The run ended without saying whether it converted", null],
+  ])("says why a run didn't convert, with Continue the main way on (%#)", async (over, says, detail) => {
+    const box = await openStopped(convertRun(over));
+    expect(box).toHaveTextContent(says);
+    if (detail === null) expect(within(box).queryByTestId("playground-convert-why-detail")).not.toBeInTheDocument();
+    else expect(within(box).getByTestId("playground-convert-why-detail")).toHaveTextContent(detail);
+    expect(within(box).getByRole("textbox", { name: "What did you change?" })).toHaveAttribute("placeholder", "For example: I fixed the GitHub login");
+    // The two ways on are the only ones, and the error is said once.
+    const panel = screen.getByTestId("playground-convert");
+    expect(within(panel).getAllByRole("button").map((b) => b.textContent)).toEqual(["Continue", "Start over"]);
+    expect(screen.queryByTestId("playground-convert-error")).not.toBeInTheDocument();
+    await expectNoAxeViolations(panel);
   });
 
-  it("says to look in Jira before converting again when a stopped run offers no Reply", async () => {
+  it.each([
+    ["", "Fixed, go on"],
+    ["I fixed the GitHub login", "I fixed the GitHub login"],
+  ])("continues the same conversion: written %j, claude reads %j", async (written, sent) => {
+    queues("reviseRun", live({ id: 41, revises: 40, note: sent }));
+    const box = await openStopped(convertRun(ENDED));
+    const user = userEvent.setup();
+    if (written !== "") await user.type(within(box).getByRole("textbox", { name: "What did you change?" }), written);
+    await user.click(within(box).getByRole("button", { name: "Continue" }));
+    expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, sent);
+    expect(setupApi.requestConvertRun).not.toHaveBeenCalled();
+    // The run that goes on takes its place: Stop is the only action.
+    expect(await screen.findByRole("button", { name: "Stop the run" })).toBeEnabled();
+    expect(screen.queryByTestId("playground-convert-stopped")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Convert to issue" })).not.toBeInTheDocument();
+  });
+
+  it("keeps what was written when Continue is refused, and says why", async () => {
+    vi.mocked(setupApi.reviseRun).mockRejectedValue(new ApiError(400, "busy", { error: "a playground chat run is running for this worktree (run 60)" }));
+    const box = await openStopped(convertRun(ENDED));
+    const user = userEvent.setup();
+    const field = within(box).getByRole("textbox", { name: "What did you change?" });
+    await user.type(field, "Fixed{Control>}{Enter}{/Control}");
+    expect(await screen.findByTestId("playground-convert-refused")).toHaveTextContent("run 60");
+    expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, "Fixed");
+    expect(field).toHaveValue("Fixed");
+  });
+
+  it("starts over only behind a confirmation that warns of a second Jira issue", async () => {
+    queues("requestConvertRun", live({ id: 41 }));
+    const box = await openStopped(convertRun(ENDED));
+    const user = userEvent.setup();
+    await user.click(within(box).getByRole("button", { name: "Start over" }));
+    const dialog = await screen.findByRole("dialog", { name: "Start the conversion over?" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("this creates a second one: look in Jira first");
+    expect(setupApi.requestConvertRun).not.toHaveBeenCalled();
+    await expectNoAxeViolations(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Start over" }));
+    expect(setupApi.requestConvertRun).toHaveBeenCalledWith("cta", 5, "", null);
+    expect(setupApi.reviseRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ status: "cancelled" as const, error: "cancelled by s" }, "A run that was stopped by hand can't be continued."],
+    [{ status: "failed" as const, session_id: "", error: "no claude on this station" }, "It ended before Claude's session began"],
+  ])("offers only Start over, and says why, when the run can't be continued (%#)", async (over, says) => {
+    const box = await openStopped(convertRun({ revisable: false, ...over }));
+    expect(within(box).getByTestId("playground-convert-stopped-cant")).toHaveTextContent(says);
+    expect(within(screen.getByTestId("playground-convert")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Start over"]);
+    expect(within(box).queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("leaves a run stopped on the usage limit its own resume, with Start over beside it", async () => {
     vi.mocked(setupApi.getConvertRuns).mockResolvedValue({
-      latest: convertRun({ status: "cancelled", revisable: false, error: "cancelled by s" }), history: [],
+      latest: convertRun({ status: "failed", outcome: "limit_stopped", resumable: true, limit: { window: "five_hour", resets_at: new Date(Date.now() + 3600_000).toISOString() } }), history: [],
     });
     renderApp("/projects/cta/playgrounds/5?tab=convert");
-    const result = await screen.findByTestId("playground-convert-result");
-    expect(within(result).getByTestId("playground-convert-result-again"))
-      .toHaveTextContent("look in Jira before converting again: a new Convert would create a second Jira issue.");
+    const panel = await screen.findByTestId("playground-convert");
+    await within(panel).findByTestId("playground-convert-limit-resume");
+    expect(within(panel).getAllByRole("button").map((b) => b.textContent)).toEqual(["Resume after the reset", "Resume now", "Start over"]);
+    expect(screen.queryByTestId("playground-convert-stopped")).not.toBeInTheDocument();
+  });
+
+  it("shows Continue and Start over off, with the hint, signed out", async () => {
+    signIn(false);
+    const box = await openStopped(convertRun(ENDED));
+    expect(within(box).getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(within(box).getByRole("button", { name: "Start over" })).toBeDisabled();
+    expect(within(box).getByRole("textbox")).toBeDisabled();
+    expect(screen.getByTestId("playground-convert-sign-in-hint")).toBeInTheDocument();
+  });
+
+  it("shows them off on an instance's copy, which converts nothing", async () => {
+    vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: true, username: "s", is_staff: true, instance: "10", station: "pc1", main_url: "" });
+    const box = await openStopped(convertRun(ENDED));
+    await waitFor(() => expect(within(box).getByRole("button", { name: "Continue" })).toBeDisabled());
+    expect(within(box).getByRole("button", { name: "Start over" })).toBeDisabled();
+    expect(screen.getByTestId("playground-convert-copy-hint")).toBeInTheDocument();
+  });
+
+  it("holds Continue while an op of the playground runs", async () => {
+    vi.mocked(workspace.getInstance).mockResolvedValue(playground({ last_op: op({ action: "stop", status: "running", finished: null }) }));
+    const box = await openStopped(convertRun(ENDED));
+    expect(within(box).getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(within(box).getByRole("button", { name: "Continue" }).parentElement).toHaveAttribute("title", expect.stringContaining("under way"));
+  });
+
+  it("speaks Hebrew, and still sends claude the same words", async () => {
+    await i18n.changeLanguage("he");
+    queues("reviseRun", live({ id: 41, revises: 40, note: "Fixed, go on" }));
+    const box = await openStopped(convertRun(ENDED));
+    expect(document.documentElement).toHaveAttribute("dir", "rtl");
+    expect(within(box).getByRole("textbox", { name: "מה שיניתם?" })).toHaveAttribute("dir", "auto");
+    await userEvent.setup().click(within(box).getByRole("button", { name: "המשך" }));
+    expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, "Fixed, go on");
+  });
+
+  describe("the newest conversion, whoever started it (backlog 783)", () => {
+    const tab = (name: string) => screen.getByRole("tab", { name });
+    const buttons = () => within(screen.getByTestId("playground-convert")).getAllByRole("button").map((b) => b.textContent);
+
+    it("still shows the conversion running after another tab and back", async () => {
+      queues("requestConvertRun", live());
+      const user = userEvent.setup();
+      renderApp("/projects/cta/playgrounds/5?tab=convert");
+      await user.click(await screen.findByRole("button", { name: "Convert to issue" }));
+      await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Convert" }));
+      await screen.findByRole("button", { name: "Stop the run" });
+      await user.click(tab("Stack"));
+      expect(screen.queryByTestId("playground-convert")).not.toBeInTheDocument();
+      await user.click(tab("Convert"));
+      expect(buttons()).toEqual(["Stop the run"]);
+    });
+
+    it("shows a newer one queued elsewhere, on the open tab and on coming back to it", async () => {
+      installEventSource();
+      await openStopped(convertRun(ENDED));
+      const stream = await openEventStream();
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: live({ id: 41 }), history: [] });
+      stream.send(appEvent({ id: 900, type: "run.queued", subject_type: "Run", subject_id: 41, project_slug: "cta", payload: { kind: "convert" } }));
+      await screen.findByRole("button", { name: "Stop the run" });
+      expect(buttons()).toEqual(["Stop the run"]);
+      const user = userEvent.setup();
+      await user.click(tab("Stack"));
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: live({ id: 42 }), history: [] });
+      vi.mocked(setupApi.getRunStream).mockClear();
+      stream.send(appEvent({ id: 901, type: "run.queued", subject_type: "Run", subject_id: 42, project_slug: "cta", payload: { kind: "convert" } }));
+      await user.click(tab("Convert"));
+      await waitFor(() => expect(setupApi.getRunStream).toHaveBeenCalledWith("cta", 42, 0));
+      expect(buttons()).toEqual(["Stop the run"]);
+    });
+
+    it("finds a newer one without the event stream too, when a start is refused for it", async () => {
+      const box = await openStopped(convertRun(ENDED));
+      vi.mocked(setupApi.reviseRun).mockImplementation(async () => {
+        vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: live({ id: 41 }), history: [] });
+        throw new ApiError(400, "busy", { error: "a Convert to issue run is running for this worktree (run 41)" });
+      });
+      await userEvent.setup().click(within(box).getByRole("button", { name: "Continue" }));
+      await screen.findByRole("button", { name: "Stop the run" });
+      expect(screen.queryByTestId("playground-convert-refused")).not.toBeInTheDocument(); // it was about the older run
+    });
+
+    it("drops a late answer about an older run", async () => {
+      let answer: (run: SetupRun) => void = () => undefined;
+      vi.mocked(setupApi.cancelRun).mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+      installEventSource();
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: live(), history: [] });
+      renderApp("/projects/cta/playgrounds/5?tab=convert");
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Stop the run" }));
+      await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop the run" }));
+      const stream = await openEventStream();
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: live({ id: 41, note: "mode=playground-to-issue\nthe newer" }), history: [] });
+      stream.send(appEvent({ id: 900, type: "run.queued", subject_type: "Run", subject_id: 41, project_slug: "cta", payload: { kind: "convert" } }));
+      await screen.findByText("Asked: the newer");
+      await act(async () => answer(convertRun({ status: "cancelled", revisable: false, error: "cancelled by s" })));
+      expect(screen.getByText("Asked: the newer")).toBeInTheDocument();
+      await waitFor(() => expect(buttons()).toEqual(["Stop the run"]));  // once the dialog has closed
+    });
+
+    it("drops a slow read of the conversions answered after a newer one", async () => {
+      installEventSource();
+      let slow: (data: { latest: SetupRun | null; history: SetupRun[] }) => void = () => undefined;
+      vi.mocked(setupApi.getConvertRuns).mockImplementationOnce(() => new Promise((resolve) => { slow = resolve; }))
+        .mockResolvedValue({ latest: live({ id: 41 }), history: [] });
+      renderApp("/projects/cta/playgrounds/5?tab=convert");
+      await screen.findByTestId("playground-side-convert-loading");
+      const stream = await openEventStream();
+      stream.send(appEvent({ id: 900, type: "run.queued", subject_type: "Run", subject_id: 41, project_slug: "cta", payload: { kind: "convert" } }));
+      await screen.findByRole("button", { name: "Stop the run" });
+      await act(async () => slow({ latest: null, history: [] }));
+      expect(buttons()).toEqual(["Stop the run"]);
+    });
+
+    it("opens on Convert while a conversion runs, and leaves the reader there when it ends", async () => {
+      installEventSource();
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: live(), history: [] });
+      renderApp("/projects/cta/playgrounds/5");
+      await screen.findByRole("button", { name: "Stop the run" });
+      const stream = await openEventStream();
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun(ENDED), history: [] });
+      stream.send(appEvent({ id: 900, type: "run.finished", subject_type: "Run", subject_id: 40, project_slug: "cta", payload: {} }));
+      expect(await screen.findByTestId("playground-convert-stopped")).toBeInTheDocument();
+      expect(tab("Convert")).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("opens the issue when the conversion ends converted while another tab is open, without the event stream too", async () => {
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: live(), history: [] });
+      const { router } = renderApp("/projects/cta/playgrounds/5?tab=stack");
+      await screen.findByRole("tab", { name: "Stack", selected: true });
+      await waitFor(() => expect(setupApi.getConvertRuns).toHaveBeenCalled());
+      vi.mocked(workspace.getInstance).mockResolvedValue(playground({ issue_key: "CTA-9", branch: "feature/CTA-9-tab-layout", kind: "issue", playground: null }));
+      vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: convertRun({ outcome: "converted", issue_key: "CTA-9" }), history: [] });
+      await waitFor(() => expect(router.state.location.pathname).toBe("/issues/CTA-9"));
+    });
+
+    it("never says \"not converted yet\" when the conversions couldn't be read", async () => {
+      vi.mocked(setupApi.getConvertRuns).mockRejectedValueOnce(new ApiError(500, "boom"));
+      renderApp("/projects/cta/playgrounds/5?tab=convert");
+      const error = await screen.findByTestId("playground-side-convert-error");
+      expect(screen.queryByRole("button", { name: "Convert to issue" })).not.toBeInTheDocument();
+      await userEvent.setup().click(within(error).getByRole("button", { name: "Read again" }));
+      expect(await screen.findByTestId("playground-convert")).toHaveTextContent("Not converted yet.");
+    });
   });
 
   it("holds Convert while an op of the playground runs", async () => {
