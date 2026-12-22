@@ -33,6 +33,9 @@ export default defineConfig({
     // Framed by itself and by the playground chat's extension (extension/), by no other page: another app on 127.0.0.1
     // is the same site to the browser, so in its frame a click would be the signed-in user's.
     headers: { 'Content-Security-Policy': `frame-ancestors 'self' ${EXTENSION_ORIGIN}` },
+    // Nor read by one: Vite's default lets every page on this machine read what we answer, the API's answers through the
+    // proxy too. The app calls its API on its own origin, and the extension reads by its host permissions.
+    cors: false,
     proxy: { '/api': toApi, '/admin': toApi, '/static': toApi },
   },
   /*

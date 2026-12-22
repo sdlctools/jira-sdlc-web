@@ -28,8 +28,8 @@ def session_payload(request):
         # This app as instance N (null for the main app), the station it runs on and the main app's UI (JSW-126).
         **instance_payload(),
         # For a page whose browser keeps its cookies from it: ours in the Chrome extension's side panel (backlog 918), where
-        # the session cookie goes with a request but document.cookie is empty. Only our own origin can read it: another's
-        # request that carries the cookie gets no Access-Control-Allow-Credentials.
+        # the session cookie goes with a request but document.cookie is empty. Only our own origin can read it: no answer
+        # of ours, nor of the frontend's server in front of us (vite.config.ts, cors), has an Access-Control-Allow-* header.
         "csrf_token": get_token(request),
     }
 
