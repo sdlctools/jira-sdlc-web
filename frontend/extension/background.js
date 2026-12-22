@@ -94,11 +94,12 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 });
 
 // A choice in a tab's page, for as long as the panel that asked for it is there: closed in the middle, it is cancelled.
+// The panel's other messages ("still") only keep this worker running until then.
 chrome.runtime.onConnect.addListener((port) => {
   const [what, tabId] = port.name.split(":");
   if (what !== "choice" || port.sender?.id !== chrome.runtime.id) return;
   let over = false;
-  port.onMessage.addListener(() => { over = true; });
+  port.onMessage.addListener((message) => { if (message === "over") over = true; });
   port.onDisconnect.addListener(() => { if (!over) void run(Number(tabId), cancelChoice); });
 });
 

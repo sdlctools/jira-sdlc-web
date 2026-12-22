@@ -10,6 +10,7 @@ import { cancelChoice, chooseArea, componentNames, hideButton, pickElement } fro
 import { currentStrings } from "./strings.js";
 
 const READY_MS = 15000;
+const STILL_MS = 20000;  // under the 30 s without a message after which Chrome stops an idle service worker
 const tabId = Number(new URLSearchParams(location.search).get("tab"));
 const key = `tab:${tabId}`;
 const byId = (id) => document.getElementById(id);
@@ -71,19 +72,41 @@ const run = async (func, args = [], world = "ISOLATED") => {
 };
 
 /**
- * One choice in the page, said to the chat while it lasts. The service worker holds the other end of a port meanwhile:
- * a panel closed in the middle can't give the page back itself.
+ * Tells the service worker that a choice is under way, by a port it holds the other end of: a panel closed in the middle
+ * can't give the page back itself. An open port alone doesn't keep the worker running, a message on it does; one that was
+ * stopped anyway (a hidden panel's timers run late) is connected to again. Returns what ends it, which never throws.
  */
+function holdChoice() {
+  const connect = () => chrome.runtime.connect({ name: `choice:${tabId}` });
+  let port = connect();
+  const timer = setInterval(() => {
+    try {
+      port.postMessage("still");
+    } catch {
+      port = connect();
+    }
+  }, STILL_MS);
+  return () => {
+    clearInterval(timer);
+    try {
+      port.postMessage("over");
+      port.disconnect();
+    } catch {
+      // The worker was stopped, and its end of the port with it: nothing is left to tell.
+    }
+  };
+}
+
+/** One choice in the page, said to the chat while it lasts. */
 async function choose(mode, work) {
   tell({ type: "jsw:mode", mode });
-  const port = chrome.runtime.connect({ name: `choice:${tabId}` });
+  const letGo = holdChoice();
   try {
     await work();
   } catch {
     tell({ type: "jsw:problem", why: "page" });
   } finally {
-    port.postMessage("over");
-    port.disconnect();
+    letGo();
     tell({ type: "jsw:mode", mode: null });
   }
 }
