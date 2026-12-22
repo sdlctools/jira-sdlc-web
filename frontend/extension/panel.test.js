@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { cancelChoice, componentNames, pickElement } from "./inpage.js";
+import { act, renderHook } from "@testing-library/react";
+
+import { EXTENSION_ORIGIN } from "../src/lib/extension.ts";
+import { usePageTools } from "../src/views/projects/usePageTools.ts";
+import { cancelChoice, chooseArea, componentNames, hideButton, pickElement, pressKey } from "./inpage.js";
 
 /*
   The panel and the service worker as Chrome loads them, each a fresh module on a stand-in for `chrome`. A port has
@@ -57,17 +61,18 @@ beforeEach(() => {
       },
     },
     scripting: {
-      executeScript: async ({ func }) => {
+      executeScript: async ({ func, args }) => {
         ran.push(func.name);
-        return [{ result: await scripts.get(func.name)?.() }];
+        return [{ result: await scripts.get(func.name)?.(...args) }];
       },
     },
     storage: {
       local: { get: async () => ({ language: "en" }), set: async () => {}, onChanged: event() },
       session: { get: async () => ({ [`tab:${TAB}`]: record }), onChanged: event() },
     },
-    tabs: { get: async () => ({ id: TAB, url: "http://127.0.0.1:20014/" }), onUpdated: event(), onActivated: event(), onRemoved: event() },
+    tabs: { get: async () => ({ id: TAB, url: "http://127.0.0.1:20014/", active: true }), captureVisibleTab: vi.fn(), onUpdated: event(), onActivated: event(), onRemoved: event() },
     action: { onClicked: event(), disable: async () => {} },
+    commands: { getAll: async () => [{ name: "_execute_action", shortcut: "Alt+Shift+J" }] },
   });
   vi.stubGlobal("fetch", async () => ({ ok: true }));
   vi.resetModules();
@@ -95,7 +100,7 @@ async function openPanel() {
   // Heard directly, not through `window`: the panel of an earlier test still listens there.
   const say = (type, over = {}) => hear({ source: chat, origin: new URL(APP).origin, data: { type }, ...over });
   say("jsw:ready");
-  return { told, say };
+  return { told, say, chat, hear };
 }
 
 /** A pick the test ends when it likes. */
@@ -147,6 +152,86 @@ describe("a choice in the page, from the panel", () => {
     expect(told).toEqual([]);
     say("jsw:pick");
     expect(ports).toHaveLength(1);
+  });
+});
+
+describe("a second choice, begun during the first", () => {
+  it("ends the first before the capture, and is the one whose end the chat hears", async () => {
+    const { told, say } = await openPanel();
+    const pick = slowPick();
+    let endArea;
+    scripts.set(chooseArea.name, () => new Promise((resolve) => { endArea = resolve; }));
+    const { captureVisibleTab } = chrome.tabs;
+    captureVisibleTab.mockRejectedValueOnce(new Error("activeTab")).mockImplementationOnce(async () => { ran.push("capture"); return "data:,"; });
+    say("jsw:take-picture");
+    await vi.waitFor(() => expect(modes(told)).toEqual(["picture", null]));
+    expect(told).toContainEqual({ type: "jsw:problem", why: "leave", shortcut: "Alt+Shift+J" });
+
+    say("jsw:pick");
+    await pick.started();
+    scripts.set(cancelChoice.name, () => pick.finish(null));
+    ran = [];
+    chrome.action.onClicked.fire({ id: TAB });
+    await vi.waitFor(() => expect(endArea).toBeDefined());
+    expect(ran).toEqual([cancelChoice.name, hideButton.name, "capture", hideButton.name, chooseArea.name]);
+    expect(modes(told)).toEqual(["picture", null, "pick", "picture"]);
+    endArea(null);
+    await vi.waitFor(() => expect(modes(told)).toEqual(["picture", null, "pick", "picture", null]));
+  });
+});
+
+/*
+  The whole way of a key: the app's hook in the frame, the panel, and `inpage.js`'s own functions in the page. One jsdom
+  window plays all three, so the page's listener hears the key too; but it isn't a person's there (`isTrusted`), and is
+  ignored: what ends the choice came through the panel.
+*/
+describe("a key pressed in the chat, for the choice in the page", () => {
+  const press = (key, target = document.body) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+  const overlay = () => document.querySelector("html > div[style*='crosshair']");
+
+  async function openAll() {
+    globalThis.CSS ??= {};
+    CSS.escape ??= (text) => text;
+    for (const func of [pickElement, chooseArea, cancelChoice, pressKey]) scripts.set(func.name, func);
+    scripts.set(componentNames.name, () => []);
+    const { chat, hear } = await openPanel();
+    const parent = { postMessage: (data) => hear({ source: chat, origin: new URL(APP).origin, data }) };
+    vi.spyOn(window, "parent", "get").mockReturnValue(parent);
+    chat.postMessage.mockImplementation((data) => act(() => { window.dispatchEvent(new MessageEvent("message", { data, origin: EXTENSION_ORIGIN, source: parent })); }));
+    const { result } = renderHook(() => usePageTools());
+    await vi.waitFor(() => expect(result.current).not.toBeNull());
+    return result;
+  }
+
+  it("moves to an element and picks it", async () => {
+    const tools = await openAll();
+    act(() => tools.current.pick());
+    await vi.waitFor(() => expect(overlay()).not.toBeNull());
+    await press("ArrowDown");
+    await press("Enter");
+    await vi.waitFor(() => expect(tools.current.element).toMatchObject({ selector: "#notice", tag: "main" }));
+    await vi.waitFor(() => expect(tools.current.choosing).toBeNull());
+    expect(overlay()).toBeNull();
+  });
+
+  it("takes the whole view", async () => {
+    chrome.tabs.captureVisibleTab.mockResolvedValue("data:,");
+    const drawImage = vi.fn();
+    vi.stubGlobal("createImageBitmap", async () => ({ width: window.innerWidth, height: window.innerHeight, close: () => {} }));
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() { return { drawImage }; }
+      async convertToBlob() { return new Blob(["png"], { type: "image/png" }); }
+    });
+    vi.stubGlobal("fetch", async () => ({ ok: true, blob: async () => new Blob() }));
+    const tools = await openAll();
+    const taken = vi.fn();
+    tools.current.onPicture(taken);
+    act(() => tools.current.takePicture());
+    await vi.waitFor(() => expect(overlay()).not.toBeNull());
+    await press("Enter");
+    await vi.waitFor(() => expect(taken).toHaveBeenCalledOnce());
+    expect(drawImage.mock.calls[0].slice(1, 5)).toEqual([0, 0, window.innerWidth, window.innerHeight]);
+    await vi.waitFor(() => expect(tools.current.choosing).toBeNull());
   });
 });
 

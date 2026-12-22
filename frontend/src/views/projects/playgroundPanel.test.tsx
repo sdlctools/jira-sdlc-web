@@ -179,6 +179,31 @@ describe("a playground's chat alone (backlog 918)", () => {
     expect(screen.getByTestId("playground-panel-chat-page-actions-problem")).toHaveTextContent("press Alt+Shift+J");
   });
 
+  it("sends the choice's keys on to the page, but for those pressed where they mean something", async () => {
+    const { parent, say } = inPanel();
+    await open();
+    const keys = () => parent.postMessage.mock.calls.map(([message]) => message).filter(({ type }) => type === "jsw:key").map(({ key }) => key);
+    await userEvent.keyboard("{Enter}{ArrowDown}");
+    expect(keys()).toEqual([]);
+    say({ type: "jsw:mode", mode: "pick" });
+    await userEvent.keyboard("{ArrowDown}{ArrowLeft}x{Shift>}{ArrowUp}{/Shift}{Enter}");
+    expect(keys()).toEqual(["ArrowDown", "ArrowLeft", "Enter"]);
+    act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true })); });
+    expect(keys()).toHaveLength(3);
+    const message = screen.getByRole("textbox", { name: "Message" });
+    await userEvent.type(message, "a{Enter}b{ArrowUp}{ArrowDown}");
+    expect(message).toHaveValue("a\nb");
+    expect(keys()).toHaveLength(3);
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(keys()).toHaveLength(3);
+    expect(parent.postMessage).toHaveBeenLastCalledWith({ type: "jsw:cancel" }, EXTENSION_ORIGIN);
+    say({ type: "jsw:mode", mode: null });
+    act(() => (document.activeElement as HTMLElement).blur());
+    await userEvent.keyboard("{Enter}");
+    expect(keys()).toHaveLength(3);
+  });
+
   it("hears the extension alone", async () => {
     const { say } = inPanel();
     await open();

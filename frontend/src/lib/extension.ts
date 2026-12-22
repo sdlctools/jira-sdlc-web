@@ -23,8 +23,11 @@ export type ExtensionMessage =
   | { type: "jsw:picture"; picture: Blob }
   | { type: "jsw:problem"; why: "leave" | "page"; shortcut: string };
 
-/** To the extension. */
-export type PanelMessage = { type: "jsw:ready"; language: string } | { type: "jsw:pick" | "jsw:take-picture" | "jsw:cancel" };
+/** To the extension. `key`: one pressed in the panel, for the choice in the page. */
+export type PanelMessage =
+  | { type: "jsw:ready"; language: string }
+  | { type: "jsw:pick" | "jsw:take-picture" | "jsw:cancel" }
+  | { type: "jsw:key"; key: string };
 
 export const ADDRESS_MAX = 1000;
 const WORDS_MAX = 400;

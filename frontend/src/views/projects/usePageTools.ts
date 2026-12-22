@@ -23,6 +23,16 @@ export type PageTools = {
   sent: () => void;
 };
 
+const CHOICE_KEYS = ["Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+
+/** Whether a key means something where it was pressed: typing, a list's choice, or Enter on a button or a link. */
+const isTheirs = (event: KeyboardEvent): boolean => {
+  if (event.defaultPrevented) return true;
+  if (!(event.target instanceof Element)) return false;
+  if (event.target.closest("input, textarea, select, [contenteditable], [role=combobox], [role=listbox], [role=menu]") !== null) return true;
+  return event.key === "Enter" && event.target.closest("button:enabled, a[href], summary, [role=button]:not([aria-disabled=true])") !== null;
+};
+
 const say = (message: PanelMessage) => window.parent.postMessage(message, EXTENSION_ORIGIN);
 
 /**
@@ -65,10 +75,16 @@ export function usePageTools(): PageTools | null {
     return () => window.removeEventListener("message", hear);
   }, [i18n.language, takers]);
 
-  // Esc in the panel ends a choice in the page: the focus is still here, where its button was pressed.
+  // A choice's keys go on to the page: the focus is still here, where its button was pressed. Esc from anywhere; the
+  // others not from where they are someone's own (the Message field's), nor an Enter still held down from that button.
   useEffect(() => {
     if (choosing === null) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") say({ type: "jsw:cancel" }); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") say({ type: "jsw:cancel" });
+      if (!CHOICE_KEYS.includes(event.key) || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || isTheirs(event)) return;
+      event.preventDefault();
+      if (event.key !== "Enter" || !event.repeat) say({ type: "jsw:key", key: event.key });
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [choosing]);

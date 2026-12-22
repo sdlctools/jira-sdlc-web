@@ -75,6 +75,11 @@ export function cancelChoice() {
   globalThis.jswCancelChoice?.();
 }
 
+/** A key pressed in the panel, for the choice under way in this page: the focus stays there, so the page gets no keys. */
+export function pressKey(key) {
+  globalThis.jswPressKey?.(key);
+}
+
 /**
  * Lets the person choose an element: the one under the pointer is outlined, a click picks it (the page never gets the
  * click), the arrow keys move to its parent, first child and neighbours, Enter picks, Esc cancels. Resolves to what
@@ -195,6 +200,7 @@ export function pickElement(words) {
       window.removeEventListener("keydown", onKey, true);
       host.remove();
       delete globalThis.jswCancelChoice;
+      delete globalThis.jswPressKey;
       resolve(picked);
     };
     const onMouse = (event) => {
@@ -213,8 +219,8 @@ export function pickElement(words) {
         finish(element === null ? null : describe(element));
       }
     };
-    const onKey = (event) => {
-      if (!event.isTrusted) return;
+    /** Does what a key means here; false for one that means nothing. */
+    const press = (key) => {
       const from = current ?? document.body;
       const to = {
         ArrowUp: from.parentElement,
@@ -222,16 +228,21 @@ export function pickElement(words) {
         ArrowLeft: from.previousElementSibling,
         ArrowRight: from.nextElementSibling,
       };
-      if (!(event.key in to) && event.key !== "Enter" && event.key !== "Escape") return;
+      if (key === "Escape") finish(null);
+      else if (key === "Enter") finish(current === null ? null : describe(current));
+      else if (!Object.hasOwn(to, key)) return false;
+      else if (to[key] !== host) show(to[key]);
+      return true;
+    };
+    const onKey = (event) => {
+      if (!event.isTrusted || !press(event.key)) return;
       event.stopImmediatePropagation();
       event.preventDefault();
-      if (event.key === "Escape") finish(null);
-      else if (event.key === "Enter") finish(current === null ? null : describe(current));
-      else if (to[event.key] !== host) show(to[event.key]);
     };
     for (const type of MOUSE) window.addEventListener(type, onMouse, { capture: true, passive: false });
     window.addEventListener("keydown", onKey, true);
     globalThis.jswCancelChoice = () => finish(null);
+    globalThis.jswPressKey = press;
   });
 }
 
@@ -269,7 +280,12 @@ export function chooseArea(words) {
       for (const type of TYPES) window.removeEventListener(type, onEvent, true);
       host.remove();
       delete globalThis.jswCancelChoice;
+      delete globalThis.jswPressKey;
       resolve(chosen);
+    };
+    const press = (key) => {
+      if (key === "Escape") finish(null);
+      if (key === "Enter") finish({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight, ...view() });
     };
     let chosen = null;
     const onEvent = (event) => {
@@ -277,8 +293,7 @@ export function chooseArea(words) {
       event.stopImmediatePropagation();
       event.preventDefault();
       if (event.type === "keydown") {
-        if (event.key === "Escape") finish(null);
-        if (event.key === "Enter") finish({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight, ...view() });
+        press(event.key);
       } else if (event.type === "pointerdown" && event.button === 0) {
         start = { x: event.clientX, y: event.clientY };
         // Kept through a drag that leaves the window.
@@ -299,6 +314,7 @@ export function chooseArea(words) {
     };
     for (const type of TYPES) window.addEventListener(type, onEvent, { capture: true, passive: false });
     globalThis.jswCancelChoice = () => finish(null);
+    globalThis.jswPressKey = press;
   });
 }
 

@@ -6,7 +6,7 @@
  * The app's side, and the messages' shapes, are `src/lib/extension.ts`.
  */
 import { cropBox } from "./crop.js";
-import { cancelChoice, chooseArea, componentNames, hideButton, pickElement } from "./inpage.js";
+import { cancelChoice, chooseArea, componentNames, hideButton, pickElement, pressKey } from "./inpage.js";
 import { currentStrings } from "./strings.js";
 
 const READY_MS = 15000;
@@ -16,6 +16,7 @@ const key = `tab:${tabId}`;
 const byId = (id) => document.getElementById(id);
 
 let shown = null;  // {app, playground, frame, ready}: the chat in the panel now
+let latest = 0;  // the last choice begun, by number
 let wantsPicture = false;  // refused for want of the person's leave: taken as soon as they click the icon
 
 function notice(text, retry = false) {
@@ -97,17 +98,23 @@ function holdChoice() {
   };
 }
 
-/** One choice in the page, said to the chat while it lasts. */
+/**
+ * One choice in the page, said to the chat while it lasts. It ends one still under way there (a refused picture goes on
+ * during a pick), before anything is captured; that one's end is not said, as the chat is on this one by then.
+ */
 async function choose(mode, work) {
+  latest += 1;
+  const mine = latest;
   tell({ type: "jsw:mode", mode });
   const letGo = holdChoice();
   try {
+    await run(cancelChoice);
     await work();
   } catch {
     tell({ type: "jsw:problem", why: "page" });
   } finally {
     letGo();
-    tell({ type: "jsw:mode", mode: null });
+    if (mine === latest) tell({ type: "jsw:mode", mode: null });
   }
 }
 
@@ -161,6 +168,7 @@ window.addEventListener("message", (event) => {
   if (type === "jsw:pick") void pick();
   if (type === "jsw:take-picture") void takePicture();
   if (type === "jsw:cancel") void run(cancelChoice).catch(() => {});
+  if (type === "jsw:key") void run(pressKey, [String(event.data.key)]).catch(() => {});
 });
 
 chrome.tabs.onUpdated.addListener((id, change) => {

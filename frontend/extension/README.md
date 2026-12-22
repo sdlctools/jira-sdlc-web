@@ -21,7 +21,8 @@ and sign-in as on the playground's page, and nothing of it is written, or kept, 
   (or Alt+Shift+J) opens the panel too, and brings the button back.
 - **The page's address** goes with each message, shown above it; × leaves it out of this one.
 - **Pick element**: click the thing you mean; the page doesn't get the click. The arrow keys move to its parent, first
-  child or neighbours, Enter picks, Esc cancels. It becomes a tile beside the pictures. The message says how to find it: a selector, its role and text, its
+  child or neighbours, Enter picks, Esc cancels, from the panel as from the page (in the Message field Enter and the
+  arrows stay the field's; Esc cancels from there too). It becomes a tile beside the pictures. The message says how to find it: a selector, its role and text, its
   size, its lasting classes, and in a React dev build the components and files that draw it.
 - **Screenshot**: drag over the area (Enter: the whole view; Esc cancels). The crop becomes one of the message's
   pictures. Chrome gives a picture of a tab only after a click on the extension's **toolbar icon** (or its shortcut)
