@@ -371,6 +371,10 @@ def test_a_station_says_its_commits_its_dagster_and_its_last_update(settings, tm
     record.write_text("at=2026-12-23T07:00:00Z\nok=0\nkind=local\nreason=jira-sdlc-web: a=b is changed\nby=autostart\n")
     assert this_station.last_update() == {"at": "2026-12-23T07:00:00Z", "ok": False, "kind": "local",
                                           "reason": "jira-sdlc-web: a=b is changed", "by": "autostart"}
+    # A character cut in two (a record from before whole ones were kept) costs that character, not the record.
+    record.write_bytes(b"at=2026-12-23T07:00:00Z\nok=0\nkind=failed\nreason=Migrate failed: \xe2\x82\nby=hand\n")
+    assert this_station.last_update() == {"at": "2026-12-23T07:00:00Z", "ok": False, "kind": "failed",
+                                          "reason": "Migrate failed: \ufffd", "by": "hand"}
     settings.JSW_INSTANCE = "7"
     assert this_station.last_update() is None
 

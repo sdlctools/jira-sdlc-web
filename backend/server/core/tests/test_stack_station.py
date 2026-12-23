@@ -185,6 +185,25 @@ def test_a_remotes_password_never_gets_into_the_record(pc):
     assert "unable to access https://github.com/x.git/: 403" in pc.record.read_text() and "ghp_" not in pc.record.read_text()
 
 
+@pytest.mark.parametrize("locale", ["C", "C.UTF-8"])
+@pytest.mark.parametrize("char", ["é", "€", "🚀"])
+def test_a_long_reason_is_cut_between_characters(pc, char, locale):
+    """Whatever the locale, and wherever in the character the limit (600 bytes) falls."""
+    for before in range(len(char.encode())):
+        reason = "a" * before + char * 600
+        pc.bash("mkdir -p $RUN; rec_write $RUN/last-update at then reason \"$REASON\" by hand", REASON=reason, LC_ALL=locale)
+        kept = pc.read(pc.record)   # UTF-8, strictly
+        assert reason.startswith(kept["reason"]) and 600 - len(char.encode()) < len(kept["reason"].encode()) <= 600
+        assert kept["by"] == "hand"
+
+
+def test_a_short_reason_is_kept_whole_and_a_broken_byte_hides_no_password(pc):
+    pc.bash("mkdir -p $RUN; rec_write $RUN/last-update reason 'no café €🚀'", LC_ALL="C")
+    assert pc.read(pc.record) == {"reason": "no café €🚀"}
+    pc.bash("mkdir -p $RUN; rec_write $RUN/last-update reason $'at https://me:gh\\xe2p_secret@github.com/x.git'", LC_ALL="C.UTF-8")
+    assert pc.record.read_bytes() == b"reason=at https://github.com/x.git\n"
+
+
 def test_an_update_refused_for_running_work_keeps_the_record_before(pc):
     pc.bash("mkdir -p $RUN; rec_write $RUN/last-update at then ok 1; set +e; work() { return 3; }; recorded_update $RUN/last-update work")
     assert pc.read(pc.record) == {"at": "then", "ok": "1"}

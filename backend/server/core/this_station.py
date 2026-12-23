@@ -79,8 +79,9 @@ def last_update() -> dict | None:
     if instance_guard.is_instance():
         return None
     try:
-        text = settings.JSW_UPDATE_RECORD.read_text(encoding="utf-8")
-    except (OSError, ValueError):
+        # A broken byte costs its character, never the record: a failed update has to be seen.
+        text = settings.JSW_UPDATE_RECORD.read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return None
     found = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
     if not found.get("at"):

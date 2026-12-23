@@ -10,13 +10,18 @@
 # last-update: at, ok (1, 0), kind ("", network, access, local, failed), reason, by (hand, autostart), backup
 # last-autostart: at, ok, reason. In logs/stack/ of the main checkout; the app reads last-update (core/this_station.py).
 
-# A reason is shown on the hub's page: a remote's user and password never get into one.
+# rec_value <value>: one line of 600 bytes at most, a remote's user and password taken out (a reason is shown on the
+# hub's page). Read as bytes, so the same in every locale; the last sed takes off a UTF-8 character the cut went through.
+rec_value() {
+  LC_ALL=C tr '\n\r\t' '   ' <<<"$1" | LC_ALL=C sed 's/  *$//; s,://[^/@ ]*@,://,g' | LC_ALL=C cut -b1-600 \
+    | LC_ALL=C sed 's/[\xC0-\xFF]$//; s/[\xE0-\xFF][\x80-\xBF]$//; s/[\xF0-\xFF][\x80-\xBF][\x80-\xBF]$//'
+}
 rec_write() { # rec_write <file> <key> <value> …
   local file=$1 tmp
   shift
   mkdir -p "$(dirname "$file")"
   tmp=$(mktemp "$(dirname "$file")/.rec.XXXXXX") || return 1
-  while [ $# -ge 2 ]; do printf '%s=%s\n' "$1" "$(tr '\n\r\t' '   ' <<<"$2" | sed 's/  *$//; s,://[^/@ ]*@,://,g' | cut -c1-600)"; shift 2; done >"$tmp"
+  while [ $# -ge 2 ]; do printf '%s=%s\n' "$1" "$(rec_value "$2")"; shift 2; done >"$tmp"
   chmod 644 "$tmp"
   mv -f "$tmp" "$file"
 }
