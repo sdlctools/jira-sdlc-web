@@ -1,0 +1,7 @@
+{
+  "title": { "en": "Web research (a job, draft 1)", "he": "מחקר ברשת (עבודה, טיוטה 1)" },
+  "description": {
+    "en": "jira-sdlc's idea 59: a web research job. Every state starts one building block (an agent, several agents, a person) and waits for its answer. All agents are fake.",
+    "he": "רעיון 59 של jira-sdlc: עבודת מחקר ברשת. כל מצב מפעיל אבן בניין אחת (סוכן, כמה סוכנים, אדם) וממתין לתשובה. כל הסוכנים מדומים."
+  }
+}
