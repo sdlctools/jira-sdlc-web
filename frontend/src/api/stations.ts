@@ -12,6 +12,22 @@ export type StationHealth = "ok" | "down" | "refused" | "";
 /** `none`: the hub's own row; `missing`: no token file on the hub; `unknown`: no expiry read yet. */
 export type StationTokenState = "live" | "expires_soon" | "expired" | "missing" | "unknown" | "none";
 
+/** Ready, or the first reason it isn't (`core.stations.readiness`): it doesn't answer, its token, another version or
+ * code than this hub's, its Dagster not running, its last `./stack update` failed; `unchecked`: not read (lately). */
+export type StationReadyState = "ready" | "off" | "unpaired" | "version" | "dagster" | "update" | "unchecked";
+/** One repo of a station against this hub's: `unknown`, a commit this hub's clone doesn't have. */
+export type StationRepo = {
+  repo: string;
+  /** Short. */
+  commit: string;
+  branch: string;
+  state: "same" | "behind" | "ahead" | "diverged" | "unknown";
+  behind: number | null;
+  ahead: number | null;
+};
+/** How its last `./stack update` ended: by hand, or as the PC started. */
+export type StationUpdate = { at: string; ok: boolean; kind: string; reason: string; by: string };
+
 export type Station = {
   /** null for the hub itself. */
   id: number | null;
@@ -34,6 +50,15 @@ export type Station = {
   events_version: number | null;
   /** Why its last check didn't read it: a version mismatch, a 401, no answer. `""` when it did. */
   refusal: string;
+  /** Null for the hub: it is what the others are compared with. */
+  ready: { state: StationReadyState; detail: string } | null;
+  /** [] when its version doesn't say. */
+  repos: StationRepo[];
+  /** Null: none recorded. */
+  update: StationUpdate | null;
+  /** When this hub last traded its token for a new one, and why the last try failed (`""`: it didn't). */
+  renewed_at: string | null;
+  renew_error: string;
   /** Its runs queued or running; null when unread. */
   live_runs: number | null;
   /** N1 (JSW-46): its UI as this hub's browser reaches it (`""`: none; a copied run links there), the last event of its

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
-import type { Station, Stations } from "../../api/stations";
+import type { Station, StationReadyState, StationRepo, Stations } from "../../api/stations";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/stations", async (importOriginal) => ({
@@ -23,16 +23,19 @@ import * as api from "../../api/stations";
 const signIn = (staff: boolean) =>
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
 
+const repo = (name: string, over: Partial<StationRepo> = {}): StationRepo => ({ repo: name, commit: "4b9f1c2", branch: "development", state: "same", behind: 0, ahead: 0, ...over });
+
 const station = (over: Partial<Station> = {}): Station => ({
   id: 4, name: "pc2", kind: "pc", url: "http://10.0.0.3:8590", hub: false, added_by: "s", created: "2026-11-28T10:00:00Z",
   paired_at: "2026-11-28T10:00:00Z", session: "station-1 for s", token_expires_at: "2026-11-28T22:00:00Z", token_state: "live",
   checked_at: "2026-11-28T10:05:00Z", last_seen_at: "2026-11-28T10:05:00Z", health: "ok", api_version: 1, events_version: 1,
   refusal: "", live_runs: 2, web_url: "", cursor: 42, pulled_at: "2026-11-28T10:06:00Z", pull_error: "", pull_stopped: "",
-  stale: false, stale_after_s: 120, ...over,
+  stale: false, stale_after_s: 120, ready: { state: "ready", detail: "" }, repos: [repo("workspace"), repo("jira-sdlc-web")],
+  update: { at: "2026-11-28T09:00:00Z", ok: true, kind: "", reason: "", by: "autostart" }, renewed_at: null, renew_error: "", ...over,
 });
 
 const hub = station({ id: null, name: "this hub", url: "http://127.0.0.1:8590", hub: true, session: "", token_state: "none",
-  token_expires_at: null, live_runs: 0, cursor: null, pulled_at: null });
+  token_expires_at: null, live_runs: 0, cursor: null, pulled_at: null, ready: null });
 
 const payload = (rows: Station[] = [station()]): Stations => ({
   stations: [hub, ...rows],
@@ -46,37 +49,74 @@ beforeEach(() => {
 });
 
 describe("Settings → Stations", () => {
-  it("lists the hub first, then each station with its version, health, token and live runs, and passes axe", async () => {
+  it("lists the hub first, then each station ready with its code, update, pairing and live runs, and passes axe", async () => {
     signIn(true);
     renderApp("/settings/stations");
     expect(await screen.findByRole("tab", { name: "Stations", selected: true })).toBeInTheDocument();
-    const table = await screen.findByRole("table", { name: "Stations" });
-    await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(3));
-    const [, first, second] = within(table).getAllByRole("row");
-    expect(first).toHaveTextContent("This hub");
-    expect(first).toHaveTextContent("None (loopback)");
-    expect(second).toHaveTextContent("pc2");
+    const list = await screen.findByRole("list", { name: "Stations" });
+    const [first, second] = within(list).getAllByRole("listitem");
+    expect(within(first).getByRole("heading")).toHaveTextContent("This hub");
+    expect(first).toHaveTextContent("jira-sdlc-web 4b9f1c2");
+    expect(within(first).queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("station-this hub-ready")).not.toBeInTheDocument();
+    expect(within(second).getByRole("heading")).toHaveTextContent("pc2");
+    expect(screen.getByTestId("station-pc2-ready")).toHaveTextContent("Ready");
+    expect(screen.queryByTestId("station-pc2-why")).not.toBeInTheDocument();
     expect(second).toHaveTextContent("api 1 · events 1");
     expect(second).toHaveTextContent("station-1 for s");
-    expect(screen.getByTestId("station-pc2-health")).toHaveTextContent("OK");
+    expect(screen.getByTestId("station-pc2-repo-workspace")).toHaveTextContent("same as this hub");
+    expect(screen.getByTestId("station-pc2-facts-update")).toHaveTextContent("Done");
     expect(screen.getByTestId("station-pc2-token")).toHaveTextContent("Live");
-    expect(within(first).queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByTestId("station-pc2-link-pairing")).toHaveTextContent("renews itself");
     await expectNoAxeViolations(screen.getByTestId("stations-tab"));
   });
 
-  it("shows a version mismatch on its row with its reason, and an expiring or expired token", async () => {
+  it("says the one reason a station isn't ready, with what to do about it", async () => {
     signIn(true);
+    const reason = (name: string, state: StationReadyState, over: Partial<Station> = {}, detail = "") =>
+      station({ id: name.length * 100 + name.charCodeAt(2), name, ready: { state, detail }, ...over });
     vi.mocked(api.getStations).mockResolvedValue(payload([
-      station({ refusal: "version mismatch: the station speaks api 2 and events 1, this hub api 1 and events 1: update the older one", api_version: 2, live_runs: null }),
-      station({ id: 5, name: "pc3", token_state: "expires_soon" }),
-      station({ id: 6, name: "pc4", token_state: "expired", health: "refused", refusal: "the station refused its token (station-1's session expired): re-pair it" }),
+      reason("off", "off", { health: "down", refusal: "no answer from http://10.0.0.3:8590: timed out" }, "no answer from http://10.0.0.3:8590: timed out"),
+      reason("old", "unpaired", { token_state: "expired", health: "refused", refusal: "the station refused its token: re-pair it" }),
+      reason("beh", "version", { repos: [repo("workspace"), repo("jira-sdlc-web", { state: "behind", behind: 12 })] }),
+      reason("ahd", "version", { repos: [repo("workspace", { state: "ahead", behind: 0, ahead: 1 }), repo("jira-sdlc-web", { state: "diverged", behind: 2, ahead: 3 }), repo("jira-sdlc-plugin", { state: "unknown", behind: null, ahead: null })] }),
+      reason("dum", "version", { repos: [], update: null, renew_error: "its version can't renew the pairing yet" }),
+      reason("mis", "version", {}, "version mismatch: the station speaks api 2"),
+      reason("dag", "dagster", {}, "no answer: Connection refused"),
+      reason("upd", "update", { update: { at: "2026-11-28T09:00:00Z", ok: false, kind: "failed", reason: "Migrate failed", by: "autostart" } }, "Migrate failed"),
+      reason("new", "unchecked", { health: "" }),
     ]));
     renderApp("/settings/stations");
-    expect(await screen.findByTestId("station-pc2-refusal")).toHaveTextContent("version mismatch: the station speaks api 2");
-    expect(screen.getByTestId("station-pc3-token")).toHaveTextContent("Expires soon");
-    expect(screen.getByTestId("station-pc4-token")).toHaveTextContent("Expired: re-pair");
-    expect(screen.getByTestId("station-pc4-health")).toHaveTextContent("Refused");
-    expect(screen.getByTestId("station-pc4-refusal")).toHaveTextContent("re-pair it");
+    expect(await screen.findByTestId("station-off-why")).toHaveTextContent("It doesn't answer");
+    // Its words once: the refusal and the reason are the same.
+    expect(screen.getByTestId("station-off")).toHaveTextContent(/^(?!.*timed out.*timed out)/);
+    expect(screen.getByTestId("station-old-ready")).toHaveTextContent("Not paired");
+    expect(screen.getByTestId("station-old-why")).toHaveTextContent("Its pairing ended");
+    expect(screen.getByTestId("station-old-refusal")).toHaveTextContent("refused its token");
+    expect(screen.getByTestId("station-beh-why")).toHaveTextContent("run ./stack update on it");
+    expect(screen.getByTestId("station-beh-repo-jira-sdlc-web")).toHaveTextContent("12 commits behind");
+    expect(screen.getByTestId("station-ahd-why")).toHaveTextContent("on both");
+    expect(screen.getByTestId("station-ahd-repo-workspace")).toHaveTextContent("1 commit ahead");
+    expect(screen.getByTestId("station-ahd-repo-jira-sdlc-web")).toHaveTextContent("2 behind and 3 ahead");
+    expect(screen.getByTestId("station-ahd-repo-jira-sdlc-plugin")).toHaveTextContent("a commit this hub doesn't have");
+    expect(screen.getByTestId("station-dum-why")).toHaveTextContent("older than this hub's");
+    expect(screen.getByTestId("station-dum-renew-error")).toHaveTextContent("can't renew");
+    expect(screen.getByTestId("station-dum-link-pairing")).not.toHaveTextContent("renews itself");
+    expect(screen.getByTestId("station-mis-detail")).toHaveTextContent("speaks api 2");
+    expect(screen.getByTestId("station-dag-why")).toHaveTextContent("Its Dagster isn't running");
+    expect(screen.getByTestId("station-upd-why")).toHaveTextContent("Migrate failed");
+    expect(screen.getByTestId("station-new-ready")).toHaveTextContent("Not checked");
+    await expectNoAxeViolations(screen.getByTestId("stations-tab"));
+  });
+
+  it("offers Re-pair on every station, first of its actions", async () => {
+    signIn(true);
+    vi.mocked(api.getStations).mockResolvedValue(payload([station(), station({ id: 5, name: "pc3", token_state: "expired", ready: { state: "unpaired", detail: "" } })]));
+    renderApp("/settings/stations");
+    for (const name of ["pc2", "pc3"]) {
+      const card = await screen.findByTestId(`station-${name}`);
+      expect(within(card).getAllByRole("button")[0]).toHaveAccessibleName(`Re-pair ${name}`);
+    }
   });
 
   it("adds a station with its start code; only pc is offered", async () => {
