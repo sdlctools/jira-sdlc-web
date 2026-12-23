@@ -12,8 +12,8 @@ export type StationHealth = "ok" | "down" | "refused" | "";
 /** `none`: the hub's own row; `missing`: no token file on the hub; `unknown`: no expiry read yet. */
 export type StationTokenState = "live" | "expires_soon" | "expired" | "missing" | "unknown" | "none";
 
-/** Ready, or the first reason it isn't (`core.stations.readiness`): it doesn't answer, its token, another version or
- * code than this hub's, its Dagster not running, its last `./stack update` failed; `unchecked`: not read (lately). */
+/** Ready, or the first reason it isn't (`core.stations.readiness`): it doesn't answer, its token, another `api` or
+ * `events` than this hub's (other commits alone are still ready: `repos`), its Dagster not running, its last `./stack update` failed; `unchecked`: not read (lately). */
 export type StationReadyState = "ready" | "off" | "unpaired" | "version" | "dagster" | "update" | "unchecked";
 /** One repo of a station against this hub's: `unknown`, a commit this hub's clone doesn't have. */
 export type StationRepo = {

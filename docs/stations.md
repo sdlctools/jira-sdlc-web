@@ -111,14 +111,21 @@ Each station's card on Settings → Stations says **Ready**, or the first reason
 | -- | -- | -- |
 | **Off** | no answer to its check, or to its pull for `JSW_STATION_STALE_S` | turn it on; `./stack start` on it |
 | **Not paired** | its token expired, is missing or is refused | Re-pair |
-| **Another version** | another `{api, events}`, any repo at another commit than this hub's, or a version that doesn't say | `./stack update` on the one behind |
+| **Another version** | the handshake's `api` or `events` differ from this hub's: the two can't work together | `./stack update` on the older one |
 | **Dagster not running** | its Dagster doesn't answer, or a daemon it needs isn't healthy | `./stack status` on it |
 | **Last update failed** | its last `./stack update`, by hand or at the PC's start, wasn't complete: the reason is shown | what the reason says |
 | **Not checked** | not read yet, or not for 45 minutes | Check |
 
-With it, how far each repo's code is from this hub's (`workspace`, then the members): the same, so many commits behind
-or ahead, both, or a commit this hub's clone doesn't have. The station says only its commits (`GET station/`); the hub
-compares them in its own clones and fetches nothing. A station back after it was away, or whose Dagster was still
+**Other code alone is still Ready.** A station updates when it starts, so after almost every merge its code isn't the
+hub's, and the two work together all the same while the handshake agrees. A short note beside **Ready** says so: `3
+commits behind`, `2 commits ahead` (over all its repos), or that its code differs when that can't be counted (a commit
+this hub's clone doesn't have, or a version that doesn't say). Any reason above comes first.
+
+Under it, each repo (`workspace`, then the members) against this hub's: the same, so many commits behind or ahead, both,
+or a commit this hub's clone doesn't have. The station says only its commits (`GET station/`); the hub compares them in
+its own clones and fetches nothing.
+
+A station back after it was away, or whose Dagster was still
 starting, is checked again by its pull, within a minute or so.
 
 The hub sends no command to a station: there is no Update button (that is N3).

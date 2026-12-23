@@ -259,7 +259,7 @@ def test_a_station_from_before_the_call_stays_paired_and_says_so(pair, station_a
     station_app.answers["/api/v1/station/"] = (404, None)
     station = stations.check(station)
     assert "can't renew" in station.renew_error and held(station) == [old] and station.health == "ok"
-    assert station.about == {} and stations.readiness(station) == {"state": "version", "detail": ""}
+    assert station.about == {} and stations.readiness(station) == {"state": "ready", "detail": ""}
 
 
 def test_a_station_on_another_version_still_renews(pair, station_app):  # noqa: F811
@@ -408,17 +408,26 @@ def test_ready(staff, ready):  # noqa: F811
     assert hub["ready"] is None and [r["commit"] for r in hub["repos"]] == [r["commit"] for r in row["repos"]]
 
 
+def test_other_code_alone_is_still_ready_with_how_far_it_is(staff, ready):  # noqa: F811
+    for repos in ([{**r, "commit": "0" * 40} for r in this_station.repos()], []):
+        assert state(ready(repos=repos)) == ("ready", "")
+        row = staff.get("/api/v1/stations/").json()["stations"][1]
+        assert row["ready"]["state"] == "ready" and [r["state"] for r in row["repos"]] == ["unknown"] * len(repos)
+
+
 def test_each_reason_it_isnt_and_the_first_one_wins(ready, station_app):  # noqa: F811
     failed = {"at": "2026-12-23T07:00:00Z", "ok": False, "kind": "failed", "reason": "Migrate failed", "by": "autostart"}
     stopped = {"running": False, "why": "no answer: refused"}
     other = [{**r, "commit": "0" * 40} for r in this_station.repos()]
     assert state(ready(update=failed)) == ("update", "Migrate failed")
     assert state(ready(update=failed, dagster=stopped)) == ("dagster", "no answer: refused")
-    assert state(ready(update=failed, dagster=stopped, repos=other)) == ("version", "")
-    assert state(ready(repos=[])) == ("version", "")
-    station_app.answers["/status/version/"] = (200, {"api": 1, "events": 9})
-    station = ready(repos=other)
-    assert state(station)[0] == "version" and "events 9" in state(station)[1]
+    # Other code never hides a reason.
+    assert state(ready(update=failed, repos=other)) == ("update", "Migrate failed")
+    assert state(ready(dagster=stopped, repos=[])) == ("dagster", "no answer: refused")
+    for version in ({"api": 1, "events": 9}, {"api": 9, "events": 1}):
+        station_app.answers["/status/version/"] = (200, version)
+        station = ready(update=failed, dagster=stopped)
+        assert state(station)[0] == "version" and " 9" in state(station)[1]
     del station_app.answers["/status/version/"]
     station = ready(update=failed)
     stations.token_path("pc2").unlink()

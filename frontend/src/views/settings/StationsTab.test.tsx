@@ -79,9 +79,9 @@ describe("Settings → Stations", () => {
       reason("off", "off", { health: "down", refusal: "no answer from http://10.0.0.3:8590: timed out" }, "no answer from http://10.0.0.3:8590: timed out"),
       reason("old", "unpaired", { token_state: "expired", health: "refused", refusal: "the station refused its token: re-pair it" }),
       reason("rev", "unpaired", { health: "refused", pull_stopped: "the station refused its token (pc2-hub's session was revoked): re-pair it" }, "the station refused its token (pc2-hub's session was revoked): re-pair it"),
-      reason("beh", "version", { repos: [repo("workspace"), repo("jira-sdlc-web", { state: "behind", behind: 12 })] }),
-      reason("ahd", "version", { repos: [repo("workspace", { state: "ahead", behind: 0, ahead: 1 }), repo("jira-sdlc-web", { state: "diverged", behind: 2, ahead: 3 }), repo("jira-sdlc-plugin", { state: "unknown", behind: null, ahead: null })] }),
-      reason("dum", "version", { repos: [], update: null, renew_error: "its version can't renew the pairing yet" }),
+      reason("beh", "update", { repos: [repo("workspace"), repo("jira-sdlc-web", { state: "behind", behind: 12 })] }),
+      reason("ahd", "dagster", { repos: [repo("workspace", { state: "ahead", behind: 0, ahead: 1 }), repo("jira-sdlc-web", { state: "diverged", behind: 2, ahead: 3 }), repo("jira-sdlc-plugin", { state: "unknown", behind: null, ahead: null })] }),
+      reason("dum", "off", { repos: [], update: null, renew_error: "its version can't renew the pairing yet" }),
       reason("mis", "version", {}, "version mismatch: the station speaks api 2"),
       reason("dag", "dagster", {}, "no answer: Connection refused"),
       reason("upd", "update", { update: { at: "2026-11-28T09:00:00Z", ok: false, kind: "failed", reason: "Migrate failed", by: "autostart" } }, "Migrate failed"),
@@ -97,19 +97,40 @@ describe("Settings → Stations", () => {
     expect(screen.getByTestId("station-rev-token")).toHaveTextContent("Refused: re-pair");
     expect(screen.getByTestId("station-rev-link-pairing")).not.toHaveTextContent("renews itself");
     expect(screen.getByTestId("station-rev-detail")).toHaveTextContent("was revoked");
-    expect(screen.getByTestId("station-beh-why")).toHaveTextContent("run ./stack update on it");
+    expect(screen.queryByTestId("station-beh-note")).not.toBeInTheDocument(); // the reason alone; how far is on the repo's line
     expect(screen.getByTestId("station-beh-repo-jira-sdlc-web")).toHaveTextContent("12 commits behind");
-    expect(screen.getByTestId("station-ahd-why")).toHaveTextContent("on both");
     expect(screen.getByTestId("station-ahd-repo-workspace")).toHaveTextContent("1 commit ahead");
     expect(screen.getByTestId("station-ahd-repo-jira-sdlc-web")).toHaveTextContent("2 behind and 3 ahead");
     expect(screen.getByTestId("station-ahd-repo-jira-sdlc-plugin")).toHaveTextContent("a commit this hub doesn't have");
-    expect(screen.getByTestId("station-dum-why")).toHaveTextContent("older than this hub's");
     expect(screen.getByTestId("station-dum-renew-error")).toHaveTextContent("can't renew");
     expect(screen.getByTestId("station-dum-link-pairing")).not.toHaveTextContent("renews itself");
+    expect(screen.getByTestId("station-mis-why")).toHaveTextContent("don't speak the same version");
     expect(screen.getByTestId("station-mis-detail")).toHaveTextContent("speaks api 2");
     expect(screen.getByTestId("station-dag-why")).toHaveTextContent("Its Dagster isn't running");
     expect(screen.getByTestId("station-upd-why")).toHaveTextContent("Migrate failed");
     expect(screen.getByTestId("station-new-ready")).toHaveTextContent("Not checked");
+    await expectNoAxeViolations(screen.getByTestId("stations-tab"));
+  });
+
+  it("is ready with other code too, a note beside it saying how far", async () => {
+    signIn(true);
+    const cases: [string, StationRepo[], string][] = [
+      ["same", [repo("workspace"), repo("jira-sdlc-web")], ""],
+      ["one", [repo("workspace"), repo("jira-sdlc-web", { state: "behind", behind: 1 })], "1 commit behind"],
+      ["behind", [repo("workspace", { state: "behind", behind: 1 }), repo("jira-sdlc-web", { state: "behind", behind: 2 })], "3 commits behind"],
+      ["ahead", [repo("workspace"), repo("jira-sdlc-web", { state: "ahead", ahead: 2 })], "2 commits ahead"],
+      ["both", [repo("workspace", { state: "ahead", ahead: 1 }), repo("jira-sdlc-web", { state: "behind", behind: 4 })], "4 behind and 1 ahead"],
+      ["unknown", [repo("workspace", { state: "behind", behind: 1 }), repo("jira-sdlc-web", { state: "unknown", behind: null, ahead: null })], "its code differs"],
+      ["silent", [], "its code differs"],
+    ];
+    vi.mocked(api.getStations).mockResolvedValue(payload(cases.map(([name, repos], i) => station({ id: 10 + i, name, repos }))));
+    renderApp("/settings/stations");
+    for (const [name, , note] of cases) {
+      expect(await screen.findByTestId(`station-${name}-ready`)).toHaveTextContent("Ready");
+      expect(screen.queryByTestId(`station-${name}-why`)).not.toBeInTheDocument();
+      if (note) expect(screen.getByTestId(`station-${name}-note`)).toHaveTextContent(note);
+      else expect(screen.queryByTestId(`station-${name}-note`)).not.toBeInTheDocument();
+    }
     await expectNoAxeViolations(screen.getByTestId("stations-tab"));
   });
 

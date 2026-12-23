@@ -43,8 +43,8 @@ const Ltr = ({ children }: { children: ReactNode }) => <Box component="span" dir
 
 /**
  * **One station** on Settings → Stations: its name and its actions on the first line (wrapped under the name when there
- * is no room beside it, so never out of sight), then whether it is **ready** or the first reason it isn't with what to
- * do about it, then its facts: its code against this hub's per repo, its last update, its pairing, its copies, its live
+ * is no room beside it, so never out of sight), then whether it is **ready** (with a note when its code isn't this
+ * hub's, which alone never makes it not ready) or the first reason it isn't with what to do about it, then its facts: its code against this hub's per repo, its last update, its pairing, its copies, its live
  * runs. The hub's own card has no ready line: it is what the others are compared with.
  */
 export default function StationCard({ station: s, staff, busy, onCheck, onWeb, onRepair, onRemove }: StationCardProps) {
@@ -62,15 +62,20 @@ export default function StationCard({ station: s, staff, busy, onCheck, onWeb, o
     return t(`settings.stations.code.${r.state}`);
   };
 
+  /** Beside Ready: its code isn't this hub's, over all its repos. It works all the same, so it is a note, not a reason. */
+  const note = (): string => {
+    const sum = (of: "behind" | "ahead") => s.repos.reduce((n, r) => n + (r[of] ?? 0), 0);
+    const [behind, ahead] = [sum("behind"), sum("ahead")];
+    if (s.repos.length === 0 || s.repos.some((r) => r.state === "unknown")) return t("settings.stations.code.differs");
+    if (behind && ahead) return t("settings.stations.code.diverged", { behind, ahead });
+    if (behind) return t("settings.stations.code.behind", { count: behind });
+    return ahead ? t("settings.stations.code.ahead", { count: ahead }) : "";
+  };
+
   /** The reason in the page's own words; the station's or the call's own words go under it. */
   const why = (): string => {
     if (state === "unpaired") {
       return s.token_state === "expired" ? t("settings.stations.why.expired", { when: when(s.token_expires_at) }) : t("settings.stations.why.unpaired");
-    }
-    if (state === "version") {
-      if (s.ready?.detail) return t("settings.stations.why.mismatch");
-      if (s.repos.length === 0) return t("settings.stations.why.older");
-      return t(s.repos.every((r) => r.state === "same" || r.state === "behind") ? "settings.stations.why.behind" : "settings.stations.why.differs");
     }
     if (state === "update") return t("settings.stations.why.update", { when: when(s.update?.at ?? null) });
     return state === undefined || state === "ready" ? "" : t(`settings.stations.why.${state}`);
@@ -140,6 +145,9 @@ export default function StationCard({ station: s, staff, busy, onCheck, onWeb, o
                 <Box component="span" dir={s.hub ? undefined : "ltr"}>{s.hub ? t("settings.stations.hub") : s.name}</Box>
               </Typography>
               {state && <StateBadge state={READY[state]} label={t(`settings.stations.ready.${state}`)} size="small" testId={`station-${s.name}-ready`} />}
+              {state === "ready" && note() && (
+                <Typography component="span" variant="body2" sx={{ color: "text.secondary" }} data-testid={`station-${s.name}-note`}>{note()}</Typography>
+              )}
             </Stack>
             <Small>
               <Ltr><Box component="span" sx={{ fontFamily: "monospace" }}>{s.url}</Box>{s.session && ` · ${s.session}`}</Ltr>

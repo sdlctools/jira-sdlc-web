@@ -39,9 +39,11 @@ holds the old token goes on. An instance never renews (``core.instance_guard``),
 404: it is paired as before, its ``renew_error`` saying so.
 
 **Ready** (``readiness``): one answer from all of it, ``ready`` or the first reason it isn't: ``off``, ``unpaired``,
-``version`` (another API or events version, or any repo at another commit than this hub's, ``versions`` saying how
-far), ``dagster``, ``update``. A station back after it was away, or whose Dagster was still starting, is checked again
-by its pull (``look_again``), so the line follows it within a minute or so, not at the next quarter hour.
+``version`` (another API or events version: the two can't work together), ``dagster``, ``update``. Its code at another
+commit than this hub's isn't one of them: a station updates as it starts, so it is behind after almost every merge and
+works all the same; ``versions`` says how far, and the page notes it beside the line. A station back after it was away,
+or whose Dagster was still starting, is checked again by its pull (``look_again``), so the line follows it within a
+minute or so, not at the next quarter hour.
 
 **N1 (JSW-46): the copies.** ``core.station_sync`` pulls each station's outbox by cursor and keeps read-only copies of
 its events and runs (``StationEvent``, ``StationRun``); this module is its registry side. A station is **stale**
@@ -650,10 +652,10 @@ def _distance(path: str, ours: str | None, theirs: str) -> dict:
     return {"state": "diverged" if behind and ahead else "behind" if behind else "ahead", "behind": behind, "ahead": ahead}
 
 
-def readiness(station: Station, now=None, repos: list[dict] | None = None) -> dict:
+def readiness(station: Station, now=None) -> dict:
     """``{state, detail}``: ``ready``, or the first reason it isn't, in this order: ``off``, ``unpaired``, ``version``,
     ``dagster``, ``update``; ``unchecked`` before it was read, or when that is too long ago. ``detail`` is that reason
-    in the words it was read with, "" when the state says it all (how far a version is: ``versions``)."""
+    in the words it was read with, "" when the state says it all. Code at another commit isn't a reason (``versions``)."""
     now = now or timezone.now()
     stale = is_stale(station, now)
     if station.pull_error and stale and not station.pull_stopped:
@@ -672,9 +674,6 @@ def readiness(station: Station, now=None, repos: list[dict] | None = None) -> di
     old = stale and (station.checked_at is None or now - station.checked_at > CHECK_OLD)
     if station.health != "ok" or station.about is None or old:
         return {"state": "unchecked", "detail": station.refusal}
-    repos = versions(station) if repos is None else repos
-    if not repos or any(r["state"] != "same" for r in repos):
-        return {"state": "version", "detail": ""}
     dagster, update = station.about.get("dagster"), station.about.get("update")
     if dagster and not dagster["running"]:
         return {"state": "dagster", "detail": dagster["why"]}
@@ -685,8 +684,7 @@ def readiness(station: Station, now=None, repos: list[dict] | None = None) -> di
 
 def payload(station: Station, now=None) -> dict:
     """One station's row (never its token)."""
-    repos = versions(station)
-    return {**pull_payload(station, now), "ready": readiness(station, now, repos), "repos": repos,
+    return {**pull_payload(station, now), "ready": readiness(station, now), "repos": versions(station),
             "update": (station.about or {}).get("update"), "renewed_at": station.renewed_at,
             "renew_error": station.renew_error,
             "id": station.pk, "name": station.name, "kind": station.kind, "url": station.url, "hub": False,
