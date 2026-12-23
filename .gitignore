@@ -11,3 +11,4 @@ data/
 frontend/node_modules/
 frontend/dist/
 .idea/
+backend/xstate/node_modules/

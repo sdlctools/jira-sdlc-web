@@ -12,6 +12,7 @@ React frontend from `react-mui-app-boilerplate-2026` with ControlFreak's design 
 ## Quickstart
 
 ```bash
+(cd backend/xstate && yarn)   # one-time, as the venv and (cd frontend && yarn): XState, for the jobs of version 2
 ./stack start      # Postgres (Docker) → backend/.env.local if missing → migrate → API + Dagster
 ./stack status
 ./stack stop       # --infra also stops Postgres (data kept)
@@ -57,6 +58,7 @@ D=$(mktemp -d) && DAGSTER_HOME=$D venv/bin/dagster definitions validate -m pipel
 
 # frontend (Yarn classic; Node from fnm)
 cd frontend && yarn test:run && yarn lint && yarn build
+yarn tsc -p ../backend/xstate              # from frontend/: the XState script and the machines (machines/)
 ```
 
 The venv is `venv/` at the root (Python 3.14, made with `uv venv`); its pins are
@@ -78,9 +80,9 @@ landing queue's merge check lists:
 
 | Job | Runs |
 |---|---|
-| `backend` | `pytest -rs` on Postgres 17 (a `postgres:17` service, `settings_pytest_pg`); the header's `database:` line names the server, and `JSW_NO_SKIPS=1` fails the run on a skipped test |
+| `backend` | XState installed (`backend/xstate`), then `pytest -rs` on Postgres 17 (a `postgres:17` service, `settings_pytest_pg`); the header's `database:` line names the server, and `JSW_NO_SKIPS=1` fails the run on a skipped test |
 | `pipeline` | `pytest pipeline/tests`, then `dagster definitions validate -m pipeline.definitions` (a throwaway `DAGSTER_HOME`) |
-| `frontend` | `yarn install --frozen-lockfile`, `yarn test:run`, `yarn lint`, `yarn build` |
+| `frontend` | `yarn install --frozen-lockfile`, `yarn test:run`, `yarn lint`, `yarn build`, then `tsc -p backend/xstate` (the XState script and the machines) |
 | `ruff` | `ruff check . --exclude venv` |
 
 The versions are pinned at the top of the workflow: Python 3.14, uv, Node 24.22.2 and Yarn 1.22.22

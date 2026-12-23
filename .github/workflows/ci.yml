@@ -84,6 +84,13 @@ jobs:
         run: |
           uv venv --python "$PYTHON_VERSION" venv
           uv pip install --python venv/bin/python -r backend/requirements.txt -r pipeline/requirements.txt
+      # A job's step is XState's, in a Node process (backend/xstate, core/xstate_script.py): the tests run it for real.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install XState
+        working-directory: backend/xstate
+        run: npm install --global "yarn@$YARN_VERSION" && yarn install --frozen-lockfile --non-interactive
       - name: pytest
         working-directory: backend/server
         # Not -q: the header's "database:" line names the vendor and the server's version. -rs lists skips.
@@ -137,6 +144,8 @@ jobs:
       - run: yarn test:run
       - run: yarn lint
       - run: yarn build
+      - name: The machines and the script that runs them (tsc)
+        run: yarn --cwd ../backend/xstate install --frozen-lockfile --non-interactive && yarn tsc -p ../backend/xstate
 
   ruff:
     name: ruff
