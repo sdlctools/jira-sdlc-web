@@ -110,6 +110,8 @@ def send(job: MachineJob, kind: str, payload: dict | None = None, *, by: str) ->
     _guard()
     if not kind.startswith(OUTSIDE) or kind not in job.machine.about["events"]:
         raise JobRefused(f"the machine has no event {kind} from outside", 400)
+    if why := json_shape.problems(payload or {}, {}, "the event"):
+        raise JobRefused(why, 400)
     with transaction.atomic():
         job = _lock(job)
         if job.status != "running":

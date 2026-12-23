@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -45,14 +46,21 @@ def sha_of(name: str, files: dict[str, str]) -> str:
 
 def _ask(**request) -> dict:
     script = Path(settings.JSW_XSTATE_DIR)
-    command = [settings.JSW_NODE, "--permission", f"--allow-fs-read={script}/", str(script / "step.ts")]
+    # Found here, by the app's own PATH: the process gets no environment, so a bare name (CI's) would be looked for in
+    # /bin and /usr/bin only.
+    node = shutil.which(settings.JSW_NODE)
+    if node is None:
+        where = "" if "/" in settings.JSW_NODE else " on the app's PATH"
+        raise MachineError(f"the XState script can't be started ({settings.JSW_NODE}): there is no such program{where} "
+                           "(JSW_NODE says which Node to use)")
+    command = [node, "--permission", f"--allow-fs-read={script}/", str(script / "step.ts")]
     try:
         # Its input from a file, not a pipe: worker_proc.communicate (which beats for a Dagster op) writes none.
         done = _run(command, json.dumps(request))
     except subprocess.TimeoutExpired:
         raise MachineError(f"the machine took longer than {settings.JSW_STEP_TIMEOUT_S:g} s over one step") from None
     except OSError as exc:
-        raise MachineError(f"the XState script can't be started ({settings.JSW_NODE}): {exc}") from None
+        raise MachineError(f"the XState script can't be started ({node}): {exc}") from None
     try:
         answer = json.loads(done.stdout)
     except ValueError:
@@ -60,6 +68,8 @@ def _ask(**request) -> dict:
         raise MachineError(f"the XState script broke (exit {done.returncode}): {said or 'it said nothing'}") from None
     if not answer.pop("ok"):
         raise MachineError(answer["error"])
+    if why := json_shape.problems(answer, {}, "the script's answer"):
+        raise MachineError(why)
     return json_shape.storable(answer)
 
 
@@ -78,6 +88,9 @@ def describe(files: dict[str, str]) -> dict:
     about = _ask(do="describe", files=files)
     if about["input"] is None:
         raise MachineError("the machine says nothing of its input (its root's meta.input, a schema)")
+    for name in ("answers", "cards"):
+        if not isinstance(about[name], dict):
+            raise MachineError(f"answers.ts's {name} must be an object, a schema by name")
     schemas = {"its input": about["input"], **{f"the {k}'s answer": v for k, v in about["answers"].items()},
                **{f"the data of {k}'s card": v for k, v in about["cards"].items()}}
     for what, schema in schemas.items():

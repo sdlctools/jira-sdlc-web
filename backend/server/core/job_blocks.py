@@ -147,7 +147,8 @@ def hear(attempt: JobAttempt, end: End) -> Emits:
     else:
         why = NO_ANSWER if data is None else json_shape.problems(data, schema_of(task), "the answer")
         again = bool(why) and attempt.number < TRIES
-    attempt.status, attempt.answer, attempt.error, attempt.finished = "failed" if why else "done", data, why, now
+    attempt.status, attempt.error, attempt.finished = "failed" if why else "done", why, now
+    attempt.answer = json_shape.spelled(data) if why else data  # a wrong one may hold NaN, which can't be saved
     attempt.save()
     if again:
         _attempt(task, told=TOLD.format(why=why), number=attempt.number + 1)

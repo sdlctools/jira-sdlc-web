@@ -157,8 +157,9 @@ JSW_STACK_PLUGIN_ROOT = Path(os.path.expanduser(os.environ.get("JSW_STACK_PLUGIN
 # The Claude Code CLI setup runs launch (core/setup_runs.py), headless: `claude -p`.
 JSW_CLAUDE_BIN = os.environ.get("JSW_CLAUDE_BIN", "claude")
 # Jobs version 2 (core/xstate_script.py): the machines (one folder each), the script that takes a job's step and the Node
-# that runs it: JSW_NODE, else ./stack's (JSW_NODE_BIN's, by default fnm's), else the PATH's (CI). A step is a
-# calculation of about 60 ms, so one that takes this long goes round for ever.
+# that runs it: JSW_NODE, else ./stack's (JSW_NODE_BIN's, by default fnm's), else the PATH's (CI; a bare name is
+# looked up there when the script is started). A step is a calculation of about 60 ms, so one that takes this long goes
+# round for ever.
 JSW_MACHINES_ROOT = Path(os.path.expanduser(os.environ.get("JSW_MACHINES_ROOT", str(REPO_DIR / "machines"))))
 JSW_XSTATE_DIR = BACKEND_DIR / "xstate"
 _STACK_NODE = Path(os.path.expanduser(os.environ.get("JSW_NODE_BIN", "~/.local/share/fnm/aliases/default/bin"))) / "node"

@@ -203,6 +203,74 @@ def test_wrong_twice_or_no_answer_twice_fails_the_task(project, world):
     assert tasks_at(job, W)[0].error == "writer: there was no answer in the shape asked for (asked 2 times)"
 
 
+NAN, INF = float("nan"), float("inf")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("extra", "named", "kept"), [({"score": NAN}, "score is NaN", {"score": "NaN"}),
+                                                      ({"of": [1, INF]}, "of[1] is Infinity", {"of": [1, "Infinity"]})])
+def test_an_answer_with_a_number_json_does_not_have_is_a_wrong_shape(extra, named, kept, project, world, machines):
+    """The small machine's answer may have other fields, so only the number is wrong. Such an answer can't be saved as it
+    came, so the job used to stay ``running``, the same error at each sweep."""
+    w = world(Path({("first", 1, 0, 1): End({"said": "x", **extra}), ("first", 1, 0, 2): End({"said": "x", **extra}),
+                    ("second", 1, 0, 1): End({"said": "x", **extra})}))
+    job = machine_jobs.start_job(project, "small", by="s")
+    w.ends[attempt_of(job).pk] = End({"said": "x", **extra})  # it ended while the app was down: the sweep hears it
+    assert machine_jobs.advance_project(project) == []
+    first, second = job.blocks.get(at="first").tasks.get().attempts.all()
+    assert (first.status, first.answer, second.status) == ("failed", {"said": "x", **kept}, "working")
+    assert f"the answer.{named}, and JSON has no such number" in second.told and "Answer again" in second.told
+    w.work(second)
+    task = job.blocks.get(at="first").tasks.get()
+    assert (task.status, task.answer, task.attempts.count()) == ("failed", None, 2)
+    assert task.error == f"worker: the answer.{named}, and JSON has no such number (asked 2 times)"
+    job.refresh_from_db()
+    assert (job.status, job.at) == ("running", "second")
+    # Told once, it may answer well.
+    w.work(attempt_of(job))
+    w.work(attempt_of(job))
+    job.refresh_from_db()
+    assert (job.status, job.at, job.output) == ("ended", "end", [{"said": "done"}])
+
+
+@pytest.mark.django_db
+def test_no_value_from_outside_brings_a_number_json_does_not_have(project, world, machines):
+    """A job's input, an event's payload, a card's data: refused with the reason, and nothing is saved."""
+    world()
+    with pytest.raises(JobRefused, match="^the input.much is NaN, and JSON has no such number$") as refused:
+        machine_jobs.start_job(project, "small", {"much": NAN}, by="s")
+    assert refused.value.status == 400 and not MachineJob.objects.exists()
+    small = machines / "small"
+    main = small / "main.ts"
+    main.write_text(main.read_text().replace("import { agent }", "import { agent, askUser }")
+                    .replace("actors: { agent }", "actors: { agent, askUser }")
+                    .replace('invoke: { ...it("two")', 'invoke: { id: "card", src: "askUser", input: { title: "Go on?", answers: ["yes"] }'))
+    (small / "blocks.ts").write_text(SMALL_FILES["blocks.ts"] + SMALL_FILES["blocks.ts"].splitlines()[1].replace("agent", "askUser"))
+    (small / "answers.ts").write_text(SMALL_FILES["answers.ts"] + 'export const cards = { second: { type: "object" } };\n')
+    job = machine_jobs.start_job(project, "small", by="s")
+    with pytest.raises(JobRefused, match=r"^the event.n\[0\] is -Infinity, and JSON has no such number$") as refused:
+        machine_jobs.send(job, "EVENTS.EXTERNAL.SKIP", {"n": [-INF]}, by="s")
+    assert refused.value.status == 400 and job.steps.count() == 1
+    job = machine_jobs.send(job, "EVENTS.EXTERNAL.SKIP", {"n": [1]}, by="s")
+    card = going(job)
+    with pytest.raises(JobRefused, match="^the data.price is Infinity, and JSON has no such number$"):
+        machine_jobs.answer_card(card, "yes", data={"price": INF}, by="s")
+    assert going(job) == card
+    job = machine_jobs.answer_card(card, "yes", data={"price": 2.5}, by="s")
+    assert (job.at, job.output) == ("end", [{"answer": "yes", "data": {"price": 2.5}}])
+
+
+@pytest.mark.django_db
+def test_a_machine_that_makes_a_number_json_does_not_have_sticks_its_job(project, world, machines):
+    world()
+    main = machines / "small" / "main.ts"
+    main.write_text(main.read_text().replace("(event as { output?: unknown }).output]", "0 / 0]"))
+    job = machine_jobs.start_job(project, "small", by="s")
+    job = machine_jobs.agent_ended(attempt_of(job), End({"said": "x"}))
+    assert (job.status, job.at, job.steps_taken) == ("stuck", "first", 1)
+    assert "context.got[0] can't be saved: NaN isn't plain data" in job.error
+
+
 @pytest.mark.django_db
 def test_an_agent_that_failed_is_not_asked_again_by_itself(project, world):
     job = world(PATHS["writer-failed"]).play(project)

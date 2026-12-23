@@ -716,8 +716,11 @@ sequenceDiagram
   (the editor's `EVENTS.EXTERNAL.APPROVE`) is `ignored`: a card is answered itself.
 - **An answer of the wrong shape**, or none at all (Claude Code ends with success all the same), is told once to the same
   agent, which answers again; wrong again, the task failed. An agent that failed isn't asked again: the machine decides.
+  NaN and the infinities, which no database takes in JSON, are a wrong shape in any schema; in a job's input, an event
+  from outside or a card's data they are refused.
 - **A machine that can't run here is refused when it is loaded**, with the reason: another block, a timer (`after`, a
-  delay), an action with code of its own, an import but its own files and `xstate`. What only a step can show (a `spawn`
+  delay), an action with code of its own, an import but its own files and `xstate`, a schema `core/json_shape.py` doesn't
+  check whole (another keyword, a `type` that is a list, a limit that isn't a number). What only a step can show (a `spawn`
   inside `assign`, a delayed `raise`, a value that isn't plain JSON) fails that step.
 - **A step that can't be taken saves nothing**: the job is `stuck`, says why, and its event waits for **retry**; or
   **cancel**, which ends a stuck job without its machine. A running job is cancelled by its machine's own
