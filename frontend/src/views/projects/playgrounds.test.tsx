@@ -13,6 +13,7 @@ import { NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
 import { RUN_DEFAULTS } from "../../test/runs";
+import { playgroundAgents } from "../../test/subagents";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/workspace", async (importOriginal) => ({
@@ -27,6 +28,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   getActiveIssues: vi.fn(),
   refreshInstances: vi.fn(),
   getPlaygroundChat: vi.fn(),
+  getPlaygroundAgents: vi.fn(),
   sayToPlayground: vi.fn(),
 }));
 vi.mock("../../api/setup", async (importOriginal) => ({
@@ -106,6 +108,9 @@ const brief = (over: Partial<PlaygroundBrief>): PlaygroundBrief => ({
 const turn = (over: Partial<ChatTurn>) => chatTurn({ created: CREATED, started: CREATED, finished: CREATED, ...over });
 const chat = playgroundChat;
 
+/** A lead's linked subagent at work in it. */
+const HELD = playgroundAgents([], { holding: [{ id: "a1", description: "Sketch the job page", lead: "lead-56" }] });
+
 const convertRun = (over: Partial<SetupRun> = {}): SetupRun => ({
   id: 40, kind: "convert", status: "done", requested_by: "s", note: "mode=playground-to-issue", created: CREATED,
   started: CREATED, finished: CREATED, session_id: "5e1d", exit_code: 0, outcome: "", marker: "", pr_url: "", cost_usd: 1.5,
@@ -127,6 +132,7 @@ beforeEach(() => {
   vi.mocked(profilesApi.getProfiles).mockResolvedValue({ profiles: PROFILES });
   vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [] });
   vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(chat([]));
+  vi.mocked(workspace.getPlaygroundAgents).mockResolvedValue(playgroundAgents());
   vi.mocked(setupApi.getRunStream).mockImplementation(async (_slug, id) => ({
     entries: [{ kind: "text", text: `transcript of turn ${id}` }], offset: 10, status: "done",
     run: turn({ id }) as SetupRun, asks: [],
@@ -277,6 +283,19 @@ describe("playgrounds (JSW-122)", () => {
     expect(within(app).getAllByRole("listitem")).toHaveLength(10);
     expect(within(panel).getByTestId("playground-github-repo-root")).toHaveTextContent("No commits ahead of development.");
     await expectNoAxeViolations(panel);
+  });
+
+  it("says at a Discard that a linked subagent still works there, and discards beside it when confirmed", async () => {
+    vi.mocked(workspace.getPlaygroundAgents).mockResolvedValue(HELD);
+    vi.mocked(workspace.requestInstanceOp).mockResolvedValue(op({ id: 8, action: "wipe", status: "queued", finished: null }));
+    renderApp("/projects/cta/playgrounds/5");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    const dialog = await screen.findByRole("dialog", { name: "Discard playground tab-layout?" });
+    expect(await within(dialog).findByTestId("playground-stack-discard-confirm-holding")).toHaveTextContent("still working here (Sketch the job page)");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Discard" })).toBeEnabled());
+    await user.click(within(dialog).getByRole("button", { name: "Discard" }));
+    expect(workspace.requestInstanceOp).toHaveBeenCalledWith("cta", 5, "wipe", true, true);
   });
 
   it("asks before a Discard, names what goes, and asks with confirm", async () => {
@@ -664,6 +683,20 @@ describe("Convert to issue (JSW-123)", () => {
     expect(within(panel).getAllByRole("button").map((b) => b.textContent)).toEqual(["Continue", "Start over"]);
     expect(screen.queryByTestId("playground-convert-error")).not.toBeInTheDocument();
     await expectNoAxeViolations(panel);
+  });
+
+  it("waits while a linked subagent works there, and converts or goes on beside it when told to", async () => {
+    vi.mocked(workspace.getPlaygroundAgents).mockResolvedValue(HELD);
+    queues("reviseRun", live({ id: 41, revises: 40, note: "Fixed, go on" }));
+    const box = await openStopped(convertRun(ENDED));
+    const waits = await screen.findByTestId("playground-side-convert-waits");
+    expect(waits).toHaveTextContent("A subagent is working in this playground (Sketch the job page), so Convert waits");
+    expect(within(box).getByRole("button", { name: "Continue" })).toBeDisabled();
+    const user = userEvent.setup();
+    await user.click(within(waits).getByRole("button", { name: "Convert anyway" }));
+    expect(screen.queryByTestId("playground-side-convert-waits")).not.toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Continue" }));
+    expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, "Fixed, go on", true);
   });
 
   it.each([

@@ -54,10 +54,25 @@ sudo ufw status numbered
 With `nftables` or `iptables`, the same idea: accept TCP to the API port from the hub's address only. The front door
 still refuses anything without a token; the rule keeps the port from being probed at all.
 
+## A station simply ready: it starts with the PC, on current code
+
+```bash
+./stack autostart on        # from the next start of this PC: ./stack update, then ./stack start
+./stack autostart status    # on or off, how the last start and the last update went, where the backups are
+./stack autostart off       # what runs now goes on running
+```
+
+Off by default, the main checkout's only (never an instance's), a systemd **user** unit (`jira-sdlc.service`); a machine
+without them is refused. For a start with nobody logged in, root has to allow it once
+(`sudo loginctl enable-linger <user>`): `on` and `status` say so while it isn't. An update that can't be done never keeps
+the app from starting on the code it has, unless the database no longer fits it, and a database is backed up before it
+is migrated. How it decides, and how to put a backup back: [`stack.d/README.md`](../stack.d/README.md), *Starting with
+the PC*.
+
 ## Pairing
 
 1. **On the station**, Settings → Agents → New start code, role **Station**: scope `read` only (JSW-100; `command`
-   comes with N3), no lane, never the lead; 12 h by default, 168 h (7 days) at most. Its start code is shown
+   comes with N3), no lane, never the lead; 168 h (7 days) by default and at most. Its start code is shown
    once, works once, for ten minutes.
 2. **On the hub**, Settings → Stations → Add a station: a name (`pc2`: the agents' label rules), a kind (`pc`; cluster
    and service are listed, not offered yet), the entry point (`http://10.0.0.3:8590`) and the code.
@@ -67,19 +82,68 @@ still refuses anything without a token; the rule keeps the port from being probe
    main app's; an instance without its home (`JSW_INSTANCE_HOME`) is refused, never sent to the main app's folder. The
    token is never in the database, an API answer, an event, a log line or the UI.
 
+### The pairing renews itself
+
+While the hub reaches the station there is nothing to do again. At a check, once the token is a day old (or half its
+life, when that is shorter), the hub trades it at the station's `POST agent/renew/` for a new one: the same session,
+role and `read` scope, for as long again, never more than 7 days. So a station turned off has about 6 of its 7 days
+left, and one that was off past its token's end needs a re-pair, as before.
+
+**Whatever is lost on the way, the hub is left with a token that works.** The station keeps the old token until the new
+one is first used; the hub writes the new one to the file beside the old one before it uses it, and drops the old one
+once the new one has answered. A crash or a lost answer at any point leaves a file whose next check settles it, and a
+call refused with a 401 is tried once more with what the file holds now, so a pull goes on through a renewal. One
+renewal at a time per station (a lock file beside the token's).
+
+- **Revoke** on the station (Settings → Agents) ends the session, so both tokens, at once.
+- Only a station's session renews, and only with its own token: any other is a 403.
+- A station from before the call answers 404: it stays paired to its token's end, and its card says it can't renew yet.
+- An instance never renews: that is a write to the real station (`core/instance_guard.py`).
+- Why the last try failed is on the card (`renew_error`); `station.renewed` (hub) and `agent.session_renewed` (station)
+  say it was done, neither with a token.
+
+## Is it ready?
+
+Each station's card on Settings → Stations says **Ready**, or the first reason it isn't (`core/stations.py`
+`readiness`), in this order:
+
+| it says | when | what to do |
+| -- | -- | -- |
+| **Off** | no answer to its check, or to its pull for `JSW_STATION_STALE_S` | turn it on; `./stack start` on it |
+| **Not paired** | its token expired, is missing or is refused | Re-pair |
+| **Another version** | the handshake's `api` or `events` differ from this hub's: the two can't work together | `./stack update` on the older one |
+| **Dagster not running** | its Dagster doesn't answer, or a daemon it needs isn't healthy | `./stack status` on it |
+| **Last update failed** | its last `./stack update`, by hand or at the PC's start, wasn't complete: the reason is shown | what the reason says |
+| **Not checked** | not read yet, or not for 45 minutes | Check |
+
+**Other code alone is still Ready.** A station updates when it starts, so after almost every merge its code isn't the
+hub's, and the two work together all the same while the handshake agrees. A short note beside **Ready** says so: `3
+commits behind`, `2 commits ahead` (over all its repos), or that its code differs when that can't be counted (a commit
+this hub's clone doesn't have, or a version that doesn't say). Any reason above comes first.
+
+Under it, each repo (`workspace`, then the members) against this hub's: the same, so many commits behind or ahead, both,
+or a commit this hub's clone doesn't have. The station says only its commits (`GET station/`); the hub compares them in
+its own clones and fetches nothing.
+
+A station back after it was away, or whose Dagster was still
+starting, is checked again by its pull, within a minute or so.
+
+The hub sends no command to a station: there is no Update button (that is N3).
+
 ## What the hub shows and checks
 
-Each row, checked on demand (Check) and every 15 minutes (with the `sync_instances` job): the handshake
+Each station, checked on demand (Check) and every 15 minutes (with the `sync_instances` job): the handshake
 (`GET status/version/`, `{api, events}`, as `jsw` checks it), refused on a mismatch with its reason on the row;
 health (`status/health/`: `ok`, `down`, `refused` when its token is); last seen (the last call it answered); the
 token's expiry (from the station's `agent/me/`), with **expires soon** (under a quarter of its life, at least an hour, at most half of it)
-and **expired: re-pair**; its live runs (`active/`'s `live_runs`, the station's own count). Every call carries the
+and **expired: re-pair**; its live runs (`active/`'s `live_runs`, the station's own count); what it says of itself (`station/`: its commits, its
+Dagster, its last update). Every call carries the
 token, and goes to the entry point directly: no proxy, and no redirect followed (a `3xx` is an error on the row, its
 `Location` the reason), so the token never reaches another host.
 
 Actions: **Re-pair** (a new station session's code: the token file replaced, the row kept) and **Remove** (the row
 and the token file; the session on the station stays until it is revoked there). Events: `station.added`,
-`station.repaired`, `station.removed`, `station.checked` ([events.md](events.md)), none with a code or a token.
+`station.repaired`, `station.renewed`, `station.removed`, `station.checked` ([events.md](events.md)), none with a code or a token.
 
 | endpoint (hub) | who |
 | -- | -- |
@@ -87,6 +151,7 @@ and the token file; the session on the station stays until it is revoked there).
 | `POST stations/` `{name, kind, url, code}` | staff |
 | `POST stations/<id>/repair/` `{code}` | staff |
 | `POST stations/<id>/check/` | staff, or an agent with `sync` |
+| `GET station/` | a read: this machine as a hub reads it, `{repos, dagster, update}` |
 | `DELETE stations/<id>/` | staff |
 
 ## N1 (JSW-46): the hub's copies of each station's work
@@ -159,5 +224,5 @@ is a change to every hub.
 
 | Interface | What it is | Where |
 | -- | -- | -- |
-| a hub reading a station (JSW-45), app to app: the hub's `core/stations.py` calls another machine's app at its entry point (`http://<LAN address>:<API port>`, the station's opt-in `JSW_LAN_BIND`) | `POST api/v1/agent/exchange/` `{code}` → `{token, session}` (open off loopback, throttled; the hub keeps the token only if `session.role` is `station`; it sends no `X-Jsw-Conversation`, so a station session is bound to no conversation, JSW-55), then with `Authorization: Bearer`: `GET status/version/` (`{api, events}`, refused on a mismatch with this hub's, the reason on the row), `status/health/`, `api/v1/agent/me/` (`session.expires_at`), `api/v1/active/` (`live_runs`). The **station** role (`core/agents.py` `STATION_SCOPES`): `read` only (JSW-100), no lane, never the lead, the agents' expiry limits. Off loopback a request without a live token or a staff session is a 401 `{"error": reason}` on every URL (`core/front_door.py`, `REMOTE_ADDR` only). The token: `0600` in a `0700` `<config>/jira-sdlc/stations/<name>.json`, never in an answer, an event or a log | `jira-sdlc-web/backend/server/core/stations.py` (`_exchange`, `check`), `core/front_door.py`, `core/agents.py`, `jira-sdlc-web/docs/stations.md` |
+| a hub reading a station (JSW-45), app to app: the hub's `core/stations.py` calls another machine's app at its entry point (`http://<LAN address>:<API port>`, the station's opt-in `JSW_LAN_BIND`) | `POST api/v1/agent/exchange/` `{code}` → `{token, session}` (open off loopback, throttled; the hub keeps the token only if `session.role` is `station`; it sends no `X-Jsw-Conversation`, so a station session is bound to no conversation, JSW-55), then with `Authorization: Bearer`: `GET status/version/` (`{api, events}`, refused on a mismatch with this hub's, the reason on the row), `status/health/`, `api/v1/agent/me/` (`session.expires_at`), `api/v1/active/` (`live_runs`), and, **each missing from an older station**, `api/v1/station/` (`repos`: `[{repo, commit, branch}]`, `dagster`: `{running, why}`, `update`: `{at, ok, kind, reason, by}` or null; a 404: its version doesn't say) and `POST api/v1/agent/renew/` `{}` → 201 `{token, session}` (the old token works until the new one is first used; a 404: paired until its end, as before). A field may be added to any of these; the other side reads what it knows. The **station** role (`core/agents.py` `STATION_SCOPES`): `read` only (JSW-100), no lane, never the lead, the agents' expiry limits. Off loopback a request without a live token or a staff session is a 401 `{"error": reason}` on every URL (`core/front_door.py`, `REMOTE_ADDR` only). The token: `0600` in a `0700` `<config>/jira-sdlc/stations/<name>.json`, never in an answer, an event or a log | `jira-sdlc-web/backend/server/core/stations.py` (`_exchange`, `check`, `renew`), `core/this_station.py`, `core/front_door.py`, `core/agents.py`, `jira-sdlc-web/docs/stations.md` |
 | a hub's copies of a station's work (JSW-46, N1), app to app, with the station token above | in a loop (`station_sync`, one Dagster run per station at a time): `GET api/v1/events/?after=<cursor>&limit=100&wait=<s>` (the outbox's page: `results` in id order, `next` when there are more, which is read on with no wait; heartbeats and `run.activity` left out by default), then for each run a page names (`run.*` / `setup_run.*` by their `Run` subject, `ask.*` by `payload.run`, as `jsw wait` reads them) `GET api/v1/runs/<id>/` (`kind`, `status`, `outcome`, `issue_key(s)`, `profile.name`, `model`, `team` (JSW-61: the team's name, empty from a station before it), `session_cost_usd`, `own_cost_usd`, `report`, `prs`, `asks` with `questions`, the times, `activity`, `limit`, and from JSW-58 `summary`, an ended run's numbers, null from a station before it); a page is stored only when every run it names was read. The handshake (`status/version/`) at each run's start. A 401, 403 or version mismatch stops the pull with its reason; no answer is the station offline, stale after `JSW_STATION_STALE_S`. Renaming one of these fields, or the outbox's paging, is a change to every hub | `jira-sdlc-web/backend/server/core/station_sync.py` (`read_page`, `read_runs`, `run_of`, `copy_fields`), `core/station_copies.py`, `jira-sdlc-web/docs/stations.md` |

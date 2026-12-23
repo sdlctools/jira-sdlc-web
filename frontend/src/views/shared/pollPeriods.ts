@@ -11,6 +11,10 @@ export const LIVE_POLL_MS = 3000;
 /** A live run's state and transcript (`useRun`): its lines are what the user watches. */
 export const RUN_POLL_MS = 2500;
 
+/** A playground's subagents while one works or a chat's turn may start one: Claude Code writes their files, which no
+ * event tells of, so they are polled with the stream up too (`usePlaygroundAgents`). */
+export const SUBAGENTS_POLL_MS = 3000;
+
 /** A job's agents' runs (`useJobRuns`), and a backlog request whose plan is going. */
 export const JOB_RUNS_POLL_MS = 5000;
 export const REQUEST_POLL_MS = 5000;

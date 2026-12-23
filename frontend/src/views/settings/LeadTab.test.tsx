@@ -31,7 +31,7 @@ const away = (over: Partial<AwayGrant> = {}): AwayGrant => ({
 
 const lead = (over: Partial<LeadConversation> = {}): LeadConversation => ({
   id: 5, label: "lead-2", role: "lead", lane: [], scopes: ["read", "run", "answer", "sync", "command", "plan", "merge"], for: "s",
-  name: "lead-2 for s", state: "live", created: "2026-11-29T10:00:00Z", expires_at: null, code_expires_at: "2026-11-29T10:10:00Z",
+  name: "lead-2 for s", state: "live", created: "2026-11-29T10:00:00Z", expires_at: null, renewed_at: null, code_expires_at: "2026-11-29T10:10:00Z",
   exchanged_at: "2026-11-29T10:01:00Z", revoked_at: null, revoked_by: "", ended_how: "", conversation_id: "c0ffee00-0000-4000-8000-000000000002",
   last_call_at: "2026-11-29T10:05:00Z", last_call: "GET /api/v1/agent/me/", holds_seat: true, away: away(),
   previous: { id: 4, label: "lead-1" }, next: null, conversation: { id: 77, project: "jsw", cost_usd: 13.5 },

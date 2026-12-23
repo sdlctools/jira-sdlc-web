@@ -232,7 +232,7 @@ EXPECTED = {
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "backlog", "relink"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "relink"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -1000,8 +1000,8 @@ def test_jsw_api_playground(tmp_path, settings, monkeypatch):
             method, url = word, rest.replace("<id>", str(row.pk))
             sent = {}
         elif word == "sends":
-            # `fresh` (backlog 688, --fresh) is a yes: a first message starts a session either way.
-            sent = {key.lstrip("."): True if key == ".fresh" else "Move the tabs to the left." for key in rest.split()}
+            # `fresh` (backlog 688, --fresh) is a yes: a first message starts a session either way; so is `anyway`.
+            sent = {key.lstrip("."): True if key in (".fresh", ".anyway") else "Move the tabs to the left." for key in rest.split()}
         elif word == "reads":
             response = api.post(url, sent, format="json") if method == "POST" else api.get(url)
             assert response.status_code in (200, 201), (url, response.json())
@@ -1014,6 +1014,34 @@ def test_jsw_api_playground(tmp_path, settings, monkeypatch):
     chat = answers[("GET", f"/api/v1/playgrounds/{row.pk}/chat/")]
     assert chat["turns"][0]["message"] == "Move the tabs to the left." and chat["live"] == posted["id"]
     assert at(answers[("GET", "/api/v1/active/")], ".playgrounds[].id") == row.pk
+
+
+@pytest.mark.django_db
+def test_jsw_api_playground_agent(tmp_path, settings):
+    """``playground agent``: a lead's subagent linked by the route and the keys jsw sends, answered with those it prints;
+    a second time says it was linked."""
+    from core.models import Instance, Project
+    from core.tests import claude_files as cf
+    from core.tests.test_agents import lead_for
+
+    settings.JSW_DATA_ROOT = tmp_path / "data"
+    route, sends, reads = [line for line in cases("jsw-api")["playground-agent"].stdout.splitlines() if line]
+    project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP")
+    row = Instance.objects.create(project=project, kind="playground", branch="playground/tab-layout", worktree_path=str(tmp_path),
+                                  n=7, state="running", checked_at=timezone.now())
+    api, _ = lead_for("conv-1")
+    cf.subagent("/work/main", "conv-1", "a1", cf.Script(timezone.now()).user("Go.").says("Done."), meta={})
+    method, url = route.split()
+    given = {"agent": "a1", "session": "conv-1"}
+    body = {key.lstrip("."): given[key.lstrip(".")] for key in sends.split()[1:]}
+    assert method == "POST"
+    answers = [api.post(url.replace("<id>", str(row.pk)), body, format="json") for _ in range(2)]
+    assert [(r.status_code, r.json()["linked"]) for r in answers] == [(201, True), (200, False)]
+    for path in reads.split()[1:]:
+        doc = answers[0].json()
+        for key in path.lstrip(".").split("."):
+            assert key in doc, path
+            doc = doc[key]
 
 
 @pytest.mark.django_db

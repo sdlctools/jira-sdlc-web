@@ -30,9 +30,10 @@ const draftFor = (hours: number): Draft => ({ role: "manager", label: "", lane: 
 /** Whether a role may hold a scope: `plan` is the lead conversation's (JSW-55), never one made here; a station (JSW-45) reads, `read` only (JSW-100). */
 const allowed = (role: CreatableRole, scope: AgentScope) =>
   role === "station" ? STATION_SCOPES.includes(scope) : scope !== "plan";
-/** A station starts with its one scope; leaving it, a role starts from the manager's defaults. */
-const withRole = (draft: Draft, role: CreatableRole): Draft => ({
-  ...draft, role,
+/** A station starts with its one scope and its own life (its token renews, so it is how long its PC may be off); leaving
+ * it, a role starts from the manager's defaults. */
+const withRole = (draft: Draft, role: CreatableRole, hours: Record<CreatableRole, number>): Draft => ({
+  ...draft, role, hours: role === draft.role ? draft.hours : String(hours[role]),
   scopes: role === "station" ? [...STATION_SCOPES] : draft.role === "station" ? ["read", "run", "answer"] : draft.scopes,
 });
 
@@ -96,6 +97,7 @@ export default function AgentsTab() {
           <Box component="span" sx={{ fontWeight: 600 }}>{s.name}{s.holds_seat ? ` · ${t("settings.agents.isLead")}` : ""}</Box>
           <Box component="span" sx={{ fontSize: "caption.fontSize", color: "text.secondary" }}>
             {s.expires_at === null ? t("settings.agents.noExpiry") : t("settings.agents.until", { when: when(s.expires_at) })}
+            {s.renewed_at && ` · ${t("settings.agents.renewed", { when: when(s.renewed_at) })}`}
           </Box>
         </Stack>
       ),
@@ -200,7 +202,7 @@ export default function AgentsTab() {
             <SelectField
               label={t("settings.agents.fields.role")}
               value={draft.role}
-              onChange={(role) => setDraft(withRole(draft, role as CreatableRole))}
+              onChange={(role) => setDraft(withRole(draft, role as CreatableRole, { manager: data?.default_hours ?? 12, station: data?.station_hours ?? 168 }))}
               options={(["manager", "station"] as const).map((r) => ({ value: r, label: t(`settings.agents.roles.${r}`) }))}
               helperText={t(`settings.agents.help.${draft.role}`)}
               fullWidth
@@ -244,7 +246,7 @@ export default function AgentsTab() {
               label={t("settings.agents.fields.hours")}
               value={draft.hours}
               onChange={(hours) => setDraft({ ...draft, hours })}
-              helperText={t("settings.agents.help.hours")}
+              helperText={t(draft.role === "station" ? "settings.agents.help.stationHours" : "settings.agents.help.hours")}
               type="number"
               dir="ltr"
               testId="agents-form-hours"

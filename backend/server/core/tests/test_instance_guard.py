@@ -434,6 +434,8 @@ ALLOWED = {
     ("post", "JobKindCheckView.post"): "reads one skill's SKILL.md to say what it holds; writes nothing",
     ("patch", "JobKindView.patch"): "edits a job kind: a row in the instance's own database",
     ("delete", "JobKindView.delete"): "removes a job kind: a row in the instance's own database (its jobs keep theirs)",
+    ("post", "PlaygroundAgentsView.post"): "links a lead's subagent to a playground: a row in the instance's own database, "
+                                           "and hard links in its own data folder",
     ("post", "ProjectViewSet.grants"): "a grant: a row in the instance's own database; what it starts is guarded itself",
     ("post", "ProjectViewSet.grant_clear"): "clears a grant: a row in the instance's own database",
     # JSW-38: a project's allowed tools and the prices: rows in the instance's own database, read by the runs it queues.
@@ -482,6 +484,8 @@ ALLOWED = {
     ("post", "AgentSessionsView.post"): "creates an agent session: a row in the instance's own database",
     ("post", "AgentSessionRevokeView.post"): "revokes an agent session: a row in the instance's own database",
     ("post", "AgentExchangeView.post"): "trades a start code for a token: a row in the instance's own database",
+    ("post", "AgentRenewView.post"): "renews a station session's token: a row in the instance's own database (as a hub, an "
+                                     "instance never asks a station for it: core.stations.check)",
     ("post", "LeadView.post"): "makes a lead conversation (JSW-55): a row in the instance's own database",
     ("put", "LeadAwayView.put"): "sets the lead's away grant (JSW-55): a row in the instance's own database",
     ("put", "LeadInstructionsView.put"): "a new version of the lead's instructions (JSW-56): a row in the instance's own "

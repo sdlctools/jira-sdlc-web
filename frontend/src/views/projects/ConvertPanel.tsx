@@ -22,6 +22,8 @@ type Props = {
   staff: boolean;
   /** Why a new convert can't start now ("" = it can): an op under way, its worktree not made. */
   blocked?: string;
+  /** The person goes on beside a linked subagent at work in the worktree. */
+  anyway?: boolean;
   /** The issue view's run row (JSW-23): the run that made the issue, shown, never acted on; no heading of its own. */
   readOnly?: boolean;
   heading?: boolean;
@@ -39,7 +41,7 @@ type Props = {
  * playground becomes that issue (its page opens the issue view); a run that ends without the marker leaves the
  * playground a playground, and this panel says why, with Continue (the same conversion goes on) and Start over.
  */
-export default function ConvertPanel({ slug, instanceId, initial, staff, blocked = "", readOnly = false, heading, draft = null, onDraft = () => undefined, onChanged, testId }: Props) {
+export default function ConvertPanel({ slug, instanceId, initial, staff, blocked = "", anyway = false, readOnly = false, heading, draft = null, onDraft = () => undefined, onChanged, testId }: Props) {
   const { t } = useTranslation();
   // An instance never creates a Jira issue (JSW-29): it converts nothing, as it plans nothing.
   const instance = useInstance();
@@ -47,7 +49,7 @@ export default function ConvertPanel({ slug, instanceId, initial, staff, blocked
     <SkillRunPanel
       slug={slug}
       initial={initial}
-      source={{ start: (note, profile) => requestConvertRun(slug, instanceId, note, profile) }}
+      source={{ start: (note, profile) => (anyway ? requestConvertRun(slug, instanceId, note, profile, true) : requestConvertRun(slug, instanceId, note, profile)), anyway }}
       texts={{
         title: t("playgrounds.convert.title"),
         intro: t("playgrounds.convert.intro"),

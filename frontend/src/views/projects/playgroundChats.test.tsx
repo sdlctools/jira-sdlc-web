@@ -52,12 +52,15 @@ const answer = async (_id: number, asked: number | "latest"): Promise<Chat> => {
     default_profile: { profile: OPUS, model: OPUS.model, effort: OPUS.effort }, ...rest,
   });
 };
+const fixed = (profile: typeof OPUS) => ({ profile, model: profile.model, effort: profile.effort });
 /** A message sent: the turn it makes, ended at once, in the chat the server puts it in. */
-const say: typeof workspace.sayToPlayground = async (_id, message, { chat, profile } = {}) => {
+const say: typeof workspace.sayToPlayground = async (_id, message, { chat, profile, subagents } = {}) => {
   const id = 1 + Math.max(0, ...[...chats.values()].flat().map((t) => t.id));
   const before = chat !== undefined && (more[chat]?.resumable ?? true) ? chats.get(chat)! : [];
   const ran = PROFILES.concat(OPUS_MEDIUM).find((p) => p.id === profile);
   const made = chatTurn({ ...before.at(-1), id, chat: before[0]?.chat ?? id, message, reply: `Reply ${id}`, ...(ran ? on(ran) : before.length > 0 ? {} : on(OPUS)) });
+  const theirs = PROFILES.find((p) => p.id === subagents);
+  if (subagents !== undefined) made.subagents = theirs === undefined ? null : fixed(theirs);
   chats.set(made.chat, [...before, made]);
   return made;
 };
@@ -184,7 +187,7 @@ describe("a playground's chats (backlog 930)", () => {
     chats.set(70, [{ ...working, status: "done", reply: "Done." }]);
     stream.send(appEvent({ type: "run.finished", subject_type: "Run", subject_id: 70, project_slug: "cta" }));
     await waitFor(() => expect(screen.queryByTestId("chat-other-working")).toBeNull());
-    expect(onTurnEnded).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onTurnEnded).toHaveBeenCalledTimes(1));  // told in an effect, after the drawing
     expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
     // Working again: a press opens it, what was being written with it.
     chats.set(70, [working]);
@@ -322,6 +325,92 @@ describe("a chat's model (backlog 934)", () => {
     await user.type(box(), "Go on.");
     await user.click(screen.getByRole("button", { name: "Send" }));
     expect(sent()?.[2]).toEqual({ chat: 60, images: [] });
+  });
+});
+
+describe("the model of a chat's subagents", () => {
+  const theirs = (header: ReturnType<typeof within>) => header.getByRole("combobox", { name: "Subagents" });
+
+  it("is the chat's until a profile is fixed for them, from the next message on, and the chat keeps it", async () => {
+    const user = userEvent.setup();
+    draw();
+    const header = await ready();
+    await waitFor(() => expect(model(header)).toHaveTextContent("opus-high"));
+    expect(theirs(header)).toHaveTextContent(/^Same as the chat$/);
+    expect(screen.queryByTestId("chat-turn-61-subagents-model")).toBeNull();
+    await user.click(theirs(header));
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
+      "Same as the chat", "Fable 5.2, high · fable-high", "Fable 5.2, medium · fable-medium", "Opus 5.5, high · opus-high", "Sonnet 5.5, high · sonnet-high", "Opus 5.5, medium · opus-medium",
+    ]);
+    await user.click(screen.getByRole("option", { name: /sonnet-high/ }));
+    expect(header.getByRole("status")).toBeEmptyDOMElement();  // the chat's own model reads nothing again
+    expect(model(header)).toHaveTextContent("opus-high");
+    // Another chat's are its own.
+    await user.click(header.getByRole("button", { name: "New chat" }));
+    expect(theirs(header)).toHaveTextContent("Same as the chat");
+    await user.click(header.getByRole("button", { name: "Back to the chat" }));
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "Go on.");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(sent()?.[2]).toEqual({ chat: 60, subagents: SONNET.id, images: [] });
+    expect(await screen.findByTestId("chat-turn-62-subagents-model")).toHaveTextContent("Subagents: Sonnet 5.5, high");
+    expect(screen.getByTestId("chat-turn-62-model")).toHaveTextContent("Opus 5.5, high");
+    // Now the chat's own: nothing to send, until it is the chat's model again.
+    await user.type(box(), "More.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(sent()?.[2]).toEqual({ chat: 60, images: [] });
+    await screen.findByTestId("chat-turn-63");
+    expect(theirs(header)).toHaveTextContent("sonnet-high");
+    await expectNoAxeViolations(screen.getByTestId("chat"));
+    await user.click(theirs(header));
+    await user.click(await screen.findByRole("option", { name: "Same as the chat" }));
+    await user.type(box(), "As you are.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(sent()?.[2]).toEqual({ chat: 60, subagents: "same", images: [] });
+    await screen.findByTestId("chat-turn-64");
+    expect(screen.queryByTestId("chat-turn-64-subagents-model")).toBeNull();
+    expect(theirs(header)).toHaveTextContent("Same as the chat");
+  });
+
+  it("starts a new chat with both picked, and picking what is already so sends nothing", async () => {
+    const user = userEvent.setup();
+    draw();
+    const header = await ready();
+    await user.click(header.getByRole("button", { name: "New chat" }));
+    await user.click(model(header));
+    await user.click(await screen.findByRole("option", { name: /fable-high/ }));
+    await user.click(theirs(header));
+    await user.click(await screen.findByRole("option", { name: /opus-high/ }));
+    await user.type(box(), "Hi.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(sent()?.[2]).toEqual({ fresh: true, profile: 4, subagents: OPUS.id, images: [] });
+    await screen.findByTestId("chat-turn-62");
+    await user.click(theirs(header));
+    await user.click(await screen.findByRole("option", { name: /sonnet-high/ }));
+    await user.click(theirs(header));
+    await user.click(await screen.findByRole("option", { name: /opus-high/ }));
+    await user.type(box(), "Go on.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(sent()?.[2]).toEqual({ chat: 62, images: [] });
+  });
+
+  it("goes on with one no profile is now, and is read where the chat is kept", async () => {
+    const old = { ...OPUS, id: 9, name: "haiku-old", model: "claude-haiku-4-5", effort: "" as const, retired: true };
+    chats.set(60, [chatTurn({ ...on(OPUS), subagents: fixed(old) })]);
+    const user = userEvent.setup();
+    const { unmount } = draw();
+    const header = await ready();
+    expect(theirs(header)).toHaveTextContent("Haiku 4.5 · haiku-old");
+    await user.click(theirs(header));
+    await user.click(await screen.findByRole("option", { name: "Same as the chat" }));
+    await user.click(theirs(header));
+    await user.click(await screen.findByRole("option", { name: /haiku-old/ }));
+    await user.type(box(), "Go on.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(sent()?.[2]).toEqual({ chat: 60, images: [] });
+    unmount();
+    draw({ readOnly: true });
+    expect((await ready()).getByTestId("chat-header-subagents")).toHaveTextContent("Subagents: Haiku 4.5");
   });
 });
 

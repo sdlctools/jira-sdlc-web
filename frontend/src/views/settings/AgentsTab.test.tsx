@@ -21,7 +21,7 @@ const signIn = (staff: boolean) =>
 
 const session = (over: Partial<AgentSession> = {}): AgentSession => ({
   id: 1, label: "manager-2", role: "manager", lane: ["JSW-41"], scopes: ["read", "run"], for: "s", name: "manager-2 for s",
-  state: "live", created: "2026-11-28T10:00:00Z", expires_at: "2026-11-28T22:00:00Z", code_expires_at: "2026-11-28T10:10:00Z",
+  state: "live", created: "2026-11-28T10:00:00Z", expires_at: "2026-11-28T22:00:00Z", renewed_at: null, code_expires_at: "2026-11-28T10:10:00Z",
   exchanged_at: "2026-11-28T10:01:00Z", revoked_at: null, revoked_by: "", ended_how: "", conversation_id: "",
   last_call_at: "2026-11-28T10:05:00Z", last_call: "POST /api/v1/projects/jsw/instances/3/runs/", holds_seat: false, away: null, ...over,
 });
@@ -30,7 +30,7 @@ const payload = (over: Partial<AgentSessions> = {}): AgentSessions => ({
   sessions: [session(), session({ id: 2, label: "lead-1", role: "lead", lane: [], scopes: ["read", "plan"], name: "lead-1 for s", holds_seat: true,
     expires_at: null, conversation_id: "conv-1" }),
     session({ id: 3, label: "manager-1", name: "manager-1 for s", state: "revoked", revoked_at: "2026-11-28T11:00:00Z", ended_how: "revoked" })],
-  default_hours: 12, code_minutes: 10, ...over,
+  default_hours: 12, station_hours: 168, code_minutes: 10, ...over,
 });
 
 beforeEach(() => {
@@ -100,7 +100,7 @@ describe("Settings → Agents", () => {
     expect(screen.getByTestId("agents-form-scope-read")).toBeChecked();
     expect(screen.getByTestId("agents-form-scope-sync")).not.toBeChecked();
     await user.click(within(dialog).getByRole("button", { name: "Create the start code" }));
-    expect(api.createAgentSession).toHaveBeenCalledWith({ role: "station", label: undefined, lane: [], scopes: ["read"], expires_hours: 12 });
+    expect(api.createAgentSession).toHaveBeenCalledWith({ role: "station", label: undefined, lane: [], scopes: ["read"], expires_hours: 168 });
     expect(await screen.findByTestId("agents-code")).toHaveTextContent("station-1 for s");
   });
 

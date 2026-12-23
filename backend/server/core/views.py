@@ -7,11 +7,12 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | -- | -- | -- |
 | ``GET projects/<slug>/instances/`` | anyone | the issue worktrees' instances as last read, and whether a refresh is waiting (slice 5a) |
 | ``POST projects/<slug>/instances/`` | staff | read them again now (git first): 202, or 200 when a refresh is already waiting |
-| ``POST projects/<slug>/instances/<id>/ops/`` ``{action, confirm?}`` | staff | start, stop, tear down or wipe (slice 5b): 201 with the op, 409 with the reason it can't now; a playground's wipe (its Discard, JSW-122) needs ``confirm: true``, else 409 saying what it loses |
+| ``POST projects/<slug>/instances/<id>/ops/`` ``{action, confirm?, anyway?}`` | staff | start, stop, tear down or wipe (slice 5b): 201 with the op, 409 with the reason it can't now; a playground's wipe (its Discard, JSW-122) needs ``confirm: true``, else 409 saying what it loses |
 | ``GET/POST projects/<slug>/playgrounds/`` ``{name}`` | anyone / staff | the project's live playgrounds (JSW-122, ``core.playgrounds``); New playground: its row and its make queued (``repos.sh playground <name>``, then ``./stack start``): 201 with the instance, 409 with the reason |
-| ``GET/POST projects/<slug>/instances/<id>/convert/`` ``{note?, profile?}`` | anyone / staff (``plan``) | a playground's Convert to issue (JSW-123, ``core.convert``): its convert runs (``latest``, ``history``); queue one, the assigner's playground mode in its worktree (``note``: the session's requests, context for the issue): 201 with the run, 400 with the reason |
-| ``GET/POST playgrounds/<id>/chat/`` ``?chat=<id>`` / ``{message, chat?, fresh?, profile?}`` | anyone / ``run`` | a playground's chats (JSW-124, ``core.playground_chat``): the turns, oldest first, of every chat or of one (``?chat=<id>``, ``?chat=latest``; 404 for an unknown one), each a run with its ``chat``, ``message``, ``files`` (its pictures, backlog 917) and ``reply``; ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none); ``chats``, each one's line (backlog 930), and ``default_profile``, what a new one runs on; ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, in ``chat``, in a new one with ``fresh: true`` (backlog 688), else in the last one, on ``profile`` from then on when given (backlog 934): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (the same fields, ``images`` parts). Kept, read only, after Convert to issue |
+| ``GET/POST projects/<slug>/instances/<id>/convert/`` ``{note?, profile?, anyway?}`` | anyone / staff (``plan``) | a playground's Convert to issue (JSW-123, ``core.convert``): its convert runs (``latest``, ``history``); queue one, the assigner's playground mode in its worktree (``note``: the session's requests, context for the issue): 201 with the run, 400 with the reason |
+| ``GET/POST playgrounds/<id>/chat/`` ``?chat=<id>`` / ``{message, chat?, fresh?, profile?, subagents?, anyway?}`` | anyone / ``run`` | a playground's chats (JSW-124, ``core.playground_chat``): the turns, oldest first, of every chat or of one (``?chat=<id>``, ``?chat=latest``; 404 for an unknown one), each a run with its ``chat``, ``message``, ``files`` (its pictures, backlog 917) and ``reply``; ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none); ``chats``, each one's line (backlog 930), and ``default_profile``, what a new one runs on; ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, in ``chat``, in a new one with ``fresh: true`` (backlog 688), else in the last one, on ``profile`` from then on when given (backlog 934), its subagents on ``subagents`` (a profile, or ``"same"``: as the chat): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (the same fields, ``images`` parts). Kept, read only, after Convert to issue |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone | a picture sent in that chat (backlog 917, ``core.files``), with its checked type; else 404 |
+| ``GET/POST playgrounds/<id>/agents/`` ``{agent, session?}``, ``GET playgrounds/<id>/agents/<agent>/`` ``?session=&after=`` | anyone / ``run`` | a playground's subagents (``core.playground_agents``): its chats' and the leads' linked ones, by caller and message, what they cost; link a lead's; one's conversation |
 | ``GET projects/<slug>/instances/<id>/changes/`` | anyone | what its worktree changed per repo, ``repos.sh diff`` read now (a playground's page, its Discard's confirm): ``{repos, error, lost}`` |
 | ``GET projects/<slug>/instances/<id>/ops/<op>/log/`` | anyone | the op's log as scrubbed on disk (its last 64 KiB) |
 | ``GET/POST projects/<slug>/instances/<id>/runs/`` ``{note?, kind?, profile?}`` | anyone / staff | an instance's executor runs (``?kind=reviewer``: its reviewer runs); run the executor, or the reviewer, in its worktree (slices 6a, 6c): 201, or 400 with the reason |
@@ -190,7 +191,8 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         if (refused := actor_allows(request, scope, instance.issue_key, project=project)) is not None:
             return refused
         try:
-            op = queue_op(instance, request.data["action"], by=actor_name(request))
+            op = queue_op(instance, request.data["action"], by=actor_name(request),
+                          anyway=request.data.get("anyway") is True)
         except OpRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(op_payload(op), status=201)
@@ -231,7 +233,7 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         try:
             run = convert.queue_convert(instance, by=actor_name(request), note=str(request.data.get("note") or ""),
                                         profile=profiles.pick(request.data.get("profile")),
-                                        agent=agent_session_of(request))
+                                        agent=agent_session_of(request), anyway=request.data.get("anyway") is True)
         except (RunRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(run_payload(run), status=201)
@@ -638,20 +640,68 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
         instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
         body = request.data if isinstance(request.data, dict) else {}
         message, fresh, images = body.get("message", ""), body.get("fresh", False), []
-        chat, profile = body.get("chat"), body.get("profile")
+        chat, profile, anyway = body.get("chat"), body.get("profile"), body.get("anyway", False)
+        subagents = body.get("subagents")
         if isinstance(body, QueryDict):  # multipart, with pictures: its values are text, its line ends CRLF
             images = request.FILES.getlist("images")
             if len(images) != sum(len(sent) for _, sent in request.FILES.lists()):  # a file as message or fresh too
                 return Response({"error": "a message's pictures go in its images parts; its other fields are text"},
                                 status=409)
-            message, fresh = message.replace("\r\n", "\n"), {"true": True, "false": False}.get(fresh, fresh)
-            chat, profile = _number(chat), _number(profile)
+            said = {"true": True, "false": False}
+            message, fresh, anyway = message.replace("\r\n", "\n"), said.get(fresh, fresh), said.get(anyway, anyway)
+            chat, profile, subagents = _number(chat), _number(profile), _number(subagents)
         try:
             run = playground_chat.say(instance, message, by=actor_name(request), agent=agent_session_of(request),
-                                      chat=chat, fresh=fresh, profile=profiles.pick(profile), images=images)
+                                      chat=chat, fresh=fresh, profile=profiles.pick(profile),
+                                      subagents=profiles.pick_subagents(subagents), images=images, anyway=anyway)
         except (playground_chat.ChatRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(playground_chat.turn_payload(run), status=201)
+
+
+class PlaygroundAgentsView(CsrfErrorMixin, APIView):
+    """A playground's subagents (``core.playground_agents``): read by anyone; a lead's linked to it, the ``run`` scope."""
+
+    authentication_classes = AUTH
+
+    def get(self, request, instance_id):
+        from . import playground_agents, playground_chat
+
+        instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
+        if (instance.kind != "playground" and not playground_chat.turns(instance).exists()
+                and not playground_agents.has_any(instance)):
+            return Response({"error": f"instance {instance_id} isn't a playground, and has no subagents"}, status=404)
+        return Response(playground_agents.read(instance))
+
+    def post(self, request, instance_id):
+        from . import playground_agents
+
+        if (refused := actor_allows(request, "run")) is not None:
+            return refused
+        instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            row, linked = playground_agents.link(instance, body.get("agent"), session=body.get("session") or "",
+                                                 by=actor_name(request), caller=agent_session_of(request))
+        except playground_agents.LinkRefused as exc:
+            return Response({"error": str(exc)}, status=409)
+        return Response({"linked": linked, "playground": instance.pk, "agent": row}, status=201 if linked else 200)
+
+
+class PlaygroundAgentView(APIView):
+    """``GET playgrounds/<id>/agents/<agent>/`` ``?session=&after=``: one of them, with its conversation from a byte on."""
+
+    def get(self, request, instance_id, agent_id):
+        from . import playground_agents
+
+        instance = get_object_or_404(Instance.objects.select_related("project"), pk=instance_id)
+        after = _number(request.query_params.get("after") or "0")
+        if not isinstance(after, int):
+            return Response({"after": ["a byte offset, 0 or more"]}, status=400)
+        try:
+            return Response(playground_agents.one(instance, agent_id, request.query_params.get("session") or "", after))
+        except playground_agents.NoSuchAgent as exc:
+            return Response({"error": str(exc)}, status=404)
 
 
 class PlaygroundChatFile(View):

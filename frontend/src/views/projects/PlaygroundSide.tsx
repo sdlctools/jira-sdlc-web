@@ -5,7 +5,7 @@ import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Paper from "@mui/material/Paper";
 
-import type { Instance, InstanceChanges } from "../../api/types";
+import type { Instance, InstanceChanges, PlaygroundAgents } from "../../api/types";
 import { getInstanceChanges } from "../../api/workspace";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { LoadingLine } from "../../design-system/components/states";
@@ -32,6 +32,8 @@ type Props = {
   making: boolean;
   /** Bumped each time a chat turn ends: what the worktree holds may have changed (its commits). */
   turnsEnded: number;
+  /** The linked subagents at work in it, for which Convert waits unless the person goes on. */
+  holding: PlaygroundAgents["holding"];
   onChanged: () => void;
   /** Sticky beside the chat, scrolling on its own (the page's wide layout). */
   sticky: boolean;
@@ -48,11 +50,15 @@ type Props = {
  * whoever started it (backlog 783). Its changes (`repos.sh diff`) are read once for both tabs that show them, again
  * after each op of it and each chat turn, and on request; the last answer stays on screen while they are read again.
  */
-export default function PlaygroundSide({ slug, instance, staff, when, made, making, turnsEnded, onChanged, sticky, testId }: Props) {
+export default function PlaygroundSide({ slug, instance, staff, when, made, making, turnsEnded, holding, onChanged, sticky, testId }: Props) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const asked = params.get("tab");
   const { latest: convertLatest, failed: convertUnread, reread: rereadConvert } = useNewestConvert(slug, instance.id);
+  const [anyway, setAnyway] = useState(false);  // Convert beside a subagent at work: the person's word, for as long as it works
+  if (anyway && holding.length === 0) setAnyway(false);
+  const waits = holding.length > 0 && !anyway;
+  const waitsWhy = holding.length === 0 ? "" : t("playgrounds.agents.wait.convert", { name: holding[0].description || holding[0].id });
   const [goOnDraft, setGoOnDraft] = useState<GoOnDraft | null>(null);  // kept here: the Convert tab may be left and come back to
   // Chosen once, by the first read: a conversion that starts or ends later never moves the reader to another tab.
   const [opening, setOpening] = useState<SideTab | null>(null);
@@ -121,12 +127,24 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
         if (convertLatest === undefined) return <LoadingLine testId={`${testId}-convert-loading`}>{t("playgrounds.page.loading")}</LoadingLine>;
         return (
           <Box data-testid="playground-convert-section">
+            {waits && !isLive(convertLatest) && (
+              <Box sx={{ mb: 1.5 }}>
+                <InlineAlert
+                  severity="warning"
+                  action={<Button size="small" color="inherit" disabled={!staff} onClick={() => setAnyway(true)} data-testid={`${testId}-convert-anyway`}>{t("playgrounds.agents.wait.convertAnyway")}</Button>}
+                  testId={`${testId}-convert-waits`}
+                >
+                  <span dir="auto">{waitsWhy}</span>
+                </InlineAlert>
+              </Box>
+            )}
             <ConvertPanel
               slug={slug}
               instanceId={instance.id}
               initial={convertLatest}
               staff={staff}
-              blocked={opLive(instance.last_op) ? t("playgrounds.convert.opLive") : ""}
+              blocked={opLive(instance.last_op) ? t("playgrounds.convert.opLive") : waits ? waitsWhy : ""}
+              anyway={anyway}
               draft={goOnDraft}
               onDraft={setGoOnDraft}
               onChanged={rereadConvert}

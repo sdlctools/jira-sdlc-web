@@ -19,12 +19,14 @@ import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { INSTANCE_FAMILIES, isKept, opLive, STATE_BADGE, type When } from "./instanceState";
 import PlaygroundAge from "./PlaygroundAge";
-import PlaygroundChat from "./PlaygroundChat";
 import PlaygroundSide from "./PlaygroundSide";
+import PlaygroundTalk from "./PlaygroundTalk";
+import { usePlaygroundAgents } from "./usePlaygroundAgents";
 
 /**
  * `/projects/:slug/playgrounds/:instanceId` — **a playground's page** (JSW-122): a worktree with no issue yet. Its chat
- * (JSW-124): a Claude session in its worktree, a turn per message; beside it, sticky while the chat scrolls, its panel's
+ * (JSW-124): a Claude session in its worktree, a turn per message; under a tab of the same column, its subagents and
+ * the leads' that worked in it (`PlaygroundTalk`); beside them, sticky while the chat scrolls, its panel's
  * tabs (`PlaygroundSide`): its stack (URLs, Start, Stop and Discard, which asks first and names what goes), its changes
  * per repo (`repos.sh diff`), what GitHub will get, and Convert to issue (JSW-123: the assigner's playground mode in its
  * worktree; the chat takes no message while it runs). Read again on its project's instance events; polled, while the stream is down, as long as an op of it runs. A
@@ -43,6 +45,7 @@ export default function PlaygroundMain() {
   // Each chat turn that ends may have committed: the changes are read again (their key).
   const [turnsEnded, setTurnsEnded] = useState(0);
   const instance = row?.id === id ? row.data : null;
+  const agents = usePlaygroundAgents(slug, id);
   usePageTitle(instance?.playground?.name);
 
   const load = () =>
@@ -87,7 +90,7 @@ export default function PlaygroundMain() {
         actions={<StateBadge state={making ? "running" : STATE_BADGE[instance.state]} label={making ? t("playgrounds.making") : t(`instances.state.${instance.state}`)} testId="playground-state" />}
       />
       <Box sx={{ display: "grid", gap: 3, alignItems: "start", gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: twoColumns ? "minmax(0, 3fr) minmax(0, 2fr)" : "minmax(0, 1fr)" } }}>
-        {twoColumns && <PlaygroundChat slug={slug} instanceId={instance.id} staff={staff} readOnly={kept} onTurnEnded={() => setTurnsEnded((n) => n + 1)} testId="playground-chat" />}
+        {twoColumns && <PlaygroundTalk key={`talk-${instance.id}`} slug={slug} instanceId={instance.id} staff={staff} readOnly={kept} agents={agents} onTurnEnded={() => setTurnsEnded((n) => n + 1)} testId="playground-chat" />}
         {kept ? (
           <InlineAlert severity="info" testId="playground-kept">
             {t(instance.state === "wiped" ? "playgrounds.page.discarded" : "playgrounds.page.gone", { when: instance.retired_at === null ? "" : when(instance.retired_at) })}
@@ -102,6 +105,7 @@ export default function PlaygroundMain() {
             made={made}
             making={making}
             turnsEnded={turnsEnded}
+            holding={agents.data?.holding ?? []}
             onChanged={() => void load()}
             sticky={made && wide}
             testId="playground-side"

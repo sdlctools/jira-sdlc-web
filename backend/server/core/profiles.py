@@ -9,8 +9,13 @@ and team (it resumes that session; a playground's chat turn may take another pro
 kept: ``CHANGES_PROFILE``); else the profile picked for the run; else its team's (``core.teams``: the request's
 team, else the station's default team, else the built-in default). The run records the model and effort its profile
 said then (``Run.model``, ``Run.effort``) and the team (``Run.team``), so a later edit doesn't rewrite what it ran
-with; ``setup_runs.command`` passes them as ``--model`` and ``--effort``. (A project's own role defaults, and the
-station's QA profile, were folded into teams by JSW-61's migration.)
+with; ``setup_runs.command`` passes them as ``--model`` and ``--effort``.
+
+**A chat's subagents** (``subagents_of``): a playground's chat turn also records what the agents it starts with Claude
+Code's Agent tool run on: ``SAME`` as the chat (the default: nothing recorded), or a profile the person fixed, with its
+model and effort then (``Run.subagents_*``; ``setup_runs`` enforces it).
+
+(A project's own role defaults, and the station's QA profile, were folded into teams by JSW-61's migration.)
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$")
 NOTE_MAX = 500
 # The kinds whose revision may run on another profile: a playground's chat, whose person picks the model it goes on with.
 CHANGES_PROFILE = ("playground",)
+SAME = "same"  # what a message says to have its chat's subagents run as the chat does again
 
 
 class ProfileRefused(ValueError):
@@ -122,6 +128,36 @@ def pick(value) -> WorkerProfile | None:
     if profile is None:
         raise ProfileRefused(f"no profile {value}")
     return profile
+
+
+def pick_subagents(value) -> WorkerProfile | str | None:
+    """What a message picked for its chat's subagents: a profile's id, ``SAME``, or nothing (null or absent: the
+    chat's own goes on); ``ProfileRefused`` otherwise."""
+    if value is None or value == "" or value == SAME:
+        return value or None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ProfileRefused(f'subagents must be a profile\'s id, "{SAME}" (as the chat), or null')
+    return pick(value)
+
+
+def subagents_of(chosen: WorkerProfile | str | None, latest: Run | None) -> tuple[WorkerProfile | None, str, str]:
+    """``(profile, model, effort)`` a turn's subagents are fixed to, ``(None, "", "")`` when they run as the chat does:
+    what was ``chosen`` with its message, else what ``latest``, the turn it goes on from, had (a profile retired since
+    goes on), else nothing."""
+    if isinstance(chosen, WorkerProfile):
+        if chosen.retired:
+            raise ProfileRefused(f"profile {chosen.name} is retired: pick another for the subagents")
+        return chosen, chosen.model, chosen.effort
+    if chosen == SAME or latest is None:
+        return None, "", ""
+    return latest.subagents_profile, latest.subagents_model, latest.subagents_effort
+
+
+def subagents_payload(run: Run) -> dict | None:
+    """What ``run``'s subagents were fixed to, ``{profile, model, effort}``; None: the same as the chat."""
+    if not run.subagents_model:
+        return None
+    return {"profile": payload(run.subagents_profile), "model": run.subagents_model, "effort": run.subagents_effort}
 
 
 def resolve(project: Project, kind: str, *, chosen: WorkerProfile | None = None, revises: Run | None = None,
