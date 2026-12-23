@@ -139,6 +139,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `WorkerProfile` | `name`, `model`, `effort`, `note`, `retired` | workspace-level worker profiles (JSW-20, §6 *Profiles*) |
 | `Team` | `name`, a profile per role (`assigner`, `executor`, `reviewer`, `qa`, and `manager`, JSW-62: a job's manager runs' seat; null: the built-in default), `is_default` (at most one) | this station's teams (JSW-61, §6 *Teams*), Settings → Teams; a `BacklogRequest`'s `team`, a `Run`'s `team` (its name then, or `built-in`) |
 | `Job` | `project`, `title`, `skill`, `args`, `drive` (`fresh` / `continue` / `terminal`), `environment` (`main` / `worktree` / `instance`, JSW-101), `tools` (its agents' extended boxes), `env` (a dedicated environment: an `Instance` of kind `job`), `state` (`planning` → `plan_ready` → `running` → `reporting` → `done`; `stopped`, `cancelled`), `team`, `by`, `driver` and `session_id`, `cwd` (a terminal job's conversation), `plan_proposed`, `plan` (as run), `plan_edits`, `plan_notes`, `plan_run_by` / `plan_run_at`, `report_path` / `report_copy` / `report_at`, `stop_reason` / `stopped_from` / `stop_run` | work for the system itself (JSW-62, §6 *Jobs*): a skill, its manager's steps and its agents, all `Run`s; the row is the job's whole state, which the step mover reads |
+| `MachineJob`, `JobMachine`, `JobStep`, `JobBlock`, `JobTask`, `JobAttempt` | a job of version 2: `project`, `machine` (its files and what they say, kept once per content), `input`, `status` (`running` / `stuck` / `ended`), `state` (XState's own), `at`, `steps_taken`, `output`, `error`; its steps: an event, saved before it is taken, `number`, `outcome` (`waiting` → `taken` / `ignored` / `late`), the state after it; the blocks they started (`agent`, `agents`, `askUser`: `input`, `status` `working` → `ended` → `taken`, or `left`, `answer`); an agent's task (`role`, `model`, `effort`, `tools`, `task`, `answer`) and its attempts | §6 *Jobs, version 2*: driven by an XState machine; nothing of version 1's |
 | `Landing` | `project`, `instance`, `issue_key`, `branch`, `status` (`paused` / `resumed` only on rows from before JSW-92), `steps`, `merged`, `review_run`, `tips`, `error`, `resumes`, `policy` (an agent's merge by policy: who, the setting, what was checked; JSW-44); its `repos.sh merge` calls get a `UserEntry` each (JSW-92 round 4: migration 0058 dropped round 3's `secret`) | merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21, §6 *Landing*) |
 | `ToolRule` | `project`, `level` (`project` / `issue`), `issue_key`, `rule` (Claude Code's syntax), `allow` (false = a deny), `set_by`, `set_at`, `cleared_by`, `cleared_at`, `source_ask` | a tool a project's runs may use without asking, beyond the fixed ones (JSW-38, §6 *Allowed tools*); kept like a grant |
 | `QaSetting` | one row: `enabled` (this station runs QA: Chrome with Claude in Chrome), `updated_by` | this station's QA (JSW-51, §6 *QA*), Settings → QA; its QA runs' profile is a team's (JSW-61) |
@@ -267,7 +268,7 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
 - **A read only reads** (JSW-68): a GET never moves state; it moves in the worker, the liveness sweep (each minute) or a
   sensor, so it doesn't change by who happens to look, race the sweep, or hide where it moves. Where each moves: a run's
   ask past its time expires on its worker's heartbeat step (`asks.paused`), else on the sweep (`asks.expire_due_in`);
-  a planning backlog request whose run ended unseen, the resolutions and the jobs move on the sweep; an away grant past
+  a planning backlog request whose run ended unseen, the resolutions and the jobs (of both versions) move on the sweep; an away grant past
   its end is switched off by the `liveness` job (`agents.expire_away`), and shown ended meanwhile (`agents.away`); an
   instances refresh asked for and never run is dropped by the sweep by the queued rows' rule (`liveness.refresh_lost`,
   `instances.refresh_lost`), not a timeout of its own. One write on every request stays: an agent token's `last_call`
@@ -658,6 +659,80 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   given is sent: the kind's defaults fill the rest on the server, its environment included, JSW-101).
 - Later (idea 18): command and connector jobs, workspace jobs, schedules, structured findings, typing to a running
   agent, the file store.
+
+### Jobs, version 2: driven by machines (the engine)
+
+A job whose steps an **XState machine** decides (`core/machine_jobs.py`), so its flow is fixed and visible, and no model is
+asked what comes next. The first machine is web research: planner → your card → researchers → checker → writer → your
+card. **Built so far: the engine, with fake agents, proven by tests.** No pages, endpoints or `jsw` verbs yet, and no
+agents: `job_blocks.AGENTS` is None, so no job can be started.
+
+**Beside version 1, sharing only what is below both.** Version 2 has its own tables, code and (later) pages, and never
+reads or writes version 1's, which can be deleted without it. Shared, one of each: the usage window
+(`core/usage_limit.py`, out of `core/jobs.py` for this), the outbox, the liveness sweep, the instance guard, and from the
+next step on the runs themselves with their costs and transcripts.
+
+**The parts**
+
+| part | what it does |
+| -- | -- |
+| `machines/<name>/` | a machine: the very files the machine editor (xstate-online-editor) and agentic-state open, fakes included, nothing of this app in them. `main.ts` exports `machine`, its root's `meta.input` the schema of its input. One file is only for this app: `answers.ts`, the shape of each role's answer (`answers`) and of what a person may hand back with a card (`cards`, by state) |
+| `backend/xstate/` | **the XState script**: describe a machine, start it, take one step. A Node process per request, JSON in and out, a calculation: it starts nothing, remembers nothing, and gets no environment and no file but its own |
+| `core/xstate_script.py` | asks it |
+| `core/machine_jobs.py` | the job and its **mover** |
+| `core/job_blocks.py` | the three blocks, and the interface of what does the agents' work (`Agents`: `start`, `ended`, `stop`) |
+| `core/json_shape.py` | checks an input, an answer or a card's data against a schema |
+
+**How a step is taken**
+
+```mermaid
+sequenceDiagram
+  participant W as What happened (an agent ended, a card answered)
+  participant DB as The job's rows
+  participant M as The mover (machine_jobs.advance)
+  participant X as The XState script
+  W->>DB: one transaction: it ended, and its event waits (JobStep)
+  M->>DB: the first waiting event, the state (no lock held)
+  M->>X: files, state, event
+  X-->>M: the new state, the blocks to start, the ones left
+  M->>DB: one transaction, the job locked: the step, the state, the blocks, their attempts, the events
+  M->>W: the agents of a block it left: stop
+```
+
+- **A crash anywhere loses nothing and starts nothing twice.** Before the second transaction commits, the event still waits;
+  after it, the step is whole. An attempt's row is the order to start it. The mover reads only rows and is safe to call at
+  any time: after each event, and for every live job each minute on the liveness sweep, which also finds an agent whose
+  end nobody told of (`Agents.ended`) and one still to be stopped.
+- **One event at a time.** Two movers may ask about the same event; the one that finds `steps_taken` moved on under the lock
+  saves nothing and looks again. Several researchers ending together are heard one after the other (the job's row lock), so
+  the last one ends the block, once.
+- **An end belongs to the block's row, not its name.** A machine calls its blocks `agent` and `card` in every state. An end
+  whose block the job has left (a cancel, "change this") is `late`: recorded, never given to the machine.
+- **The three blocks.** `agent`: one task; ends with its answer, or fails. `agents`: one task per item; ends when every one
+  has, with `[{taskId, ok, data | reason}]`. `askUser`: a card, answered once, with `{answer, note?, data?}`. In the editor
+  they are fakes ended by its buttons; here the script puts a stand-in in their place, says "start this", and is given the
+  block's own end (`xstate.done.actor.<name>` / `xstate.error.actor.<name>`). An event the machine would pass on to a block
+  (the editor's `EVENTS.EXTERNAL.APPROVE`) is `ignored`: a card is answered itself.
+- **An answer of the wrong shape**, or none at all (Claude Code ends with success all the same), is told once to the same
+  agent, which answers again; wrong again, the task failed. An agent that failed isn't asked again: the machine decides.
+- **A machine that can't run here is refused when it is loaded**, with the reason: another block, a timer (`after`, a
+  delay), an action with code of its own, an import but its own files and `xstate`. What only a step can show (a `spawn`
+  inside `assign`, a delayed `raise`, a value that isn't plain JSON) fails that step.
+- **A step that can't be taken saves nothing**: the job is `stuck`, says why, and its event waits for **retry**; or
+  **cancel**, which ends a stuck job without its machine. A running job is cancelled by its machine's own
+  `EVENTS.EXTERNAL.CANCEL`.
+- **A job keeps the files it started with** (`JobMachine`, by their hash): editing a machine changes the next job, never a
+  running one.
+- **An instance never moves a job** (JSW-126): its copied database holds the main app's.
+- **What a step costs**: about 60 ms, 17 of them Node's own start; 95 ms with 800 findings in the state.
+
+XState (5.33.5, agentic-state's) is the only package of `backend/xstate/`, with a lockfile of its own: `./stack start`
+installs it in an instance, `./stack update` in the main checkout when the lockfile changed, CI's backend job for the tests.
+Not the frontend's: the backend's tests and an instance need it without the frontend's packages.
+
+**How it is proven** (`core/tests/test_machine_jobs.py`, `test_machine_job_crashes.py`, `test_xstate_script.py`): every path of
+web research; each path crashed at every place where something is saved or is about to be; ends that come together, twice
+and late. The CI's frontend job type-checks the script and the machines (`tsc -p backend/xstate`).
 
 ### Stories (JSW-73)
 
