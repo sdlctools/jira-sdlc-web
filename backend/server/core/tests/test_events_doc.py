@@ -79,9 +79,9 @@ def test_every_documented_type_is_emitted_somewhere():
         literal |= found
         patterns += more
     # Made at run time from a table or a model's name: liveness's FINISHED_EVENT and _finish_simple, the instance
-    # sync's list of (type, subject, payload).
-    from core import liveness
+    # sync's list of (type, subject, payload), and the blocks' of a machine's job (job_blocks.EVENTS).
+    from core import job_blocks, liveness
 
-    runtime = set(liveness.FINISHED_EVENT.values()) | {"instance.state", "instance.gone"}
+    runtime = set(liveness.FINISHED_EVENT.values()) | {"instance.state", "instance.gone"} | set(job_blocks.EVENTS)
     stray = sorted(t for t in documented() - literal - runtime if not any(re.fullmatch(p, t) for p in patterns))
     assert not stray, f"docs/events.md lists types nothing emits: {stray}"

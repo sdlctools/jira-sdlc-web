@@ -26,6 +26,8 @@ holds it, so nothing here expires it; a new landing carries it on (``core.resolu
 this module finished as lost is resumed there, once. Before that it releases the project's queued runs that wait for
 the usage window once a later run proved it reopened (``core.usage_limit.release_window_waits``, JSW-64).
 
+Its jobs of version 2 move on the same way, by their own mover (``core.machine_jobs.advance_project``).
+
 **What moves on each minute** (JSW-68: a read endpoint only reads; state moves in the worker, this sweep or a
 sensor). After the lost rows, the sweep expires the project's asks past their time that their worker didn't (it stopped
 stepping; ``asks.expire_due_in``), drops an instances refresh asked for and never run (``refresh_lost``: the queued
@@ -410,4 +412,9 @@ def sweep(project: Project) -> dict:
 
     if moved := advance_project(project):
         found["jobs"] = moved
+    # So does a job of version 2: an event that waits, an agent whose end nobody told of.
+    from .machine_jobs import advance_project as advance_machine_jobs
+
+    if moved := advance_machine_jobs(project):
+        found["machine_jobs"] = moved
     return {kind: sorted(pks) for kind, pks in found.items() if pks}

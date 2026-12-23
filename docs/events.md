@@ -144,6 +144,26 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | `job_kind.updated` | JobKind | `by`, `changed` (the fields), `name`, `skill`, `title` |
 | `job_kind.removed` | JobKind | `by`, `jobs` (how many of its jobs stay, their kind nulled), `name`, `skill`, `title` |
 
+### Jobs version 2: a machine's jobs
+
+A job driven by an XState machine (`core.machine_jobs`). Its machine moves it: a `machine_job.moved` for each step, its
+blocks' own events beside it. `job`, in the others' payloads, is the `MachineJob`'s id, `block` the `JobBlock`'s, `at` the
+machine's state.
+
+| type | subject | payload |
+| -- | -- | -- |
+| `machine_job.created` | MachineJob | `by`, `machine` (its folder's name), `sha256` (of its files, as the job keeps them) |
+| `machine_job.moved` | MachineJob | a step taken: `number`, `event` (`xstate.init`, a block's end, or one from outside), `from`, `to`, `by` (who sent the event, or ""), `started` (the blocks it started: `agent`, `agents`, `askUser`) |
+| `machine_job.stuck` | MachineJob | its next event can't be taken: `at`, `event`, `error`. It waits for a retry or a cancel |
+| `machine_job.retried` | MachineJob | `by`, `was` (the error it was stuck on) |
+| `machine_job.ended` | MachineJob | `at` (the final state: `done`, `cancelled`), `from`, `by` |
+| `machine_card.asked` | JobBlock | a card waits for a person: `job`, `block`, `at`, `title`, `answers` |
+| `machine_card.answered` | JobBlock | `job`, `block`, `at`, `answer`, `by` |
+| `machine_card.closed` | JobBlock | the job went on without its answer: `job`, `block`, `at` |
+| `machine_task.started` | JobTask | an agent was given a task: `job`, `block`, `at`, `role`, `task` (its item's id, or "") |
+| `machine_task.asked_again` | JobTask | its answer had the wrong shape, and it is asked once more: `job`, `block`, `at`, `role`, `why` |
+| `machine_task.ended` | JobTask | `job`, `block`, `at`, `role`, `task`, `status` (`done`, `failed`, or `left`: the job went on without it), `error` |
+
 ### The usage window
 
 | type | subject | payload |
