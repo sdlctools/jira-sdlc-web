@@ -2991,7 +2991,7 @@ const en = {
       webSave: "Save",
       webSaved: "{{name}}'s web address saved.",
       webShown: "web: {{url}}",
-      token: { live: "Live", expires_soon: "Expires soon", expired: "Expired: re-pair", missing: "No token: re-pair", unknown: "Unknown", none: "None" },
+      token: { live: "Live", expires_soon: "Expires soon", expired: "Expired: re-pair", missing: "No token: re-pair", refused: "Refused: re-pair", unknown: "Unknown", none: "None" },
       until: "until {{when}}",
       check: "Check",
       checkOne: "Check {{name}} now",

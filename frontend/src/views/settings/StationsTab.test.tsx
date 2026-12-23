@@ -78,6 +78,7 @@ describe("Settings → Stations", () => {
     vi.mocked(api.getStations).mockResolvedValue(payload([
       reason("off", "off", { health: "down", refusal: "no answer from http://10.0.0.3:8590: timed out" }, "no answer from http://10.0.0.3:8590: timed out"),
       reason("old", "unpaired", { token_state: "expired", health: "refused", refusal: "the station refused its token: re-pair it" }),
+      reason("rev", "unpaired", { health: "refused", pull_stopped: "the station refused its token (pc2-hub's session was revoked): re-pair it" }, "the station refused its token (pc2-hub's session was revoked): re-pair it"),
       reason("beh", "version", { repos: [repo("workspace"), repo("jira-sdlc-web", { state: "behind", behind: 12 })] }),
       reason("ahd", "version", { repos: [repo("workspace", { state: "ahead", behind: 0, ahead: 1 }), repo("jira-sdlc-web", { state: "diverged", behind: 2, ahead: 3 }), repo("jira-sdlc-plugin", { state: "unknown", behind: null, ahead: null })] }),
       reason("dum", "version", { repos: [], update: null, renew_error: "its version can't renew the pairing yet" }),
@@ -92,7 +93,10 @@ describe("Settings → Stations", () => {
     expect(screen.getByTestId("station-off")).toHaveTextContent(/^(?!.*timed out.*timed out)/);
     expect(screen.getByTestId("station-old-ready")).toHaveTextContent("Not paired");
     expect(screen.getByTestId("station-old-why")).toHaveTextContent("Its pairing ended");
-    expect(screen.getByTestId("station-old-refusal")).toHaveTextContent("refused its token");
+    expect(screen.queryByTestId("station-old-refusal")).not.toBeInTheDocument(); // the same said twice
+    expect(screen.getByTestId("station-rev-token")).toHaveTextContent("Refused: re-pair");
+    expect(screen.getByTestId("station-rev-link-pairing")).not.toHaveTextContent("renews itself");
+    expect(screen.getByTestId("station-rev-detail")).toHaveTextContent("was revoked");
     expect(screen.getByTestId("station-beh-why")).toHaveTextContent("run ./stack update on it");
     expect(screen.getByTestId("station-beh-repo-jira-sdlc-web")).toHaveTextContent("12 commits behind");
     expect(screen.getByTestId("station-ahd-why")).toHaveTextContent("on both");

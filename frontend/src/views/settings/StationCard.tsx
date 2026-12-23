@@ -32,11 +32,14 @@ export type StationCardProps = {
   onRemove: () => void;
 };
 
-const Small = ({ children, color = "text.secondary", dir, testId }: { children: ReactNode; color?: string; dir?: "ltr" | "auto"; testId?: string }) => (
+const Small = ({ children, color = "text.secondary", dir, testId }: { children: ReactNode; color?: string; dir?: "auto"; testId?: string }) => (
   <Box component="span" dir={dir} data-testid={testId} sx={{ display: "block", fontSize: "caption.fontSize", color, overflowWrap: "anywhere", unicodeBidi: "isolate" }}>
     {children}
   </Box>
 );
+
+/** Latin text that keeps its own order inside a mirrored line, which it stays at the start of. */
+const Ltr = ({ children }: { children: ReactNode }) => <Box component="span" dir="ltr" sx={{ unicodeBidi: "isolate" }}>{children}</Box>;
 
 /**
  * **One station** on Settings → Stations: its name and its actions on the first line (wrapped under the name when there
@@ -48,6 +51,8 @@ export default function StationCard({ station: s, staff, busy, onCheck, onWeb, o
   const { t, i18n } = useTranslation();
   const when = (v: string | null) => (v ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)) : "—");
   const id = s.hub ? "hub" : s.name;
+  // The station refuses it (revoked, or its session gone) though its date hasn't come.
+  const refused = s.health === "refused" && s.token_state !== "expired" && s.token_state !== "missing";
   const state = s.ready?.state;
 
   const distance = (r: StationRepo) => {
@@ -77,10 +82,7 @@ export default function StationCard({ station: s, staff, busy, onCheck, onWeb, o
       id: "code", label: t("settings.stations.facts.code"),
       value: s.repos.length === 0 ? "—" : s.repos.map((r) => (
         <Box key={r.repo} component="span" sx={{ display: "block" }} data-testid={`station-${id}-repo-${r.repo}`}>
-          <Box component="span" dir="ltr" sx={{ unicodeBidi: "isolate" }}>
-            {r.repo}{" "}
-            <Box component="span" sx={{ fontFamily: "monospace", color: "text.secondary" }}>{r.commit}</Box>
-          </Box>
+          <Ltr>{r.repo}{" "}<Box component="span" sx={{ fontFamily: "monospace", color: "text.secondary" }}>{r.commit}</Box></Ltr>
           {!s.hub && <>{" · "}<Box component="span" sx={{ fontWeight: r.state === "same" ? undefined : 600 }}>{distance(r)}</Box></>}
         </Box>
       )),
@@ -94,18 +96,18 @@ export default function StationCard({ station: s, staff, busy, onCheck, onWeb, o
         </>
       ),
     },
-    { id: "version", label: t("settings.stations.facts.version"), dir: "ltr", value: s.api_version === null ? "—" : `api ${s.api_version} · events ${s.events_version ?? "?"}` },
+    { id: "version", label: t("settings.stations.facts.version"), value: s.api_version === null ? "—" : <Ltr>{`api ${s.api_version} · events ${s.events_version ?? "?"}`}</Ltr> },
   ];
   const link: KeyValueRow[] = s.hub ? [] : [
     {
       id: "pairing", label: t("settings.stations.facts.token"),
       value: (
         <>
-          <StateBadge state={TOKEN[s.token_state]} label={t(`settings.stations.token.${s.token_state}`)} variant="text" size="medium" testId={`station-${s.name}-token`} />
+          <StateBadge state={refused ? "failed" : TOKEN[s.token_state]} label={t(`settings.stations.token.${refused ? "refused" : s.token_state}`)} variant="text" size="small" testId={`station-${s.name}-token`} />
           {s.token_expires_at && (
             <Small>
               {t("settings.stations.until", { when: when(s.token_expires_at) })}
-              {s.token_state === "live" && !s.renew_error && s.repos.length > 0 && ` · ${t("settings.stations.renews")}`}
+              {s.token_state === "live" && !refused && state !== "off" && !s.renew_error && s.repos.length > 0 && ` · ${t("settings.stations.renews")}`}
             </Small>
           )}
           {s.renew_error && <Small dir="auto" color="error.main" testId={`station-${s.name}-renew-error`}>{s.renew_error}</Small>}
@@ -116,9 +118,9 @@ export default function StationCard({ station: s, staff, busy, onCheck, onWeb, o
       id: "copies", label: t("settings.stations.facts.pull"),
       value: (
         <>
-          <StateBadge state={PULL[pullState(s)]} label={t(`settings.stations.pull.${pullState(s)}`)} variant="text" size="medium" testId={`station-${s.name}-pull`} />
+          <StateBadge state={PULL[pullState(s)]} label={t(`settings.stations.pull.${pullState(s)}`)} variant="text" size="small" testId={`station-${s.name}-pull`} />
           <Small>{t("settings.stations.pulled", { when: when(s.pulled_at), cursor: s.cursor ?? 0 })}</Small>
-          {(s.pull_stopped || s.pull_error) && (s.pull_stopped || s.pull_error) !== shown && (
+          {(s.pull_stopped || s.pull_error) && state !== "unpaired" && (s.pull_stopped || s.pull_error) !== shown && (
             <Small dir="auto" color={s.pull_stopped ? "error.main" : "text.secondary"} testId={`station-${s.name}-pull-reason`}>{s.pull_stopped || s.pull_error}</Small>
           )}
         </>
@@ -139,11 +141,10 @@ export default function StationCard({ station: s, staff, busy, onCheck, onWeb, o
               </Typography>
               {state && <StateBadge state={READY[state]} label={t(`settings.stations.ready.${state}`)} size="small" testId={`station-${s.name}-ready`} />}
             </Stack>
-            <Small dir="ltr">
-              <Box component="span" sx={{ fontFamily: "monospace" }}>{s.url}</Box>
-              {s.session && ` · ${s.session}`}
+            <Small>
+              <Ltr><Box component="span" sx={{ fontFamily: "monospace" }}>{s.url}</Box>{s.session && ` · ${s.session}`}</Ltr>
             </Small>
-            {s.web_url && <Small dir="auto" testId={`station-${s.name}-web`}>{t("settings.stations.webShown", { url: s.web_url })}</Small>}
+            {s.web_url && <Small testId={`station-${s.name}-web`}>{t("settings.stations.webShown", { url: s.web_url })}</Small>}
           </Box>
           {!s.hub && staff && (
             <Stack direction="row" sx={{ gap: 0.5, flexWrap: "wrap" }}>
@@ -168,7 +169,7 @@ export default function StationCard({ station: s, staff, busy, onCheck, onWeb, o
             {shown && <Small dir="auto" color="inherit" testId={`station-${s.name}-detail`}>{shown}</Small>}
           </InlineAlert>
         )}
-        {s.refusal && s.refusal !== shown && <Small dir="auto" color="error.main" testId={`station-${s.name}-refusal`}>{s.refusal}</Small>}
+        {s.refusal && state !== "unpaired" && s.refusal !== shown && <Small dir="auto" color="error.main" testId={`station-${s.name}-refusal`}>{s.refusal}</Small>}
         <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))", alignItems: "start" }}>
           <KeyValueList rows={s.hub ? [...code, runs] : code} testId={`station-${id}-facts`} />
           {link.length > 0 && <KeyValueList rows={[...link, runs]} testId={`station-${id}-link`} />}
