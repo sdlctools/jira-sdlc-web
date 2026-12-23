@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0069_stored_files'),
+        ('core', '0071_playground_subagents_profile'),
     ]
 
     operations = [
