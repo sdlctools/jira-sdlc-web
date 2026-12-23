@@ -222,8 +222,14 @@ def note_held(op_ids: list[int]) -> int:
     return liveness.note_held(InstanceOp, op_ids)
 
 
-def queue_op(instance: Instance, action: str, *, by: str) -> InstanceOp:
-    """A new queued op, or :class:`OpRefused` (the action not allowed now, another op live)."""
+def queue_op(instance: Instance, action: str, *, by: str, anyway: bool = False) -> InstanceOp:
+    """A new queued op, or :class:`OpRefused` (the action not allowed now, another op live; a playground's Discard while
+    a lead's linked subagent works in it, unless ``anyway``: ``core.playground_agents``)."""
+    held = ""
+    if action == "wipe" and instance.kind == "playground" and anyway is not True:
+        from .playground_agents import refusal as agents_refusal
+
+        held = agents_refusal(instance)  # it reads files: before the transaction
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         liveness.expire(instance.ops.all())  # a lost op (core.liveness) never blocks the next one
@@ -232,7 +238,7 @@ def queue_op(instance: Instance, action: str, *, by: str) -> InstanceOp:
                                   path=f"/projects/{instance.project.slug}/instances")
         if (live := live_op(instance)) is not None:
             raise OpRefused(f"a {live.action} is already {live.status}")
-        if reason := refusal(instance, action):
+        if reason := refusal(instance, action) or held:
             raise OpRefused(reason)
         op = InstanceOp.objects.create(instance=instance, action=action, requested_by=by[:40],
                                        prior_state=instance.state)

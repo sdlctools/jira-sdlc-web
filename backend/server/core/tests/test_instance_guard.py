@@ -434,6 +434,8 @@ ALLOWED = {
     ("post", "JobKindCheckView.post"): "reads one skill's SKILL.md to say what it holds; writes nothing",
     ("patch", "JobKindView.patch"): "edits a job kind: a row in the instance's own database",
     ("delete", "JobKindView.delete"): "removes a job kind: a row in the instance's own database (its jobs keep theirs)",
+    ("post", "PlaygroundAgentsView.post"): "links a lead's subagent to a playground: a row in the instance's own database, "
+                                           "and hard links in its own data folder",
     ("post", "ProjectViewSet.grants"): "a grant: a row in the instance's own database; what it starts is guarded itself",
     ("post", "ProjectViewSet.grant_clear"): "clears a grant: a row in the instance's own database",
     # JSW-38: a project's allowed tools and the prices: rows in the instance's own database, read by the runs it queues.

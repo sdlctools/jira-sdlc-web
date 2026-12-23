@@ -206,6 +206,33 @@ class Instance(models.Model):
         return self.project.landings.filter(worktree_path=self.worktree_path).exclude(instance__state__in=self.RETIRED)
 
 
+class PlaygroundAgent(models.Model):
+    """A lead conversation's subagent linked to the playground it worked in (``core.playground_agents``). What it did,
+    cost and is doing is read from its files (``core.subagents``), never kept here; the row keeps what they can't say
+    (whose it is, who linked it) and what is left when they are gone: its description, and the person's message in the
+    lead's conversation that led to it (``asked``)."""
+
+    instance = models.ForeignKey(Instance, on_delete=models.CASCADE, related_name="agent_links")
+    agent_session = models.ForeignKey("AgentSession", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                                      help_text="the lead that started it")
+    lead = models.CharField(max_length=20, blank=True, help_text="that lead's label then")
+    session_id = models.CharField(max_length=80, help_text="the lead's Claude Code conversation")
+    agent_id = models.CharField(max_length=80, help_text="the subagent's id, as the Agent tool gave it")
+    description = models.CharField(max_length=300, blank=True)
+    asked = models.CharField(max_length=300, blank=True, help_text="the message that led to it, on one line")
+    asked_at = models.DateTimeField(null=True, blank=True)
+    asked_id = models.CharField(max_length=80, blank=True, help_text="that message's uuid: one batch's have the same")
+    linked_by = models.CharField(max_length=40)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created", "pk"]
+        constraints = [models.UniqueConstraint(fields=["session_id", "agent_id"], name="uniq_playground_agent")]
+
+    def __str__(self):
+        return f"{self.lead}/{self.agent_id} in {self.instance_id}"
+
+
 class InstanceOp(models.Model):
     """Start, stop, tear down or wipe an instance, asked for from the Instances tab (onboarding slice 5b, JSW-7;
     wipe JSW-14: see ``core.instance_ops``).

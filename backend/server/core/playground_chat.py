@@ -39,8 +39,8 @@ turn, can open them again.
 
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/chat/`` ``?chat=<id>`` / ``?chat=latest`` | anyone: the turns (``read``), oldest first, the last ``TURNS_MAX`` of every chat's, or of that chat's alone (``latest``: the one of the newest turn; 404 for an unknown one). Each is its run (``setup_runs.payload``) with its ``chat``, its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) and ``reply`` (the turn's final text, "" until it ends). Of the turns it answers about: ``chat`` (that chat's id, null for every chat's), ``count``, the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one). Of the playground, whichever is asked: ``chats`` (``chats_payload``), ``default_profile`` (what a new chat runs on: ``{profile, model, effort}``), the turn under way (``live``), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``) |
-| ``POST playgrounds/<id>/chat/`` ``{message, chat?, fresh?, profile?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), in ``chat``, or in a new one with ``fresh: true`` (never both), or in the last one; on the worker profile ``profile`` (its id) when given: 201 with its run and its ``chat``, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``chat``, ``fresh`` (``true`` / ``false``), ``profile`` and an ``images`` part per picture |
+| ``GET playgrounds/<id>/chat/`` ``?chat=<id>`` / ``?chat=latest`` | anyone: the turns (``read``), oldest first, the last ``TURNS_MAX`` of every chat's, or of that chat's alone (``latest``: the one of the newest turn; 404 for an unknown one). Each is its run (``setup_runs.payload``) with its ``chat``, its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) and ``reply`` (the turn's final text, "" until it ends). Of the turns it answers about: ``chat`` (that chat's id, null for every chat's), ``count``, the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one). Of the playground, whichever is asked: ``chats`` (``chats_payload``), ``default_profile`` (what a new chat runs on: ``{profile, model, effort}``), the turn under way (``live``), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``; ``can_go_on``: it is a linked subagent at work alone, and ``anyway`` goes on) |
+| ``POST playgrounds/<id>/chat/`` ``{message, chat?, fresh?, profile?, anyway?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), in ``chat``, or in a new one with ``fresh: true`` (never both), or in the last one; on the worker profile ``profile`` (its id) when given; beside a linked subagent at work with ``anyway: true`` (``core.playground_agents``): 201 with its run and its ``chat``, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``chat``, ``fresh`` and ``anyway`` (``true`` / ``false``), ``profile`` and an ``images`` part per picture |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone, as the chat: one picture of this chat's, with the type its bytes were read as; 404 for any other file, or one whose bytes aren't here |
 
 **After Convert to issue** the row is an issue's (its ``kind`` ``issue``, JSW-123), at the same path: its turns stay
@@ -79,6 +79,15 @@ history is its branch's.
 - Never push, never open a pull request, never create a Jira issue: Convert to issue does that later.
 - The playground's running instance: {urls}. Use it to check your change, as the person can in their browser.
 - Ask (AskUserQuestion) when something is unclear rather than guessing.
+- You decide whether to do the work yourself or with subagents (the Agent tool); don't ask.
+  - Yourself: small changes, steps that depend on each other, or work on the same files.
+  - Subagents: two or more parts that don't depend on each other and touch different files, a lot of reading where \
+only the answer matters, or a check by someone who didn't write the code.
+  - They run on your own model: name another only when the person asked for it.
+  - Give each one its full task, and never let two edit the same files at once.
+  - Check their work yourself before you reply.
+  - Start your reply by saying which way you chose, and why, in one line.
+  - If the person says how to do it, do it that way.
 - End each turn with a short reply: what you did, and the commits it made."""
 
 
@@ -117,7 +126,8 @@ def turns(instance: Instance):
 
 
 def refusal(instance: Instance) -> str:
-    """Why no message can be sent to this chat now ("" = one can): the turn under way, or the row itself."""
+    """Why no message can be sent to this chat now ("" = one can): the turn under way, or the row itself. A linked
+    subagent at work is another matter (``playground_agents.refusal``): the asker may go on."""
     if reason := not_a_playground(instance):  # a converted one (JSW-123) is an issue's row now, with the turns it had
         return reason
     if instance.retired:
@@ -227,12 +237,14 @@ def others_note(run: Run) -> str:
 
 
 def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = None, fresh: bool = False, profile=None,
-        images=()) -> Run:
+        images=(), anyway: bool = False) -> Run:
     """The next turn: ``message``, with the uploaded ``images`` (it may be empty when there are any), queued as a run in
     the playground's worktree. It goes on with ``chat``, resuming its last turn whose session claude made
     (``resumable_turn``), or starts a new chat with ``fresh``; with neither, it goes on with the last session of the
     playground's. Where there is none to resume, it starts a new one. ``profile``: the ``WorkerProfile`` it runs on from
-    here (None: the chat's own, or the default). :class:`ChatRefused` with the reason, nothing queued."""
+    here (None: the chat's own, or the default). ``anyway``: beside a linked subagent at work too
+    (``playground_agents``). :class:`ChatRefused` with the reason, nothing queued."""
+    from . import playground_agents
     from .setup_runs import RunRefused, queue_run
 
     # Before the row's own refusals (JSW-126): an instance runs no claude in a worktree.
@@ -250,7 +262,9 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
         raise ChatRefused("a message goes on with a chat or starts a new one (fresh), not both")
     if len(images) > IMAGES_MAX:
         raise ChatRefused(f"a message takes at most {IMAGES_MAX} images")
-    if reason := refusal(instance):
+    if not isinstance(anyway, bool):
+        raise ChatRefused("anyway is true (beside a subagent at work) or false (wait for it)")
+    if reason := refusal(instance) or ("" if anyway else playground_agents.refusal(instance)):
         raise ChatRefused(reason)
     if fresh:
         previous = None
@@ -361,10 +375,12 @@ def read(instance: Instance, chat: int | str | None = None) -> dict:
     """The playground's chats: its turns (the last ``TURNS_MAX``, oldest first; ``chat``'s alone when given, by its id or
     as ``LATEST``), the session the next message of those resumes, every chat's line, and why no message can be sent now
     ("" = one can). :class:`NoSuchChat` for a chat it doesn't have; the latest of none is an empty one."""
+    from . import playground_agents
     from .playgrounds import made, name_of
     from .setup_runs import LIVE
 
-    chats = chats_of(instance)
+    chats, why = chats_of(instance), refusal(instance)
+    waits = "" if why else playground_agents.refusal(instance)
     resumed = {one: _resumable(rows) for one, rows in chats.items()}
     listed = chats_payload(chats, resumed)
     if chat == LATEST:
@@ -395,5 +411,6 @@ def read(instance: Instance, chat: int | str | None = None) -> dict:
         "default_profile": {"profile": profiles.payload(profile), "model": model, "effort": effort},
         "live": next((r.pk for r in reversed(every) if r.status in LIVE), None),
         "held_by": held.pk if (held := holder(instance)) is not None else None,  # its events re-read the chat
-        "refusal": refusal(instance),
+        "refusal": why or waits,
+        "can_go_on": waits != "",  # the refusal is a linked subagent at work: ``anyway`` sends beside it
     }

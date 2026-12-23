@@ -508,8 +508,9 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
                      resolution=resolution, agent=agent)
 
 
-def queue_revision(run: Run, *, by: str, note: str, agent=None) -> Run:
-    """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile."""
+def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = False) -> Run:
+    """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile. ``anyway``: a Convert
+    to issue goes on beside a linked subagent at work (``convert.waits``)."""
     instance_guard.refuse(f"revise {_what(run.kind)}", key=run.issue_key)  # before the run's own refusals
     if run.job_id:
         raise RunRefused(f"run {run.pk} is job {run.job_id}'s: a job's runs move with the job (its plan card, Retry)")
@@ -523,6 +524,10 @@ def queue_revision(run: Run, *, by: str, note: str, agent=None) -> Run:
         raise RunRefused(run.reply_closed)
     if run.instance is not None and run.instance.retired:  # a revision resumes in the worktree, which is gone
         raise RunRefused(run.instance.retired_refusal)
+    if run.kind == "convert" and run.instance is not None:
+        from .convert import waits
+
+        waits(run.instance, anyway)
     return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance, agent=agent)
 
 

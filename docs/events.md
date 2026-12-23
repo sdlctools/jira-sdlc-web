@@ -161,6 +161,7 @@ state change of the job is `job.<what>`, its subject the `Job`, its payload's `s
 | `instance.gone` | Instance | `key`, `n`, `path`; `wiped_by` when a wipe retired it |
 | `instance.adopted` | Instance | a `playground/<name>` worktree made outside the app (a terminal's `repos.sh playground` or `./stack clone`) got its playground row from the instances sync (item 410, item 376): `branch`, `path` |
 | `instance.converted` | Instance | a playground's row became its issue's (JSW-123, Convert to issue, `core.convert.adopt`): `key` (the issue), `n`, `from` (`playground/<name>`), `to` (the branch its worktree reads now), `run` (the convert run), `prs` (its PR URLs, members first) |
+| `instance.agent_linked` | Instance | a lead conversation's subagent was linked to a playground (`core.playground_agents`): `playground` (its name), `link` (the row's id), `agent` (the subagent's id), `session` (the lead's conversation), `lead` (its label), `description`, `by` |
 | `instance.merged_outside` | Instance | `key`, `reason` (the machine's): the story machine (`repos.sh next`; `repos.sh gate` before JSW-93) started reading `merged` and no landing of the app merged it, by hand on GitHub or a session's own `gh` (JSW-44) |
 | `instance_op.queued` | InstanceOp | `action` (`start` / `stop` / `teardown` / `wipe`), `key`, `n`, `by` |
 | `instance_op.started` | InstanceOp | `action` |

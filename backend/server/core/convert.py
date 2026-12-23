@@ -93,14 +93,25 @@ def refusal(instance: Instance | None) -> str:
     return ""
 
 
-def queue_convert(instance: Instance, *, by: str, note: str = "", profile=None, agent=None) -> Run:
+def waits(instance: Instance, anyway) -> None:
+    """Refused while a lead's linked subagent works in the worktree, unless the asker goes on ``anyway``
+    (``core.playground_agents``)."""
+    from .playground_agents import refusal as agents_refusal
+    from .setup_runs import RunRefused
+
+    if anyway is not True and (reason := agents_refusal(instance)):
+        raise RunRefused(reason)
+
+
+def queue_convert(instance: Instance, *, by: str, note: str = "", profile=None, agent=None, anyway: bool = False) -> Run:
     """Convert to issue: a ``convert`` run in the playground's worktree, its note ``note_for(note)``. Refused on an
-    instance (it creates a Jira issue, as the assigner does) and wherever ``refusal`` says."""
+    instance (it creates a Jira issue, as the assigner does), wherever ``refusal`` says, and while ``waits`` does."""
     from .setup_runs import RunRefused, queue_run
 
     instance_guard.refuse("start a Convert to issue run", path=f"/projects/{instance.project.slug}")  # first (JSW-126)
     if reason := refusal(instance):
         raise RunRefused(reason)
+    waits(instance, anyway)
     return queue_run(instance.project, "convert", by=by, note=note_for(note), instance=instance, profile=profile,
                      agent=agent)
 
