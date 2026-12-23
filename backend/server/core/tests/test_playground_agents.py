@@ -359,6 +359,31 @@ def test_one_that_ended_or_whose_session_died_blocks_nothing(playground, busy, s
     assert staff.post(path, body, format="json").status_code == 201
 
 
+def test_one_between_two_linked_ones_is_the_nearests_playgrounds_alone(playground, staff, tmp_path):  # noqa: F811
+    lead, _ = lead_for("conv-1", "lead-56")
+    cf.sessions("conv-1")
+    other = Instance.objects.create(project=playground.project, kind="playground", branch="playground/other", n=8,
+                                    worktree_path=str(tmp_path / "wts" / "other"), state="running",
+                                    checked_at=timezone.now())
+    # top started mid and side, mid started leaf, leaf started tip: top is linked here, mid to the other playground.
+    _lead_agent("top", _done(20, output=1))
+    _lead_agent("side", _done(19, output=2), meta={"parentAgentId": "top"})
+    _lead_agent("mid", _done(18, output=4), meta={"parentAgentId": "top"})
+    _lead_agent("leaf", _working(), finished=False, meta={"parentAgentId": "mid", "description": "The leaf"})
+    _lead_agent("tip", _done(1, output=8), meta={"parentAgentId": "leaf"})
+    assert _link(lead, playground, "top").status_code == 201
+    assert _link(lead, other, "mid").status_code == 201
+    here, there = _read(staff, playground), _read(staff, other)
+    ids = [{a["id"] for c in got["callers"] for b in c["batches"] for a in b["agents"]} for got in (here, there)]
+    assert ids == [{"top", "side"}, {"mid", "leaf", "tip"}]
+    assert [got["cost"] for got in (here, there)] == [{"cost_usd": 3.0, "unknown": 0}, {"cost_usd": 13.0, "unknown": 0}]
+    # The leaf at work holds the other's worktree, not this one's.
+    assert (here["working"], here["holding"], here["refusal"]) == (0, [], "")
+    assert [a["id"] for a in there["holding"]] == ["leaf"] and "The leaf" in there["refusal"]
+    assert playground_agents.refusal(playground) == "" and "The leaf" in playground_agents.refusal(other)
+    assert staff.get(f"/api/v1/playgrounds/{playground.pk}/agents/leaf/").status_code == 404
+
+
 def test_the_chat_and_the_page_say_so(playground, busy, staff):  # noqa: F811
     chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
     assert "a subagent is working" in chat["refusal"] and chat["can_go_on"] is True

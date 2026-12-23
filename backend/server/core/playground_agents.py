@@ -7,7 +7,7 @@ them, then a row each (``core.subagents``: what each is read from, its state, it
 **A chat's** are its sessions' own, found by themselves; a batch is the turn under way when they started. **A lead's** are
 its to name: ``jsw playground agent <playground> <agent id>`` (``link``, a ``PlaygroundAgent`` row) as it starts one (the
 Agent tool answers with the id), or later, its session named, while its files are there. What a subagent started itself
-comes with it. A subagent is one playground's.
+comes with it. A subagent is one playground's: that of the nearest linked one above it, itself included.
 
 **Not linked yet** (``unlinked``): a lead's subagent that edited files in this worktree (its edit tools' paths) and that
 nobody linked is offered, never counted, until someone links it.
@@ -85,9 +85,10 @@ class _Lead:
         self.found = subagents.of_session(instance.project, session, folder)
         for one in self.links:  # its files are gone: the row says what it was
             self.found.setdefault(one, subagents.Subagent(session=session, id=one))
-        others = set(PlaygroundAgent.objects.filter(session_id=session).exclude(instance=instance)
-                     .values_list("agent_id", flat=True))
-        self.roots = {one: root for one, root in subagents.descendants(self.found, self.links).items() if one not in others}
+        # From every link of the session, another playground's too: each goes with the nearest linked one above it.
+        everywhere = PlaygroundAgent.objects.filter(session_id=session).values_list("agent_id", flat=True)
+        self.roots = {one: root for one, root in subagents.descendants(self.found, {*everywhere, *self.links}).items()
+                      if root in self.links}
 
     def state(self, one: str) -> str:
         return subagents.state_of(self.found[one], self.alive)
