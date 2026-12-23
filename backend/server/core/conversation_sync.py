@@ -13,6 +13,9 @@
 otherwise it is hard-linked under ``JSW_DATA_ROOT/conversations/<slug>/<provenance>/claude-code/``
 (Claude Code deletes old transcripts; a hard link keeps this one at no cost, a copy when the link
 can't be made), profiled (``conversation_profile``), and its rows replaced in one transaction.
+
+A session's subagents (``<session id>/subagents/``, ``core.subagents``) make no rows; the files of those a playground
+shows are hard-linked the same way (``playground_agents.keep_copies``).
 """
 
 import os
@@ -122,6 +125,9 @@ def sync_project_conversations(project: Project) -> dict:
                     project=project, session_id=cost.pop("session_id") or src.stem, defaults=cost
                 )
         changed += 1
+    from .playground_agents import keep_copies  # it reads through this module
+
+    keep_copies(project)
     with transaction.atomic():
         project.collects_conversations = True
         project.conversations_synced_at = timezone.now()

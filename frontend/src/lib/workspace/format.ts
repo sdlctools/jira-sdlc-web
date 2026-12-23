@@ -5,6 +5,12 @@ export function compactNumber(value: number, language: string): string {
   return new Intl.NumberFormat(language, { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 
+/** The same inside words that run left to right ("395.6K of 1M"): without the direction mark Hebrew's ends in, which would
+ * turn what follows it around. */
+export function compactLtr(value: number, language: string): string {
+  return compactNumber(value, language).replace(/\u200f/g, "");
+}
+
 /** A count in the page's digits. */
 export function fullNumber(value: number, language: string): string {
   return new Intl.NumberFormat(language).format(value);

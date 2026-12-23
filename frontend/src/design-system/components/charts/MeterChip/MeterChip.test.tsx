@@ -41,4 +41,11 @@ describe("MeterChip", () => {
     render(<MeterChip value={5} max={10} text="5 / 10" label="Context" caption="Context" warnAt={0.7} highAt={0.85} testId="m" />);
     expect(screen.getByRole("meter", { name: "Context" })).toHaveTextContent("Context5 / 10");
   });
+
+  it("stays the same meter without its outline", () => {
+    render(<MeterChip value={8} max={10} text="8 / 10" label="Context" plain warnAt={0.7} highAt={0.85} testId="m" />);
+    const meter = screen.getByRole("meter", { name: "Context" });
+    expect(meter).toHaveAttribute("data-tone", "warning");
+    expect(getComputedStyle(meter).borderStyle).not.toBe("solid");
+  });
 });

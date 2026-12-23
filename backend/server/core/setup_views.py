@@ -362,6 +362,7 @@ class ProjectSetupActions:
             return refused
         try:
             revision = queue_revision(run, by=actor_name(request), note=str(request.data.get("note") or ""),
+                                      anyway=request.data.get("anyway") is True,
                                       agent=agent_session_of(request))
         except RunRefused as exc:
             return _refused(exc)

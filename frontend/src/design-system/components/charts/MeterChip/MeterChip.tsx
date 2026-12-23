@@ -19,6 +19,8 @@ export type MeterChipProps = {
   /** The shares (0–1) the bar turns `warning`, then `error`, at. */
   warnAt: number;
   highAt: number;
+  /** No outline nor its room: a figure among others in a row, where a chip each would crowd it. */
+  plain?: boolean;
   testId: string;
 };
 
@@ -30,7 +32,7 @@ const FILL: Record<MeterTone, string> = { neutral: "text.secondary", warning: "w
  * the text is always there, so the colour is never the only signal. An unknown whole draws no bar and makes up no
  * share: the text says so. Not a control. Domain-free.
  */
-function MeterChip({ value, max, text, label, caption, description, warnAt, highAt, testId }: MeterChipProps) {
+function MeterChip({ value, max, text, label, caption, description, warnAt, highAt, plain = false, testId }: MeterChipProps) {
   const share = max !== null && max > 0 ? value / max : null;
   const tone = meterTone(share, warnAt, highAt);
   const meter = share !== null
@@ -44,8 +46,8 @@ function MeterChip({ value, max, text, label, caption, description, warnAt, high
       data-tone={tone}
       {...meter}
       sx={{
-        display: "inline-flex", alignItems: "center", gap: 0.75, height: 24, px: 1, borderRadius: 3, width: "fit-content",
-        border: 1, borderColor: tone === "neutral" ? "divider" : `${tone}.main`, whiteSpace: "nowrap", verticalAlign: "middle",
+        display: "inline-flex", alignItems: "center", gap: 0.75, height: 24, width: "fit-content",
+        ...(plain ? {} : { px: 1, borderRadius: 3, border: 1, borderColor: tone === "neutral" ? "divider" : `${tone}.main` }), whiteSpace: "nowrap", verticalAlign: "middle",
       }}
     >
       {share === null && caption === undefined && <Box component="span" sx={visuallyHidden}>{label} </Box>}

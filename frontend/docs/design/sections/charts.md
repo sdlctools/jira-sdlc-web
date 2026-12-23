@@ -62,12 +62,12 @@ Gallery: `/dev/design/charts`.
   under `warnAt`, `warning` from it, `error` from `highAt` (the chip's border follows); an unknown whole (`max`
   null) draws no bar and makes up no share, the text says so. `meterTone(share, warnAt, highAt)` is its rule.
 - **Props** — `value`, `max` (null = unknown), `text`, `label` (required: its accessible name), `description?` (the
-  exact numbers: its tooltip and spoken value), `warnAt`, `highAt` (shares, 0–1), `caption?` (a visible name before the text, in the page's direction), `testId`; the bar's fill is
+  exact numbers: its tooltip and spoken value), `warnAt`, `highAt` (shares, 0–1), `caption?` (a visible name before the text, in the page's direction), `plain?` (no outline: a figure among others in a row), `testId`; the bar's fill is
   `-fill`, the root's `data-tone` its tone.
 - **Accessibility** — a `meter` named by `label` (`aria-valuenow`, `aria-valuemax`, `aria-valuetext`); the text is
   always in view, so the colour is never the only signal; without a whole, the label is read before the text, out
   of sight. Numbers `dir="ltr"`. Not a control.
-- **Variations** — under the warning, from it, from the high mark; an unknown whole (Hebrew words); with a caption.
+- **Variations** — under the warning, from it, from the high mark; an unknown whole (Hebrew words); with a caption; plain.
 
 ## SeatTable
 

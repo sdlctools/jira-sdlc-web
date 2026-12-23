@@ -22,6 +22,8 @@ def scratch_config_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
     # Job kinds (JSW-63) look for skills under ~/.claude: a scratch one, never the machine's.
     monkeypatch.setenv("JSW_CLAUDE_DIR", str(tmp_path / "claude-home"))
+    # A playground's page reads its sessions' subagents under ~/.claude/projects (core.subagents): the same.
+    monkeypatch.setenv("JSW_CLAUDE_PROJECTS_DIR", str(tmp_path / "claude-home" / "projects"))
     yield
 
 
