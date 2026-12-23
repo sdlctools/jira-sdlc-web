@@ -30,6 +30,10 @@ const gallery: GalleryModule = {
       name: "With a caption",
       render: () => <MeterChip value={275_000} max={1_000_000} text="275K / 1M" label="Context" caption="Context" warnAt={0.7} highAt={0.85} testId="gallery-meter-caption" />,
     },
+    {
+      name: "Plain: a figure in a row",
+      render: () => <MeterChip value={720_000} max={1_000_000} text="720K / 1M" label="Context" caption="Context" plain warnAt={0.7} highAt={0.85} testId="gallery-meter-plain" />,
+    },
   ],
 };
 

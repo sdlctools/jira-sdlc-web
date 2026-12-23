@@ -92,6 +92,9 @@ export type Instance = {
   /** How many turns its playground chat has (JSW-124): a converted playground's issue view shows the chat when it has
    * any. Absent from a server before it. */
   chat_turns?: number;
+  /** How many leads' subagents were linked to it as a playground: its issue view keeps them, with or without a chat.
+   * Absent from a server before them. */
+  linked_agents?: number;
   worktree_path: string;
   branch: string;
   issue_key: string;
@@ -884,6 +887,8 @@ export type ChatModel = Pick<SetupRun, "profile" | "model" | "effort">;
 
 /** One of a playground's chats (backlog 930), without its turns; null = not measured. The model is its latest turn's. */
 export type ChatSummary = ChatModel & {
+  /** What its subagents are fixed to; null = the same as the chat. */
+  subagents?: ChatModel | null;
   /** Its first turn's id. */
   id: number;
   /** The session its next message resumes; null when claude made none, and `resumable` is false: a message starts a new chat. */
@@ -936,4 +941,92 @@ export type PlaygroundChat = {
   /** Another run holding its worktree (a Convert to issue's id, JSW-123), beside which no turn is taken; else null. */
   held_by: number | null;
   refusal: string;
+  /** The refusal is a linked subagent at work, alone: a message sent `anyway` goes beside it. */
+  can_go_on?: boolean;
 };
+
+/** How a subagent stands: `stopped` by its caller or the person; `lost` when it gave no sign of life for too long, as one
+ * whose session died. */
+export type SubagentState = "working" | "finished" | "failed" | "stopped" | "lost";
+
+/** A subagent (Claude Code's Agent tool), as its files say (`core/subagents.py`); null or "" = unknown. */
+/** Tokens over all of a subagent's requests, by what they cost; cache reads are most of them, and cost least. */
+export type SubagentTokens = { input: number; cache_read: number; cache_write: number; output: number; total: number };
+
+export type Subagent = {
+  id: string;
+  /** The session that started it: with the id, what names it. */
+  session: string;
+  /** The subagent that started it, "" when the session itself did. */
+  parent: string;
+  description: string;
+  type: string;
+  /** What it really ran on. */
+  model: string;
+  effort: string;
+  started: string | null;
+  /** Null while it works. */
+  ended: string | null;
+  /** Of that time, how long it had ended before a message woke it. */
+  idle_s: number;
+  /** How full its conversation is, now or at its end: its last request's size, out of its model's window. */
+  context: number | null;
+  window: number | null;
+  tokens: SubagentTokens | null;
+  cost_usd: number | null;
+  state: SubagentState;
+  /** Why it failed. */
+  error: string;
+  /** What it is doing now: the tool, and on what (its description, or a file's name). */
+  doing: { tool: string; what: string } | null;
+  /** Its transcript is still there to open. */
+  transcript: boolean;
+};
+
+/** The subagents one message led to, oldest first. */
+export type SubagentBatch = { id: string; at: string | null; text: string; /** A chat's: the turn it was. */ run: number | null; agents: Subagent[] };
+
+/** Who started subagents: a chat of the playground (`number`: by age) or a lead conversation (`label`). A chat's cost,
+ * `chat_cost_usd`, has its subagents' in it already; a lead's are added to the playground's. */
+export type SubagentCaller = {
+  kind: "chat" | "lead";
+  id: string;
+  label: string;
+  number: number | null;
+  agents: number;
+  /** What is known, added up; `unknown`: of how many it isn't. */
+  cost_usd: number | null;
+  unknown: number;
+  chat_cost_usd: number | null;
+  /** The caller's own conversation, never its subagents' added up. */
+  context: number | null;
+  window: number | null;
+  /** Its subagents', added up where known; `tokens_unknown`: of how many they aren't. */
+  tokens: SubagentTokens | null;
+  tokens_unknown: number;
+  batches: SubagentBatch[];
+};
+
+/** A lead's subagent that edited files here and that nobody linked: offered, never counted. */
+export type UnlinkedSubagent = Subagent & { lead: { label: string; session: string } };
+
+/** A playground's subagents (`GET playgrounds/<id>/agents/`, `core/playground_agents.py`). */
+export type PlaygroundAgents = {
+  callers: SubagentCaller[];
+  unlinked: UnlinkedSubagent[];
+  agents: number;
+  chats: number;
+  /** The chats' turn under way, which may start more. */
+  live: number | null;
+  working: number;
+  /** The linked ones at work: a message, Convert and Discard wait for them, or go on `anyway`. */
+  holding: { id: string; description: string; lead: string }[];
+  refusal: string;
+  /** The playground's, each dollar once: its chats', and the linked subagents'. */
+  cost: { cost_usd: number | null; unknown: number };
+  /** The contexts' shares (percent) worth a warning. */
+  context_levels: { warn: number; high: number };
+};
+
+/** One of them with its conversation from byte `after` on; `offset`: what to ask after next. */
+export type SubagentConversation = { agent: Subagent | UnlinkedSubagent; entries: TranscriptEntry[]; offset: number };

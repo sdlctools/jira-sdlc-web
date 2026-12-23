@@ -27,6 +27,8 @@ from .views import (
     IssueMergeView,
     IssueTimelineView,
     IssueWorkView,
+    PlaygroundAgentsView,
+    PlaygroundAgentView,
     PlaygroundChatFile,
     PlaygroundChatView,
     JiraIssueViewSet,
@@ -54,6 +56,8 @@ urlpatterns = [
     path("playgrounds/<int:instance_id>/chat/", PlaygroundChatView.as_view(), name="playground-chat"),  # JSW-124
     path("playgrounds/<int:instance_id>/chat/files/<int:file_id>/", PlaygroundChatFile.as_view(),
          name="playground-chat-file"),
+    path("playgrounds/<int:instance_id>/agents/", PlaygroundAgentsView.as_view(), name="playground-agents"),
+    path("playgrounds/<int:instance_id>/agents/<str:agent_id>/", PlaygroundAgentView.as_view(), name="playground-agent"),
     path("entries/<int:entry_id>/confirm/", EntryConfirmView.as_view(), name="entry-confirm"),  # JSW-92
     path("stories/<str:key>/", StoryView.as_view(), name="story"),  # JSW-73
     path("stories/<str:key>/read/", StoryReadView.as_view(), name="story-read"),

@@ -26,6 +26,7 @@ vi.mock("../../api/workspace", async (importOriginal) => ({
   getMergeCheck: vi.fn(),
   requestResolution: vi.fn(),
   getPlaygroundChat: vi.fn(),
+  getPlaygroundAgents: vi.fn(),
 }));
 vi.mock("../../api/grants", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/grants")>()),
@@ -53,6 +54,7 @@ import { PROFILES } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream, openStreams } from "../../test/eventSource";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { RUN_DEFAULTS } from "../../test/runs";
+import { batch, leadCaller, playgroundAgents, subagent } from "../../test/subagents";
 
 const run = (over: Partial<SetupRun>): SetupRun => ({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
@@ -581,6 +583,7 @@ describe("the issue view", () => {
 
   it("keeps a converted playground's chat on its Stack tab, read only (JSW-124)", async () => {
     setUp(true, { ...LIVE, instances: [instance({ chat_turns: 1 }), LIVE.instances[1]] });
+    vi.mocked(workspace.getPlaygroundAgents).mockResolvedValue(playgroundAgents());
     const reply = run({ id: 60, kind: "playground", issue_key: "", note: "Move the tabs.", instance: 4 });
     vi.mocked(workspace.getPlaygroundChat).mockResolvedValue({
       playground: { id: 4, kind: "issue", name: "feature/JSW-20-profiles", branch: "feature/JSW-20-profiles", issue_key: "JSW-20",
@@ -596,6 +599,16 @@ describe("the issue view", () => {
     expect(section).toHaveTextContent("kept read only");
     expect(within(section).queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
     await expectNoAxeViolations(section);
+  });
+
+  it("keeps the subagents a lead worked with there too, read only, chat or none", async () => {
+    setUp(true, { ...LIVE, instances: [instance({ chat_turns: 0, linked_agents: 1 }), LIVE.instances[1]] });
+    vi.mocked(workspace.getPlaygroundChat).mockReturnValue(new Promise(() => undefined));
+    vi.mocked(workspace.getPlaygroundAgents).mockResolvedValue(playgroundAgents([leadCaller([batch("m1", [subagent("a1")])])], { chats: 0 }));
+    renderApp("/issues/JSW-20/stack");
+    const group = await screen.findByRole("region", { name: "lead-56" });
+    expect(workspace.getPlaygroundAgents).toHaveBeenCalledWith(4);
+    expect(group).toHaveTextContent("1 subagent: 1.2M tokens · $1.90 added to the total");
   });
 
   it("shows no chat on an issue's Stack tab when its instance never was a playground", async () => {

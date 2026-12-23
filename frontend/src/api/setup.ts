@@ -224,6 +224,8 @@ export type SetupRun = {
   /** The model and effort its profile said when it was queued ("" = the CLI's default): what it ran with. */
   model: string;
   effort: string;
+  /** A playground's chat turn: what the person fixed its subagents to; null = the same as the chat. */
+  subagents?: { profile: WorkerProfile | null; model: string; effort: string } | null;
   /** The team it took its profile from (JSW-61): a team's name, `"built-in"` when no team applied, `""` when its
    * profile was picked for it or its kind has no role (survey, stack, handover). Absent from a server before it. */
   team?: string;
@@ -492,8 +494,8 @@ export type ProjectReleases = {
 
 export const getReleases = (slug: string) => apiRequest<ProjectReleases>(at(slug, "setup/releases/"));
 
-export const reviseRun = (slug: string, id: number, note: string) =>
-  apiRequest<SetupRun>(at(slug, `runs/${id}/revise/`), send("POST", { note }));
+export const reviseRun = (slug: string, id: number, note: string, anyway = false) =>
+  apiRequest<SetupRun>(at(slug, `runs/${id}/revise/`), send("POST", { note, ...(anyway ? { anyway } : {}) }));
 
 export const answerAsk = (slug: string, runId: number, askId: number, decision: AskDecision) =>
   apiRequest<RunAsk>(at(slug, `runs/${runId}/asks/${askId}/answer/`), send("POST", decision));
@@ -520,8 +522,8 @@ export const getConvertRuns = (slug: string, instanceId: number) =>
 
 /** Convert to issue (staff, JSW-123): the assigner's playground mode in the playground's worktree; `note` is what the
  * session was asked (context for the issue). The queued run, or a refusal saying why not. */
-export const requestConvertRun = (slug: string, instanceId: number, note: string, profile: number | null = null) =>
-  apiRequest<SetupRun>(at(slug, `instances/${instanceId}/convert/`), send("POST", withProfile({ note }, profile)));
+export const requestConvertRun = (slug: string, instanceId: number, note: string, profile: number | null = null, anyway = false) =>
+  apiRequest<SetupRun>(at(slug, `instances/${instanceId}/convert/`), send("POST", withProfile({ note, ...(anyway ? { anyway } : {}) }, profile)));
 
 /** Plan work with the assigner (staff): the queued run, or a refusal saying why not. */
 export const requestAssignerRun = (slug: string, request: string, profile: number | null = null) =>

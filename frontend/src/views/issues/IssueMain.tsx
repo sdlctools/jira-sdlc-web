@@ -27,7 +27,7 @@ import AssignerPanel from "../projects/AssignerPanel";
 import ConvertPanel from "../projects/ConvertPanel";
 import ExecutorRunPanel from "../projects/ExecutorRunPanel";
 import InstanceStack from "../projects/InstanceStack";
-import PlaygroundChat from "../projects/PlaygroundChat";
+import { KeptTalk } from "../projects/PlaygroundTalk";
 import { isKept, type When } from "../projects/instanceState";
 import KeptInstance from "../projects/KeptInstance";
 import { LANDING_BADGE } from "../projects/landingState";
@@ -272,9 +272,9 @@ export default function IssueMain() {
               ) : (
                 <InstanceStack key={shown.id} slug={slug} instance={shown} staff={staff} when={when} onChanged={reload} testId="issue-stack-instance" />
               )}
-              {/* A playground converted to this issue (JSW-123) keeps its chat (JSW-124): read here, never sent to. */}
-              {(shown.chat_turns ?? 0) > 0 && (
-                <PlaygroundChat key={`chat-${shown.id}`} slug={slug} instanceId={shown.id} staff={staff} readOnly headingLevel="h3" testId="issue-stack-chat" />
+              {/* A playground converted to this issue (JSW-123) keeps its chat (JSW-124) and its subagents: read here, never sent to. */}
+              {(shown.chat_turns ?? 0) + (shown.linked_agents ?? 0) > 0 && (
+                <KeptTalk key={`chat-${shown.id}`} slug={slug} instanceId={shown.id} staff={staff} headingLevel="h3" testId="issue-stack-chat" />
               )}
             </Stack>
           )}

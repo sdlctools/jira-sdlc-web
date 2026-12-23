@@ -54,7 +54,11 @@ const applies = (order: Order, n: number) => {
 export const isLive = (run: SetupRun | null) => run !== null && (run.status === "queued" || run.status === "running");
 
 /** How a run starts: with the profile picked for it, or null for the project's default. */
-export type RunSource = { start: (note: string, profile: number | null) => Promise<SetupRun> };
+export type RunSource = {
+  start: (note: string, profile: number | null) => Promise<SetupRun>;
+  /** Its revision goes on beside a linked subagent at work (a playground's Convert to issue). */
+  anyway?: boolean;
+};
 
 /** A run of this project's `kind` queued after run `after` (a Setup step's is `setup_run.queued`, any other's
  * `run.queued`; its payload names the kind, not the worktree). */
@@ -258,7 +262,7 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
   const start = (note: string, profile: number | null = null) => act(() => source.start(note, profile));
 
   const revise = async (note: string) => {
-    if (run !== null) await act(() => reviseRun(slug, run.id, note));
+    if (run !== null) await act(() => (source.anyway ? reviseRun(slug, run.id, note, true) : reviseRun(slug, run.id, note)));
   };
 
   /**

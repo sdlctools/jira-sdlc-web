@@ -15,9 +15,10 @@ export type EventRefreshPoll = {
   active: boolean;
   /** Its period (`pollPeriods.ts`), only while the stream is down (never while the tab is hidden). */
   fallbackMs: number;
-  /** Poll even while the stream is up. Its one user is `useRun`: the stream carries a live run's lines only once the
-   * panel follows them (`followRun`, after its first read, and only when that read said which line it ended on), so
-   * until then the transcript has no other source. */
+  /** Poll even while the stream is up, for what the stream doesn't carry. `useRun`: a live run's lines come on it only
+   * once the panel follows them (`followRun`, after its first read, and only when that read said which line it ended
+   * on). A playground's subagents (`usePlaygroundAgents`, and the chat that waits for one): Claude Code writes their
+   * files, and no event says so. */
   pollWhileUp?: boolean;
 };
 

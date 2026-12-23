@@ -11,7 +11,7 @@ import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import { refusalText } from "../../api/client";
 import type { Instance, InstanceAction, InstanceConflict, InstanceOp, InstanceOpLog } from "../../api/types";
-import { getInstanceChanges, getInstanceOpLog, requestInstanceOp } from "../../api/workspace";
+import { getInstanceChanges, getInstanceOpLog, getPlaygroundAgents, requestInstanceOp } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { DisclosureRow, KeyValueList } from "../../design-system/components/lists";
@@ -67,11 +67,11 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
   // A playground's wipe is its Discard (JSW-122): its own confirm, which shows what goes, and asks with confirm: true.
   const playground = instance.kind === "playground";
 
-  const ask = async (action: InstanceAction) => {
+  const ask = async (action: InstanceAction, anyway = false) => {
     setAsking(action);
     setRefused(null);
     try {
-      await (playground && action === "wipe" ? requestInstanceOp(slug, instance.id, action, true) : requestInstanceOp(slug, instance.id, action));
+      await (playground && action === "wipe" ? (anyway ? requestInstanceOp(slug, instance.id, action, true, true) : requestInstanceOp(slug, instance.id, action, true)) : requestInstanceOp(slug, instance.id, action));
       onChanged();
     } catch (cause) {
       setRefused(refusalText(cause));
@@ -197,7 +197,7 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
           instance={instance}
           busy={asking === "wipe"}
           onClose={() => setConfirming(null)}
-          onConfirm={() => void ask("wipe")}
+          onConfirm={(anyway) => void ask("wipe", anyway)}
           testId={`${testId}-discard-confirm`}
         />
       )}
@@ -233,26 +233,34 @@ export default function InstanceStack({ slug, instance, staff, when, onChanged, 
 
 /** A playground's Discard confirm (JSW-122): what it changed per repo, read when it opens, and what goes with it. */
 function DiscardDialog({ slug, instance, busy, onClose, onConfirm, testId }: {
-  slug: string; instance: StackInstance; busy: boolean; onClose: () => void; onConfirm: () => void; testId: string;
+  slug: string; instance: StackInstance; busy: boolean; onClose: () => void; onConfirm: (anyway: boolean) => void; testId: string;
 }) {
   const { t } = useTranslation();
   const loaded = useLoad(() => getInstanceChanges(slug, instance.id), `discard:${slug}:${instance.id}`);
+  // A linked subagent still at work is said here, and the confirm goes on beside it; one that started since is refused.
+  const agents = useLoad(() => getPlaygroundAgents(instance.id), `discard-agents:${instance.id}`);
+  const holding = agents.data?.holding ?? [];
   const name = instance.playground?.name ?? instance.branch;
   return (
     <ConfirmDialog
       open
       onClose={onClose}
-      onConfirm={onConfirm}
+      onConfirm={() => onConfirm(holding.length > 0)}
       title={t("playgrounds.discardTitle", { name })}
       message={t("playgrounds.discardMessage")}
       confirmLabel={t("playgrounds.discard")}
       cancelLabel={t("instances.op.cancel")}
       tone="destructive"
       busy={busy}
-      confirmDisabled={loaded.loading}
+      confirmDisabled={loaded.loading || agents.loading}
       width="sm"
       testId={testId}
     >
+      {holding.length > 0 && (
+        <InlineAlert severity="warning" testId={`${testId}-holding`}>
+          <span dir="auto">{t("playgrounds.agents.wait.discard", { name: holding[0].description || holding[0].id })}</span>
+        </InlineAlert>
+      )}
       <DiscardSummary data={loaded.data} error={loaded.error !== undefined} testId={`${testId}-summary`} />
     </ConfirmDialog>
   );
