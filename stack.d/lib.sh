@@ -119,8 +119,26 @@ checkout_of() {
   readlink -f "${top:-$1}"
 }
 
+# take_owner HOME CHECKOUT: record CHECKOUT as HOME's owner; 1 when it has one. The file is written whole beside, then
+# linked in (ln refuses one that exists: of two checkouts racing for one N, one wins), so a crash leaves none or a whole
+# one. An empty one is an older ./stack's, which made it first and wrote it next: waited for briefly, then it crashed
+# there and N is free. Each taker adds its line to that one, and the first line is the owner.
+take_owner() {
+  local f="$1/owner" new i rc=1
+  new=$(mktemp "$1/.owner.XXXXXX") || return 1
+  printf '%s\n' "$2" >"$new"
+  if [ ! -s "$new" ]; then :   # a full disk
+  elif ln "$new" "$f" 2>/dev/null || ( set -C; cat "$new" >"$f" ) 2>/dev/null; then rc=0   # no hard links there: set -C
+  else
+    for i in 1 2 3 4 5 6 7 8 9 10; do [ ! -s "$f" ] || break; sleep 0.05; done
+    if [ ! -s "$f" ] && cat "$new" >>"$f" && [ "$(head -1 "$f")" = "$2" ]; then rc=0; fi
+  fi
+  rm -f "$new"
+  return $rc
+}
+
 # owner_at N: the checkout N's owner file names; nothing when it has none. An owner file that exists but is still empty
-# is a take in flight (set -C creates it, then writes): read again, briefly.
+# is an older ./stack's take in flight, or one that crashed there (take_owner): read again, briefly.
 owner_at() {
   local f="$STATE_DIR/i$1/owner" o="" i
   for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -153,8 +171,8 @@ held_instance() {
 }
 
 # auto_instance KIND DIR: DIR's checkout's N, the one it holds, else the lowest free N of KIND's range (issue:
-# ISSUE_RANGE, job: JOB_RANGE), recorded by its owner file created exclusively (set -C: of two checkouts racing for one
-# N, one wins and the other tries the next). Two runs of one checkout at once end on one N, with no lock: both walk the
+# ISSUE_RANGE, job: JOB_RANGE), recorded by its owner file (take_owner: of two checkouts racing for one N, one
+# wins and the other tries the next). Two runs of one checkout at once end on one N, with no lock: both walk the
 # range upwards, so after a take the lowest N the checkout owns is its N, and the one taken, when it isn't that one, is
 # released. A full range refuses (exit 2), recording nothing.
 auto_instance() {
@@ -171,7 +189,7 @@ auto_instance() {
   lo=${range%-*} hi=${range#*-}
   for ((n = lo; n <= hi; n++)); do
     mkdir -p "$STATE_DIR/i$n" && chmod 700 "$STATE_DIR/i$n" 2>/dev/null || refuse "can't make $STATE_DIR/i$n"
-    if ( set -C; printf '%s\n' "$me" >"$STATE_DIR/i$n/owner" ) 2>/dev/null; then
+    if take_owner "$STATE_DIR/i$n" "$me"; then
       for ((c = lo; c < n; c++)); do
         [ "$(owner_at "$c")" = "$me" ] && { rm -f "$STATE_DIR/i$n/owner"; n=$c; break; }
       done
@@ -190,44 +208,128 @@ auto_instance() {
 real_dir() { [ -n "$1" ] && [ -d "$1" ] && [ ! -L "$1" ]; }
 
 # --- services by PID file -----------------------------------------------------------------------
-# Each service runs detached in its own process group (setsid), with $RUN/<name>.pid and
-# $LOGS/<name>.log, so stopping it reaches every child. ./stack sets RUN and LOGS.
+# Each service runs detached in its own process group (setsid), with $RUN/<name>.pid (and .start) and
+# $LOGS/<name>.log, so stopping it reaches every child, and nothing else. ./stack sets RUN and LOGS.
 
-# One written before this PC last started is no service's (from_this_boot, stack.d/station.sh).
-pid_of() { [ -f "$RUN/$1.pid" ] && from_this_boot "$RUN/$1.pid" && cat "$RUN/$1.pid" || true; }
-alive() { local p; p=$(pid_of "$1"); [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; }
+# --- which processes are a service's (one block, the same in every stack.d/lib.sh that reads these files) ---------
+# $RUN/<name>.pid holds the first process's number, alone (an older lib.sh reads it too); it is its group's number as
+# well (setsid). $RUN/<name>.start holds that number and when the process started: numbers are used again, after a crash
+# or a restart of the PC, and a process that started at another time isn't the service. When the first process is gone and
+# others of its group run on (a killed restart loop's worker), they are the service if one of them has STACK_PID_FILE in
+# its environment, which launch sets and children inherit. A PID file with no .start of its own number (an older lib.sh
+# wrote it) can't be checked so: written since this PC started, the group with its number is taken for the service.
+PROC_DIR=/proc   # a check points it elsewhere, for a system without one (macOS: ps is asked)
+
+pid_of() { cat "$RUN/$1.pid" 2>/dev/null || true; }
+has_proc() { [ -r "$PROC_DIR/self/stat" ]; }
+
+# started_at PID: when it started, to compare with another reading (this start of the PC and its clock ticks since; ps's
+# date with no /proc); nothing when it is gone.
+started_at() {
+  local s
+  if has_proc; then
+    s=$(cat "$PROC_DIR/$1/stat" 2>/dev/null) || return 0
+    # The fields after the command, which may hold spaces and brackets: from the third, so the 22nd is the 20th.
+    # shellcheck disable=SC2086
+    set -- ${s##*\) }
+    [ $# -ge 20 ] || return 0
+    printf '%s %s' "$(cat "$PROC_DIR/sys/kernel/random/boot_id" 2>/dev/null || true)" "${20}"
+  else
+    LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null || true
+  fi
+}
+
+# service_mark NAME: what launch puts in the environment of NAME's processes.
+service_mark() { printf 'STACK_PID_FILE=%s/%s.pid' "$(cd "$RUN" && pwd -P)" "$1"; }
+
+# marked_group NAME GROUP: a process of GROUP has NAME's mark.
+marked_group() {
+  local mark group=$2 f s
+  mark=$(service_mark "$1")
+  if has_proc; then
+    for f in "$PROC_DIR"/[0-9]*; do
+      { IFS= read -r s <"$f/stat"; } 2>/dev/null || continue
+      # shellcheck disable=SC2086
+      set -- ${s##*\) }   # its group: the 5th field, the 3rd after the command
+      [ "${3:-}" = "$group" ] || continue
+      { tr '\0' '\n' <"$f/environ"; } 2>/dev/null | grep -xF -e "$mark" >/dev/null && return 0
+    done
+    return 1
+  fi
+  ps -A -o pgid= -o pid= 2>/dev/null | awk -v g="$group" '$1 == g { print $2 }' \
+    | while read -r f; do ps eww -o command= -p "$f" 2>/dev/null || true; done | grep -F -e "$mark" >/dev/null
+}
+
+# from_this_boot FILE: written since this PC started. A PID file from before names a process that is gone.
+from_this_boot() {
+  local boot
+  boot=$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null || true)
+  [ -z "$boot" ] || [ "$(stat -c %Y "$1" 2>/dev/null || echo 0)" -ge "$boot" ]
+}
+
+# alive NAME: the service launch started runs, its first process or what is left of its group.
+alive() {
+  local pid was now
+  pid=$(pid_of "$1")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] && [ "$pid" != 1 ] || return 1   # never kill's "every process" (-1) nor "this group" (0)
+  was=$(cat "$RUN/$1.start" 2>/dev/null || true)
+  if [ "${was%% *}" != "$pid" ]; then
+    from_this_boot "$RUN/$1.pid" && kill -0 -- "-$pid" 2>/dev/null
+    return
+  fi
+  now=$(started_at "$pid")
+  if [ -n "$now" ]; then [ "$pid $now" = "$was" ]; return; fi
+  # No number is given out while a group has it, so a group left there is the service's, or a later one's like it.
+  kill -0 -- "-$pid" 2>/dev/null && marked_group "$1" "$pid"
+}
+
+# group_left PID: any process left in PID's process group (launch makes PID its leader), or PID itself.
+group_left() { kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null; }
+
+# record_pid NAME PID, forget_pid NAME: the two files. The .start first: a PID file is never read without its own.
+record_pid() { printf '%s %s\n' "$2" "$(started_at "$2")" >"$RUN/$1.start" && printf '%s\n' "$2" >"$RUN/$1.pid"; }
+forget_pid() { rm -f "$RUN/$1.pid" "$RUN/$1.start"; }
+
+# running_line NAME: how a service that runs already is told.
+running_line() {
+  local pid; pid=$(pid_of "$1")
+  if kill -0 "$pid" 2>/dev/null; then printf '%s: already running (pid %s)' "$1" "$pid"
+  else printf '%s: already running, but its first process (pid %s) is gone: stop it, then start it again' "$1" "$pid"; fi
+}
+# --- end of the block ---------------------------------------------------------------------------------------------
 
 # launch NAME DIR COMMAND...: start COMMAND detached in DIR, its output appended to its log
 launch() {
   local name=$1 dir=$2
   shift 2
   mkdir -p "$RUN" "$LOGS"
-  ( cd "$dir" && exec setsid "$@" >>"$LOGS/$name.log" 2>&1 </dev/null ) &
-  echo $! >"$RUN/$name.pid"
+  ( export "$(service_mark "$name")"; cd "$dir" && exec setsid "$@" >>"$LOGS/$name.log" 2>&1 </dev/null ) &
+  record_pid "$name" $!
   log "  $name: started (pid $!)"
 }
 
-# group_left PID: any process left in PID's process group (launch makes PID its leader), or PID itself
-group_left() { kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null; }
-
-# stop_svc NAME: TERM its process group, KILL after 30 s. It returns once the whole group is gone,
-# not only its leader (a Dagster run worker still shutting down would otherwise be left, JSW-27):
-# what runs next (the dead-run check at a start) sees only what survived. Bounded: 5 s more after
-# the KILL.
+# stop_svc NAME: TERM its process group, KILL after 30 s. It returns once the whole group is gone, not only its first
+# process (a Dagster run worker still shutting down would otherwise be left, JSW-27): bounded, 5 s more after the KILL.
 stop_svc() {
-  local name=$1 pid i
-  if ! alive "$name"; then rm -f "$RUN/$name.pid"; log "  $name: not running"; return 0; fi
+  local name=$1 pid
   pid=$(pid_of "$name")
+  if ! alive "$name"; then
+    forget_pid "$name"
+    if [[ $pid =~ ^[1-9][0-9]+$ ]] && group_left "$pid"; then
+      log "  $name: not running (what has its old number, $pid, isn't known as its own: left alone)"
+    else log "  $name: not running"; fi
+    return 0
+  fi
   kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-  for i in $(seq 60); do group_left "$pid" || break; sleep 0.5; done
+  for _ in $(seq 60); do group_left "$pid" || break; sleep 0.5; done
   if group_left "$pid"; then
     kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-    for i in $(seq 10); do group_left "$pid" || break; sleep 0.5; done
+    for _ in $(seq 10); do group_left "$pid" || break; sleep 0.5; done
     log "  $name: killed (didn't stop in 30 s)"
   else
     log "  $name: stopped"
   fi
-  rm -f "$RUN/$name.pid"
+  forget_pid "$name"
 }
 
 # --- ports and HTTP -----------------------------------------------------------------------------

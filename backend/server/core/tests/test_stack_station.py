@@ -528,6 +528,6 @@ def test_a_service_doesnt_hold_the_lock(pc):
 
 
 def test_a_pid_file_from_before_the_restart_is_nobodys(pc):
-    body = "mkdir -p $RUN; echo $$ >$RUN/api.pid; alive api && echo now; touch -d '2001-01-01' $RUN/api.pid; alive api || echo gone; stop_svc api"
+    body = "mkdir -p $RUN; setsid sleep 5 & sleep 0.5; echo $! >$RUN/api.pid; alive api && echo now; touch -d '2001-01-01' $RUN/api.pid; alive api || echo gone; stop_svc api; kill -0 $! && echo kept"
     out = pc.bash(body)
-    assert out.stdout.split() == ["now", "gone"] and "api: not running" in out.stderr   # and this shell wasn't killed
+    assert out.stdout.split() == ["now", "gone", "kept"] and "api: not running" in out.stderr

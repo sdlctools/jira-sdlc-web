@@ -16,6 +16,7 @@ def _restart(*args: str, check: str = "", alive: bool = True) -> subprocess.Comp
     script = f"""
         . {STACK}
         load_env() {{ :; }}
+        main_checkout_only() {{ :; }}
         alive() {{ {'true' if alive else 'false'}; }}
         dagster_busy() {{ {check or 'echo "idle: nothing a restart would kill"'}; }}
         stop_service() {{ echo "stop $1"; }}

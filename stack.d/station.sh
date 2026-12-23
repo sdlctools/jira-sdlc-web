@@ -29,14 +29,6 @@ rec_get() { [ -f "$1" ] || return 0; sed -n "s/^$2=//p" "$1" | head -1; }
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 local_time() { date -d "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$1"; }
 
-# from_this_boot <file>: the file was written since this PC started. A PID file from before names a process that is gone,
-# and its number may be another process's by now.
-from_this_boot() {
-  local boot
-  boot=$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null || true)
-  [ -z "$boot" ] || [ "$(stat -c %Y "$1" 2>/dev/null || echo 0)" -ge "$boot" ]
-}
-
 # --- the update's record -------------------------------------------------------------------------------------------
 
 # update_reason <rc> <its stdout> <its stderr>: why an update isn't complete, one line; nothing when it is. Every failed

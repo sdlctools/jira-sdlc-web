@@ -12,7 +12,8 @@ release files copied again, `./stack`'s marker 4.
 `skills/_shared/contract.md`), and hands out its own instance numbers: `--instance auto --kind issue|job` takes the
 lowest free N of the kind's range in a checkout that holds none, records it in N's home's `owner` file, and `teardown`
 frees it. The main checkout runs no instance: `--instance` there is refused, except `stop` and `teardown` of an
-orphan's N (its checkout gone), never another existing checkout's.
+orphan's N (its checkout gone), never another existing checkout's. From a worktree `stop`, `restart` and `teardown`
+refuse another existing checkout's N too, and a verb without `--instance` is refused: it is the main checkout's.
 
 | File | What it holds |
 | -- | -- |
@@ -20,7 +21,7 @@ orphan's N (its checkout gone), never another existing checkout's.
 | `resources.conf` | the host resources: the name prefix, the main checkout's ports, `SHARED_PORTS`, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the stack plugin's `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root has none of its own (stack contract 4): its callers read this one |
 | `stack.conf` | the survey's machine-read values: `MEMBERS=none` (read by `clone`, `discard`, `update` and the trial), the base and production branch (the release workflows, the workspace's Release all, jira-sdlc), the release's bump and members |
 | `STACK.md` | the survey's document for this repository on its own, for people: its decisions and why |
-| `lib.sh` | the helpers (named steps, `read_conf`, the ranges, `--instance auto`'s numbers, services by PID file, ports, HTTP waits) |
+| `lib.sh` | the helpers (named steps, `read_conf`, the ranges, `--instance auto`'s numbers, services by PID file, ports, HTTP waits). Its block *which processes are a service's* is the stack plugin's example's, byte for byte: the workspace's root `./stack` reads these PID files with its own copy of it. `<name>.pid` holds the number alone, `<name>.start` when it started, so a stop never signals a process that was given an old number |
 | `main.sh` | the main checkout's `clone`, `discard` and `update`, with the members (`stack.conf`'s reader): the stack plugin's, copied unchanged; `../stack` supplies `update`'s hooks. `clone`, `discard` and `update` check the ranges first, as every instance verb does |
 | `station.sh` | the main checkout's backup before a migrate, the record each `update` leaves, `autostart` (below, *Starting with the PC*); the workspace's root `./stack` reads it too |
 | `compose.instance.yml` | an instance's Postgres |
