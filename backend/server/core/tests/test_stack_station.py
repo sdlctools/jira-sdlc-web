@@ -76,7 +76,7 @@ def pc(tmp_path):
         def stack(self, update: str, start: str = "echo started >>$HOME/calls") -> None:
             """The checkout's ./stack: what its update and its start do (untracked: the real one is the app's)."""
             (top / "stack").write_text(f"""#!/bin/bash
-echo "$1 lan_later=${{JSW_LAN_LATER:-}}" >>"$HOME/calls"
+echo "$1 lan_later=${{JSW_LAN_LATER:-}}${{STACK_MAIN_CHECKOUT:+ told a main checkout}}" >>"$HOME/calls"
 . {STACK}; RUN={top}/logs/stack
 work() {{ :; {update}
 }}
@@ -185,6 +185,15 @@ def test_an_update_refused_for_running_work_keeps_the_record_before(pc):
     assert pc.read(pc.record) == {"at": "then", "ok": "1"}
 
 
+def test_a_migrate_that_fails_again_keeps_naming_the_backup_from_before_it_first_ran(pc):
+    pc.bash("""set +e; mkdir -p $RUN; touch one.dump two.dump
+        work() { echo "  backed up: $PWD/$1" >&2; echo "::step-failed::Migrate (exit 1)" >&2; return 1; }
+        recorded_update $RUN/last-update work one.dump; recorded_update $RUN/last-update work two.dump""")
+    assert pc.read(pc.record)["backup"] == str(pc.root / "one.dump")
+    pc.bash("set +e; work() { :; }; recorded_update $RUN/last-update work")
+    assert pc.read(pc.record)["backup"] == ""
+
+
 # --- autostart on, off, status -------------------------------------------------------------------------------------
 
 
@@ -276,7 +285,8 @@ UPDATED = """echo '{"updated": {"repos": {}, "skipped": {}, "restarted": []}}'""
 def test_an_update_that_works_then_the_start(pc):
     _, now = _commit_upstream(pc)
     pc.stack(f"{PULL}; {UPDATED}")
-    out = pc.bash("autostart run")
+    # The root ./stack hands autostart on with the member's main checkout: never passed back to the root's own verbs.
+    out = pc.bash("autostart run", STACK_MAIN_CHECKOUT=str(pc.root))
     assert out.returncode == 0, (pc.root / "logs/stack/autostart.log").read_text()
     assert pc.calls() == ["update lan_later=", "start lan_later=", "started"]
     assert _git(pc.root, "rev-parse", "HEAD") == now

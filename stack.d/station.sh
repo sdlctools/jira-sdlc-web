@@ -66,6 +66,10 @@ recorded_update() {
       [ "$rc" != 4 ] || kind=failed
     fi
     backup=$(sed -n 's/^  backed up: //p' "$dir/err" | tail -1)
+    # A migrate that fails again: the way back is still the backup from before it first ran, not one of what it left.
+    if [[ $reason == *"Migrate failed"* && $(rec_get "$rec" reason) == *"Migrate failed"* && -f $(rec_get "$rec" backup) ]]; then
+      backup=$(rec_get "$rec" backup)
+    fi
     rec_write "$rec" at "$(now_iso)" ok "$([ -z "$kind" ] && echo 1 || echo 0)" kind "$kind" \
       reason "$reason" by "$by" backup "$backup" || true
   fi
@@ -390,6 +394,8 @@ autostart_steps() {
   local i rc=0 since later="" lan_later=""
   echo "its log: $LOGS/autostart.log"   # the journal's one line
   exec >>"$LOGS/autostart.log" 2>&1
+  # The workspace's root told this stack its own main checkout; the ./stack this runs is the root's again.
+  unset STACK_MAIN_CHECKOUT STACK_INSTANCE_HOME
   since=$(now_iso)
   log "== $since: this PC started: update, then start ($TOP)"
   for ((i = 0; i < DOCKER_WAIT_S; i += 5)); do docker info >/dev/null 2>&1 && break; sleep 5; done
