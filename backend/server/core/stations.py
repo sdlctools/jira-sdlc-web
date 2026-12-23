@@ -78,7 +78,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.debug import sensitive_variables
 
 from . import instance_guard, jst_config, this_station
-from .agents import LABEL_RE, MAX_HOURS
+from .agents import LABEL_RE
 from .credential_profiles import config_home
 from .events import EVENTS_VERSION, emit
 from .liveness import LIVE

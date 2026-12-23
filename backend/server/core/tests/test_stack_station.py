@@ -380,7 +380,7 @@ def test_a_lan_address_that_comes_later_is_started_then(pc):
 
 def test_the_start_leaves_the_lan_listener_out_when_told_and_passes_that_on_to_nobody(pc):
     pc.write("env", "JSW_LAN_BIND=10.0.0.3\n")
-    out = pc.bash(f'cp $HOME/env $HOME/e; BACKEND=$HOME; mv $HOME/e $HOME/.env.local; use_main; echo "lan=$LAN"; '
+    out = pc.bash('cp $HOME/env $HOME/e; BACKEND=$HOME; mv $HOME/e $HOME/.env.local; use_main; echo "lan=$LAN"; '
                   'JSW_LAN_LATER=1; export JSW_LAN_LATER; use_main; echo "lan=$LAN"; env | grep -c JSW_LAN_LATER')
     assert out.stdout.split() == ["lan=10.0.0.3", "lan=", "0"]
 
