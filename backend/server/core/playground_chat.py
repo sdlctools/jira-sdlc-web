@@ -20,6 +20,14 @@ message (``others_note``: read the files and the commits since again), in its pr
 the worker profile sent with its message (``profile``); each later turn keeps its last turn's, until a message brings
 another profile, from which turn on it is that one's, the session kept.
 
+**So is its subagents' model** (``subagents``): the same as the chat's (the default, where Claude may still name another
+for one of them), or a worker profile the person fixed, which a message brings as it does ``profile`` and every later
+turn keeps. Fixed, every subagent of the turn runs on that profile's model and effort, their own subagents and an older
+one woken again too, and the chat can choose neither, nor start a fork, which would run on its own model
+(``setup_runs.subagents_env``, ``subagents_settings``). Its rules say which; but a resumed session keeps the system
+prompt it started with until it is compacted (Claude Code's ``--system-prompt-snapshot``), so a turn on another setting
+than the one before it, or than its session's first, is told in its prompt too (``subagents_note``).
+
 A turn holds the worktree as any worktree run does (``setup_runs.HOLDS_WORKTREE``): one
 at a time whichever chat it is in, never beside an executor, a Convert to issue, a wipe or a Discard (the chat takes no message meanwhile). Its asks and permissions are cards (``core.asks``), answered as
 any run's (``projects/<slug>/runs/<id>/asks/<ask>/answer/``); its stop and its usage-limit resume are any run's too.
@@ -40,7 +48,7 @@ turn, can open them again.
 | who | what |
 | -- | -- |
 | ``GET playgrounds/<id>/chat/`` ``?chat=<id>`` / ``?chat=latest`` | anyone: the turns (``read``), oldest first, the last ``TURNS_MAX`` of every chat's, or of that chat's alone (``latest``: the one of the newest turn; 404 for an unknown one). Each is its run (``setup_runs.payload``) with its ``chat``, its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) and ``reply`` (the turn's final text, "" until it ends). Of the turns it answers about: ``chat`` (that chat's id, null for every chat's), ``count``, the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one). Of the playground, whichever is asked: ``chats`` (``chats_payload``), ``default_profile`` (what a new chat runs on: ``{profile, model, effort}``), the turn under way (``live``), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``; ``can_go_on``: it is a linked subagent at work alone, and ``anyway`` goes on) |
-| ``POST playgrounds/<id>/chat/`` ``{message, chat?, fresh?, profile?, anyway?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), in ``chat``, or in a new one with ``fresh: true`` (never both), or in the last one; on the worker profile ``profile`` (its id) when given; beside a linked subagent at work with ``anyway: true`` (``core.playground_agents``): 201 with its run and its ``chat``, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``chat``, ``fresh`` and ``anyway`` (``true`` / ``false``), ``profile`` and an ``images`` part per picture |
+| ``POST playgrounds/<id>/chat/`` ``{message, chat?, fresh?, profile?, subagents?, anyway?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), in ``chat``, or in a new one with ``fresh: true`` (never both), or in the last one; on the worker profile ``profile`` (its id) when given, its subagents on ``subagents`` (a profile's id, or ``"same"``: as the chat again) when given; beside a linked subagent at work with ``anyway: true`` (``core.playground_agents``): 201 with its run and its ``chat``, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``chat``, ``fresh`` and ``anyway`` (``true`` / ``false``), ``profile``, ``subagents`` and an ``images`` part per picture |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone, as the chat: one picture of this chat's, with the type its bytes were read as; 404 for any other file, or one whose bytes aren't here |
 
 **After Convert to issue** the row is an issue's (its ``kind`` ``issue``, JSW-123), at the same path: its turns stay
@@ -83,12 +91,17 @@ history is its branch's.
   - Yourself: small changes, steps that depend on each other, or work on the same files.
   - Subagents: two or more parts that don't depend on each other and touch different files, a lot of reading where \
 only the answer matters, or a check by someone who didn't write the code.
-  - They run on your own model: name another only when the person asked for it.
+  - {subagents}
   - Give each one its full task, and never let two edit the same files at once.
   - Check their work yourself before you reply.
   - Start your reply by saying which way you chose, and why, in one line.
   - If the person says how to do it, do it that way.
 - End each turn with a short reply: what you did, and the commits it made."""
+
+# What the rules say of the model its subagents run on: the chat's own, or the one the person fixed.
+SUBAGENTS_SAME = "They run on your own model: name another only when the person asked for it."
+SUBAGENTS_FIXED = """They run on {on}: the person fixed it for this chat, so you can choose no other model or effort for \
+them, and start no fork. If a message asks for another, say that the chat's Subagents select sets it."""
 
 
 # Why no turn is taken once the playground is an issue's (JSW-123's Convert): say's refusal, and a resume's.
@@ -99,6 +112,12 @@ CONVERTED = "this playground was converted to an issue: its chat is kept, read o
 OTHERS_NOTE = """(From the app, not from the person: since your last turn here ended, {at}, other chats worked in this \
 worktree. What you remember of its files may be out of date: before you act, read them again, and the commits made since \
 then in the root and in every member repo.)
+
+"""
+
+# What a session is told before a message, when its rules, those it started with, no longer say what its subagents run on.
+SUBAGENTS_NOTE = """(From the app, not from the person: what holds for your subagents from now on, whatever you were told \
+before. {rule})
 
 """
 
@@ -188,7 +207,7 @@ def chat_ids(rows) -> dict[int, int]:
 
 def _light(instance: Instance) -> list[Run]:
     """Every turn, oldest first, without what only a turn's own reading needs (its reply, its usage)."""
-    return list(turns(instance).select_related("profile").defer("report", "usage", "allowed_tools"))
+    return list(turns(instance).select_related("profile", "subagents_profile").defer("report", "usage", "allowed_tools"))
 
 
 def chats_of(instance: Instance) -> dict[int, list[Run]]:
@@ -236,13 +255,38 @@ def others_note(run: Run) -> str:
     return OTHERS_NOTE.format(at=ended.astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
 
 
+def subagents_rule(run: Run) -> str:
+    """What a turn is told of the model its subagents run on."""
+    if not run.subagents_model:
+        return SUBAGENTS_SAME
+    effort = f" at {run.subagents_effort} effort" if run.subagents_effort else ""
+    return SUBAGENTS_FIXED.format(on=f"{run.subagents_model}{effort}")
+
+
+def subagents_note(run: Run) -> str:
+    """``SUBAGENTS_NOTE`` for a turn whose session was last told otherwise, or started with other rules; else ""."""
+    if run.revises is None:
+        return ""
+    began = turns(run.instance).filter(session_id=run.revises.session_id).first() or run.revises
+    now = (run.subagents_model, run.subagents_effort)
+    if all((told.subagents_model, told.subagents_effort) == now for told in (run.revises, began)):
+        return ""
+    return SUBAGENTS_NOTE.format(rule=subagents_rule(run))
+
+
+def notes(run: Run) -> str:
+    """What the app tells a turn before its message, "" when there is nothing to tell."""
+    return others_note(run) + subagents_note(run)
+
+
 def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = None, fresh: bool = False, profile=None,
-        images=(), anyway: bool = False) -> Run:
+        subagents=None, images=(), anyway: bool = False) -> Run:
     """The next turn: ``message``, with the uploaded ``images`` (it may be empty when there are any), queued as a run in
     the playground's worktree. It goes on with ``chat``, resuming its last turn whose session claude made
     (``resumable_turn``), or starts a new chat with ``fresh``; with neither, it goes on with the last session of the
     playground's. Where there is none to resume, it starts a new one. ``profile``: the ``WorkerProfile`` it runs on from
-    here (None: the chat's own, or the default). ``anyway``: beside a linked subagent at work too
+    here (None: the chat's own, or the default); ``subagents``: what its subagents do, a ``WorkerProfile`` or
+    ``profiles.SAME`` as the chat (None: the chat's own). ``anyway``: beside a linked subagent at work too
     (``playground_agents``). :class:`ChatRefused` with the reason, nothing queued."""
     from . import playground_agents
     from .setup_runs import RunRefused, queue_run
@@ -266,21 +310,24 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
         raise ChatRefused("anyway is true (beside a subagent at work) or false (wait for it)")
     if reason := refusal(instance) or ("" if anyway else playground_agents.refusal(instance)):
         raise ChatRefused(reason)
+    latest = None  # of the chat it goes on with, whether claude answered in it or not
     if fresh:
         previous = None
     elif chat is None:
         previous = resumable_turn(instance)
+        latest = previous and chats_of(instance)[chat_of(previous)][-1]
     else:
         rows = chats_of(instance).get(chat)
         if rows is None:
             raise ChatRefused(f"this playground has no chat {chat}")
-        previous = _resumable(rows)
+        previous, latest = _resumable(rows), rows[-1]
         if previous is None and profile is None and not rows[-1].team and rows[-1].profile and not rows[-1].profile.retired:
             profile = rows[-1].profile  # nothing to resume: a new chat, still on the profile picked for this one
     try:
         return queue_run(instance.project, "playground", by=by, note=message, instance=instance, revises=previous,
-                         profile=profile, agent=agent, images=[files.check(image) for image in images])
-    except (RunRefused, files.FileRefused) as exc:
+                         profile=profile, subagents=profiles.subagents_of(subagents, latest), agent=agent,
+                         images=[files.check(image) for image in images])
+    except (RunRefused, files.FileRefused, profiles.ProfileRefused) as exc:
         raise ChatRefused(str(exc)) from None
 
 
@@ -290,13 +337,14 @@ def rules(run: Run) -> str:
     found = (instance.urls or {}) if instance is not None else {}
     urls = ", ".join(f"{label} {url}" for label, url in found.items()) or "none read yet (it may be stopped)"
     branch = instance.branch if instance is not None else "its playground branch"
-    return RULES.format(project=run.project.name, worktree=run.checkout_path, branch=branch, urls=urls)
+    return RULES.format(project=run.project.name, worktree=run.checkout_path, branch=branch, urls=urls,
+                        subagents=subagents_rule(run))
 
 
 def prompt(run: Run) -> str:
-    """A turn's prompt: what an older chat must be told first (``others_note``), its message as it was written, then
+    """A turn's prompt: what the app must tell it first (``notes``), its message as it was written, then
     where each picture sent with it is."""
-    message, pictures, first = run.note.rstrip(), list(run.files.all()), others_note(run)
+    message, pictures, first = run.note.rstrip(), list(run.files.all()), notes(run)
     if not pictures:
         return f"{first}{message}\n"
     sent = "a picture" if len(pictures) == 1 else f"{len(pictures)} pictures"
@@ -349,8 +397,8 @@ def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -
     and ``resumable`` false when claude made none), how many ``turns``, when it ``started`` and when its ``last`` turn
     ended (or began), its ``first_message`` cut to a line and how many pictures came with it (``files``), what it cost so
     far (Claude Code's running total for the session), how full it is (``context`` of ``window``), each as its latest
-    turn that measured it says (null = none did); then its latest turn's ``profile``, ``model`` and ``effort``, and
-    ``live``, that turn's id while it is under way."""
+    turn that measured it says (null = none did); then its latest turn's ``profile``, ``model``, ``effort`` and
+    ``subagents``, and ``live``, that turn's id while it is under way."""
     from .setup_runs import LIVE
 
     sent = Counter(Run.files.through.objects.filter(run_id__in=list(chats)).values_list("run_id", flat=True))
@@ -366,6 +414,7 @@ def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -
             "cost_usd": next((r.cost_usd for r in reversed(rows) if r.cost_usd is not None), None),
             "context": measured.get("context"), "window": measured.get("window"),
             "profile": profiles.payload(latest.profile), "model": latest.model, "effort": latest.effort,
+            "subagents": profiles.subagents_payload(latest),
             "live": latest.pk if latest.status in LIVE else None,
         })
     return found
@@ -391,7 +440,7 @@ def read(instance: Instance, chat: int | str | None = None) -> dict:
     about = every if chat is None else chats[chat]
     ids = {r.pk: one for one, rows in chats.items() for r in rows}
     shown = (turns(instance).filter(pk__in=[r.pk for r in about[-TURNS_MAX:]])
-             .select_related("profile", "project", "revises").prefetch_related("files"))
+             .select_related("profile", "subagents_profile", "project", "revises").prefetch_related("files"))
     last = (resumed[chat] if chat is not None else
             max((r for r in resumed.values() if r), key=lambda r: (r.created, r.pk), default=None))
     profile, model, effort, _ = profiles.resolve(instance.project, "playground")

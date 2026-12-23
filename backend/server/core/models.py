@@ -769,6 +769,13 @@ class Run(models.Model):
         help_text="the worker profile it runs with (JSW-20); null = the CLI's default model")
     model = models.CharField(max_length=100, blank=True, help_text="--model, as its profile said at queue time")
     effort = models.CharField(max_length=10, blank=True, help_text="--effort, as its profile said at queue time")
+    # A playground's chat turn, its Subagents select (core.profiles.subagents_of): empty = the same as the chat.
+    subagents_profile = models.ForeignKey(
+        WorkerProfile, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+        help_text="a chat turn: the worker profile the person fixed for its subagents; null = the same as the chat")
+    subagents_model = models.CharField(
+        max_length=100, blank=True, help_text="the model every subagent of it runs on, as that profile said then")
+    subagents_effort = models.CharField(max_length=10, blank=True, help_text="and their effort")
     team = models.CharField(
         max_length=40, blank=True,
         help_text="the team it took its profile from, by its name then (JSW-61); built-in: the built-in default; "

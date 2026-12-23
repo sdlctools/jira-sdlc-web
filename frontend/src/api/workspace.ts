@@ -98,8 +98,8 @@ export const linkPlaygroundAgent = (instanceId: number, agent: string, session: 
   });
 
 /** Where a message goes, and with what: on with `chat`, or in a new one (`fresh`); on the worker profile `profile` from
- * here on (absent: the chat's own, or the default); with `images`; `anyway`: beside a linked subagent at work. */
-export type SayOptions = { chat?: number; fresh?: boolean; profile?: number; images?: readonly File[]; anyway?: boolean };
+ * here on (absent: the chat's own, or the default), its subagents on `subagents` (`"same"`: as the chat); with `images`; `anyway`: beside a linked subagent at work. */
+export type SayOptions = { chat?: number; fresh?: boolean; profile?: number; subagents?: number | "same"; images?: readonly File[]; anyway?: boolean };
 
 /** Send a playground's chat a message (the run scope, JSW-124): the next turn, queued in its worktree; a 409 says why
  * not now (a turn under way, a converted or discarded playground). Pictures (backlog 917) go in the same request, as a

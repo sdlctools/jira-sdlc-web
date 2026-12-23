@@ -1716,6 +1716,10 @@ const en = {
       ownCost: "This turn's own cost; the session's so far: {{session}}",
       /** Its header (views/projects/ChatHeader, backlog 930, 934): the model, the context, and the other chats. */
       model: "Model",
+      subagents: "Subagents",
+      subagentsSame: "Same as the chat",
+      subagentsOn: "Subagents:",
+      subagentsFixed: "Fixed in the chat's Subagents select: every subagent runs on it.",
       modelsError: "The other models could not be loaded.",
       modelCostsMore: "The first message on another model costs more: the new model reads the whole conversation again.",
       context: "Context",

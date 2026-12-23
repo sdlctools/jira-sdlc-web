@@ -32,7 +32,7 @@ import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { CONTEXT_LEVELS_DEFAULT } from "../shared/runNumbers";
 import { useEventRefresh } from "../shared/useEventRefresh";
 import RunAsks, { Decided } from "./AskCards";
-import ChatHeader, { ModelName } from "./ChatHeader";
+import ChatHeader, { ModelName, SubagentsModel, type SubagentsPick } from "./ChatHeader";
 import { PendingAttachments, TurnPictures } from "./ChatPictures";
 import { ElementTile, PageActions, PageAddress, PageStatus } from "./PageToolsParts";
 import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePendingPictures } from "./chatPictures";
@@ -104,8 +104,9 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  // The profile picked for each chat's next message, until it goes.
+  // The profiles picked for each chat's next message, its own and its subagents', until it goes.
   const [picks, setPicks] = useState<Partial<Record<OpenChat, { id: number; model: string }>>>({});
+  const [subagentPicks, setSubagentPicks] = useState<Partial<Record<OpenChat, SubagentsPick>>>({});
   const { pictures, refused: picturesRefused, add: addPictures, remove: removePictures } = usePendingPictures();
   const [dropping, setDropping] = useState(false);
   const live = shown?.live ?? null;
@@ -140,6 +141,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
   const chat = shown.chats.find((one) => one.id === open);
   const runsOn = chat ?? shown.default_profile;
   const picked = picks[open] ?? null;
+  const subagentsPicked = subagentPicks[open] ?? null;
   const working = shown.chats.find((one) => one.live !== null && one.id !== open);
   const closed = readOnly || shown.playground.kind !== "playground";
   const nothing = draft.trim() === "" && pictures.length === 0;
@@ -158,6 +160,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
     sayToPlayground(instanceId, tools === null ? message : withPage(message, tools), {
       ...(open === "new" ? { fresh: true } : { chat: open }),
       ...(picked === null ? {} : { profile: picked.id }),
+      ...(subagentsPicked === null ? {} : { subagents: subagentsPicked }),
       images: pictures.map((p) => p.file),
       ...(anyway ? { anyway } : {}),
     }).then(
@@ -166,7 +169,10 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
         removePictures(pictures);
         tools?.sent();
         // The chat runs on what was picked once it is read again; one picked meanwhile is the next message's.
-        void sent(open, turn.chat).then(() => setPicks((now) => ((now[open] ?? null) === picked ? { ...now, [open]: undefined } : now)));
+        void sent(open, turn.chat).then(() => {
+          setPicks((now) => ((now[open] ?? null) === picked ? { ...now, [open]: undefined } : now));
+          setSubagentPicks((now) => ((now[open] ?? null) === subagentsPicked ? { ...now, [open]: undefined } : now));
+        });
       },
       (cause: unknown) => setRefused(refusalText(cause)),
     ).finally(() => setSending(false));
@@ -198,6 +204,9 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
         runsOn={runsOn}
         picked={picked?.id ?? null}
         onPick={(profile) => setPicks((now) => ({ ...now, [open]: profile ?? undefined }))}
+        subagents={chat?.subagents ?? null}
+        subagentsPicked={subagentsPicked}
+        onPickSubagents={(pick) => setSubagentPicks((now) => ({ ...now, [open]: pick ?? undefined }))}
         costsMore={picked !== null && chat?.resumable === true && picked.model !== chat.model}
         levels={latest?.context_levels ?? CONTEXT_LEVELS_DEFAULT}
         closed={closed}
@@ -354,7 +363,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
   );
 }
 
-/** A turn's card: who sent it and when, its figures (the model it ran on, how long, its own cost, its session) and its state, then what it holds. */
+/** A turn's card: who sent it and when, its figures (the model it ran on, its subagents' when it was fixed, how long, its own cost, its session) and its state, then what it holds. */
 function TurnCard({ turn, when, actions, children, testId }: {
   turn: ChatTurn; when: (v: string) => string; actions?: ReactNode; children: ReactNode; testId: string;
 }) {
@@ -373,6 +382,7 @@ function TurnCard({ turn, when, actions, children, testId }: {
         <Box sx={{ flexGrow: 1 }} />
         <Stack direction="row" component="span" sx={{ alignItems: "center", flexWrap: "wrap", columnGap: 1, color: "text.secondary", "& time": { typography: "caption" } }} data-testid={`${testId}-figures`}>
           {turn.model !== "" && <ModelName model={turn} testId={`${testId}-model`} />}
+          {turn.subagents != null && <SubagentsModel model={turn.subagents} testId={`${testId}-subagents-model`} />}
           {turn.started !== null && (
             <DurationText start={Date.parse(turn.started)} end={turn.finished === null ? (isLive(turn) ? null : Date.parse(turn.started)) : Date.parse(turn.finished)} testId={`${testId}-duration`} />
           )}

@@ -10,7 +10,7 @@ from django.utils import timezone
 from core import playground_agents, subagents
 from core.conversation_sync import sync_project_conversations
 from core.models import Event, Instance, InstanceOp, PlaygroundAgent, Run
-from core.playground_chat import RULES
+from core.playground_chat import RULES, SUBAGENTS_SAME
 from core.setup_runs import RunRefused, queue_revision
 from core.tests import claude_files as cf
 from core.tests.test_agents import client, lead_for, token_for
@@ -103,6 +103,17 @@ def test_a_chats_are_grouped_by_the_message_that_led_to_them_and_are_a_part_of_i
     assert chat["batches"][0]["agents"][0]["state"] == "failed" and "overloaded" in chat["batches"][0]["agents"][0]["error"]
     # The playground's cost is its chats': their subagents are in it already.
     assert got["cost"] == {"cost_usd": 8.6, "unknown": 0} and (got["agents"], got["chats"]) == (3, 2)
+
+
+def test_the_message_is_quoted_as_plain_words(playground, staff):  # noqa: F811
+    lead_for("conv-1", "lead-56")
+    _turn(playground, "s1", "# Task\n\nBuild the **Subagents** tab, see `a_b.py`.", start=100)
+    cf.subagent(playground.worktree_path, "s1", "a1", _done(99), meta={})
+    _asked(("Build the **Subagents model** select", ["b1"]))
+    _lead_agent("b1", _done(90))
+    assert _link(staff, playground, "b1", session="conv-1").status_code == 201
+    assert {b["text"] for c in _read(staff, playground)["callers"] for b in c["batches"]} == {
+        "Task Build the Subagents tab, see a_b.py.", "Build the Subagents model select"}
 
 
 def test_a_leads_are_added_to_the_total_and_grouped_by_the_leads_messages(playground):  # noqa: F811
@@ -366,7 +377,7 @@ def test_the_sync_keeps_their_files_and_a_linked_one_outlives_even_those(playgro
 
 def test_the_chats_rule():
     """The user's words (the subagents' rule), as the chat is given them."""
-    said = " ".join(RULES.split())
+    said = " ".join(RULES.format(project="p", worktree="/w", branch="b", urls="u", subagents=SUBAGENTS_SAME).split())
     for words in ("You decide whether to do the work yourself or with subagents (the Agent tool); don't ask.",
                   "They run on your own model: name another only when the person asked for it.",
                   "never let two edit the same files at once.", "Check their work yourself before you reply.",

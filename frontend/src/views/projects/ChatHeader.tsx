@@ -22,6 +22,10 @@ import { useLoad } from "../shared/useLoad";
 import { modelText } from "./playgroundChatState";
 import type { OpenChat } from "./useOpenChat";
 
+/** What is picked for the next message's subagents: a worker profile's id, or the same as the chat; null: as they run now. */
+export type SubagentsPick = number | typeof SAME | null;
+const SAME = "same";
+
 type Props = {
   open: OpenChat;
   /** Every chat of the playground, the open one among them. */
@@ -31,11 +35,15 @@ type Props = {
   /** The profile picked for its next message; null: as it runs now. */
   picked: number | null;
   onPick: (profile: { id: number; model: string } | null) => void;
+  /** What the open chat's subagents are fixed to; null: the same as the chat. */
+  subagents: ChatModel | null;
+  subagentsPicked: SubagentsPick;
+  onPickSubagents: (pick: SubagentsPick) => void;
   /** The first message on the picked model reads the whole conversation again. */
   costsMore: boolean;
   /** The context's shares (percent) worth a warning. */
   levels: ContextLevels;
-  /** The chat is read, never sent to: neither New chat nor the model's choice. */
+  /** The chat is read, never sent to: neither New chat nor the models' choice. */
   closed: boolean;
   staff: boolean;
   onNew: () => void;
@@ -50,10 +58,11 @@ type Props = {
 
 /**
  * **A playground chat's header** (backlog 930, 934), at the top of the chat while it scrolls: the model that answers in it
- * (picked among the worker profiles, from the next message on), how full its context is, **New chat**, which sends
+ * (picked among the worker profiles, from the next message on) and the one its subagents run on (its own, or one the person
+ * fixes for all of them), how full its context is, **New chat**, which sends
  * nothing (it turns into the way back until the first message goes), and **Previous chats**, each opened by a press.
  */
-export default function ChatHeader({ open, chats, runsOn, picked, onPick, costsMore, levels, closed, staff, onNew, onBack, onOpen, titleHidden, headingLevel, testId }: Props) {
+export default function ChatHeader({ open, chats, runsOn, picked, onPick, subagents, subagentsPicked, onPickSubagents, costsMore, levels, closed, staff, onNew, onBack, onOpen, titleHidden, headingLevel, testId }: Props) {
   const { t, i18n } = useTranslation();
   const [listing, setListing] = useState(false);
   const chat = chats.find((one) => one.id === open);
@@ -68,23 +77,29 @@ export default function ChatHeader({ open, chats, runsOn, picked, onPick, costsM
       sx={{ position: "sticky", top: 0, zIndex: 3, bgcolor: "background.default", borderBottom: 1, borderColor: "divider", py: 1, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1, minWidth: 0 }}
       data-testid={testId}
     >
-      <Typography variant="h6" component={headingLevel} id={`${testId}-title`} sx={titleHidden ? visuallyHidden : undefined}>{t("playgrounds.chat.title")}</Typography>
-      {closed ? <ModelName model={runsOn} testId={`${testId}-model`} /> : (
-        <Box sx={{ flex: "1 1 140px", minWidth: 0, maxWidth: 280 }}>
-          <ModelChoice runsOn={runsOn} picked={picked} onPick={onPick} disabled={!staff} testId={`${testId}-model`} />
-        </Box>
+      <Typography variant="h6" component={headingLevel} id={`${testId}-title`} sx={titleHidden ? visuallyHidden : { order: { xs: -2, sm: 0 } }}>{t("playgrounds.chat.title")}</Typography>
+      {closed ? (
+        <>
+          <ModelName model={runsOn} testId={`${testId}-model`} />
+          {subagents !== null && <SubagentsModel model={subagents} testId={`${testId}-subagents`} />}
+        </>
+      ) : (
+        <ModelChoices {...{ runsOn, picked, onPick, subagents, subagentsPicked, onPickSubagents }} disabled={!staff} testId={testId} />
       )}
       {context !== null && (
-        <MeterChip
-          value={context}
-          max={window}
-          label={t("playgrounds.chat.context")}
-          text={window === null ? size(context) : t("playgrounds.chat.contextOf", { context: size(context), window: size(window) })}
-          description={window === null ? t("playgrounds.chat.contextHelpNoWindow", { context: exact(context) }) : t("playgrounds.chat.contextHelp", { context: exact(context), window: exact(window) })}
-          warnAt={levels.warn / 100}
-          highAt={levels.high / 100}
-          testId={`${testId}-context`}
-        />
+        // Beside the title in a narrow window, where the two selects take a row.
+        <Box sx={{ display: "flex", order: { xs: -1, sm: 0 } }}>
+          <MeterChip
+            value={context}
+            max={window}
+            label={t("playgrounds.chat.context")}
+            text={window === null ? size(context) : t("playgrounds.chat.contextOf", { context: size(context), window: size(window) })}
+            description={window === null ? t("playgrounds.chat.contextHelpNoWindow", { context: exact(context) }) : t("playgrounds.chat.contextHelp", { context: exact(context), window: exact(window) })}
+            warnAt={levels.warn / 100}
+            highAt={levels.high / 100}
+            testId={`${testId}-context`}
+          />
+        </Box>
       )}
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, marginInlineStart: "auto" }}>
         {!closed && (open !== "new" || onBack !== null) && (
@@ -163,39 +178,74 @@ export function ModelName({ model, testId }: { model: ChatModel; testId: string 
   );
 }
 
+/** The model the person fixed the subagents to, said beside the chat's own. */
+export function SubagentsModel({ model, testId }: { model: ChatModel; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <Typography variant="caption" component="span" title={t("playgrounds.chat.subagentsFixed")} sx={{ color: "text.secondary" }} data-testid={testId}>
+      {t("playgrounds.chat.subagentsOn")} <bdi dir="ltr" title={model.profile?.name}>{modelText(model)}</bdi>
+    </Typography>
+  );
+}
+
+/** A model as a choice: "Opus 5.6, high · opus-high". Cut at its own end where the field is narrow, on a right-to-left
+ * page too: the model first, always. */
+function ModelLabel({ model, name }: { model: ChatModel; name: string | undefined }) {
+  const { t } = useTranslation();
+  const text = modelText(model) || t("setup.runs.profile.none");
+  return (
+    <Box component="span" dir="ltr" title={name === undefined ? text : `${text} · ${name}`} sx={{ display: "inline-block", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "bottom" }}>
+      {text}
+      {name !== undefined && <Box component="span" sx={{ color: "text.secondary" }}>{` · ${name}`}</Box>}
+    </Box>
+  );
+}
+
 /**
- * The model of the chat's next message: Settings' worker profiles that aren't retired, never a free model name. What the
- * chat runs on is a choice of its own when no profile is it now: a built-in default, or a profile retired or edited since.
+ * The models of the chat's next message, its own and its subagents': Settings' worker profiles that aren't retired, never
+ * a free model name. What runs now is a choice of its own when no profile is it now: a built-in default, or a profile
+ * retired or edited since. The subagents' first choice is the same as the chat.
  */
-function ModelChoice({ runsOn, picked, onPick, disabled, testId }: { runsOn: ChatModel; picked: number | null; onPick: Props["onPick"]; disabled: boolean; testId: string }) {
+function ModelChoices({ runsOn, picked, onPick, subagents, subagentsPicked, onPickSubagents, disabled, testId }:
+  Pick<Props, "runsOn" | "picked" | "onPick" | "subagents" | "subagentsPicked" | "onPickSubagents"> & { disabled: boolean; testId: string }) {
   const { t } = useTranslation();
   const loaded = useLoad(() => getProfiles(), "profiles");
   const usable = (loaded.data?.profiles ?? []).filter((p) => !p.retired);
-  const current = usable.find((p) => p.id === runsOn.profile?.id && p.model === runsOn.model && p.effort === runsOn.effort);
-  const label = (model: ChatModel, name: string | undefined) => {
-    const text = modelText(model) || t("setup.runs.profile.none");
-    return (
-      // Cut at its own end where the field is narrow, on a right-to-left page too: the model first, always.
-      <Box component="span" dir="ltr" title={name === undefined ? text : `${text} · ${name}`} sx={{ display: "inline-block", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "bottom" }}>
-        {text}
-        {name !== undefined && <Box component="span" sx={{ color: "text.secondary" }}>{` · ${name}`}</Box>}
-      </Box>
-    );
-  };
+  const profileOf = (model: ChatModel) => usable.find((p) => p.id === model.profile?.id && p.model === model.model && p.effort === model.effort);
+  const current = profileOf(runsOn);
+  const theirs = subagents === null ? undefined : profileOf(subagents);
+  const now = subagents === null ? SAME : theirs === undefined ? "" : String(theirs.id);
+  const options = usable.map((p) => ({ value: String(p.id), label: <ModelLabel model={{ profile: p, model: p.model, effort: p.effort }} name={p.name} /> }));
+  const field = { disabled, fullWidth: true, helperText: loaded.error !== undefined ? t("playgrounds.chat.modelsError") : undefined };
+  const place = { flex: "1 1 0", minWidth: 0, maxWidth: 280 };
   return (
-    <SelectField
-      label={t("playgrounds.chat.model")}
-      value={picked !== null ? String(picked) : current === undefined ? "" : String(current.id)}
-      onChange={(value) => {
-        const profile = usable.find((p) => String(p.id) === value);
-        onPick(profile === undefined || profile === current ? null : profile);
-      }}
-      emptyOption={current === undefined ? label(runsOn, runsOn.profile?.name) : undefined}
-      options={usable.map((p) => ({ value: String(p.id), label: label({ profile: p, model: p.model, effort: p.effort }, p.name) }))}
-      helperText={loaded.error !== undefined ? t("playgrounds.chat.modelsError") : undefined}
-      disabled={disabled}
-      fullWidth
-      testId={testId}
-    />
+    // Side by side always, each wide enough for a model and its effort.
+    <Box sx={{ flex: "1 1 328px", minWidth: 0, maxWidth: 568, display: "flex", gap: 1 }}>
+      <Box sx={place}>
+        <SelectField
+          {...field}
+          label={t("playgrounds.chat.model")}
+          value={picked !== null ? String(picked) : current === undefined ? "" : String(current.id)}
+          onChange={(value) => {
+            const profile = usable.find((p) => String(p.id) === value);
+            onPick(profile === undefined || profile === current ? null : profile);
+          }}
+          emptyOption={current === undefined ? <ModelLabel model={runsOn} name={runsOn.profile?.name} /> : undefined}
+          options={options}
+          testId={`${testId}-model`}
+        />
+      </Box>
+      <Box sx={place}>
+        <SelectField
+          {...field}
+          label={t("playgrounds.chat.subagents")}
+          value={subagentsPicked !== null ? String(subagentsPicked) : now}
+          onChange={(value) => onPickSubagents(value === now ? null : value === SAME ? SAME : Number(value))}
+          emptyOption={now === "" && subagents !== null ? <ModelLabel model={subagents} name={subagents.profile?.name} /> : undefined}
+          options={[{ value: SAME, label: t("playgrounds.chat.subagentsSame") }, ...options]}
+          testId={`${testId}-subagents`}
+        />
+      </Box>
+    </Box>
   );
 }

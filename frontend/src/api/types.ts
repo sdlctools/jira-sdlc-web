@@ -887,6 +887,8 @@ export type ChatModel = Pick<SetupRun, "profile" | "model" | "effort">;
 
 /** One of a playground's chats (backlog 930), without its turns; null = not measured. The model is its latest turn's. */
 export type ChatSummary = ChatModel & {
+  /** What its subagents are fixed to; null = the same as the chat. */
+  subagents?: ChatModel | null;
   /** Its first turn's id. */
   id: number;
   /** The session its next message resumes; null when claude made none, and `resumable` is false: a message starts a new chat. */

@@ -10,7 +10,7 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action, confirm?, anyway?}`` | staff | start, stop, tear down or wipe (slice 5b): 201 with the op, 409 with the reason it can't now; a playground's wipe (its Discard, JSW-122) needs ``confirm: true``, else 409 saying what it loses |
 | ``GET/POST projects/<slug>/playgrounds/`` ``{name}`` | anyone / staff | the project's live playgrounds (JSW-122, ``core.playgrounds``); New playground: its row and its make queued (``repos.sh playground <name>``, then ``./stack start``): 201 with the instance, 409 with the reason |
 | ``GET/POST projects/<slug>/instances/<id>/convert/`` ``{note?, profile?, anyway?}`` | anyone / staff (``plan``) | a playground's Convert to issue (JSW-123, ``core.convert``): its convert runs (``latest``, ``history``); queue one, the assigner's playground mode in its worktree (``note``: the session's requests, context for the issue): 201 with the run, 400 with the reason |
-| ``GET/POST playgrounds/<id>/chat/`` ``?chat=<id>`` / ``{message, chat?, fresh?, profile?, anyway?}`` | anyone / ``run`` | a playground's chats (JSW-124, ``core.playground_chat``): the turns, oldest first, of every chat or of one (``?chat=<id>``, ``?chat=latest``; 404 for an unknown one), each a run with its ``chat``, ``message``, ``files`` (its pictures, backlog 917) and ``reply``; ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none); ``chats``, each one's line (backlog 930), and ``default_profile``, what a new one runs on; ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, in ``chat``, in a new one with ``fresh: true`` (backlog 688), else in the last one, on ``profile`` from then on when given (backlog 934): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (the same fields, ``images`` parts). Kept, read only, after Convert to issue |
+| ``GET/POST playgrounds/<id>/chat/`` ``?chat=<id>`` / ``{message, chat?, fresh?, profile?, subagents?, anyway?}`` | anyone / ``run`` | a playground's chats (JSW-124, ``core.playground_chat``): the turns, oldest first, of every chat or of one (``?chat=<id>``, ``?chat=latest``; 404 for an unknown one), each a run with its ``chat``, ``message``, ``files`` (its pictures, backlog 917) and ``reply``; ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none); ``chats``, each one's line (backlog 930), and ``default_profile``, what a new one runs on; ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, in ``chat``, in a new one with ``fresh: true`` (backlog 688), else in the last one, on ``profile`` from then on when given (backlog 934), its subagents on ``subagents`` (a profile, or ``"same"``: as the chat): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (the same fields, ``images`` parts). Kept, read only, after Convert to issue |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone | a picture sent in that chat (backlog 917, ``core.files``), with its checked type; else 404 |
 | ``GET/POST playgrounds/<id>/agents/`` ``{agent, session?}``, ``GET playgrounds/<id>/agents/<agent>/`` ``?session=&after=`` | anyone / ``run`` | a playground's subagents (``core.playground_agents``): its chats' and the leads' linked ones, by caller and message, what they cost; link a lead's; one's conversation |
 | ``GET projects/<slug>/instances/<id>/changes/`` | anyone | what its worktree changed per repo, ``repos.sh diff`` read now (a playground's page, its Discard's confirm): ``{repos, error, lost}`` |
@@ -641,6 +641,7 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
         body = request.data if isinstance(request.data, dict) else {}
         message, fresh, images = body.get("message", ""), body.get("fresh", False), []
         chat, profile, anyway = body.get("chat"), body.get("profile"), body.get("anyway", False)
+        subagents = body.get("subagents")
         if isinstance(body, QueryDict):  # multipart, with pictures: its values are text, its line ends CRLF
             images = request.FILES.getlist("images")
             if len(images) != sum(len(sent) for _, sent in request.FILES.lists()):  # a file as message or fresh too
@@ -648,11 +649,11 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
                                 status=409)
             said = {"true": True, "false": False}
             message, fresh, anyway = message.replace("\r\n", "\n"), said.get(fresh, fresh), said.get(anyway, anyway)
-            chat, profile = _number(chat), _number(profile)
+            chat, profile, subagents = _number(chat), _number(profile), _number(subagents)
         try:
             run = playground_chat.say(instance, message, by=actor_name(request), agent=agent_session_of(request),
-                                      chat=chat, fresh=fresh, profile=profiles.pick(profile), images=images,
-                                      anyway=anyway)
+                                      chat=chat, fresh=fresh, profile=profiles.pick(profile),
+                                      subagents=profiles.pick_subagents(subagents), images=images, anyway=anyway)
         except (playground_chat.ChatRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(playground_chat.turn_payload(run), status=201)

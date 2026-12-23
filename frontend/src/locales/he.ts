@@ -1702,6 +1702,10 @@ const he: typeof en = {
       ownCost: "העלות של התור הזה עצמו; של הסשן עד כה: {{session}}",
       /** Its header (views/projects/ChatHeader, backlog 930, 934): the model, the context, and the other chats. */
       model: "מודל",
+      subagents: "סוכני משנה",
+      subagentsSame: "כמו השיחה",
+      subagentsOn: "סוכני משנה:",
+      subagentsFixed: "נקבע בבחירת סוכני המשנה של השיחה: כולם רצים עליו.",
       modelsError: "לא ניתן היה לטעון את המודלים האחרים.",
       modelCostsMore: "ההודעה הראשונה במודל אחר עולה יותר: המודל החדש קורא את כל השיחה מחדש.",
       context: "הקשר",

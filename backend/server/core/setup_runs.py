@@ -105,6 +105,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
@@ -295,7 +296,7 @@ def note_held(run_ids: list[int]) -> int:
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
               instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
               lead=None, checkout: str = "", model: str = "", backlog_request=None,
-              resume_now: bool = False, agent=None, images=()) -> Run:
+              resume_now: bool = False, agent=None, images=(), subagents=None) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else its team's, ``core.profiles.resolve``: the team of
@@ -314,7 +315,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     the revision it queues; with no asker (the user's resume, the app's) it stays where it was. One that began as no
     session's becomes the asking session's (``_owner``).
     ``images``: a chat turn's pictures (``files.Checked``), kept with the run, their caption its note; ``FileRefused``
-    when one can't be, and no run is queued."""
+    when one can't be, and no run is queued. ``subagents``: a chat turn's, what its subagents run on
+    (``profiles.subagents_of``'s; None: as the run it revises, so a resume keeps its turn's)."""
     if kind in JOB_KINDS:
         raise RunRefused("a job's runs are queued by its job (core.jobs), not here")
     if kind not in COMMANDS and kind != PLAYGROUND:
@@ -358,6 +360,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             issue_key=instance.issue_key if in_worktree and instance is not None else "", request=backlog_request)
     except profiles.ProfileRefused as exc:
         raise RunRefused(str(exc)) from None
+    subagents_profile, subagents_model, subagents_effort = subagents or profiles.subagents_of(None, revises)
     from . import qa
 
     if kind == "qa" and not qa.station_setting().enabled:  # one browser, on a station that has one (JSW-51)
@@ -408,6 +411,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
             project=project, kind=kind, requested_by=by[:40], note=note, revises=revises,
             issue_key=key, checkout_path=instance.worktree_path if in_worktree else "",
             instance=instance if in_worktree else None, profile=chosen, model=model, effort=effort, team=team,
+            subagents_profile=subagents_profile, subagents_model=subagents_model, subagents_effort=subagents_effort,
             # Recorded like the profile's model (JSW-38): the rules in force now, and a revision's chain's run rules.
             allowed_tools=_allowed(kind, tool_rules.allowed_for(project, key, revises)), not_before=not_before,
             limit_resume=limit_resume, agent_session=owner)
@@ -618,6 +622,7 @@ def cancel_run(run: Run, *, by: str) -> Run:
 
 
 PERMIT_MCP = Path(__file__).resolve().parent / "permit_mcp.py"
+AGENT_EFFORT = PERMIT_MCP.with_name("agent_effort.py")
 PERMIT_TOOL = "mcp__jsw__permit"
 
 
@@ -643,6 +648,8 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         *(["--chrome"] if run.kind == "qa" else []),
         # A playground's chat turn (JSW-124): its rules on every turn, so a resumed or compacted session keeps them.
         *(["--append-system-prompt", playground_rules(run)] if run.kind == PLAYGROUND else []),
+        # Its subagents fixed to a profile: their model is fixed by the environment (_env), their effort by a hook.
+        *(["--settings", subagents_settings(run)] if run.subagents_model else []),
         # A job's run: what its environment and boxes left out, as recorded (JSW-101); one of before, its kind's list.
         "--disallowedTools", *(HANDOVER_DISALLOWED if run.kind == "handover" else
                                list(run.disallowed_tools) if run.kind in JOB_KINDS and run.disallowed_tools else
@@ -667,6 +674,22 @@ def playground_rules(run: Run) -> str:
     return rules(run)
 
 
+def subagents_env(run: Run) -> dict[str, str]:
+    """What fixes the model of a chat turn's subagents (Claude Code 2.1.357): forced, the Agent tool takes no model and
+    an agent's own definition doesn't count, whoever starts it (a subagent's own too) or wakes it. Forks always run on
+    the chat's model, so there are none. The effort is a default only: ``subagents_settings``."""
+    return {"CLAUDE_CODE_SUBAGENT_MODEL": run.subagents_model, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+            "CLAUDE_CODE_FORK_SUBAGENT": "0",
+            **({"CLAUDE_CODE_SUBAGENT_EFFORT": run.subagents_effort} if run.subagents_effort else {})}
+
+
+def subagents_settings(run: Run) -> str:
+    """The ``--settings`` that fix the effort of a chat turn's subagents: a hook that writes it on every call of the
+    Agent tool (``core/agent_effort.py``), which takes an effort whatever the environment says."""
+    hook = {"type": "command", "command": shlex.join([sys.executable, "-I", str(AGENT_EFFORT), run.subagents_effort])}
+    return json.dumps({"hooks": {"PreToolUse": [{"matcher": "Agent", "hooks": [hook]}]}})
+
+
 def write_mcp_config(path: Path, run: Run, token: str) -> None:
     """The run's permit server, ``python -I core/permit_mcp.py``, with its token: ``0600``."""
     config = {"mcpServers": {"jsw": {
@@ -683,14 +706,14 @@ def prompt(run: Run) -> str:
     if run.revises_id:
         if run.limit_resume:  # JSW-47: whatever the skill, it carries on as it was asked to
             text = RESUME_PROMPT.format(note=run.note)
-            if run.kind == PLAYGROUND:  # an older chat's: what the others did meanwhile, first (backlog 930)
-                from .playground_chat import others_note
+            if run.kind == PLAYGROUND:  # what the others did meanwhile, first (backlog 930), and its subagents' model
+                from .playground_chat import notes
 
-                return others_note(run) + text
+                return notes(run) + text
             return text
         if run.lost_resume:  # JSW-62: a job's run the app lost, resumed once
             return jobs.LOST_PROMPT.format(note=run.note)
-    if run.kind == PLAYGROUND:  # its message, with what an older chat must know and where its pictures are
+    if run.kind == PLAYGROUND:  # its message, with what the app must tell it and where its pictures are
         from .playground_chat import prompt as chat_prompt
 
         return chat_prompt(run)
@@ -728,7 +751,7 @@ def _env(run: Run | None = None, job_token: str = "") -> dict:
     job's manager run (JSW-62) also gets its job token and where the app is, for ``jsw``: ``JSW_TOKEN``, ``JSW_URL``,
     ``JSW_JOB``, ``JSW_PROJECT``. A started run is told its budget (JSW-114): ``JSW_RUN_LIMIT_MIN``, its limit in minutes,
     and ``JSW_RUN_DEADLINE``, its deadline as at its start (``start_deadline``), a lower bound: card waits only move the
-    real one later."""
+    real one later. A chat turn whose subagents are fixed to a profile gets what fixes them (``subagents_env``)."""
     env = instances.stack_env()
     extra = set(RUN_ENV_EXTRA) | {k.strip() for k in settings.JSW_RUN_ENV_PASS.split(",") if k.strip()}
     env.update({k: v for k, v in os.environ.items() if k in extra or k.startswith("ANTHROPIC_")})
@@ -741,6 +764,8 @@ def _env(run: Run | None = None, job_token: str = "") -> dict:
                     "JSW_PROJECT": run.project.slug})
     if run is not None and run.kind in SETUP_KINDS:  # the stack plugin's options (JSW-132)
         env.update(stack_options(run.project))
+    if run is not None and run.subagents_model:
+        env.update(subagents_env(run))
     return env
 
 
@@ -1688,6 +1713,8 @@ def payload(run: Run | None) -> dict | None:
                            and (m := re.match(r"^landing (\d+)$", run.requested_by or "")) else None),
         # Its worker profile (JSW-20), and the model and effort it recorded at queue time ("" = the CLI's default).
         "profile": profiles.payload(run.profile), "model": run.model, "effort": run.effort,
+        # A playground's chat turn: what the person fixed its subagents to ({profile, model, effort}); null = as the chat.
+        "subagents": profiles.subagents_payload(run),
         # JSW-61: the team it took its profile from (its name then), "built-in", or "" (a profile picked for it).
         "team": run.team,
         # JSW-38: the --allowedTools it was queued with ({rule, source, id}; a run from before: the fixed ones), and

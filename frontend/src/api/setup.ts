@@ -224,6 +224,8 @@ export type SetupRun = {
   /** The model and effort its profile said when it was queued ("" = the CLI's default): what it ran with. */
   model: string;
   effort: string;
+  /** A playground's chat turn: what the person fixed its subagents to; null = the same as the chat. */
+  subagents?: { profile: WorkerProfile | null; model: string; effort: string } | null;
   /** The team it took its profile from (JSW-61): a team's name, `"built-in"` when no team applied, `""` when its
    * profile was picked for it or its kind has no role (survey, stack, handover). Absent from a server before it. */
   team?: string;
