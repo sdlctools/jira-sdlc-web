@@ -16,12 +16,14 @@ STACK = Path(__file__).resolve().parents[4] / "stack"
 
 SYSTEMCTL = """#!/bin/bash
 echo "$*" >>"$HOME/systemctl.log"
+# The real one finds the user's manager through it alone.
+[ -n "$XDG_RUNTIME_DIR" ] || { echo "Failed to connect to bus: No medium found" >&2; exit 1; }
 link="$HOME/.config/systemd/user/default.target.wants/jira-sdlc.service"
 case "$*" in
   *"show --property=Version"*) [ -z "$NO_MANAGER" ] || { echo "Failed to connect to bus: No medium found" >&2; exit 1; }; echo 249 ;;
   *is-enabled*) [ -L "$link" ] ;;
-  *enable*jira-sdlc.service) [[ "$*" == *disable* ]] && { rm -f "$link"; exit 0; }
-    mkdir -p "$(dirname "$link")"; ln -sf ../jira-sdlc.service "$link" ;;
+  *disable*jira-sdlc.service) rm -f "$link" ;;
+  *enable*jira-sdlc.service) mkdir -p "$(dirname "$link")"; ln -sf ../jira-sdlc.service "$link" ;;
 esac
 """
 LOGINCTL = '#!/bin/bash\necho "${LINGER:-yes}"\n'
@@ -37,7 +39,7 @@ def _git(where: Path, *args: str) -> str:
 def pc(tmp_path):
     """A scratch PC: a HOME, fakes on PATH, and a main checkout of one repo with an origin and a fake ``./stack``."""
     home, fakes, top = tmp_path / "home", tmp_path / "bin", tmp_path / "app"
-    for folder in (home, fakes, top / "stack.d"):
+    for folder in (home / "run", fakes, top / "stack.d"):
         folder.mkdir(parents=True)
     for name, text in {"systemctl": SYSTEMCTL, "loginctl": LOGINCTL, "docker": "#!/bin/bash\n"}.items():
         (fakes / name).write_text(text)
@@ -59,6 +61,7 @@ def pc(tmp_path):
         started = top / "logs" / "stack" / "last-autostart"
         backups = top / "data" / "backups"
         unit = home / ".config" / "systemd" / "user" / "jira-sdlc.service"
+        link = unit.parent / "default.target.wants" / "jira-sdlc.service"
 
         def bash(self, body: str, **env) -> subprocess.CompletedProcess:
             script = f"""
@@ -67,11 +70,12 @@ def pc(tmp_path):
                 psql_cf() {{ cat "$HOME/applied" 2>/dev/null || echo same; }}
                 db_state() {{ cat "$HOME/db_state" 2>/dev/null || printf 'fits=yes\\npending=\\nunknown=\\n'; }}
                 start_postgres() {{ :; }}
+                user_runtime_dir() {{ echo "$HOME/run"; }}
                 {body}
             """
             return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60, cwd=top, env={
-                "PATH": f"{fakes}:/usr/bin:/bin", "HOME": str(home), "JSW_AUTOSTART_NET_S": "0", "JSW_AUTOSTART_DOCKER_S": "5",
-                "JSW_AUTOSTART_RETRY_S": "1", "GIT_CONFIG_GLOBAL": "/dev/null", **env})
+                "PATH": f"{fakes}:/usr/bin:/bin", "HOME": str(home), "XDG_RUNTIME_DIR": str(home / "run"), "JSW_AUTOSTART_NET_S": "0",
+                "JSW_AUTOSTART_DOCKER_S": "5", "JSW_AUTOSTART_RETRY_S": "1", "GIT_CONFIG_GLOBAL": "/dev/null", **env})
 
         def stack(self, update: str, start: str = "echo started >>$HOME/calls") -> None:
             """The checkout's ./stack: what its update and its start do (untracked: the real one is the app's)."""
@@ -242,6 +246,31 @@ def test_on_twice_then_off_twice(pc):
     assert not pc.unit.exists() and "off already" in out.stderr
     assert " stop " not in f" {pc.systemctl()} "
     assert pc.bash("autostart status").stdout.startswith("autostart: off\n")
+
+
+NO_LOGIN = "unset XDG_RUNTIME_DIR; "   # a shell over ssh, or cron's
+
+
+def test_on_from_a_shell_with_no_login_session_enables_the_unit(pc):
+    out = pc.bash(NO_LOGIN + "autostart on")
+    assert out.returncode == 0, out.stderr
+    assert pc.unit.exists() and pc.link.is_symlink()
+
+
+def test_status_from_a_shell_with_no_login_session_says_on(pc):
+    pc.bash("autostart on")
+    out = pc.bash(NO_LOGIN + "autostart status")
+    assert out.returncode == 0 and out.stdout.startswith("autostart: on\n")
+    # ./stack status's own lines
+    assert "the app updates and starts with this PC" in pc.bash(NO_LOGIN + "autostart_lines").stdout
+
+
+def test_off_from_a_shell_with_no_login_session_leaves_nothing(pc):
+    pc.bash("autostart on")
+    assert pc.link.is_symlink()
+    out = pc.bash(NO_LOGIN + "autostart off")
+    assert out.returncode == 0, out.stderr
+    assert not pc.unit.exists() and not pc.link.is_symlink()
 
 
 def test_on_without_lingering_says_what_to_run_and_isnt_called_done(pc):

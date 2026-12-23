@@ -139,11 +139,17 @@ AUTOSTART_UNIT="${JSW_AUTOSTART_UNIT:-jira-sdlc}.service"
 AUTOSTART_MARK="# written by ./stack autostart on; ./stack autostart off removes it"
 unit_file() { echo "$HOME/.config/systemd/user/$AUTOSTART_UNIT"; }
 
-# units_missing: why this machine has no systemd user units; nothing when it has.
+# user_manager: a shell with no login session's variables (ssh, cron) still reaches the user's systemd. Called in the
+# shell that runs systemctl --user, before it: set inside a $(…), the variable would be lost.
+user_runtime_dir() { echo "/run/user/$(id -u)"; }
+user_manager() {
+  local dir; dir=$(user_runtime_dir)
+  if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "$dir" ]; then export XDG_RUNTIME_DIR="$dir"; fi
+}
+
+# units_missing: why this machine has no systemd user units; nothing when it has (after user_manager).
 units_missing() {
   command -v systemctl >/dev/null 2>&1 || { echo "there is no systemctl"; return 0; }
-  # A shell with no login session's variables (ssh, cron) still reaches the user's manager.
-  if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then export XDG_RUNTIME_DIR="/run/user/$(id -u)"; fi
   local said
   said=$(systemctl --user show --property=Version --value 2>&1) && [ -n "$said" ] && return 0
   echo "systemctl --user doesn't answer (${said:-no reason given})"
@@ -258,6 +264,7 @@ record_line() { # record_line <what> <record>
   else echo "  $1: $(bad failed), $(local_time "$at"): $(rec_get "$2" reason)"; fi
 }
 autostart_lines() {
+  user_manager   # ./stack status calls this one on its own
   case $(autostart_state) in
     on) echo "  $(ok on): the app updates and starts with this PC, nobody logged in" ;;
     login) echo "  $(warn "on, but only once $(id -un) logs in"): sudo loginctl enable-linger $(id -un)" ;;
@@ -439,6 +446,7 @@ autostart() {
   local top; top=$(autostart_top)
   [ "$(readlink -f "$(main_worktree "$top")")" = "$top" ] \
     || refuse "autostart is for the main checkout ($(main_worktree "$top")); $top is a worktree"
+  user_manager
   case ${1:-status} in
     on) autostart_on ;;
     off) autostart_off ;;
