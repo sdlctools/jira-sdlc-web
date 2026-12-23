@@ -10,12 +10,13 @@
 # last-update: at, ok (1, 0), kind ("", network, access, local, failed), reason, by (hand, autostart), backup
 # last-autostart: at, ok, reason. In logs/stack/ of the main checkout; the app reads last-update (core/this_station.py).
 
+# A reason is shown on the hub's page: a remote's user and password never get into one.
 rec_write() { # rec_write <file> <key> <value> …
   local file=$1 tmp
   shift
   mkdir -p "$(dirname "$file")"
   tmp=$(mktemp "$(dirname "$file")/.rec.XXXXXX") || return 1
-  while [ $# -ge 2 ]; do printf '%s=%s\n' "$1" "$(tr '\n\r\t' '   ' <<<"$2" | sed 's/  *$//' | cut -c1-600)"; shift 2; done >"$tmp"
+  while [ $# -ge 2 ]; do printf '%s=%s\n' "$1" "$(tr '\n\r\t' '   ' <<<"$2" | sed 's/  *$//; s,://[^/@ ]*@,://,g' | cut -c1-600)"; shift 2; done >"$tmp"
   chmod 644 "$tmp"
   mv -f "$tmp" "$file"
 }

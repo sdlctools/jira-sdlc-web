@@ -180,6 +180,11 @@ def test_an_update_leaves_how_it_ended(pc, work, ok, kind, reason):
     assert ("updated" in out.stdout) == ("updated" in work)
 
 
+def test_a_remotes_password_never_gets_into_the_record(pc):
+    pc.bash("mkdir -p $RUN; rec_write $RUN/last-update at then reason 'unable to access https://me:ghp_secret@github.com/x.git/: 403'")
+    assert "unable to access https://github.com/x.git/: 403" in pc.record.read_text() and "ghp_" not in pc.record.read_text()
+
+
 def test_an_update_refused_for_running_work_keeps_the_record_before(pc):
     pc.bash("mkdir -p $RUN; rec_write $RUN/last-update at then ok 1; set +e; work() { return 3; }; recorded_update $RUN/last-update work")
     assert pc.read(pc.record) == {"at": "then", "ok": "1"}

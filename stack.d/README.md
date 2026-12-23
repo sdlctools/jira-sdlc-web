@@ -22,6 +22,7 @@ orphan's N (its checkout gone), never another existing checkout's.
 | `STACK.md` | the survey's document for this repository on its own, for people: its decisions and why |
 | `lib.sh` | the helpers (named steps, `read_conf`, the ranges, `--instance auto`'s numbers, services by PID file, ports, HTTP waits) |
 | `main.sh` | the main checkout's `clone`, `discard` and `update`, with the members (`stack.conf`'s reader): the stack plugin's, copied unchanged; `../stack` supplies `update`'s hooks. `clone`, `discard` and `update` check the ranges first, as every instance verb does |
+| `station.sh` | the main checkout's backup before a migrate, the record each `update` leaves, `autostart` (below, *Starting with the PC*); the workspace's root `./stack` reads it too |
 | `compose.instance.yml` | an instance's Postgres |
 | `../ops/docker-compose.yml` | the main checkout's Postgres |
 
@@ -84,6 +85,43 @@ Each row is a check in the step "Check the host" (`bootstrap` and `start`; in th
 | Python 3.14 through uv (instance) | `uv python find 3.14` |
 | Node + Yarn through fnm (instance) | `$JSW_NODE_BIN`, else `~/.local/share/fnm/aliases/default/bin/{node,yarn}` exist |
 | The main checkout's `frontend/node_modules` (instance) | the directory exists |
+
+## Starting with the PC
+
+`./stack autostart on|off|status`, in the main checkout (the workspace's root hands it here). `on` writes and enables
+`~/.config/systemd/user/jira-sdlc.service` for the PC's next start and starts nothing now; `off` removes it and stops
+nothing; both can be run twice. It exits 2 where there are no systemd user units, or when the unit is another
+checkout's, and `on` exits 1 with `NOT DONE` while root hasn't allowed the user's units to run without a login
+(`sudo loginctl enable-linger <user>`). `./stack status` says it too.
+
+- **The unit has none of a login shell's variables**, so `on` writes a `PATH` into it: the usual folders, Node's, and
+  the folder of each tool the app calls by name that only your shell's `PATH` has. Installed one of them elsewhere, or
+  moved Node or uv? Run `on` again. The services stay when the unit is stopped (`KillMode=process`).
+- **What it does at the start** (`autostart run`; its log is `./stack logs autostart`): waits for Docker (5 min at
+  most), starts Postgres, waits for the network (2 min at most), runs `./stack update`, then `./stack start`. With no network yet the
+  app starts on the code it has; the update, and the LAN listener once its address (`JSW_LAN_BIND`) is this PC's, are
+  made when the network comes.
+- **An update that fails doesn't keep the app from starting.** One that couldn't pull leaves the code as it was. When
+  its install or its migrate failed and the database is unchanged, the repos go back to the commits they had
+  (`git reset --keep`: they were clean, and those commits are origin's) and the app starts on those. It isn't started
+  only when the database doesn't fit the code: a migrate that failed part-way, or a database newer than the code. Then
+  the reason and the backup are said, in `status` and the log.
+- **Every `./stack update` leaves its result** in `logs/stack/last-update` (by hand too): when, whether it was complete,
+  why not. `status` shows it, and a hub reads it. One refused because work runs leaves the record before it.
+
+**Backups.** Before a migrate that has something to apply, in `update` and in `start`, the main checkout's `jsw` database is dumped to
+`data/backups/jsw-<when>-before-<migration>.dump` (`0600`, in a `0700` folder, under `JSW_DATA_ROOT` when that is set) and read back
+with `pg_restore --list`. No backup, no migrate. The last 5 migrations' are kept (`JSW_BACKUPS_KEEP`), the first and the
+newest of each. To put one back, with the app stopped (`./stack stop`) and Postgres up:
+
+```bash
+docker exec -i jsw-postgres pg_restore -U jsw -d postgres --clean --create --if-exists --exit-on-error < data/backups/<file>
+```
+
+This replaces the whole database: what was written since the backup is lost. Then put the code on the commit of that
+time (the backup's name says before which migration), and `./stack start`.
+
+`JSW_AUTOSTART_UNIT` names the unit otherwise, for a trial that must not touch the real one.
 
 ## Trial notes
 
