@@ -558,7 +558,7 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   called when a job's run ends (`setup_runs` → `jobs.run_ended`), on each write, and on the liveness sweep's minute
   (`core.liveness.sweep`), so a job moves on after a restart. **Resumable by itself**: a node's run stopped on the
   usage limit (JSW-47) resumes its session at the window's reset (`not_before`; the job shows "paused" until then), and
-  a run queued while the window is closed waits for its reset instead of starting into the limit (`limit_hold`: a limit
+  a run queued while the window is closed waits for its reset instead of starting into the limit (`core/usage_limit.py`, `limit_hold`: a limit
   stop with its reset ahead holds only while it is the latest evidence, until a run of the station that started after
   it made a request (its usage has turns, JSW-69) and ended without a limit stop; the liveness sweep then releases every queued run still waiting for the window, a limit
   resume's own wait included, `run.released`, JSW-64); a run the app lost (liveness) resumes its session once (`lost_resume`); the work's own failures (a failed or

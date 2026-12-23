@@ -341,7 +341,7 @@ def test_the_chat_beside_convert_to_issue(pg, staff, fake_claude, monkeypatch): 
     assert chat["held_by"] is None
     r = staff.post(f"/api/v1/projects/demo/runs/{turn.pk}/resume/", {}, format="json")
     assert r.status_code in (400, 409) and "converted to an issue" in r.json()["error"], r.json()
-    monkeypatch.setattr(setup_runs.jobs, "window_open", lambda **kw: pytest.fail("Resume now opened the window"))
+    monkeypatch.setattr(setup_runs.usage_limit, "window_open", lambda **kw: pytest.fail("Resume now opened the window"))
     with pytest.raises(RunRefused, match="converted to an issue"):
         setup_runs.queue_resume(turn, by="s", resume_now=True)  # refused before it opens the usage window
     assert not Run.objects.filter(kind="playground", revises=turn).exists()

@@ -36,10 +36,10 @@ step once. **A node that stops for a mechanical reason resumes by itself** (idea
 | failed, cancelled, a step that ended without its output (no plan proposed, a node with no agent, no report) | **stopped** (``stop_reason``, ``stop_run``): ``job.stopped`` wakes whoever drives; **Retry** (``retry``) queues that run's step or node again |
 
 **Nodes not started yet wait instead of starting into the limit**: a job run queued while the usage window is closed
-(``limit_hold``) is queued not before its reset. The window is closed while a run of the station stopped on the limit,
+(``limit_hold``, with the rest of the window's code in ``core.usage_limit``) is queued not before its reset. The window is closed while a run of the station stopped on the limit,
 its reset ahead, is still the latest evidence: no run started after that stop, made a request (its usage has turns,
 JSW-69) and ended without one (a resume of it, or any other run). Once newer evidence shows the window reopened, the liveness sweep releases every queued run still
-waiting for it (``release_window_waits``, ``run.released``), a limit resume's own wait included (JSW-64).
+waiting for it (``usage_limit.release_window_waits``, ``run.released``), a limit resume's own wait included (JSW-64).
 
 **Resume now** (JSW-65, a run's or a paused job's: ``resume_run``, ``resume_job``; a run's: staff, or an agent with
 ``run``; a job's: staff, or the lead, ``plan``, JSW-100: the lead's scheduling choice): the user's word that the window is open (another plan, say), recorded with its time and who
@@ -113,6 +113,7 @@ from django.utils import timezone
 from . import epics
 from .events import emit
 from .models import Job, Project, Run
+from .usage_limit import limit_hold, paused, queued_resume, window_open
 
 log = logging.getLogger(__name__)
 
@@ -357,97 +358,6 @@ def guard(project: Project) -> None:
     instance_guard.refuse("act on a job", path="/jobs")
 
 
-def limit_hold(now=None):
-    """``(resets_at, window)`` while the usage window is closed now; None when it is open (JSW-47, JSW-64, JSW-65).
-
-    A limit stop is the latest evidence about the window only until newer evidence exists: it holds while its reset is
-    ahead and no run of the station started after it ended (its ``finished``) and itself ended without a limit stop (a
-    resume of it, or any other run), and the user hasn't said since that the window is open (a ``WindowWord``: "Resume
-    now", ``resume_now``). A later limit stop is newer evidence, judged the same way, so a stop after the word brings
-    the hold back. The latest reset of the stops that still hold is the hold. Every reader (``queue_job_run``,
-    ``paused``, ``release_window_waits``) takes it as is.
-
-    **Only a run that made a request is evidence** (JSW-69): its ``usage`` (read from its stream at its end,
-    ``run_costs.read_usage``) has ``turns`` above 0. A run that never reached the API (failed at its claim, cancelled
-    before a request, found lost by liveness: its usage empty, ``{"unread": …}``, or no turns) says nothing about the
-    window, though its claim stamped ``started``."""
-    from django.db.models import Exists, IntegerField, OuterRef
-    from django.db.models.fields.json import KeyTextTransform
-    from django.db.models.functions import Cast
-
-    from .models import WindowWord
-
-    now = now or timezone.now()
-    # The key's text cast to a number: a missing key and a JSON null are both SQL NULL, never > 0. ``usage__turns__gt``
-    # isn't: on SQLite it compares a JSON null as the text 'null', which sorts above every number.
-    turns = Cast(KeyTextTransform("turns", "usage"), IntegerField())
-    reopened = (Run.objects.alias(turns=turns)
-                .filter(started__isnull=False, started__gt=OuterRef("finished"), finished__isnull=False, turns__gt=0)
-                .exclude(outcome="limit_stopped"))
-    stops = Run.objects.filter(outcome="limit_stopped", limit_resets_at__gt=now).filter(~Exists(reopened))
-    word = WindowWord.objects.order_by("-at").values_list("at", flat=True).first()
-    if word is not None:
-        stops = stops.filter(finished__gt=word)
-    return stops.order_by("-limit_resets_at").values_list("limit_resets_at", "limit_window").first()
-
-
-def release_window_waits(project: Project, now=None, *, by: str = "liveness", why: str = "",
-                         word: bool = False) -> list[int]:
-    """The project's queued runs waiting for the usage window (``not_before`` ahead: stamped from ``limit_hold``, or
-    a limit resume's own reset) released once ``limit_hold`` holds nothing (JSW-64): ``not_before`` set to now, so the
-    sensor requests them on its next tick and liveness counts their queued time from the release, with
-    ``run.released`` (``by``, ``why``). Called on the liveness sweep's minute, and by "Resume now" (JSW-65) once the
-    user's word opened the window. The ids released."""
-    from . import instance_guard
-    from .setup_runs import event
-
-    if instance_guard.is_instance():  # an instance leaves the main app's rows as they are (JSW-126)
-        return []
-    now = now or timezone.now()
-    waiting = list(project.runs.filter(status="queued", not_before__gt=now).values_list("pk", flat=True))
-    if not waiting or limit_hold(now) is not None:
-        return []
-    why = why or "a later run proved the usage window reopened"
-    released = []
-    for pk in waiting:
-        with transaction.atomic():
-            run = Run.objects.select_for_update().filter(pk=pk, status="queued", not_before__gt=now).first()
-            if run is None:  # started, cancelled or released meanwhile
-                continue
-            was = run.not_before
-            run.not_before = now
-            run.save(update_fields=["not_before"])
-            emit(event(run, "released"), run, {"key": run.issue_key, "job": run.job_id, "was": was.isoformat(),
-                                               "not_before": now.isoformat(), "resume": run.limit_resume,
-                                               "by": by, "why": why, **({"now": True} if word else {})})
-        released.append(pk)
-    return released
-
-
-def window_open(*, by: str, run: Run | None = None, job: Job | None = None, now=None) -> list[int]:
-    """The user's word that the usage window is open (JSW-65): recorded (``WindowWord``, ``limit.window_open``), then
-    every queued run of the station still waiting for the window released (``release_window_waits``). If the window
-    is in fact still closed, the runs stop on the limit again, and that stop, newer than the word, brings the hold
-    back. The ids released."""
-    from .models import WindowWord
-
-    now = now or timezone.now()
-    with transaction.atomic():
-        word = WindowWord.objects.create(at=now, by=by[:40], run=run, job=job)
-        emit("limit.window_open", word, {"by": by, "run": run.pk if run else None, "job": job.pk if job else None,
-                                         "at": now.isoformat()})
-    why = f"{by} said the usage window is open (Resume now)"
-    released = []
-    for project in Project.objects.all():
-        released += release_window_waits(project, now, by=by, why=why, word=True)
-    return released
-
-
-def queued_resume(run: Run) -> Run | None:
-    """The limit resume of ``run`` queued now (a revision of its session waiting to start), if any."""
-    return run.revisions.filter(status="queued", limit_resume=True).order_by("-pk").first()
-
-
 def resume_run(job: Job, run: Run, *, by: str, now: bool) -> Run:
     """"Resume now" or "Resume after the reset" on a job's run that stopped on the usage limit (JSW-65): a revision of
     its session (``RESUME_NOTE``, ``limit_resume``), never a fresh run. Its resume already queued: ``now`` releases it
@@ -494,7 +404,7 @@ def resume_job(job: Job, *, by: str) -> Job:
     runs = list(job.runs.order_by("pk"))
     stopped = [r for r in _latest(runs).values()
                if r.outcome == "limit_stopped" and resumable(r) and queued_resume(r) is None]
-    if job.state not in LIVE_STATES or (paused(job, runs) is None and not stopped):
+    if job.state not in LIVE_STATES or (paused(runs) is None and not stopped):
         raise JobRefused(f"job {job.pk} isn't paused on the usage limit: nothing to resume", 409)
     window_open(by=by, job=job)
     with transaction.atomic():
@@ -513,21 +423,6 @@ def resume_job(job: Job, *, by: str) -> Job:
                                   "resumed": [r.pk for r in stopped]})
     advance(job)
     return job
-
-
-def paused(job: Job, runs: list[Run], now=None) -> dict | None:
-    """``{window, resumes_at}`` while a node of the job waits for the usage limit's reset (a resume queued not before
-    it, or a run queued behind it); None otherwise."""
-    now = now or timezone.now()
-    waiting = [r for r in runs if r.status == "queued" and r.not_before and r.not_before > now]
-    if not waiting:
-        return None
-    at = max(r.not_before for r in waiting)
-    window = next((r.revises.limit_window for r in waiting if r.revises_id and r.revises.limit_window), "")
-    if not window:
-        hold = limit_hold(now)
-        window = hold[1] if hold else ""
-    return {"window": window or "five_hour", "resumes_at": at}
 
 
 def _cost(runs: list[Run]) -> float | None:
@@ -581,7 +476,7 @@ def payload(job: Job, *, runs: list[Run] | None = None) -> dict:
         "nodes": len(job.plan or job.plan_proposed or []), "runs": len(runs),
         "live_runs": sum(1 for r in runs if r.status in RUN_LIVE), "agents": agents,
         "cost_usd": _cost(runs), "seconds": sum(times) if times else None,
-        "stop_reason": job.stop_reason, "paused": paused(job, runs),
+        "stop_reason": job.stop_reason, "paused": paused(runs),
         "report": job.report_path or (f"jobs/{job.pk}/report.md" if job.report_copy else None),
         "environment": environment_payload(job),  # JSW-101
         "epic": epics.brief_of(job.project_id, "job", job.pk),  # JSW-76

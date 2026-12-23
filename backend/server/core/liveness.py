@@ -24,7 +24,7 @@ holds it, so nothing here expires it; a new landing carries it on (``core.resolu
 
 **Jobs** (JSW-62): the sweep also moves every live job of the project on (``core.jobs.advance_project``): a job's run
 this module finished as lost is resumed there, once. Before that it releases the project's queued runs that wait for
-the usage window once a later run proved it reopened (``core.jobs.release_window_waits``, JSW-64).
+the usage window once a later run proved it reopened (``core.usage_limit.release_window_waits``, JSW-64).
 
 **What moves on each minute** (JSW-68: a read endpoint only reads; state moves in the worker, this sweep or a
 sensor). After the lost rows, the sweep expires the project's asks past their time that their worker didn't (it stopped
@@ -401,7 +401,8 @@ def sweep(project: Project) -> dict:
 
     backlog_advance(project)
     # A queued run waiting for the usage window goes once a later run proved it reopened (JSW-64).
-    from .jobs import advance_project, release_window_waits
+    from .jobs import advance_project
+    from .usage_limit import release_window_waits
 
     if released := release_window_waits(project):
         found["released"] = released

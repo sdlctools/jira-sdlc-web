@@ -1963,7 +1963,7 @@ class StationRun(StationCopy):
 
 class WindowWord(models.Model):
     """The user's word that the usage window is open (JSW-65, "Resume now"): newer evidence than every limit stop that
-    ended before it (``core.jobs.limit_hold``). A limit stop after it is newer evidence again: the hold comes back."""
+    ended before it (``core.usage_limit.limit_hold``). A limit stop after it is newer evidence again: the hold comes back."""
 
     at = models.DateTimeField(default=timezone.now, db_index=True)
     by = models.CharField(max_length=40, help_text="who said it: the actor's recorded name")
