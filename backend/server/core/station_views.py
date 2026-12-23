@@ -2,7 +2,8 @@
 
 | endpoint | who | what |
 | -- | -- | -- |
-| ``GET stations/`` | anyone (a read) | the hub first, then each station: its handshake, health, last seen, token expiry, live runs, refusal; the kinds and which are offered |
+| ``GET station/`` | anyone (a read; off loopback, a hub's token) | this machine, as a hub reads it: its repos' commits, its Dagster, its last update (``core.this_station``) |
+| ``GET stations/`` | anyone (a read) | the hub first, then each station: its handshake, health, last seen, token expiry, live runs, refusal, whether it is ready and how far its code is from this hub's; the kinds and which are offered |
 | ``POST stations/`` ``{name, kind, url, code}`` | staff | add one: the code traded at the station's ``agent/exchange/``, its token kept in a file, then checked; 201 with the row |
 | ``POST stations/<id>/repair/`` ``{code}`` | staff | a new start code: the token file replaced, the row kept, then checked |
 | ``POST stations/<id>/check/`` | staff, or an agent with ``sync`` | check it now |
@@ -19,7 +20,7 @@ from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import stations
+from . import stations, this_station
 from .actors import AUTH, actor_allows, actor_name
 from .auth_views import CsrfErrorMixin
 from .models import Station
@@ -32,6 +33,14 @@ def _refused(exc: stations.StationRefused) -> Response:
     if exc.fields:
         body["fields"] = exc.fields
     return Response(body, status=exc.status)
+
+
+@extend_schema_view(get=JSON)
+class ThisStationView(APIView):
+    authentication_classes = AUTH
+
+    def get(self, request):
+        return Response(this_station.payload())
 
 
 @extend_schema_view(get=JSON, post=JSON)

@@ -24,6 +24,7 @@ load_dotenv(_ENV_LOCAL)
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "django-insecure-jsw-dev-only-change-me")
 DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
 JSW_STACK_CONFS_EXTRA = os.environ.get("JSW_STACK_CONFS_EXTRA", "")
+DAGSTER_GRAPHQL_URL = os.environ.get("DAGSTER_GRAPHQL_URL", "").strip() or "http://127.0.0.1:8690/graphql"
 JSW_STATION_NAME = os.environ.get("JSW_STATION_NAME", "").strip()
 JSW_MAIN_URL = os.environ.get("JSW_MAIN_URL", "").strip() or "http://127.0.0.1:8790"
 

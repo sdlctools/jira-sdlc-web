@@ -280,6 +280,7 @@ None carries a start code or a token. `conversation` is a Claude Code conversati
 | -- | -- | -- |
 | `agent.session_created` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its user), `by`. A lead conversation made in the Lead view is `role` `lead`, with `instructions` (the standing instructions' version its start line carries, or null) JSW-56; JSW-59: `brief_of` (the predecessor whose brief it carries, or null), `brief` (that brief's version, or null) and `without_brief` (true: the user chose to start it without one, the predecessor had none) |
 | `agent.session_started` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its start code was exchanged for its token), `conversation` (the conversation it is bound to from then on, `""` for none) |
+| `agent.session_renewed` | AgentSession | a station session's token was traded for a new one by its hub: `label`, `role`, `lane`, `scopes`, `for`, `expires_at` (the new one's) |
 | `agent.session_revoked` | AgentSession | `label`, `role`, `lane`, `scopes`, `for`, `by` |
 | `agent.lead_handed_over` | AgentSession | the lead that ended, because a new lead conversation was bound: `label`, `role`, `lane`, `scopes`, `for`, `conversation` (its own), `to` (the new lead's label), `to_session` (its id), `to_conversation`, `by` (the new lead's name) |
 | `agent.lead_seat_taken` | LeadSeat | who shares the seat with the user now: `holder` (the live lead's label, or `user`: none, after a revoke), `session` (its id, or null), `by`; `conversation` with a lead |
@@ -299,8 +300,9 @@ None carries a start code or a token: the token is in the station's file only (`
 | -- | -- | -- |
 | `station.added` | Station | `name`, `kind`, `url` (its entry point), `expires_at` (its token's), `by` |
 | `station.repaired` | Station | `name`, `expires_at` (the new token's), `by` |
+| `station.renewed` | Station | this hub traded its token for a new one: `name`, `expires_at` (the new one's) |
 | `station.removed` | Station | `name`, `url`, `by` (the row is gone after it: its `subject_id` names no row) |
-| `station.checked` | Station | `name`, `health` (`ok` / `down` / `refused`), `api`, `events` (its handshake, null when unread), `refusal` (why it wasn't read, `""` when it was), `live_runs` (null when unread), `by` (`schedule`, or who asked) |
+| `station.checked` | Station | `name`, `health` (`ok` / `down` / `refused`), `api`, `events` (its handshake, null when unread), `refusal` (why it wasn't read, `""` when it was), `live_runs` (null when unread), `by` (`schedule`; `pull`: it answered again after it was away or not all up, said only when something changed; or who asked) |
 | `station.edited` | Station | `name`, `web_url` (its UI's address as the hub's browser reaches it, `""` for none, JSW-46), `by` |
 
 **A station's copies** (JSW-46, stations N1, `core/station_sync.py`): the hub pulls each station's outbox by cursor and

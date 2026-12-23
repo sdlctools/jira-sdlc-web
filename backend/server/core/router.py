@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .agent_views import (AgentExchangeView, AgentMeView, AgentRunsView, AgentSessionRevokeView, AgentSessionsView, LeadAwayView,
+from .agent_views import (AgentExchangeView, AgentMeView, AgentRenewView, AgentRunsView, AgentSessionRevokeView, AgentSessionsView, LeadAwayView,
                           LeadBriefView, LeadDetailView, LeadHandoverRunView, LeadHandoverView, LeadInstructionsView, LeadView,
                           RecapView)
 from .ask_views import RunAskView, RunAsksView
@@ -16,7 +16,7 @@ from .job_views import (JobAgentsView, JobCancelView, JobKindCheckView, JobKinds
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
-from .station_views import StationCheckView, StationRepairView, StationsView, StationView
+from .station_views import StationCheckView, StationRepairView, StationsView, StationView, ThisStationView
 from .stream_views import EventsStream, RunDetail, RunStream
 from .story_views import StoryCommandView, StoryCutView, StoryEdgesView, StoryReadView, StoryStartView, StoryView
 from .views import (
@@ -81,6 +81,7 @@ urlpatterns = [
     path("agent/sessions/", AgentSessionsView.as_view(), name="agent-sessions"),
     path("agent/sessions/<int:session_id>/revoke/", AgentSessionRevokeView.as_view(), name="agent-session-revoke"),
     path("agent/exchange/", AgentExchangeView.as_view(), name="agent-exchange"),
+    path("agent/renew/", AgentRenewView.as_view(), name="agent-renew"),
     path("agent/me/", AgentMeView.as_view(), name="agent-me"),
     path("agent/runs/", AgentRunsView.as_view(), name="agent-runs"),  # JSW-111: jsw wait --mine
     path("agent/lead/", LeadView.as_view(), name="agent-lead"),  # JSW-55
@@ -111,6 +112,7 @@ urlpatterns = [
     path("jobs/<int:job_id>/resume/", JobResumeView.as_view(), name="job-resume"),
     path("jobs/<int:job_id>/environment/wipe/", JobWipeEnvironmentView.as_view(), name="job-environment-wipe"),
     # The hub's stations (JSW-45).
+    path("station/", ThisStationView.as_view(), name="this-station"),
     path("stations/", StationsView.as_view(), name="stations"),
     path("stations/<int:station_id>/", StationView.as_view(), name="station"),
     path("stations/<int:station_id>/repair/", StationRepairView.as_view(), name="station-repair"),

@@ -40,3 +40,7 @@ JSW_RUN_ENV_PASS = "FAKE_CLAUDE,FAKE_ARGS,FAKE_OUT,FAKE_QUESTION,FAKE_RESULT,FAK
 # these (core/tests/test_instance_guard.py).
 JSW_INSTANCE = None
 JSW_INSTANCE_HOME = ""
+
+# What station/ reads of this machine (core/this_station.py): never this machine's own Dagster or its update record.
+DAGSTER_GRAPHQL_URL = "http://127.0.0.1:9/graphql"
+JSW_UPDATE_RECORD = Path(f"{_DB}-no-such-update")

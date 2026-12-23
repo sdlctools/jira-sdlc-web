@@ -6,7 +6,8 @@
 | ``POST agent/sessions/`` ``{role, lane?, scopes?, label?, expires_hours?}`` | staff | create a manager or a station: 201 with the session and its ``code``, shown once (single use, ten minutes); a lead is made at ``agent/lead/`` |
 | ``POST agent/sessions/<id>/revoke/`` | staff | end it now (a lead conversation too): its token gets 401 from then on; 409 when ended already |
 | ``POST agent/exchange/`` ``{code}``, the header ``X-Jsw-Conversation: <id>`` | anyone | trade a start code for the bearer token: 201 ``{token, session}``, the session bound to that conversation (to none without the header; a lead's code needs it, and its exchange hands the lead over); 403 when the code is used, expired or unknown |
-| ``GET agent/me/`` | anyone | who the request is, as ``core.actors`` sees it: ``{kind, name, session?}``; a lead's ``session.away`` is its away grant as it stands now (``on``, ``until``, ``ended``, ``boxes``, ``in_force``) |
+| ``POST agent/renew/`` | a station session, with its token | trade the token it was sent with for a new one: 201 ``{token, session}``, the same session, role and scope, for as long as it was made for (7 days at most). The old token works until the new one is first used; 403 for any other session's token |
+| ``GET agent/me/`` | anyone | who the request is, as ``core.actors`` sees it: ``{kind, name, session?}``; a lead's ``session.away`` is its away grant as it stands now (``on``, ``until``, ``ended``, ``boxes``, ``in_force``); its ``expires_at`` is the end of the token it was asked with |
 | ``GET agent/runs/`` ``?live=1&after=N`` | an agent session | its own runs (JSW-111, ``Run.agent_session``: queued by its token, or carrying one of its runs on), newest first, 100 at most: ``{session: {id, label}, runs: [{id, kind, status, outcome, issue_key, project, revises, limit_resume, not_before, requested_by, created, finished}]}``; ``live`` the queued and running ones, and ``pending`` (``[{kind, id, issue_key}]``: a story's Start whose run isn't queued yet, an executor run of its own whose QA isn't read yet), ``after`` (an event id) also those with an event after it (``jsw wait --mine``). No token 401, a staff session or a job's run 403: "mine" is an agent session's; 400 a bad ``after`` |
 | ``GET agent/lead/`` | staff | the Lead view: the live lead conversation, the ones waiting for their code, the past ones, away mode's boxes |
 | ``POST agent/lead/`` ``{label?, without_brief?}`` | staff | a new lead conversation: 201 with the session, its ``code`` and the ``command`` to start it with (the predecessor's latest brief after the code), shown once. It ends nobody until its code is exchanged. 409 while the predecessor has no brief, unless ``without_brief`` is true (JSW-59) |
@@ -32,7 +33,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from . import agents, lead_start, recap
+from . import agents, front_door, lead_start, recap
 from .actors import AUTH, actor_allows, actor_name, actor_of
 from .landing import agent_landings
 from .setup_runs import agent_pending, agent_runs
@@ -99,6 +100,24 @@ class AgentExchangeView(APIView):
         return Response({"token": token, "session": agents.payload(session)}, status=201)
 
 
+@extend_schema_view(post=JSON)
+class AgentRenewView(APIView):
+    """A hub trades a station's token for a new one (``agents.renew``): the token it is sent with is the one renewed."""
+
+    authentication_classes = AUTH
+
+    def post(self, request):
+        actor = actor_of(request)
+        if not actor.agent:
+            status = 401 if actor.kind == "none" else 403
+            return Response({"error": "agent/renew/ renews the station token it is sent with"}, status=status)
+        try:
+            session, token = agents.renew(front_door.bearer(request) or "")
+        except agents.AgentRefused as exc:
+            return _refused(exc)
+        return Response({"token": token, "session": agents.payload(session)}, status=201)
+
+
 @extend_schema_view(get=JSON)
 class AgentMeView(APIView):
     authentication_classes = AUTH
@@ -106,8 +125,11 @@ class AgentMeView(APIView):
     def get(self, request):
         # A read (JSW-68): a grant past its end shows as ended (``agents.away``); the liveness job records it.
         actor = actor_of(request)
-        return Response({"kind": actor.kind, "name": actor.name,
-                         "session": agents.payload(actor.session) if actor.agent else None})
+        session = agents.payload(actor.session) if actor.agent else None
+        if session is not None:
+            # A station's old token, kept until the renewed one is used, ends before its session does.
+            session["expires_at"] = getattr(actor.session, "token_ends", session["expires_at"])
+        return Response({"kind": actor.kind, "name": actor.name, "session": session})
 
 
 @extend_schema_view(get=JSON)
