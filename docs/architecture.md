@@ -728,7 +728,8 @@ sequenceDiagram
 - **What a step costs**: about 60 ms, 17 of them Node's own start; 95 ms with 800 findings in the state.
 
 XState (5.33.5, agentic-state's) is the only package of `backend/xstate/`, with a lockfile of its own: `./stack start`
-installs it in an instance, `./stack update` in the main checkout when the lockfile changed, CI's backend job for the tests.
+and `restart` install it where it is missing or its lockfile changed, `./stack update` when the lockfile changed (so a
+station that updates itself as it starts has it), CI's backend job for the tests.
 Not the frontend's: the backend's tests and an instance need it without the frontend's packages.
 
 **How it is proven** (`core/tests/test_machine_jobs.py`, `test_machine_job_crashes.py`, `test_xstate_script.py`): every path of
