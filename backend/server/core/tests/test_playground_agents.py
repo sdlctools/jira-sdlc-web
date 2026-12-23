@@ -135,6 +135,64 @@ def test_a_leads_are_added_to_the_total_and_grouped_by_the_leads_messages(playgr
     assert got["agents"] == 5 and got["unlinked"] == []
 
 
+def test_a_callers_context_is_its_own_and_its_tokens_its_subagents(playground, staff):  # noqa: F811
+    from core.models import ModelPrice
+
+    ModelPrice.objects.filter(model=cf.MODEL).update(context_window=1_000_000)
+    lead, _ = lead_for("conv-1", "lead-56")
+    first = _turn(playground, "s1", "Go.", start=100, cost=1.0)
+    second = _turn(playground, "s1", "Again.", start=50, cost=2.0, revises=first)
+    Run.objects.filter(pk=first.pk).update(activity={"context": 64_500, "window": 1_000_000})
+    cf.subagent(playground.worktree_path, "s1", "c1", _done(99, used=cf.usage(5, read=9_000)), meta={})
+    s = cf.Script(_ago(200)).user("draw the pages").says(call=("t-a1", "Agent", {}), used=cf.usage(read=1_000)).result("t-a1")
+    s.says("They draw.", used=cf.usage(8, read=395_000))
+    transcript = cf.write(cf.folder(LEAD_CWD, "conv-1").with_name("conv-1.jsonl"), s.records)
+    _lead_agent("a1", _done(40, used=cf.usage(10, read=70_000, w5=0, w1=500)))
+    _lead_agent("a2", _done(39, used=cf.usage(20, read=30_000), model="claude-unpriced"))
+    _link(lead, playground, "a1"), _link(lead, playground, "a2")
+
+    def read():
+        return {c["kind"]: c for c in _read(staff, playground)["callers"]}
+
+    got = read()
+    rows = {a["id"]: a for b in got["lead"]["batches"] for a in b["agents"]}
+    assert (rows["a1"]["context"], rows["a1"]["window"]) == (70_501, 1_000_000)
+    assert (rows["a2"]["context"], rows["a2"]["window"]) == (30_004, None)
+    # The lead's own, never its subagents' added up; their tokens are.
+    assert (got["lead"]["context"], got["lead"]["window"]) == (395_004, 1_000_000)
+    assert got["lead"]["tokens"] == {"input": 2, "cache_read": 100_000, "cache_write": 503, "output": 30, "total": 100_535}
+    assert got["lead"]["tokens_unknown"] == 0
+    # A chat's is its header's: its last turn that measured it.
+    header = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()["chats"][0]
+    assert (got["chat"]["context"], got["chat"]["window"]) == (header["context"], header["window"]) == (64_500, 1_000_000)
+    assert got["chat"]["tokens"]["total"] == 9_009
+    # The callers' transcripts gone: the lead's is unknown, what its subagents used isn't.
+    transcript.unlink()
+    Run.objects.filter(pk__in=(first.pk, second.pk)).update(activity={})
+    gone = read()
+    for kind in ("lead", "chat"):
+        assert (gone[kind]["context"], gone[kind]["window"]) == (None, None)
+        assert gone[kind]["tokens"] == got[kind]["tokens"]
+
+
+def test_a_leads_context_from_the_apps_copy_and_tokens_of_those_known(playground, staff):  # noqa: F811
+    import shutil
+
+    from core.models import Conversation
+
+    lead, _ = lead_for()
+    _lead_agent("a1", _done(9, output=4))
+    path = _lead_agent("a2", _done(9))
+    _link(lead, playground, "a1"), _link(lead, playground, "a2")
+    copy = cf.Script(_ago(20)).user("Go.").says("Yes.", used=cf.usage(read=50_000))
+    kept = cf.write(subagents.kept_folder(playground.project, "x").parent / "conv-1.jsonl", copy.records)
+    Conversation.objects.create(project=playground.project, session_id="conv-1", source_path="/gone.jsonl", copy_path=str(kept))
+    path.unlink(), shutil.rmtree(subagents.kept_folder(playground.project, "conv-1"))
+    caller = _read(staff, playground)["callers"][0]
+    assert caller["context"] == 50_004
+    assert (caller["tokens"]["total"], caller["tokens_unknown"]) == (10, 1)
+
+
 def test_what_is_not_known_is_not_zero(playground, staff):  # noqa: F811
     assert _read(staff, playground)["cost"] == {"cost_usd": None, "unknown": 0}  # nothing yet
     lead, _ = lead_for()
@@ -389,6 +447,7 @@ def test_the_chats_rule():
 def test_the_page_reads_as_json(playground, staff):  # noqa: F811
     """What the page is given: these keys (the frontend's types name them)."""
     got = _read(staff, playground)
-    assert set(got) == {"callers", "unlinked", "agents", "chats", "live", "working", "holding", "refusal", "cost"}
+    assert set(got) == {"callers", "unlinked", "agents", "chats", "live", "working", "holding", "refusal", "cost", "context_levels"}
+    assert got["context_levels"] == {"warn": 70, "high": 85}
     json.dumps(got)
     assert playground_agents.refusal(playground) == ""

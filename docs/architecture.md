@@ -906,7 +906,12 @@ a subagent's own subagents. A chat's are its sessions' own; a lead's are linked 
 (`PlaygroundAgent`; `jsw playground agent`, `POST playgrounds/<id>/agents/`), and one that edited files here unlinked is
 offered, never counted. **Each dollar is counted once**: a chat's are inside its runs' `total_cost_usd` (a part of it,
 never added), a lead's are in no run and are added to the playground's total. A fork's file starts with a copy of its
-caller's conversation, left out. While a linked one works, a message, Convert to issue and Discard are refused with the
+caller's conversation, left out. A row's **context** is its last request's size (input, cache read and written), now or at
+its end, out of its last model's window (Settings → Prices); its **tokens** are all its requests' added up, cache reads
+most of them, so the four parts are a hover or a focus away. A caller's block says the caller's **own** context (a chat's
+as its header does, a lead's from its transcript) and the **sum** of its subagents' tokens; it opens and closes by its
+header (`subagentBlocks.ts`: the newest and those at work open at first, then as the reader left it in that browser, never
+moved by an update). While a linked one works, a message, Convert to issue and Discard are refused with the
 reason, and go on with `anyway: true`; one whose session died (Claude Code's `~/.claude/sessions/`, or a file silent for
 an hour) is `lost` and holds nothing back. Their files make no events, so the page polls while one works. The
 conversations' sync hard-links the shown ones' files under `conversations/<slug>/subagents/`, since Claude Code deletes

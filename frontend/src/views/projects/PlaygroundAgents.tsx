@@ -11,11 +11,15 @@ import AddLinkRoundedIcon from "@mui/icons-material/AddLinkRounded";
 
 import { refusalText } from "../../api/client";
 import type { PlaygroundAgents as Read, Subagent, SubagentBatch, SubagentCaller, UnlinkedSubagent } from "../../api/types";
+import type { ContextLevels } from "../../api/setup";
 import { linkPlaygroundAgent } from "../../api/workspace";
-import { InlineAlert, useSnackbar } from "../../design-system/components/feedback";
+import { InlineAlert, StateBadge, useSnackbar } from "../../design-system/components/feedback";
+import { ExpandToggle } from "../../design-system/components/navigation";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
 import SubagentView from "./SubagentView";
-import { AgentCost, AgentModel, AgentState, AgentTime } from "./subagentParts";
+import { CONTEXT_LEVELS_DEFAULT } from "../shared/runNumbers";
+import { useSubagentBlocks, workingIn } from "./subagentBlocks";
+import { AgentContext, AgentCost, AgentModel, AgentState, AgentTime, CallerContext, TokensUsed } from "./subagentParts";
 import { agentNow, useAgentName, useCost } from "./subagentText";
 import type { PlaygroundAgentsRead } from "./usePlaygroundAgents";
 
@@ -39,9 +43,10 @@ type Props = {
 /**
  * **A playground's subagents** (`core/playground_agents.py`): a group per caller (a chat of this playground, or a lead
  * session, which works from its own folder), in it a batch per message that started them, in it a row per subagent:
- * what it was given, on which model, how long, what it cost, how it stands and what it is doing now. A chat's are a
- * part of its cost; a lead's are added to the playground's. A row opens its conversation in the same place. At the
- * bottom, the leads' subagents that edited files here and nobody linked, with Link it: not counted until then.
+ * what it was given, on which model, how long, what it cost, how it stands and what it is doing now; under those, how
+ * full its context is and all the tokens it used. A chat's are a part of its cost; a lead's are added to the
+ * playground's. A caller's group opens and closes by its header (`subagentBlocks.ts`), which says the caller's own
+ * context and what its subagents used together. A row opens its conversation in the same place. At the bottom, the leads' subagents that edited files here and nobody linked, with Link it: not counted until then.
  */
 export default function PlaygroundAgents({ instanceId, read, open, onOpen, at, staff, closed, headingLevel, testId }: Props) {
   const { t } = useTranslation();
@@ -59,6 +64,9 @@ export default function PlaygroundAgents({ instanceId, read, open, onOpen, at, s
     }
   }, [open, testId]);
   const { data, error, load } = read;
+  const levels = data?.context_levels ?? CONTEXT_LEVELS_DEFAULT;
+  const blocks = useSubagentBlocks(instanceId, data?.callers ?? NONE, (caller) => caller.batches.some((batch) =>
+    (at !== null && batch.run === at) || (open !== null && batch.agents.some((a) => a.id === open.id && a.session === open.session))));
   const loaded = data !== undefined;
   useEffect(() => {
     if (at === null || !loaded) return;
@@ -99,7 +107,7 @@ export default function PlaygroundAgents({ instanceId, read, open, onOpen, at, s
     return (
       <Box sx={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
         {refusal}
-        <SubagentView key={`${open.session}/${open.id}`} instanceId={instanceId} open={open} onBack={() => onOpen(null)} action={linkButton} headingLevel={headingLevel} testId={`${testId}-one`} />
+        <SubagentView key={`${open.session}/${open.id}`} instanceId={instanceId} open={open} onBack={() => onOpen(null)} action={linkButton} levels={levels} headingLevel={headingLevel} testId={`${testId}-one`} />
       </Box>
     );
   }
@@ -109,7 +117,7 @@ export default function PlaygroundAgents({ instanceId, read, open, onOpen, at, s
   }
   const names = namesOf(data);
   const row = (agent: Subagent | UnlinkedSubagent, under: string | null, action?: ReactNode) => (
-    <AgentRow key={`${agent.session}/${agent.id}`} agent={agent} under={under} action={action} onOpen={() => onOpen({ id: agent.id, session: agent.session })} listId={testId} />
+    <AgentRow key={`${agent.session}/${agent.id}`} agent={agent} under={under} action={action} levels={levels} onOpen={() => onOpen({ id: agent.id, session: agent.session })} listId={testId} />
   );
   const startedBy = (agent: Subagent) => (agent.parent === "" ? null : t("playgrounds.agents.startedBy", { name: names.get(agent.parent) ?? agent.parent.slice(0, 8) }));
 
@@ -127,7 +135,17 @@ export default function PlaygroundAgents({ instanceId, read, open, onOpen, at, s
         </EmptyState>
       )}
       {data.callers.map((caller) => (
-        <Group key={`${caller.kind}-${caller.id}`} {...callerHead(caller, t)} side={<CallerCost caller={caller} testId={`${testId}-${caller.kind}-${caller.id}-cost`} />} headingLevel={headingLevel} testId={`${testId}-${caller.kind}-${caller.id}`}>
+        <Group
+          key={`${caller.kind}-${caller.id}`}
+          {...callerHead(caller, t)}
+          working={workingIn(caller)}
+          side={<CallerCost caller={caller} testId={`${testId}-${caller.kind}-${caller.id}-cost`} />}
+          under={<CallerContext caller={caller} levels={levels} testId={`${testId}-${caller.kind}-${caller.id}-context`} />}
+          expanded={blocks.isOpen(caller)}
+          onToggle={() => blocks.toggle(caller)}
+          headingLevel={headingLevel}
+          testId={`${testId}-${caller.kind}-${caller.id}`}
+        >
           {caller.batches.map((batch) => (
             <Fragment key={batch.id}>
               <BatchLine batch={batch} id={`${testId}-batch-${batch.run ?? batch.id}`} />
@@ -145,6 +163,8 @@ export default function PlaygroundAgents({ instanceId, read, open, onOpen, at, s
   );
 }
 
+const NONE: readonly SubagentCaller[] = [];
+
 const rowId = (testId: string, agent: OpenAgent) => `${testId}-row-${agent.session}-${agent.id}`;
 
 /** Every subagent's own words by its id: what a row says of the one that started it. */
@@ -156,7 +176,8 @@ const callerHead = (caller: SubagentCaller, t: ReturnType<typeof useTranslation>
     ? { title: t("playgrounds.agents.chat", { n: caller.number }), chip: t("playgrounds.agents.chatChip") }
     : { title: caller.label || t("playgrounds.agents.lead"), chip: t("playgrounds.agents.leadChip") };
 
-/** "3 subagents · $5.70 added to the total", or "of the chat's $7.60": the chat's cost has them in it already. */
+/** Its subagents': "3 subagents: 24.8M tokens · $5.70 added to the total", or "of the chat's $7.60": the chat's cost has
+ * them in it already. */
 function CallerCost({ caller, testId }: { caller: SubagentCaller; testId: string }) {
   const { t } = useTranslation();
   const { usd, known } = useCost();
@@ -166,21 +187,48 @@ function CallerCost({ caller, testId }: { caller: SubagentCaller; testId: string
     : whole !== null && whole >= (caller.cost_usd ?? 0) ? t("playgrounds.agents.ofChat", { cost: usd(whole) }) : t("playgrounds.agents.inChat");
   return (
     <span data-testid={testId}>
-      {t("playgrounds.agents.count", { count: caller.agents })}{" · "}
+      {t("playgrounds.agents.count", { count: caller.agents })}{": "}
+      <TokensUsed tokens={caller.tokens} unknown={caller.tokens_unknown} testId={`${testId}-tokens`} />{" · "}
       {caller.cost_usd === null ? t("playgrounds.agents.costUnknown") : <><Box component="strong" sx={{ color: "text.primary" }}>{known(caller.cost_usd, caller.unknown)}</Box> {where}</>}
     </span>
   );
 }
 
-function Group({ title, chip, side, headingLevel, children, testId }: { title: string; chip?: string; side: ReactNode; headingLevel: "h3" | "h4"; children: ReactNode; testId: string }) {
+type GroupProps = {
+  title: string;
+  chip?: string;
+  /** How many of its subagents work now. */
+  working?: number;
+  side: ReactNode;
+  under?: ReactNode;
+  /** With `onToggle`, its header opens and closes it: closed, the header is all there is. */
+  expanded?: boolean;
+  onToggle?: () => void;
+  headingLevel: "h3" | "h4";
+  children: ReactNode;
+  testId: string;
+};
+
+function Group({ title, chip, working = 0, side, under, expanded = true, onToggle, headingLevel, children, testId }: GroupProps) {
+  const { t } = useTranslation();
   return (
     <Paper component="section" variant="outlined" aria-labelledby={`${testId}-title`} sx={{ borderRadius: 2, overflow: "hidden", minWidth: 0 }} data-testid={testId}>
-      <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1.25, rowGap: 0.25, px: 2, py: 1.25, bgcolor: "background.sunken", borderBottom: 1, borderColor: "divider" }}>
-        <Typography variant="subtitle2" component={headingLevel} id={`${testId}-title`} dir="auto">{title}</Typography>
-        {chip !== undefined && <Chip size="small" variant="outlined" label={chip} />}
-        <Typography variant="body2" component="div" sx={{ color: "text.secondary", marginInlineStart: "auto" }}>{side}</Typography>
+      {/* The whole header is the pointer's; the keyboard's and the screen reader's is the chevron, which says the state. */}
+      <Box
+        onClick={onToggle}
+        sx={{ display: "flex", alignItems: "flex-start", columnGap: 0.75, px: 2, py: 1.25, bgcolor: "background.sunken", ...(expanded && { borderBottom: 1, borderColor: "divider" }), ...(onToggle !== undefined && { cursor: "pointer", paddingInlineStart: 1, "&:hover": { bgcolor: "action.hover" } }) }}
+        data-testid={`${testId}-header`}
+      >
+        {onToggle !== undefined && <ExpandToggle expanded={expanded} onToggle={onToggle} label={t("playgrounds.agents.openBlock", { name: title })} controls={expanded ? `${testId}-rows` : undefined} testId={`${testId}-toggle`} />}
+        <Box sx={{ flex: "1 1 0", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1.25, rowGap: 0.25 }}>
+          <Typography variant="subtitle2" component={headingLevel} id={`${testId}-title`} dir="auto" sx={{ overflowWrap: "anywhere" }}>{title}</Typography>
+          {chip !== undefined && <Chip size="small" variant="outlined" label={chip} />}
+          {working > 0 && <StateBadge state="running" label={t("playgrounds.agents.working", { count: working })} testId={`${testId}-working`} />}
+          <Typography variant="body2" component="div" sx={{ flex: "1 1 100%", color: "text.secondary", [WIDE]: { flex: "0 1 auto", marginInlineStart: "auto" } }}>{side}</Typography>
+          {under !== undefined && <Box sx={{ flex: "1 1 100%", display: "flex" }}>{under}</Box>}
+        </Box>
       </Box>
-      {children}
+      {expanded && <Box id={`${testId}-rows`}>{children}</Box>}
     </Paper>
   );
 }
@@ -214,44 +262,64 @@ function Rows({ children }: { children: ReactNode }) {
 /** Wide enough for the figures beside the name, by the list's own width: a column's, a narrow window's. */
 const WIDE = "@container (min-width: 620px)";
 
-/** A subagent's row: pressed, it opens. Its figures stand in columns beside its name, or under it where there is no room. */
-function AgentRow({ agent, under, action, onOpen, listId }: { agent: Subagent | UnlinkedSubagent; under: string | null; action?: ReactNode; onOpen: () => void; listId: string }) {
+/** A subagent's row: pressed, it opens. Its figures stand in two lines of columns beside its name, or under it where there
+ * is no room: what it ran on, how long, its cost and state; then its context and its tokens. */
+function AgentRow({ agent, under, action, levels, onOpen, listId }: { agent: Subagent | UnlinkedSubagent; under: string | null; action?: ReactNode; levels: ContextLevels; onOpen: () => void; listId: string }) {
   const name = useAgentName();
   const id = rowId(listId, agent);
   const testId = `${listId}-row-${agent.id}`;
   const now = agentNow(agent);
   return (
     <Box component="li" sx={{ display: "flex", alignItems: "center", minWidth: 0 }}>
-      <ButtonBase
-        id={id}
+      {/* The whole row is the pointer's; the keyboard's is the name, a button of its own: the tokens are another. */}
+      <Box
         onClick={onOpen}
-        sx={(theme) => ({
-          flex: "1 1 0", minWidth: 0, px: 2, py: 1.25, textAlign: "start", font: "inherit",
-          display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-start", columnGap: 1.5, rowGap: 0.5,
-          "&:hover": { bgcolor: "action.hover" }, "&:focus-visible": { ...theme.mixins.focusRing, outlineOffset: -2 },
-          [WIDE]: { display: "grid", gridTemplateColumns: `minmax(0, 1fr) 6.75rem 4rem 3.75rem${action === undefined ? " 6rem" : ""}` },
-        })}
+        sx={{
+          position: "relative", flex: "1 1 0", minWidth: 0, px: 2, py: 1.25, cursor: "pointer",
+          display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1.5, rowGap: 0.25,
+          "&:hover": { bgcolor: "action.hover" },
+          [WIDE]: { display: "grid", alignItems: "start", gridTemplateColumns: action === undefined ? "minmax(0, 1fr) 6.75rem 4rem 3.75rem 6rem" : "minmax(0, 1fr) 10.5rem 4rem 3.75rem", gridTemplateRows: "auto 1fr" },
+        }}
         data-testid={testId}
         data-state={agent.state}
       >
-        <Box component="span" sx={{ flex: "1 1 100%", minWidth: 0 }}>
-          {/* `bdi`: each reads in its own letters' direction, and stands at the page's start with the others. */}
-          <Typography component="span" variant="body1" sx={{ display: "block", overflowWrap: "anywhere" }}><bdi>{name(agent)}</bdi></Typography>
+        <Box sx={{ flex: "1 1 100%", minWidth: 0, [WIDE]: { gridRow: "1 / span 2" } }}>
+          <ButtonBase
+            id={id}
+            disableRipple
+            aria-describedby={[now !== null && `${id}-now`, under !== null && `${id}-under`, `${id}-figures`].filter(Boolean).join(" ")}
+            sx={(theme) => ({
+              position: "static", display: "block", maxWidth: "100%", textAlign: "start", font: "inherit",
+              // The ring is around the row, what a press opens.
+              "&&.Mui-focusVisible": { outline: "none" },
+              "&.Mui-focusVisible::after": { content: '""', position: "absolute", inset: 0, pointerEvents: "none", ...theme.mixins.focusRing, outlineOffset: -2 },
+            })}
+            data-testid={`${testId}-open`}
+          >
+            {/* `bdi`: each reads in its own letters' direction, and stands at the page's start with the others. */}
+            <Typography component="span" variant="body1" sx={{ display: "block", overflowWrap: "anywhere" }}><bdi>{name(agent)}</bdi></Typography>
+          </ButtonBase>
           {now !== null && (
-            <Typography component="span" variant="caption" title={now.text} sx={{ display: "block", color: now.bad ? "error.main" : "text.secondary", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} data-testid={`${testId}-now`}><bdi>{now.text}</bdi></Typography>
+            <Typography id={`${id}-now`} component="span" variant="caption" title={now.text} sx={{ display: "block", color: now.bad ? "error.main" : "text.secondary", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} data-testid={`${testId}-now`}><bdi>{now.text}</bdi></Typography>
           )}
-          {under !== null && <Typography component="span" variant="caption" sx={{ display: "block", color: "text.secondary" }} data-testid={`${testId}-under`}>{under}</Typography>}
+          {under !== null && <Typography id={`${id}-under`} component="span" variant="caption" sx={{ display: "block", color: "text.secondary" }} data-testid={`${testId}-under`}>{under}</Typography>}
         </Box>
-        <Figure><AgentModel agent={agent} testId={`${testId}-model`} /></Figure>
-        <Figure><Box component="span" sx={{ color: "text.secondary" }}><AgentTime agent={agent} testId={`${testId}-time`} /></Box></Figure>
-        <Figure><AgentCost agent={agent} testId={`${testId}-cost`} /></Figure>
-        {action === undefined && <Figure><AgentState agent={agent} testId={`${testId}-state`} /></Figure>}
-      </ButtonBase>
+        <Box id={`${id}-figures`} sx={{ display: "contents" }}>
+          <Figure><AgentModel agent={agent} testId={`${testId}-model`} /></Figure>
+          <Figure><Box component="span" sx={{ color: "text.secondary" }}><AgentTime agent={agent} testId={`${testId}-time`} /></Box></Figure>
+          <Figure><AgentCost agent={agent} testId={`${testId}-cost`} /></Figure>
+          {action === undefined && <Figure><AgentState agent={agent} testId={`${testId}-state`} /></Figure>}
+          <Box sx={{ flex: "1 1 100%", display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1.5, typography: "caption", color: "text.secondary", [WIDE]: { gridColumn: "2 / -1", justifyContent: "flex-end", flexWrap: "nowrap" } }}>
+            <AgentContext agent={agent} levels={levels} testId={`${testId}-context`} />
+            <Box component="span" sx={{ display: "inline-flex", [WIDE]: { minWidth: "5.75rem", justifyContent: "flex-end" } }}><TokensUsed tokens={agent.tokens} testId={`${testId}-tokens`} /></Box>
+          </Box>
+        </Box>
+      </Box>
       {action !== undefined && action !== null && <Box sx={{ flex: "none", paddingInlineEnd: 2 }}>{action}</Box>}
     </Box>
   );
 }
 
 function Figure({ children }: { children: ReactNode }) {
-  return <Box component="span" sx={{ display: "inline-flex", [WIDE]: { justifyContent: "flex-end" } }}>{children}</Box>;
+  return <Box component="span" sx={{ display: "inline-flex", minHeight: 24, alignItems: "center", [WIDE]: { justifyContent: "flex-end" } }}>{children}</Box>;
 }

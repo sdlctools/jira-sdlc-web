@@ -608,7 +608,7 @@ describe("the issue view", () => {
     renderApp("/issues/JSW-20/stack");
     const group = await screen.findByRole("region", { name: "lead-56" });
     expect(workspace.getPlaygroundAgents).toHaveBeenCalledWith(4);
-    expect(group).toHaveTextContent("1 subagent · $1.90 added to the total");
+    expect(group).toHaveTextContent("1 subagent: 1.2M tokens · $1.90 added to the total");
   });
 
   it("shows no chat on an issue's Stack tab when its instance never was a playground", async () => {

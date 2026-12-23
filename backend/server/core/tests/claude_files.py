@@ -23,9 +23,10 @@ def iso(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def usage(output=0) -> dict:
-    return {"input_tokens": 1, "cache_read_input_tokens": 2, "output_tokens": output,
-            "cache_creation_input_tokens": 3, "cache_creation": {"ephemeral_5m_input_tokens": 3, "ephemeral_1h_input_tokens": 0}}
+def usage(output=0, *, input=1, read=2, w5=3, w1=0) -> dict:
+    return {"input_tokens": input, "cache_read_input_tokens": read, "output_tokens": output,
+            "cache_creation_input_tokens": w5 + w1,
+            "cache_creation": {"ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w1}}
 
 
 class Script:
@@ -46,15 +47,16 @@ class Script:
         return self.add({"type": "user", "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": call, "content": text}]}}, after)
 
-    def says(self, text: str = "", *, call: tuple | None = None, output=0, model=MODEL, after: float = 1, message="", **more) -> Script:
-        """The assistant's: words (an end), or ``call``, ``(id, tool, input)``. ``message``: another line of that id."""
+    def says(self, text: str = "", *, call: tuple | None = None, output=0, model=MODEL, after: float = 1, message="", used=None, **more) -> Script:
+        """The assistant's: words (an end), or ``call``, ``(id, tool, input)``. ``message``: another line of that id;
+        ``used``: the request's ``usage``, when its input and cache matter."""
         self.n += 0 if message else 1
         blocks = [{"type": "text", "text": text}] if text else []
         if call:
             blocks.append({"type": "tool_use", "id": call[0], "name": call[1], "input": call[2]})
         return self.add({"type": "assistant", "effort": "high", **more, "message": {
             "id": message or f"m{id(self)}-{self.n}", "model": model, "role": "assistant", "content": blocks,
-            "stop_reason": "tool_use" if call else "end_turn", "usage": usage(output)}}, after)
+            "stop_reason": "tool_use" if call else "end_turn", "usage": used or usage(output)}}, after)
 
 
 def folder(cwd: str, session: str) -> Path:

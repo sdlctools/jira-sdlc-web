@@ -8,6 +8,7 @@ import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
 
+import type { ContextLevels } from "../../api/setup";
 import type { UnlinkedSubagent } from "../../api/types";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { ClampedContent } from "../../design-system/components/lists";
@@ -16,7 +17,7 @@ import { MarkdownText } from "../../design-system/patterns/content";
 import TranscriptView from "../shared/TranscriptView";
 import type { OpenAgent } from "./PlaygroundAgents";
 import { TURN_CLAMP } from "./playgroundChatState";
-import { AgentCost, AgentModel, AgentState, AgentTime } from "./subagentParts";
+import { AgentContext, AgentCost, AgentModel, AgentState, AgentTime, TokensUsed } from "./subagentParts";
 import { agentNow, isUnlinked, useAgentName } from "./subagentText";
 import { useSubagent } from "./usePlaygroundAgents";
 
@@ -29,6 +30,8 @@ type Props = {
   onBack: () => void;
   /** What can be done with one that isn't linked. */
   action: (agent: UnlinkedSubagent) => ReactNode;
+  /** The context's shares (percent) worth a warning. */
+  levels: ContextLevels;
   headingLevel: "h3" | "h4";
   testId: string;
 };
@@ -37,7 +40,7 @@ type Props = {
  * **One subagent, opened** in the list's place, with a way back: its figures, what it was asked (the prompt its caller
  * wrote), then its conversation, which goes on as it works.
  */
-export default function SubagentView({ instanceId, open, onBack, action, headingLevel: Heading, testId }: Props) {
+export default function SubagentView({ instanceId, open, onBack, action, levels, headingLevel: Heading, testId }: Props) {
   const { t } = useTranslation();
   const { direction } = useTheme();
   const name = useAgentName();
@@ -68,6 +71,10 @@ export default function SubagentView({ instanceId, open, onBack, action, heading
             <AgentState agent={agent} testId={`${testId}-state`} />
             {isUnlinked(agent) && action(agent)}
           </Stack>
+          <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 2, rowGap: 0.5, mt: -1, typography: "caption", color: "text.secondary" }}>
+            <AgentContext agent={agent} levels={levels} testId={`${testId}-context`} />
+            <TokensUsed tokens={agent.tokens} testId={`${testId}-tokens`} />
+          </Box>
           {now !== null && (now.bad
             ? <InlineAlert severity="error" testId={`${testId}-failed`}><span dir="auto">{now.text}</span></InlineAlert>
             : <Typography variant="body2" dir="auto" sx={{ color: "text.secondary", overflowWrap: "anywhere" }} data-testid={`${testId}-now`}>{now.text}</Typography>)}

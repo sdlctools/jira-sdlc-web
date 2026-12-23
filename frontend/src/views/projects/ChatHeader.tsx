@@ -17,7 +17,7 @@ import { BaseDialog } from "../../design-system/components/dialogs";
 import { StateBadge } from "../../design-system/components/feedback";
 import { SelectField } from "../../design-system/components/forms";
 import { PickerList } from "../../design-system/components/lists";
-import { compactNumber, fullNumber } from "../../lib/workspace/format";
+import { compactLtr, fullNumber } from "../../lib/workspace/format";
 import { useLoad } from "../shared/useLoad";
 import { modelText } from "./playgroundChatState";
 import type { OpenChat } from "./useOpenChat";
@@ -69,8 +69,7 @@ export default function ChatHeader({ open, chats, runsOn, picked, onPick, subage
   const others = chats.filter((one) => one.id !== open).length;
   const context = chat?.context ?? null;
   const window = chat?.window ?? null;
-  // Without the direction mark Hebrew's compact form ends in: the chip is left to right, and it would turn "/ 1M" around.
-  const size = (v: number) => compactNumber(v, i18n.language).replace(/\u200f/g, "");
+  const size = (v: number) => compactLtr(v, i18n.language);
   const exact = (v: number) => fullNumber(v, i18n.language);
   return (
     <Box

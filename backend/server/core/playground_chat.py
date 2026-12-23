@@ -392,6 +392,13 @@ def _first_words(text: str) -> str:
     return words if len(words) <= FIRST_WORDS_MAX else words[:FIRST_WORDS_MAX - 1].rstrip() + "…"
 
 
+def context_of(rows: list[Run]) -> dict:
+    """How full a chat is (``rows``: its turns, oldest first), as its latest turn that measured it says: ``{context,
+    window}``, null when none did."""
+    measured = next((r.activity for r in reversed(rows) if (r.activity or {}).get("context") is not None), {})
+    return {"context": measured.get("context"), "window": measured.get("window")}
+
+
 def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -> list[dict]:
     """The chats, the one with the newest turn first: ``id``, the session its next message resumes (``session_id``, null
     and ``resumable`` false when claude made none), how many ``turns``, when it ``started`` and when its ``last`` turn
@@ -405,14 +412,13 @@ def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -
     found = []
     for chat, rows in sorted(chats.items(), key=lambda one: (one[1][-1].created, one[1][-1].pk), reverse=True):
         first, latest = rows[0], rows[-1]
-        measured = next((r.activity for r in reversed(rows) if (r.activity or {}).get("context") is not None), {})
         found.append({
             "id": chat, "session_id": resumed[chat].session_id if resumed[chat] else None,
             "resumable": resumed[chat] is not None, "turns": len(rows), "started": first.created,
             "last": latest.finished or latest.started or latest.created,
             "first_message": _first_words(first.note), "files": sent[chat],
             "cost_usd": next((r.cost_usd for r in reversed(rows) if r.cost_usd is not None), None),
-            "context": measured.get("context"), "window": measured.get("window"),
+            **context_of(rows),
             "profile": profiles.payload(latest.profile), "model": latest.model, "effort": latest.effort,
             "subagents": profiles.subagents_payload(latest),
             "live": latest.pk if latest.status in LIVE else None,

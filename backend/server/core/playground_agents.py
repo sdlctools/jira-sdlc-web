@@ -18,13 +18,19 @@ part of the chat's cost, never added to it. A lead's are in no run of the app's:
 transcript that is gone, a chat whose first turn hasn't ended): a total with any is "at least". Convert to issue's runs
 are not in it.
 
+**Context and tokens.** A row's ``context`` of ``window`` is how full its conversation is now, or was at its end;
+``tokens`` is all it used (``{input, cache_read, cache_write, output, total}``). A caller's ``context`` and ``window`` are
+its **own** conversation's (its subagents' added up would mean nothing): a chat's as its header has them
+(``playground_chat.context_of``), a lead's its session's last request. Its ``tokens`` are its subagents' **sum**, of those
+known (``tokens_unknown``: how many aren't). ``context_levels``: the shares worth a warning.
+
 **While a linked subagent works** in the worktree (``working``), a chat message, a Convert to issue and a Discard are
 refused with the reason (``refusal``), as beside a run. The app can't stop it, nor know for sure it is still there, so
 the asker may go on (``anyway: true``); and one whose session died is ``lost``, not working, and holds nothing back.
 
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/agents/`` | anyone: ``read``. ``callers``, the one with the newest batch first, each ``{kind: "chat" \\| "lead", id, label, number, agents, cost_usd, unknown, chat_cost_usd, batches: [{id, at, text, run, agents: [row]}]}`` (``id``: the chat's, or the lead's session; ``number``: the chat's, by age; ``batches`` newest first; ``run``: the chat's turn); ``unlinked`` (rows, each with its ``lead``: ``{label, session}``), ``agents`` (how many are counted), ``chats``, ``live`` (the chats' turn under way, else null: it may start more), ``working`` (how many of any caller's), ``holding`` (the linked ones that hold the worktree: ``[{id, description, lead}]``), ``refusal`` (what a message would be told for them), ``cost`` (``{cost_usd, unknown}``) |
+| ``GET playgrounds/<id>/agents/`` | anyone: ``read``. ``callers``, the one with the newest batch first, each ``{kind: "chat" \\| "lead", id, label, number, agents, cost_usd, unknown, chat_cost_usd, context, window, tokens, tokens_unknown, batches: [{id, at, text, run, agents: [row]}]}`` (``id``: the chat's, or the lead's session; ``number``: the chat's, by age; ``batches`` newest first; ``run``: the chat's turn); ``unlinked`` (rows, each with its ``lead``: ``{label, session}``), ``agents`` (how many are counted), ``chats``, ``live`` (the chats' turn under way, else null: it may start more), ``working`` (how many of any caller's), ``holding`` (the linked ones that hold the worktree: ``[{id, description, lead}]``), ``refusal`` (what a message would be told for them), ``cost`` (``{cost_usd, unknown}``), ``context_levels`` (``{warn, high}``, percent) |
 | ``POST playgrounds/<id>/agents/`` ``{agent, session?}`` | the ``run`` scope (a session with a lane is refused): link a lead's subagent: 201 with ``{linked: true, playground, agent: row}``, 200 with ``linked: false`` when it already was, 409 with the reason. ``session``: the lead conversation that started it; a lead leaves it out for its own |
 | ``GET playgrounds/<id>/agents/<agent>/`` ``?session=&after=`` | anyone: its row, and its conversation from byte ``after`` on (``{agent, entries, offset}``); 404 for one this playground doesn't show |
 
@@ -74,6 +80,7 @@ class _Lead:
                  live: set[str] | None):
         self.session, self.label = session, label
         self.links = {link.agent_id: link for link in links}
+        self.folder = folder
         self.alive = None if live is None else session in live
         self.found = subagents.of_session(instance.project, session, folder)
         for one in self.links:  # its files are gone: the row says what it was
@@ -85,9 +92,17 @@ class _Lead:
     def state(self, one: str) -> str:
         return subagents.state_of(self.found[one], self.alive)
 
-    def row(self, one: str, prices: dict) -> dict:
+    def row(self, one: str, prices: dict, windows: dict) -> dict:
         link = self.links.get(one)
-        return subagents.payload(self.found[one], self.state(one), prices, description=link.description if link else "")
+        return subagents.payload(self.found[one], self.state(one), prices, windows,
+                                 description=link.description if link else "")
+
+    def context(self, windows: dict) -> dict:
+        """Its own conversation's, from Claude Code's transcript, else the app's copy of it."""
+        from .recap import transcript_path
+
+        own = self.folder.with_name(f"{self.session}.jsonl") if self.folder is not None else None
+        return subagents.session_context(own if own is not None and own.is_file() else transcript_path(self.session), windows)
 
 
 def _linked(instance: Instance) -> list[_Lead]:
@@ -102,7 +117,7 @@ def _linked(instance: Instance) -> list[_Lead]:
 
 
 def _holding(leads: list[_Lead]) -> list[dict]:
-    return [{"id": one, "description": lead.row(one, {})["description"], "lead": lead.label}
+    return [{"id": one, "description": lead.row(one, {}, {})["description"], "lead": lead.label}
             for lead in leads for one in lead.roots if lead.state(one) == "working"]
 
 
@@ -156,7 +171,7 @@ def _unlinked(instance: Instance, linked: list[_Lead], live: set[str] | None) ->
 # --- the chats' --------------------------------------------------------------------------------------------------------
 
 
-def _chat_batches(instance: Instance, rows: list[Run], prices: dict) -> list[dict]:
+def _chat_batches(instance: Instance, rows: list[Run], prices: dict, windows: dict) -> list[dict]:
     """A chat's subagents, by the turn under way when each started (``rows``: its turns, oldest first)."""
     batches: dict[int, dict] = {}
     # The turn under way is the session's process: one silent since before it went with an earlier turn's.
@@ -174,7 +189,7 @@ def _chat_batches(instance: Instance, rows: list[Run], prices: dict) -> list[dic
                                                 "text": subagents.one_line(subagents.plain(run.note))})
             alive = running is not None and (agent.mtime is None or agent.mtime >= running)
             state = subagents.state_of(agent, alive, grace=timedelta(0))
-            batch["agents"].append(subagents.payload(agent, state, prices))
+            batch["agents"].append(subagents.payload(agent, state, prices, windows))
     return list(batches.values())
 
 
@@ -188,20 +203,30 @@ def _sum(costs) -> dict:
     return {"cost_usd": round(sum(known), 6) if known else None, "unknown": len(costs) - len(known)}
 
 
-def _caller(kind: str, one, label: str, number: int | None, batches: list[dict], chat_cost: float | None) -> dict:
+def _tokens(parts) -> dict:
+    """The tokens known, added up part by part (null when none are), and how many rows' aren't."""
+    parts = list(parts)
+    known = [p for p in parts if p is not None]
+    return {"tokens": {k: sum(p[k] for p in known) for k in known[0]} if known else None,
+            "tokens_unknown": len(parts) - len(known)}
+
+
+def _caller(kind: str, one, label: str, number: int | None, batches: list[dict], chat_cost: float | None, context: dict) -> dict:
+    """``context``: the caller's own, ``{context, window}``."""
     for batch in batches:
         batch["agents"].sort(key=lambda row: (row["started"] is None, str(row["started"] or ""), row["id"]))
     rows = [row for batch in batches for row in batch["agents"]]
     return {"kind": kind, "id": str(one), "label": label, "number": number, "agents": len(rows),
             **_sum(row["cost_usd"] for row in rows), "chat_cost_usd": chat_cost,
+            **context, **_tokens(row["tokens"] for row in rows),
             "batches": sorted(batches, key=lambda b: (str(b["at"] or ""), b["id"]), reverse=True)}
 
 
 def read(instance: Instance) -> dict:
     """The playground's subagents (the module's table)."""
-    from .playground_chat import chats_of
+    from .playground_chat import chats_of, context_of
 
-    prices, leads = run_costs.all_prices(), _linked(instance)
+    prices, windows, leads = run_costs.all_prices(), run_costs.all_windows(), _linked(instance)
     callers, chat_costs = [], []
     chats = chats_of(instance)
     for number, chat in enumerate(sorted(chats), start=1):
@@ -209,28 +234,28 @@ def read(instance: Instance) -> dict:
         # Claude Code reports a session's running total: the latest turn that has one says what the chat cost.
         cost = next((run.cost_usd for run in reversed(rows) if run.cost_usd is not None), None)
         chat_costs.append(cost)
-        if batches := _chat_batches(instance, rows, prices):
-            callers.append(_caller("chat", chat, "", number, batches, cost))
+        if batches := _chat_batches(instance, rows, prices, windows):
+            callers.append(_caller("chat", chat, "", number, batches, cost, context_of(rows)))
     for lead in leads:
         batches: dict[str, dict] = {}
         for one, root in lead.roots.items():
             link = lead.links[root]
             batches.setdefault(link.asked_id, {"id": link.asked_id, "at": link.asked_at or link.created, "run": None,
-                                               "text": subagents.plain(link.asked), "agents": []})["agents"].append(lead.row(one, prices))
-        callers.append(_caller("lead", lead.session, lead.label, None, list(batches.values()), None))
+                                               "text": subagents.plain(link.asked), "agents": []})["agents"].append(lead.row(one, prices, windows))
+        callers.append(_caller("lead", lead.session, lead.label, None, list(batches.values()), None, lead.context(windows)))
     callers.sort(key=lambda c: str(c["batches"][0]["at"] or "") if c["batches"] else "", reverse=True)
     offered = _unlinked(instance, leads, subagents.live_sessions())
     holding = _holding(leads)
     lead_costs = [row["cost_usd"] for c in callers if c["kind"] == "lead" for b in c["batches"] for row in b["agents"]]
     return {
         "callers": callers,
-        "unlinked": [{**subagents.payload(agent, state, prices), "lead": {"label": label, "session": agent.session}}
+        "unlinked": [{**subagents.payload(agent, state, prices, windows), "lead": {"label": label, "session": agent.session}}
                      for agent, state, label in offered],
         "agents": sum(c["agents"] for c in callers), "chats": len(chats),
         "live": next((run.pk for rows in chats.values() for run in rows if run.status in ("queued", "running")), None),
         "working": sum(row["state"] == "working" for c in callers for b in c["batches"] for row in b["agents"]),
         "holding": holding, "refusal": _refusal(holding),
-        "cost": _sum([*chat_costs, *lead_costs]),
+        "cost": _sum([*chat_costs, *lead_costs]), "context_levels": run_costs.context_levels(),
     }
 
 
@@ -306,7 +331,7 @@ def link(instance: Instance, agent_id, *, session="", by: str, caller: AgentSess
 
 def _row_of(instance: Instance, session: str, agent_id: str) -> dict:
     lead = next(one for one in _linked(instance) if one.session == session)
-    return lead.row(agent_id, run_costs.all_prices())
+    return lead.row(agent_id, run_costs.all_prices(), run_costs.all_windows())
 
 
 # --- their copies ------------------------------------------------------------------------------------------------------

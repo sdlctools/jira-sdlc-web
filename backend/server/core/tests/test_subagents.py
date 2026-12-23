@@ -41,6 +41,62 @@ def test_its_figures_once_per_message_and_what_it_ran_on():
     assert read.started < read.last and read.idle_s == 0
 
 
+def _by_hand(path):
+    """A transcript's tokens added up apart from ``core``: each request once, as its last line has it."""
+    last = {}
+    for line in path.read_text().splitlines():
+        message = json.loads(line).get("message", {})
+        if message.get("role") == "assistant":
+            last[message["id"]] = message["usage"]
+    names = {"input": "input_tokens", "cache_read": "cache_read_input_tokens", "cache_write": "cache_creation_input_tokens",
+             "output": "output_tokens"}
+    found = {k: sum(u[name] for u in last.values()) for k, name in names.items()}
+    return {**found, "total": sum(found.values())}
+
+
+def test_all_its_tokens_against_the_transcript_added_up_apart():
+    s = _script().user("Go.").says(call=("c1", "Read", {"file_path": "/x"}), used=cf.usage(2, input=12, read=0, w5=900, w1=40_000))
+    s.says(call=("c2", "Read", {"file_path": "/y"}), used=cf.usage(310, input=12, read=0, w5=900, w1=40_000),
+           message=s.records[-1]["message"]["id"])  # the same request, its output whole
+    s.result("c1").says("Done.", used=cf.usage(75, input=4, read=40_912, w5=700), model="claude-haiku-5-5")
+    path = cf.subagent(CWD, S, "a1", s, meta={})
+    row = subagents.payload(_agent(), "finished", {}, {})
+    assert row["tokens"] == _by_hand(path) == {"input": 16, "cache_read": 40_912, "cache_write": 41_600, "output": 385, "total": 82_913}
+
+
+def test_its_context_is_its_last_requests_now_and_at_its_end_out_of_the_last_models_window():
+    windows = {cf.MODEL: 1_000_000}
+    s = _script(1).user("Go.").says(call=("c1", "Bash", {}), used=cf.usage(9, input=5, read=20_000, w5=100, w1=50))
+    cf.subagent(CWD, S, "a1", s, meta={}, finished=False)
+    row = subagents.payload(_agent(), "working", {}, windows)
+    assert (row["context"], row["window"]) == (20_155, 1_000_000)  # no output, no sum
+    s.result("c1").says(call=("c2", "Bash", {}), used=cf.usage(9, input=5, read=30_000)).result("c2")
+    s.says("Done.", used=cf.usage(9, input=1, read=8_000), model="claude-haiku-5-5")  # smaller: it was compacted
+    s.add({"type": "assistant", "message": {"id": "x", "model": "<synthetic>", "content": [], "usage": cf.usage(input=0, read=0, w5=0)}})
+    cf.subagent(CWD, S, "a1", s, meta={})
+    row = subagents.payload(_agent(), "finished", {}, windows)
+    assert (row["context"], row["window"]) == (8_004, None)  # that model's window isn't on Settings: unknown, not the other's
+    assert subagents.payload(_agent(), "finished", {}, {**windows, "claude-haiku-5-5": 200_000})["window"] == 200_000
+
+
+def test_a_sessions_own_context_read_from_its_end(monkeypatch):
+    windows = {cf.MODEL: 1_000_000}
+    path = cf.folder(CWD, S).with_name(f"{S}.jsonl")
+    s = _script().user("x" * 500).says("One.", used=cf.usage(read=100_000)).says("Two.", used=cf.usage(read=300_000))
+    s.says("A subagent's, in an old file.", used=cf.usage(read=7), isSidechain=True).user("y" * 5000)
+    cf.write(path, s.records, tail='{"type":"assistant","message":{"usage":')
+    assert subagents.session_context(path, windows) == {"context": 300_004, "window": 1_000_000}
+    monkeypatch.setattr(subagents, "TAIL", 64)  # further from the end than what is read first
+    subagents._last_request.cache_clear()
+    assert subagents.session_context(path, windows) == {"context": 300_004, "window": 1_000_000}
+    assert subagents.session_context(path, {}) == {"context": 300_004, "window": None}
+    unknown = {"context": None, "window": None}
+    cf.write(path, _script().user("Nothing answered yet.").records)
+    assert subagents.session_context(path, windows) == unknown
+    path.unlink()
+    assert subagents.session_context(path, windows) == subagents.session_context(None, windows) == unknown
+
+
 def test_what_was_said_before_it_started_is_no_part_of_its_time():
     s = _script()
     began = s.at
@@ -62,6 +118,7 @@ def test_a_fork_starts_after_its_callers_conversation():
     cf.subagent(CWD, S, "a1", s, meta={"isFork": True})
     agent = _agent()
     assert agent.read.totals[cf.MODEL]["output"] == 7 and agent.read.edited == frozenset()
+    assert subagents.payload(agent, "finished", {}, {})["tokens"] == {"input": 1, "cache_read": 2, "cache_write": 3, "output": 7, "total": 13}
     assert [e["kind"] for e in conversation(agent)["entries"]] == ["tool_result", "text"]
 
 
@@ -99,25 +156,26 @@ def test_the_sessions_running_now():
 def test_missing_and_half_written_files_are_unknown_never_zero():
     path = cf.subagent(CWD, S, "a1", _script(1).user("Go.").says(call=("c", "Bash", {}), output=4), meta=None,
                        tail='{"type":"assistant","message":{"id":"half')
-    row = subagents.payload(_agent(), state_of(_agent(), True), {})
+    row = subagents.payload(_agent(), state_of(_agent(), True), {}, {})
     assert (row["state"], row["description"], row["type"], row["cost_usd"]) == ("working", "", "", None)
     (path.parent / "agent-a2.meta.json").write_text('{"description": "Only a meta file", "finished": true}')
     (path.parent / "agent-a3.meta.json").write_text('{"descri')
     (path.parent / "agent-a3.jsonl").write_text('[1]\nnot json\n{"type":"assistant","message":"odd"}\n{"type":"user","message":{}}\n')
-    gone = subagents.payload(_agent("a2"), state_of(_agent("a2"), None), {cf.MODEL: cf.PRICES})
+    gone = subagents.payload(_agent("a2"), state_of(_agent("a2"), None), {cf.MODEL: cf.PRICES}, {})
     assert (gone["description"], gone["state"], gone["started"], gone["cost_usd"], gone["model"], gone["transcript"]) == (
         "Only a meta file", "finished", None, None, "", False)
-    odd = subagents.payload(_agent("a3"), state_of(_agent("a3"), None), {})
+    assert (gone["context"], gone["window"], gone["tokens"]) == (None, None, None)
+    odd = subagents.payload(_agent("a3"), state_of(_agent("a3"), None), {}, {})
     assert (odd["description"], odd["cost_usd"], odd["started"]) == ("", None, None)
 
 
 def test_what_it_is_doing_now():
     s = _script(1).user("Go.").says(call=("c1", "Edit", {"file_path": "/work/wt/src/JobPage.tsx", "old_string": "a"}))
     cf.subagent(CWD, S, "a1", s, meta={}, finished=False)
-    assert subagents.payload(_agent(), "working", {})["doing"] == {"tool": "Edit", "what": "JobPage.tsx"}
+    assert subagents.payload(_agent(), "working", {}, {})["doing"] == {"tool": "Edit", "what": "JobPage.tsx"}
     cf.subagent(CWD, S, "a1", s.says(call=("c2", "Bash", {"command": "yarn  test", "description": "Run the tests"})), meta={}, finished=False)
-    assert subagents.payload(_agent(), "working", {})["doing"] == {"tool": "Bash", "what": "Run the tests"}
-    assert subagents.payload(_agent(), "finished", {})["doing"] is None
+    assert subagents.payload(_agent(), "working", {}, {})["doing"] == {"tool": "Bash", "what": "Run the tests"}
+    assert subagents.payload(_agent(), "finished", {}, {})["doing"] is None
 
 
 def test_its_conversation_goes_on_from_where_it_was_read():

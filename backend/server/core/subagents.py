@@ -15,6 +15,7 @@ it holds nothing of a subagent's own subagents, and no effort. The transcripts a
 | ``started``, ``last`` | its first and last message. Never an ``attachment``'s time: what the user had said before it was started is copied in with the old times |
 | ``idle_s`` | the time between an end and the message that woke it (SendMessage): how long it took is ``last - started - idle_s`` |
 | ``totals`` | each model's tokens, once per message id (one id spans several lines, the last the fullest) |
+| ``context`` | how full its conversation is, now or at its end: its last request's whole prompt (``run_costs.context``), never a sum. Its window is its last model's row on Settings → Prices, as a run's (``run_costs.window_of``) before Claude Code reports one: a transcript never does |
 | ``model``, ``effort`` | its last request's: what it really ran on, whatever was asked for |
 | ``end`` | what its last message says: ``finished`` (its reply, or its ``SubagentHandback``), ``failed`` (an API error Claude Code gave up on), ``stopped`` (its caller, or the person, stopped it); "" while in the middle of something |
 
@@ -205,6 +206,7 @@ class Read:
     model: str = ""
     effort: str = ""
     totals: dict = field(default_factory=dict)
+    context: int | None = None
     tool: str = ""  # its last call: the tool, and what on (its description, or the file's name)
     what: str = ""
     end: str = ""
@@ -291,13 +293,15 @@ def _read(path: str, tool_use_id: str, _size: int, _mtime: int) -> Read:
                         edited.add(path_)
             end, error = ("finished", "") if handed and handed in results else _end_of(record)
     totals: dict[str, dict] = {}
+    context = None
     for one in messages.values():
         if "usage" in one:
+            context = run_costs.context(one["usage"])
             into = totals.setdefault(one["model"], dict.fromkeys(run_costs.FIELDS, 0))
             for k in run_costs.FIELDS:
                 into[k] += one["usage"][k]
-    return Read(at=own_at, started=started, last=last, idle_s=idle, model=model, effort=effort, totals=totals, tool=tool,
-                what=what, end=end, error=error, edited=frozenset(edited))
+    return Read(at=own_at, started=started, last=last, idle_s=idle, model=model, effort=effort, totals=totals,
+                context=context, tool=tool, what=what, end=end, error=error, edited=frozenset(edited))
 
 
 @lru_cache(maxsize=4096)
@@ -447,9 +451,22 @@ def cost_of(agent: Subagent, prices: dict | None = None) -> float | None:
     return run_costs.tokens_cost({"totals": agent.read.totals}, prices)
 
 
-def payload(agent: Subagent, state: str, prices: dict | None = None, *, description: str = "") -> dict:
+def tokens_of(totals: dict) -> dict | None:
+    """Everything used, over all requests and models (``Read.totals``): ``{input, cache_read, cache_write, output,
+    total}``; None when no request was read, never 0."""
+    if not totals:
+        return None
+    of = {k: sum(one[k] for one in totals.values()) for k in run_costs.FIELDS}
+    parts = {"input": of["input"], "cache_read": of["cache_read"],
+             "cache_write": of["cache_write_5m"] + of["cache_write_1h"], "output": of["output"]}
+    return {**parts, "total": sum(parts.values())}
+
+
+def payload(agent: Subagent, state: str, prices: dict | None = None, windows: dict | None = None, *,
+            description: str = "") -> dict:
     """A subagent as its row shows it; what isn't known is null or "". ``ended`` is null while it works, and ``doing``
-    (``{tool, what}``) null once it doesn't."""
+    (``{tool, what}``) null once it doesn't. ``context`` of ``window`` is how full it is, ``tokens`` all it used
+    (``tokens_of``)."""
     read = agent.read
     working = state == "working"
     return {
@@ -457,6 +474,7 @@ def payload(agent: Subagent, state: str, prices: dict | None = None, *, descript
         "description": agent.text("description") or description, "type": agent.text("agentType"),
         "model": read.model, "effort": read.effort, "started": read.started,
         "ended": None if working else read.last, "idle_s": round(read.idle_s),
+        "context": read.context, "window": run_costs.model_window(read.model, windows), "tokens": tokens_of(read.totals),
         "cost_usd": cost_of(agent, prices), "state": state, "error": read.error,
         "doing": {"tool": read.tool, "what": read.what} if working and read.tool else None,
         "transcript": agent.path is not None,
@@ -502,6 +520,52 @@ def conversation(agent: Subagent, after: int = 0) -> dict:
         if isinstance(record, dict):
             entries.extend(_entries(record))
     return {"entries": entries, "offset": start + end}
+
+
+# --- its caller's own ---------------------------------------------------------------------------------------------------
+
+TAIL = 1024 * 1024  # how much of a session's transcript is read first, from its end
+
+
+@lru_cache(maxsize=256)
+def _last_request(path: str, size: int, _mtime: int) -> tuple[str, int] | None:
+    """A session's last request in its transcript: its model and its context. Read from the end, since a lead's runs to
+    tens of megabytes; None when it made none."""
+    tail = TAIL
+    with open(path, "rb") as f:
+        while True:
+            f.seek(max(0, size - tail))
+            lines = f.read(min(tail, size)).split(b"\n")
+            for raw in reversed(lines if tail >= size else lines[1:]):  # the first may be a line's end
+                if b'"assistant"' not in raw or b'"usage"' not in raw:
+                    continue
+                try:
+                    record = json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if not isinstance(record, dict) or record.get("type") != "assistant" or record.get("isSidechain"):
+                    continue
+                message = record.get("message") if isinstance(record.get("message"), dict) else {}
+                if isinstance(message.get("usage"), dict) and message.get("model") not in (None, "", "<synthetic>"):
+                    return str(message["model"]), run_costs.context(run_costs._usage(message["usage"]))
+            if tail >= size:
+                return None
+            tail *= 4
+
+
+def session_context(transcript: Path | None, windows: dict | None = None) -> dict:
+    """How full a session's own conversation is, now or at its end: ``{context, window}``, null when not known (its
+    ``transcript`` is gone, or its model's window isn't on Settings → Prices)."""
+    found = None
+    if transcript is not None:
+        try:
+            stat = os.stat(transcript)
+            found = _last_request(str(transcript), stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            pass
+    if found is None:
+        return {"context": None, "window": None}
+    return {"context": found[1], "window": run_costs.model_window(found[0], windows)}
 
 
 # --- the message that started it ---------------------------------------------------------------------------------------

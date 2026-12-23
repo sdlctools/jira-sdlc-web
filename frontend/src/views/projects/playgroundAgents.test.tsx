@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 
 import { ApiError } from "../../api/client";
-import type { PlaygroundAgents as Agents, SubagentConversation, TranscriptEntry } from "../../api/types";
+import type { PlaygroundAgents as Agents, Subagent, SubagentCaller, SubagentConversation, TranscriptEntry } from "../../api/types";
 import i18n from "../../i18n";
 import AppThemeWithLang from "../../theme/AppThemeWithLang";
 import { expectNoAxeViolations } from "../../test/axe";
@@ -30,6 +30,7 @@ vi.mock("../../api/profiles", async (importOriginal) => ({
 }));
 import * as workspace from "../../api/workspace";
 import PlaygroundTalk from "./PlaygroundTalk";
+import { BLOCKS_STORAGE_KEY } from "./subagentBlocks";
 import { usePlaygroundAgents } from "./usePlaygroundAgents";
 
 const WORKING = { state: "working", ended: null, doing: { tool: "Edit", what: "JobPage.tsx" } } as const;
@@ -54,6 +55,9 @@ const draw = (props: Parameters<typeof Page>[0] = {}, at = "/p") => {
   return { router, ...render(<AppThemeWithLang><RouterProvider router={router} /></AppThemeWithLang>) };
 };
 const list = () => screen.findByTestId("talk-agents");
+const toggle = (name: string) => screen.findByRole("button", { name: `${name}: its subagents` });
+/** Which callers' blocks are open, by name. */
+const openOnes = () => screen.getAllByRole("button", { name: /: its subagents$/ }).filter((b) => b.getAttribute("aria-expanded") === "true").map((b) => b.getAttribute("aria-label")!.split(":")[0]);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -92,18 +96,20 @@ describe("the two tabs", () => {
 
 describe("the subagents", () => {
   it("are grouped by who started them and by message, a lead's added to the total, a chat's a part of its cost", async () => {
+    const user = userEvent.setup();
     const { container } = draw({}, "/p?view=subagents");
+    await user.click(await toggle("Chat 1"));
     const lead = within(await screen.findByRole("region", { name: "lead-56" }));
     expect(lead.getByText("lead session")).toBeInTheDocument();
-    expect(lead.getByTestId("talk-agents-lead-conv-1-cost")).toHaveTextContent("3 subagents · $5.70 added to the total");
-    expect(lead.getAllByRole("list").map((l) => within(l).getAllByRole("button").length)).toEqual([2, 1]);
+    expect(lead.getByTestId("talk-agents-lead-conv-1-cost")).toHaveTextContent("3 subagents: 3.6M tokens · $5.70 added to the total");
+    expect(lead.getAllByRole("list").map((l) => within(l).getAllByRole("listitem").length)).toEqual([2, 1]);
     expect(lead.getByText("draw the Jobs v2 pages")).toBeInTheDocument();
     const chat = within(screen.getByRole("region", { name: "Chat 1" }));
-    expect(chat.getByTestId("talk-agents-chat-60-cost")).toHaveTextContent("2 subagents · $2.30 of the chat's $7.60");
+    expect(chat.getByTestId("talk-agents-chat-60-cost")).toHaveTextContent("2 subagents: 2.4M tokens · $2.30 of the chat's $7.60");
     // A row: its words, model, time, cost, state, and what it is doing, or why it failed.
     const working = screen.getByTestId("talk-agents-row-a1");
     expect(working).toHaveTextContent(/Sketch the job page.*Edit · JobPage\.tsx.*Opus 5\.6, high.*\$2\.10.*Working/);
-    expect(screen.getByTestId("talk-agents-row-a3")).toHaveTextContent(/Opus 5\.6, high4m 2s\$1\.90Finished/);
+    expect(screen.getByTestId("talk-agents-row-a3")).toHaveTextContent(/Opus 5\.6, high4m 2s\$1\.90FinishedContext64\.5K of 1M1\.2M tokens/);
     expect(screen.getByTestId("talk-agents-row-c2")).toHaveTextContent(/API Error: overloadedHaiku 5\.5.*Failed/);
     expect(screen.getByTestId("talk-agents-holding")).toHaveTextContent("1 subagent is working in this playground. A chat message, Convert or Discard waits until the work ends.");
     await expectNoAxeViolations(container);
@@ -112,13 +118,13 @@ describe("the subagents", () => {
   it("show what isn't known as a dash, never $0, and what one started under it", async () => {
     agents = playgroundAgents([leadCaller([batch("m1", [
       subagent("a1", { description: "The parent" }),
-      subagent("a2", { parent: "a1", description: "", model: "", effort: "", cost_usd: null, started: null, ended: null, state: "lost" }),
+      subagent("a2", { parent: "a1", description: "", model: "", effort: "", cost_usd: null, started: null, ended: null, context: null, window: null, tokens: null, state: "lost" }),
     ])])]);
     draw({}, "/p?view=subagents");
     const row = await screen.findByTestId("talk-agents-row-a2");
-    expect(row).toHaveTextContent(/Subagent a2.*started by The parent.*———.*Cut off/);
-    expect(within(row).getByRole("img", { name: "cost not known" })).toBeInTheDocument();
-    expect(screen.getByTestId("talk-agents-lead-conv-1-cost")).toHaveTextContent("at least $1.90 added");
+    expect(row).toHaveTextContent(/Subagent a2.*started by The parent.*———.*Cut offContext ——/);
+    for (const name of ["cost not known", "context not known", "tokens not known"]) expect(within(row).getByRole("img", { name })).toBeInTheDocument();
+    expect(screen.getByTestId("talk-agents-lead-conv-1-cost")).toHaveTextContent("at least 1.2M tokens · at least $1.90 added");
   });
 
   it("take the time one slept out of its time", async () => {
@@ -136,6 +142,157 @@ describe("the subagents", () => {
     draw({}, "/p?view=subagents");
     expect(await screen.findByTestId("talk-agents-error")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Subagents" })).toBeInTheDocument();  // no count it doesn't know
+  });
+});
+
+describe("a caller's block", () => {
+  const three = (over: { newest?: Partial<SubagentCaller>; old?: Partial<Subagent> } = {}) => playgroundAgents([
+    leadCaller([batch("m3", [subagent("a1")])], over.newest),
+    chatCaller([batch("60", [subagent("c1", { session: "5e1d", ...WORKING })], { run: 60 })]),
+    leadCaller([batch("m1", [subagent("o1", { session: "conv-old", ...over.old })])], { id: "conv-old", label: "lead-55" }),
+  ]);
+  const poll = () => act(() => vi.advanceTimersByTimeAsync(3100));
+
+  it("is open at first when it is the newest or one works in it, and opens and closes by mouse and keyboard", async () => {
+    agents = three();
+    const user = userEvent.setup();
+    const { container } = draw({}, "/p?view=subagents");
+    await toggle("lead-55");
+    expect(openOnes()).toEqual(["lead-56", "Chat 1"]);
+    expect(screen.queryByTestId("talk-agents-row-o1")).toBeNull();
+    await user.click(screen.getByTestId("talk-agents-lead-conv-old-header"));  // anywhere on the header
+    expect(screen.getByTestId("talk-agents-row-o1")).toBeInTheDocument();
+    const chat = await toggle("Chat 1");
+    expect(document.getElementById(chat.getAttribute("aria-controls")!)).toContainElement(screen.getByTestId("talk-agents-row-c1"));
+    chat.focus();
+    await user.keyboard("{Enter}");
+    expect(chat).toHaveAttribute("aria-expanded", "false");
+    // Closed, its header says all it did, and that one works in it.
+    const closed = screen.getByRole("region", { name: "Chat 1" });
+    expect(closed).toHaveTextContent(/Chat 1this playground1 working1 subagent: 1\.2M tokens · \$1\.90 of the chat's \$7\.60The chat's context395\.6K of 1M/);
+    expect(within(closed).queryByRole("list")).toBeNull();
+    expect(within(screen.getByRole("region", { name: "lead-55" })).queryByText(/working/)).toBeNull();
+    await expectNoAxeViolations(container);
+    await user.keyboard(" ");
+    expect(chat).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("stays as the reader left it in this browser, on this playground alone", async () => {
+    agents = three();
+    const user = userEvent.setup();
+    const { unmount } = draw({}, "/p?view=subagents");
+    await user.click(await toggle("lead-56"));
+    await user.click(await toggle("lead-55"));
+    unmount();
+    draw({}, "/p?view=subagents");
+    await toggle("lead-56");
+    expect(openOnes()).toEqual(["Chat 1", "lead-55"]);
+    expect(JSON.parse(localStorage.getItem(BLOCKS_STORAGE_KEY)!)).toEqual({ "5/lead-conv-1": false, "5/lead-conv-old": true });
+  });
+
+  it("opens as at first where what was kept can't be read", async () => {
+    localStorage.setItem(BLOCKS_STORAGE_KEY, "[not json");
+    agents = three();
+    draw({}, "/p?view=subagents");
+    await toggle("lead-55");
+    expect(openOnes()).toEqual(["lead-56", "Chat 1"]);
+  });
+
+  it("is never moved by an update of the page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      agents = three();
+      draw({}, "/p?view=subagents");
+      await user.click(await toggle("lead-56"));
+      // One starts in a block that was closed, in the one the reader closed too; the chat's ends; a new caller comes first.
+      agents = three({ old: WORKING });
+      agents.callers[0].batches[0].agents[0] = subagent("a1", WORKING);
+      agents.callers[1].batches[0].agents[0] = subagent("c1", { session: "5e1d" });
+      agents.callers.unshift(leadCaller([batch("m9", [subagent("n1", { session: "conv-new" })])], { id: "conv-new", label: "lead-57" }));
+      await poll();
+      await toggle("lead-57");
+      expect(openOnes()).toEqual(["lead-57", "Chat 1"]);
+      expect(screen.getByTestId("talk-agents-lead-conv-old-working")).toHaveTextContent("1 working");
+      expect(screen.getByTestId("talk-agents-lead-conv-1-working")).toHaveTextContent("1 working");
+      agents = { ...agents, callers: [...agents.callers].reverse() };  // another becomes the newest
+      await poll();
+      expect(openOnes()).toEqual(["Chat 1", "lead-57"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens for what the reader came for: a message's batch, a row they come back to", async () => {
+    agents = three();
+    agents.callers[1].batches[0].agents[0] = subagent("c1", { session: "5e1d" });
+    localStorage.setItem(BLOCKS_STORAGE_KEY, JSON.stringify({ "5/chat-60": false }));
+    const user = userEvent.setup();
+    const { unmount } = draw();
+    await user.click(await screen.findByRole("button", { name: "1 subagent worked on this" }));
+    expect(await screen.findByTestId("talk-agents-batch-60")).toHaveFocus();
+    unmount();
+    vi.mocked(workspace.getPlaygroundAgent).mockResolvedValue({ agent: agents.callers[2].batches[0].agents[0], entries: [], offset: 0 });
+    draw({}, "/p?view=subagents&agent=conv-old/o1");
+    await user.click(await screen.findByRole("button", { name: "All subagents" }));
+    expect(await screen.findByRole("button", { name: "Do o1" })).toHaveFocus();
+  });
+});
+
+describe("contexts and tokens", () => {
+  it("are a row's own, now or at its end, out of the window when it is known", async () => {
+    agents = playgroundAgents([leadCaller([batch("m1", [
+      subagent("a1", { context: 742_000, ...WORKING }),
+      subagent("a2", { context: 900_001 }),
+      subagent("a3", { context: 30_912, window: null }),
+    ])])]);
+    draw({}, "/p?view=subagents");
+    const context = (id: string) => within(screen.getByTestId(`talk-agents-row-${id}`)).queryByRole("meter", { name: "Context" });
+    await screen.findByTestId("talk-agents-row-a1");
+    expect(context("a1")).toHaveTextContent("742K of 1M");
+    expect(context("a1")).toHaveAttribute("aria-valuetext", "Its conversation takes 742,000 of the 1,000,000 tokens its model can hold.");
+    expect(context("a1")).toHaveAttribute("data-tone", "warning");
+    expect(context("a2")).toHaveAttribute("aria-valuetext", "At its end, its conversation took 900,001 of the 1,000,000 tokens its model can hold.");
+    expect(context("a2")).toHaveAttribute("data-tone", "error");
+    expect(context("a3")).toBeNull();  // no window: no bar, no share made up
+    expect(screen.getByTestId("talk-agents-row-a3-context")).toHaveTextContent(/^Context30\.9K$/);
+    // The caller's is its own, and says so.
+    expect(screen.getByRole("meter", { name: "The lead's context" })).toHaveTextContent("395.6K of 1M");
+  });
+
+  it("say a caller's isn't known when its transcript is gone, and still what its subagents used", async () => {
+    agents = playgroundAgents([leadCaller([batch("m1", [subagent("a1")])], { context: null, window: null })]);
+    draw({}, "/p?view=subagents");
+    const context = await screen.findByTestId("talk-agents-lead-conv-1-context");
+    expect(context).toHaveTextContent("The lead's context —");
+    expect(within(context).getByRole("img", { name: "context not known" })).toBeInTheDocument();
+    expect(screen.getByTestId("talk-agents-lead-conv-1-cost")).toHaveTextContent("1 subagent: 1.2M tokens");
+  });
+
+  it("show the tokens' four parts on hover and on focus, and a press on them opens nothing", async () => {
+    const user = userEvent.setup();
+    const { router } = draw({}, "/p?view=subagents");
+    const of = within(await screen.findByTestId("talk-agents-row-a3")).getByRole("button", { name: "1.2M tokens" });
+    await user.hover(of);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("All the tokens it usedInput20Read from the cache1,100,000Written to the cache80,000Output19,980");
+    expect(of).toHaveAccessibleDescription(/Read from the cache/);
+    await user.click(of);
+    expect(router.state.location.search).toBe("?view=subagents");
+    await user.unhover(of);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    // jsdom loses track of `:focus-visible` from one test to the next: here, what has the focus shows it.
+    const matches = Element.prototype.matches;
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, of: string) {
+      return of === ":focus-visible" ? document.activeElement === this : matches.call(this, of);
+    });
+    const all = screen.getByTestId("talk-agents-lead-conv-1-cost-tokens");
+    (await toggle("lead-56")).focus();
+    await user.tab();
+    expect(all).toHaveFocus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("All the tokens its subagents usedInput60Read from the cache3,300,000");
+    await user.click(all);
+    expect(openOnes()).toEqual(["lead-56"]);  // its own press, not its header's
   });
 });
 
@@ -184,6 +341,8 @@ describe("one, opened", () => {
       await user.click(await screen.findByTestId("talk-agents-row-a1"));
       expect(router.state.location.search).toBe("?view=subagents&agent=conv-1%2Fa1");
       expect(await screen.findByTestId("talk-agents-one-asked")).toHaveTextContent("Draw the page of one job.");
+      expect(screen.getByTestId("talk-agents-one-context")).toHaveTextContent("64.5K of 1M");
+      expect(screen.getByTestId("talk-agents-one-tokens")).toHaveTextContent("1.2M tokens");
       const said = screen.getByRole("list", { name: "The subagent's conversation" });
       expect(said).toHaveTextContent("I'll start with the card.");
       expect(said).not.toHaveTextContent("Draw the page");
@@ -194,7 +353,7 @@ describe("one, opened", () => {
       await act(() => vi.advanceTimersByTimeAsync(9000));
       expect(workspace.getPlaygroundAgent).toHaveBeenCalledTimes(2);  // it ended: nothing more to ask
       await user.click(screen.getByRole("button", { name: "All subagents" }));
-      expect(await screen.findByTestId("talk-agents-row-a1")).toHaveFocus();
+      expect(await screen.findByRole("button", { name: "Sketch the job page" })).toHaveFocus();
     } finally {
       vi.useRealTimers();
     }
