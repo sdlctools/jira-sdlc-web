@@ -42,7 +42,13 @@
 #                                      running. It names what runs and exits 3; what runs unreadable
 #                                      (Postgres down) exits 4. Nothing is stopped then; --force goes
 #                                      ahead anyway
-#   ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]
+#   ./stack logs <api|api-lan|dagster|frontend|postgres|autostart> [--instance N]
+#   ./stack autostart <on|off|status>  the main checkout starts with the PC (off by default; stack.d/station.sh): a
+#                                      systemd user unit that runs ./stack update, then ./stack start, whatever the
+#                                      update said unless the database no longer fits the code. In the workspace,
+#                                      the root's update and start. on: exit 1 when it would only start at a login
+#                                      (it says what to run with sudo); 2 without systemd's user units. status: its
+#                                      first line is autostart: on or off (exit 0, 1), then the last start and update
 #
 # The main checkout's verbs (stack contract 4, JSW-133; stack.d/main.sh, the stack plugin's, copied unchanged): its
 # progress on stderr, its JSON line last on stdout. In the jira-sdlc workspace the root ./stack has its own, which
@@ -51,7 +57,9 @@
 #                                      folder, its N the lowest free of PLAYGROUND_RANGE, bootstrapped (not started)
 #   ./stack discard <name> [--confirm]  remove it; refused (exit 3) while it holds unpushed work, unless --confirm
 #   ./stack update                     ff-only pull, install, migrate, restart what changed; refused (exit 3; 4 can't
-#                                      tell), nothing pulled, while Dagster runs what a restart would kill
+#                                      tell), nothing pulled, while Dagster runs what a restart would kill. How it
+#                                      ended is kept (logs/stack/last-update). A migrate of the main database, here
+#                                      and in start, is backed up first (data/backups, the last few kept)
 #
 # A station's LAN bind (JSW-45, the main checkout only, off by default): JSW_LAN_BIND=<one of this
 # machine's addresses> in backend/.env.local makes the API also listen there, as a second runserver
@@ -96,6 +104,8 @@ ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 HERE=$ROOT   # stack.d/main.sh's name for it
 # shellcheck source=stack.d/lib.sh
 . "$ROOT/stack.d/lib.sh"
+# shellcheck source=stack.d/station.sh
+. "$ROOT/stack.d/station.sh"
 read_conf "$ROOT/stack.d/resources.conf"
 STATE_DIR="$HOME/.local/state/$NAME_PREFIX"
 
@@ -109,7 +119,7 @@ PYTHON_VERSION=3.14
 HEALTH_PATH=/status/health/
 
 usage() {
-  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres>> [--instance N|auto [--kind issue|job]]"
+  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres|autostart>|autostart <on|off|status>> [--instance N|auto [--kind issue|job]]"
 }
 
 svc_port() { case $1 in api | api-lan) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
@@ -127,6 +137,9 @@ use_main() {
   RUN="$ROOT/logs/stack" LOGS="$ROOT/logs/stack"
   ENV_FILE="$BACKEND/.env.local"
   LAN=$(env_get JSW_LAN_BIND)   # the station's LAN bind (JSW-45): empty = off
+  # Started with the PC before its network is up: this start leaves the listener out (autostart starts it later).
+  [ -z "${JSW_LAN_LATER:-}" ] || LAN=""
+  unset JSW_LAN_LATER
   DAGSTER_HOME_DIR="$ROOT/pipeline/.dagster_home"
   PY="$ROOT/venv/bin/python"   # absolute: Python 3.14 warns about relative venv paths
   DAGSTER_BIN="$ROOT/venv/bin/dagster"
@@ -704,7 +717,7 @@ start() {
   step "Start Postgres" start_postgres
   step "Create the Dagster database" make_dagster_db
   [ "$MODE" = main ] || step "Copy the main database" copy_main_db
-  step "Migrate the database" migrate
+  if [ "$MODE" = main ]; then step "Migrate the database" migrate_main; else step "Migrate the database" migrate; fi
   [ -z "$LAN" ] || step "Check the LAN bind" check_lan_bind
   [ "$MODE" = main ] || step "Fail the copied live work" fail_copied_live
   [ "$MODE" = main ] || step "Create the UI-check staff user" ui_check_user
@@ -736,6 +749,7 @@ teardown() {
   if [ -d "$RUN" ]; then
     for f in "$RUN"/*.pid; do
       [ -e "$f" ] || continue
+      from_this_boot "$f" || continue
       p=$(cat "$f")
       if [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then
         log "refused: $(basename "$f" .pid) still runs (pid $p): ./stack stop --instance $N first"
@@ -769,9 +783,9 @@ restart() {
 
 logs() {
   case ${1:-} in
-    api | api-lan | dagster | frontend) tail -f "$LOGS/$1.log" ;;
+    api | api-lan | dagster | frontend | autostart) tail -f "$LOGS/$1.log" ;;
     postgres) compose logs -f ;;
-    *) log "usage: ./stack logs <api|api-lan|dagster|frontend|postgres> [--instance N]"; return 2 ;;
+    *) log "usage: ./stack logs <api|api-lan|dagster|frontend|postgres|autostart> [--instance N]"; return 2 ;;
   esac
 }
 
@@ -837,6 +851,8 @@ status() {
     fi
   fi
   if [ "$MODE" = main ]; then
+    echo "$(b "Starts with the PC") (./stack autostart)"
+    autostart_lines
     echo "$(b Code)"
     local branch head dirty
     branch=$(git -C "$ROOT" branch --show-current 2>/dev/null || echo "?")
@@ -894,7 +910,7 @@ update_install() {
 update_migrate() {
   [ -x "$PY" ] || { log "  no venv: migrate skipped"; return 0; }
   compose ps --status running -q postgres 2>/dev/null | grep -q . || { log "  Postgres not up: migrate skipped (./stack start migrates)"; return 0; }
-  migrate
+  migrate_main
 }
 update_running() { alive "$1"; }
 update_busy() {
@@ -925,14 +941,17 @@ main() {
     esac
   done
   case $verb in
-    status | start | stop | teardown | bootstrap | restart | logs) ;;
+    status | start | stop | teardown | bootstrap | restart | logs | autostart) ;;
     clone | discard | update)
       INSTANCE=$instance   # stack.d/main.sh refuses these with --instance
       check_ranges         # a bad resources.conf is refused before anything is touched (stack contract 4)
       use_main
       # shellcheck source=stack.d/main.sh
       . "$ROOT/stack.d/main.sh"
-      main_verb "$verb" "${args[@]}"
+      if [ "$verb" != update ]; then main_verb "$verb" "${args[@]}"; exit $?; fi
+      main_only update   # refused before anything is recorded
+      set +e
+      recorded_update "$RUN/last-update" main_verb update "${args[@]}"
       exit $? ;;
     *) usage; exit 2 ;;
   esac
@@ -975,6 +994,7 @@ main() {
     bootstrap) bootstrap ;;
     restart) restart "${args[0]:-}" "$force" ;;
     logs) logs "${args[0]:-}" ;;
+    autostart) autostart "${args[0]:-}" ;;
   esac
 }
 
