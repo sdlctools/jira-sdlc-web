@@ -21,7 +21,10 @@ import type {
   MergeScreen,
   Overview,
   Page,
+  PlaygroundAgents,
   PlaygroundChat,
+  Subagent,
+  SubagentConversation,
   ChatTurn,
   Project,
   WorkspaceResources,
@@ -54,11 +57,11 @@ export const getInstance = (slug: string, instanceId: number) =>
 
 /** Start, stop, tear down or wipe an instance (staff, slice 5b): the queued op, or a 409 saying why not now. A
  * playground's wipe (its Discard, JSW-122) is refused unless `confirm` is true. */
-export const requestInstanceOp = (slug: string, instanceId: number, action: InstanceAction, confirm?: boolean) =>
+export const requestInstanceOp = (slug: string, instanceId: number, action: InstanceAction, confirm?: boolean, anyway?: boolean) =>
   apiRequest<InstanceOp>(`/projects/${encodeURIComponent(slug)}/instances/${instanceId}/ops/`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(confirm === undefined ? { action } : { action, confirm }),
+    body: JSON.stringify({ action, ...(confirm === undefined ? {} : { confirm }), ...(anyway ? { anyway } : {}) }),
   });
 
 /** New playground (staff, JSW-122): its row, its make queued (`repos.sh playground <name>`, then `./stack start`); a
@@ -79,9 +82,24 @@ export const getInstanceChanges = (slug: string, instanceId: number) =>
 export const getPlaygroundChat = (instanceId: number, chat: number | "latest") =>
   apiRequest<PlaygroundChat>(`/playgrounds/${instanceId}/chat/?chat=${chat}`);
 
+/** A playground's subagents: its chats' and the leads' linked ones, by who started them and by message. */
+export const getPlaygroundAgents = (instanceId: number) => apiRequest<PlaygroundAgents>(`/playgrounds/${instanceId}/agents/`);
+
+/** One of them, with its conversation from byte `after` on. */
+export const getPlaygroundAgent = (instanceId: number, agent: string, session: string, after = 0) =>
+  apiRequest<SubagentConversation>(`/playgrounds/${instanceId}/agents/${encodeURIComponent(agent)}/?session=${encodeURIComponent(session)}&after=${after}`);
+
+/** Link a lead's subagent to the playground (the run scope); a 409 says why not. */
+export const linkPlaygroundAgent = (instanceId: number, agent: string, session: string) =>
+  apiRequest<{ linked: boolean; playground: number; agent: Subagent }>(`/playgrounds/${instanceId}/agents/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agent, session }),
+  });
+
 /** Where a message goes, and with what: on with `chat`, or in a new one (`fresh`); on the worker profile `profile` from
- * here on (absent: the chat's own, or the default); with `images`. */
-export type SayOptions = { chat?: number; fresh?: boolean; profile?: number; images?: readonly File[] };
+ * here on (absent: the chat's own, or the default); with `images`; `anyway`: beside a linked subagent at work. */
+export type SayOptions = { chat?: number; fresh?: boolean; profile?: number; images?: readonly File[]; anyway?: boolean };
 
 /** Send a playground's chat a message (the run scope, JSW-124): the next turn, queued in its worktree; a 409 says why
  * not now (a turn under way, a converted or discarded playground). Pictures (backlog 917) go in the same request, as a

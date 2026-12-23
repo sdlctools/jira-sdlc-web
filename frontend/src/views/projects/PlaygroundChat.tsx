@@ -7,6 +7,7 @@ import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
+import AccountTreeRoundedIcon from "@mui/icons-material/AccountTreeRounded";
 import AddPhotoAlternateRoundedIcon from "@mui/icons-material/AddPhotoAlternateRounded";
 import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
 import PersonRoundedIcon from "@mui/icons-material/PersonRounded";
@@ -42,6 +43,9 @@ import { useOpenChat, type OpenChat } from "./useOpenChat";
 import type { PageTools } from "./usePageTools";
 import { shortSession, TURN_CLAMP, unsent } from "./playgroundChatState";
 
+/** The subagents a turn's message led to (`PlaygroundAgents`): how many, and the way to them. */
+export type TurnAgents = { of: (turn: number) => { count: number; working: number } | null; open: (turn: number) => void };
+
 type Props = {
   slug: string;
   instanceId: number;
@@ -51,6 +55,8 @@ type Props = {
   readOnly?: boolean;
   /** A turn ended, in whichever chat: what the worktree holds may have changed (its commits). */
   onTurnEnded?: () => void;
+  /** The subagents beside it, where the screen shows them. */
+  agents?: TurnAgents;
   headingLevel?: "h2" | "h3";
   /** In the Chrome extension's side panel (`PlaygroundPanelMain`): no introduction, and it opens at its latest turn. */
   panel?: boolean;
@@ -62,7 +68,8 @@ type Props = {
 /** An event that may change the chats: a turn of one or the run holding its worktree (`held_by`), or a new playground
  * turn or Convert to issue queued in its project (another tab, `jsw playground say`; a convert holds the worktree, so
  * the chat takes no message while it runs). Never a run's activity, which the live turn patches in itself. */
-const aboutChat = (slug: string, runs: ReadonlySet<number>) => (event: AppEvent) =>
+const aboutChat = (slug: string, instanceId: number, runs: ReadonlySet<number>) => (event: AppEvent) =>
+  (event.type === "instance.agent_linked" && event.subject_id === instanceId) ||  // a linked subagent at work holds a message back
   !isActivity(event) && event.subject_type === "Run" &&
   (runs.has(event.subject_id) || (event.project_slug === slug && (event.payload.kind === "playground" || event.payload.kind === "convert")));
 
@@ -78,6 +85,9 @@ const aboutChat = (slug: string, runs: ReadonlySet<number>) => (event: AppEvent)
  * time in the worktree: while another chat works, that is said here, with a way to it. What is being written, its
  * pictures included, stays in the composer whichever chat is open.
  *
+ * While a lead's linked subagent works in the worktree a message waits, as beside a run; the person may send it anyway.
+ * A message that led to subagents says how many, and leads to them (`agents`).
+ *
  * Pictures (backlog 917) are pasted, dropped on the composer or picked, shown there with a Remove each, and sent with the
  * message in one request, so a refusal leaves both in place; a paste with text in it stays a text paste. In the Chrome
  * extension's side panel (`tools`) the page's address, an element picked in it and pictures of it go too, the first two as
@@ -87,7 +97,7 @@ export default function PlaygroundChat(props: Props) {
   return <Chats key={props.instanceId} {...props} />;  // another playground's chats start from nothing of this one's
 }
 
-function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, headingLevel = "h2", panel = false, tools = null, testId }: Props) {
+function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents, headingLevel = "h2", panel = false, tools = null, testId }: Props) {
   const { t, i18n } = useTranslation();
   const { direction } = useTheme();  // the send arrow points the way the text runs
   const { data: shown, error, open, before, turns, load, show, sent } = useOpenChat(instanceId);
@@ -100,7 +110,8 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, heading
   const [dropping, setDropping] = useState(false);
   const live = shown?.live ?? null;
   const runIds = useMemo(() => new Set([...(turns ?? []).map((turn) => turn.id), ...[live, shown?.held_by ?? null].filter((id) => id !== null)]), [turns, live, shown]);
-  useEventRefresh(aboutChat(slug, runIds), () => void load(), { active: live !== null || shown?.held_by != null, fallbackMs: LIVE_POLL_MS });
+  const waits = shown?.can_go_on === true;
+  useEventRefresh(aboutChat(slug, instanceId, runIds), () => void load(), { active: live !== null || shown?.held_by != null || waits, fallbackMs: LIVE_POLL_MS, pollWhileUp: waits });
   const wasLive = useRef(live);
   useEffect(() => {
     if (wasLive.current !== null && wasLive.current !== live) onTurnEnded?.();
@@ -131,6 +142,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, heading
   const picked = picks[open] ?? null;
   const working = shown.chats.find((one) => one.live !== null && one.id !== open);
   const closed = readOnly || shown.playground.kind !== "playground";
+  const nothing = draft.trim() === "" && pictures.length === 0;
   const messageId = `${testId}-message-box`;
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const go = (to: OpenChat) => {
@@ -138,15 +150,16 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, heading
     setRefused(null);
     void show(to);
   };
-  const send = () => {
+  const send = (anyway = false) => {
     const message = draft.trim();
-    if (message === "" && pictures.length === 0) return;
+    if (nothing) return;
     setSending(true);
     setRefused(null);
     sayToPlayground(instanceId, tools === null ? message : withPage(message, tools), {
       ...(open === "new" ? { fresh: true } : { chat: open }),
       ...(picked === null ? {} : { profile: picked.id }),
       images: pictures.map((p) => p.file),
+      ...(anyway ? { anyway } : {}),
     }).then(
       (turn) => {
         setDraft((now) => unsent(now, draft));
@@ -222,9 +235,10 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, heading
                     staff={staff && !closed}
                     when={when}
                     onEnded={() => void load()}
+                    agents={agents}
                     testId={id}
                   />
-                ) : <EarlierTurn slug={slug} turn={turn} when={when} testId={id} />}
+                ) : <EarlierTurn slug={slug} turn={turn} when={when} agents={agents} testId={id} />}
               </Box>
             );
           })}
@@ -235,7 +249,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, heading
         <Paper
           component="form"
           variant="outlined"
-          onSubmit={(e) => { e.preventDefault(); send(); }}
+          onSubmit={(e) => { e.preventDefault(); if (shown.refusal === "") send(); }}
           onPaste={paste}
           onDragOver={dragOver}
           onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
@@ -252,10 +266,24 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, heading
               <Button size="small" onClick={() => go(working.id)} data-testid={`${testId}-open-working`}>{t("playgrounds.chat.openWorking")}</Button>
             </InlineAlert>
           )}
+          {waits && (
+            <InlineAlert
+              severity="warning"
+              dense
+              action={(
+                <Button size="small" color="inherit" disabled={!staff || sending || turns === null || nothing} onClick={() => send(true)} data-testid={`${testId}-send-anyway`}>
+                  {t("playgrounds.agents.wait.send")}
+                </Button>
+              )}
+              testId={`${testId}-waits`}
+            >
+              {t("playgrounds.agents.wait.chat")}
+            </InlineAlert>
+          )}
           {tools !== null && <PageAddress tools={tools} onRemoved={() => document.getElementById(messageId)?.focus()} testId={`${testId}-page-address`} />}
           <TextInputField
             label={t("playgrounds.chat.message")}
-            helperText={shown.refusal !== "" && working === undefined ? shown.refusal : undefined}
+            helperText={shown.refusal !== "" && working === undefined && !waits ? shown.refusal : undefined}
             placeholder={t(open === "new" ? "playgrounds.chat.messageNew" : "playgrounds.chat.messageHelp")}
             value={draft}
             onChange={setDraft}
@@ -310,7 +338,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, heading
               type="submit"
               variant="contained"
               startIcon={<SendRoundedIcon style={direction === "rtl" ? { transform: "scaleX(-1)" } : undefined} />}
-              disabled={!staff || sending || turns === null || (draft.trim() === "" && pictures.length === 0) || shown.refusal !== ""}
+              disabled={!staff || sending || turns === null || nothing || shown.refusal !== ""}
               data-testid={`${testId}-send`}
             >
               {t("playgrounds.chat.send")}
@@ -431,9 +459,23 @@ function WholeTurnToggle({ open, onToggle, testId }: { open: boolean; onToggle: 
   );
 }
 
+/** "2 subagents worked on this": to them, in the tab beside the chats. Nothing for a turn that used none. */
+function TurnSubagents({ turn, agents, testId }: { turn: ChatTurn; agents: TurnAgents | undefined; testId: string }) {
+  const { t } = useTranslation();
+  const found = agents?.of(turn.id) ?? null;
+  if (agents === undefined || found === null) return null;
+  return (
+    <Box>
+      <Button size="small" startIcon={<AccountTreeRoundedIcon />} onClick={() => agents.open(turn.id)} data-testid={`${testId}-agents`} sx={{ marginInlineStart: -0.75 }}>
+        {found.working > 0 ? t("playgrounds.agents.workOnThis", { count: found.count }) : t("playgrounds.agents.workedOnThis", { count: found.count })}
+      </Button>
+    </Box>
+  );
+}
+
 /** An earlier turn: its message and its reply, both clamped, and its whole transcript when asked for (read once, from
  * its stream). */
-function EarlierTurn({ slug, turn, when, testId }: { slug: string; turn: ChatTurn; when: (v: string) => string; testId: string }) {
+function EarlierTurn({ slug, turn, when, agents, testId }: { slug: string; turn: ChatTurn; when: (v: string) => string; agents?: TurnAgents; testId: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [entries, setEntries] = useState<RunEntry[] | null>(null);
@@ -453,6 +495,7 @@ function EarlierTurn({ slug, turn, when, testId }: { slug: string; turn: ChatTur
           : entries === null ? <LoadingLine testId={`${testId}-transcript-loading`}>{t("playgrounds.chat.transcriptLoading")}</LoadingLine>
             : <TranscriptView entries={entries} tail={TURN_CLAMP.steps} label={t("setup.runs.transcript")} emptyText={t("setup.runs.noTranscript")} testId={`${testId}-transcript`} />
       ) : <Reply turn={turn} open={false} testId={testId} />}
+      <TurnSubagents turn={turn} agents={agents} testId={testId} />
       <WholeTurnToggle open={open} onToggle={toggle} testId={testId} />
     </TurnCard>
   );
@@ -460,8 +503,8 @@ function EarlierTurn({ slug, turn, when, testId }: { slug: string; turn: ChatTur
 
 /** The latest turn, open and followed live (`useRun`): its message and reply whole; while it works (or when it ended
  * with no reply) its latest steps as they come, its cards, and Stop. */
-function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, testId }: {
-  slug: string; instanceId: number; turn: ChatTurn; staff: boolean; when: (v: string) => string; onEnded: () => void; testId: string;
+function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, agents, testId }: {
+  slug: string; instanceId: number; turn: ChatTurn; staff: boolean; when: (v: string) => string; onEnded: () => void; agents?: TurnAgents; testId: string;
 }) {
   const { t } = useTranslation();
   const follow = useRun(slug, turn, { start: (note) => sayToPlayground(instanceId, note, { chat: turn.chat }) });
@@ -524,6 +567,7 @@ function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, testId }: {
           <WholeTurnToggle open={whole} onToggle={() => setWhole(!whole)} testId={testId} />
         </>
       ) : transcript}
+      <TurnSubagents turn={current} agents={agents} testId={testId} />
       <ConfirmDialog
         open={stopping}
         onClose={() => setStopping(false)}

@@ -146,9 +146,10 @@ def test_a_chats_at_work_and_one_its_turn_left_behind(playground, staff):  # noq
     assert (rows["old"]["state"], rows["new"]["state"]) == ("lost", "working")
     assert rows["new"]["ended"] is None and rows["new"]["doing"] == {"tool": "Bash", "what": "Run the tests"}
     # A chat's own holds nothing: the turn does.
-    assert (got["working"], got["holding"], got["refusal"]) == (1, [], "")
+    assert (got["working"], got["holding"], got["refusal"], got["live"]) == (1, [], "", turn.pk)
     Run.objects.filter(pk=turn.pk).update(status="done", finished=timezone.now())
-    assert _read(staff, playground)["working"] == 0
+    got = _read(staff, playground)
+    assert (got["working"], got["live"]) == (0, None)
 
 
 # --- linking -----------------------------------------------------------------------------------------------------------
@@ -377,6 +378,6 @@ def test_the_chats_rule():
 def test_the_page_reads_as_json(playground, staff):  # noqa: F811
     """What the page is given: these keys (the frontend's types name them)."""
     got = _read(staff, playground)
-    assert set(got) == {"callers", "unlinked", "agents", "chats", "working", "holding", "refusal", "cost"}
+    assert set(got) == {"callers", "unlinked", "agents", "chats", "live", "working", "holding", "refusal", "cost"}
     json.dumps(got)
     assert playground_agents.refusal(playground) == ""

@@ -24,7 +24,7 @@ the asker may go on (``anyway: true``); and one whose session died is ``lost``, 
 
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/agents/`` | anyone: ``read``. ``callers``, the one with the newest batch first, each ``{kind: "chat" \\| "lead", id, label, number, agents, cost_usd, unknown, chat_cost_usd, batches: [{id, at, text, run, agents: [row]}]}`` (``id``: the chat's, or the lead's session; ``number``: the chat's, by age; ``batches`` newest first; ``run``: the chat's turn); ``unlinked`` (rows, each with its ``lead``: ``{label, session}``), ``agents`` (how many are counted), ``chats``, ``working`` (how many of any caller's), ``holding`` (the linked ones that hold the worktree: ``[{id, description, lead}]``), ``refusal`` (what a message would be told for them), ``cost`` (``{cost_usd, unknown}``) |
+| ``GET playgrounds/<id>/agents/`` | anyone: ``read``. ``callers``, the one with the newest batch first, each ``{kind: "chat" \\| "lead", id, label, number, agents, cost_usd, unknown, chat_cost_usd, batches: [{id, at, text, run, agents: [row]}]}`` (``id``: the chat's, or the lead's session; ``number``: the chat's, by age; ``batches`` newest first; ``run``: the chat's turn); ``unlinked`` (rows, each with its ``lead``: ``{label, session}``), ``agents`` (how many are counted), ``chats``, ``live`` (the chats' turn under way, else null: it may start more), ``working`` (how many of any caller's), ``holding`` (the linked ones that hold the worktree: ``[{id, description, lead}]``), ``refusal`` (what a message would be told for them), ``cost`` (``{cost_usd, unknown}``) |
 | ``POST playgrounds/<id>/agents/`` ``{agent, session?}`` | the ``run`` scope (a session with a lane is refused): link a lead's subagent: 201 with ``{linked: true, playground, agent: row}``, 200 with ``linked: false`` when it already was, 409 with the reason. ``session``: the lead conversation that started it; a lead leaves it out for its own |
 | ``GET playgrounds/<id>/agents/<agent>/`` ``?session=&after=`` | anyone: its row, and its conversation from byte ``after`` on (``{agent, entries, offset}``); 404 for one this playground doesn't show |
 
@@ -227,6 +227,7 @@ def read(instance: Instance) -> dict:
         "unlinked": [{**subagents.payload(agent, state, prices), "lead": {"label": label, "session": agent.session}}
                      for agent, state, label in offered],
         "agents": sum(c["agents"] for c in callers), "chats": len(chats),
+        "live": next((run.pk for rows in chats.values() for run in rows if run.status in ("queued", "running")), None),
         "working": sum(row["state"] == "working" for c in callers for b in c["batches"] for row in b["agents"]),
         "holding": holding, "refusal": _refusal(holding),
         "cost": _sum([*chat_costs, *lead_costs]),
