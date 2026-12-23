@@ -164,3 +164,16 @@ def test_kept_copies_answer_once_claude_deleted_its_own():
     agent = _agent()
     assert agent.read.totals[cf.MODEL]["output"] == 6 and agent.text("description") == "Do a1"
     assert json.loads((subagents.kept_folder(PROJECT, S) / "agent-a1.meta.json").read_text())["extra"] == 1
+
+
+@pytest.mark.parametrize("written, said", [
+    ("Build the **Subagents** tab", "Build the Subagents tab"),
+    ("## Title\n> quoted *so* and __so__ and _so_, ~~gone~~", "Title\nquoted so and so and so, gone"),
+    ("See [the docs](https://x.y/a_b) and ![a shot](s.png)", "See the docs and a shot"),
+    ("Run `git log **` and ``a `b` c``", "Run git log ** and a `b` c"),
+    ("```py\nx = a * b * c\n```", "\nx = a * b * c\n"),
+    ("**`core/x.py`** holds snake_case_names, 2 * 3 * 4, C# and *args", "core/x.py holds snake_case_names, 2 * 3 * 4, C# and *args"),
+    ("- one\n- two", "- one\n- two"), ("", ""),
+])
+def test_markdown_as_the_words_it_says(written, said):
+    assert subagents.plain(written) == said

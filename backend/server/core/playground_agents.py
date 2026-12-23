@@ -170,8 +170,8 @@ def _chat_batches(instance: Instance, rows: list[Run], prices: dict) -> list[dic
             began = found[tops[one]].read.started or agent.read.started
             run = next((r for r in reversed(turns) if began is not None and r.started is not None
                         and r.started - timedelta(seconds=1) <= began), turns[0])
-            batch = batches.setdefault(run.pk, {"id": str(run.pk), "at": run.created, "text": subagents.one_line(run.note),
-                                                "run": run.pk, "agents": []})
+            batch = batches.setdefault(run.pk, {"id": str(run.pk), "at": run.created, "run": run.pk, "agents": [],
+                                                "text": subagents.one_line(subagents.plain(run.note))})
             alive = running is not None and (agent.mtime is None or agent.mtime >= running)
             state = subagents.state_of(agent, alive, grace=timedelta(0))
             batch["agents"].append(subagents.payload(agent, state, prices))
@@ -215,8 +215,8 @@ def read(instance: Instance) -> dict:
         batches: dict[str, dict] = {}
         for one, root in lead.roots.items():
             link = lead.links[root]
-            batches.setdefault(link.asked_id, {"id": link.asked_id, "at": link.asked_at or link.created, "text": link.asked,
-                                               "run": None, "agents": []})["agents"].append(lead.row(one, prices))
+            batches.setdefault(link.asked_id, {"id": link.asked_id, "at": link.asked_at or link.created, "run": None,
+                                               "text": subagents.plain(link.asked), "agents": []})["agents"].append(lead.row(one, prices))
         callers.append(_caller("lead", lead.session, lead.label, None, list(batches.values()), None))
     callers.sort(key=lambda c: str(c["batches"][0]["at"] or "") if c["batches"] else "", reverse=True)
     offered = _unlinked(instance, leads, subagents.live_sessions())

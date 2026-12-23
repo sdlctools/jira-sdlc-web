@@ -168,6 +168,32 @@ def one_line(text: str, limit: int = TEXT_MAX) -> str:
     return words if len(words) <= limit else words[:limit - 1].rstrip() + "…"
 
 
+_CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_MARKS = (
+    (re.compile(r"^[ \t]*(?:```|~~~).*$", re.M), ""),  # a code block's fences, never its code
+    (re.compile(r"^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?)+", re.M), ""),  # a heading, a quote
+    (re.compile(r"!?\[([^\]\n]*)\]\([^)\s]*\)"), r"\1"),  # a link, a picture: its words
+    (re.compile(r"(\*\*|~~)(?=\S)(.+?)(?<=\S)\1"), r"\2"),
+    (re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)"), r"\1"),
+    (re.compile(r"(?<![\w*])\*(?=[^\s*])([^*\n]*?)(?<=\S)\*(?![\w*])"), r"\1"),
+    (re.compile(r"(?<!\w)_(?=[^\s_])([^\n]*?)(?<=[^\s_])_(?!\w)"), r"\1"),
+)
+
+
+def plain(text: str) -> str:
+    """Markdown as the words it says, its marks left out; what is in a code span stays as written."""
+    code: list[str] = []
+
+    def keep(found):
+        code.append(found[2].strip())
+        return f"\0{len(code) - 1}\0"
+
+    words = _CODE.sub(keep, str(text or "").replace("\0", ""))
+    for mark, left in _MARKS:
+        words = mark.sub(left, words)
+    return re.sub("\0(\\d+)\0", lambda found: code[int(found[1])], words)
+
+
 @dataclass(frozen=True)
 class Read:
     """What a transcript says (the module's table)."""
