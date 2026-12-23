@@ -1724,6 +1724,12 @@ class AgentSession(models.Model):
     code_expires_at = models.DateTimeField()
     exchanged_at = models.DateTimeField(null=True, blank=True)
     token_hash = models.CharField(max_length=64, blank=True, db_index=True, help_text="sha256 of the bearer token")
+    # A station session's token, traded for a new one (core.agents.renew): until the new one is first used the old one
+    # goes on working, to its own end, so a trade cut short leaves the hub with one that works.
+    renewed_at = models.DateTimeField(null=True, blank=True, help_text="when its token was last traded for a new one")
+    old_token_hash = models.CharField(max_length=64, blank=True, db_index=True,
+                                      help_text="sha256 of the token before the last trade; blank once the new one was used")
+    old_token_expires_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     revoked_by = models.CharField(max_length=40, blank=True)
     last_call_at = models.DateTimeField(null=True, blank=True)
@@ -1843,6 +1849,12 @@ class Station(models.Model):
     paired_at = models.DateTimeField(help_text="when its current token was traded for a start code")
     session_label = models.CharField(max_length=40, blank=True, help_text="the station's session: station-1 for admin")
     token_expires_at = models.DateTimeField(null=True, blank=True, help_text="the station session's end")
+    renewed_at = models.DateTimeField(null=True, blank=True,
+                                      help_text="when this hub last traded its token for a new one; null = not since the pairing")
+    renew_error = models.CharField(max_length=300, blank=True, help_text="why the last trade failed; blank = it didn't")
+    about = models.JSONField(null=True, blank=True,
+                             help_text="what its last check read of station/: its repos' commits, its Dagster, its last "
+                                       "update; {} = its version doesn't say, null = not read")
     checked_at = models.DateTimeField(null=True, blank=True, help_text="its last check")
     last_seen_at = models.DateTimeField(null=True, blank=True, help_text="the last call it answered")
     health = models.CharField(max_length=10, choices=HEALTH, blank=True)

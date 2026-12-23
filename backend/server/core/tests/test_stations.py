@@ -211,7 +211,7 @@ def station_app(monkeypatch):
     calls: list[tuple[str, str, bool]] = []
     answers: dict[str, tuple[int | None, object]] = {}
 
-    def call(url, path, *, token=None, body=None):
+    def call(url, path, *, token=None, body=None, timeout=None):
         calls.append((url, path, token is not None))
         if path in answers:
             status, found = answers[path]
@@ -253,7 +253,7 @@ def test_adding_a_station_shows_it_live_with_its_version_and_keeps_its_token_wri
     assert row["last_seen_at"] and row["token_expires_at"]
     # Every check call went with the token, through the front door.
     assert [p for _, p, t in station_app.calls if t] == ["/status/version/", "/status/health/", "/api/v1/agent/me/",
-                                                         "/api/v1/active/"]
+                                                         "/api/v1/active/", "/api/v1/station/"]
 
     path = stations.token_path("pc2")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700

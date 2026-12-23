@@ -193,7 +193,8 @@ real_dir() { [ -n "$1" ] && [ -d "$1" ] && [ ! -L "$1" ]; }
 # Each service runs detached in its own process group (setsid), with $RUN/<name>.pid and
 # $LOGS/<name>.log, so stopping it reaches every child. ./stack sets RUN and LOGS.
 
-pid_of() { [ -f "$RUN/$1.pid" ] && cat "$RUN/$1.pid" || true; }
+# One written before this PC last started is no service's (from_this_boot, stack.d/station.sh).
+pid_of() { [ -f "$RUN/$1.pid" ] && from_this_boot "$RUN/$1.pid" && cat "$RUN/$1.pid" || true; }
 alive() { local p; p=$(pid_of "$1"); [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; }
 
 # launch NAME DIR COMMAND...: start COMMAND detached in DIR, its output appended to its log

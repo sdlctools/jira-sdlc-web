@@ -107,7 +107,7 @@ def _refused(status: int, error: str, what: str) -> Stop:
 @sensitive_variables("token")
 def handshake(station: Station, token: str) -> None:
     """``status/version/``, as ``jsw`` checks it: a mismatch with this hub's stops the pull."""
-    status, version, error = stations._call(station.url, "/status/version/", token=token)
+    status, version, error = stations.ask(station, "/status/version/", token)
     if status is None:
         raise Offline(error)
     if status in (401, 403):
@@ -116,7 +116,7 @@ def handshake(station: Station, token: str) -> None:
         raise Offline(f"status/version/ answered {status}")
     api, events = _int(version.get("api")), _int(version.get("events"))
     if (api, events) != (API_VERSION, EVENTS_VERSION):
-        raise Stop(f"version mismatch: the station speaks api {api} and events {events}, this hub api {API_VERSION} "
+        raise Stop(f"{stations.MISMATCH}the station speaks api {api} and events {events}, this hub api {API_VERSION} "
                    f"and events {EVENTS_VERSION}: update the older one")
 
 
@@ -125,7 +125,7 @@ def read_page(station: Station, token: str, wait: int) -> tuple[list[dict], bool
     """The events after the cursor (at most ``PAGE``) to copy, in id order (``ECHO_TYPES`` left out), whether the
     station has more, and the page's last id (the cursor's next place, ``station.cursor`` for an empty page)."""
     path = f"/api/v1/events/?after={station.cursor}&limit={PAGE}&wait={wait}"
-    status, page, error = stations._call(station.url, path, token=token, timeout=wait + stations.TIMEOUT_S)
+    status, page, error = stations.ask(station, path, token, timeout=wait + stations.TIMEOUT_S)
     if status is None:
         raise Offline(error)
     if status in (401, 403):
@@ -145,7 +145,7 @@ def read_runs(station: Station, token: str, ids: list[int]) -> dict[int, dict | 
     """Each run's ``runs/<id>/`` (None: the station has no such run). No answer for any is the page not stored."""
     found: dict[int, dict | None] = {}
     for run_id in ids:
-        status, run, error = stations._call(station.url, f"/api/v1/runs/{run_id}/", token=token)
+        status, run, error = stations.ask(station, f"/api/v1/runs/{run_id}/", token)
         if status is None:
             raise Offline(error)
         if status in (401, 403):
@@ -296,6 +296,18 @@ def _stop(station_id: int, reason: str) -> None:
                                              "reason": station.pull_stopped})
 
 
+def _look_again(station_id: int, *, was_away: bool) -> None:
+    """It answers: checked now when it was away or wasn't all up yet (``stations.look_again``), so the hub says it is
+    ready as it becomes so. Its failure is never the pull's."""
+    station = Station.objects.filter(pk=station_id).first()
+    if station is None or not stations.look_again(station, was_away=was_away):
+        return
+    try:
+        stations.check(station, by="pull", quiet=True)
+    except Exception as exc:
+        log.warning("station %s: the check after its answer failed: %s", station.name, exc)
+
+
 # --- the loop --------------------------------------------------------------------------------------------------------
 
 
@@ -336,6 +348,7 @@ def pull(station_id: int, *, seconds: float | None = None, wait: int | None = No
             done["pages"] += 1
             done["events"] += stored["stored"]
             done["runs"] += stored["runs"]
+            _look_again(station_id, was_away=bool(station.pull_error))
         except Stop as exc:
             log.warning("station %s: pull stopped: %s", station.name, exc)
             _stop(station_id, str(exc))

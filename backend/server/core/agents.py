@@ -21,6 +21,12 @@ conversation or from none: a headless run, another terminal session on the machi
 (``STATION_SCOPES``, JSW-100; ``command`` comes with N3), no lane, never the lead. The hub exchanges its code
 at this station's ``agent/exchange/`` and keeps the token in a file of its own.
 
+**A station's token renews** (``renew``, ``POST agent/renew/``, a station session's alone): the hub trades the token it
+holds for a new one of the same session, so with the same role and scope, for as long as the one it was made with (7
+days at most). **Two work for a moment, on purpose**: the old one goes on working, to its own end, until the new one is
+first used, and is gone then. Whatever is lost on the way (the answer, the hub's save, the hub itself), the token the
+hub still has works, and trading it again replaces a new one nobody used. A revoke ends the session, so both.
+
 **The lead conversation** (``role`` ``lead``): one conversation the user plans with. It is made in the Lead view
 (``create_lead``), which shows its code and the line to start it with (``core.lead_start``, JSW-56: the app's plugin
 checkout, the user's standing instructions and, JSW-59, its predecessor's handover brief, ``claude --plugin-dir …
@@ -38,7 +44,7 @@ box is in force while the switch is on, the end not passed and the box ticked. O
 handover or a revoke switches it off: the grant was that conversation's.
 
 Every create, exchange, revoke, handover, switch and use emits an event (``agent.session_created``,
-``agent.session_started``, ``agent.session_revoked``, ``agent.lead_handed_over``, ``agent.lead_seat_taken``,
+``agent.session_started``, ``agent.session_renewed``, ``agent.session_revoked``, ``agent.lead_handed_over``, ``agent.lead_seat_taken``,
 ``agent.away_on`` / ``_off`` / ``_changed`` / ``_expired`` / ``_used``); none carries a code or a token.
 """
 
@@ -60,6 +66,8 @@ from .models import AgentSession, Conversation, LeadHandover, LeadSeat
 CODE_TTL = timedelta(minutes=10)
 DEFAULT_HOURS = 12
 MAX_HOURS = 7 * 24
+# A station's token renews while its hub reaches it: how long it lasts is how long the PC may be off with no re-pair.
+STATION_HOURS = MAX_HOURS
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[0-9]+$")
 ROLES = ("lead", "manager", "station")
@@ -176,9 +184,9 @@ def _lane(value, role: str) -> list[str]:
     return keys
 
 
-def _hours(value) -> int:
+def _hours(value, role: str) -> int:
     if value in (None, ""):
-        return DEFAULT_HOURS
+        return STATION_HOURS if role == "station" else DEFAULT_HOURS
     if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).isdigit():
         raise AgentRefused(f"expires_hours must be a whole number of hours, 1 to {MAX_HOURS}")
     hours = int(value)
@@ -215,7 +223,7 @@ def create(data, *, user) -> tuple[AgentSession, str]:
         raise AgentRefused("role must be manager or station")
     scopes = _scopes(data.get("scopes", list(STATION_SCOPES) if role == "station" else ["read"]), role)
     lane = _lane(data.get("lane"), role)
-    hours = _hours(data.get("expires_hours"))
+    hours = _hours(data.get("expires_hours"), role)
     now = timezone.now()
     code = secrets.token_urlsafe(24)
     with transaction.atomic():
@@ -343,13 +351,16 @@ def session_for_token(token: str, *, call: str = "", conversation: str = "") -> 
     the call."""
     if not token:
         raise TokenRefused("a bearer token is required")
-    session = AgentSession.objects.select_related("user").filter(token_hash=_hash(token)).first()
+    digest = _hash(token)
+    session = (AgentSession.objects.select_related("user")
+               .filter(Q(token_hash=digest) | Q(old_token_hash=digest)).first())
     if session is None:
         raise TokenRefused("unknown agent token")
     if session.revoked_at is not None:
         raise TokenRefused(_ended(session))
     now = timezone.now()
-    if session.expires_at is not None and session.expires_at <= now:
+    ends = _token_ends(session, digest)
+    if ends is not None and ends <= now:
         raise TokenRefused(f"{session.label}'s session expired")
     if session.role == "lead" and not session.conversation_id:
         raise TokenRefused(f"{session.label} is a lead bound to no conversation: make a lead conversation in the "
@@ -364,7 +375,43 @@ def session_for_token(token: str, *, call: str = "", conversation: str = "") -> 
     # (``jobs.TAKE_OVER_QUIET``: a driver quiet that long may be taken over) and the Agents page shows.
     AgentSession.objects.filter(pk=session.pk).update(last_call_at=now, last_call=call[:200])
     session.last_call_at, session.last_call = now, call[:200]
+    if session.old_token_hash and session.token_hash == digest:  # the renewed token's first use: the one before is gone
+        AgentSession.objects.filter(pk=session.pk, token_hash=digest).update(old_token_hash="", old_token_expires_at=None)
+        session.old_token_hash, session.old_token_expires_at = "", None
+    session.token_ends = ends  # this token's own end (``agent/me``): the old one's is before the session's
     return session
+
+
+def _token_ends(session: AgentSession, digest: str) -> datetime | None:
+    return session.expires_at if session.token_hash == digest else session.old_token_expires_at
+
+
+def renew(token: str) -> tuple[AgentSession, str]:
+    """A station session's token traded for a new one: ``(the session, the new token)``. The token presented works on
+    until the new one is first used, or to its own end; presented again before that, it replaces the new one."""
+    digest, now = _hash(token or ""), timezone.now()
+    fresh = secrets.token_urlsafe(32)
+    with transaction.atomic():
+        session = (AgentSession.objects.select_for_update(of=("self",)).select_related("user")
+                   .filter(Q(token_hash=digest) | Q(old_token_hash=digest)).first())
+        if not token or session is None:
+            raise AgentRefused("unknown agent token", 401)
+        if session.role != "station":
+            raise AgentRefused(f"{session.label} is a {session.role}'s session: only a station's token renews", 403)
+        if session.revoked_at is not None:
+            raise AgentRefused(_ended(session), 401)
+        ends = _token_ends(session, digest)
+        if ends is None or ends <= now:
+            raise AgentRefused(f"{session.label}'s session expired", 401)
+        # As long as the one it was made with: whole seconds, or each trade would lose the moment between two clocks.
+        life = timedelta(seconds=round((session.expires_at - (session.renewed_at or session.created)).total_seconds()))
+        if session.token_hash == digest:
+            session.old_token_hash, session.old_token_expires_at = digest, session.expires_at
+        session.token_hash, session.renewed_at = _hash(fresh), now
+        session.expires_at = now + min(life, timedelta(hours=MAX_HOURS))
+        session.save(update_fields=["token_hash", "old_token_hash", "old_token_expires_at", "renewed_at", "expires_at"])
+        emit("agent.session_renewed", session, {**_summary(session), "expires_at": session.expires_at.isoformat()})
+    return session, fresh
 
 
 def revoke(session: AgentSession, *, by: str) -> AgentSession:
@@ -535,7 +582,8 @@ def payload(session: AgentSession, now=None, lead: AgentSession | None | bool = 
     return {"id": session.pk, "label": session.label, "role": session.role, "lane": session.lane,
             "scopes": session.scopes, "for": session.user.get_username(),
             "name": name_of(session), "state": state(session, now),
-            "created": session.created, "expires_at": session.expires_at, "code_expires_at": session.code_expires_at,
+            "created": session.created, "expires_at": session.expires_at, "renewed_at": session.renewed_at,
+            "code_expires_at": session.code_expires_at,
             "exchanged_at": session.exchanged_at, "revoked_at": session.revoked_at, "revoked_by": session.revoked_by,
             "ended_how": session.ended_how, "conversation_id": session.conversation_id,
             "last_call_at": session.last_call_at, "last_call": session.last_call,
@@ -572,7 +620,7 @@ def sessions_payload() -> dict:
                 s, current=current, own=_newest(s.handovers.all()),
                 before=_newest(s.brief_of.handovers.all()) if s.brief_of_id else None) if s.role == "lead" else None)
                 for s in rows],
-            "default_hours": DEFAULT_HOURS, "code_minutes": int(CODE_TTL.total_seconds() // 60)}
+            "default_hours": DEFAULT_HOURS, "station_hours": STATION_HOURS, "code_minutes": int(CODE_TTL.total_seconds() // 60)}
 
 
 def _conversations(ids) -> dict[str, dict]:

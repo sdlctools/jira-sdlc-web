@@ -46,6 +46,8 @@ export type AgentSession = {
   created: string;
   /** Null: no expiry (a lead conversation). */
   expires_at: string | null;
+  /** A station's token was last traded for a new one by its hub (it renews itself); null: never. */
+  renewed_at: string | null;
   code_expires_at: string;
   exchanged_at: string | null;
   revoked_at: string | null;
@@ -62,7 +64,8 @@ export type AgentSession = {
   away: AwayGrant | null;
 };
 
-export type AgentSessions = { sessions: AgentSession[]; default_hours: number; code_minutes: number };
+/** `station_hours`: a station session's default life, the most it may be: how long its PC may be off with no re-pair. */
+export type AgentSessions = { sessions: AgentSession[]; default_hours: number; station_hours: number; code_minutes: number };
 
 export type NewAgentSession = {
   role: CreatableRole;
