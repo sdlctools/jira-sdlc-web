@@ -2009,7 +2009,7 @@ class StationRun(StationCopy):
 
 class WindowWord(models.Model):
     """The user's word that the usage window is open (JSW-65, "Resume now"): newer evidence than every limit stop that
-    ended before it (``core.jobs.limit_hold``). A limit stop after it is newer evidence again: the hold comes back."""
+    ended before it (``core.usage_limit.limit_hold``). A limit stop after it is newer evidence again: the hold comes back."""
 
     at = models.DateTimeField(default=timezone.now, db_index=True)
     by = models.CharField(max_length=40, help_text="who said it: the actor's recorded name")
@@ -2023,3 +2023,183 @@ class WindowWord(models.Model):
 
     def __str__(self):
         return f"window open by {self.by} at {self.at:%Y-%m-%d %H:%M}"
+
+
+# --- Jobs version 2 (core.machine_jobs): a job driven by an XState machine. Its own tables: nothing here is version 1's
+# (``Job``, ``JobKind``), and nothing here writes there. ---------------------------------------------------------------
+
+
+class JobMachine(models.Model):
+    """**A machine's files as they were when a job started** (``machines/<name>/``), kept once per content. A job names
+    one of these, never the folder, so editing a machine changes no job that is running. ``about`` is what the XState
+    script said of it when it was loaded: its id, the schema of its input, its answers' schemas, its outside events."""
+
+    name = models.CharField(max_length=100, help_text="its folder under machines/")
+    sha256 = models.CharField(max_length=64, unique=True, help_text="of its name and files")
+    files = models.JSONField(help_text="{path: text}")
+    about = models.JSONField(help_text="{id, input, answers, cards, blocks, events}: backend/xstate/step.ts, describe")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["pk"]
+
+    def __str__(self):
+        return f"{self.name} {self.sha256[:12]}"
+
+
+class MachineJob(models.Model):
+    """A job of version 2 (``core.machine_jobs``). ``state`` is its machine's, as XState saves it, after the last step
+    taken (null until the first); the machine alone decides what comes next.
+
+    ``status``: ``running`` (it works, or waits for an agent or a person: its open blocks say which); ``stuck`` (its next
+    event can't be taken: ``error`` says why, nothing was saved, and it can be tried again); ``ended``, in the machine's
+    final state ``at``."""
+
+    STATUSES = [("running", "running"), ("stuck", "stuck"), ("ended", "ended")]
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="machine_jobs")
+    machine = models.ForeignKey(JobMachine, on_delete=models.PROTECT, related_name="jobs")
+    input = models.JSONField(help_text="what it was started with, checked against the machine's input schema")
+    by = models.CharField(max_length=40, help_text="who started it")
+    status = models.CharField(max_length=10, choices=STATUSES, default="running")
+    state = models.JSONField(null=True, blank=True, help_text="the machine's state after the last step taken")
+    at = models.TextField(blank=True, help_text="the machine's states it is in, by name: planReady; its end's once ended")
+    steps_taken = models.PositiveIntegerField(default=0, help_text="the number of the last step taken")
+    output = models.JSONField(null=True, blank=True, help_text="what the machine gave at its end")
+    error = models.TextField(blank=True, help_text="stuck: why its next event can't be taken")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["project", "-pk"]
+        indexes = [models.Index(fields=["project", "status"])]
+
+    def __str__(self):
+        return f"machine job {self.pk} {self.status} {self.at}"
+
+
+class JobBlock(models.Model):
+    """**A piece of work a job's machine started**, in the step that entered its state (``step``), and ended for it: one
+    agent (``agent``), one agent per item (``agents``), or a person's card (``askUser``: ``input`` is ``{title, show,
+    answers}``, ``answer`` what they gave, ``by`` who).
+
+    ``name`` is the machine's id for it, which it uses again in other states, so a block is known by its row: ``status``
+    ``working``; ``ended`` (its end is saved and waits its turn); ``taken`` (the machine has it); ``left`` (the job left
+    its state first: its end is nobody's any more). At most one of a name is going."""
+
+    KINDS = [("agent", "agent"), ("agents", "agents"), ("askUser", "askUser")]
+    STATUSES = [("working", "working"), ("ended", "ended"), ("taken", "taken"), ("left", "left")]
+    LIVE = ("working", "ended")
+
+    job = models.ForeignKey(MachineJob, on_delete=models.CASCADE, related_name="blocks")
+    step = models.ForeignKey("JobStep", on_delete=models.CASCADE, related_name="started")
+    name = models.CharField(max_length=200)
+    kind = models.CharField(max_length=10, choices=KINDS)
+    at = models.TextField(help_text="the machine's state that started it")
+    input = models.JSONField()
+    status = models.CharField(max_length=10, choices=STATUSES, default="working")
+    answer = models.JSONField(null=True, blank=True)
+    error = models.TextField(blank=True, help_text="why it failed; blank when it didn't")
+    by = models.CharField(max_length=40, blank=True, help_text="a card's: who answered it")
+    created = models.DateTimeField(auto_now_add=True)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["pk"]
+        constraints = [models.UniqueConstraint(fields=["job", "name"], condition=models.Q(status__in=("working", "ended")),
+                                               name="uniq_live_job_block")]
+
+    @property
+    def project_id(self):  # core.events: the project its events belong to
+        return self.job.project_id
+
+    def __str__(self):
+        return f"{self.kind} {self.name} of machine job {self.job_id} {self.status}"
+
+
+class JobStep(models.Model):
+    """**An event of a job, and once it is taken, what it led to.** It is saved before it is taken, so a crash loses none.
+    ``block``: the piece of work whose end it is. ``outcome``: ``waiting``; ``taken`` (``state`` and ``at`` after it);
+    ``ignored`` (nothing in the machine takes it now) or ``late`` (the job had left what it is about), ``why`` saying so
+    and the state as it was."""
+
+    OUTCOMES = [("waiting", "waiting"), ("taken", "taken"), ("ignored", "ignored"), ("late", "late")]
+
+    job = models.ForeignKey(MachineJob, on_delete=models.CASCADE, related_name="steps")
+    number = models.PositiveIntegerField(null=True, blank=True, help_text="its place among the steps taken, from 1")
+    type = models.TextField(help_text="xstate.init, a block's end (xstate.done.actor.…), or one from outside")
+    payload = models.JSONField(default=dict, blank=True)
+    block = models.ForeignKey(JobBlock, on_delete=models.CASCADE, null=True, blank=True, related_name="ends")
+    by = models.CharField(max_length=40, blank=True)
+    outcome = models.CharField(max_length=10, choices=OUTCOMES, default="waiting")
+    why = models.TextField(blank=True)
+    state = models.JSONField(null=True, blank=True, help_text="taken: the machine's state after it")
+    at = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    taken_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["pk"]
+        constraints = [models.UniqueConstraint(fields=["job", "number"], name="uniq_job_step_number"),
+                       models.UniqueConstraint(fields=["block"], name="uniq_block_end")]
+
+    def __str__(self):
+        return f"step {self.number or '-'} of machine job {self.job_id}: {self.type} {self.outcome}"
+
+
+class JobTask(models.Model):
+    """One agent's task in a block: the only one of an ``agent``, one per item of an ``agents`` (``position``, its place;
+    ``task_id``, the item's own id). ``status``: ``working``, ``done``, ``failed``, ``left``."""
+
+    STATUSES = [("working", "working"), ("done", "done"), ("failed", "failed"), ("left", "left")]
+
+    block = models.ForeignKey(JobBlock, on_delete=models.CASCADE, related_name="tasks")
+    position = models.PositiveIntegerField()
+    task_id = models.TextField(blank=True)
+    role = models.CharField(max_length=100)
+    model = models.CharField(max_length=100)
+    effort = models.CharField(max_length=20)
+    tools = models.JSONField(default=list, blank=True)
+    task = models.JSONField(null=True, blank=True, help_text="what the machine gave it")
+    status = models.CharField(max_length=10, choices=STATUSES, default="working")
+    answer = models.JSONField(null=True, blank=True, help_text="done: its answer, in its role's shape")
+    error = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["block", "position"]
+        constraints = [models.UniqueConstraint(fields=["block", "position"], name="uniq_job_task")]
+
+    @property
+    def project_id(self):
+        return self.block.job.project_id
+
+    def __str__(self):
+        return f"{self.role} {self.task_id or self.position} of block {self.block_id} {self.status}"
+
+
+class JobAttempt(models.Model):
+    """One go at a task: the first, or the second of the same agent, told what was wrong with its answer's shape
+    (``told``). This row is the order to start it: it is saved with the state that asked for it. ``answer`` is what came
+    back, whatever its shape; ``error`` why it doesn't count. ``stopped_at``: a ``left`` one's agent was told to stop."""
+
+    STATUSES = JobTask.STATUSES
+
+    task = models.ForeignKey(JobTask, on_delete=models.CASCADE, related_name="attempts")
+    number = models.PositiveIntegerField(default=1)
+    told = models.TextField(blank=True)
+    status = models.CharField(max_length=10, choices=STATUSES, default="working")
+    answer = models.JSONField(null=True, blank=True)
+    error = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    stopped_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["task", "number"]
+        constraints = [models.UniqueConstraint(fields=["task", "number"], name="uniq_job_attempt")]
+
+    def __str__(self):
+        return f"attempt {self.number} of task {self.task_id} {self.status}"

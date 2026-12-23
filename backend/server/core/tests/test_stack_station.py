@@ -360,6 +360,88 @@ def test_a_migration_that_fails_and_changes_nothing_puts_the_code_back_and_start
     assert record["ok"] == "0" and record["reason"] == "Migrate failed: DataError: no; this PC is back on the version it had"
 
 
+# XState (backend/xstate), with a yarn that installs the lockfile it is given, or fails once it has begun.
+YARN = """#!/bin/bash
+echo "yarn $*" >>"$HOME/calls"
+mkdir -p node_modules; cp yarn.lock node_modules/installed
+[ ! -e "$HOME/yarn_fails" ]
+"""
+XSTATE = "BACKEND=$ROOT/backend NODE_BIN=$HOME/node; "
+
+
+def _xstate(pc, lock: str) -> None:
+    folder = pc.root / "backend" / "xstate"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "yarn.lock").write_text(lock)
+    node = pc.unit.parents[3] / "node"
+    node.mkdir(exist_ok=True)
+    (node / "yarn").write_text(YARN)
+    (node / "yarn").chmod(0o755)
+
+
+def _yarns(pc) -> int:
+    return sum(c.startswith("yarn ") for c in pc.calls())
+
+
+def test_a_version_put_back_gets_its_own_xstate_back(pc):
+    """The update installed the new lockfile's XState, then its migrate failed: the code goes back, and XState with it."""
+    (pc.root / ".gitignore").write_text("logs/\ndata/\nnode_modules/\n")
+    _xstate(pc, "one")
+    _git(pc.root, "add", "-A")
+    _git(pc.root, "commit", "-qm", "xstate")
+    _git(pc.root, "push", "-q", "origin", "development")
+    assert pc.bash(XSTATE + "install_xstate").returncode == 0
+    was = _git(pc.root, "rev-parse", "HEAD")
+    _xstate(pc, "two")
+    _git(pc.root, "commit", "-qam", "newer")
+    _git(pc.root, "push", "-q", "origin", "development")
+    _git(pc.root, "reset", "-q", "--keep", was)
+    installed = pc.root / "backend/xstate/node_modules/installed"
+    pc.stack(f"{PULL}; ROOT={pc.root}; {XSTATE} update_install . backend/xstate/yarn.lock; cp {installed} $HOME/updated; "
+             f"{MIGRATE_FAILS}; {UPDATED}; return 1")
+    out = pc.bash(XSTATE + "autostart run")
+    assert out.returncode == 0, (pc.root / "logs/stack/autostart.log").read_text()
+    assert (pc.unit.parents[3] / "updated").read_text() == "two" and installed.read_text() == "one"
+    assert _git(pc.root, "rev-parse", "HEAD") == was and pc.calls()[-1] == "started"
+
+
+def test_a_start_installs_xstate_once_per_lockfile(pc):
+    assert pc.bash(XSTATE + "ready_xstate").returncode == 0 and _yarns(pc) == 0   # code from before it: nothing to do
+    _xstate(pc, "one")
+    for _ in range(2):
+        assert pc.bash(XSTATE + "ready_xstate").returncode == 0
+    assert _yarns(pc) == 1
+    _xstate(pc, "two")
+    pc.bash(XSTATE + "ready_xstate")
+    assert _yarns(pc) == 2
+
+
+def test_a_failed_xstate_keeps_an_instance_from_starting_but_not_the_main_checkout(pc):
+    _xstate(pc, "one")
+    pc.bash(XSTATE + "ready_xstate")
+    _xstate(pc, "two")
+    pc.write("yarn_fails", "")
+    out = pc.bash(XSTATE + "ready_xstate")
+    assert out.returncode == 0 and "XState couldn't be installed" in out.stderr
+    assert pc.bash(XSTATE + "MODE=instance; ready_xstate").returncode == 1
+    # What the failed install left isn't taken for the version before, once that one is back.
+    (pc.unit.parents[3] / "yarn_fails").unlink()
+    _xstate(pc, "one")
+    pc.bash(XSTATE + "ready_xstate")
+    assert (pc.root / "backend/xstate/node_modules/installed").read_text() == "one"
+
+
+@pytest.mark.parametrize(("which", "installs"), [("api", 1), ("dagster", 1), ("all", 1), ("frontend", 0)])
+def test_a_restart_of_what_takes_a_jobs_steps_installs_xstate_before_it_stops_anything(pc, which, installs):
+    """The update that first brings XState runs the ./stack from before it: the restart it asks for is the new one's."""
+    _xstate(pc, "one")
+    fakes = """load_env() { :; }; guard_dagster() { :; }; wait_svc() { :; }; alive() { [ "$1" != api-lan ]; }
+        stop_service() { echo "stop $1" >>$HOME/calls; }; start_svc() { :; }; """
+    out = pc.bash(XSTATE + fakes + f"restart {which}")
+    assert out.returncode == 0, out.stderr
+    assert _yarns(pc) == installs and (not installs or pc.calls()[0].startswith("yarn "))
+
+
 def test_a_migration_that_fails_part_way_doesnt_start_the_app(pc):
     _, now = _commit_upstream(pc)
     pc.write("db_state", BEHIND)

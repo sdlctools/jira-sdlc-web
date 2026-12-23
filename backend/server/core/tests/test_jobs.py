@@ -11,7 +11,7 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import agents, job_kinds, jobs, liveness, setup_runs
+from core import agents, job_kinds, jobs, liveness, setup_runs, usage_limit
 from core.models import Event, Job, JobKind, Project, Run, Team, WindowWord, WorkerProfile
 from core.teams import create_team
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
@@ -391,22 +391,22 @@ def test_a_limit_stop_holds_only_until_a_later_run_ends_without_one(project):  #
     ran(project, timedelta(hours=6), minute)
     stop = ran(project, timedelta(hours=4), minute, resets=resets)
     ran(project, timedelta(hours=4, minutes=5), timedelta(minutes=30))
-    assert jobs.limit_hold() == (resets, "five_hour")
+    assert usage_limit.limit_hold() == (resets, "five_hour")
     assert step(job_of(project), "plan").not_before == resets  # queued now: it waits for the reset
     # A run still running after the stop proves nothing yet.
     Run.objects.create(project=project, kind="reviewer", status="running", started=stop.finished + minute)
-    assert jobs.limit_hold() == (resets, "five_hour")
+    assert usage_limit.limit_hold() == (resets, "five_hour")
     # A run of the station (any project's) that started after the stop and ended without one: the window reopened.
     other = Project.objects.create(slug="other", name="Other", repo_path=str(Path(project.repo_path).parent / "o"))
     ran(other, timedelta(hours=3), minute)
-    assert jobs.limit_hold() is None
+    assert usage_limit.limit_hold() is None
     assert step(job_of(project), "plan").not_before is None
     # A later stop is newer evidence, judged the same way.
     later = timezone.now() + timedelta(minutes=50)
     ran(project, timedelta(hours=1), minute, resets=later)
-    assert jobs.limit_hold() == (later, "five_hour")
+    assert usage_limit.limit_hold() == (later, "five_hour")
     ran(project, timedelta(minutes=30), minute)
-    assert jobs.limit_hold() is None
+    assert usage_limit.limit_hold() is None
 
 
 @pytest.mark.django_db
@@ -456,14 +456,14 @@ def test_only_a_later_run_that_made_a_request_proves_the_window_reopened(project
     ran(project, timedelta(hours=1), minute, usage={}, status="failed", outcome="", error="lost: no heartbeat")
     ran(project, timedelta(minutes=50), minute, usage={"model": "claude-test", "turns": 0})
     ran(project, timedelta(minutes=40), minute, usage={"turns": None})
-    assert jobs.limit_hold() == (resets, "five_hour")
-    assert jobs.release_window_waits(project) == []
+    assert usage_limit.limit_hold() == (resets, "five_hour")
+    assert usage_limit.release_window_waits(project) == []
     waiting.refresh_from_db()
     assert waiting.not_before == resets and not Event.objects.filter(type="run.released").exists()
     # A later run that made a request and didn't stop on the limit: the window reopened, the wait goes.
     ran(project, timedelta(minutes=30), minute, usage={"model": "claude-test", "turns": 1})
-    assert jobs.limit_hold() is None
-    assert jobs.release_window_waits(project) == [waiting.pk]
+    assert usage_limit.limit_hold() is None
+    assert usage_limit.release_window_waits(project) == [waiting.pk]
 
 
 # --- Resume now (JSW-65) ----------------------------------------------------------------------------------------------
@@ -500,7 +500,7 @@ def test_resume_now_on_a_limit_stopped_job_run_resumes_its_session_at_once(proje
     jobs.start_agent(job, "backend", by="m")
     resets = timezone.now() + timedelta(hours=2)
     stopped = stopped_on_limit(job, "backend", resets)
-    assert jobs.limit_hold() == (resets, "five_hour")
+    assert usage_limit.limit_hold() == (resets, "five_hour")
     resumed = setup_runs.queue_resume(stopped, by="lead-3 for admin", resume_now=True)
     assert (resumed.status, resumed.revises_id, resumed.limit_resume, resumed.not_before, resumed.job_id) == (
         "queued", stopped.pk, True, None, job.pk)
@@ -510,7 +510,7 @@ def test_resume_now_on_a_limit_stopped_job_run_resumes_its_session_at_once(proje
                                                                                stopped.pk)
     word = Event.objects.get(type="limit.window_open").payload
     assert (word["by"], word["run"], word["job"]) == ("lead-3 for admin", stopped.pk, job.pk)
-    assert WindowWord.objects.get().by == "lead-3 for admin" and jobs.limit_hold() is None
+    assert WindowWord.objects.get().by == "lead-3 for admin" and usage_limit.limit_hold() is None
     # It is queued: a second press resumes nothing more, and without --now says so.
     with pytest.raises(setup_runs.RunRefused, match="already queued"):
         setup_runs.queue_resume(stopped, by="s")
@@ -539,11 +539,11 @@ def test_resume_now_releases_the_held_resume_and_nodes_and_a_later_stop_brings_t
     released = {e.subject_id: e.payload for e in Event.objects.filter(type="run.released")}
     assert set(released) == {held_resume.pk, held.pk}
     assert all(p["by"] == "admin" and p["now"] is True and "Resume now" in p["why"] for p in released.values())
-    assert jobs.limit_hold() is None and jobs.payload(job)["paused"] is None
+    assert usage_limit.limit_hold() is None and jobs.payload(job)["paused"] is None
     # The window was still closed: a run stops on the limit after the word, and the hold is back by itself.
     later = timezone.now() + timedelta(hours=1)
     ran(project, timedelta(0), timedelta(seconds=5), resets=later)
-    assert jobs.limit_hold() == (later, "five_hour")
+    assert usage_limit.limit_hold() == (later, "five_hour")
     assert step(job_of(project), "plan").not_before == later  # a new job's run waits again
 
 

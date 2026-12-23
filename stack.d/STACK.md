@@ -42,6 +42,7 @@ request goes into it; the merge is a patch release (`release.yml` tags it), merg
 | Ports | 8590, 8690, 8790 | three loopback ports from the `PORT_BASE` block (four per instance, one spare), named `i<N>.localhost` | a host-only cookie per instance (JSW-30) |
 | venv | `venv/` | own `venv/` (uv, hard links from its cache) | a requirements change stays in its branch |
 | `frontend/node_modules` | installed | copied in | a lockfile change needs its own install |
+| `backend/xstate/node_modules` (XState, which takes a job's step) | installed | own install, from Yarn's cache | a branch's version stays in its branch |
 | env file, PID files, logs, Dagster home | `backend/.env.local`, `logs/stack/`, `pipeline/.dagster_home` | own, in N's home (`STACK_INSTANCE_HOME`, else `~/.local/state/jsw/i<N>`) | secrets and state per instance |
 | transcript copies (`data/conversations`) | the main checkout's | hard-linked | the copied rows point there |
 

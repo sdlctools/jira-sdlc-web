@@ -89,10 +89,10 @@ A run whose result is the API's 429 after a ``rejected`` rate-limit event ends `
 emitted: an interruption, not a crash. ``queue_resume`` resumes its session with ``RESUME_NOTE`` (a revision,
 ``limit_resume``): at once when the reset has passed, else not before it (``not_before``: the sensor doesn't request
 the row earlier, and ``core.liveness`` counts its queued time from then), or until a later run proves the window
-reopened (``core.jobs.release_window_waits``, JSW-64). It holds its worktree while it waits, and a
+reopened (``core.usage_limit.release_window_waits``, JSW-64). It holds its worktree while it waits, and a
 cancel cancels it like any queued run. **Resume now** (JSW-65, ``queue_resume(resume_now=True)``, a job's run too):
 the resume starts at once (one already queued for the reset is released, never a second queued), and the press is
-the user's word that the window is open (``core.jobs.window_open``, a ``WindowWord``): ``limit_hold`` takes it as newer
+the user's word that the window is open (``core.usage_limit.window_open``, a ``WindowWord``): ``limit_hold`` takes it as newer
 evidence than every stop before it, so every run of the station waiting for the window goes too. If the window was in
 fact still closed, they stop on the limit again, and that stop brings the hold back. A limit stop is found wherever
 the refusal is in the run's last turn (``run_activity.limit_stop``), so a background task's notice after it doesn't
@@ -117,7 +117,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from . import (agents, asks, files, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, run_limits,
-               stack_branches, statuscheck, tool_rules, transcript, worker_proc)
+               stack_branches, statuscheck, tool_rules, transcript, usage_limit, worker_proc)
 from .events import emit
 from .safe_git import safe_git
 from .models import Project, Run
@@ -547,7 +547,7 @@ def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent
     carried on by the resume (its run is the resume's now).
 
     "Resume now" (``resume_now``, JSW-65): the same revision with no wait, and the user's word that the usage window is
-    open (``jobs.window_open``: every queued run of the station still waiting for the window is released). A resume of
+    open (``usage_limit.window_open``: every queued run of the station still waiting for the window is released). A resume of
     it already queued for the reset is released instead of a second one queued; without ``resume_now`` that is refused.
     A job's run (``jobs.resume_run``) resumes the same way, under its job."""
     instance_guard.refuse(f"resume {_what(run.kind)}", key=run.issue_key)
@@ -568,14 +568,14 @@ def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent
 
         if reason := not_a_playground(run.instance):
             raise RunRefused(reason)
-    if (held := jobs.queued_resume(run)) is not None:
+    if (held := usage_limit.queued_resume(run)) is not None:
         if not resume_now:
             raise RunRefused(f"run {run.pk}'s resume (run {held.pk}) is already queued for the reset; --now resumes now")
-        jobs.window_open(by=by, run=run)
+        usage_limit.window_open(by=by, run=run)
         held.refresh_from_db()
         return held
     if resume_now:
-        jobs.window_open(by=by, run=run)
+        usage_limit.window_open(by=by, run=run)
     now = now or timezone.now()
     at = (run.finished or now).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     not_before = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > now and not resume_now else None
@@ -1748,7 +1748,7 @@ def detail(run: Run) -> dict:
     """``GET runs/<id>/`` (JSW-42): the run as ``payload`` gives it (its outcome, marker, cost and own cost, issue keys),
     with what its end kept (its report, the PRs it lists, its usage), its asks, its project's slug, the id of its
     limit resume queued now (JSW-65) and the agent session it is for (JSW-111)."""
-    held = jobs.queued_resume(run) if run.outcome == "limit_stopped" else None
+    held = usage_limit.queued_resume(run) if run.outcome == "limit_stopped" else None
     # JSW-65: its project (jsw's resume calls the project's route) and its limit resume queued now, if any.
     owner = run.agent_session
     return {**payload(run), "report": run.report, "prs": run.prs, "usage": run.usage, "asks": asks.run_asks(run.pk),

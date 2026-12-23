@@ -381,6 +381,28 @@ copy_node_modules() {
   log "  copied from the main checkout"
 }
 
+# XState, for the script that takes a job's step (backend/xstate, core/xstate_script.py): one package, from Yarn's cache
+# when it has it. Installed in each checkout, so a branch's version stays in its branch; the stamp is make_venv's rule.
+install_xstate() {
+  local dir="$BACKEND/xstate" want
+  local stamp="$dir/node_modules/.jsw-lock"
+  [ -f "$dir/yarn.lock" ] || return 0   # put back on code from before it: nothing to install
+  want=$(sha256sum <"$dir/yarn.lock" | cut -d' ' -f1)
+  if [ "$(cat "$stamp" 2>/dev/null || true)" = "$want" ]; then log "  present"; return 0; fi
+  rm -f "$stamp"   # an install cut short vouches for no version, the one put back neither
+  (cd "$dir" && PATH="$NODE_BIN:$PATH" yarn install --frozen-lockfile --prefer-offline --silent) >&2 || return 1
+  printf '%s\n' "$want" >"$stamp"
+  log "  installed in $dir"
+}
+# Before the services start or restart, in the main checkout too: the update that first brings XState is still the old
+# ./stack's, which knows nothing of it, but what it starts next is this one. The main checkout starts without it, as it
+# does without its frontend's packages: only jobs of version 2 need it.
+ready_xstate() {
+  install_xstate && return 0
+  [ "$MODE" = main ] || return 1
+  log "  $(warn "XState couldn't be installed"): jobs of version 2 can't take a step until ./stack start or restart installs it"
+}
+
 # The transcript copies the copied database points at (Conversation.copy_path, relative to
 # JSW_DATA_ROOT = data/): hard links of the main checkout's data/conversations, into a temporary
 # name first. The syncs replace a file by unlink + link, never writing through a link, so the
@@ -701,8 +723,10 @@ bootstrap() {
   step "Check the host" check_host
   if [ "$MODE" = main ]; then
     step "Write backend/.env.local" write_main_env
+    step "Install XState" ready_xstate
   else
     step "Make the venv" make_venv
+    step "Install XState" ready_xstate
     step "Write the instance's env file" write_instance_env
     step "Copy the frontend's node_modules" copy_node_modules
     step "Link the transcript copies" link_conversations
@@ -776,6 +800,7 @@ restart() {
   if [ -n "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then step "Check the LAN bind" check_lan_bind; fi
   # The bind switched off since the start: its listener is stopped, not started again.
   if [ -z "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then stop_service api-lan; which=${which/api-lan/}; fi
+  case " $which " in *" api "* | *" dagster "*) step "Install XState" ready_xstate ;; esac   # both take a job's steps
   for s in $which; do stop_service "$s"; done
   for s in $which; do step "Start $s" start_svc "$s"; done
   for s in $which; do step "Wait for $s" wait_svc "$s"; done
@@ -904,6 +929,9 @@ update_install() {
   if grep -qE '^frontend/(package\.json|yarn\.lock)$' <<<"$2"; then
     (cd "$FRONTEND" && PATH="$NODE_BIN:$PATH" yarn install --frozen-lockfile --silent) >&2 \
       && log "  yarn install" || { log "  yarn install failed"; rc=1; }
+  fi
+  if grep -qE '^backend/xstate/(package\.json|yarn\.lock)$' <<<"$2"; then
+    install_xstate || { log "  XState's install failed"; rc=1; }
   fi
   return $rc
 }
