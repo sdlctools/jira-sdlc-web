@@ -231,22 +231,22 @@ def _finish_op(pk: int) -> str | None:
 
 
 def _finish_landing(pk: int) -> str | None:
-    """A lost landing: ``failed``, unless its ``merged`` step says the set had merged by then (item 1018): what was lost is
-    what follows a merge (the base tips, the other worktrees' check), so it is ``done``, that told as a failed step. One
-    lost after some merges names them."""
+    """A lost landing ends as ``landing.lost_end`` reads it (item 1018): ``done`` when its set has merged, else ``failed``
+    with ``lost``'s reason first and which PRs merged. A worker that died in its merge call said nothing of what it had
+    merged, so GitHub is asked first: outside the transaction, the row then locked and judged again."""
+    from .landing import lost_end
+
+    row = Landing.objects.select_related("project").filter(pk=pk).first()
+    if row is None or not (reason := lost(row)):
+        return None
+    end = lost_end(row, reason)
     with transaction.atomic():
         row = Landing.objects.select_for_update().filter(pk=pk).first()
-        if row is None or not (reason := lost(row)):
+        if row is None or not lost(row):  # finished meanwhile, or its worker beats again
             return None
         row.finished = timezone.now()
-        if any(s.get("step") == "merged" and s.get("ok") for s in row.steps or []):
-            row.status = "done"
-            row.steps = [*row.steps, {"step": "notice", "ok": False, "at": row.finished.isoformat(), "detail":
-                                      f"every PR has merged, no new merge is needed; what failed after it: {reason}"}]
-        else:
-            row.status = "failed"
-            row.error = reason + (f"; merged before that: {', '.join(row.merged)}" if row.merged else "")
-        row.save(update_fields=["status", "finished", "error", "steps"])
+        row.status, row.error, row.steps, row.merged = end["status"], end["error"], end["steps"], end["merged"]
+        row.save(update_fields=["status", "finished", "error", "steps", "merged"])
         emit("landing.finished", row, {"key": row.issue_key, "status": row.status, "error": row.error,
                                        "merged": row.merged, "lost": True})
     return reason
@@ -267,7 +267,8 @@ def expire(rows) -> dict[int, str]:
     """Finish every lost row of ``rows`` (a queryset of one of the six models); ``{pk: reason}``.
 
     Each row is locked and judged again before it is touched, so a queue function and the sweep
-    racing on one row finish it once."""
+    racing on one row finish it once. A lost landing is read again first (``_finish_landing``: the plugin and gh run), so
+    never expire landings inside a transaction."""
     model = rows.model
     candidates = rows.filter(status__in=LIVE)
     if model is Run:

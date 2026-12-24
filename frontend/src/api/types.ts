@@ -643,8 +643,12 @@ export type InstanceChanges = { repos: RepoChanges[]; error: string; lost: strin
 /** A landed base tip a worktree's branch doesn't contain: `repo` is "." for the root, else a member's path. */
 export type BehindTip = { repo: string; base: string; key: string; sha: string };
 
-/** A landing's step; `gate` is only an old landing's, kept as it was recorded (repos.sh gate is gone since JSW-93). */
-export type LandingStep = { step: "gate" | "merge" | "review" | "tip" | "conflicts" | "paused" | "resume"; ok: boolean; detail: string; at: string };
+/** Every step a landing records (`core/landing.py`), each labelled in `instances.landing.step`. `gate`, `review`, `check`,
+ * `paused` and `resume` are only old landings', kept as they were recorded (repos.sh gate is gone since JSW-93). */
+export type LandingStepName =
+  | "merge" | "land" | "ci" | "comment" | "merged" | "notice" | "tip" | "conflicts"
+  | "gate" | "review" | "check" | "paused" | "resume";
+export type LandingStep = { step: LandingStepName; ok: boolean; detail: string; at: string };
 
 /** Merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21). */
 export type Landing = {

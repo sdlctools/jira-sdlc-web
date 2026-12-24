@@ -342,7 +342,10 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   the landing runs it again every `JSW_LANDING_CI_POLL_S`, up to `JSW_LANDING_CI_WAIT_S`. Anything else merge refuses
   (no approval on a head, a push since, a conflict) fails the landing with merge's reason: "not merged: …" while nothing
   merged, "partly merged: …" with which PRs merged and which are still open after some did. Once every PR of the set has
-  merged it is `done`, whatever fails after it (told as a failed step: no new merge is needed); **a landing never pauses**
+  merged it is `done`, whatever fails after it (told as a failed step: no new merge is needed). A landing whose worker was
+  lost in its merge call reads the issue again before it says how it ended (`landing.lost_end`: `done` when the set has
+  merged, else "lost: …" with which PRs merged), and a PR merged by hand before that call is named, never counted as the
+  landing's (GitHub's `merged_at` against the call's start). **A landing never pauses**
   (the app's approval rules, its `land()` rounds over the deleted `repos.sh gate` and the landing pause are gone). The plugin's
   contract is `repos-merge`. The queue refuses only what is the app's (`landing.refusal`): the worktree gone or busy (a
   run, a wipe), a landing of it live, or merged since the worktree's latest run. Before a merge the row shows the

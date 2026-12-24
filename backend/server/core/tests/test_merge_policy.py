@@ -333,6 +333,8 @@ def test_a_policy_landing_checks_the_app_reviewers_record_again_before_each_merg
         _answers(gh, "DEM-1", (case.code, case.stdout))
 
         def on_ci(seconds, meanwhile=meanwhile, case=case):  # while it waits on the root's CI
+            if seconds <= 0.05:  # subprocess's own wait for a child to exit, before any merge call on a busy machine
+                return real_sleep(seconds)
             if meanwhile:
                 _record(gh, meanwhile)  # a new approval outside the app
             if case is landed:
@@ -351,7 +353,9 @@ def test_a_policy_landing_checks_the_app_reviewers_record_again_before_each_merg
         if meanwhile:
             assert "is no reviewer run of the app for DEM-1" in landing.error
         elif ends == "failed":
-            assert landing.error.startswith(f"not merged: o/app#11 on {lander} carries no jsw/review approval")
+            # its first call merged the member before it waited on the root's CI: partly merged, never "not merged"
+            assert landing.error.startswith("partly merged: acme/app#11 merged; ")
+            assert f"It stopped on: o/app#11 on {lander} carries no jsw/review approval" in landing.error
 
 
 @pytest.mark.django_db

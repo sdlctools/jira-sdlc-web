@@ -142,7 +142,7 @@ STATUSCHECK_BRANCHES = {"branches-read": (("INFO", "INFO"), "MEMBERS=none\nBASE_
 # user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
-GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "review-status", "api-error"}
+GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "pr-merged-at", "review-status", "api-error"}
 LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
@@ -661,6 +661,7 @@ def _gh_from(*named: str):
         "pr-view": ("pr", "view", "7", "-R", "acme/app", "--json",
                     "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid"),
         "base-tip": ("api", "repos/acme/app/branches/development", "--jq", ".commit.sha"),
+        "pr-merged-at": ("api", "repos/acme/app/pulls/7", "--jq", ".merged_at"),
         "review-status": ("api", "graphql", "-f", f"query={records.status_query('acme/app', SHA)}"),
     }
     answers = {calls[n]: found[n] for n in named if n in calls}
@@ -725,6 +726,18 @@ def test_gh_base_tip(monkeypatch):
     tips = landing.base_tips(SimpleNamespace(project=None, issue_key="XX-5", instance=None), merged, progress)
     assert tips == [{"repo": "app", "slug": "acme/app", "base": "development",
                      "sha": "89abcdef0123456789abcdef0123456789abcdef"}]
+
+
+def test_gh_pr_merged_at(monkeypatch):
+    """When a PR merged (JSW-163): a time, or why it isn't known, never a guess (null: it hasn't merged)."""
+    monkeypatch.setattr(landing, "gh", _gh_from("pr-merged-at"))
+    when, why = landing.merged_at(None, "acme/app", 7)
+    assert (when.isoformat(), why) == ("2026-12-24T16:02:11+00:00", "")
+    monkeypatch.setattr(landing, "gh", _gh_from())
+    when, why = landing.merged_at(None, "acme/app", 7)
+    assert when is None and "Not Found" in why
+    monkeypatch.setattr(landing, "gh", lambda *a, **k: (0, "null\n", ""))
+    assert landing.merged_at(None, "acme/app", 7)[0] is None
 
 
 def test_gh_merge_and_the_lander_are_no_longer_the_apps():

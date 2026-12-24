@@ -33,6 +33,9 @@ records what it did.
 | some merged, some not | ``failed`` | "partly merged: … merged; still open: …": Merge again lands the rest |
 | nothing merged | ``failed`` | "not merged: …" |
 | its merge call never said, and the read after it fails too | ``failed`` | "nothing is known to have merged (…)" |
+| its worker was lost (``lost_end``, by ``core.liveness``) | the set merged: ``done``; else ``failed`` | "lost: …", then which merged, as above |
+
+A PR merged by hand before the landing's merge call is never counted as the landing's (``outcome``): only named.
 
 What reads a landing goes by ``done`` (``landed`` where the machine's kept answer is from before the merge), and by
 ``merged`` and ``tips``, whatever the status, for what merged. A landing never pauses (JSW-92): a conflict is merge's refusal, and Merge is asked again once it
@@ -71,6 +74,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from . import entries, instance_guard, liveness, worker_proc
 from .events import emit
@@ -376,11 +380,12 @@ def queue_landing(instance: Instance, *, by: str, policy: dict | None = None, ag
     what ``core.merge_policy`` checked (JSW-44), kept on the row, named in its event and in a comment on each PR.
     ``agent``: the agent session that asked (JSW-116, ``actors.agent_session_of``): its ``jsw wait --mine`` watches the
     landing, and ``landing.queued``'s ``by_agent_session`` says it asked (its own queue doesn't wake it)."""
+    instance_guard.refuse("merge", key=instance.issue_key)  # 403 (JSW-126)
+    # A lost landing never blocks the next one. Before the transaction: it reads what the lost one merged (``lost_end``).
+    liveness.expire(instance.project.landings.all())
     with transaction.atomic():
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         project = instance.project
-        instance_guard.refuse("merge", key=instance.issue_key)  # 403 (JSW-126)
-        liveness.expire(project.landings.all())  # a lost landing never blocks the next one
         if (live := live_landing(project, instance.worktree_path)) is not None:
             raise LandingRefused(f"a landing of {instance.issue_key} is already {live.status} (landing {live.pk})")
         if reason := refusal(instance):
@@ -687,38 +692,114 @@ def base_tips(landing: Landing, merged: list[dict], progress: _Progress) -> list
     return tips
 
 
-def stopped(landing: Landing, progress: _Progress, exc: Exception) -> str:
-    """The landing's error once ``exc`` stopped it, "" when the issue's set has merged all the same: what failed is then
-    a step (``_Progress.after``). A landing that merged something, or whose merge call didn't say, reads the issue again
-    (``read_after``), and the machine's answer decides: ``merged``; else which PRs merged and which are still open; a
-    read that fails leaves the rest unknown, said so. Never "not merged" once something merged."""
-    text = str(exc) if isinstance(exc, LandingError) else f"{type(exc).__name__}: {exc}"
-    why = exc.why if isinstance(exc, NotMerged) else text
-    if not progress.rows and not progress.unsure:
-        return text
+def merge_called(landing: Landing):
+    """When the landing's latest ``repos.sh merge`` call began (its entry, one per call); None when it made none."""
+    return landing.entries.order_by("-created", "-pk").values_list("created", flat=True).first()
+
+
+def merged_at(project, slug: str, number: int):
+    """``(when the PR merged, "")`` as GitHub has it, or ``(None, why it can't be told)``.
+
+    The plugin's contract: ``contract: gh`` in gh.sh, the ``pr-merged-at`` case of ``skills/_shared/contracts/gh.txt``
+    (``core/tests/test_contracts.py``).
+    """
+    code, out, err = gh(project, "api", f"repos/{slug}/pulls/{number}", "--jq", ".merged_at")
+    try:
+        when = parse_datetime(out.strip()) if code == 0 else None
+    except ValueError:
+        when = None
+    return (when, "") if when is not None and when.tzinfo is not None else (None, _said(code, out, err))
+
+
+def outcome(landing: Landing, progress: _Progress) -> tuple[str, str]:
+    """What the issue's set reads once the landing stopped, read again now (``read_after``): ``("merged", "")``;
+    ``("partly", which merged and which are still open)``; ``("nothing", "", or what had merged before it)``;
+    ``("unknown", why it can't be read)`` when nothing is known to have merged.
+
+    While a merge call didn't say what it merged (``progress.unsure``), a PR that reads merged is the landing's when no
+    landing on record merged it and GitHub merged it after that call began. One merged earlier (by hand) isn't, and one
+    whose time can't be read is told as merged, not whose: neither is in ``merged``."""
     row = read_after(landing)
     answer = (row.answer or {}) if row is not None and not row.error else {}
     state = answer.get("state") or "unknown"
     prs = [r for r in answer.get("repos") or [] if r["pr"] is not None]
-    if progress.unsure:  # what its merge call merged without saying so: merged now, and by no landing on record
+    earlier, unsaid = [], []
+    if progress.unsure:
         told = {url for urls in landing.project.landings.filter(issue_key=landing.issue_key)
                 .values_list("merged", flat=True) for url in urls or []} | set(progress.merged)
+        since = merge_called(landing) or landing.started or landing.created
+        since = since.replace(microsecond=0)  # GitHub's merged_at has whole seconds
         for r in prs:
-            if r["state"] == "MERGED" and f"{r['slug']}#{r['pr']}" not in told:
+            ref = f"{r['slug']}#{r['pr']}"
+            if r["state"] != "MERGED" or ref in told:
+                continue
+            when, why = merged_at(landing.project, r["slug"], r["pr"])
+            if when is None:
+                unsaid.append(ref)
+                progress.add("merge", f"{ref} has merged; whether this landing merged it isn't known: {why}", ok=False)
+            elif when < since:
+                earlier.append(ref)
+            else:
                 progress.rows.append({"repo": r["repo"], "slug": r["slug"], "number": r["pr"], "commit": ""})
-                progress.merged.append(f"{r['slug']}#{r['pr']}")
-                progress.step("merge", f"{r['slug']}#{r['pr']} merged (repos.sh next reads it)")
+                progress.merged.append(ref)
+                progress.add("merge", f"{ref} merged (repos.sh next reads it)")
     if state == "merged":
-        progress.step("merged", "repos.sh next reads merged")
-        progress.after(why)
-        return ""
+        progress.add("merged", "repos.sh next reads merged")
+        return "merged", ""
     unread = (row.error if row is not None else "") or answer.get("reason") or "no answer"
-    if not progress.rows:
-        return text if state != "unknown" else f"nothing is known to have merged ({why}); reading it again: {unread}"
+    before = f"{', '.join(earlier)} had merged before it" if earlier else ""
+    names = [*progress.merged, *(f"{ref} (by this landing or not isn't known)" for ref in unsaid)]
+    if not names:
+        if state == "unknown":
+            return "unknown", f"{unread}; {before}" if before else unread
+        return "nothing", before
     still = ", ".join(f"{r['slug']}#{r['pr']}" for r in prs if r["state"] == "OPEN")
     rest = (f"still open: {still}" if still else f"whether anything is left isn't known: {unread}" if state == "unknown"
             else f"the rest is still to land: repos.sh next reads {state}")
-    return f"partly merged: {', '.join(progress.merged)} merged; {rest}. It stopped on: {why}"
+    return "partly", f"partly merged: {', '.join(names)} merged; {rest}" + (f"; {before}" if before else "")
+
+
+def stopped(landing: Landing, progress: _Progress, exc: Exception) -> str:
+    """The landing's error once ``exc`` stopped it, "" when the issue's set has merged all the same: what failed is then
+    a step (``_Progress.after``). A landing that merged something, or whose merge call didn't say, reads the issue again
+    and that decides (``outcome``). Never "not merged" once something merged."""
+    text = str(exc) if isinstance(exc, LandingError) else f"{type(exc).__name__}: {exc}"
+    why = exc.why if isinstance(exc, NotMerged) else text
+    if not progress.merged and not progress.unsure:
+        return text
+    end, said = outcome(landing, progress)
+    if end == "merged":
+        progress.after(why)
+        return ""
+    if end == "partly":
+        return f"{said}. It stopped on: {why}"
+    if end == "unknown":
+        return f"nothing is known to have merged ({why}); reading it again: {said}"
+    return f"{text} ({said})" if said else text
+
+
+def lost_end(landing: Landing, reason: str) -> dict:
+    """How a lost landing ends (``core.liveness``, ``reason`` its): the row's ``status``, ``error``, ``steps`` and
+    ``merged``. Its worker died without a word, maybe right after a merge its call hadn't handed over yet, so what the
+    row says it merged is a lower bound: once it called ``repos.sh merge``, the issue is read again (``outcome``) before
+    anything is said. ``done`` when the set has merged; else ``failed``, ``reason`` first, then what merged. Writes
+    nothing on the row; it runs the plugin and gh, so never call it in a transaction."""
+    progress = _Progress(landing)
+    progress.steps, progress.merged = list(landing.steps or []), list(landing.merged or [])
+    if any(s.get("step") == "merged" and s.get("ok") for s in progress.steps):  # what was lost is what follows a merge
+        end, said = "merged", ""
+    elif progress.merged or merge_called(landing) is not None:
+        progress.unsure = True
+        end, said = outcome(landing, progress)
+    else:  # queued, or it stopped before its first merge call
+        end, said = "nothing", ""
+    if end == "merged":
+        progress.after(reason)
+    elif end == "unknown":
+        said = f"nothing is known to have merged; reading it again: {said}"
+    error = "" if end == "merged" else f"{reason}; {said}" if said else reason
+    return {"status": "done" if end == "merged" else "failed", "error": error[:2000], "steps": progress.steps,
+            "merged": progress.merged}
 
 
 def recheck(landing: Landing, progress: _Progress) -> None:

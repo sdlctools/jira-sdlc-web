@@ -213,10 +213,105 @@ def test_a_landing_lost_after_its_set_merged_is_merged(one):
     assert not liveness.was_lost(landing)
 
 
-def test_a_landing_lost_between_two_merges_names_what_merged(one):
-    landing = _lost(one, merged=["o/web#9"], steps=[{"step": "merge", "ok": True, "detail": "o/web#9 merged", "at": ""}])
+def _lost_in_its_merge(one, monkeypatch, meanwhile=lambda: None, **fields) -> Landing:
+    """A landing whose worker was killed during its merge call: its entry made, nothing of the call's answer kept."""
+    real = landings.lost_end
+
+    def lost_end(landing, reason):
+        landings.merge_entry(landing, False)
+        meanwhile()
+        return real(landing, reason)
+
+    monkeypatch.setattr(landings, "lost_end", lost_end)
+    return _lost(one, **fields)
+
+
+def test_a_landing_lost_in_its_merge_after_every_pr_merged_is_merged(one, gh, monkeypatch):  # noqa: F811
+    """The row says nothing merged, and GitHub says all did: GitHub's word is asked before the landing says anything."""
+    landing = _lost_in_its_merge(one, monkeypatch, lambda: _now(gh, web="MERGED", root="MERGED"))
+    _merged_all_the_same(landing, told="lost: no heartbeat")
+    assert landing.merged == ["o/web#9", "o/app#11"] and _finished(landing)["merged"] == landing.merged
+    assert not liveness.was_lost(landing)
+    with pytest.raises(LandingRefused, match="already merged"):
+        queue_landing(one, by="s")
+
+
+def test_a_landing_lost_in_its_merge_names_what_merged(one, gh, monkeypatch):  # noqa: F811
+    landing = _lost_in_its_merge(one, monkeypatch, lambda: _now(gh, web="MERGED"))
+    assert landing.status == "failed" and liveness.was_lost(landing) and landing.merged == ["o/web#9"]
+    assert landing.error.startswith("lost: no heartbeat")
+    assert landing.error.endswith("; partly merged: o/web#9 merged; still open: o/app#11")
+
+
+def test_a_landing_lost_in_its_merge_before_any_merge_says_only_that(one, monkeypatch):
+    landing = _lost_in_its_merge(one, monkeypatch)
+    assert landing.status == "failed" and landing.merged == []
+    assert landing.error == "lost: no heartbeat for 45 s (its Dagster run died?)"
+
+
+def test_a_landing_lost_in_its_merge_that_cant_be_read_again_says_so(one, gh, monkeypatch):  # noqa: F811
+    landing = _lost_in_its_merge(one, monkeypatch, (gh / "unknown-DEM-1").touch)
     assert landing.status == "failed" and liveness.was_lost(landing)
-    assert landing.error.endswith("; merged before that: o/web#9")
+    assert "; nothing is known to have merged; reading it again: conflicts unknown for app" in landing.error
+
+
+def test_a_landing_lost_between_two_merges_names_what_merged(one, gh):  # noqa: F811
+    _now(gh, web="MERGED")
+    landing = _lost(one, merged=["o/web#9"], steps=[{"step": "merge", "ok": True, "detail": "o/web#9 merged", "at": ""}])
+    assert landing.status == "failed" and liveness.was_lost(landing) and landing.merged == ["o/web#9"]
+    assert landing.error.endswith("; partly merged: o/web#9 merged; still open: o/app#11")
+
+
+def test_a_landing_lost_before_its_first_merge_call_reads_nothing(one, monkeypatch):
+    monkeypatch.setattr(landings, "read_after", lambda landing: pytest.fail("nothing to read: it never called merge"))
+    assert _lost(one).error == "lost: no heartbeat for 45 s (its Dagster run died?)"
+
+
+def test_a_lost_landing_whose_worker_beats_again_is_left_alone(one, monkeypatch):
+    """The read takes a while: the row is judged again under its lock."""
+    landing = queue_landing(one, by="s")
+    row = Landing.objects.filter(pk=landing.pk)
+    row.update(status="running", started=timezone.now(), heartbeat_at=timezone.now() - liveness.RUNNING_LOST_AFTER * 2)
+    real = landings.lost_end
+
+    def lost_end(landing, reason):
+        row.update(heartbeat_at=timezone.now())
+        return real(landing, reason)
+
+    monkeypatch.setattr(landings, "lost_end", lost_end)
+    assert liveness.expire(row) == {} and row.get().status == "running"
+
+
+def test_a_pr_merged_by_hand_earlier_is_not_the_landings(one, gh, monkeypatch):  # noqa: F811
+    """The member's PR was merged on GitHub before the landing; its merge call was killed without a word."""
+    _now(gh, web="MERGED")
+    (gh / "merged-at-o_web-9").write_text("2026-01-01T00:00:00Z")
+    _killed(monkeypatch, "")
+    landing = _land(one)
+    assert (landing.status, landing.merged, landing.tips) == ("failed", [], [])
+    assert landing.error == "not merged: repos.sh merge timed out after 15 min (o/web#9 had merged before it)"
+    # and with the root's merged by the call itself, only that one is the landing's
+    real = landings.land
+
+    def land(*args):
+        try:
+            return real(*args)
+        finally:
+            _now(gh, root="MERGED")
+
+    monkeypatch.setattr(landings, "land", land)
+    again = _land(one)
+    _merged_all_the_same(again, told="repos.sh merge timed out after 15 min")
+    assert again.merged == ["o/app#11"] and [t["repo"] for t in again.tips] == ["."]
+
+
+def test_a_merged_pr_whose_time_cant_be_read_is_told_and_not_counted(one, gh, monkeypatch):  # noqa: F811
+    _now(gh, web="MERGED")
+    (gh / "merged-at-o_web-9").write_text("fail")
+    _killed(monkeypatch, "")
+    landing = _land(one)
+    assert landing.status == "failed" and landing.merged == []
+    assert landing.error.startswith("partly merged: o/web#9 (by this landing or not isn't known) merged; still open: o/app#11.")
 
 
 def test_a_later_complete_read_decides_again(one, gh, project):  # noqa: F811
