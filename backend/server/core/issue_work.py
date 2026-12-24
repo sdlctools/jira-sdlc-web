@@ -35,7 +35,7 @@ from django.db.models import Count, Sum
 
 from . import instance_guard, station_copies
 from .conflicts import summary as conflict_summary
-from .landing import landing_payload
+from .landing import landed, landing_payload
 from .landing import paused as landing_paused
 from .qa import issue_state as qa_state
 from .machine import answer_of, waits_for_merge
@@ -102,7 +102,7 @@ def live_state(project: Project, key: str, instance_ids: list[int], done: bool) 
                or project.landings.filter(issue_key=key, status__in=LIVE).exists())
     # Approved and not merged yet: the machine asks the user to merge (its kept ``repos.sh next``: ``action=merge``,
     # ``who=user``; JSW-92, review run 571), never a rule of the app's own from its runs and landings.
-    approved = not done and waits_for_merge(answer_of(project, key))
+    approved = not done and waits_for_merge(answer_of(project, key)) and landed(project, key) is None
     # Paused by a merge conflict (JSW-32): the machine's ``conflict`` waits on a human, before any approval does; so does
     # a resolution whose review didn't approve (JSW-33, ``landing.paused``).
     paused = any(landing_paused(i) for i in Instance.objects.filter(pk__in=instance_ids)

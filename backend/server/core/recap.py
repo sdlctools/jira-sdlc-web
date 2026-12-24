@@ -319,7 +319,8 @@ def _prs(runs: list[dict], w: dict) -> dict:
             if pr["url"] not in seen:
                 seen.add(pr["url"])
                 opened.append({**pr, "run": run["id"], "key": run["key"], "at": run["at"]})
-    qs = Landing.objects.select_related("project").filter(status="done")
+    # Whatever its status: one that stopped after a merge merged what it lists.
+    qs = Landing.objects.select_related("project").filter(finished__isnull=False).exclude(merged=[])
     if w["project"]:
         qs = qs.filter(project__slug=w["project"])
     if w["issue"]:

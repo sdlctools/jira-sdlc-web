@@ -14,7 +14,8 @@ worktree; a lost op disables every button of its instance. This module notices, 
 | a ``cancelled`` ``Run`` with no ``finished`` | it hasn't beaten for ``RUNNING_LOST_AFTER``: the worker that should have stopped it is gone |
 
 A lost row finishes ``failed`` with the reason in ``error`` and its ``*.finished`` event (a
-cancelled one keeps its status and error, and gets ``finished``). A lost run's process group is
+cancelled one keeps its status and error, and gets ``finished``; a landing whose set had merged is ``done``,
+``_finish_landing``). A lost run's process group is
 killed first, but only when ``/proc/<pid>/cmdline`` still names the run's own MCP config (a pid
 on its own word could be anyone's by now); its asks expire and its MCP config (it holds the run's
 token) is removed.
@@ -229,12 +230,34 @@ def _finish_op(pk: int) -> str | None:
     return reason
 
 
+def _finish_landing(pk: int) -> str | None:
+    """A lost landing: ``failed``, unless its ``merged`` step says the set had merged by then (item 1018): what was lost is
+    what follows a merge (the base tips, the other worktrees' check), so it is ``done``, that told as a failed step. One
+    lost after some merges names them."""
+    with transaction.atomic():
+        row = Landing.objects.select_for_update().filter(pk=pk).first()
+        if row is None or not (reason := lost(row)):
+            return None
+        row.finished = timezone.now()
+        if any(s.get("step") == "merged" and s.get("ok") for s in row.steps or []):
+            row.status = "done"
+            row.steps = [*row.steps, {"step": "notice", "ok": False, "at": row.finished.isoformat(), "detail":
+                                      f"every PR has merged, no new merge is needed; what failed after it: {reason}"}]
+        else:
+            row.status = "failed"
+            row.error = reason + (f"; merged before that: {', '.join(row.merged)}" if row.merged else "")
+        row.save(update_fields=["status", "finished", "error", "steps"])
+        emit("landing.finished", row, {"key": row.issue_key, "status": row.status, "error": row.error,
+                                       "merged": row.merged, "lost": True})
+    return reason
+
+
 FINISH = {
     Run: _finish_run,
     InstanceOp: _finish_op,
     StatusCheck: _finish_simple(StatusCheck, "statuscheck.finished", lambda check: {}),
     SetupAction: _finish_simple(SetupAction, "setup_action.finished", lambda action: {"kind": action.kind}),
-    Landing: _finish_simple(Landing, "landing.finished", lambda landing: {"key": landing.issue_key}),
+    Landing: _finish_landing,
     StoryAction: _finish_simple(StoryAction, "story_action.finished",
                                 lambda action: {"key": action.issue_key, "kind": action.kind, "target": action.target}),
 }

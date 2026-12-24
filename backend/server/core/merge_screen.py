@@ -38,6 +38,7 @@ from django.utils import timezone
 
 from . import instance_guard
 from .events import emit
+from .git_fetch import fetch_again
 from .landing import LIVE, _run, _said, conflict_sensitive, machine_conflict, submodule_paths
 from .models import Instance, Resolution
 
@@ -321,7 +322,7 @@ def _sync(instance: Instance, screen: dict) -> None:
 
 def _merge_root(instance: Instance, screen: dict, base: str) -> None:
     path = instance.worktree_path
-    code, out, err = _git(path, "fetch", "-q", "origin", base, timeout=SYNC_TIMEOUT_S)
+    code, out, err = fetch_again(lambda: _git(path, "fetch", "-q", "origin", base, timeout=SYNC_TIMEOUT_S), lambda r: r[2])
     if code != 0:
         raise MergeFailed(f"the root can't fetch origin/{base}: {_said(code, out, err)}")
     code, out, err = _git(path, "merge", "--no-ff", "--no-commit", f"origin/{base}", timeout=SYNC_TIMEOUT_S)
@@ -625,7 +626,8 @@ def _on_origin(path: str, branch: str) -> tuple[bool, str]:
     """Whether ``path``'s HEAD is on ``origin/<branch>`` already, after a fetch: ``(on, problem)``. A save whose
     ``repos.sh push`` failed part way pushed the members before the root, so a member's merge can be on GitHub while
     the session reads unpushed. A fetch that fails is a problem, never "not pushed"."""
-    code, out, err = _git(path, "fetch", "-q", "--no-recurse-submodules", "origin", timeout=PUSH_TIMEOUT_S)
+    code, out, err = fetch_again(lambda: _git(path, "fetch", "-q", "--no-recurse-submodules", "origin",
+                                               timeout=PUSH_TIMEOUT_S), lambda r: r[2])
     if code != 0:
         return False, f"git fetch origin failed: {_said(code, out, err)}"
     if not _oid(path, f"refs/remotes/origin/{branch}"):
