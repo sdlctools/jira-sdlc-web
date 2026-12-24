@@ -12,7 +12,9 @@
 #                                      first) and the frontend; waits until they answer. An instance ends
 #                                      with {"instance": N, "urls": {…}} on stdout
 #   ./stack stop      [--instance N|auto]   stop the services (an instance: also its Postgres, data
-#                                      kept); --infra: the main checkout's Postgres too
+#                                      kept); --infra: the main checkout's Postgres too. Only what this
+#                                      checkout's start started: never a process that has a service's old
+#                                      number, and N another existing checkout's is refused (exit 2)
 #   ./stack teardown  --instance N|auto     remove instance N: its Postgres and data, its network, its
 #                                      files (logs kept), its owner file last (N is free again);
 #                                      refuses while a service still runs (exit 3), and while N is
@@ -31,6 +33,7 @@
 # teardown of an orphan's N (its checkout gone: a discard of a playground whose folder was deleted ends there), never
 # another existing checkout's. bootstrap and start begin with "Check the host" (git, Docker and Compose, curl, ss,
 # setsid; an instance also uv, Python, Node and Yarn and the main checkout's node_modules): NOT DONE lines, exit 1.
+# Without --instance a verb is the main checkout's: from a worktree it is refused (exit 2), before anything is touched.
 # clone, discard and update check resources.conf's ranges first, as every instance verb does.
 #   ./stack restart <api|dagster|frontend|all> [--force] [--instance N]
 #                                      restart dagster (and all) is refused while a restart would kill
@@ -195,19 +198,30 @@ use_instance() {
 # contract's "checkout" is the one a caller runs ./stack from), else this repository's.
 this_checkout() { checkout_of "$ROOT"; }
 
-# own_instance: record N as this checkout's before anything else (stack contract 4): the owner file created
-# exclusively (set -C: of two checkouts racing for one N, one wins). One naming this checkout is its own N; one
-# naming another refuses (exit 3), touching nothing: held (that checkout exists) or an orphan (gone).
+# main_checkout_only VERB: a verb without --instance is the main checkout's (its ports, data and names), so from any other
+# checkout it is refused, before anything is touched. A checkout git can't place (a copy with no .git) is its own.
+main_checkout_only() {
+  local main here
+  here=$(this_checkout)
+  main=$(main_worktree "$here")
+  [ -z "$main" ] || [ "$(readlink -f "$main")" = "$here" ] \
+    || refuse "$1 without --instance is the main checkout's ($main), and this is another checkout, $here: ./stack $1 --instance auto is this one's"
+}
+
+# own_instance: record N as this checkout's before anything else (stack contract 4; take_owner: of two checkouts racing
+# for one N, one wins). One naming this checkout is its own N; one naming another refuses (exit 3), touching nothing:
+# held (that checkout exists) or an orphan (gone).
 own_instance() {
   local me owner
   me=$(this_checkout)
-  if ( set -C; printf '%s\n' "$me" >"$H/owner" ) 2>/dev/null; then return 0; fi
+  if take_owner "$H" "$me"; then return 0; fi
   owner=$(head -1 "$H/owner" 2>/dev/null || true)
   [ "$(readlink -f "$owner" 2>/dev/null || echo "$owner")" = "$me" ] && return 0
-  if [ -n "$owner" ] && [ -d "$owner" ]; then
+  [ -n "$owner" ] || refuse "can't write $H/owner"
+  if [ -d "$owner" ]; then
     log "refused: instance $N is held by $owner (its owner file, $H/owner): pick another N, or tear it down there"
   else
-    log "refused: instance $N is an orphan of ${owner:-an unnamed checkout}, which is gone: ./stack teardown --instance $N from the main checkout removes it"
+    log "refused: instance $N is an orphan of $owner, which is gone: ./stack teardown --instance $N from the main checkout removes it"
   fi
   exit 3
 }
@@ -548,7 +562,7 @@ guard_dagster() {
 
 start_svc() {
   local name=$1 port bind; port=$(svc_port "$name") bind=$(svc_bind "$name")
-  if alive "$name"; then log "  $name: already running (pid $(pid_of "$name"))"; return 0; fi
+  if alive "$name"; then log "  $(running_line "$name")"; return 0; fi
   if port_up "$bind" "$port"; then
     if [ "$MODE" = main ]; then
       log "  $name: $(warn "$bind:$port is taken by pid $(port_pid "$bind" "$port")"), not started by ./stack: stop it, then ./stack start"
@@ -619,9 +633,9 @@ wait_services() { local s rc=0; for s in $(services); do wait_svc "$s" || rc=1; 
 stop_service() {
   local name=$1 port bind; port=$(svc_port "$name") bind=$(svc_bind "$name")
   # The LAN listener: off and not running, there is nothing to say (one left running is stopped, the bind off or not).
-  if [ "$name" = api-lan ] && [ -z "$LAN" ] && ! alive api-lan; then rm -f "$RUN/api-lan.pid"; return 0; fi
+  if [ "$name" = api-lan ] && [ -z "$LAN" ] && ! alive api-lan; then forget_pid api-lan; return 0; fi
   if ! alive "$name" && [ "$MODE" = main ] && port_up "$bind" "$port"; then
-    rm -f "$RUN/$name.pid"
+    forget_pid "$name"
     log "  $name: $(warn "runs outside ./stack") (pid $(port_pid "$bind" "$port")): left alone"
     return 0
   fi
@@ -708,13 +722,13 @@ check_host() {
   log "  ok"
 }
 
-# refuse_others: another existing checkout's N is never stopped or torn down from here; an orphan's (its checkout
+# refuse_others VERB: another existing checkout's N is never stopped, restarted or torn down from here; an orphan's (its checkout
 # gone) is, from anywhere, the main checkout too (a discard of a playground whose folder is gone ends there).
 refuse_others() {
   local owner
   owner=$(head -1 "$H/owner" 2>/dev/null || true)
   if [ -n "$owner" ] && [ -d "$owner" ] && [ "$(readlink -f "$owner")" != "$(this_checkout)" ]; then
-    refuse "instance $N is $owner's (its owner file): tear it down there"
+    refuse "instance $N is $owner's (its owner file): run ./stack $1 there"
   fi
 }
 
@@ -756,7 +770,7 @@ start() {
 
 stop() {
   local infra=$1 s
-  [ -z "${IN_MAIN:-}" ] || refuse_others   # the main checkout stops an orphan's N, never another existing checkout's
+  [ "$MODE" = main ] || refuse_others stop
   for s in frontend dagster api-lan api; do stop_service "$s"; done
   if [ "$MODE" = instance ]; then
     step "Stop Postgres (data kept)" compose stop
@@ -768,15 +782,14 @@ stop() {
 teardown() {
   [ "$MODE" = instance ] \
     || refuse "teardown removes an instance: ./stack teardown --instance N (the main checkout: ./stack stop --infra)"
-  local f p
-  refuse_others
+  local f name
+  refuse_others teardown
   if [ -d "$RUN" ]; then
     for f in "$RUN"/*.pid; do
       [ -e "$f" ] || continue
-      from_this_boot "$f" || continue
-      p=$(cat "$f")
-      if [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then
-        log "refused: $(basename "$f" .pid) still runs (pid $p): ./stack stop --instance $N first"
+      name=$(basename "$f" .pid)
+      if alive "$name"; then
+        log "refused: $name still runs (pid $(pid_of "$name")): ./stack stop --instance $N first"
         exit 3
       fi
     done
@@ -794,6 +807,7 @@ restart() {
     all) which=$(services) ;;
     *) log "usage: ./stack restart <api|dagster|frontend|all> [--force] [--instance N]"; return 2 ;;
   esac
+  [ "$MODE" = main ] || refuse_others restart
   load_env
   # Before anything stops: restart all is refused whole while Dagster is busy (JSW-97).
   if [[ " $which " == *" dagster "* ]]; then step "Check what Dagster runs" guard_dagster "$force"; fi
@@ -1000,18 +1014,18 @@ main() {
       esac
     fi
   fi
-  IN_MAIN=""
   if [ -n "$has_instance" ]; then
     # The main checkout runs no instance: it only stops and tears down an orphan's N (its checkout gone), never another
     # existing checkout's (refuse_others, in stop and teardown). Refused before the instance's home is made.
     if [ "$(readlink -f "${STACK_MAIN_CHECKOUT:-$(main_worktree)}")" = "$ROOT" ]; then
       case $verb in
-        stop | teardown) IN_MAIN=1 ;;
+        stop | teardown) ;;
         *) refuse "this is the main checkout: an instance runs from another checkout (stop and teardown of an orphan's N excepted)" ;;
       esac
     fi
     use_instance "$instance"
   else
+    [ "$verb" = autostart ] || main_checkout_only "$verb"   # autostart says so itself
     use_main
   fi
   case $verb in

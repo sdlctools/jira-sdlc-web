@@ -142,7 +142,7 @@ main_worktrees_dir() {
 }
 
 # main_instance_of <path>: the N whose home's owner file names it, if any. main_free_n [after]: PLAYGROUND_RANGE's
-# lowest N above <after> with no owner file.
+# lowest N above <after> with no owner file (one left empty by a crash is none: bootstrap takes it).
 main_instance_of() {
   local f real
   real=$(readlink -f "$1" 2>/dev/null || echo "$1")
@@ -154,7 +154,7 @@ main_instance_of() {
 main_free_n() {
   local n lo=${PLAYGROUND_RANGE%-*} hi=${PLAYGROUND_RANGE#*-}
   for ((n = lo; n <= hi; n++)); do
-    [ "$n" -gt "${1:-0}" ] && [ ! -e "$MAIN_STATE/i$n/owner" ] && { echo "$n"; return 0; }
+    [ "$n" -gt "${1:-0}" ] && [ ! -s "$MAIN_STATE/i$n/owner" ] && { echo "$n"; return 0; }
   done
   return 1
 }
