@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { listWaitingQuestions } from "../../api/ideas";
 import { listJobsIn } from "../../api/jobs";
+import { useLoginRequests } from "../auth/useLoginRequests";
 import { NAV_COUNT_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 
@@ -13,7 +14,7 @@ export type NavCounts = Record<NavCountId, number | null>;
 
 /**
  * **The sidebar's counts** (JSW-53): `waiting`, what waits on the user across every project (Waiting on you): the open
- * questions on ideas and the jobs whose plan card waits (JSW-62). Read once, then again on every `idea.*` or `job.*`
+ * questions on ideas, the jobs whose plan card waits (JSW-62) and, for staff, the sessions asking to sign in. Read once, then again on every `idea.*` or `job.*`
  * event (any project's); polled only while the stream is down. Null when either couldn't be read.
  */
 export function useNavCounts(): NavCounts {
@@ -23,5 +24,6 @@ export function useNavCounts(): NavCounts {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(read, []);
   useEventRefresh(ofFamilies(["idea.", "job."]), read, { active: true, fallbackMs: NAV_COUNT_POLL_MS });
-  return { waiting };
+  const asking = useLoginRequests();
+  return { waiting: waiting === null || asking === null ? null : waiting + asking.length };
 }

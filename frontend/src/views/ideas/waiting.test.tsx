@@ -19,6 +19,7 @@ vi.mock("../../api/jobs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/jobs")>()),
   listJobsIn: vi.fn(),
 }));
+vi.mock("../../api/loginRequests", () => ({ listLoginRequests: vi.fn(() => Promise.resolve({ requests: [] })) }));
 import * as authApi from "../../api/auth";
 import * as jobsApi from "../../api/jobs";
 import * as ideasApi from "../../api/ideas";

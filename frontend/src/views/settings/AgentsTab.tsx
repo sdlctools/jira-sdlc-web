@@ -23,9 +23,9 @@ type Column = "name" | "role" | "lane" | "scopes" | "state" | "last" | "actions"
 type Draft = { role: CreatableRole; label: string; lane: string; scopes: AgentScope[]; hours: string };
 
 const BADGE: Record<AgentState, StateBadgeState> = {
-  live: "running", waiting: "waiting", code_expired: "idle", expired: "idle", revoked: "cancelled", handed_over: "idle",
+  live: "running", waiting: "waiting", code_expired: "idle", expired: "idle", revoked: "cancelled", handed_over: "idle", replaced: "idle",
 };
-const ENDED: AgentState[] = ["code_expired", "expired", "revoked", "handed_over"];
+const ENDED: AgentState[] = ["code_expired", "expired", "revoked", "handed_over", "replaced"];
 const draftFor = (hours: number): Draft => ({ role: "manager", label: "", lane: "", scopes: ["read", "run", "answer"], hours: String(hours) });
 /** Whether a role may hold a scope: `plan` is the lead conversation's (JSW-55), never one made here; a station (JSW-45) reads, `read` only (JSW-100). */
 const allowed = (role: CreatableRole, scope: AgentScope) =>
