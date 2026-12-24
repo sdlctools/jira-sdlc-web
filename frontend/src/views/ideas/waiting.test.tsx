@@ -19,9 +19,11 @@ vi.mock("../../api/jobs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/jobs")>()),
   listJobsIn: vi.fn(),
 }));
+vi.mock("../../api/machineJobs", () => ({ listWaitingMachineJobs: vi.fn() }));
 import * as authApi from "../../api/auth";
 import * as jobsApi from "../../api/jobs";
 import * as ideasApi from "../../api/ideas";
+import * as machineJobsApi from "../../api/machineJobs";
 import { NAV_COUNT_POLL_MS } from "../shared/pollPeriods";
 import { SIDEBAR_STORAGE_KEY } from "../main/sidebarState";
 
@@ -48,6 +50,7 @@ const setUp = (staff: boolean) => {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
   vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: QUESTIONS, count: 3 });
   vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [] });
+  vi.mocked(machineJobsApi.listWaitingMachineJobs).mockResolvedValue({ jobs: [] });
 };
 
 beforeEach(() => vi.clearAllMocks());
@@ -71,6 +74,22 @@ describe("Waiting on you", () => {
     await waitFor(() => expect(screen.getByTestId("layout-nav-count-waiting")).toHaveTextContent("1"));
     expect(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("link", { name: "Waiting on you: 1 to answer" })).toBeInTheDocument();
     expect(screen.queryByTestId("waiting-empty")).not.toBeInTheDocument();
+  });
+
+  it("lists the version 2 jobs whose card waits, with the command that shows it, and counts them", async () => {
+    setUp(true);
+    vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: [], count: 0 });
+    vi.mocked(machineJobsApi.listWaitingMachineJobs).mockResolvedValue({ jobs: [{
+      id: 7, project: "jsw", project_name: "jira-sdlc", machine: "web-research", topic: "Tea", status: "running", at: "planReady", error: "",
+      by: "admin", created: "2026-12-24T10:00:00Z", finished: null, steps_taken: 2,
+      card: { id: 31, at: "planReady", title: "Research these questions?", answers: ["approve", "change"], takes_data: true },
+    }] });
+    const { container } = renderApp("/waiting");
+    const card = await screen.findByTestId("waiting-card-7");
+    for (const text of ["Tea", "Research these questions?", "jira-sdlc", "jsw machine show 7"]) expect(within(card).getByText(text)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("layout-nav-count-waiting")).toHaveTextContent("1"));
+    expect(screen.queryByTestId("waiting-empty")).not.toBeInTheDocument();
+    await expectNoAxeViolations(container);
   });
 
   it("lists every project's open questions by idea, each idea linking to its panel, and counts them in the sidebar", async () => {

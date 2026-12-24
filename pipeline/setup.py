@@ -181,8 +181,8 @@ WRITE_TOOLS = ("Write", "Edit", "Bash")  # core.jobs.WRITE_TOOLS: a job's run gi
 
 def setup_run_request(run_id: int, checkout: str, kind: str = "", allowed: list | None = None) -> RunRequest:
     """A skill run's request: one per checkout (``CHECKOUT_TAG``); a QA run's also takes the browser (``BROWSER_TAG``).
-    A handover run and a version 2 job's agent (``TASK``) take none: the first reads a lead's forked conversation and writes nothing (JSW-101, R-17). A job's run
-    (JSW-62) takes none either, its agents reading side by side in the skill runs' slots only, unless it was given a
+    A handover run takes none: it reads a lead's forked conversation and writes nothing (JSW-101, R-17); nor does a
+    version 2 job's agent (``TASK``), which only reads. A job's run (JSW-62) takes none either, its agents reading side by side in the skill runs' slots only, unless it was given a
     writing tool (``allowed``, its recorded ``allowed_tools``: only in a dedicated environment, JSW-101): then its
     environment's checkout (``checkout``, the job's worktree), so two of the job's runs never write there at once."""
     writes = any(isinstance(e, dict) and e.get("rule") in WRITE_TOOLS for e in allowed or [])

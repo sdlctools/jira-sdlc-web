@@ -1419,6 +1419,7 @@ const en = {
     error: "The questions couldn't be read.",
     empty: "Nothing is waiting on you.",
     signIn: "Sign in as staff to answer.",
+    cards: { heading: "Jobs waiting for your answer", how: "No page for it yet. To see it:" },
   },
   newIssue: {
     formLabel: "A new issue",

@@ -79,8 +79,12 @@ def test_who_may_do_what_is_as_version_1s(project, station, staff):  # noqa: F81
     [run] = runs_of(job)
     for who in (nobody, manager):
         assert who.get(f"{V1}machine-jobs/{job.pk}/").status_code == 200  # reading is anyone's
-        for act in (f"machine-jobs/{job.pk}/cancel/", f"machine-jobs/{job.pk}/retry/", f"runs/{run.pk}/cancel/"):
-            assert who.post(V1 + act, {}, format="json").status_code in (403, 404), act
+        for act in (f"machine-jobs/{job.pk}/cancel/", f"machine-jobs/{job.pk}/retry/", f"projects/app/runs/{run.pk}/cancel/",
+                    f"projects/app/runs/{run.pk}/resume/"):
+            assert who.post(V1 + act, {}, format="json").status_code == 403, act
+    stopped = lead.post(f"{V1}projects/app/runs/{run.pk}/cancel/", {}, format="json")
+    job.refresh_from_db()
+    assert (stopped.status_code, job.at) == (200, "needsYou")
     assert lead.post(f"{V1}machine-jobs/{job.pk}/retry/", {}, format="json").status_code == 409
     assert lead.post(f"{V1}machine-jobs/{job.pk}/cancel/", {}, format="json").json()["at"] == "cancelled"
 
