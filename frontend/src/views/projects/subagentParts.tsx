@@ -9,7 +9,7 @@ import type { Subagent, SubagentCaller, SubagentState, SubagentTokens } from "..
 import { MeterChip } from "../../design-system/components/charts";
 import { DurationText, StateBadge } from "../../design-system/components/feedback";
 import type { StateBadgeState } from "../../design-system/components/feedback";
-import { compactLtr, fullNumber } from "../../lib/workspace/format";
+import { compactNumber, fullNumber } from "../../lib/workspace/format";
 import { modelText } from "./playgroundChatState";
 import { useCost } from "./subagentText";
 
@@ -57,7 +57,7 @@ function Context({ of: { context, window }, caption, help, levels, testId }: { o
       </Typography>
     );
   }
-  const size = (v: number) => compactLtr(v, i18n.language);
+  const size = (v: number) => compactNumber(v, i18n.language);
   const exact = { context: fullNumber(context, i18n.language), window: window === null ? "" : fullNumber(window, i18n.language) };
   return (
     <MeterChip
@@ -86,7 +86,7 @@ const PARTS = ["input", "cache_read", "cache_write", "output"] as const;
 export function TokensUsed({ tokens, unknown = null, testId }: { tokens: SubagentTokens | null; unknown?: number | null; testId: string }) {
   const { t, i18n } = useTranslation();
   if (tokens === null) return <Muted title={t("playgrounds.agents.noTokens")} testId={testId}>—</Muted>;
-  const words = t("playgrounds.agents.tokens", { n: compactLtr(tokens.total, i18n.language) });
+  const words = t("playgrounds.agents.tokens", { n: compactNumber(tokens.total, i18n.language) });
   return (
     <Tooltip
       describeChild
