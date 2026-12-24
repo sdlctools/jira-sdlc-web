@@ -8,10 +8,14 @@ import { PanelTabs, tabPanelProps } from "../../design-system/components/tabs";
 import { fullNumber } from "../../lib/workspace/format";
 import PlaygroundAgents, { type OpenAgent } from "./PlaygroundAgents";
 import PlaygroundChat, { type TurnAgents } from "./PlaygroundChat";
+import PlaygroundRuns from "./PlaygroundRuns";
 import { useCost } from "./subagentText";
+import { useOpenChat, type OpenChatRead } from "./useOpenChat";
 import { usePlaygroundAgents, type PlaygroundAgentsRead } from "./usePlaygroundAgents";
 
-type View = "chats" | "subagents";
+const VIEWS = ["chats", "runs", "subagents"] as const;
+type View = (typeof VIEWS)[number];
+const isView = (v: string | null): v is View => VIEWS.includes(v as View);
 
 type Props = {
   slug: string;
@@ -21,19 +25,31 @@ type Props = {
   readOnly?: boolean;
   /** Its subagents, read by the screen (`usePlaygroundAgents`): its other panel waits for them too. */
   agents: PlaygroundAgentsRead;
+  /** Which chat is open, read by the screen (`useOpenChat`). */
+  chat: OpenChatRead;
+  /** The screen lists the chats beside this (`PlaygroundChats`). */
+  listed?: boolean;
   onTurnEnded?: () => void;
   headingLevel?: "h2" | "h3";
   /** The chats' test id; the tabs' is `<testId>-tabs`, the subagents' `<testId>-agents`. */
   testId: string;
 };
 
+/** The address of a chat's place among these tabs: the Chats tab, no subagent open. */
+export const chatsView = (params: URLSearchParams) => {
+  const q = new URLSearchParams(params);
+  q.set("view", "chats");
+  q.delete("agent");
+  return q;
+};
+
 /**
- * **What was said and done in a playground**: two tabs in one column, its **Chats** (`PlaygroundChat`) and its
- * **Subagents** (`PlaygroundAgents`), each with its count, and what the playground cost beside them. The tab, and the
+ * **What was said and done in a playground**: three tabs in one column, its **Chats** (`PlaygroundChat`), its **Runs**
+ * (`PlaygroundRuns`: every turn and conversion as an issue's runs are) and its **Subagents** (`PlaygroundAgents`), each with its count, and what the playground cost beside them. The tab, and the
  * subagent that is open, are in the address (`?view=subagents&agent=<session>/<id>`), so a link opens them and Back
  * leaves them. The chat stays mounted under the other tab: what is being written waits there.
  */
-export default function PlaygroundTalk({ slug, instanceId, staff, readOnly = false, agents, onTurnEnded, headingLevel = "h2", testId }: Props) {
+export default function PlaygroundTalk({ slug, instanceId, staff, readOnly = false, agents, chat, listed = false, onTurnEnded, headingLevel = "h2", testId }: Props) {
   const { t, i18n } = useTranslation();
   const [params, setParams] = useSearchParams();
   const { data } = agents;
@@ -42,7 +58,7 @@ export default function PlaygroundTalk({ slug, instanceId, staff, readOnly = fal
   const asked = params.get("view");
   const [session, id] = (params.get("agent") ?? "").split("/");
   const open: OpenAgent | null = session && id ? { session, id } : null;
-  const view: View = asked === "subagents" || asked === "chats" ? asked : open !== null ? "subagents" : opening;
+  const view: View = isView(asked) ? asked : open !== null ? "subagents" : opening;
   const [at, setAt] = useState<number | null>(null);
   const go = (next: View, agent: OpenAgent | null = null, replace = true) =>
     setParams((now) => {
@@ -69,6 +85,7 @@ export default function PlaygroundTalk({ slug, instanceId, staff, readOnly = fal
         <PanelTabs
           tabs={[
             { id: "chats", label: data === undefined ? t("playgrounds.agents.tabChats") : t("playgrounds.agents.tabChatsCount", { n: n(data.chats) }) },
+            { id: "runs", label: data === undefined ? t("playgrounds.runs.tab") : t("playgrounds.runs.tabCount", { n: n(data.runs) }) },
             { id: "subagents", label: data === undefined ? t("playgrounds.agents.tab") : t("playgrounds.agents.tabCount", { n: n(data.agents) }) },
           ]}
           value={view}
@@ -82,7 +99,12 @@ export default function PlaygroundTalk({ slug, instanceId, staff, readOnly = fal
         {data !== undefined && <Total cost={data.cost} testId={`${testId}-total`} />}
       </Box>
       <Box {...tabPanelProps(tabsId, "chats")} hidden={view !== "chats"} sx={{ minWidth: 0 }}>
-        <PlaygroundChat slug={slug} instanceId={instanceId} staff={staff} readOnly={readOnly} onTurnEnded={onTurnEnded} agents={ofTurn} headingLevel={headingLevel} testId={testId} />
+        <PlaygroundChat slug={slug} instanceId={instanceId} staff={staff} readOnly={readOnly} onTurnEnded={onTurnEnded} agents={ofTurn} read={chat} listed={listed} visible={view === "chats"} headingLevel={headingLevel} testId={testId} />
+      </Box>
+      <Box {...tabPanelProps(tabsId, "runs")} hidden={view !== "runs"} sx={{ minWidth: 0 }}>
+        {view === "runs" && (
+          <PlaygroundRuns slug={slug} instanceId={instanceId} onOpenChat={(id) => { void chat.show(id); go("chats"); }} headingLevel={headingLevel === "h2" ? 2 : 3} testId={`${testId}-runs`} />
+        )}
       </Box>
       <Box {...tabPanelProps(tabsId, "subagents")} hidden={view !== "subagents"} sx={{ minWidth: 0 }}>
         {view === "subagents" && (
@@ -106,7 +128,8 @@ export default function PlaygroundTalk({ slug, instanceId, staff, readOnly = fal
 /** The same for a screen with nothing else of the playground's: a converted one's, on its issue's view. */
 export function KeptTalk({ slug, instanceId, staff, headingLevel, testId }: Pick<Props, "slug" | "instanceId" | "staff" | "headingLevel" | "testId">) {
   const agents = usePlaygroundAgents(slug, instanceId);
-  return <PlaygroundTalk slug={slug} instanceId={instanceId} staff={staff} readOnly agents={agents} headingLevel={headingLevel} testId={testId} />;
+  const chat = useOpenChat(instanceId);
+  return <PlaygroundTalk slug={slug} instanceId={instanceId} staff={staff} readOnly agents={agents} chat={chat} headingLevel={headingLevel} testId={testId} />;
 }
 
 /** "This playground: $13.30": its chats', and the leads' subagents linked to it, each dollar once. Nothing before

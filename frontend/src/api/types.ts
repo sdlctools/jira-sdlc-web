@@ -897,7 +897,7 @@ export type ChatSummary = ChatModel & {
   turns: number;
   started: string;
   last: string;
-  /** Its first message on one line, cut; "" when it was only pictures (`files` counts them). */
+  /** Its first message on one line, in plain words, cut; "" when it was only pictures (`files` counts them). */
   first_message: string;
   files: number;
   cost_usd: number | null;
@@ -905,6 +905,9 @@ export type ChatSummary = ChatModel & {
   window: number | null;
   /** Its turn under way. */
   live: number | null;
+  /** How it stands: at work, asking the person something, stopped on the usage limit (its resume waiting for the reset
+   * too); "" for none of these. */
+  state: "" | "working" | "waiting" | "limit";
 };
 
 /** The session a playground chat's next message resumes (backlog 688). */
@@ -1008,7 +1011,11 @@ export type SubagentCaller = {
 };
 
 /** A lead's subagent that edited files here and that nobody linked: offered, never counted. */
-export type UnlinkedSubagent = Subagent & { lead: { label: string; session: string } };
+export type UnlinkedSubagent = Subagent & {
+  lead: { label: string; session: string };
+  /** The other playground that counts it now, through a linked one above it: linking it moves it here. */
+  playground?: { id: number; name: string; project: string } | null;
+};
 
 /** A playground's subagents (`GET playgrounds/<id>/agents/`, `core/playground_agents.py`). */
 export type PlaygroundAgents = {
@@ -1016,6 +1023,8 @@ export type PlaygroundAgents = {
   unlinked: UnlinkedSubagent[];
   agents: number;
   chats: number;
+  /** Its chats' turns and its conversions. */
+  runs: number;
   /** The chats' turn under way, which may start more. */
   live: number | null;
   working: number;
