@@ -4,6 +4,7 @@ one (``core/tests/fake_claude.py``), called in this process, but for one job tha
 two saves: test_job_run_crashes.py."""
 
 import json
+import subprocess
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -88,10 +89,16 @@ class Station:
         raise AssertionError(f"the job never gets to {until}: {job.at}")
 
 
+def git(repo: Path, *args: str) -> None:
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always"]
+    subprocess.run(["git", "-C", str(repo), *who, *args], check=True, capture_output=True)
+
+
 @pytest.fixture
 def project(db, tmp_path) -> Project:
     repo = tmp_path / "app"
     repo.mkdir()
+    git(repo, "init", "-q")
     return Project.objects.create(slug="app", name="App", repo_path=str(repo))
 
 
@@ -218,6 +225,85 @@ def test_no_agent_starts_when_what_the_project_denies_cannot_be_read(project, st
     assert station.calls == [] and MachineJob.objects.get().at == "needsYou"
 
 
+def fill(folder: Path, *names: str) -> None:
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text("x")
+
+
+def test_what_git_ignores_is_closed_and_what_it_keeps_is_not(project, station, tmp_path, settings):
+    repo, member = Path(project.repo_path), tmp_path / "member"
+    member.mkdir()
+    git(member, "init", "-q")
+    fill(member, "kept.py")
+    (member / ".gitignore").write_text("*.log\n")
+    git(member, "add", ".")
+    git(member, "commit", "-qm", "m")
+    git(repo, "submodule", "add", "-q", str(member), "web")
+    (repo / ".gitignore").write_text("data/\n*.secret\nold (notes)/\n")
+    fill(repo, "data/kept.txt", "src/a.py", "src/tracked.secret")
+    git(repo, "add", "-f", ".")
+    fill(repo, "data/transcript.jsonl", "old (notes)/n.txt", "src/a.secret", "new/b.secret", "new/b.py", "קובץ [1].secret", "web/x.log")
+    settings.JSW_DATA_ROOT = repo / "app data"
+    assert job_runs.outside_git(str(repo)) == [
+        f"Read(/{repo}/app*data/**)",
+        # In data/ something is in git, so its other files are named one by one.
+        "Read(./data/transcript.jsonl)", "Read(./new/b.secret)", "Read(./old*notes*/**)", "Read(./src/a.secret)", "Read(./קובץ*1*.secret)",
+        "Read(./web/x.log)"]
+
+
+def test_the_data_folder_is_closed_by_its_real_name_too(project, station, tmp_path, settings):
+    (tmp_path / "disk").mkdir()
+    settings.JSW_DATA_ROOT = tmp_path / "link"
+    settings.JSW_DATA_ROOT.symlink_to(tmp_path / "disk")
+    assert job_runs.outside_git(project.repo_path) == [f"Read(/{tmp_path}/link/**)", f"Read(/{tmp_path}/disk/**)"]
+
+
+def test_a_member_that_is_not_checked_out_has_nothing_to_close(project, station, tmp_path):
+    repo = Path(project.repo_path)
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},web")
+    (repo / "web").mkdir()
+    assert len(job_runs.outside_git(str(repo))) == 1
+
+
+@pytest.mark.parametrize(("ticked", "closed"), [(["project"], True), (["project", "web"], True), (["web"], False)])
+def test_an_agent_is_given_those_rules_with_the_project_only(ticked, closed, project, station):
+    repo = Path(project.repo_path)
+    (repo / ".gitignore").write_text("local/\n")
+    fill(repo, "local/a.txt")
+    roles = {name: {"model": "haiku", "effort": "low", "tools": ticked} for name in ("planner", "researcher", "checker", "writer")}
+    machine_jobs.start_job(project, "web-research", {"roles": roles}, by="s")
+    station.run_due()
+    rules = station.calls[0]["settings"]["permissions"]["deny"]
+    assert ("Read(./local/**)" in rules, f"Read(/{station.store.parent}/data/**)" in rules) == (closed, closed)
+
+
+def test_no_agent_starts_when_what_git_ignores_cannot_be_read(project, station):
+    (Path(project.repo_path) / ".git" / "HEAD").unlink()
+    roles = {name: {"model": "haiku", "effort": "low", "tools": ["project"]} for name in ("planner", "researcher", "checker", "writer")}
+    job = machine_jobs.start_job(project, "web-research", {"roles": roles}, by="s")
+    station.run_due()
+    [run] = runs_of(job)
+    assert run.status == "failed" and f"what git ignores in {project.repo_path} can't be read, so no agent starts" in run.error
+    assert station.calls == []
+
+
+def test_no_agent_starts_with_more_rules_than_claude_code_bears(project, station, monkeypatch):
+    """Its search tools would find nothing, and not say why."""
+    repo = Path(project.repo_path)
+    (repo / ".gitignore").write_text("*.o\n__pycache__/\n")
+    fill(repo, "a/m.py", "b/c/m.py", "a/__pycache__/m.pyc", "b/c/__pycache__/m.pyc")
+    git(repo, "add", ".")
+    assert job_runs.outside_git(str(repo))[1:] == ["Read(**/__pycache__/**)"]  # one for every package
+    fill(repo, *(f"a/{n}.o" for n in range(200)))
+    monkeypatch.setattr(job_runs, "RULES_MAX", 2_000)
+    roles = {name: {"model": "haiku", "effort": "low", "tools": ["project"]} for name in ("planner", "researcher", "checker", "writer")}
+    job = machine_jobs.start_job(project, "web-research", {"roles": roles}, by="s")
+    station.run_due()
+    [run] = runs_of(job)
+    assert run.status == "failed" and "is too much to tell Claude Code" in run.error and station.calls == []
+
+
 @pytest.mark.parametrize("tool", ["Bash", "Write", "Read", "WebFetch", "mcp__x__y", "Task", "Skill", "AskUserQuestion"])
 def test_a_tool_that_was_not_ticked_is_refused_by_the_app_and_nobody_is_asked(tool, project, station):
     job = machine_jobs.start_job(project, "web-research", by="s")
@@ -341,6 +427,24 @@ def test_a_limit_that_did_not_say_when_it_resets_goes_on_after_a_while(project, 
     Run.objects.filter(pk=run.pk).update(finished=timezone.now() - job_runs.RESET_UNKNOWN)
     station.sweep(project)
     assert runs_of(job)[1].limit_resume and station.play(job, "planReady")
+
+
+def test_a_resume_while_the_reset_is_unknown_says_that_it_waits_and_until_when(project, station):
+    station.plan = {"planner#1": {"limit": None}}
+    job = machine_jobs.start_job(project, "web-research", by="s")
+    station.run_due()
+    run = runs_of(job)[0]
+    until = (run.finished + job_runs.RESET_UNKNOWN).strftime("%Y-%m-%d %H:%M UTC")
+    with pytest.raises(RunRefused, match=f"run {run.pk} is waiting: .* by itself after {until}; --now resumes now"):
+        queue_resume(run, by="s")
+    assert runs_of(job) == [run]
+    Run.objects.filter(pk=run.pk).update(finished=timezone.now() - job_runs.RESET_UNKNOWN)
+    run.refresh_from_db()
+    with pytest.raises(RunRefused, match="already queued for the reset"):  # the wait is over: asking queued it
+        queue_resume(run, by="s")
+    machine_jobs.cancel(job, by="s")
+    with pytest.raises(RunRefused, match="its job went on"):
+        queue_resume(run, by="s")
 
 
 @pytest.mark.parametrize("resets", [RESET, None])

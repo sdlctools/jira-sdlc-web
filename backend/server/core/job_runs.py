@@ -23,8 +23,9 @@ for the same attempt, in the same session, and the machine hears nothing. A run 
 
 ``--tools`` offers only those; ``--restricted`` keeps the file tools inside the folder (a link out of it too) and reads no
 settings file, so none can allow more or run a hook; what those files deny is handed over as it stands (``denied``), with
-the secrets no agent may read. It loads no CLAUDE.md, plugin or skill. A call that still asks for permission is refused by
-the app (``refusal``), never shown as a card.
+the secrets no agent may read. With ``project``, what git ignores in the checkout is closed too, and this app's data folder
+(``outside_git``): what a project doesn't keep in git isn't the project. It loads no CLAUDE.md, plugin or skill. A call that
+still asks for permission is refused by the app (``refusal``), never shown as a card.
 """
 
 from __future__ import annotations
@@ -32,7 +33,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import timedelta
+import re
+import subprocess
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 
 from django.conf import settings
@@ -41,6 +44,7 @@ from django.utils import timezone
 
 from .models import JobAttempt, MachineJob, Project, Run
 from .run_again import Again, again
+from .safe_git import safe_git
 from .usage_limit import limit_hold, window_open
 
 log = logging.getLogger(__name__)
@@ -54,6 +58,10 @@ SECRETS = ("Read(**/.env*)", "Read(**/.jst/*.local.env)", "Read(**/.git/**)", "R
 # This computer's own addresses: the app and Dagster answer there. WebFetch opens https only, so this is a second lock.
 LOCAL = ("WebFetch(domain:localhost)", "WebFetch(domain:127.0.0.1)")
 RESET_UNKNOWN = timedelta(minutes=15)  # a limit stop that didn't say when the window resets goes on after this
+# How long all of a run's rules may be. Past some 70,000 characters Claude Code's Grep and Glob find nothing at all and don't
+# say why (measured on 2.1.358: 66,000 work, 80,000 don't), which an agent would take for the truth.
+RULES_MAX = 50_000
+GIT_TIMEOUT_S = 60  # listing what git ignores: milliseconds, but for a big checkout nothing has read yet
 
 MAY = {
     (): "You have no tools: work only from what the task gives you.",
@@ -133,6 +141,14 @@ def _gave_up(run: Run) -> bool:
         (final_result(run_dir(run) / "stream.jsonl") or {}).get("subtype") == "error_max_structured_output_retries"
 
 
+def _waits_until(run: Run) -> datetime | None:
+    """When a limit stop that didn't say when the window resets goes on by itself; None when it isn't one, or that is past."""
+    if run.outcome != "limit_stopped" or run.limit_resets_at is not None or run.finished is None:
+        return None
+    until = run.finished + RESET_UNKNOWN
+    return until if timezone.now() < until else None
+
+
 def _then(run: Run) -> Again | str | None:
     from .playground_chat import session_made
 
@@ -180,8 +196,7 @@ class RunAgents:
         run = latest(attempt)
         if run is None or run.finished is None or run.status != "failed" or not isinstance(_then(run), Again):
             return
-        if (run.outcome == "limit_stopped" and run.limit_resets_at is None and not now
-                and timezone.now() < run.finished + RESET_UNKNOWN):
+        if not now and _waits_until(run) is not None:
             return  # the sweep comes back each minute
         with transaction.atomic():  # under the job's lock: two movers queue it once, and never for work the job has left
             MachineJob.objects.select_for_update(of=("self",)).get(pk=attempt.task.block.job_id)
@@ -227,6 +242,11 @@ def resume_run(run: Run, *, by: str, now: bool) -> Run:
     if now:
         RunAgents().carry_on(attempt, now=True)
     held = latest(attempt)
+    attempt.refresh_from_db(fields=["status"])
+    if held.pk == run.pk and attempt.status == "working" and (until := _waits_until(held)) is not None:
+        at = until.astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        raise RunRefused(f"run {run.pk} is waiting: the limit didn't say when it resets, so its job resumes it by itself after "
+                         f"{at}; --now resumes now")
     if held.status != "queued" or not held.limit_resume or held.pk <= run.pk:
         raise RunRefused(f"run {run.pk} has no resume waiting: its job went on")
     if not now:
@@ -248,11 +268,17 @@ def _about(run: Run) -> tuple[str, dict]:
 
 def prepare(run: Run, folder: Path) -> None:
     """Before the process starts: its folder, and the settings that close what it may not read. Raises when what the
-    project denies can't be read: the run fails rather than start without it."""
+    project denies, or what git ignores, can't be read: the run fails rather than start without it."""
     ticked = boxes(run.attempt.task.tools)
     if PROJECT not in ticked:
         Path(run.checkout_path).mkdir(parents=True, exist_ok=True)
     rules = denied(run.project) if ticked else []
+    if PROJECT in ticked:
+        rules += outside_git(run.checkout_path)
+        if (size := sum(map(len, rules))) > RULES_MAX:
+            raise RuntimeError(f"what is closed to an agent in {run.checkout_path} is too much to tell Claude Code ({len(rules)} "
+                               f"rules, {size} characters, at most {RULES_MAX}), so no agent starts: git ignores too many "
+                               "separate files there; ignoring their folders whole makes one rule of each")
     (folder / "settings.json").write_text(json.dumps({"permissions": {"deny": rules}}, indent=1), encoding="utf-8")
 
 
@@ -339,4 +365,48 @@ def denied(project: Project) -> list[str]:
             raise RuntimeError(f"what {path} denies can't be read, so no agent starts: {exc}") from None
     last = {row.rule: row for row in tool_rules.active(project.tool_rules.filter(level="project")).order_by("set_at", "pk")}
     rules += [rule for rule, row in last.items() if not row.allow]
+    return list(dict.fromkeys(rules))
+
+
+# --- what isn't the project ----------------------------------------------------------------------------------------------
+
+
+def _spelled(path: str) -> str:
+    """A path as a rule names it. A rule is a gitignore pattern in brackets: a character that could mean something there
+    is ``*``, so the rule closes that path, and at most a neighbour whose name differs only there."""
+    return re.sub(r"[^\w./@+-]+", "*", path)
+
+
+def _list(repo: Path, *args: str) -> list[str]:
+    try:
+        done = safe_git(str(repo), "ls-files", "-z", *args, timeout=GIT_TIMEOUT_S, errors="surrogateescape")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"what git ignores in {repo} can't be read, so no agent starts: {exc}") from None
+    if done.returncode != 0:
+        raise RuntimeError(f"what git ignores in {repo} can't be read, so no agent starts: {done.stderr.strip()[:300]}")
+    return [entry for entry in done.stdout.split("\0") if entry]
+
+
+def _ignored(repo: Path, inside: str = "") -> list[str]:
+    """What git ignores in a checkout and in its submodules, as paths from the main one's root: a folder that is ignored
+    whole is one entry, ending in ``/``. A file that is in git is never one, whatever the ignore rules say."""
+    found = [inside + entry for entry in _list(repo, "--others", "--ignored", "--exclude-standard", "--directory")]
+    links = [entry.partition("\t")[2] for entry in _list(repo, "--stage") if entry.startswith("160000 ")]
+    for link in links:
+        if (repo / link / ".git").exists():  # else not checked out: git would answer for the repository around it
+            found += _ignored(repo / link, f"{inside}{link}/")
+    return found
+
+
+def outside_git(checkout: str) -> list[str]:
+    """The rules that close what isn't the project to an agent that reads it: this app's data folder (transcripts, backups),
+    wherever it is, and each file and folder git ignores in the checkout as the run starts. Still open: a file nobody
+    added yet that no ignore rule names, and an ignored one made later, outside a folder that was ignored whole."""
+    data = os.path.abspath(settings.JSW_DATA_ROOT)
+    rules = [f"Read(/{_spelled(path)}/**)" for path in (data, os.path.realpath(data))]
+    for path in _ignored(Path(checkout)):
+        if path.endswith("__pycache__/"):  # one in each Python package: one rule for all
+            rules.append("Read(**/__pycache__/**)")
+        else:
+            rules.append(f"Read(./{_spelled(path)}{'**' if path.endswith('/') else ''})")
     return list(dict.fromkeys(rules))

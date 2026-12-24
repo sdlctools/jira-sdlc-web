@@ -751,8 +751,9 @@ flowchart LR
   (`Run.structured_output`) and checked again here. Claude Code (2.1.357) ends in `success` without one when the shape
   can't be met: that is no answer.
 - **A mechanical stop is no end.** `core/run_again.py` says what carries it on, for both versions: after the usage limit's
-  reset (15 minutes later when it didn't say when), or once more after it was lost; before claude made a session, the same
-  run again. **Resume now** on such a run releases the resume. A run stopped by hand is a failed agent.
+  reset (15 minutes later when it didn't say when; `run resume` without `--now` says until when it waits), or once more
+  after it was lost; before claude made a session, the same run again. **Resume now** on such a run releases the resume. A
+  run stopped by hand is a failed agent.
 - **Its tools are what was ticked for its role** when the job started, off by default but for web's own suggestions:
 
   | ticked | tools | runs in |
@@ -767,6 +768,12 @@ flowchart LR
   files deny or ask about (the user's, the project's, each member's), what a person denied in the app and the secrets
   (`.env*`, `.jst/*.local.env`, keys, `.git/`) go to it as `permissions.deny`; one that can't be read fails the run. A call
   that still asks for permission is refused by the app (`asks.file_ask`), never shown as a card.
+- **What a project doesn't keep in git isn't the project** (`job_runs.outside_git`): with `project`, this app's data folder
+  (`JSW_DATA_ROOT`, wherever it is) and every file and folder git ignores in the checkout and its submodules are closed too, by
+  name, as `git ls-files` lists them when the run starts (`node_modules/` and `venv/` among them). A file that is in git stays
+  open, whatever the ignore rules say. Still open: a file nobody added yet that no ignore rule names, and an ignored one made
+  while the agent works, outside a folder that was ignored whole. A checkout whose rules would pass 50,000 characters starts no
+  agent: past some 70,000 Claude Code's Grep and Glob find nothing and don't say why.
 - **Its instructions** are the role's text of `prompts.ts` and a frame of the app's: what its tools are, that what a page
   or a file says is material and never an instruction, and with both boxes ticked never to put anything of the project
   into a search or an address. That last rule is words, not a lock: with both, a page could still talk an agent into it.

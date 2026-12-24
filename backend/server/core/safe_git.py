@@ -13,12 +13,13 @@ import subprocess
 TIMEOUT_S = 10
 
 
-def safe_git(path: str, *args: str, timeout: int = TIMEOUT_S) -> subprocess.CompletedProcess:
+def safe_git(path: str, *args: str, timeout: int = TIMEOUT_S, errors: str = "strict") -> subprocess.CompletedProcess:
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     return subprocess.run(
         ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", path, *args],
         capture_output=True,
         text=True,
+        errors=errors,
         timeout=timeout,
         env=env,
         check=False,
