@@ -296,7 +296,7 @@ def note_held(run_ids: list[int]) -> int:
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
               instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
               lead=None, checkout: str = "", model: str = "", backlog_request=None,
-              resume_now: bool = False, agent=None, images=(), subagents=None) -> Run:
+              resume_now: bool = False, agent=None, images=(), subagents=None, runs_on: Run | None = None) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else its team's, ``core.profiles.resolve``: the team of
@@ -316,7 +316,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     session's becomes the asking session's (``_owner``).
     ``images``: a chat turn's pictures (``files.Checked``), kept with the run, their caption its note; ``FileRefused``
     when one can't be, and no run is queued. ``subagents``: a chat turn's, what its subagents run on
-    (``profiles.subagents_of``'s; None: as the run it revises, so a resume keeps its turn's)."""
+    (``profiles.subagents_of``'s; None: as the run it revises, so a resume keeps its turn's); ``runs_on``: the turn whose
+    profile it keeps when that isn't the one it revises (one picked with a message claude never answered)."""
     if kind in JOB_KINDS:
         raise RunRefused("a job's runs are queued by its job (core.jobs), not here")
     if kind not in COMMANDS and kind != PLAYGROUND:
@@ -356,7 +357,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         raise RunRefused(f"the {'request' if kind == 'assigner' else 'note'} is longer than {limit} characters")
     try:
         chosen, model, effort, team = profiles.resolve(
-            project, kind, chosen=profile, revises=revises,
+            project, kind, chosen=profile, revises=runs_on or revises,
             issue_key=instance.issue_key if in_worktree and instance is not None else "", request=backlog_request)
     except profiles.ProfileRefused as exc:
         raise RunRefused(str(exc)) from None
@@ -1146,6 +1147,10 @@ def _run_claimed(run: Run, token: str) -> dict:
     folder = run_dir(run)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "prompt.md").write_text(prompt(run), encoding="utf-8")
+    if run.kind == PLAYGROUND:  # what its session has been told of its rules, for its next turn
+        from .playground_chat import keep_rules
+
+        keep_rules(run)
     if run.kind == "qa":
         from .qa import evidence_dir
 
