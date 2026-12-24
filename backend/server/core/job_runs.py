@@ -302,7 +302,7 @@ def _rebased(rule: str, member: str = "") -> str:
         return rule
     prefix = f"{member.strip('/')}/" if member else ""
     if path.startswith(("/", "./")):
-        return f"{name}(./{prefix}{path.lstrip('./') if path.startswith('/') else path[2:]})"
+        return f"{name}(./{prefix}{path[1:] if path.startswith('/') else path[2:]})"
     return f"{name}({prefix}{'**/' if prefix and '/' not in path.rstrip('/') else ''}{path})"
 
 

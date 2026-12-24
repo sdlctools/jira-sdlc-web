@@ -194,7 +194,7 @@ def test_what_the_project_denies_no_agent_reads(project, station, tmp_path):
         path.write_text(json.dumps({"permissions": permissions, "hooks": {"PreToolUse": []}}))
 
     write(home / "settings.json", {"deny": ["Read(~/.ssh/**)"], "allow": ["Bash"]})
-    write(repo / ".claude" / "settings.json", {"deny": ["Read(/private/**)", "Read(./a.txt)", "Bash(cat:*)"], "allow": ["Read(.env)"]})
+    write(repo / ".claude" / "settings.json", {"deny": ["Read(/private/**)", "Read(/.hidden/**)", "Read(./a.txt)", "Bash(cat:*)"], "allow": ["Read(.env)"]})
     write(repo / ".claude" / "settings.local.json", {"ask": ["WebFetch(domain:internal.example.com)", "Read(b.txt)"]})
     record_branches(repo, members="web")
     write(repo / "web" / ".claude" / "settings.json", {"deny": ["Read(/keys/**)", "Read(c.txt)", "Read(d/e.txt)"]})
@@ -202,7 +202,7 @@ def test_what_the_project_denies_no_agent_reads(project, station, tmp_path):
     rules = job_runs.denied(project)
     assert rules[:len(job_runs.SECRETS)] == list(job_runs.SECRETS)
     assert rules[len(job_runs.SECRETS) + len(job_runs.LOCAL):] == [
-        "Read(~/.ssh/**)", "Read(./private/**)", "Read(./a.txt)", "WebFetch(domain:internal.example.com)", "Read(b.txt)",
+        "Read(~/.ssh/**)", "Read(./private/**)", "Read(./.hidden/**)", "Read(./a.txt)", "WebFetch(domain:internal.example.com)", "Read(b.txt)",
         "Read(./web/keys/**)", "Read(web/**/c.txt)", "Read(web/d/e.txt)", "Grep"]
 
 
