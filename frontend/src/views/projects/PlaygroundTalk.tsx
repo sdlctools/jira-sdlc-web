@@ -35,14 +35,6 @@ type Props = {
   testId: string;
 };
 
-/** The address of a chat's place among these tabs: the Chats tab, no subagent open. */
-export const chatsView = (params: URLSearchParams) => {
-  const q = new URLSearchParams(params);
-  q.set("view", "chats");
-  q.delete("agent");
-  return q;
-};
-
 /**
  * **What was said and done in a playground**: three tabs in one column, its **Chats** (`PlaygroundChat`), its **Runs**
  * (`PlaygroundRuns`: every turn and conversion as an issue's runs are) and its **Subagents** (`PlaygroundAgents`), each with its count, and what the playground cost beside them. The tab, and the

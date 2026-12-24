@@ -21,8 +21,8 @@ import { INSTANCE_FAMILIES, isKept, opLive, STATE_BADGE, type When } from "./ins
 import PlaygroundAge from "./PlaygroundAge";
 import PlaygroundChats from "./PlaygroundChats";
 import PlaygroundSide from "./PlaygroundSide";
-import PlaygroundTalk, { chatsView } from "./PlaygroundTalk";
-import { useOpenChat } from "./useOpenChat";
+import PlaygroundTalk from "./PlaygroundTalk";
+import { chatsView, useOpenChat } from "./useOpenChat";
 import { usePlaygroundAgents } from "./usePlaygroundAgents";
 
 /**

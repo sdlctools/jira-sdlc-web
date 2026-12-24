@@ -22,8 +22,7 @@ const SIDE_TABS = ["stack", "changes", "github", "convert"] as const;
 type SideTab = (typeof SIDE_TABS)[number];
 const isSideTab = (v: string | null): v is SideTab => SIDE_TABS.includes(v as SideTab);
 
-/** What a low window leaves of the sticky column's parts, px: a chat or two, and the tabs with the start of theirs. */
-const CHATS_MIN_PX = 120;
+/** What a low window leaves of the sticky column's tabs, px: themselves and the start of the open one's. */
 const TABS_MIN_PX = 200;
 
 type Props = {
@@ -189,7 +188,7 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
     >
       {/* Its services, always in view whatever tab is open (round 2 of idea 45). */}
       {made && <Box sx={{ flex: "none" }}><PlaygroundServices slug={slug} instance={instance} staff={staff} when={when} testId="playground-services" /></Box>}
-      {chats !== null && <Box sx={{ flex: "0 1 auto", minHeight: CHATS_MIN_PX, display: "flex", flexDirection: "column" }}>{chats}</Box>}
+      {chats}
       {tabsCard}
     </Box>
   );

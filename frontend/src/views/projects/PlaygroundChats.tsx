@@ -17,6 +17,8 @@ import type { OpenChat, OpenChatRead } from "./useOpenChat";
 export const CHATS_SHOWN = 3;
 /** The whole list's height, px: it scrolls, so what is under the section stays in sight. */
 const LIST_MAX_PX = 300;
+/** What a low window leaves of the section, px, when it has a list: a chat or two. */
+const LIST_MIN_PX = 120;
 const NEW = "new";
 
 /**
@@ -45,7 +47,7 @@ export default function PlaygroundChats({ read, onOpen, staff, closed, testId }:
     ...shown.map((chat) => ({ id: String(chat.id), label: <ChatLine chat={chat} testId={`${testId}-line-${chat.id}`} /> })),
   ];
   return (
-    <Paper variant="outlined" component="section" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ borderRadius: 2, py: 1.5, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
+    <Paper variant="outlined" component="section" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ borderRadius: 2, py: 1.5, minWidth: 0, minHeight: chats.length > 0 ? LIST_MIN_PX : 0, flex: "0 1 auto", display: "flex", flexDirection: "column" }}>
       <Stack direction="row" sx={{ alignItems: "center", gap: 1, px: 2, mb: 0.5, minHeight: 30, flex: "none" }}>
         <Typography variant="subtitle2" component="h2" id={`${testId}-title`}>{t("playgrounds.chats.title")}</Typography>
         <Box sx={{ flexGrow: 1 }} />

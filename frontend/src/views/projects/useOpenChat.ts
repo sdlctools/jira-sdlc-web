@@ -63,3 +63,11 @@ export function useOpenChat(instanceId: number, ready = true) {
 }
 
 export type OpenChatRead = ReturnType<typeof useOpenChat>;
+
+/** The address of a chat's place among the playground's tabs: the Chats tab, no subagent open. */
+export const chatsView = (params: URLSearchParams) => {
+  const q = new URLSearchParams(params);
+  q.set("view", "chats");
+  q.delete("agent");
+  return q;
+};
