@@ -37,6 +37,7 @@ from django.utils import timezone
 
 from . import instance_guard, liveness, stack_branches, worker_proc
 from .events import emit
+from .git_fetch import fetch_again
 from .models import Project, StatusCheck
 from .safe_git import safe_git
 from .setup_actions import git_write
@@ -155,7 +156,8 @@ def fetch_base(project: Project) -> None:
     """Refresh ``refs/remotes/origin/<base>`` from origin; a failure keeps the last fetch."""
     repo, base = project.repo_path, base_branch(project)
     if base and safe_git(repo, "remote", "get-url", "origin").returncode == 0:
-        git_write(repo, "fetch", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
+        fetch_again(lambda: git_write(repo, "fetch", "--no-tags", "origin",
+                                      f"+refs/heads/{base}:refs/remotes/origin/{base}"), lambda r: r.stderr)
 
 
 def base_sync(project: Project) -> dict | None:
