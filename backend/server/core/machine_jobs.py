@@ -134,8 +134,8 @@ def answer_card(card: JobBlock, chosen: str, *, by: str, note: str = "", data=No
         job = _lock(card.job)
         card = JobBlock.objects.select_related("job__machine").get(pk=card.pk)
         why, emits = job_blocks.answer(card, chosen, by=by, note=note, data=data, relayed=relayed)
-        if why:
-            raise JobRefused(why)
+        if why:  # an open card: what was sent is wrong; else the card's own state is
+            raise JobRefused(why, 400 if card.status == "working" else 409)
         _emit_all(emits)
     return advance(job)
 

@@ -10,8 +10,9 @@
 | ``POST machine-jobs/<id>/cancel/``, ``…/retry/`` | staff, the lead (``plan``) | cancel it, its agents stopped; a stuck one tries its step again |
 | ``POST machine-jobs/cards/<id>/answer/`` ``{answer, note?, data?, relayed?}`` | staff; the lead (``plan``) with ``relayed: true`` | the user's answer to a card, once. Relayed, it is recorded as the user's, through that session |
 
-The rights are version 1's (``core.job_views``). A refusal is ``{"error": reason}``: 400 (the body), 403 (who), 404, 409 (the
-job's state). Every write is an instance's 403 (JSW-126).
+The rights are version 1's (``core.job_views``). A refusal is ``{"error": reason}``: 400 (what was sent: the machine, its
+input, an answer the open card doesn't have, its note or data), 403 (who), 404, 409 (the state: a card answered or closed
+already, a job that has ended, or isn't stuck). Every write is an instance's 403 (JSW-126).
 """
 
 import json

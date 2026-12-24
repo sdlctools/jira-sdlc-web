@@ -30,10 +30,14 @@ def test_a_whole_job_over_the_api(project, station, staff):  # noqa: F811
     assert {k: card[k] for k in ("title", "answers", "takes_data")} == {
         "title": "Research these questions?", "answers": ["approve", "change"], "takes_data": True}
     url = f"{V1}machine-jobs/cards/{card['id']}/answer/"
-    assert staff.post(url, {"answer": "maybe"}, format="json").json() == {"error": "the answers are approve, change, not 'maybe'"}
+    wrong = staff.post(url, {"answer": "maybe"}, format="json")
+    assert (wrong.status_code, wrong.json()) == (400, {"error": "the answers are approve, change, not 'maybe'"})
+    for sent in ({"data": "prose"}, {"note": ["a list"]}):  # what was sent is wrong, and the card still waits
+        assert staff.post(url, {"answer": "approve", **sent}, format="json").status_code == 400
     after = staff.post(url, {"answer": "approve", "data": [{"id": "q9", "text": "Who?"}]}, format="json").json()
     assert (after["at"], [t["task_id"] for t in after["blocks"][-1]["tasks"]]) == ("searching", ["q9"])
-    assert staff.post(url, {"answer": "approve"}, format="json").status_code == 409
+    for late in ("approve", "maybe"):  # answered: the card's state, whatever is sent
+        assert staff.post(url, {"answer": late}, format="json").status_code == 409
     station.play(job)
     done = staff.get(f"{V1}machine-jobs/{job.pk}/").json()
     assert (done["status"], done["output"]["report"], done["cost_usd"], done["paused"]) == ("ended", "# Report", 0.04, None)
