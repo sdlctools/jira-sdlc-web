@@ -437,3 +437,6 @@ def test_services_are_read_from_either_stacks_status_and_the_urls():
     # Not running: nothing it said before is vouched for, but what is down stays down.
     assert {r["name"]: r["state"] for r in instances.services(AGENTIC, urls, running=False)}["api"] == "unknown"
     assert instances.services("", {}, running=False) == []
+    # A heading that holds a path or a branch says nothing of a service, whatever words are in it.
+    heading = "instance: 9\nStack: demo /srv/worktree-playground-spin-up\nBranch: playground-tear-down\n  api  up 127.0.0.1:20001\n"
+    assert [(r["name"], r["state"]) for r in instances.services(heading, {}, running=True)] == [("api", "running")]
