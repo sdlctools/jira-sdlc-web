@@ -107,7 +107,7 @@ describe("The page a session's sign-in link opens", () => {
 
   it("answered elsewhere meanwhile: a refused click shows what became of it", async () => {
     const row = setUp();
-    vi.mocked(api.allowLoginRequest).mockRejectedValue(new ApiError(409, { error: "denied already" }, ""));
+    vi.mocked(api.allowLoginRequest).mockRejectedValue(new ApiError(409, "denied already", { error: "denied already" }));
     renderApp("/allow/abc123");
     const allow = await screen.findByRole("button", { name: "The codes match: allow" });
     vi.mocked(api.getLoginRequest).mockResolvedValue({ ...row, state: "denied" });
@@ -153,7 +153,7 @@ describe("The page a session's sign-in link opens", () => {
 
   it("a link the app doesn't know", async () => {
     setUp({ state: "ended" });
-    vi.mocked(api.getLoginRequest).mockRejectedValue(new ApiError(404, { error: "no such request" }, ""));
+    vi.mocked(api.getLoginRequest).mockRejectedValue(new ApiError(404, "no such request", { error: "no such request" }));
     renderApp("/allow/nope");
     expect(await screen.findByTestId("allow-missing")).toHaveTextContent("No such request");
   });
