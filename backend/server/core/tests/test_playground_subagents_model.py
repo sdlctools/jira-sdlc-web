@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from core import playground_chat
 from core.models import Run, WorkerProfile
-from core.setup_runs import _env, command, payload, prompt, queue_executor, queue_resume, run_setup
+from core.setup_runs import _env, command, payload, prompt, queue_executor, queue_resume, run_dir, run_setup
 from core.tests.test_playground_chat import playground  # noqa: F401 - fixture
 from core.tests.test_playground_chat_images import _image
 from core.tests.test_playground_chats import _called, _never_answered, _post, _ran, _url
@@ -133,6 +133,18 @@ def test_a_session_whose_rules_say_otherwise_is_told_with_its_message(playground
     assert "They run on claude-opus-5-6 at xhigh effort" in told("Better hands.", subagents=opus)
     assert SAME_RULE in told("As you are.", subagents="same") and told("Go on.") == ""
     assert told("New.", fresh=True, subagents=haiku) == "" == told("Go on.")  # this one's rules say it
+
+
+@pytest.mark.django_db
+def test_a_chat_told_all_its_rules_is_told_the_model_fixed_for_them(playground, fake_claude, haiku):  # noqa: F811
+    first = _ran(playground, "Start.", subagents=haiku)
+    (run_dir(first) / playground_chat.RULES_FILE).unlink()  # a turn from before its rules were kept
+    _ran(playground, "Go on.")
+    note = _called(fake_claude)["stdin"]
+    assert "Never push" in note and SAME_RULE not in note
+    assert note.count("They run on claude-haiku-5-5 at medium effort: the person fixed it") == 1
+    _ran(playground, "And now.")
+    assert _called(fake_claude)["stdin"] == "And now.\n"  # told once
 
 
 @pytest.mark.django_db

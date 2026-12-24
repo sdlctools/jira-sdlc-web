@@ -284,9 +284,10 @@ def subagents_note(run: Run) -> str:
     return SUBAGENTS_NOTE.format(rule=subagents_rule(run))
 
 
-def _standing(run: Run) -> list[str]:
-    """A turn's rules a line each, but for what its subagents run on (``subagents_note``'s)."""
-    return [line for line in rules(run, subagents=SUBAGENTS_SAME).splitlines() if line.strip()]
+def _standing(run: Run, subagents: str = SUBAGENTS_SAME) -> list[str]:
+    """A turn's rules a line each. What its subagents run on is ``subagents_note``'s to tell: that line is the same for
+    every turn here, to compare two turns by, unless ``subagents`` says it."""
+    return [line for line in rules(run, subagents=subagents).splitlines() if line.strip()]
 
 
 def keep_rules(run: Run) -> None:
@@ -298,7 +299,7 @@ def keep_rules(run: Run) -> None:
 
 def rules_note(run: Run) -> str:
     """``RULES_NOTE`` for a turn whose session was last told other rules, else "". A turn from before they were kept
-    can't say what its session knows: it is told them all."""
+    can't say what its session knows: it is told them all, with what its subagents do run on."""
     from .setup_runs import run_dir
 
     if run.revises is None:
@@ -306,7 +307,7 @@ def rules_note(run: Run) -> str:
     try:
         told = (run_dir(run.revises) / RULES_FILE).read_text(encoding="utf-8").splitlines()
     except OSError:
-        told = []
+        return RULES_NOTE.format(now="\n".join(_standing(run, subagents_rule(run))), gone="")
     now = _standing(run)
     new, gone = [line for line in now if line not in told], [line for line in told if line not in now]
     if not new and not gone:
