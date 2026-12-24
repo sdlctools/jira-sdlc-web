@@ -397,6 +397,17 @@ def top_of(found: dict[str, Subagent], one: str) -> str:
     return one
 
 
+def nearest(found: dict[str, Subagent], one: str, wanted) -> str | None:
+    """The nearest one ``wanted`` above ``one``, ``one`` itself included; None when there is none."""
+    seen = set()
+    while one in found and one not in seen:
+        if wanted(one):
+            return one
+        seen.add(one)
+        one = found[one].parent
+    return None
+
+
 # --- its state ---------------------------------------------------------------------------------------------------------
 
 

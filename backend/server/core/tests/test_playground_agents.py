@@ -294,6 +294,25 @@ def test_a_leads_that_edited_here_is_offered_and_never_counted_before_it_is_link
     assert _read(staff, playground)["unlinked"] == [] and _read(staff, playground)["agents"] == 3
 
 
+def test_one_that_another_playground_counts_is_offered_with_its_name(playground, staff):  # noqa: F811
+    """It edited here, but came with a linked one above it: another playground's until it is linked itself."""
+    Instance.objects.filter(pk=playground.pk).update(created=_ago(60))
+    lead, _ = lead_for("conv-1", "lead-55")
+    other = Instance.objects.create(project=playground.project, kind="playground", branch="playground/other",
+                                    worktree_path=f"{playground.worktree_path}-other", state="running", checked_at=timezone.now())
+    inside = f"{playground.worktree_path}/src/a.ts"
+    _lead_agent("a1", _done(30))  # started b1, which started b2, which edited here
+    _lead_agent("b1", _done(25), meta={"parentAgentId": "a1"})
+    _lead_agent("b2", _done(20, edits=inside), meta={"parentAgentId": "b1"})
+    assert _link(lead, other, "b1").status_code == 201
+    offered = _read(staff, playground)["unlinked"]
+    theirs = {"id": other.pk, "name": "other", "project": playground.project.slug}
+    assert [(a["id"], a["playground"]) for a in offered] == [("b2", theirs)]
+    assert _read(staff, other)["agents"] == 2
+    assert _link(staff, playground, "b2", session="conv-1").status_code == 201  # and linking it moves it
+    assert (_read(staff, other)["agents"], _read(staff, playground)["agents"], _read(staff, playground)["unlinked"]) == (1, 1, [])
+
+
 # --- one's conversation ------------------------------------------------------------------------------------------------
 
 
@@ -472,7 +491,7 @@ def test_the_chats_rule():
 def test_the_page_reads_as_json(playground, staff):  # noqa: F811
     """What the page is given: these keys (the frontend's types name them)."""
     got = _read(staff, playground)
-    assert set(got) == {"callers", "unlinked", "agents", "chats", "live", "working", "holding", "refusal", "cost", "context_levels"}
+    assert set(got) == {"callers", "unlinked", "agents", "chats", "runs", "live", "working", "holding", "refusal", "cost", "context_levels"}
     assert got["context_levels"] == {"warn": 70, "high": 85}
     json.dumps(got)
     assert playground_agents.refusal(playground) == ""
