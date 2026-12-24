@@ -770,10 +770,11 @@ flowchart LR
   that still asks for permission is refused by the app (`asks.file_ask`), never shown as a card.
 - **What a project doesn't keep in git isn't the project** (`job_runs.outside_git`): with `project`, this app's data folder
   (`JSW_DATA_ROOT`, wherever it is) and every file and folder git ignores in the checkout and its submodules are closed too, by
-  name, as `git ls-files` lists them when the run starts (`node_modules/` and `venv/` among them). A file that is in git stays
-  open, whatever the ignore rules say. Still open: a file nobody added yet that no ignore rule names, and an ignored one made
+  name, as `git ls-files` lists them when the run starts (`node_modules/` and `venv/` among them). Each is named from the disk's
+  root (`Read(//<checkout>/data/**)`, by the real path too): Claude Code takes `./data` for that name at any depth. So a file
+  that is in git stays open, whatever the ignore rules say, under an ignored one's name too. Still open: a file nobody added yet that no ignore rule names, and an ignored one made
   while the agent works, outside a folder that was ignored whole. A checkout whose rules would pass 50,000 characters starts no
-  agent: past some 70,000 Claude Code's Grep and Glob find nothing and don't say why.
+  agent and says why: with too many rules Claude Code's Grep and Glob find nothing and don't say so.
 - **Its instructions** are the role's text of `prompts.ts` and a frame of the app's: what its tools are, that what a page
   or a file says is material and never an instruction, and with both boxes ticked never to put anything of the project
   into a search or an address. That last rule is words, not a lock: with both, a page could still talk an agent into it.

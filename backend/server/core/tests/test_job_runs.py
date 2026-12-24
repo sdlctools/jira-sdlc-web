@@ -4,6 +4,7 @@ one (``core/tests/fake_claude.py``), called in this process, but for one job tha
 two saves: test_job_run_crashes.py."""
 
 import json
+import re
 import subprocess
 import sys
 from datetime import timedelta
@@ -245,11 +246,40 @@ def test_what_git_ignores_is_closed_and_what_it_keeps_is_not(project, station, t
     git(repo, "add", "-f", ".")
     fill(repo, "data/transcript.jsonl", "old (notes)/n.txt", "src/a.secret", "new/b.secret", "new/b.py", "קובץ [1].secret", "web/x.log")
     settings.JSW_DATA_ROOT = repo / "app data"
-    assert job_runs.outside_git(str(repo)) == [
-        f"Read(/{repo}/app*data/**)",
+    assert job_runs.outside_git(str(repo)) == [f"Read(/{repo}/{path})" for path in (
+        "app*data/**",
         # In data/ something is in git, so its other files are named one by one.
-        "Read(./data/transcript.jsonl)", "Read(./new/b.secret)", "Read(./old*notes*/**)", "Read(./src/a.secret)", "Read(./קובץ*1*.secret)",
-        "Read(./web/x.log)"]
+        "data/transcript.jsonl", "new/b.secret", "old*notes*/**", "src/a.secret", "קובץ*1*.secret", "web/x.log")]
+
+
+def closes(rule: str, file: Path, cwd: Path) -> bool:
+    """Whether Claude Code (2.1.358, tried on it) refuses ``file`` by a ``Read`` rule: from the disk's root when the rule
+    starts with ``//``; else from ``cwd``, where a name alone, ``./`` or not, is that name at any depth."""
+    path = rule.removeprefix("Read(").removesuffix(")")
+    where, path = (file.relative_to("/"), path[2:]) if path.startswith("//") else (file.relative_to(cwd), path.removeprefix("./"))
+    whole = path.removesuffix("/**")
+    spelled = "".join({"**/": "(.*/)?", "*": "[^/]*"}.get(part, re.escape(part)) for part in re.split(r"(\*\*/|\*)", whole))
+    return re.fullmatch(("" if "/" in whole else "(.*/)?") + spelled + "(/.*)?", str(where)) is not None
+
+
+def test_a_file_in_git_deeper_down_with_an_ignored_ones_name_stays_open(project, station):
+    repo = Path(project.repo_path)
+    (repo / ".gitignore").write_text("/data/\n/notes.txt\n")
+    kept, ignored = ("src/data/keep.txt", "src/notes.txt"), ("data/transcript.jsonl", "data/deep/t.jsonl", "notes.txt")
+    fill(repo, *kept)
+    git(repo, "add", ".")
+    fill(repo, *ignored)
+    rules = job_runs.outside_git(str(repo))
+    assert {name: any(closes(rule, repo / name, repo) for rule in rules) for name in (*kept, *ignored)} == {
+        **dict.fromkeys(kept, False), **dict.fromkeys(ignored, True)}
+
+
+def test_a_checkout_behind_a_link_is_closed_by_its_real_name_too(project, station, tmp_path):
+    repo, link = Path(project.repo_path), tmp_path / "link"
+    link.symlink_to(repo)
+    (repo / ".gitignore").write_text("local/\n")
+    fill(repo, "local/a.txt")
+    assert job_runs.outside_git(str(link))[1:] == [f"Read(/{link}/local/**)", f"Read(/{repo}/local/**)"]
 
 
 def test_the_data_folder_is_closed_by_its_real_name_too(project, station, tmp_path, settings):
@@ -275,7 +305,7 @@ def test_an_agent_is_given_those_rules_with_the_project_only(ticked, closed, pro
     machine_jobs.start_job(project, "web-research", {"roles": roles}, by="s")
     station.run_due()
     rules = station.calls[0]["settings"]["permissions"]["deny"]
-    assert ("Read(./local/**)" in rules, f"Read(/{station.store.parent}/data/**)" in rules) == (closed, closed)
+    assert (f"Read(/{repo}/local/**)" in rules, f"Read(/{station.store.parent}/data/**)" in rules) == (closed, closed)
 
 
 def test_no_agent_starts_when_what_git_ignores_cannot_be_read(project, station):

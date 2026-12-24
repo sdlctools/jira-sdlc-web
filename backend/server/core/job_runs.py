@@ -58,8 +58,9 @@ SECRETS = ("Read(**/.env*)", "Read(**/.jst/*.local.env)", "Read(**/.git/**)", "R
 # This computer's own addresses: the app and Dagster answer there. WebFetch opens https only, so this is a second lock.
 LOCAL = ("WebFetch(domain:localhost)", "WebFetch(domain:127.0.0.1)")
 RESET_UNKNOWN = timedelta(minutes=15)  # a limit stop that didn't say when the window resets goes on after this
-# How long all of a run's rules may be. Past some 70,000 characters Claude Code's Grep and Glob find nothing at all and don't
-# say why (measured on 2.1.358: 66,000 work, 80,000 don't), which an agent would take for the truth.
+# How long all of a run's rules may be. With too many, Claude Code's Grep and Glob find nothing at all and don't say why, which
+# an agent would take for the truth. Measured on 2.1.358: rules from the folder (``./a``, as a project's settings may have)
+# work at 66,000 characters and not at 80,000; from the disk's root (``//a``, ``outside_git``'s) they still work at 200,000.
 RULES_MAX = 50_000
 GIT_TIMEOUT_S = 60  # listing what git ignores: milliseconds, but for a big checkout nothing has read yet
 
@@ -398,15 +399,24 @@ def _ignored(repo: Path, inside: str = "") -> list[str]:
     return found
 
 
+def _names(path: str | Path) -> list[str]:
+    """A folder as rules name it from the disk's root: as it is given, and by its real name when a link leads to it."""
+    given = os.path.abspath(path)
+    return [f"/{_spelled(name)}" for name in dict.fromkeys((given, os.path.realpath(given)))]
+
+
 def outside_git(checkout: str) -> list[str]:
     """The rules that close what isn't the project to an agent that reads it: this app's data folder (transcripts, backups),
     wherever it is, and each file and folder git ignores in the checkout as the run starts. Still open: a file nobody
-    added yet that no ignore rule names, and an ignored one made later, outside a folder that was ignored whole."""
-    data = os.path.abspath(settings.JSW_DATA_ROOT)
-    rules = [f"Read(/{_spelled(path)}/**)" for path in (data, os.path.realpath(data))]
+    added yet that no ignore rule names, and an ignored one made later, outside a folder that was ignored whole.
+
+    Each is named from the disk's root: Claude Code takes ``./data`` for that name at any depth, and would close a
+    ``src/data/`` that is in git too."""
+    rules = [f"Read({data}/**)" for data in _names(settings.JSW_DATA_ROOT)]
+    roots = _names(checkout)
     for path in _ignored(Path(checkout)):
         if path.endswith("__pycache__/"):  # one in each Python package: one rule for all
             rules.append("Read(**/__pycache__/**)")
         else:
-            rules.append(f"Read(./{_spelled(path)}{'**' if path.endswith('/') else ''})")
+            rules += [f"Read({root}/{_spelled(path)}{'**' if path.endswith('/') else ''})" for root in roots]
     return list(dict.fromkeys(rules))
