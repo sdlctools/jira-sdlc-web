@@ -765,16 +765,26 @@ flowchart LR
 
   `--tools` offers nothing else, so no Bash, Write, Edit, subagent, skill or MCP server; `--restricted` keeps the file
   tools inside the folder, links out of it too, and loads no settings file, hook, plugin or CLAUDE.md. What those settings
-  files deny or ask about (the user's, the project's, each member's), what a person denied in the app and the secrets
-  (`.env*`, `.jst/*.local.env`, keys, `.git/`) go to it as `permissions.deny`; one that can't be read fails the run. A call
-  that still asks for permission is refused by the app (`asks.file_ask`), never shown as a card.
+  files deny or ask about (the user's, the project's, each member's: the submodules git has, and any other `stack.conf` names),
+  what a person denied in the app and the secrets (`.env*`, `.jst/*.local.env`, keys, `.git/`) go to it as `permissions.deny`.
+  A call that still asks for permission is refused by the app (`asks.file_ask`), never shown as a card.
+- **A rule closes the same files as where it was written** (`job_runs.denied`). Claude Code starts `Read(/x)` at the settings
+  file's project (in the user's own file: at `~/.claude`) and any other path at the session's folder, where a name alone is
+  that name at any depth. So each is given from the disk's root: a member's `Read(./secrets/**)` is
+  `Read(//<checkout>/web/**/secrets/**)`, a project's `Read(/private/**)` is `Read(//<checkout>/private/**)`, by the checkout's
+  real path too; `Read` alone in a member closes the member. No agent starts, and the run names the file and the rule, for what
+  can't be carried over: `!x` (it would open what other rules close, the secrets too), `**/` alone, a path with `.` or `..` in
+  it; and for a settings file that isn't in the shape Claude Code reads (a `deny` that is a text). `core/tests/read_rules.py`
+  has what each shape of rule closes, read off Claude Code 2.1.358: with a new version, read it off again.
 - **What a project doesn't keep in git isn't the project** (`job_runs.outside_git`): with `project`, this app's data folder
   (`JSW_DATA_ROOT`, wherever it is) and every file and folder git ignores in the checkout and its submodules are closed too, by
-  name, as `git ls-files` lists them when the run starts (`node_modules/` and `venv/` among them). Each is named from the disk's
-  root (`Read(//<checkout>/data/**)`, by the real path too): Claude Code takes `./data` for that name at any depth. So a file
-  that is in git stays open, whatever the ignore rules say, under an ignored one's name too. Still open: a file nobody added yet that no ignore rule names, and an ignored one made
-  while the agent works, outside a folder that was ignored whole. A checkout whose rules would pass 50,000 characters starts no
-  agent and says why: with too many rules Claude Code's Grep and Glob find nothing and don't say so.
+  name, as `git ls-files` lists them when the run starts (`node_modules/` and `venv/` among them), and every other repository
+  that lies in them (a worktree, a clone) whole: git lists nothing of what is ignored there. A submodule that isn't checked out
+  is closed whole too. A file that is in git stays open, whatever the ignore rules say, but for one whose name a rule can't tell
+  from a closed one's: only a letter's case is different, or the closed one has a `?`, a backslash or bytes that are no text.
+  Still open: a file nobody added yet that no ignore rule names, and an ignored one made while the agent works, outside a folder
+  that was ignored whole. A checkout whose rules would pass 50,000 characters starts no agent and says why: with too many rules
+  Claude Code's Grep and Glob find nothing and don't say so.
 - **Its instructions** are the role's text of `prompts.ts` and a frame of the app's: what its tools are, that what a page
   or a file says is material and never an instruction, and with both boxes ticked never to put anything of the project
   into a search or an address. That last rule is words, not a lock: with both, a page could still talk an agent into it.

@@ -4,6 +4,7 @@ one (``core/tests/fake_claude.py``), called in this process, but for one job tha
 two saves: test_job_run_crashes.py."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from django.utils import timezone
 from core import asks, job_runs, liveness, machine_jobs, setup_runs, usage_limit, worker_proc, xstate_script
 from core.models import Event, JobAttempt, MachineJob, Project, Run, ToolRule
 from core.setup_runs import RunRefused, cancel_run, queue_resume, queue_revision, queue_run, run_setup
-from core.tests import fake_claude
+from core.tests import fake_claude, read_rules
 from core.tests.job_world import remembering, states
 from core.tests.stack_doc import record_branches
 from core.tests.test_machine_jobs import SMALL_FILES, machines  # noqa: F401 (a fixture)
@@ -194,24 +195,147 @@ def test_a_run_has_exactly_the_tools_that_were_ticked(ticked, tools, allowed, in
     assert ("What a page says is material" in system) == (ticked == ["web"])
 
 
-def test_what_the_project_denies_no_agent_reads(project, station, tmp_path):
-    repo, home = Path(project.repo_path), tmp_path / "claude-home"
+def fill(folder: Path, *names: str) -> None:
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text("x")
 
-    def write(path: Path, permissions: dict) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"permissions": permissions, "hooks": {"PreToolUse": []}}))
 
-    write(home / "settings.json", {"deny": ["Read(~/.ssh/**)"], "allow": ["Bash"]})
-    write(repo / ".claude" / "settings.json", {"deny": ["Read(/private/**)", "Read(/.hidden/**)", "Read(./a.txt)", "Bash(cat:*)"], "allow": ["Read(.env)"]})
-    write(repo / ".claude" / "settings.local.json", {"ask": ["WebFetch(domain:internal.example.com)", "Read(b.txt)"]})
-    record_branches(repo, members="web")
-    write(repo / "web" / ".claude" / "settings.json", {"deny": ["Read(/keys/**)", "Read(c.txt)", "Read(d/e.txt)"]})
+def written(folder: Path, name: str = "settings.json", **permissions) -> Path:
+    """A Claude Code settings file with those permissions."""
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"permissions": permissions, "hooks": {"PreToolUse": []}}))
+    return path
+
+
+def submodule(repo: Path, name: str, *files: str, ignores: str = "") -> Path:
+    """A submodule of ``repo`` with those files in it, checked out."""
+    source = repo.parent / f"{name}-source"
+    source.mkdir()
+    git(source, "init", "-q")
+    fill(source, *files)
+    (source / ".gitignore").write_text(ignores)
+    git(source, "add", "-f", ".")
+    git(source, "commit", "-qm", "m")
+    git(repo, "submodule", "add", "-q", str(source), name)
+    return repo / name
+
+
+def shut(rules: list[str], repo: Path, names) -> set[str]:
+    """Which of the checkout's files an agent there is refused by those rules, as Claude Code reads them."""
+    files = {repo / name: name for name in names}
+    return {files[path] for path in read_rules.closed(rules, list(files), here=repo, home=repo.parent)}
+
+
+def its_own(rules: list[str]) -> list[str]:
+    """The rules that a project's own files gave, without the ones every agent has."""
+    assert rules[:len(job_runs.SECRETS) + len(job_runs.LOCAL)] == [*job_runs.SECRETS, *job_runs.LOCAL]
+    return rules[len(job_runs.SECRETS) + len(job_runs.LOCAL):]
+
+
+@pytest.fixture
+def places(project, station, tmp_path) -> dict[str, tuple[Path, Path]]:
+    """Where a rule is written: the settings' folder, and where a ``/x`` in it starts. The member is a submodule that no
+    ``stack.conf`` names."""
+    repo = Path(project.repo_path)
+    submodule(repo, "web", "open.txt")
+    fill(repo, *read_rules.FILES)
+    return {"user": (tmp_path / "claude-home",) * 2, "project": (repo / ".claude", repo), "member": (repo / "web" / ".claude", repo / "web")}
+
+
+def test_every_rule_closes_the_same_files_from_the_checkouts_root_as_where_it_was_written(project, places):
+    """``read_rules.MEANS``: what Claude Code itself closed by each rule, where it is written."""
+    repo = Path(project.repo_path)
+    for where, rule, closes in read_rules.MEANS:
+        (folder, slash), rule = places[where], rule.replace("{app}", str(repo))
+        here = slash if where == "member" else repo
+        as_written = read_rules.closed([rule], [repo / name for name in read_rules.FILES], here=here, slash=slash, home=repo.parent)
+        assert as_written == {repo / name for name in closes}, (where, rule)  # the reading the tests go by, held to the table
+        file = written(folder, deny=[rule])
+        assert shut(its_own(job_runs.denied(project)), repo, read_rules.FILES) == set(closes), (where, rule)
+        file.unlink()
+
+
+def test_a_rule_that_cannot_be_carried_over_stops_the_start_and_is_named(project, places):
+    for where in ("project", "member"):
+        for path in read_rules.REFUSED:
+            file = written(places[where][0], deny=["Read(x/**)", f"Read({path})"])
+            with pytest.raises(RuntimeError) as stopped:
+                job_runs.denied(project)
+            assert f"what {file} denies can't be read, so no agent starts: the rule Read({path}) can't be" in str(stopped.value)
+            file.unlink()
+
+
+@pytest.mark.parametrize(("rule", "project_s", "member_s"), [
+    ("Read", ["Read"], "whole"), ("Read(*)", ["Read"], "whole"), ("Re*", ["Read"], "whole"),
+    ("*", ["WebSearch", "WebFetch", "Read", "Grep", "Glob"], None), ("Grep", ["Grep"], ["Grep"]), ("Web*", ["WebSearch", "WebFetch"], ["WebSearch", "WebFetch"]),
+    ("WebFetch(domain:example.com)", ["WebFetch(domain:example.com)"], ["WebFetch(domain:example.com)"]), ("Bash(cat:*)", [], []), ("mcp__*", [], []),
+])
+def test_a_whole_tool_that_is_denied_is_gone_and_a_members_read_closes_the_member(rule, project_s, member_s, project, places):
+    repo = Path(project.repo_path)
+    file = written(places["project"][0], deny=[rule])
+    assert its_own(job_runs.denied(project)) == project_s
+    file.unlink()
+    written(places["member"][0], deny=[rule])
+    rules = its_own(job_runs.denied(project))
+    if member_s == "whole":
+        assert shut(rules, repo, read_rules.FILES) == {name for name in read_rules.FILES if name.startswith("web/")}
+    elif member_s is not None:
+        assert rules == member_s
+
+
+def test_the_rules_of_every_settings_file_are_together(project, places, tmp_path):
+    """What is asked about is closed too: nobody is asked here. An allow opens nothing."""
+    repo = Path(project.repo_path)
+    written(places["user"][0], deny=["Read(~/app/x/**)"], allow=["Bash", "Read(**/.env)"])
+    written(places["project"][0], deny=["Read(/src/x/**)", "Bash(cat:*)"], allow=["Read(.env)"])
+    written(places["project"][0], "settings.local.json", ask=["WebFetch(domain:internal.example.com)", "Read(/open.txt)"])
+    written(places["member"][0], deny=["Read(/d/**)"])
+    written(places["member"][0], "settings.local.json", ask=["Read(x.txt)"])
     ToolRule.objects.create(project=project, level="project", rule="Grep", allow=False, set_by="s", set_at=timezone.now())
     rules = job_runs.denied(project)
-    assert rules[:len(job_runs.SECRETS)] == list(job_runs.SECRETS)
-    assert rules[len(job_runs.SECRETS) + len(job_runs.LOCAL):] == [
-        "Read(~/.ssh/**)", "Read(./private/**)", "Read(./.hidden/**)", "Read(./a.txt)", "WebFetch(domain:internal.example.com)", "Read(b.txt)",
-        "Read(./web/keys/**)", "Read(web/**/c.txt)", "Read(web/d/e.txt)", "Grep"]
+    assert {"WebFetch(domain:internal.example.com)", "Grep"} <= set(rules)
+    names = (*read_rules.FILES, ".env", "web/.env.local")
+    assert shut([rule for rule in rules if rule.startswith("Read(")], repo, names) == {
+        "x/a.txt", "src/x/b.txt", "open.txt", "web/d/x/c.txt", "web/x.txt", "web/src/x.txt", ".env", "web/.env.local"}
+
+
+def test_a_checkout_and_a_member_behind_a_link_are_closed_by_their_real_names_too(project, places, tmp_path):
+    repo, link = Path(project.repo_path), tmp_path / "link"
+    link.symlink_to(repo)
+    project.repo_path = str(link)
+    written(places["project"][0], deny=["Read(/x/**)"])
+    written(places["member"][0], deny=["Read(d)"])
+    assert its_own(job_runs.denied(project)) == [
+        f"Read(/{link}/x/**)", f"Read(/{repo}/x/**)", f"Read(/{link}/web/**/d)", f"Read(/{repo}/web/**/d)"]
+
+
+def test_members_are_the_submodules_git_has_and_the_ones_stack_conf_names(project, station):
+    """A submodule's own submodule too, and a folder that only ``stack.conf`` calls a member. With neither, there are none."""
+    repo = Path(project.repo_path)
+    assert its_own(job_runs.denied(project)) == []
+    web = submodule(repo, "web", "a.txt")
+    submodule(web, "lib", "a.txt")
+    record_branches(repo, members="docs")
+    for folder in ("web", "web/lib", "docs"):
+        written(repo / folder / ".claude", deny=["Read(/a.txt)"])
+    names = ("a.txt", "web/a.txt", "web/lib/a.txt", "docs/a.txt", "docs/b/a.txt")
+    assert shut(its_own(job_runs.denied(project)), repo, names) == {"web/a.txt", "web/lib/a.txt", "docs/a.txt"}
+
+
+@pytest.mark.parametrize("text", [
+    "{ not json", "[]", '{"permissions": ["Read(x)"]}', '{"permissions": null}', '{"permissions": {"deny": "Read(x)"}}',
+    '{"permissions": {"deny": null}}', '{"permissions": {"ask": {"Read(x)": true}}}', '{"permissions": {"deny": ["Read(x)", 7]}}'])
+def test_a_settings_file_in_another_shape_stops_the_start_and_is_named(text, project, places):
+    """Claude Code passes over such a file without a word, and what it was meant to close would be open."""
+    for where in ("user", "project", "member"):
+        file = written(places[where][0])
+        file.write_text(text)
+        with pytest.raises(RuntimeError, match=re.escape(f"what {file} denies can't be read, so no agent starts: ")):
+            job_runs.denied(project)
+        file.write_text("{}")
+    assert its_own(job_runs.denied(project)) == []
 
 
 def test_no_agent_starts_when_what_the_project_denies_cannot_be_read(project, station):
@@ -226,40 +350,58 @@ def test_no_agent_starts_when_what_the_project_denies_cannot_be_read(project, st
     assert station.calls == [] and MachineJob.objects.get().at == "needsYou"
 
 
-def fill(folder: Path, *names: str) -> None:
-    for name in names:
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text("x")
-
-
-def test_what_git_ignores_is_closed_and_what_it_keeps_is_not(project, station, tmp_path, settings):
-    repo, member = Path(project.repo_path), tmp_path / "member"
-    member.mkdir()
-    git(member, "init", "-q")
-    fill(member, "kept.py")
-    (member / ".gitignore").write_text("*.log\n")
-    git(member, "add", ".")
-    git(member, "commit", "-qm", "m")
-    git(repo, "submodule", "add", "-q", str(member), "web")
+def test_what_git_ignores_is_closed_and_what_it_keeps_is_not(project, station, settings):
+    repo = Path(project.repo_path)
+    submodule(repo, "web", "kept.py", "kept.log", ignores="*.log\n")
     (repo / ".gitignore").write_text("data/\n*.secret\nold (notes)/\n")
-    fill(repo, "data/kept.txt", "src/a.py", "src/tracked.secret")
+    kept = ("data/kept.txt", "src/a.py", "src/tracked.secret", "web/kept.py", "web/kept.log", "old -notes-/n.txt", "קובץ 1.secret")
+    fill(repo, *kept)
     git(repo, "add", "-f", ".")
-    fill(repo, "data/transcript.jsonl", "old (notes)/n.txt", "src/a.secret", "new/b.secret", "new/b.py", "קובץ [1].secret", "web/x.log")
+    ignored = ("data/transcript.jsonl", "old (notes)/n.txt", "src/a.secret", "new/b.secret", "קובץ [1].secret", "web/x.log")
+    fill(repo, *ignored, "new/b.py", "app data/x.txt")
     settings.JSW_DATA_ROOT = repo / "app data"
-    assert job_runs.outside_git(str(repo)) == [f"Read(/{repo}/{path})" for path in (
-        "app*data/**",
-        # In data/ something is in git, so its other files are named one by one.
-        "data/transcript.jsonl", "new/b.secret", "old*notes*/**", "src/a.secret", "קובץ*1*.secret", "web/x.log")]
+    assert shut(job_runs.outside_git(str(repo)), repo, (*kept, *ignored, "new/b.py", "app data/x.txt")) == {*ignored, "app data/x.txt"}
 
 
-def closes(rule: str, file: Path, cwd: Path) -> bool:
-    """Whether Claude Code (2.1.358, tried on it) refuses ``file`` by a ``Read`` rule: from the disk's root when the rule
-    starts with ``//``; else from ``cwd``, where a name alone, ``./`` or not, is that name at any depth."""
-    path = rule.removeprefix("Read(").removesuffix(")")
-    where, path = (file.relative_to("/"), path[2:]) if path.startswith("//") else (file.relative_to(cwd), path.removeprefix("./"))
-    whole = path.removesuffix("/**")
-    spelled = "".join({"**/": "(.*/)?", "*": "[^/]*"}.get(part, re.escape(part)) for part in re.split(r"(\*\*/|\*)", whole))
-    return re.fullmatch(("" if "/" in whole else "(.*/)?") + spelled + "(/.*)?", str(where)) is not None
+def test_another_repository_in_the_checkout_is_closed_whole_and_a_submodule_is_not(project, station):
+    """A worktree or a clone: git lists none of what it ignores there."""
+    repo = Path(project.repo_path)
+    submodule(repo, "web", "kept.py", ignores="*.log\n")
+    fill(repo, "src/kept.py")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "m")
+    others = ("trees/one", "clone", "src/deep/clone", "web/trees/two")
+    git(repo, "worktree", "add", "-q", str(repo / "trees" / "one"))
+    git(repo, "clone", "-q", str(repo.parent / "web-source"), "clone")
+    git(repo, "clone", "-q", str(repo.parent / "web-source"), "src/deep/clone")
+    git(repo / "web", "worktree", "add", "-q", str(repo / "web" / "trees" / "two"))
+    inside = [f"{other}/{name}" for other in others for name in ("kept.py", "deep/x.log", "notes.txt")]
+    fill(repo, *inside, "web/x.log")
+    names = (*inside, "web/x.log", "web/kept.py", "src/kept.py")
+    assert shut(job_runs.outside_git(str(repo)), repo, names) == {*inside, "web/x.log"}
+
+
+# A name git ignores, and one in git that only a rule without its odd character would close too.
+ODD = {"a [1]!.log": "a-1-!.log", "b*c.txt": "bXc.txt", "p(1).txt": "p-1-.txt", "#hash": "xhash", "!bang": "xbang", "{e,f}.txt": "e.txt",
+       "[z].txt": "z.txt", "~til": "xtil", "em😀.txt": "emX.txt", "$d^.txt": "dd.txt", "u+v.txt": "uv.txt", "q\"u'o.txt": "quo.txt", "sp  two": "sp two"}
+
+
+def test_a_name_with_odd_characters_closes_itself_and_no_file_like_it(project, station):
+    repo = Path(project.repo_path)
+    fill(repo, *ODD.values())
+    git(repo, "add", ".")
+    fill(repo, *ODD)
+    (repo / ".git" / "info" / "exclude").write_text("*\n")
+    assert shut(job_runs.outside_git(str(repo)), repo, (*ODD, *ODD.values())) == set(ODD)
+
+
+def test_a_character_a_rule_cannot_name_closes_too_much_and_never_too_little(project, station):
+    repo, undecodable = Path(project.repo_path), os.fsdecode(b"raw\xff.txt")
+    fill(repo, "whyX.txt", "backXslash.txt", "rawX.txt", "why.txt", "raw/x.txt")
+    git(repo, "add", ".")
+    fill(repo, "why?.txt", "back\\slash.txt", undecodable)
+    (repo / ".git" / "info" / "exclude").write_text("*\n")
+    assert job_runs.outside_git(str(repo))[1:] == [f"Read(/{repo}/{path})" for path in ("back?slash.txt", "raw*.txt", "why?.txt")]
 
 
 def test_a_file_in_git_deeper_down_with_an_ignored_ones_name_stays_open(project, station):
@@ -270,8 +412,7 @@ def test_a_file_in_git_deeper_down_with_an_ignored_ones_name_stays_open(project,
     git(repo, "add", ".")
     fill(repo, *ignored)
     rules = job_runs.outside_git(str(repo))
-    assert {name: any(closes(rule, repo / name, repo) for rule in rules) for name in (*kept, *ignored)} == {
-        **dict.fromkeys(kept, False), **dict.fromkeys(ignored, True)}
+    assert shut(rules, repo, (*kept, *ignored)) == set(ignored)
 
 
 def test_a_checkout_behind_a_link_is_closed_by_its_real_name_too(project, station, tmp_path):
@@ -289,11 +430,11 @@ def test_the_data_folder_is_closed_by_its_real_name_too(project, station, tmp_pa
     assert job_runs.outside_git(project.repo_path) == [f"Read(/{tmp_path}/link/**)", f"Read(/{tmp_path}/disk/**)"]
 
 
-def test_a_member_that_is_not_checked_out_has_nothing_to_close(project, station, tmp_path):
+def test_a_member_that_is_not_checked_out_is_closed_whole(project, station):
     repo = Path(project.repo_path)
     git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},web")
-    (repo / "web").mkdir()
-    assert len(job_runs.outside_git(str(repo))) == 1
+    fill(repo, "web/left behind.txt")
+    assert job_runs.outside_git(str(repo))[1:] == [f"Read(/{repo}/web/**)"]
 
 
 @pytest.mark.parametrize(("ticked", "closed"), [(["project"], True), (["project", "web"], True), (["web"], False)])
@@ -325,6 +466,10 @@ def test_no_agent_starts_with_more_rules_than_claude_code_bears(project, station
     fill(repo, "a/m.py", "b/c/m.py", "a/__pycache__/m.pyc", "b/c/__pycache__/m.pyc")
     git(repo, "add", ".")
     assert job_runs.outside_git(str(repo))[1:] == ["Read(**/__pycache__/**)"]  # one for every package
+    fill(repo, "kept/__pycache__/x.txt")
+    git(repo, "add", "-f", "kept")
+    names = ("a/__pycache__/m.pyc", "b/c/__pycache__/m.pyc", "kept/__pycache__/x.txt")
+    assert shut(job_runs.outside_git(str(repo)), repo, names) == set(names[:2])  # but not when one is in git
     fill(repo, *(f"a/{n}.o" for n in range(200)))
     monkeypatch.setattr(job_runs, "RULES_MAX", 2_000)
     roles = {name: {"model": "haiku", "effort": "low", "tools": ["project"]} for name in ("planner", "researcher", "checker", "writer")}
