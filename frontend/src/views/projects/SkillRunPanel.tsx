@@ -165,6 +165,7 @@ export default function SkillRunPanel({
   };
   const copied = (copy?.reason ?? "") !== "";
   const off = !staff || busy || copied;
+  const turn = run?.kind === "playground";  // a chat's turn goes on from the one before: its message is no change asked for
   const over = goOn !== undefined && run !== null ? goOn : null;  // its start dialog is Start over's
 
   return (
@@ -250,7 +251,7 @@ export default function SkillRunPanel({
             onResume={(now) => void resume(now).then(onChanged)}
             testId={`${testId}-limit`}
           />
-          {run.revises !== null && (
+          {run.revises !== null && !turn && (
             <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
               <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
               {run.cache_missed === true && (
@@ -261,10 +262,10 @@ export default function SkillRunPanel({
             </Stack>
           )}
           <RunAllowedTools run={run} testId={`${testId}-allowed`} />
-          {run.note !== "" && run.revises === null && renderNote !== undefined && (
+          {run.note !== "" && (run.revises === null || turn) && renderNote !== undefined && (
             <Box data-testid={`${testId}-note`}>{renderNote(run.note, `${testId}-note-text`)}</Box>
           )}
-          {run.note !== "" && (run.revises !== null || renderNote === undefined) && (
+          {run.note !== "" && ((run.revises !== null && !turn) || renderNote === undefined) && (
             <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }} data-testid={`${testId}-note`}>
               {run.revises !== null ? t("setup.runs.changesShown", { note: run.note }) : texts.noteShown(run.note)}
             </Typography>

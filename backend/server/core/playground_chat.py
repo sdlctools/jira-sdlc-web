@@ -26,7 +26,9 @@ turn keeps. Fixed, every subagent of the turn runs on that profile's model and e
 one woken again too, and the chat can choose neither, nor start a fork, which would run on its own model
 (``setup_runs.subagents_env``, ``subagents_settings``). Its rules say which; but a resumed session keeps the system
 prompt it started with until it is compacted (Claude Code's ``--system-prompt-snapshot``), so a turn on another setting
-than the one before it, or than its session's first, is told in its prompt too (``subagents_note``).
+than the one before it, or than its session's first, is told in its prompt too (``subagents_note``). The same goes for
+every other rule (``rules_note``: the instance's URLs after another start, a rule this app changed): each turn keeps what
+its session was told (``keep_rules``), and the next one is told what is different since, once.
 
 A turn holds the worktree as any worktree run does (``setup_runs.HOLDS_WORKTREE``): one
 at a time whichever chat it is in, never beside an executor, a Convert to issue, a wipe or a Discard (the chat takes no message meanwhile). Its asks and permissions are cards (``core.asks``), answered as
@@ -66,9 +68,10 @@ from collections import Counter
 from datetime import timezone as dt_timezone
 
 from django.urls import reverse
+from django.utils import timezone
 
 from . import files, instance_guard, profiles
-from .models import Instance, Run, StoredFile
+from .models import Instance, Run, RunAsk, StoredFile
 
 MESSAGE_MAX = 16000  # setup_runs.NOTE_MAX: a turn's message is its run's note
 TURNS_MAX = 200
@@ -120,6 +123,13 @@ SUBAGENTS_NOTE = """(From the app, not from the person: what holds for your suba
 before. {rule})
 
 """
+
+# What a session is told before a message, when its other rules changed since it was last told them.
+RULES_NOTE = """(From the app, not from the person: your rules changed since you were last told them. From now on:
+{now}{gone})
+
+"""
+RULES_FILE = "rules.txt"  # in a turn's run folder: the rules its session knows, but for its subagents' (their own note)
 
 
 class ChatRefused(Exception):
@@ -274,9 +284,41 @@ def subagents_note(run: Run) -> str:
     return SUBAGENTS_NOTE.format(rule=subagents_rule(run))
 
 
+def _standing(run: Run, subagents: str = SUBAGENTS_SAME) -> list[str]:
+    """A turn's rules a line each. What its subagents run on is ``subagents_note``'s to tell: that line is the same for
+    every turn here, to compare two turns by, unless ``subagents`` says it."""
+    return [line for line in rules(run, subagents=subagents).splitlines() if line.strip()]
+
+
+def keep_rules(run: Run) -> None:
+    """Record what ``run``'s session knows of its rules from this turn on."""
+    from .setup_runs import run_dir
+
+    (run_dir(run) / RULES_FILE).write_text("\n".join(_standing(run)) + "\n", encoding="utf-8")
+
+
+def rules_note(run: Run) -> str:
+    """``RULES_NOTE`` for a turn whose session was last told other rules, else "". A turn from before they were kept
+    can't say what its session knows: it is told them all, with what its subagents do run on."""
+    from .setup_runs import run_dir
+
+    if run.revises is None:
+        return ""
+    try:
+        told = (run_dir(run.revises) / RULES_FILE).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return RULES_NOTE.format(now="\n".join(_standing(run, subagents_rule(run))), gone="")
+    now = _standing(run)
+    new, gone = [line for line in now if line not in told], [line for line in told if line not in now]
+    if not new and not gone:
+        return ""
+    return RULES_NOTE.format(now="\n".join(new) or "(nothing new)",
+                             gone="\nNo longer:\n" + "\n".join(gone) if gone else "")
+
+
 def notes(run: Run) -> str:
     """What the app tells a turn before its message, "" when there is nothing to tell."""
-    return others_note(run) + subagents_note(run)
+    return others_note(run) + rules_note(run) + subagents_note(run)
 
 
 def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = None, fresh: bool = False, profile=None,
@@ -310,7 +352,7 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
         raise ChatRefused("anyway is true (beside a subagent at work) or false (wait for it)")
     if reason := refusal(instance) or ("" if anyway else playground_agents.refusal(instance)):
         raise ChatRefused(reason)
-    latest = None  # of the chat it goes on with, whether claude answered in it or not
+    latest = None  # of the chat it goes on with, whether claude answered in it or not: what it runs on is its own
     if fresh:
         previous = None
     elif chat is None:
@@ -325,20 +367,21 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
             profile = rows[-1].profile  # nothing to resume: a new chat, still on the profile picked for this one
     try:
         return queue_run(instance.project, "playground", by=by, note=message, instance=instance, revises=previous,
-                         profile=profile, subagents=profiles.subagents_of(subagents, latest), agent=agent,
+                         profile=profile, runs_on=latest if previous is not None else None,
+                         subagents=profiles.subagents_of(subagents, latest), agent=agent,
                          images=[files.check(image) for image in images])
     except (RunRefused, files.FileRefused, profiles.ProfileRefused) as exc:
         raise ChatRefused(str(exc)) from None
 
 
-def rules(run: Run) -> str:
-    """A turn's standing rules (``RULES``), for its playground as it is now."""
+def rules(run: Run, subagents: str = "") -> str:
+    """A turn's standing rules (``RULES``), for its playground as it is now; ``subagents``: said of them instead."""
     instance = run.instance
     found = (instance.urls or {}) if instance is not None else {}
     urls = ", ".join(f"{label} {url}" for label, url in found.items()) or "none read yet (it may be stopped)"
     branch = instance.branch if instance is not None else "its playground branch"
     return RULES.format(project=run.project.name, worktree=run.checkout_path, branch=branch, urls=urls,
-                        subagents=subagents_rule(run))
+                        subagents=subagents or subagents_rule(run))
 
 
 def prompt(run: Run) -> str:
@@ -387,9 +430,30 @@ def resume_of(turn: Run | None) -> dict | None:
 
 
 def _first_words(text: str) -> str:
-    """A chat's first message on one line, cut."""
-    words = " ".join(text.split())
-    return words if len(words) <= FIRST_WORDS_MAX else words[:FIRST_WORDS_MAX - 1].rstrip() + "…"
+    """A chat's first message on one line, its Markdown marks left out, cut."""
+    from .subagents import one_line, plain
+
+    return one_line(plain(text), FIRST_WORDS_MAX)
+
+
+def _states(chats: dict[int, list[Run]]) -> dict[int, str]:
+    """How each chat stands, by its latest turn: ``waiting`` (it asks the person something), ``limit`` (stopped on the
+    usage limit, or its resume waits for the reset), ``working``, else ""."""
+    from .setup_runs import LIVE
+
+    now, latest = timezone.now(), {chat: rows[-1] for chat, rows in chats.items()}
+    asking = set(RunAsk.objects.filter(setup_run__in=[r.pk for r in latest.values() if r.status in LIVE], status="pending")
+                 .values_list("setup_run_id", flat=True))
+
+    def state(run: Run) -> str:
+        if run.status not in LIVE:
+            return "limit" if run.outcome == "limit_stopped" else ""
+        if run.pk in asking:
+            return "waiting"
+        held = run.status == "queued" and run.limit_resume and run.not_before is not None and run.not_before > now
+        return "limit" if held else "working"
+
+    return {chat: state(run) for chat, run in latest.items()}
 
 
 def context_of(rows: list[Run]) -> dict:
@@ -402,12 +466,13 @@ def context_of(rows: list[Run]) -> dict:
 def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -> list[dict]:
     """The chats, the one with the newest turn first: ``id``, the session its next message resumes (``session_id``, null
     and ``resumable`` false when claude made none), how many ``turns``, when it ``started`` and when its ``last`` turn
-    ended (or began), its ``first_message`` cut to a line and how many pictures came with it (``files``), what it cost so
+    ended (or began), its ``first_message`` in plain words, cut to a line, and how many pictures came with it (``files``), what it cost so
     far (Claude Code's running total for the session), how full it is (``context`` of ``window``), each as its latest
     turn that measured it says (null = none did); then its latest turn's ``profile``, ``model``, ``effort`` and
-    ``subagents``, and ``live``, that turn's id while it is under way."""
+    ``subagents``, ``live``, that turn's id while it is under way, and ``state`` (``_states``)."""
     from .setup_runs import LIVE
 
+    states = _states(chats)
     sent = Counter(Run.files.through.objects.filter(run_id__in=list(chats)).values_list("run_id", flat=True))
     found = []
     for chat, rows in sorted(chats.items(), key=lambda one: (one[1][-1].created, one[1][-1].pk), reverse=True):
@@ -421,7 +486,7 @@ def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -
             **context_of(rows),
             "profile": profiles.payload(latest.profile), "model": latest.model, "effort": latest.effort,
             "subagents": profiles.subagents_payload(latest),
-            "live": latest.pk if latest.status in LIVE else None,
+            "live": latest.pk if latest.status in LIVE else None, "state": states[chat],
         })
     return found
 

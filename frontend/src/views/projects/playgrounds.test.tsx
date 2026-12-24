@@ -791,7 +791,7 @@ describe("Convert to issue (JSW-123)", () => {
     queues("reviseRun", live({ id: 41, revises: 40, note: "Fixed, go on" }));
     const box = await openStopped(convertRun(ENDED));
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
-    expect(within(box).getByRole("textbox", { name: "מה שיניתם?" })).toHaveAttribute("dir", "auto");
+    expect(within(box).getByRole("textbox", { name: "מה שיניתם?" })).not.toHaveAttribute("dir");  // empty: its placeholder reads the page's way
     await userEvent.setup().click(within(box).getByRole("button", { name: "המשך" }));
     expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, "Fixed, go on");
   });

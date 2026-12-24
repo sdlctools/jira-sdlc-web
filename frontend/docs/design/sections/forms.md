@@ -163,7 +163,8 @@ Gallery: `/dev/design/forms`.
 - **Purpose** — one line of words: the label always shrunk above
   it (as `SelectField`'s), a caption that describes it, an invalid state.
 - **Props** — `label`, `value`, `onChange(text)`, `helperText?`, `error?`,
-  `placeholder?`, `dir?: "ltr" | "auto"` (machine words, or a reader's own),
+  `placeholder?`, `dir?: "ltr" | "auto"` (machine words, or a reader's own:
+  while it is empty, the page's, so the placeholder starts on its side),
   `disabled?`, `id?`, `multiline?` (two to six lines, spell-checked —),
   `rows?` (with `multiline`: from this many lines to twice that), `monospace?`
   (the theme's monospace face, not spell-checked: a file or code),

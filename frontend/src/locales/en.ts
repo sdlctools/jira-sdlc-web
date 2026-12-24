@@ -1547,8 +1547,6 @@ const en = {
     discardUncommitted_other: "{{count}} uncommitted paths",
     root: "the root",
     page: {
-      stack: "Its stack",
-      changes: "Changes per repo",
       changesIntro: "What each repo changed against its base, as repos.sh diff reads it now.",
       reread: "Read them again",
       loading: "Reading its changes…",
@@ -1556,9 +1554,7 @@ const en = {
       unreadable: "Could not read this repo: {{error}}",
       nothing: "No changes.",
       counts: "{{ahead}} ahead, {{behind}} behind origin/{{base}}",
-      commits: "Commits",
       files: "Files changed",
-      uncommitted: "Uncommitted",
       notMade: "Its worktree isn't made yet: its changes show once it is.",
       discarded: "This playground was discarded {{when}}: kept read only.",
       gone: "This playground's worktree was removed outside the app {{when}}: kept read only.",
@@ -1573,7 +1569,6 @@ const en = {
       uncommittedCount: "Uncommitted ({{count}})",
       status: { A: "Added", M: "Modified", D: "Deleted", R: "Renamed", C: "Copied", T: "Type changed", U: "Unmerged", "?": "Untracked" },
       statusOther: "Changed",
-      aheadBehind: "{{ahead}} ahead · {{behind}} behind {{base}}",
     },
     /** The Services block (views/projects/PlaygroundServices), above the side panel's tabs: always in view. */
     services: {
@@ -1588,6 +1583,26 @@ const en = {
       health: "Health check of {{name}}: {{url}}",
       pid: "pid {{pid}}",
       state: { answering: "Running, answering", running: "Running", down: "Not running", unknown: "Unknown" },
+    },
+    /** The chats, in the page's right column (views/projects/PlaygroundChats, backlog 990). */
+    chats: {
+      title: "Chats",
+      loading: "Loading the chats…",
+      none: "No chat yet: the first message starts one.",
+      newHelp: "Starts with your first message.",
+      all: "Show all {{n}} chats",
+      fewer: "Show the latest only",
+    },
+    /** Every turn and conversion as a run (views/projects/PlaygroundRuns, backlog 454). */
+    runs: {
+      tab: "Runs",
+      tabCount: "Runs ({{n}})",
+      loading: "Loading the runs…",
+      loadError: "The runs could not be loaded.",
+      empty: "No runs yet: each chat message is one, and so is Convert to issue.",
+      turn: "Chat message",
+      convert: "Convert to issue",
+      openChat: "Open its chat",
     },
     /** The page's side panel (views/projects/PlaygroundSide): its tabs beside the chat. */
     side: {
@@ -1653,6 +1668,7 @@ const en = {
       unnamed: "Subagent {{id}}",
       startedBy: "started by {{name}}",
       startedFrom: "started from {{lead}}",
+      startedFromIn: "started from {{lead}} · counted in the playground {{playground}}: linking moves it here",
       working_one: "{{count}} working",
       working_two: "{{count}} working",
       working_other: "{{count}} working",
@@ -1749,7 +1765,9 @@ const en = {
       chatsTitle: "This playground's chats",
       closeChats: "Close",
       openNow: "Open now",
-      workingNow: "Working",
+      /** How a chat stands, in the lists of them. */
+      state: { working: "Working", waiting: "Waiting for you", limit: "Usage limit" },
+      lastUsed: "Last used {{when}}",
       onlyPictures_one: "A picture, no words",
       onlyPictures_two: "{{count}} pictures, no words",
       onlyPictures_other: "{{count}} pictures, no words",

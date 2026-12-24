@@ -1,11 +1,31 @@
 import { describe, expect, it } from "vitest";
 
-import { elementParts, readMessage, withPage, type PickedElement } from "./extension";
+import { elementParts, readMessage, splitPage, withPage, type PickedElement } from "./extension";
 
 const ELEMENT: PickedElement = {
   selector: '[data-testid="save"]', inside: "#form", tag: "button", role: "button", name: "", text: "Save it", classes: ["MuiButton-root"],
   components: ["Form (/src/Form.tsx)"], width: 120, height: 36, address: "http://127.0.0.1:20014/a",
 };
+
+describe("the message read back (backlog 938)", () => {
+  const back = (words: string, address: string | null, element: PickedElement | null) => splitPage(withPage(words, { address, element }));
+
+  it("gives the words, the address and the element that went", () => {
+    const address = "http://127.0.0.1:20014/a";
+    expect(back("make this smaller", address, ELEMENT)).toEqual({ words: "make this smaller", address, element: ELEMENT });
+    expect(back("", "http://127.0.0.1:20014/b", ELEMENT)).toEqual({ words: "", address: "http://127.0.0.1:20014/b", element: ELEMENT });
+    expect(back("look", address, null)).toEqual({ words: "look", address, element: null });
+    const bare = { ...ELEMENT, role: "", text: "", inside: "", classes: [], components: [], name: 'a "b" ```' };
+    expect(back("two\n\nparagraphs", null, bare).element).toMatchObject({ role: "", tag: "button", name: 'a "b" ```', components: [] });
+  });
+
+  it("leaves any other message as it was written", () => {
+    const message = withPage("x", { address: "http://h/", element: ELEMENT });
+    for (const other of ["make it blue", `${message}\nand more`, message.replace("120 x 36", "big"), message.replace("  inside", "  aside"), "```text\npage: x\n```"]) {
+      expect(splitPage(other)).toEqual({ words: other, address: null, element: null });
+    }
+  });
+});
 
 describe("the message with the page's part", () => {
   it("is the words as written when nothing of the page goes", () => {

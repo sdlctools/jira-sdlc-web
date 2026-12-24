@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
-import Chip from "@mui/material/Chip";
 import Typography from "@mui/material/Typography";
 import AddCommentRoundedIcon from "@mui/icons-material/AddCommentRounded";
 import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
@@ -14,11 +13,11 @@ import type { ChatModel, ChatSummary } from "../../api/types";
 import { visuallyHidden } from "../../design-system/components/a11y";
 import { MeterChip } from "../../design-system/components/charts";
 import { BaseDialog } from "../../design-system/components/dialogs";
-import { StateBadge } from "../../design-system/components/feedback";
 import { SelectField } from "../../design-system/components/forms";
 import { PickerList } from "../../design-system/components/lists";
-import { compactLtr, fullNumber } from "../../lib/workspace/format";
+import { compactNumber, fullNumber } from "../../lib/workspace/format";
 import { useLoad } from "../shared/useLoad";
+import ChatLine from "./ChatLine";
 import { modelText } from "./playgroundChatState";
 import type { OpenChat } from "./useOpenChat";
 
@@ -50,6 +49,8 @@ type Props = {
   /** From a new chat, back to the one it was started from; null: there is none. */
   onBack: (() => void) | null;
   onOpen: (chat: number) => void;
+  /** The chats are listed beside the chat, with New chat: the header has neither. */
+  listed: boolean;
   /** The heading is read, not drawn: the panel around the chat has its own. */
   titleHidden: boolean;
   headingLevel: "h2" | "h3";
@@ -59,21 +60,22 @@ type Props = {
 /**
  * **A playground chat's header** (backlog 930, 934), at the top of the chat while it scrolls: the model that answers in it
  * (picked among the worker profiles, from the next message on) and the one its subagents run on (its own, or one the person
- * fixes for all of them), how full its context is, **New chat**, which sends
- * nothing (it turns into the way back until the first message goes), and **Previous chats**, each opened by a press.
+ * fixes for all of them) and how full its context is. Where no list of the chats stands beside it (the Chrome side panel,
+ * a converted playground's, a narrow window): **New chat**, which sends nothing (it turns into the way back until the
+ * first message goes), and **Previous chats**, each opened by a press.
  */
-export default function ChatHeader({ open, chats, runsOn, picked, onPick, subagents, subagentsPicked, onPickSubagents, costsMore, levels, closed, staff, onNew, onBack, onOpen, titleHidden, headingLevel, testId }: Props) {
+export default function ChatHeader({ open, chats, runsOn, picked, onPick, subagents, subagentsPicked, onPickSubagents, costsMore, levels, closed, staff, onNew, onBack, onOpen, listed, titleHidden, headingLevel, testId }: Props) {
   const { t, i18n } = useTranslation();
   const [listing, setListing] = useState(false);
   const chat = chats.find((one) => one.id === open);
   const others = chats.filter((one) => one.id !== open).length;
   const context = chat?.context ?? null;
   const window = chat?.window ?? null;
-  const size = (v: number) => compactLtr(v, i18n.language);
+  const size = (v: number) => compactNumber(v, i18n.language);
   const exact = (v: number) => fullNumber(v, i18n.language);
   return (
     <Box
-      sx={{ position: "sticky", top: 0, zIndex: 3, bgcolor: "background.default", borderBottom: 1, borderColor: "divider", py: 1, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1, minWidth: 0 }}
+      sx={{ position: "sticky", top: "calc(-1 * var(--main-padding, 0px))", zIndex: 3, bgcolor: "background.default", borderBottom: 1, borderColor: "divider", py: 1, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1, minWidth: 0 }}
       data-testid={testId}
     >
       <Typography variant="h6" component={headingLevel} id={`${testId}-title`} sx={titleHidden ? visuallyHidden : { order: { xs: -2, sm: 0 } }}>{t("playgrounds.chat.title")}</Typography>
@@ -100,7 +102,7 @@ export default function ChatHeader({ open, chats, runsOn, picked, onPick, subage
           />
         </Box>
       )}
-      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, marginInlineStart: "auto" }}>
+      {!listed && <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, marginInlineStart: "auto" }}>
         {!closed && (open !== "new" || onBack !== null) && (
           <Button
             size="small"
@@ -117,7 +119,7 @@ export default function ChatHeader({ open, chats, runsOn, picked, onPick, subage
             {t("playgrounds.chat.previousChats", { n: fullNumber(others, i18n.language) })}
           </Button>
         )}
-      </Box>
+      </Box>}
       <Typography variant="caption" component="p" role="status" sx={costsMore ? { flexBasis: "100%", m: 0, color: "text.secondary" } : visuallyHidden} data-testid={`${testId}-costs-more`}>
         {costsMore ? t("playgrounds.chat.modelCostsMore") : null}
       </Typography>
@@ -134,34 +136,12 @@ export default function ChatHeader({ open, chats, runsOn, picked, onPick, subage
       >
         <PickerList
           ariaLabel={t("playgrounds.chat.chatsTitle")}
-          items={chats.map((one) => ({ id: String(one.id), label: <ChatLine chat={one} open={one.id === open} testId={`${testId}-chats-line-${one.id}`} /> }))}
+          items={chats.map((one) => ({ id: String(one.id), label: <ChatLine chat={one} openChip={one.id === open} testId={`${testId}-chats-line-${one.id}`} /> }))}
           value={open === "new" ? undefined : String(open)}
           onChange={(id) => { setListing(false); if (id !== null && Number(id) !== open) onOpen(Number(id)); }}
           testId={`${testId}-chats-list`}
         />
       </BaseDialog>
-    </Box>
-  );
-}
-
-/** A chat in the list: its first words, then when it started, its turns and its cost, and whether it is the open one or
- * is working now. */
-function ChatLine({ chat, open, testId }: { chat: ChatSummary; open: boolean; testId: string }) {
-  const { t, i18n } = useTranslation();
-  const when = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(chat.started));
-  const cost = chat.cost_usd === null ? null : new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(chat.cost_usd);
-  return (
-    <Box component="span" sx={{ display: "flex", flexDirection: "column", gap: 0.25, py: 0.5, minWidth: 0 }} data-testid={testId}>
-      <Box component="span" dir={chat.first_message === "" ? undefined : "auto"} sx={{ overflowWrap: "anywhere", display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden" }}>
-        {chat.first_message === "" ? t("playgrounds.chat.onlyPictures", { count: chat.files }) : chat.first_message}
-      </Box>
-      <Box component="span" dir={i18n.dir()} sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1, rowGap: 0.5, typography: "caption", color: "text.secondary" }}>
-        <span>{when}</span>
-        <span>{t("playgrounds.chat.turnsCount", { count: chat.turns })}</span>
-        {cost !== null && <span dir="ltr">{cost}</span>}
-        {open && <Chip component="span" size="small" variant="outlined" label={t("playgrounds.chat.openNow")} />}
-        {chat.live !== null && <StateBadge state="running" label={t("playgrounds.chat.workingNow")} size="small" testId={`${testId}-working`} />}
-      </Box>
     </Box>
   );
 }
