@@ -130,6 +130,28 @@ describe("the chats in the right column (backlog 990)", () => {
     expect(listed()).toEqual(["30", "29", "28", "4"]);
   });
 
+  // The declared sizes only: jsdom lays nothing out, so that two chats really show is a browser's to tell.
+  it("keeps room for two chats in a low window, before and after Show all", async () => {
+    const px = (el: Element) => Number.parseFloat(getComputedStyle(el).minHeight);
+    const list = () => screen.getByTestId("playground-chats-scroll");
+    const user = userEvent.setup();
+    turns = chatsOf(30);
+    await draw();
+    const twoWrapped = 2 * 82;  // a chat whose second line wraps, as measured in Chrome
+    for (const press of ["Show all 30 chats", "Show the latest only"]) {
+      expect(px(list())).toBeGreaterThanOrEqual(twoWrapped);
+      expect(px(section())).toBeGreaterThan(px(list()));  // its title and button are on top of the list's own
+      await user.click(within(section()).getByRole("button", { name: press }));
+    }
+  });
+
+  it("gives one or two chats their own height, whatever the window's", async () => {
+    turns = chatsOf(2);
+    await draw();
+    expect(getComputedStyle(section()).flexShrink).toBe("0");
+    expect(getComputedStyle(screen.getByTestId("playground-chats-scroll")).minHeight).toMatch(/^0(px)?$/);
+  });
+
   it("starts a new one, from another tab too, the message field focused", async () => {
     const user = userEvent.setup();
     const router = await draw("/projects/cta/playgrounds/5?view=subagents&agent=s/a&tab=stack");

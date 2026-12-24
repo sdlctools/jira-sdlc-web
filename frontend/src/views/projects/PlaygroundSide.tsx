@@ -48,7 +48,7 @@ type Props = {
 /**
  * **A playground page's side panel**: beside the chat, sticky while the chat scrolls, its **Services** (always in view:
  * each service's health, its page and its port, `PlaygroundServices`), its **Chats** (`PlaygroundChats`, handed in), then
- * its tabs, never pushed out of sight (the chats give way first): **Stack** (Start, Stop, Discard,
+ * its tabs (the chats give way to them, down to two chats; in a lower window the column scrolls): **Stack** (Start, Stop, Discard,
  * where it lives and `./stack status` folded), **Changes** (per repo, files by folder), **GitHub**
  * (each repo's branch against its base; nothing is pushed until Convert) and **Convert** (to an issue, JSW-123). The tab
  * is in the address (`?tab=`), so a link opens it; without one, Convert when a conversion runs as the page opens, else

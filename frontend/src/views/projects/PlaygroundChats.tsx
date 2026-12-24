@@ -17,8 +17,13 @@ import type { OpenChat, OpenChatRead } from "./useOpenChat";
 export const CHATS_SHOWN = 3;
 /** The whole list's height, px: it scrolls, so what is under the section stays in sight. */
 const LIST_MAX_PX = 300;
-/** What a low window leaves of the section, px, when it has a list: a chat or two. */
-const LIST_MIN_PX = 120;
+/** How many chats a low window leaves in sight; a list this short never shrinks. */
+const CHATS_KEPT = 2;
+/** What a low window leaves of a longer list, px: that many, their second line wrapped (82 px each; 62 on one line). */
+const LIST_MIN_PX = 164;
+/** The section around its list, px: its border, padding and title; then "Show all". They never shrink. */
+const FRAME_PX = 60;
+const ALL_PX = 35;
 const NEW = "new";
 
 /**
@@ -46,8 +51,12 @@ export default function PlaygroundChats({ read, onOpen, staff, closed, testId }:
     ...(starting ? [{ id: NEW, label: <NewLine testId={`${testId}-line-new`} /> }] : []),
     ...shown.map((chat) => ({ id: String(chat.id), label: <ChatLine chat={chat} testId={`${testId}-line-${chat.id}`} /> })),
   ];
+  const more = chats.length > CHATS_SHOWN;
+  // The section shrinks in a low window, never its list below its minimum: the column scrolls instead (`PlaygroundSide`).
+  const shrinks = items.length > CHATS_KEPT;
+  const size = shrinks ? { flex: "0 1 auto", minHeight: LIST_MIN_PX + FRAME_PX + (more ? ALL_PX : 0) } : { flex: "none" };
   return (
-    <Paper variant="outlined" component="section" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ borderRadius: 2, py: 1.5, minWidth: 0, minHeight: chats.length > 0 ? LIST_MIN_PX : 0, flex: "0 1 auto", display: "flex", flexDirection: "column" }}>
+    <Paper variant="outlined" component="section" aria-labelledby={`${testId}-title`} data-testid={testId} sx={{ borderRadius: 2, py: 1.5, minWidth: 0, ...size, display: "flex", flexDirection: "column" }}>
       <Stack direction="row" sx={{ alignItems: "center", gap: 1, px: 2, mb: 0.5, minHeight: 30, flex: "none" }}>
         <Typography variant="subtitle2" component="h2" id={`${testId}-title`}>{t("playgrounds.chats.title")}</Typography>
         <Box sx={{ flexGrow: 1 }} />
@@ -61,7 +70,7 @@ export default function PlaygroundChats({ read, onOpen, staff, closed, testId }:
         : chats.length === 0 ? (
           <Typography variant="body2" sx={{ color: "text.secondary", px: 2 }} data-testid={`${testId}-none`}>{t(closed ? "playgrounds.chat.emptyKept" : "playgrounds.chats.none")}</Typography>
         ) : (
-          <Box sx={{ px: 1, minHeight: 0, overflowY: "auto", ...(all && { maxHeight: LIST_MAX_PX }) }} data-testid={`${testId}-scroll`}>
+          <Box sx={{ px: 1, minHeight: shrinks ? LIST_MIN_PX : 0, overflowY: "auto", ...(all && { maxHeight: LIST_MAX_PX }) }} data-testid={`${testId}-scroll`}>
             <PickerList
               ariaLabel={t("playgrounds.chat.chatsTitle")}
               items={items}
@@ -71,7 +80,7 @@ export default function PlaygroundChats({ read, onOpen, staff, closed, testId }:
             />
           </Box>
         )}
-      {chats.length > CHATS_SHOWN && (
+      {more && (
         <Box sx={{ px: 1.5, pt: 0.5, flex: "none" }}>
           <Button size="small" onClick={() => setAll(!all)} aria-expanded={all} data-testid={`${testId}-all`}>
             {all ? t("playgrounds.chats.fewer") : t("playgrounds.chats.all", { n: fullNumber(chats.length, i18n.language) })}
