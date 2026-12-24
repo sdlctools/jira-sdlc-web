@@ -3,7 +3,6 @@ import { Link as RouterLink, Navigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
-import Chip from "@mui/material/Chip";
 import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
@@ -33,7 +32,6 @@ import KeptInstance from "../projects/KeptInstance";
 import { LANDING_BADGE } from "../projects/landingState";
 import IssueReviewPanel from "../projects/IssueReviewPanel";
 import MergePanel, { LandingLine } from "../projects/MergePanel";
-import { runBadge } from "../projects/runActivityState";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
 import MergePolicyPanel from "../shared/MergePolicyPanel";
 import QaPolicyPanel from "../shared/QaPolicyPanel";
@@ -41,11 +39,9 @@ import ResolveGrantPanel from "../shared/ResolveGrantPanel";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
 import QaRunPanel from "../projects/QaRunPanel";
 import ReviewerRunPanel from "../projects/ReviewerRunPanel";
-import { isLive } from "../projects/useSetupRun";
 import ConversationsTable from "../shared/ConversationsTable";
-import RunNumbers from "../shared/RunNumbers";
+import RunRows from "../shared/RunRows";
 import RequestTeam from "../shared/RequestTeam";
-import { fromSetupRun } from "../shared/runNumbers";
 import { browseUrl } from "../shared/issueRows";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
@@ -508,71 +504,6 @@ function RunsTab({ runs, noInstance, render, testId }: RunsTabProps) {
         ? render(null, true, `${testId}-run`, true)
         : <RunRows runs={runs} testId={testId} render={(run, own, id) => render(run, own, id, false)} />}
     </Stack>
-  );
-}
-
-/**
- * **Every run of a role, as the same row** (JSW-25), newest first: its order among them ("2 of 3", counted in the order
- * they started; the newest also "latest"), what it was where it says (a revision of an earlier run, a landing's own
- * review), its state and when. The latest and a live one are open; the latest's panel is the one that acts (its test id
- * `<testId>-run`); the others' `<testId>-row-<id>-panel`, read only. A row's transcript is read only once it opens.
- * Under its plate, open or closed, its numbers (JSW-58, `RunNumbers`: `<row>-numbers`).
- */
-function RunRows({ runs, render, testId }: { runs: SetupRun[]; render: (run: SetupRun, own: boolean, testId: string) => ReactNode; testId: string }) {
-  return (
-    <Stack sx={{ gap: 1 }} data-testid={`${testId}-rows`}>
-      {runs.map((run, i) => (
-        <RunRow
-          key={run.id}
-          run={run}
-          order={runs.length - i}
-          total={runs.length}
-          own={i === 0}
-          render={render}
-          panelTestId={i === 0 ? `${testId}-run` : `${testId}-row-${run.id}-panel`}
-          testId={`${testId}-row-${run.id}`}
-        />
-      ))}
-    </Stack>
-  );
-}
-
-type RunRowProps = {
-  run: SetupRun;
-  order: number;
-  total: number;
-  own: boolean;
-  render: (run: SetupRun, own: boolean, testId: string) => ReactNode;
-  panelTestId: string;
-  testId: string;
-};
-
-function RunRow({ run, order, total, own, render, panelTestId, testId }: RunRowProps) {
-  const { t, i18n } = useTranslation();
-  const [open, setOpen] = useState(own || isLive(run));
-  const badge = runBadge(run, t);
-  const at = run.finished ?? run.created;
-  return (
-    <ExpandableRow
-      title={t("issue.runRow", { id: run.id })}
-      meta={
-        <>
-          <StateBadge state={badge.state} label={badge.label} size="small" testId={`${testId}-status`} />
-          <Chip size="small" variant="outlined" label={t(order === total ? "issue.runOrderLatest" : "issue.runOrder", { n: order, total })} data-testid={`${testId}-order`} />
-          {run.landing_review !== null && <Chip size="small" color="info" variant="outlined" label={t("issue.runLandingReview")} data-testid={`${testId}-landing-review`} />}
-          {run.revises !== null && <Chip size="small" variant="outlined" label={t("issue.runRevises", { id: run.revises })} data-testid={`${testId}-revises`} />}
-        </>
-      }
-      preview={<span dir="ltr">{new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(at))}</span>}
-      figures={<RunNumbers run={fromSetupRun(run)} testId={`${testId}-numbers`} />}
-      tone={own ? "info" : "neutral"}
-      expanded={open}
-      onChange={setOpen}
-      headingLevel={2}
-      testId={testId}
-    >
-      {open ? render(run, own, panelTestId) : null}
-    </ExpandableRow>
   );
 }
 

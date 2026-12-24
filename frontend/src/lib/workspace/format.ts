@@ -1,14 +1,9 @@
 /** Figures and timestamps as the screens show them. Pure; the language is the caller's. */
 
-/** `10.4B`, `950K`, `1,234` — a large count, compact. `null` (not measured) is the caller's dash. */
-export function compactNumber(value: number, language: string): string {
-  return new Intl.NumberFormat(language, { notation: "compact", maximumFractionDigits: 1 }).format(value);
-}
-
-/** The same inside words that run left to right ("395.6K of 1M"): without the direction mark Hebrew's ends in, which would
- * turn what follows it around. */
-export function compactLtr(value: number, language: string): string {
-  return compactNumber(value, language).replace(/\u200f/g, "");
+/** `10.4B`, `950K`, `1,234` — a large count, compact. `null` (not measured) is the caller's dash. Without the
+ * right-to-left mark Hebrew's ends in: it would turn what follows it around where figures run left to right ("64.5K / 1M"). */
+export function compactNumber(value: number, language: string, digits = 1): string {
+  return new Intl.NumberFormat(language, { notation: "compact", maximumFractionDigits: digits }).format(value).replace(/\u200f/g, "");
 }
 
 /** A count in the page's digits. */

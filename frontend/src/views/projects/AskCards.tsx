@@ -265,9 +265,12 @@ export function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
         {t("setup.asks.answeredBy", { who })}
         <Box component="ul" sx={{ m: 0, paddingInlineStart: 2.5 }}>
           {lines.map((l) => (
-            <Box component="li" key={l.key} dir="auto">
-              {l.name !== "" && <Box component="span" sx={{ fontWeight: 600 }}>{l.name}: </Box>}
-              {l.value}
+            // The item is the page's, its bullet inside the card; the words in it are their own direction's.
+            <Box component="li" key={l.key}>
+              <bdi>
+                {l.name !== "" && <Box component="span" sx={{ fontWeight: 600 }}>{l.name}: </Box>}
+                {l.value}
+              </bdi>
             </Box>
           ))}
         </Box>
@@ -275,8 +278,8 @@ export function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
     );
   }
   return (
-    <Typography component="li" variant="body2" dir="auto" data-testid={`${testId}-decided`} data-status={ask.status}>
-      {what}
+    <Typography component="li" variant="body2" data-testid={`${testId}-decided`} data-status={ask.status}>
+      <bdi>{what}</bdi>
     </Typography>
   );
 }

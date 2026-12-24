@@ -8,7 +8,7 @@ import pytest
 from django.utils import timezone
 
 from core import playground_chat
-from core.models import Instance, Run, WorkerProfile
+from core.models import Instance, Run, RunAsk, WorkerProfile
 from core.playground_chat import say
 from core.setup_runs import RunRefused, queue_resume, run_setup
 from core.tests.test_playground_chat import playground  # noqa: F401 - fixture
@@ -165,7 +165,7 @@ def test_the_chats_are_listed_by_their_latest_turn(playground, staff, fake_claud
     assert (empty["chat"], empty["chats"], empty["turns"], empty["count"], empty["resume"]) == (None, [], [], 0, None)
     assert empty["default_profile"] == {"profile": None, "model": "opus", "effort": "high"}
 
-    lost = _never_answered(playground, "This one\n\nfailed. " + "word " * 60, settings)
+    lost = _never_answered(playground, "## This **one**\n\nfailed. " + "word " * 60, settings)
     first = _ran(playground, "Move the tabs.")
     Run.objects.filter(pk=first.pk).update(activity={"context": 64500, "window": 1000000, "turns": 4})
     again = _never_answered(playground, "More.", settings, chat=first.pk)
@@ -174,7 +174,7 @@ def test_the_chats_are_listed_by_their_latest_turn(playground, staff, fake_claud
 
     newest, tabs, failed = staff.get(_url(playground)).json()["chats"]
     assert (newest["id"], newest["session_id"], newest["resumable"], newest["turns"]) == (queued.pk, None, False, 1)
-    assert (newest["live"], newest["first_message"], newest["files"]) == (queued.pk, "", 2)
+    assert (newest["live"], newest["state"], newest["first_message"], newest["files"]) == (queued.pk, "working", "", 2)
     assert (newest["cost_usd"], newest["context"], newest["window"]) == (None, None, None)  # unmeasured, never 0
     assert (tabs["id"], tabs["session_id"], tabs["resumable"], tabs["turns"]) == (first.pk, first.session_id, True, 2)
     assert (tabs["cost_usd"], tabs["context"], tabs["window"]) == (0.42, 64500, 1000000)  # as last measured
@@ -229,3 +229,71 @@ def test_a_turn_stopped_on_the_limit_resumes_in_an_older_chat(playground, staff,
     # Not once its chat has gone on after it.
     with pytest.raises(RunRefused, match="last turn of a chat"):
         queue_resume(first, by="s")
+
+
+@pytest.mark.django_db
+def test_a_chat_says_how_it_stands(playground, staff, fake_claude, two):  # noqa: F811
+    first, second = two
+
+    def states():
+        return {c["id"]: (c["state"], c["live"]) for c in staff.get(_url(playground)).json()["chats"]}
+
+    assert states() == {first.pk: ("", None), second.pk: ("", None)}
+    live = say(playground, "Go on.", by="s", chat=first.pk)
+    Run.objects.filter(pk=live.pk).update(status="running")
+    assert states()[first.pk] == ("working", live.pk)
+    ask = RunAsk.objects.create(setup_run=live, kind="question", expires_at=timezone.now() + timedelta(hours=1))
+    assert states() == {first.pk: ("waiting", live.pk), second.pk: ("", None)}
+    RunAsk.objects.filter(pk=ask.pk).update(status="answered")
+    assert states()[first.pk] == ("working", live.pk)
+    # Stopped on the usage limit; then its resume, which waits for the reset, isn't work either.
+    Run.objects.filter(pk=live.pk).update(status="failed", outcome="limit_stopped")
+    assert states()[first.pk] == ("limit", None)
+    held = Run.objects.create(project=playground.project, kind="playground", instance=playground, revises=live, limit_resume=True,
+                              checkout_path=playground.worktree_path, not_before=timezone.now() + timedelta(hours=2))
+    assert states()[first.pk] == ("limit", held.pk)
+    Run.objects.filter(pk=held.pk).update(not_before=timezone.now() - timedelta(minutes=1))
+    assert states()[first.pk] == ("working", held.pk)
+
+
+@pytest.mark.django_db
+def test_a_model_picked_with_a_message_claude_never_answered_is_kept(playground, staff, fake_claude, settings):  # noqa: F811
+    sonnet = WorkerProfile.objects.create(name="sonnet-x", model="claude-sonnet-5-5", effort="medium")
+    first = _ran(playground, "Start.")
+    lost = _never_answered(playground, "Cheaper.", settings, chat=first.pk, profile=sonnet)
+    WorkerProfile.objects.filter(pk=sonnet.pk).update(retired=True)
+    again = _ran(playground, "Again.", chat=first.pk)
+    assert (lost.model, again.model, again.effort, again.profile) == ("claude-sonnet-5-5", "claude-sonnet-5-5", "medium", sonnet)
+    argv = _called(fake_claude)["argv"]
+    assert argv[argv.index("--resume") + 1] == first.session_id  # still the session claude made
+    assert staff.get(_url(playground)).json()["chats"][0]["model"] == "claude-sonnet-5-5"
+
+
+@pytest.mark.django_db
+def test_a_resumed_chat_is_told_what_changed_of_its_rules_once(playground, fake_claude, settings, monkeypatch):  # noqa: F811
+    def told(message, **more):
+        _ran(Instance.objects.get(pk=playground.pk), message, **more)
+        return _called(fake_claude)["stdin"].removesuffix(f"{message}\n")
+
+    def urls(**found):
+        Instance.objects.filter(pk=playground.pk).update(urls=found)
+
+    urls(app="http://127.0.0.1:2001/")
+    assert told("Start.") == "" == told("Go on.")
+    urls(app="http://127.0.0.1:2009/")
+    note = told("Look again.")
+    assert note.startswith("(From the app, not from the person: your rules changed") and "app http://127.0.0.1:2009/" in note
+    assert "No longer:\n- The playground's running instance: app http://127.0.0.1:2001/" in note
+    assert "Never push" not in note  # only what changed
+    assert told("And now.") == ""
+    # One that failed before claude answered told its session nothing: the next one does.
+    urls(app="http://127.0.0.1:2010/")
+    _never_answered(Instance.objects.get(pk=playground.pk), "Lost.", settings)
+    assert "2010" in told("Again.") and told("Again.") == ""
+    # A rule of the app's own that changed, and a session from before its rules were kept: told them all.
+    monkeypatch.setattr(playground_chat, "RULES", playground_chat.RULES + "\n- Say hello.")
+    assert "From now on:\n- Say hello.\n)" in told("Hi.").replace(")\n", "\n)", 1)
+    from core.setup_runs import run_dir
+
+    (run_dir(playground_chat.turns(playground).last()) / playground_chat.RULES_FILE).unlink()
+    assert "Never push" in told("Hi again.") and told("Bye.") == ""

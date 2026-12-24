@@ -375,11 +375,11 @@ _APP_NAMES = ("userapp", "app", "web", "frontend", "ui", "site")
 def _state_of(rest: str) -> str | None:
     """What a service line says of it: ``answering`` (it runs and answers), ``running``, ``down`` (not running,
     stopped, exited, failed); None for a line that says none of these (a heading, a URL list)."""
-    low = rest.lower()
-    if re.search(r"\b(not running|stopped|exited|down|failed|dead|not answering)\b", low):
+    low = re.sub(r"\S*/\S*", " ", rest.lower())  # a path or a URL says nothing of it, whatever words it holds
+    if re.search(r"(?<![\w-])(not running|stopped|exited|down|failed|dead|not answering)(?![\w-])", low):
         return "down"
-    if re.search(r"\b(running|healthy|up)\b", low):
-        return "answering" if re.search(r"\b(answers|answering|healthy)\b", low) else "running"
+    if re.search(r"(?<![\w-])(running|healthy|up)(?![\w-])", low):
+        return "answering" if re.search(r"(?<![\w-])(answers|answering|healthy)(?![\w-])", low) else "running"
     return None
 
 

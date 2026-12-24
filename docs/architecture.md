@@ -959,7 +959,18 @@ shows, stays as written. The read gives every chat's line (`chats`: its first wo
 it works now) and, with `?chat=<id>` or `?chat=latest`, one chat's turns alone, so an old chat's aren't lost past
 `TURNS_MAX`. The page shows one chat at a time, and which one is **pinned** once loaded: a turn in another (another tab,
 `jsw`) never moves the person, it is said above the composer, with a way there. Its header names the model that answers,
-how full the chat's context is, New chat (which sends nothing: the first message starts it) and Previous chats.
+how full the chat's context is. **The chats themselves** (backlog 990) are a section of the page's right column, under
+Services and above the tabs: the newest three and the open one, the rest on request, each with how it stands (`state`:
+`working`, `waiting` for the person, `limit`, stopped on the usage limit) and New chat (which sends nothing: the first
+message starts it). Where the page has one column (under the `lg` breakpoint, the Chrome side panel, an issue's page) the
+chat's header has New chat and Previous chats instead. A **Runs** tab beside Chats and Subagents (backlog 454) lists every
+turn and conversion as the issue's page lists its runs (`views/shared/RunRows.tsx`), read only: a turn is acted on in its
+chat, a conversion on the Convert tab. What the browser extension added to a message shows as the composer showed it, the
+address a chip and the picked element a tile (`splitPage`, `lib/extension.ts`, the inverse of `withPage`; backlog 938).
+
+**A resumed chat and its rules** (backlog 998): a session keeps the instructions it began with, so each turn keeps the
+playground's rules it ran under (`rules.txt` in its run's folder), and when they changed since the turn it resumes, the
+next message's prompt says which lines are new, once. A turn from before this kept none: its next message is told them all.
 
 **A chat's model** (backlog 934): a new chat runs on the kind's default (`default_profile`), or on the worker profile sent
 with its first message; a later message may bring another (`profile`): the session is kept, the run records that profile's
