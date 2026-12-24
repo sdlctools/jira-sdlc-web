@@ -34,6 +34,7 @@ from django.utils import timezone
 
 from . import instance_guard, jst_config, liveness, registration, stack_branches, worker_proc
 from .events import emit
+from .git_fetch import fetch_again
 from .jira_board import board_statuses
 from .jira_sync import JiraError, run_jira
 from .models import Project, SetupAction
@@ -150,7 +151,8 @@ def run_base_branch(action: SetupAction) -> str | None:
     step("probe", "done", f"{remote} {'has' if on_remote else 'lacks'} {base}; this checkout {'has' if here else 'lacks'} it")
 
     if not here and on_remote:
-        fetched = git_write(repo, "fetch", remote, f"refs/heads/{base}:refs/remotes/{remote}/{base}")
+        fetched = fetch_again(lambda: git_write(repo, "fetch", remote,
+                                                f"refs/heads/{base}:refs/remotes/{remote}/{base}"), lambda r: r.stderr)
         tracked = fetched if fetched.returncode else git_write(repo, "branch", "--track", base, f"{remote}/{base}")
         if tracked.returncode:
             step("track", "failed", _tail(tracked.stderr))

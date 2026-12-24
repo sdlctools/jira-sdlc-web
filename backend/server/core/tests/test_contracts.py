@@ -142,12 +142,13 @@ STATUSCHECK_BRANCHES = {"branches-read": (("INFO", "INFO"), "MEMBERS=none\nBASE_
 # user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
-GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "review-status", "api-error"}
+GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "pr-merged-at", "review-status", "api-error"}
 LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
-MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1}
+MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1,
+         "merge-after-failed": 0, "merge-partly-unknown": 4}
 # The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
 ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
          "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
@@ -661,6 +662,7 @@ def _gh_from(*named: str):
         "pr-view": ("pr", "view", "7", "-R", "acme/app", "--json",
                     "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid"),
         "base-tip": ("api", "repos/acme/app/branches/development", "--jq", ".commit.sha"),
+        "pr-merged-at": ("api", "repos/acme/app/pulls/7", "--jq", ".merged_at"),
         "review-status": ("api", "graphql", "-f", f"query={records.status_query('acme/app', SHA)}"),
     }
     answers = {calls[n]: found[n] for n in named if n in calls}
@@ -727,6 +729,18 @@ def test_gh_base_tip(monkeypatch):
                      "sha": "89abcdef0123456789abcdef0123456789abcdef"}]
 
 
+def test_gh_pr_merged_at(monkeypatch):
+    """When a PR merged (JSW-163): a time, or why it isn't known, never a guess (null: it hasn't merged)."""
+    monkeypatch.setattr(landing, "gh", _gh_from("pr-merged-at"))
+    when, why = landing.merged_at(None, "acme/app", 7)
+    assert (when.isoformat(), why) == ("2026-12-24T16:02:11+00:00", "")
+    monkeypatch.setattr(landing, "gh", _gh_from())
+    when, why = landing.merged_at(None, "acme/app", 7)
+    assert when is None and "Not Found" in why
+    monkeypatch.setattr(landing, "gh", lambda *a, **k: (0, "null\n", ""))
+    assert landing.merged_at(None, "acme/app", 7)[0] is None
+
+
 def test_gh_merge_and_the_lander_are_no_longer_the_apps():
     """JSW-92: the app's landing runs repos.sh merge (contracts/repos-merge.txt), which runs gh.sh pr merge and the
     lander itself: the app parses neither any more, so nothing here may start reading them unnoticed."""
@@ -753,6 +767,14 @@ def test_repos_merge(name):
         assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
         assert found["landed"] == "89abcdef0123" and found["error"]
         assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 4, "head": "89abcdef0123"}
+        return
+    if name == "merge-after-failed":  # item 1018: the set merged, what failed after it is no refusal
+        assert found["state"] == "merged" and not found.get("error") and len(found["merged"]) == 1
+        assert found["after"].startswith("advance XX-5 answered exit 4")
+        return
+    if name == "merge-partly-unknown":  # item 1018: one merged, then a read failed: which is said
+        assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
+        assert not found.get("state") and "acme/app#11 merged" in found["error"]
         return
     assert found["merged"] == [] and found["error"] and not found.get("landed")  # no lander ran
     if name == "merge-ci-pending":

@@ -88,6 +88,7 @@ from django.utils import timezone
 
 from . import instance_guard, instances, liveness
 from .events import emit
+from .git_fetch import fetch_again
 from .instances import (contract_stack, has_stack, held_by, home_of, issue_key_of, owner_of, read_instance,
                         request_refresh, resources_conf, stack_env)
 from .models import Instance, InstanceOp
@@ -573,7 +574,8 @@ def make(op: InstanceOp) -> dict:
                 base = branches_of(main).base  # the project's stack.d/stack.conf (JSW-148, JSW-151): no default
             except BranchesError as exc:
                 raise OpError(f"the project has no base branch: {exc}", **fields) from exc
-            fetched, _ = git("fetch", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
+            fetched, _ = fetch_again(lambda: git("fetch", "--no-tags", "origin",
+                                                 f"+refs/heads/{base}:refs/remotes/origin/{base}"), lambda r: r[1])
             start = f"origin/{base}" if git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{base}")[0] == 0 \
                 else base
             if fetched != 0:

@@ -51,6 +51,7 @@ from datetime import datetime
 from datetime import timezone as dt_timezone
 
 from . import timeline
+from .landing import landed
 from .landing import paused as landing_paused
 from .models import Instance, MachineAnswer, Project, RunAsk
 from .setup_runs import prs_in
@@ -382,6 +383,8 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
     phase = ""
     if answer is not None and answer.read_at is not None and (not builds or answer.read_at > builds[-1]["at"]):
         phase = _phase(answer)
+    if phase != "merged" and instance is not None and landed(project, key) is not None:
+        phase = "merged"  # the landing merged the set, and the read after it failed
     outside = instance.merged_outside_at if instance is not None and phase == "merged" else None
 
     later = bool(builds or reviews or landings or phase)

@@ -37,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: ffa80d60200442e200705bdbccf344eb7b1f792d  # JSW-162 (the jsw-api contract's machine case, jobs version 2; the head of the plugin PR's branch, feature/JSW-162-jobs-version-2-real-agents-as-app-runs-with-an-api-and-the-jsw-machine-verbs, sdlctools/plugins#397)
+  JSW_PLUGIN_REF: 40d0bc4cb42a6ffdbb257f7d294faea2eaae43ce  # JSW-162 (the jsw-api contract's machine case, jobs version 2; with JSW-163's repos-merge and gh cases; the plugin PR's head, sdlctools/plugins#397)
 
 jobs:
   backend:

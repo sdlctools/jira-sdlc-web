@@ -654,6 +654,19 @@ describe("the Instances tab", () => {
       expect(screen.getByTestId("instance-CTA-1-merge-landing-steps")).toHaveTextContent("merge: o/web#5 merged into development");
     });
 
+    it("shows a landing whose pull requests all merged as landed, with what failed after it", async () => {
+      setUp(false, withRow({ last_review: approved, last_landing: landing({
+        status: "done", finished: "2026-11-26T09:05:00Z", merged: ["https://github.com/o/web/pull/5"],
+        steps: [{ step: "merged", ok: true, detail: "repos.sh merge reads merged", at: "" },
+          { step: "notice", ok: false, detail: "every PR has merged, no new merge is needed", at: "" }],
+      }) }));
+      renderApp("/projects/cta/instances");
+      const steps = await screen.findByTestId("instance-CTA-1-merge-landing-steps");
+      expect(steps).toHaveTextContent("all merged: repos.sh merge reads merged");
+      expect(steps).toHaveTextContent("after the merge: every PR has merged, no new merge is needed (failed)");
+      expect(screen.queryByTestId("instance-CTA-1-merge-landing-error")).not.toBeInTheDocument();
+    });
+
     it("says a worktree is behind once another issue landed, and refreshes it with an executor run", async () => {
       setUp(true, withRow({ behind: [{ repo: ".", base: "development", key: "CTA-9", sha: "abcdef0123456789abcdef0123456789abcdef01" }] }));
       vi.mocked(setupApi.requestExecutorRun).mockResolvedValue(executorRun({ status: "queued" }));
