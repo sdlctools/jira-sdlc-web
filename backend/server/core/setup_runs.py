@@ -1766,8 +1766,13 @@ QA_PENDING_GRACE = timedelta(minutes=10)
 def _mine(session) -> Q:
     """Whose runs are ``session``'s for ``jsw wait --mine`` (JSW-115): a lead's are the seat's, every lead session's
     (an earlier lead's live runs, and the app's limit-resumes of them, are the new lead's to watch; nothing is written
-    at the handover); any other session's are its own."""
-    return Q(agent_session__role="lead") if session.role == "lead" else Q(agent_session=session)
+    at the handover); any other session's are its own, and those of the sessions its conversation held before it (it
+    signed in again, ``core.login_requests``: its runs went on meanwhile)."""
+    if session.role == "lead":
+        return Q(agent_session__role="lead")
+    own = Q(agent_session=session)
+    return own | Q(agent_session__role=session.role, agent_session__conversation_id=session.conversation_id) \
+        if session.conversation_id else own
 
 
 def agent_pending(session) -> list[dict]:

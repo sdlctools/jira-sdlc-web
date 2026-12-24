@@ -13,6 +13,8 @@ from .entry_views import EntryConfirmView
 from .job_views import (JobAgentsView, JobCancelView, JobKindCheckView, JobKindsView, JobKindView, JobProposeView,
                         JobReportView, JobRetryView, JobReviseView, JobRunPlanView, JobsView, JobTakeOverView,
                         JobResumeView, JobView, JobWipeEnvironmentView, ProjectJobsView)
+from .login_request_views import (LoginRequestAnswerView, LoginRequestCollectView, LoginRequestStateView,
+                                  LoginRequestsView, LoginRequestView)
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
@@ -86,6 +88,13 @@ urlpatterns = [
     path("agent/sessions/<int:session_id>/revoke/", AgentSessionRevokeView.as_view(), name="agent-session-revoke"),
     path("agent/exchange/", AgentExchangeView.as_view(), name="agent-exchange"),
     path("agent/renew/", AgentRenewView.as_view(), name="agent-renew"),
+    # Signing in by a link the user approves (backlog item 49); a request's id is hex, so never "state" or "collect".
+    path("agent/requests/", LoginRequestsView.as_view(), name="agent-requests"),
+    path("agent/requests/state/", LoginRequestStateView.as_view(), name="agent-request-state"),
+    path("agent/requests/collect/", LoginRequestCollectView.as_view(), name="agent-request-collect"),
+    path("agent/requests/<str:public_id>/", LoginRequestView.as_view(), name="agent-request"),
+    path("agent/requests/<str:public_id>/allow/", LoginRequestAnswerView.as_view(), name="agent-request-allow"),
+    path("agent/requests/<str:public_id>/deny/", LoginRequestAnswerView.as_view(allow=False), name="agent-request-deny"),
     path("agent/me/", AgentMeView.as_view(), name="agent-me"),
     path("agent/runs/", AgentRunsView.as_view(), name="agent-runs"),  # JSW-111: jsw wait --mine
     path("agent/lead/", LeadView.as_view(), name="agent-lead"),  # JSW-55

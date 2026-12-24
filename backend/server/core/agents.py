@@ -8,7 +8,11 @@ A coding assistant drives jira-sdlc through the API as an **agent session** (``m
 2. The agent trades the code for a **bearer token** (``exchange``, ``POST agent/exchange``), sent from then on as
    ``Authorization: Bearer <token>`` (``core.actors.AgentTokenAuthentication``). Only the sha256 of the code and the
    token is kept, as ``Run.ask_token_hash``.
-3. The token works until its expiry or a revoke (``revoke``); after either it gets 401.
+3. The token works until its expiry or a revoke (``revoke``); after either it gets 401. Near its end, every answer says
+   so (``ends_soon``).
+
+A manager's session has a second way in, with no code to copy: it asks, and the user allows it on its page
+(``core.login_requests``).
 
 **Bound to its conversation** (JSW-55). ``jsw`` sends the Claude Code conversation's id (``CLAUDE_CODE_SESSION_ID``)
 as the ``X-Jsw-Conversation`` header on every call, the exchange included. A session exchanged with one is bound to it
@@ -66,6 +70,7 @@ from .models import AgentSession, Conversation, LeadHandover, LeadSeat
 CODE_TTL = timedelta(minutes=10)
 DEFAULT_HOURS = 12
 MAX_HOURS = 7 * 24
+ENDS_SOON = timedelta(minutes=30)
 # A station's token renews while its hub reaches it: how long it lasts is how long the PC may be off with no re-pair.
 STATION_HOURS = MAX_HOURS
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
@@ -136,11 +141,11 @@ def is_live(session: AgentSession, now=None) -> bool:
 
 
 def state(session: AgentSession, now=None) -> str:
-    """``revoked``, ``handed_over`` (a lead, to the next one), ``expired``, ``waiting`` (its code not exchanged yet;
+    """``revoked``, ``handed_over`` (a lead, to the next one), ``replaced`` (its conversation signed in again), ``expired``, ``waiting`` (its code not exchanged yet;
     ``code_expired`` past ten minutes) or ``live``."""
     now = now or timezone.now()
     if session.revoked_at is not None:
-        return "handed_over" if session.ended_how == "handover" else "revoked"
+        return {"handover": "handed_over", "replaced": "replaced"}.get(session.ended_how, "revoked")
     if session.expires_at is not None and session.expires_at <= now:
         return "expired"
     if session.exchanged_at is None:
@@ -342,6 +347,8 @@ def _ended(session: AgentSession) -> str:
         to = f" to {after.label} (conversation {after.conversation_id})" if after is not None else ""
         return (f"{session.label}'s lead conversation was handed over{to}: this conversation no longer acts as the "
                 "lead")
+    if session.ended_how == "replaced":
+        return f"{session.label}'s session was {session.revoked_by}: its conversation signed in again"
     return f"{session.label}'s session was revoked"
 
 
@@ -380,6 +387,21 @@ def session_for_token(token: str, *, call: str = "", conversation: str = "") -> 
         session.old_token_hash, session.old_token_expires_at = "", None
     session.token_ends = ends  # this token's own end (``agent/me``): the old one's is before the session's
     return session
+
+
+def ends_in(session: AgentSession, now=None) -> int | None:
+    """Seconds until a session's end; None for one without (a lead)."""
+    return None if session.expires_at is None else max(0, int((session.expires_at - (now or timezone.now())).total_seconds()))
+
+
+def ends_soon(session: AgentSession, now=None) -> bool:
+    """A manager's session near its end: its last half hour, or its last quarter when it was made for less than two
+    hours. Every answer to it says so then (``core.front_door``, ``X-Jsw-Ends-In``), so it asks again in time
+    (``core.login_requests``). A station's token renews by itself."""
+    left = ends_in(session, now)
+    if left is None or session.role != "manager":
+        return False
+    return left <= min(ENDS_SOON.total_seconds(), (session.expires_at - session.created).total_seconds() / 4)
 
 
 def _token_ends(session: AgentSession, digest: str) -> datetime | None:

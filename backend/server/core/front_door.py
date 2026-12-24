@@ -21,6 +21,11 @@ who called. The
 token check is ``agents.session_for_token``, the one DRF's ``AgentTokenAuthentication`` uses (the conversation a bound
 session answers to included: ``X-Jsw-Conversation``, JSW-55, the one header read here, and only to refuse); the session
 it opens is kept on the request, so the call is checked (and recorded) once.
+
+Asking to sign in by a link (``core.login_requests``) is not among them: it is for this computer only, so off loopback it
+is refused here, and with a token or a session by its own views.
+
+**On the way out**, an answer to a session near its end carries ``X-Jsw-Ends-In``, the seconds left.
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ from . import agents
 # The paths reachable off loopback with neither a token nor a session: both throttled, both POST.
 OPEN = {"/api/v1/agent/exchange/", "/api/v1/auth/login/"}
 SESSION_ATTR = "jsw_agent_session"
+CALLER_ATTR = "jsw_calling_session"  # set by core.actors once it opened the session itself (loopback)
+ENDS_IN_HEADER = "X-Jsw-Ends-In"  # seconds: only while ``agents.ends_soon``
 NEEDED = "off loopback, a bearer token (Authorization: Bearer <token>) or a staff session is required"
 
 
@@ -94,4 +101,9 @@ class FrontDoor:
         self.get_response = get_response
 
     def __call__(self, request):
-        return refusal(request) or self.get_response(request)
+        response = refusal(request) or self.get_response(request)
+        # The session a bearer token opened, here or in ``core.actors``: near its end, each answer says so.
+        session = getattr(request, SESSION_ATTR, None) or getattr(request, CALLER_ATTR, None)
+        if session is not None and agents.ends_soon(session):
+            response[ENDS_IN_HEADER] = str(agents.ends_in(session))
+        return response

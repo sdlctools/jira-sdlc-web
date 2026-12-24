@@ -49,7 +49,7 @@ One rule per box, each refusal naming the box:
 A manager's ``answer`` and ``merge`` are its session's scopes, chosen when it was made: the boxes are the lead's.
 Each use of a box emits ``agent.away_used`` (``actor_allows``). **Never an agent's, whatever its scopes or the boxes**
 (``USER_ONLY``): the Merge button's landing (an agent's merge is by policy), the merge screen, grants, away mode and
-its boxes, lead conversations and agent sessions, tool rules, worker and credential profiles, prices, onboarding (its
+its boxes, lead conversations and agent sessions, a session's request to sign in (``core.login_requests``), tool rules, worker and credential profiles, prices, onboarding (its
 runs' question cards included) and every other setting; and for every agent but the lead under its box, approving an
 issue and answering a permission card.
 
@@ -183,6 +183,7 @@ class AgentTokenAuthentication(BaseAuthentication):
             if run is None:
                 raise exceptions.AuthenticationFailed(str(exc)) from None
             return RunUser(run), run
+        setattr(getattr(request, "_request", request), front_door.CALLER_ATTR, session)  # its answer says when it ends
         return AgentUser(session), session
 
     def authenticate_header(self, request):

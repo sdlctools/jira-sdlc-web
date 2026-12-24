@@ -232,7 +232,7 @@ EXPECTED = {
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "relink"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "relink", "login-request"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -1042,6 +1042,49 @@ def test_jsw_api_playground_agent(tmp_path, settings):
         for key in path.lstrip(".").split("."):
             assert key in doc, path
             doc = doc[key]
+
+
+@pytest.mark.django_db
+def test_jsw_api_login_request():
+    """Backlog 49: ``jsw login --request`` and ``--wait``, each route served with what jsw sends, answered with what it
+    reads; and the header that tells a session its end is near."""
+    from datetime import timedelta
+
+    from django.contrib.auth.models import User
+    from rest_framework.test import APIClient
+
+    from core import login_requests
+    from core.front_door import ENDS_IN_HEADER
+    from core.models import AgentSession
+
+    lines = [line for line in cases("jsw-api")["login-request"].stdout.splitlines() if line]
+    api = APIClient(HTTP_X_JSW_CONVERSATION="conv-1")
+    given = {"again": True, "label": "deploys", "scopes": ["read"], "lane": [], "hours": 12, "replaces": "", "wait": 0}
+
+    def call(route, sends, reads):
+        method, url = route.split()
+        assert method == "POST"
+        answer = api.post(url, {key: given[key] for key in (word.lstrip(".") for word in sends.split()[1:])}, format="json")
+        assert answer.status_code in (200, 201), answer.content
+        for path in reads.split()[1:]:
+            doc = answer.json()
+            for key in path.lstrip(".").split("."):
+                assert key in doc, path
+                doc = doc[key]
+        return answer.json()
+
+    asked = call(*lines[:3])
+    given["secret"] = asked["secret"]
+    assert call(*lines[3:6]) == {"state": "pending"}
+    admin = User.objects.create(username="admin", is_staff=True)
+    login_requests.allow(asked["request"]["id"], {}, user=admin)
+    assert call(*lines[3:6]) == {"state": "allowed"}
+    token = call(*lines[6:9])["token"]
+    assert lines[9:] == [f"header {ENDS_IN_HEADER}"]
+    now = timezone.now()
+    AgentSession.objects.update(created=now - timedelta(hours=11), expires_at=now + timedelta(minutes=5))
+    whoami = api.get("/api/v1/agent/me/", headers={"Authorization": f"Bearer {token}"})
+    assert 0 < int(whoami.headers[ENDS_IN_HEADER]) <= 300
 
 
 @pytest.mark.django_db
