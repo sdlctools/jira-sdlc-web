@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { ApiError } from "../../api/client";
 import type { Instance } from "../../api/types";
 import i18n from "../../i18n";
-import { EXTENSION_ORIGIN } from "../../lib/extension";
+import { EXTENSION_ORIGIN, withPage } from "../../lib/extension";
 import { expectNoAxeViolations, PAGE_STRUCTURE_RULES } from "../../test/axe";
 import { chatSummary, chatTurn, playgroundChat } from "../../test/chats";
 import { PROFILES } from "../../test/profiles";
@@ -91,6 +91,17 @@ describe("a playground's chat alone (backlog 918)", () => {
     expect(sent).toContain(`page: ${ADDRESS}\nelement: #save\n`);
     await waitFor(() => expect(screen.queryByTestId("playground-panel-chat-page-element")).toBeNull());
     expect(screen.getByTestId("playground-panel-chat-page-address")).toBeVisible();
+  });
+
+  it("shows a sent message's address and element as the composer did, not as text (backlog 938)", async () => {
+    const message = withPage("make this smaller", { address: ADDRESS, element: ELEMENT });
+    vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(playgroundChat([chatTurn({ id: 60, chat: 60, message })]));
+    await open();
+    const sent = within(await screen.findByTestId("playground-panel-chat-turn-60-message"));
+    expect(sent.getByText("make this smaller")).toBeInTheDocument();
+    expect(sent.getByRole("img", { name: "Picked element: button · “Save it” · #save" })).toHaveTextContent("buttonSave it#save");
+    expect(sent.getByTitle(ADDRESS)).toHaveTextContent("127.0.0.1:20014/games");
+    expect(sent.queryByText(/added by the browser extension/)).toBeNull();
   });
 
   it("leaves out what is removed, the address until the message is sent", async () => {

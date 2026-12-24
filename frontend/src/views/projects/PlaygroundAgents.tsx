@@ -156,7 +156,9 @@ export default function PlaygroundAgents({ instanceId, read, open, onOpen, at, s
       ))}
       {data.unlinked.length > 0 && !closed && (
         <Group title={t("playgrounds.agents.unlinked")} side={t("playgrounds.agents.unlinkedHelp")} headingLevel={headingLevel} testId={`${testId}-unlinked`}>
-          <Rows>{data.unlinked.map((agent) => row(agent, t("playgrounds.agents.startedFrom", { lead: agent.lead.label }), linkButton(agent)))}</Rows>
+          <Rows>{data.unlinked.map((agent) => row(agent, agent.playground == null
+            ? t("playgrounds.agents.startedFrom", { lead: agent.lead.label })
+            : t("playgrounds.agents.startedFromIn", { lead: agent.lead.label, playground: agent.playground.name }), linkButton(agent)))}</Rows>
         </Group>
       )}
     </Box>

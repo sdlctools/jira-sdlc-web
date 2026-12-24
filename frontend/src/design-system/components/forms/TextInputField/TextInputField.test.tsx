@@ -45,6 +45,13 @@ describe("TextInputField", () => {
     expect(screen.getByRole("textbox", { name: "Id" })).toBeDisabled();
   });
 
+  it("lays a reader's own words out their way, and an empty field's placeholder the page's", () => {
+    const { rerender } = render(<TextInputField label="Name" value="" onChange={() => {}} dir="auto" placeholder="שם" testId="probe" />);
+    expect(screen.getByTestId("probe")).not.toHaveAttribute("dir");
+    rerender(<TextInputField label="Name" value="Ocean" onChange={() => {}} dir="auto" placeholder="שם" testId="probe" />);
+    expect(screen.getByTestId("probe")).toHaveAttribute("dir", "auto");
+  });
+
   it("passes axe", async () => {
     render(<TextInputField label="Name" value="Ocean" onChange={() => {}} helperText="Its English name." testId="probe" />);
     await expectNoAxeViolations();

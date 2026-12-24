@@ -403,7 +403,9 @@ const DefaultLayout = () => {
                             minWidth: 0,
                             overflowY: 'auto',
                             outline: 'none',
-                            p: { xs: 2, md: 3 },
+                            // Named, for what sticks to the edge of the screen above it (a chat's header).
+                            '--main-padding': (theme) => ({ xs: theme.spacing(2), md: theme.spacing(3) }),
+                            p: 'var(--main-padding)',
                         }}
                     >
                         {!ownHeading && (

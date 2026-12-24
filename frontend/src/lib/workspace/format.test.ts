@@ -6,6 +6,9 @@ describe("format", () => {
   it("compacts large counts", () => {
     expect(compactNumber(10_400_509_539, "en")).toBe("10.4B");
     expect(compactNumber(996, "en")).toBe("996");
+    // Hebrew's own ends in a right-to-left mark, which turns "64.5K / 1M" around (backlog 946).
+    expect(compactNumber(64_500, "he")).toBe("64.5K");
+    expect(compactNumber(64_500, "en", 0)).toBe("65K");
   });
 
   it("signs a change", () => {

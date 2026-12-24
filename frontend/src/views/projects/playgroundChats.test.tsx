@@ -152,10 +152,10 @@ describe("a playground's chats (backlog 930)", () => {
     const dialog = await screen.findByRole("dialog", { name: "This playground's chats" });
     const lines = within(dialog).getAllByRole("listitem");
     expect(lines).toHaveLength(3);
-    expect(lines[0]).toHaveTextContent(/^Move the tabs\..*2 turns\$1\.25Open now$/);
+    expect(lines[0]).toHaveTextContent(/^Move the tabs\.Open now.*2 turnsOpus 5\.5, high64\.5K \/ 1M\$1\.25$/);
     expect(within(lines[0]).getByRole("button")).toHaveAttribute("aria-current", "true");
-    expect(lines[1]).toHaveTextContent(/^An earlier one\..*1 turn\$0\.30$/);
-    expect(lines[2]).toHaveTextContent(/^2 pictures, no words.*1 turn$/);  // no cost measured: none shown
+    expect(lines[1]).toHaveTextContent(/^An earlier one\..*1 turn.*\$0\.30$/);
+    expect(lines[2]).toHaveTextContent(/^2 pictures, no words.*1 turn[^$]*$/);  // no cost measured: none shown
     await expectNoAxeViolations(dialog);
     await user.click(within(lines[1]).getByRole("button"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -239,6 +239,21 @@ describe("a playground's chats (backlog 930)", () => {
     expect(sent()?.[2]).toEqual({ chat: 60, images: [] });
     expect(await screen.findByTestId("chat-turn-62-message")).toHaveTextContent("Again.");
     expect(screen.queryByTestId("chat-turn-60")).toBeNull();
+  });
+
+  it("hints at a first message, not at going on, while no session was made (backlog 414)", async () => {
+    chats = new Map();
+    draw();
+    await ready();
+    expect(box()).toHaveAttribute("placeholder", "What to try first.");
+  });
+
+  it("hints so too in a chat claude never answered in", async () => {
+    chats = new Map([[50, [chatTurn({ id: 50, chat: 50, status: "failed", session_id: "", reply: "" })]]]);
+    more = { 50: { resumable: false, session_id: null } };
+    draw();
+    await ready();
+    expect(box()).toHaveAttribute("placeholder", "What to try first.");
   });
 
   it("is read alone when it is kept: the previous chats, neither New chat nor the model's choice", async () => {

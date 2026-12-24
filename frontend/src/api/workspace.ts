@@ -82,6 +82,9 @@ export const getInstanceChanges = (slug: string, instanceId: number) =>
 export const getPlaygroundChat = (instanceId: number, chat: number | "latest") =>
   apiRequest<PlaygroundChat>(`/playgrounds/${instanceId}/chat/?chat=${chat}`);
 
+/** Every turn of a playground's chats, oldest first (the last 200; `count`: how many there are). */
+export const getPlaygroundTurns = (instanceId: number) => apiRequest<PlaygroundChat>(`/playgrounds/${instanceId}/chat/`);
+
 /** A playground's subagents: its chats' and the leads' linked ones, by who started them and by message. */
 export const getPlaygroundAgents = (instanceId: number) => apiRequest<PlaygroundAgents>(`/playgrounds/${instanceId}/agents/`);
 

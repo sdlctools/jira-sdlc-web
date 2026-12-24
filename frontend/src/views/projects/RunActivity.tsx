@@ -8,6 +8,7 @@ import FastForwardRoundedIcon from "@mui/icons-material/FastForwardRounded";
 
 import type { RunActivity, SetupRun } from "../../api/setup";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
+import { compactNumber } from "../../lib/workspace/format";
 import { useNow } from "../shared/useNow";
 import { limitLabel, QUIET_TICK_MS, quietMinutes, scheduledFor } from "./runActivityState";
 
@@ -17,7 +18,7 @@ function useFormats() {
     t,
     time: (v: string) => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }).format(new Date(v)),
     when: (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v)),
-    tokens: (n: number) => new Intl.NumberFormat(i18n.language, { notation: "compact", maximumFractionDigits: 1 }).format(n),
+    tokens: (n: number) => compactNumber(n, i18n.language),
     percent: (share: number) => Math.round(share * 100),
     usd: (n: number) => new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(n),
   };

@@ -100,6 +100,41 @@ export function withPage(message: string, page: { address: string | null; elemen
   ].join("\n");
 }
 
+const quoted = (value: string): string => {
+  try {
+    const text: unknown = JSON.parse(value);
+    return typeof text === "string" ? text : "";
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * `withPage` read back, for the sent message to show what it showed in the composer: the person's words, the page's
+ * address and the picked element. Only a block that is exactly what `withPage` writes of what was read is taken out;
+ * any other message is all words, with neither.
+ */
+export function splitPage(message: string): { words: string; address: string | null; element: PickedElement | null } {
+  const whole = { words: message, address: null, element: null };
+  const found = /(?:^|\n\n)The page of the running app I'm on[^\n]*:\n```text\n([\s\S]*?)\n```\s*$/.exec(message);
+  if (found === null) return whole;
+  const facts = new Map(found[1].split("\n").map((row) => {
+    const at = row.indexOf(": ");
+    return [row.slice(0, at).trim(), row.slice(at + 2)] as const;
+  }));
+  const fact = (name: string) => facts.get(name) ?? "";
+  const address = facts.get("page") ?? null;
+  const is = /^<([^>]*)>(?:, role (.*))?, (-?\d+) x (-?\d+) px$/.exec(fact("is"));
+  const list = (value: string, by: string) => (value === "" ? [] : value.split(by));
+  const element: PickedElement | null = !facts.has("element") || is === null ? null : {
+    selector: fact("element"), inside: fact("inside"), tag: is[1], role: is[2] ?? "", name: quoted(fact("label")), text: quoted(fact("text")),
+    classes: list(fact("classes"), " "), components: list(fact("React components, the outermost first"), " > "),
+    width: Number(is[3]), height: Number(is[4]), address: facts.get("picked on") ?? address ?? "",
+  };
+  const words = message.slice(0, found.index);
+  return withPage(words, { address, element }).trimEnd() === message.trimEnd() ? { words, address, element } : whole;
+}
+
 /** The picked element for its tile: what it is, what it says ("" for nothing) and where it is, its nearest component
  * (without its file) or else its selector. */
 export const elementParts = ({ role, tag, name, text, components, selector }: PickedElement): { what: string; says: string; where: string } => ({

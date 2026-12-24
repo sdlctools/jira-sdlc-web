@@ -403,6 +403,19 @@ def failed_step(output: str) -> str:
     return found[-1].strip()[:300] if found else ""
 
 
+def not_done(output: str) -> str:
+    """Why the step a failed ``./stack`` op stopped at did: its own ``NOT DONE: <what>: <recipe>`` lines (an earlier
+    step's are only notices), on one line; "" when it printed none. The plugin's contract: ``stack-verbs``, as
+    ``failed_step``'s."""
+    said: list[str] = []
+    for line in map(str.strip, output.splitlines()):
+        if line.startswith("::step::"):
+            said = []
+        elif line.startswith("NOT DONE:"):
+            said.append(line)
+    return "; ".join(said)[:600]
+
+
 def claim_refusal(instance: Instance, checkout: str, conf: str, n: int) -> str:
     """Why N isn't the row's own now ("" when it is): its ``owner`` file must name the row's worktree (JSW-31; stack
     contract 3: the file is ./stack's one record)."""
@@ -480,8 +493,8 @@ def execute(op: InstanceOp) -> dict:
                2: " (refused: a full range, a bad --instance or environment)"}.get(result.exit_code, "")
         step = f" at “{fields['failed_step']}”" if fields["failed_step"] else ""
         said = ([line[len("refused: "):].strip() for line in output.splitlines() if line.startswith("refused: ")]
-                or [""])[-1]
-        raise OpError(f"./stack {action} exited {result.exit_code}{why}{step}{': ' + said[:300] if said else ''}",
+                or [not_done(output)])[-1]
+        raise OpError(f"./stack {action} exited {result.exit_code}{why}{step}{': ' + said[:600] if said else ''}",
                       **fields)
     return {**fields, "urls": parse_urls(output) if action == "start" else {}}
 
@@ -600,7 +613,8 @@ def make(op: InstanceOp) -> dict:
         why = ("timed out" if result.timed_out else "stopped: the op ended elsewhere" if result.stopped
                else f"exited {result.exit_code}")
         step = f" at “{fields['failed_step']}”" if fields["failed_step"] else ""
-        raise OpError(f"./stack start {why}{step}", **fields)
+        said = not_done(output)
+        raise OpError(f"./stack start {why}{step}{': ' + said if said else ''}", **fields)
     return {**fields, "urls": parse_urls(output)}
 
 

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -18,15 +19,24 @@ export function PageAddress({ tools, onRemoved, testId }: { tools: PageTools; on
   const { address } = tools;
   if (address === null) return null;
   return (
+    <AddressChip address={address} testId={testId}>
+      <IconAction label={t("playgrounds.chat.page.removeAddress")} onClick={() => { tools.removeAddress(); onRemoved(); }} testId={`${testId}-remove`}>
+        <CloseRoundedIcon fontSize="small" />
+      </IconAction>
+    </AddressChip>
+  );
+}
+
+/** An address of the running app, in one line, and what acts on it (`children`): in the composer, and in a sent message. */
+export function AddressChip({ address, children, testId }: { address: string; children?: ReactNode; testId: string }) {
+  return (
     <Box
-      sx={{ display: "flex", alignItems: "center", gap: 0.75, alignSelf: "flex-start", maxWidth: "100%", minWidth: 0, border: 1, borderColor: "divider", borderRadius: 1, bgcolor: "background.sunken", paddingInlineStart: 1, typography: "caption" }}
+      sx={{ display: "flex", alignItems: "center", gap: 0.75, alignSelf: "flex-start", maxWidth: "100%", minWidth: 0, border: 1, borderColor: "divider", borderRadius: 1, bgcolor: "background.sunken", paddingInlineStart: 1, ...(children === undefined && { paddingInlineEnd: 1, py: 0.25 }), typography: "caption" }}
       data-testid={testId}
     >
       <LinkRoundedIcon sx={{ fontSize: 16 }} />
       <Box component="span" title={address} dir="ltr" sx={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{address.replace(/^https?:\/\//, "")}</Box>
-      <IconAction label={t("playgrounds.chat.page.removeAddress")} onClick={() => { tools.removeAddress(); onRemoved(); }} testId={`${testId}-remove`}>
-        <CloseRoundedIcon fontSize="small" />
-      </IconAction>
+      {children}
     </Box>
   );
 }

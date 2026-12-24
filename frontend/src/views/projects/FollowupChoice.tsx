@@ -13,6 +13,7 @@ import { StateBadge } from "../../design-system/components/feedback";
 import { useNow } from "../shared/useNow";
 import { CheckboxField, RadioGroupField } from "../../design-system/components/forms";
 import { TableFrame } from "../../design-system/components/tables";
+import { compactNumber } from "../../lib/workspace/format";
 import { DEFAULT_LIMITS, followupBadge, SHORT_TURNS, warmLeftMs, windowShare, type FixLength } from "./followup";
 
 /** How often the cache's countdown is read again. */
@@ -48,7 +49,7 @@ export default function FollowupChoice({ runId, followup, testId }: Props) {
     const share = windowShare(dollars, followup.window_k_usd);
     return share === null ? text : t("followup.withShare", { cost: text, share: new Intl.NumberFormat(i18n.language, { maximumFractionDigits: share < 1 ? 1 : 0 }).format(share) });
   };
-  const tokens = (n: number) => t("followup.tokens", { n: new Intl.NumberFormat(i18n.language, { notation: "compact", maximumFractionDigits: 0 }).format(n) });
+  const tokens = (n: number) => t("followup.tokens", { n: compactNumber(n, i18n.language, 0) });
   const none = <Box component="span" sx={{ color: "text.secondary" }}>—</Box>;
   const badgeCell = (choice: "resume" | "fresh") =>
     badge.choice === choice ? (

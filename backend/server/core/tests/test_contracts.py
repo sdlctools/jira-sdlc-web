@@ -252,7 +252,7 @@ EXPECTED = {
                       # /stack:release's (JSW-143)
                       "release-written", "release-not-written", "release-nothing", "release-in-a-sentence"},
     "lead-start": {"start", "start-first", "handover-late"},
-    "stack-verbs": {"urls", "step-failed", "status-instance", "status-none", "status-main", "near-miss-old-urls"},
+    "stack-verbs": {"urls", "step-failed", "not-done", "status-instance", "status-none", "status-main", "near-miss-old-urls"},
     "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",
                          "up-to-date", "busy", "busy-unknown", "near-miss-in-a-sentence"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
@@ -1376,6 +1376,9 @@ def test_stack_verbs():
         "web app": "http://i69.localhost:23206", "API docs": "http://i69.localhost:23204/api/docs/"}
     assert instance_ops.parse_start_instance(found["urls"].text) == 69
     assert instance_ops.failed_step(found["step-failed"].text) == found["step-failed"].attrs["reads"]
+    why = instance_ops.not_done(found["not-done"].text)  # its failed step's alone
+    assert why.startswith("NOT DONE: ") and found["not-done"].attrs["reads"] in why and "notice" not in why
+    assert instance_ops.not_done(found["step-failed"].text) == ""
     for name in ("status-instance", "status-none", "status-main"):
         got = instances.parse_status_instance(found[name].text)
         assert str(got["instance"]) == found[name].attrs["reads"], name
