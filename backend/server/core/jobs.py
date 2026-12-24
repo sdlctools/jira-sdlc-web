@@ -113,6 +113,7 @@ from django.utils import timezone
 from . import epics
 from .events import emit
 from .models import Job, Project, Run
+from .run_again import again
 from .usage_limit import limit_hold, paused, queued_resume, window_open
 
 log = logging.getLogger(__name__)
@@ -150,7 +151,6 @@ AGENT_ROLES = ("reviewer", "executor", "assigner", "qa")  # an agent's seat: any
 DEFAULT_ROLE = "reviewer"
 # Take over: the terminal conversation's session quiet for this long (no jsw call), or ended.
 TAKE_OVER_QUIET = timedelta(minutes=5)
-LOST_NOTE = "Your run stopped when the app lost it (a restart, or its worker died) at {at}; continue where you stopped."
 LOST_PROMPT = """{note}
 
 Carry on with what this session was asked to do, in the same place, and end as it asks you to end.
@@ -1334,34 +1334,19 @@ def _stop(job: Job, run: Run | None, reason: str) -> None:
 
 
 def _resume(job: Job, run: Run, now) -> str:
-    """Resume ``run`` for a mechanical stop: ``""`` when it did (or nothing was due), else why the node stops."""
-    from . import liveness
-    from .setup_runs import resumable
-
-    if run.outcome == "limit_stopped":
-        if not resumable(run):
-            return f"{_what(run)} stopped on the usage limit and can't be resumed: {run.reply_closed or 'no session'}"
-        # Not before the reset, while the window is closed: the user's word (JSW-65) or a later run may have opened it.
-        ahead = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > now else None
-        not_before = ahead if ahead and limit_hold(now) is not None else None
-        from .setup_runs import RESUME_NOTE
-        from datetime import timezone as dt_timezone
-
-        at = (run.finished or now).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        queue_job_run(job, run.kind, run.job_node, by="job", note=RESUME_NOTE.format(at=at), revises=run,
-                      not_before=not_before, limit_resume=True, role=run.role)
-        return ""
-    if liveness.was_lost(run):
-        if run.lost_resume:
-            return f"{_what(run)} was lost again after its resume: {run.error}"
-        at = (run.finished or now).strftime("%Y-%m-%d %H:%M UTC")
-        if run.session_id:
-            queue_job_run(job, run.kind, run.job_node, by="job", note=LOST_NOTE.format(at=at), revises=run,
-                          lost_resume=True, role=run.role)
-        else:  # lost before it started: queued again as it was
-            queue_job_run(job, run.kind, run.job_node, by="job", note=run.note, lost_resume=True, role=run.role)
-        return ""
-    return "not mechanical"
+    """Resume ``run`` for a mechanical stop (``core.run_again``): ``""`` when it did (or nothing was due), else why the node
+    stops."""
+    then = again(run, now, session=bool(run.session_id))
+    if then is None:
+        return "not mechanical"
+    if isinstance(then, str):
+        return f"{_what(run)} {then}"
+    if then.resumes:
+        queue_job_run(job, run.kind, run.job_node, by="job", note=then.note, revises=run, not_before=then.not_before,
+                      limit_resume=then.limit_resume, lost_resume=then.lost_resume, role=run.role)
+    else:  # lost before it started: queued again as it was
+        queue_job_run(job, run.kind, run.job_node, by="job", note=run.note, lost_resume=True, role=run.role)
+    return ""
 
 
 def advance(job: Job) -> Job:

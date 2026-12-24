@@ -1,6 +1,7 @@
 """**Jobs version 2**: a job driven by an XState machine (``machines/<name>/``). The machine decides every step; this
 module keeps the job and moves it. Version 1 is ``core.jobs``: nothing here reads or writes its tables, and it can be
-deleted without this. What both share is below them (the usage window, ``core.usage_limit``; runs, from the next step on).
+deleted without this. What both share is below them: the runs (``core.setup_runs``; an agent's are ``core.job_runs``), the
+usage window (``core.usage_limit``) and what carries a stopped run on (``core.run_again``).
 
 **One step** (``_take``), from an event to its result:
 
@@ -89,9 +90,11 @@ def start_job(project: Project, name: str, given: dict | None = None, *, by: str
         machine = load_machine(name)
     except MachineError as exc:
         raise JobRefused(str(exc), 400) from None
-    if not isinstance(given or {}, dict):
+    if given is not None and not isinstance(given, dict):
         raise JobRefused("the input must be an object", 400)
     schema = machine.about["input"]
+    if why := json_shape.too_deep(given or {}, "the input"):
+        raise JobRefused(why, 400)
     given = json_shape.storable({**json_shape.defaults(schema), **(given or {})})
     if why := json_shape.problems(given, schema, "the input"):
         raise JobRefused(why, 400)
@@ -110,24 +113,27 @@ def send(job: MachineJob, kind: str, payload: dict | None = None, *, by: str) ->
     _guard()
     if not kind.startswith(OUTSIDE) or kind not in job.machine.about["events"]:
         raise JobRefused(f"the machine has no event {kind} from outside", 400)
-    if why := json_shape.problems(payload or {}, {}, "the event"):
+    payload = {} if payload is None else payload
+    if not isinstance(payload, dict):  # its fields are the event's: a step made of anything else could never be taken
+        raise JobRefused("what is sent with an event must be an object", 400)
+    if why := json_shape.problems(payload, {}, "the event"):
         raise JobRefused(why, 400)
     with transaction.atomic():
         job = _lock(job)
         if job.status != "running":
             raise JobRefused(f"job {job.pk} is {job.status}")
-        JobStep.objects.create(job=job, type=kind, payload=json_shape.storable(payload or {}), by=by[:40])
+        JobStep.objects.create(job=job, type=kind, payload=json_shape.storable(payload), by=by[:40])
     return advance(job)
 
 
-def answer_card(card: JobBlock, chosen: str, *, by: str, note: str = "", data=None) -> MachineJob:
+def answer_card(card: JobBlock, chosen: str, *, by: str, note: str = "", data=None, relayed: bool = False) -> MachineJob:
     """A person's answer to a card, once: ``chosen`` is one of its answers; ``data`` what they edited, in the shape the
-    machine's ``answers.ts`` gives for that card."""
+    machine's ``answers.ts`` gives for that card. ``relayed``: the lead hands on their words, and ``by`` says so."""
     _guard()
     with transaction.atomic():
         job = _lock(card.job)
         card = JobBlock.objects.select_related("job__machine").get(pk=card.pk)
-        why, emits = job_blocks.answer(card, chosen, by=by, note=note, data=data)
+        why, emits = job_blocks.answer(card, chosen, by=by, note=note, data=data, relayed=relayed)
         if why:
             raise JobRefused(why)
         _emit_all(emits)
@@ -195,11 +201,14 @@ def advance(job: MachineJob) -> MachineJob:
 
 
 def _find_ends(job: MachineJob) -> None:
-    """The attempts that ended and nobody said so: the app was down, or stopped halfway through hearing it."""
-    working = JobAttempt.objects.filter(task__block__job=job, status="working").select_related("task__block")
+    """The attempts that ended and nobody said so: the app was down, or stopped halfway through hearing it. One that only
+    stopped (the usage limit, a lost run) goes on."""
+    working = JobAttempt.objects.filter(task__block__job=job, status="working").select_related("task__block__job")
     for attempt in list(working) if job_blocks.AGENTS is not None else []:
         if (end := job_blocks.AGENTS.ended(attempt)) is not None:
             _hear(job, attempt, end)
+        else:
+            job_blocks.AGENTS.carry_on(attempt)
 
 
 def _next(job: MachineJob) -> JobStep | None:

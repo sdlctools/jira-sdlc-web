@@ -10,6 +10,7 @@
 // The project's files:
 //   main.ts        the job (this file)
 //   roles.ts       its roles, and the model and effort suggested for each
+//   prompts.ts     what each role is told to do (the app's agents; the fakes don't read it)
 //   types.ts       what the steps hand each other, and what the job is started with (its input's schema)
 //   schema.ts      a type from a schema (agentic-state's file, the same in every machine)
 //   blocks.ts      the building blocks, as fakes

@@ -45,6 +45,7 @@ TAKES = {
     "pattern": ("a pattern Python reads", _compiles),
 }
 SHOWN = 8  # a long list of problems helps nobody
+DEEPEST = 100  # levels of lists and objects: no schema here needs more, and Python's own functions give up near 1,000
 
 
 def _is(value, kind: str) -> bool:
@@ -101,8 +102,21 @@ def _no_numbers(value, at: str) -> list[str]:
     return [why for name, one in inner for why in _no_numbers(one, name)]
 
 
+def too_deep(value, what: str) -> str:
+    """Why ``value`` can't be looked into at all, or "": asked first, since everything else here calls itself."""
+    level = [value]
+    for _ in range(DEEPEST + 1):
+        level = [one for held in level if isinstance(held, (list, dict))
+                 for one in (held.values() if isinstance(held, dict) else held)]
+        if not level:
+            return ""
+    return f"{what} is nested more than {DEEPEST} deep"
+
+
 def problems(value, schema: dict, what: str) -> str:
     """What is wrong with ``value`` (called ``what``), or "" when it has the schema's shape."""
+    if why := too_deep(value, what):
+        return why
     found = _no_numbers(value, what) + _problems(value, schema, what)
     more = f"; and {len(found) - SHOWN} more" if len(found) > SHOWN else ""
     return "; ".join(found[:SHOWN]) + more

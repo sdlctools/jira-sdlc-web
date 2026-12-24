@@ -58,11 +58,15 @@ class World:
         self.path, self.ends, self.worked, self.stopped = path, {}, [], []
 
     # The interface.
-    def start(self, attempt: JobAttempt) -> None:
+    def start(self, attempt: JobAttempt) -> list:
         assert connection.in_atomic_block
+        return []
 
     def ended(self, attempt: JobAttempt) -> End | None:
         return self.ends.get(attempt.pk)
+
+    def carry_on(self, attempt: JobAttempt) -> None:
+        """Nothing stops them for a mechanical reason: test_job_runs.py's do."""
 
     def stop(self, attempt: JobAttempt) -> None:
         self.stopped.append(attempt.pk)

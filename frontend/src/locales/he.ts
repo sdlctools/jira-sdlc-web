@@ -924,6 +924,7 @@ const he: typeof en = {
       survey: "סקירה", stack: "Stack", executor: "מבצע", assigner: "מקצה", reviewer: "סוקר", qa: "QA",
       handover: "העברה", manager: "מנהל משימה", agent: "סוכן משימה", convert: "המרה למשימה",
       playground: "תור בשיחת מגרש משחקים",
+      task: "סוכן של עבודה (גרסה 2)",
     },
     usesDefault: "ברירת מחדל: {{min}} דק׳",
     overrides: "{{min}} דק׳ (ברירת מחדל {{default}}), נקבע על ידי {{by}}, {{when}}",

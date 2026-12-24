@@ -935,6 +935,7 @@ const en = {
       survey: "Survey", stack: "Stack", executor: "Executor", assigner: "Assigner", reviewer: "Reviewer", qa: "QA",
       handover: "Handover", manager: "Job manager", agent: "Job agent", convert: "Convert to issue",
       playground: "Playground chat turn",
+      task: "Job agent (version 2)",
     },
     usesDefault: "Default: {{min}} min",
     overrides: "{{min}} min (default {{default}}), set by {{by}}, {{when}}",

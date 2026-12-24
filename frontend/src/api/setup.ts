@@ -161,7 +161,8 @@ export type SetupRunKind = "survey" | "stack" | "release";  // release: /stack:r
 export type RunKind = SetupRunKind | "executor" | "assigner" | "reviewer" | "qa" | "manager" | "agent"  // a job's two (JSW-62)
   /** Convert to issue (JSW-123): the assigner's playground mode, in a playground's worktree. */
   | "convert"
-  | "playground";  // a playground's chat turn (JSW-124)
+  | "playground"  // a playground's chat turn (JSW-124)
+  | "task";  // an agent of a job of version 2
 
 /** The kinds that run in an issue's worktree (`instances/<id>/runs/`). */
 export type InstanceRunKind = "executor" | "reviewer" | "qa";

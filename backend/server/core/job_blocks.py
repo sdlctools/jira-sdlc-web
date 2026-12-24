@@ -13,9 +13,10 @@ A block's end is an event of the job (``JobStep``), saved in the transaction tha
 all the same), the same agent is told once what is wrong and answers again; wrong again, the task failed. An agent that
 failed isn't asked again: whether to try is the machine's to say.
 
-**What does the work is an** ``Agents``: a fake in the tests, app runs in the next step. It is told of an attempt inside the
+**What does the work is an** ``Agents``: app runs (``core.job_runs``), a fake in the tests. It is told of an attempt inside the
 transaction that saves it, so it may only write rows there (a queued run); it is asked how an attempt ended, so an end
-nobody told of is found again after a crash; and it may be told to stop the same one twice.
+nobody told of is found again after a crash; one that stopped for a mechanical reason hasn't ended, and is carried on; and
+it may be told to stop the same one twice.
 
 Everything here runs inside a transaction that holds the job's row lock (``core.machine_jobs``), and gives back the events
 to emit last.
@@ -28,10 +29,11 @@ from typing import Protocol
 
 from django.utils import timezone
 
-from . import json_shape
+from . import job_runs, json_shape
 from .models import JobAttempt, JobBlock, JobStep, JobTask, MachineJob
 from .xstate_script import MachineError
 
+Emits = list[tuple[str, object, dict]]
 TRIES = 2  # the first answer, and one more when its shape was wrong
 TOLD = "Your answer didn't have the shape asked for: {why}. Answer again, in that shape."
 NO_ANSWER = "there was no answer in the shape asked for"
@@ -51,20 +53,22 @@ class Agents(Protocol):
     ``task``, and its role's answer schema (``schema_of``); a second attempt carries on the first one's conversation
     with ``told``."""
 
-    def start(self, attempt: JobAttempt) -> None:
-        """Ask for its work. Inside the transaction that saves the attempt: write rows only, start nothing."""
+    def start(self, attempt: JobAttempt) -> Emits:
+        """Ask for its work. Inside the transaction that saves the attempt: write rows only, start nothing. A
+        ``MachineError`` when what the machine asks for can't be given: the step isn't saved."""
 
     def ended(self, attempt: JobAttempt) -> End | None:
-        """How it ended, or None while it works."""
+        """How it ended, or None while it works: one stopped by the usage limit, or lost, still does."""
+
+    def carry_on(self, attempt: JobAttempt) -> None:
+        """Go on with one that stopped so. Outside any transaction; asked at any time, for one that didn't stop too."""
 
     def stop(self, attempt: JobAttempt) -> None:
         """Stop it: the job left what it was for. Outside any transaction; asked again when the app stopped halfway."""
 
 
-# None until there are real runs behind it (the next step of jobs version 2): no job starts without one.
-AGENTS: Agents | None = None
+AGENTS: Agents | None = job_runs.RunAgents()  # None: no job starts
 
-Emits = list[tuple[str, object, dict]]
 # The types made here and in ``core.machine_jobs`` that no ``emit`` names (docs/events.md's; its test reads this).
 EVENTS = ("machine_card.asked", "machine_card.answered", "machine_card.closed", "machine_task.started",
           "machine_task.asked_again", "machine_task.ended", "machine_job.moved", "machine_job.ended")
@@ -111,18 +115,18 @@ def start(job: MachineJob, step: JobStep, asked: dict) -> Emits:
             raise MachineError(f"{what}, and item {position + 1} has no id")
         task = JobTask.objects.create(block=block, position=position, task_id=task_id, role=role, model=runs["model"],
                                       effort=runs["effort"], tools=runs.get("tools") or [], task=one)
-        _attempt(task)
+        emits += _attempt(task)
         emits.append(("machine_task.started", task, {**_where(block), "role": role, "task": task_id}))
     if not tasks:
         _end(block, answer=[])
     return emits
 
 
-def _attempt(task: JobTask, *, told: str = "", number: int = 1) -> None:
+def _attempt(task: JobTask, *, told: str = "", number: int = 1) -> Emits:
     if AGENTS is None:
         raise MachineError("there are no agents to work with yet")
     attempt = JobAttempt.objects.create(task=task, number=number, told=told)
-    AGENTS.start(attempt)
+    return AGENTS.start(attempt)
 
 
 # --- a block ends -------------------------------------------------------------------------------------------------------
@@ -141,18 +145,20 @@ def hear(attempt: JobAttempt, end: End) -> Emits:
     if attempt.status != "working":
         return []
     task, now = attempt.task, timezone.now()
-    data = json_shape.storable(end.data)
+    data = end.data
+    deep = json_shape.too_deep(data, "the answer")  # nothing else can be asked of such a value, nor can it be kept
+    data = None if deep else json_shape.storable(data)
     if end.error:
         why, again = json_shape.storable(end.error), False
     else:
-        why = NO_ANSWER if data is None else json_shape.problems(data, schema_of(task), "the answer")
+        why = deep or NO_ANSWER if data is None else json_shape.problems(data, schema_of(task), "the answer")
         again = bool(why) and attempt.number < TRIES
     attempt.status, attempt.error, attempt.finished = "failed" if why else "done", why, now
     attempt.answer = json_shape.spelled(data) if why else data  # a wrong one may hold NaN, which can't be saved
     attempt.save()
     if again:
-        _attempt(task, told=TOLD.format(why=why), number=attempt.number + 1)
-        return [("machine_task.asked_again", task, {**_where(task.block), "role": task.role, "why": why})]
+        emits = _attempt(task, told=TOLD.format(why=why), number=attempt.number + 1)
+        return [*emits, ("machine_task.asked_again", task, {**_where(task.block), "role": task.role, "why": why})]
     task.status, task.finished = attempt.status, now
     if why:
         # As the editor's fake says it: the role first.
@@ -180,8 +186,8 @@ def _end_if_over(block: JobBlock) -> None:
                             {"taskId": t.task_id, "ok": False, "reason": t.error} for t in tasks])
 
 
-def answer(card: JobBlock, chosen: str, *, by: str, note: str = "", data=None) -> tuple[str, Emits]:
-    """A person's answer to a card: ``("", events)``, or why it isn't taken."""
+def answer(card: JobBlock, chosen: str, *, by: str, note: str = "", data=None, relayed: bool = False) -> tuple[str, Emits]:
+    """A person's answer to a card: ``("", events)``, or why it isn't taken. ``relayed``: their words, handed on."""
     if card.kind != "askUser":
         return f"block {card.pk} is no card", []
     if card.status == "left":
@@ -196,6 +202,8 @@ def answer(card: JobBlock, chosen: str, *, by: str, note: str = "", data=None) -
     if note.strip():
         given["note"] = json_shape.storable(note.strip())
     if data is not None:
+        if why := json_shape.too_deep(data, "the data"):
+            return why, []
         schema = card.job.machine.about["cards"].get(card.at)
         if schema is None:
             return "this card takes no data with its answer", []
@@ -203,7 +211,8 @@ def answer(card: JobBlock, chosen: str, *, by: str, note: str = "", data=None) -
             return why, []
         given["data"] = json_shape.storable(data)
     _end(card, answer=given, by=by)
-    return "", [("machine_card.answered", card, {**_where(card), "answer": chosen, "by": by})]
+    return "", [("machine_card.answered", card, {**_where(card), "answer": chosen, "by": by,
+                                                 **({"relayed": True} if relayed else {})})]
 
 
 # --- a block is left ----------------------------------------------------------------------------------------------------

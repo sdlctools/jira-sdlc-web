@@ -31,7 +31,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard, jobs, tool_rules
+from . import instance_guard, job_runs, jobs, tool_rules
 from .events import emit
 from .models import RunAsk, Run, ToolRule
 
@@ -188,7 +188,8 @@ def file_ask(run: Run, data) -> RunAsk:
     if not isinstance(tool_name, str) or not tool_name or len(tool_name) > 200:
         raise AskRefused("tool_name is required")
     _check_input(tool_input)
-    kind = "question" if tool_name == QUESTION_TOOL else "permission"
+    # A job of version 2's agent asks nobody: a question too is refused below, as a permission is.
+    kind = "question" if tool_name == QUESTION_TOOL and not run.attempt_id else "permission"
     questions = normalize_questions(tool_input) if kind == "question" else []
     with transaction.atomic():
         run = Run.objects.select_for_update(of=("self",)).select_related("project", "revises").get(pk=run.pk)
@@ -198,7 +199,8 @@ def file_ask(run: Run, data) -> RunAsk:
         # question.
         # A job's run asking for what its environment never gives it (JSW-101, D1): refused here, never a card, and before
         # any rule (a manager's jsw call isn't refused: the app's own rule allows it below).
-        refused = jobs.tool_refusal(run, tool_name, tool_input) if kind == "permission" else ""
+        refused = (job_runs.refusal(tool_name) if run.attempt_id else
+                   jobs.tool_refusal(run, tool_name, tool_input) if kind == "permission" else "")
         rule = tool_rules.rule_for(run, tool_name, tool_input) if kind == "permission" and not refused else None
         now = timezone.now()
         decided = ({"status": "allowed", "decided_by": tool_rules.decided_by(rule), "decided_at": now,

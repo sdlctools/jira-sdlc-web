@@ -70,6 +70,7 @@ def _guard(request, scope: str = "settings", issue: str | None = None):
 # an onboarding run's the user's.
 RUN_SCOPE = {"executor": "run", "reviewer": "run", "qa": "run", "assigner": "plan", "convert": "plan",  # qa: JSW-51
              "manager": "run", "agent": "run",  # a job's runs (JSW-62): their cards; a cancel is the job's (plan)
+             "task": "plan",  # a job of version 2's agent: its cancel and its resume are the job's
              "playground": "run"}  # a playground's chat turn (JSW-124): on no issue, so a laned session is refused
 
 
@@ -337,7 +338,10 @@ class ProjectSetupActions:
         run = self._run(run_id)
         if run is None:
             return Response({"error": f"no run {run_id} for this project"}, status=404)
-        if run.job_id:  # JSW-100 (D4): a job's run, its manager run included, under its job's cancel rule (plan)
+        if run.attempt_id:  # a job of version 2's agent: its job's rule, the same
+            if (refused := actor_allows(request, "plan")) is not None:
+                return refused
+        elif run.job_id:  # JSW-100 (D4): a job's run, its manager run included, under its job's cancel rule (plan)
             from .actors import actor_of
             from .jobs import refusal as job_refusal
 
@@ -384,7 +388,10 @@ class ProjectSetupActions:
         run = self._run(run_id)
         if run is None:
             return Response({"error": f"no run {run_id} for this project"}, status=404)
-        if run.job_id:
+        if run.attempt_id:
+            if (refused := actor_allows(request, "plan")) is not None:
+                return refused
+        elif run.job_id:
             from .actors import actor_of
             from .jobs import refusal as job_refusal
 

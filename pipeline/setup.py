@@ -19,7 +19,7 @@ making each launch happen once: ``sync_queue`` the read-only syncs (``sync_proje
 **Side by side** (``dagster.yaml``, JSW-18): skill runs and instance ops don't queue behind one
 another. Each skill run's request carries ``jsw/checkout`` (its worktree, or for a main-checkout
 kind the project's ``repo_path``): one per checkout, 10 on the machine (a job's runs, JSW-62, take no checkout, only
-the 10, but one given a writing tool takes its dedicated environment's, JSW-101; a handover run takes none); a QA run's
+the 10, but one given a writing tool takes its dedicated environment's, JSW-101; a handover run and a version 2 job's agent take none); a QA run's
 also ``jsw/browser`` (JSW-51): one
 QA run at a time on the station, which has one browser. Each op's carries
 ``jsw/instance`` (the ``Instance`` id): one per instance. Each landing's carries ``jsw/project`` (the
@@ -174,18 +174,19 @@ def landing_request(landing_id: int, project_id: int) -> RunRequest:
 
 
 JOB_KINDS = ("manager", "agent")  # a job's runs (JSW-62)
+TASK = "task"  # an agent of a job of version 2 (core.job_runs): it only reads, beside any other
 HANDOVER = "handover"  # a lead's handover run (JSW-56): a fork that reads, holding no checkout (R-17)
 WRITE_TOOLS = ("Write", "Edit", "Bash")  # core.jobs.WRITE_TOOLS: a job's run given one writes in its environment
 
 
 def setup_run_request(run_id: int, checkout: str, kind: str = "", allowed: list | None = None) -> RunRequest:
     """A skill run's request: one per checkout (``CHECKOUT_TAG``); a QA run's also takes the browser (``BROWSER_TAG``).
-    A handover run takes none: it reads a lead's forked conversation and writes nothing (JSW-101, R-17). A job's run
+    A handover run and a version 2 job's agent (``TASK``) take none: the first reads a lead's forked conversation and writes nothing (JSW-101, R-17). A job's run
     (JSW-62) takes none either, its agents reading side by side in the skill runs' slots only, unless it was given a
     writing tool (``allowed``, its recorded ``allowed_tools``: only in a dedicated environment, JSW-101): then its
     environment's checkout (``checkout``, the job's worktree), so two of the job's runs never write there at once."""
     writes = any(isinstance(e, dict) and e.get("rule") in WRITE_TOOLS for e in allowed or [])
-    if kind == HANDOVER or (kind in JOB_KINDS and not writes):
+    if kind in (HANDOVER, TASK) or (kind in JOB_KINDS and not writes):
         tags = {}
     else:
         tags = {CHECKOUT_TAG: checkout, **({BROWSER_TAG: "chrome"} if kind == "qa" else {})}
