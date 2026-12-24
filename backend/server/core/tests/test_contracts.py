@@ -147,7 +147,8 @@ LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "a
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
-MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1}
+MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1,
+         "merge-after-failed": 0, "merge-partly-unknown": 4}
 # The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
 ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
          "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
@@ -752,6 +753,14 @@ def test_repos_merge(name):
         assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
         assert found["landed"] == "89abcdef0123" and found["error"]
         assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 4, "head": "89abcdef0123"}
+        return
+    if name == "merge-after-failed":  # item 1018: the set merged, what failed after it is no refusal
+        assert found["state"] == "merged" and not found.get("error") and len(found["merged"]) == 1
+        assert found["after"].startswith("advance XX-5 answered exit 4")
+        return
+    if name == "merge-partly-unknown":  # item 1018: one merged, then a read failed: which is said
+        assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
+        assert not found.get("state") and "acme/app#11 merged" in found["error"]
         return
     assert found["merged"] == [] and found["error"] and not found.get("landed")  # no lander ran
     if name == "merge-ci-pending":
