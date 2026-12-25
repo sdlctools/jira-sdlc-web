@@ -4,6 +4,7 @@ Copied from controlfreak@ada8bed (core/auth_views.py), then owned here.
 Every write asks ``core.actors.actor_allows`` (JSW-41): a staff session, or an agent's token within its scopes.
 """
 
+from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.middleware.csrf import get_token
 from django.utils.decorators import method_decorator
@@ -13,6 +14,8 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
+
+from server.cookies import OLD_NAMES
 
 from .actors import AUTH
 from .instance_guard import payload as instance_payload
@@ -31,6 +34,8 @@ def session_payload(request):
         # the session cookie goes with a request but document.cookie is empty. Only our own origin can read it: no answer
         # of ours, nor of the frontend's server in front of us (vite.config.ts, cors), has an Access-Control-Allow-* header.
         "csrf_token": get_token(request),
+        # The cookie a page that can read its cookies takes that token from: each installation's has its own name.
+        "csrf_cookie": settings.CSRF_COOKIE_NAME,
     }
 
 
@@ -92,7 +97,13 @@ class LoginView(CsrfErrorMixin, APIView):
             return Response({"error": "staff only"}, status=403)
         login(request._request, user)
         request.user = user
-        return Response(session_payload(request), status=200)
+        response = Response(session_payload(request), status=200)
+        # The names from before each installation had its own. Only here, not on every answer: another app on this host
+        # that isn't updated yet still signs in with them.
+        for name in OLD_NAMES:
+            if name in request.COOKIES:
+                response.delete_cookie(name, samesite="Lax")
+        return response
 
 
 @method_decorator(csrf_protect, name="dispatch")

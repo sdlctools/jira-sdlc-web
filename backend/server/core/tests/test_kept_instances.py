@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import pytest
 from django.apps import apps
+from django.conf import settings as django_settings
 from django.contrib.auth.models import User
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
@@ -39,9 +40,9 @@ def staff():
     api = APIClient(enforce_csrf_checks=True)
     api.get("/api/v1/auth/session/")
     r = api.post("/api/v1/auth/login/", {"username": "s", "password": "pw-long-enough-1"}, format="json",
-                 HTTP_X_CSRFTOKEN=api.cookies["jsw_csrftoken"].value)
+                 HTTP_X_CSRFTOKEN=api.cookies[django_settings.CSRF_COOKIE_NAME].value)
     assert r.status_code == 200
-    api.credentials(HTTP_X_CSRFTOKEN=api.cookies["jsw_csrftoken"].value)
+    api.credentials(HTTP_X_CSRFTOKEN=api.cookies[django_settings.CSRF_COOKIE_NAME].value)
     return api
 
 

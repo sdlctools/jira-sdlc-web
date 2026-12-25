@@ -68,5 +68,6 @@ The app's side: `src/views/projects/PlaygroundPanelMain.tsx` (the page), `usePag
 
 **The write's CSRF token.** In the panel Chrome sends the app's cookies with the frame's requests, but gives the page an
 empty `document.cookie`. So a framed page takes its CSRF token from `GET auth/session/` (`csrf_token`) before each write
-(`src/api/client.ts`). The cookies stay `SameSite=Lax`, and no other page may frame the app (`frame-ancestors`, in
+(`src/api/client.ts`); any other page does so at its first write only, to learn its CSRF cookie's name (`csrf_cookie`).
+The cookies stay `SameSite=Lax`, and no other page may frame the app (`frame-ancestors`, in
 `vite.config.ts`).

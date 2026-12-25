@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from django.conf import settings as django_settings
 from django.contrib.auth.models import User
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -315,11 +316,11 @@ def staff():
     User.objects.create_user("s", password="pw-long-enough-1", is_staff=True)
     api = APIClient(enforce_csrf_checks=True)
     api.get("/api/v1/auth/session/")
-    token = api.cookies["jsw_csrftoken"].value
+    token = api.cookies[django_settings.CSRF_COOKIE_NAME].value
     r = api.post("/api/v1/auth/login/", {"username": "s", "password": "pw-long-enough-1"}, format="json",
                  HTTP_X_CSRFTOKEN=token)
     assert r.status_code == 200
-    api.credentials(HTTP_X_CSRFTOKEN=api.cookies["jsw_csrftoken"].value)
+    api.credentials(HTTP_X_CSRFTOKEN=api.cookies[django_settings.CSRF_COOKIE_NAME].value)
     return api
 
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, apiRequest, serverMessage } from "./client";
 
@@ -86,33 +86,59 @@ describe("apiRequest", () => {
 });
 
 describe("apiRequest CSRF", () => {
-  it("sends X-CSRFToken from the csrftoken cookie on POST", async () => {
-    document.cookie = "jsw_csrftoken=test-token-123";
-    const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+  const OURS = "jsw_csrftoken_aaaaaaaaaa";
+  const forget = (name: string) => { document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT`; };
+  /** A page just opened: a fresh client, which knows no cookie's name, over an app that says its own. */
+  const openPage = async () => {
+    vi.resetModules();
+    const fetchMock = vi.fn(async (url: string, _init: { headers: Headers }) =>
+      jsonResponse(url.endsWith("/auth/session/") ? { csrf_token: "said-by-the-app", csrf_cookie: OURS } : { ok: true }));
     vi.stubGlobal("fetch", fetchMock);
-    await apiRequest("/auth/login/", { method: "POST", body: "{}" });
-    expect((fetchMock.mock.calls[0] as unknown as [string, { headers: Headers }])[1].headers.get("X-CSRFToken")).toBe("test-token-123");
+    const { apiRequest: request } = await import("./client");
+    return {
+      request,
+      write: () => request("/plans/", { method: "POST", body: "{}" }),
+      /** Each request: its path and the token it carried. */
+      asked: () => fetchMock.mock.calls.map(([url, init]) => [url.replace("/api/v1", ""), init.headers.get("X-CSRFToken")]),
+    };
+  };
+  afterEach(() => ["jsw_csrftoken", OURS, "jsw_csrftoken_bbbbbbbbbb"].forEach(forget));
+
+  it("asks the app for the token and its cookie's name at the first write, then reads that cookie anew each time", async () => {
+    const page = await openPage();
+    await page.write();
+    document.cookie = `${OURS}=first`;
+    await page.write();
+    document.cookie = `${OURS}=rotated`;
+    await page.write();
+    expect(page.asked()).toEqual([
+      ["/auth/session/", null], ["/plans/", "said-by-the-app"], ["/plans/", "first"], ["/plans/", "rotated"],
+    ]);
+  });
+
+  it("never sends another app's token, nor one under the old name", async () => {
+    document.cookie = "jsw_csrftoken=old";
+    document.cookie = "jsw_csrftoken_bbbbbbbbbb=another-apps";
+    document.cookie = `${OURS}=ours`;
+    const page = await openPage();
+    await page.write();
+    await page.write();
+    expect(page.asked().filter(([path]) => path === "/plans/").map(([, token]) => token)).toEqual(["said-by-the-app", "ours"]);
   });
 
   it("does not send X-CSRFToken on GET", async () => {
-    document.cookie = "jsw_csrftoken=test-token-123";
-    const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
-    vi.stubGlobal("fetch", fetchMock);
-    await apiRequest("/auth/session/");
-    expect((fetchMock.mock.calls[0] as unknown as [string, { headers: Headers }])[1].headers.get("X-CSRFToken")).toBeNull();
+    document.cookie = `${OURS}=ours`;
+    const page = await openPage();
+    await page.request("/plans/");
+    expect(page.asked()).toEqual([["/plans/", null]]);
   });
 
-  it("asks the server for the token before each write in a frame, where the page can't read its cookies", async () => {
-    document.cookie = "jsw_csrftoken=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
-    const fetchMock = vi.fn(async (url: string) => jsonResponse(url.endsWith("/auth/session/") ? { csrf_token: "said-by-the-server" } : { ok: true }));
-    vi.stubGlobal("fetch", fetchMock);
-    const headersOf = (call: number) => (fetchMock.mock.calls[call] as unknown as [string, { headers: Headers }])[1].headers.get("X-CSRFToken");
-    await apiRequest("/plans/", { method: "POST", body: "{}" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(headersOf(0)).toBeNull();
-    vi.spyOn(window, "parent", "get").mockReturnValue({} as Window);
-    await apiRequest("/plans/", { method: "POST", body: "{}" });
-    expect(fetchMock.mock.calls.map(([url]) => url).slice(1)).toEqual(["/api/v1/auth/session/", "/api/v1/plans/"]);
-    expect(headersOf(2)).toBe("said-by-the-server");
+  it("asks the app for the token before each write in a frame, where the page can't read its cookies", async () => {
+    const page = await openPage();
+    await page.write();
+    await page.write();
+    expect(page.asked()).toEqual([
+      ["/auth/session/", null], ["/plans/", "said-by-the-app"], ["/auth/session/", null], ["/plans/", "said-by-the-app"],
+    ]);
   });
 });

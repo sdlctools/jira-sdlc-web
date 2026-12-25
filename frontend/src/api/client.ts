@@ -43,28 +43,30 @@ export function serverMessage(body: unknown, fallback: string): string {
   return fallback;
 }
 
-/** Django's `CSRF_COOKIE_NAME` (backend/server/server/settings.py): the app's own, so other apps on 127.0.0.1 don't clash. */
-export const CSRF_COOKIE_NAME = "jsw_csrftoken";
+/** The CSRF cookie's name, as the app said it; each installation has its own (backend/server/server/cookies.py). */
+let csrfCookie: string | undefined;
 
-/** The CSRF cookie's value, read at call time (Django rotates it). */
-export function csrfToken(): string | null {
+function readCookie(name: string): string | null {
   if (typeof document === "undefined") return null;
   for (const part of document.cookie.split(";")) {
-    const [name, ...rest] = part.trim().split("=");
-    if (name === CSRF_COOKIE_NAME) return decodeURIComponent(rest.join("="));
+    const [key, ...rest] = part.trim().split("=");
+    if (key === name) return decodeURIComponent(rest.join("="));
   }
   return null;
 }
 
 /**
- * The CSRF token of a page in a frame, where the browser keeps `document.cookie` from it: in the Chrome extension's side
- * panel (`frontend/extension/`) the session cookie goes with each request, but the page can't read its own cookies.
- * The server says it to its own origin (`auth/session/`'s `csrf_token`), read anew for each write: a sign-in in another
- * tab changes it.
+ * A write's CSRF token: the cookie's value, read at call time (Django rotates it). When the page can't read it, the app
+ * says it to its own origin, with the cookie's name (`auth/session/`, open to somebody not signed in):
+ * - at a page's first write, whose cookie's name isn't known yet;
+ * - at every write in a frame, where the browser keeps `document.cookie` from the page: the Chrome extension's side
+ *   panel (`frontend/extension/`). Read anew each time: a sign-in in another tab changes it.
  */
-async function framedCsrfToken(): Promise<string | null> {
-  if (typeof window === "undefined" || window.parent === window) return null;
-  const session = await apiRequest<{ csrf_token?: string }>("/auth/session/");
+async function csrfToken(): Promise<string | null> {
+  const token = csrfCookie === undefined ? null : readCookie(csrfCookie);
+  if (token !== null) return token;
+  const session = await apiRequest<{ csrf_token?: string; csrf_cookie?: string }>("/auth/session/");
+  csrfCookie = session.csrf_cookie;
   return session.csrf_token ?? null;
 }
 
@@ -80,7 +82,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   const method = (init?.method ?? "GET").toUpperCase();
   const headers = new Headers(init?.headers);
   if (method !== "GET" && method !== "HEAD" && !headers.has("X-CSRFToken")) {
-    const token = csrfToken() ?? (await framedCsrfToken());
+    const token = await csrfToken();
     if (token !== null) headers.set("X-CSRFToken", token);
   }
   let response: Response;

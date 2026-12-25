@@ -19,7 +19,7 @@ request, for every URL (the API, the plain views such as `runs/<id>/` and the st
 Only `REMOTE_ADDR` counts: `X-Forwarded-For` and every other header are ignored. Two paths stay open off loopback
 without either, both throttled (`login`, 10/min): `POST /api/v1/agent/exchange/` (the hub trades a start code there)
 and `POST /api/v1/auth/login/` (a staff session is accepted, so its login is reachable; a 401 from the front door
-carries the CSRF cookie, so the login can follow it). The throttle counts by `REMOTE_ADDR` too (`NUM_PROXIES: 0`): a
+carries the CSRF cookie, `jsw_csrftoken_<the station's own id>`, so the login can follow it). The throttle counts by `REMOTE_ADDR` too (`NUM_PROXIES: 0`): a
 rotated `X-Forwarded-For` is the same client. A revoked or expired token is a 401, as everywhere.
 
 ## The station's side: the LAN bind
@@ -200,7 +200,9 @@ with "needs N3"); a copied run carries the team it took its profile from by name
 **The web address.** A station's frontend stays on loopback (only its API is LAN-bound), so the hub can't guess where
 its UI is. Set it on the row (Settings → Stations → Web address: an SSH tunnel's URL, or the station's own bind, as
 `http://10.0.0.3:8790`); a copied run then links to its issue there. Without one, the row says where to act and
-links nowhere.
+links nowhere. Any address will do, the hub's own host at another port too (`http://127.0.0.1:18790` through a tunnel):
+each app's cookies have names of their own (`server/cookies.py`), so you stay signed in to both. Until both apps have
+that code (the one without it still uses the old names), a sign-in on the newer one ends the older one's.
 
 **Removing a station** deletes its copies with it. Added again, it is pulled from the start of its outbox; the
 unique (station, origin id) keeps that from doubling anything.

@@ -961,7 +961,8 @@ This app's own instance N serves at `i<N>.localhost`, on loopback at three ports
 `PORT_BASE` block (api, Dagster, frontend). Its Postgres stays on the instance's own Docker
 network, at `10.231.N.20`. Browsers resolve `*.localhost` to loopback themselves. Django answers
 only to the instance's name, so its host-only session cookie keeps each instance's sign-in apart
-from the others' and from the main checkout's (`127.0.0.1`). The start's `{"urls": …}` line, the
+from the others' and from the main checkout's (`127.0.0.1`); the cookies' names are each installation's own as well
+(`server/cookies.py`), which is what keeps two main apps apart on one host. The start's `{"urls": …}` line, the
 Instances tab's links and `./stack status` give those names (JSW-30, `stack.d/README.md`).
 
 The app owns the **cross-project resource check**: instances of every project
@@ -1135,7 +1136,8 @@ With a message go the page's address and a picked element, as words after it (`s
 page's content, quoted, cut short), and a cropped screenshot, as any picture; so the server and the turn know nothing of
 the extension. It finds a tab's playground by its server among `GET active/`'s `playgrounds` and their `urls`. In that
 frame the browser sends our cookies but hides them from the page, so `auth/session/` also says the CSRF token
-(`csrf_token`), which `api/client.ts` reads there before each write; the app lets only itself and the extension frame it.
+(`csrf_token`), which `api/client.ts` reads there before each write (any page's first write too: the answer names the CSRF cookie,
+`csrf_cookie`, each installation's own); the app lets only itself and the extension frame it.
 
 **Convert to issue** (Promote to issue; JSW-123, `core/convert.py`; idea 30 Q2): the playground's page's Convert to
 issue (`POST projects/<slug>/instances/<id>/convert/ {note?}`, the `plan` scope) queues a `convert` run: the assigner's

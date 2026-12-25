@@ -36,6 +36,12 @@ Ports and the instance subnet are in `stack.d/resources.conf`.
 A playground's chat can also sit beside the playground's own running app, in Chrome's side panel: load the extension in
 [frontend/extension/](frontend/extension/README.md).
 
+**Signing in.** A browser keeps cookies per host, not per port, so each installation names its two cookies its own way,
+`jsw_sessionid_<id>` and `jsw_csrftoken_<id>` (`backend/server/server/cookies.py`: the id comes from the computer and the
+folder the app lives in, nothing to set). Two of these apps on `localhost` at two ports keep a login each. A script that
+signs in reads the CSRF cookie's name from `GET /api/v1/auth/session/` (`csrf_cookie`), never a fixed one. Moving the
+checkout's folder changes the names: sign in once more.
+
 Everything listens on loopback. A machine a hub reads as a **station** (JSW-45) opts in to one more listener, the API
 on its LAN address (`JSW_LAN_BIND` in its `backend/.env.local`); off loopback every request then needs a token or a
 staff session. The firewall rule limiting that port to the hub is yours to add (e.g.

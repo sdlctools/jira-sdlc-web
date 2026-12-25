@@ -8,6 +8,8 @@ Environment-specific settings live in ``settings_local`` (Postgres) and
 import os
 from pathlib import Path
 
+from .cookies import names as cookie_names
+
 # backend/server/
 BASE_DIR = Path(__file__).resolve().parent.parent
 # backend/
@@ -109,8 +111,8 @@ CSRF_TRUSTED_ORIGINS = [
     o.strip() for o in os.environ.get("JSW_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()
 ] or ["http://127.0.0.1:8790", "http://localhost:8790"]
 
-SESSION_COOKIE_NAME = "jsw_sessionid"
-CSRF_COOKIE_NAME = "jsw_csrftoken"
+# This installation's own names (server/cookies.py): two of these apps on one host, at two ports, share its cookies.
+SESSION_COOKIE_NAME, CSRF_COOKIE_NAME = cookie_names(JSW_INSTANCE_HOME or REPO_DIR)
 SESSION_COOKIE_AGE = 8 * 3600
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 
