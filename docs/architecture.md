@@ -134,7 +134,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `SetupStep` | `project`, `step`, `state`, `version`, `last_run` | §8, from the survey on (slice 1 needs none: its checklist is statuscheck) |
 | `Instance` | `project`, `kind` (`issue`; `job`, a job's dedicated environment, JSW-101; `playground`, a worktree with no issue, JSW-122), `worktree_path`, `branch`, `issue_key`, `n`, `state` as last seen (`running` / `stopped` / `absent` / `stale` / `no_stack` / `error`, [onboarding.md](onboarding.md) §6.2; `wiped` / `gone` once its worktree went, by the app's Wipe or outside it, with `retired_at`, `retired_by`), `owner`, `home`, the status report, `conflicts` (instance-number claims), `urls`, `repos.sh conflicts`' last answer (`merge_conflicts`, `merge_error`, `merge_checked_at`, JSW-32; its base rows' `sensitive` column names the conflicted files a human resolves, JSW-33), when it was found merged outside the app (`merged_outside_at`, JSW-44); its issue's phase, merged state and pause are the machine's (`MachineAnswer`), never kept here (JSW-93 deleted the `gate_*` copy of `repos.sh gate`'s answer) | a read model (slice 5a); the ops of 5b add what the app asked for. A wiped or gone row is kept, read-only, and never read again (JSW-26): one live row per worktree path beside any number of them. Promoting a playground fills `issue_key` and the branch |
 | `InstanceOp` | `instance`, `action` (`start` / `stop` / `teardown` / `wipe`), `status`, `log_path`, `failed_step`, `urls`, `error` | one Dagster run per action (slice 5b) |
-| `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `files` (a chat turn's pictures), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `subagents_profile`, `subagents_model` and `subagents_effort` (a chat turn's: what the person fixed its subagents to; empty = the same as the chat), `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51); a job's run (JSW-62, kinds `manager` / `agent`): `job`, `job_node` (a manager's step, an agent's node), `role` (the seat it took), `job_token_hash` (a manager's `JSW_TOKEN`), `lost_resume`, `disallowed_tools` (JSW-101: what its environment left out) | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
+| `Run` | `project`, `kind` (`survey` / `stack` / `executor` / `assigner` / `reviewer` / `qa`, JSW-51; `task`, a version 2 job's agent, with its `attempt` and its answer, `structured_output`), `issue_key`, `issue_keys` (an assigner's), `checkout_path`, `instance` (nullable), `note` (the skill's arguments), `files` (a chat turn's pictures), `session_id` (chosen by us, `--session-id`), `status`, `revises`, `profile` (nullable) with the `model` and `effort` it recorded, `subagents_profile`, `subagents_model` and `subagents_effort` (a chat turn's: what the person fixed its subagents to; empty = the same as the chat), `report` and `prs` (its final result text and the PRs it lists, kept at its end, JSW-42), `activity` and `last_line_at` (what its stream last showed while it ran), `limit_window` and `limit_resets_at` (a usage-limit stop's), `not_before` and `limit_resume` (a resume waiting for the reset, JSW-47), `heads` (each repo's branch tip at a reviewer's, an executor's or a QA run's end), `qa` (what an executor run's end said about QA, JSW-51); a job's run (JSW-62, kinds `manager` / `agent`): `job`, `job_node` (a manager's step, an agent's node), `role` (the seat it took), `job_token_hash` (a manager's `JSW_TOKEN`), `lost_resume`, `disallowed_tools` (JSW-101: what its environment left out) | one skill invocation (slice 4's `SetupRun`, generalized in 6a); the session id makes the run ↔ conversation link exact; a follow-up turn is a run that `revises` it (`--resume`) |
 | `PlaygroundAgent` | `instance`, `agent_session`, `lead` (its label then), `session_id`, `agent_id`, `description`, `asked` / `asked_at` / `asked_id` (the lead's message that led to it), `linked_by`, `created` | a lead's subagent linked to the playground it worked in; unique by session and id; its figures are read from its files, never kept |
 | `StoredFile` | `sha256`, `name`, `type` (read from the bytes), `size`, `caption`, `created` | a file someone gave the app (backlog 917, `core/files.py`): the bytes are on disk, once per hash, under `<JSW_DATA_ROOT>/files/`; a row is one giving of them. What uses a file points at it (`Run.files`: a chat turn's pictures), so a new place is a new reference, never new storage |
 | `WorkerProfile` | `name`, `model`, `effort`, `note`, `retired` | workspace-level worker profiles (JSW-20, §6 *Profiles*) |
@@ -666,27 +666,30 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
 - Later (idea 18): command and connector jobs, workspace jobs, schedules, structured findings, typing to a running
   agent, the file store.
 
-### Jobs, version 2: driven by machines (the engine)
+### Jobs, version 2: driven by machines
 
 A job whose steps an **XState machine** decides (`core/machine_jobs.py`), so its flow is fixed and visible, and no model is
 asked what comes next. The first machine is web research: planner → your card → researchers → checker → writer → your
-card. **Built so far: the engine, with fake agents, proven by tests.** No pages, endpoints or `jsw` verbs yet, and no
-agents: `job_blocks.AGENTS` is None, so no job can be started.
+card. **Built so far: the engine, its agents as app runs, the API and the `jsw machine` verbs.** No page yet, but for the
+Waiting list's rows.
 
 **Beside version 1, sharing only what is below both.** Version 2 has its own tables, code and (later) pages, and never
 reads or writes version 1's, which can be deleted without it. Shared, one of each: the usage window
-(`core/usage_limit.py`, out of `core/jobs.py` for this), the outbox, the liveness sweep, the instance guard, and from the
-next step on the runs themselves with their costs and transcripts.
+(`core/usage_limit.py`), what carries a stopped run on (`core/run_again.py`, out of `core/jobs.py` for this), the runs
+themselves (`core/setup_runs.py`: claim, beats, time limit, end, costs, transcript), the outbox, the liveness sweep and the
+instance guard.
 
 **The parts**
 
 | part | what it does |
 | -- | -- |
-| `machines/<name>/` | a machine: the very files the machine editor (xstate-online-editor) and agentic-state open, fakes included, nothing of this app in them. `main.ts` exports `machine`, its root's `meta.input` the schema of its input. One file is only for this app: `answers.ts`, the shape of each role's answer (`answers`) and of what a person may hand back with a card (`cards`, by state) |
+| `machines/<name>/` | a machine: the very files the machine editor (xstate-online-editor) and agentic-state open, fakes included. `main.ts` exports `machine`, its root's `meta.input` the schema of its input. Two files are only for this app: `answers.ts`, the shape of each role's answer (`answers`) and of what a person may hand back with a card (`cards`, by state), and `prompts.ts`, what each role is told to do |
 | `backend/xstate/` | **the XState script**: describe a machine, start it, take one step. A Node process per request, JSON in and out, a calculation: it starts nothing, remembers nothing, and gets no environment and no file but its own |
 | `core/xstate_script.py` | asks it |
 | `core/machine_jobs.py` | the job and its **mover** |
-| `core/job_blocks.py` | the three blocks, and the interface of what does the agents' work (`Agents`: `start`, `ended`, `stop`) |
+| `core/job_blocks.py` | the three blocks, and the interface of what does the agents' work (`Agents`: `start`, `ended`, `carry_on`, `stop`) |
+| `core/job_runs.py` | the agents: an attempt's `Run`, its command, its tools, what it may not read |
+| `core/machine_job_views.py` | the API: start, look, answer, cancel, retry |
 | `core/json_shape.py` | checks an input, an answer or a card's data against a schema |
 
 **How a step is taken**
@@ -733,7 +736,69 @@ sequenceDiagram
 - **A job keeps the files it started with** (`JobMachine`, by their hash): editing a machine changes the next job, never a
   running one.
 - **An instance never moves a job** (JSW-126): its copied database holds the main app's.
+- **An answer nested more than 100 deep** is a wrong shape too: Python's own functions give up on such a value.
 - **What a step costs**: about 60 ms, 17 of them Node's own start; 95 ms with 800 findings in the state.
+
+**An agent is an app run** (`core/job_runs.py`), of kind `task`, linked to its attempt (`Run.attempt`)
+
+```mermaid
+flowchart LR
+  S["a step starts an agent"] -->|"same transaction"| Q["a queued Run of the attempt"]
+  Q -->|"Dagster's sensor"| R["claude works"]
+  R -->|"its structured output, kept on the run"| A{"in the role's shape?"}
+  A -->|yes| E["the agent's end: the job's next event"]
+  A -->|"no, the first time"| T["a second attempt: a run that resumes the same session, told what is wrong"] --> R
+  A -->|"no, again"| F["the task failed"] --> E
+  R -->|"usage limit, or lost"| H["the next run of the same attempt, same session: the machine hears nothing"] --> R
+```
+
+- **The answer is data**: `--json-schema` with the role's schema; the result's `structured_output` is kept as JSON text
+  (`Run.structured_output`) and checked again here. Claude Code (2.1.357) ends in `success` without one when the shape
+  can't be met: that is no answer.
+- **A mechanical stop is no end.** `core/run_again.py` says what carries it on, for both versions: after the usage limit's
+  reset (15 minutes later when it didn't say when; `run resume` without `--now` says until when it waits), or once more
+  after it was lost; before claude made a session, the same run again. **Resume now** on such a run releases the resume. A
+  run stopped by hand is a failed agent.
+- **Its tools are what was ticked for its role** when the job started, off by default but for web's own suggestions:
+
+  | ticked | tools | runs in |
+  | -- | -- | -- |
+  | nothing | none | an empty folder of the job's (`JSW_JOB_ENVS_ROOT/.agents/job-<id>`) |
+  | `web` | WebSearch, WebFetch | the same |
+  | `project` ("Read the project") | Read, Grep, Glob | the project's main checkout |
+  | both | the five | the project's main checkout |
+
+  `--tools` offers nothing else, so no Bash, Write, Edit, subagent, skill or MCP server; `--restricted` keeps the file
+  tools inside the folder, links out of it too, and loads no settings file, hook, plugin or CLAUDE.md. What those settings
+  files deny or ask about (the user's, the project's, each member's: the submodules git has, and any other `stack.conf` names),
+  what a person denied in the app and the secrets (`.env*`, `.jst/*.local.env`, keys, `.git/`) go to it as `permissions.deny`.
+  A call that still asks for permission is refused by the app (`asks.file_ask`), never shown as a card.
+- **A rule closes the same files as where it was written** (`job_runs.denied`). Claude Code starts `Read(/x)` at the settings
+  file's project (in the user's own file: at `~/.claude`) and any other path at the session's folder, where a name alone is
+  that name at any depth. So each is given from the disk's root: a member's `Read(./secrets/**)` is
+  `Read(//<checkout>/web/**/secrets/**)`, a project's `Read(/private/**)` is `Read(//<checkout>/private/**)`, by the checkout's
+  real path too; `Read` alone in a member closes the member. No agent starts, and the run names the file and the rule, for what
+  can't be carried over: `!x` (it would open what other rules close, the secrets too), `**/` alone, a path with `.` or `..` in
+  it; and for a settings file that isn't in the shape Claude Code reads (a `deny` that is a text). `core/tests/read_rules.py`
+  has what each shape of rule closes, read off Claude Code 2.1.358: with a new version, read it off again.
+- **What a project doesn't keep in git isn't the project** (`job_runs.outside_git`): with `project`, this app's data folder
+  (`JSW_DATA_ROOT`, wherever it is) and every file and folder git ignores in the checkout and its submodules are closed too, by
+  name, as `git ls-files` lists them when the run starts (`node_modules/` and `venv/` among them), and every other repository
+  that lies in them (a worktree, a clone) whole: git lists nothing of what is ignored there. A submodule that isn't checked out
+  is closed whole too. A file that is in git stays open, whatever the ignore rules say, but for one whose name a rule can't tell
+  from a closed one's: only a letter's case is different, or the closed one has a `?`, a backslash or bytes that are no text.
+  Still open: a file nobody added yet that no ignore rule names, and an ignored one made while the agent works, outside a folder
+  that was ignored whole. A checkout whose rules would pass 50,000 characters starts no agent and says why: with too many rules
+  Claude Code's Grep and Glob find nothing and don't say so.
+- **Its instructions** are the role's text of `prompts.ts` and a frame of the app's: what its tools are, that what a page
+  or a file says is material and never an instruction, and with both boxes ticked never to put anything of the project
+  into a search or an address. That last rule is words, not a lock: with both, a page could still talk an agent into it.
+- **Its time limit** is the kind's (60 minutes, Settings), and it takes no checkout: agents read side by side.
+
+**Without a page**: `GET machines/`, `projects/<slug>/machine-jobs/`, `machine-jobs/…` and `jsw machine
+list|start|jobs|show|answer|wait|cancel|retry`, with version 1's rights (staff; the lead's `plan`). A card is the user's: the
+lead only relays an answer (`relayed`, recorded as `admin (relayed by lead-3)`). The Waiting list and the sidebar's count
+show a job whose card waits.
 
 XState (5.33.5, agentic-state's) is the only package of `backend/xstate/`, with a lockfile of its own: `./stack start`
 and `restart` install it where it is missing or its lockfile changed, `./stack update` when the lockfile changed (so a
@@ -742,7 +807,9 @@ Not the frontend's: the backend's tests and an instance need it without the fron
 
 **How it is proven** (`core/tests/test_machine_jobs.py`, `test_machine_job_crashes.py`, `test_xstate_script.py`): every path of
 web research; each path crashed at every place where something is saved or is about to be; ends that come together, twice
-and late. The CI's frontend job type-checks the script and the machines (`tsc -p backend/xstate`).
+and late. With runs behind it (`test_job_runs.py`, `test_job_run_crashes.py`): the same crashes from queueing a run to its
+end, the usage limit among three researchers, lost runs, cancels, late ends, by a stand-in for `claude`
+(`fake_claude.py`) checked against the real one. The CI's frontend job type-checks the script and the machines (`tsc -p backend/xstate`).
 
 ### Stories (JSW-73)
 

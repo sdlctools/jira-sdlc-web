@@ -2,7 +2,7 @@
 // in, the new state and what to start out. It starts nothing, remembers nothing and reads no database;
 // backend/server/core/xstate_script.py calls it, and core/machine_jobs.py saves what it answers.
 //
-//   { do: "describe", files }                → { id, input, answers, cards, blocks, events }
+//   { do: "describe", files }                → { id, input, answers, cards, prompts, blocks, events }
 //   { do: "start", files, input }            → a step
 //   { do: "step", files, state, event }      → a step: { state, at, ended, output, start, left, taken, why }
 //
@@ -87,6 +87,7 @@ async function describe(files: Files) {
     input: (machine.root.meta as { input?: unknown } | undefined)?.input ?? null,
     answers: answers?.answers ?? {},
     cards: answers?.cards ?? {},
+    prompts: (await exportsOf("prompts.ts", files))?.prompts ?? {},
     blocks: [...new Set(nodesOf(machine.root).flatMap((node) => node.invoke.map(({ src }) => src as unknown as string)))].sort(),
     events: [...machine.root.events].filter((type) => type.startsWith(OUTSIDE)).sort(),
   };

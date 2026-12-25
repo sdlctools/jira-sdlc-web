@@ -233,7 +233,8 @@ EXPECTED = {
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "relink"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "relink",
+                "machine"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -1108,6 +1109,60 @@ def test_jsw_api_backlog(tmp_path):
     assert (answers["reject"]["status"], answers["reject"]["reject_reason"]) == ("rejected", "a duplicate")
     assert answers["reopen"]["status"] == "new"
     assert (answers["done"]["status"], answers["done"]["issue_keys"]) == ("planned", ["APP-12"])
+
+
+@pytest.mark.django_db
+def test_jsw_api_machine(tmp_path, settings, monkeypatch):
+    """Jobs version 2: each call of ``jsw machine``, in the case's order, answered with the keys jsw reads."""
+    from core import job_blocks
+    from core.models import Event, Project
+    from core.tests.job_world import Path as Way
+    from core.tests.job_world import World
+    from core.tests.test_agents import lead_for
+
+    monkeypatch.setattr(job_blocks, "AGENTS", world := World(Way()))
+    Project.objects.create(slug="app", name="App", repo_path=str(tmp_path))
+    api, _ = lead_for()
+    ids, answer, called = {}, None, []
+    given = {"machine": "web-research", "input": {"topic": "Tea"}, "answer": "approve", "note": "n", "relayed": True,
+             "data": [{"id": "q1", "text": "Who?"}]}
+
+    def read(value, path):
+        for part in path.strip(".").split("."):
+            value = value[part.removesuffix("[]")]
+            if part.endswith("[]"):
+                assert value, path
+                value = value[0]
+        return value
+
+    calls = [[]]
+    for line in cases("jsw-api")["machine"].stdout.splitlines():
+        if line.startswith(("GET ", "POST ")):
+            calls.append([])
+        calls[-1].append(line)
+    for url, *rest in calls[1:]:
+        method, route = url.split(" ")
+        route = route.replace("<slug>", "app").replace("<id>", str(ids.get("job"))).replace("<card>", str(ids.get("card")))
+        sends = [key.lstrip(".") for line in rest if line.startswith("sends ") for key in line.split()[1:]]
+        answer = api.get(route) if method == "GET" else api.post(route, {key: given[key] for key in sends}, format="json")
+        called.append(route)
+        if route.endswith("/retry/"):
+            assert (answer.status_code, answer.json()["error"]) == (409, f"job {ids['job']} is ended: only a stuck job is tried again")
+            continue
+        assert answer.status_code in (200, 201), (route, answer.json())
+        for line in rest:
+            if line.startswith("reads "):
+                [read(answer.json(), path) for path in line.split()[1:]]
+            elif line.startswith("event "):
+                _, kind, path = line.split()
+                event = Event.objects.filter(type=kind, subject_type="MachineJob", subject_id=ids["job"]).last()
+                read({"payload": event.payload}, path)
+        if method == "POST" and "job" not in ids:
+            ids["job"] = answer.json()["id"]
+            world.turn(Project.objects.get())  # its planner answers: the card
+        if "waiting=1" in route:
+            ids["card"] = answer.json()["jobs"][0]["card"]["id"]
+    assert len(called) == 8
 
 
 @pytest.mark.django_db

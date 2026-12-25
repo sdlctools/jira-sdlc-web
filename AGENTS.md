@@ -33,7 +33,7 @@ get wrong.
   `pg_locking` guard applies Postgres's rule to every locking query they run on SQLite; CI runs the
   suite on Postgres 17 itself (`settings_pytest_pg`, JSW-28), so a test must pass on both.
 - **A machine is its author's files** (`machines/<name>/`, architecture.md §6 *Jobs, version 2*): the machine editor and
-  agentic-state open the same folder, so nothing of this app goes in it but `answers.ts`. What comes next is the
+  agentic-state open the same folder, so nothing of this app goes in it but `answers.ts` and `prompts.ts`. What comes next is the
   machine's to say, never Python's; `backend/xstate/` only calculates; a job's state is saved with what it starts, in one
   transaction (`core/machine_jobs.py`), never one before the other.
 - **Unmeasured is not zero**: a metric that couldn't be read is null.

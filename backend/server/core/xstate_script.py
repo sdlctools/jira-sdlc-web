@@ -83,7 +83,7 @@ def _run(command: list[str], text: str) -> subprocess.CompletedProcess:
 
 
 def describe(files: dict[str, str]) -> dict:
-    """What the machine is: ``{id, input, answers, cards, blocks, events}``. Refused, with the reason, when it uses
+    """What the machine is: ``{id, input, answers, cards, prompts, blocks, events}``. Refused, with the reason, when it uses
     something this app doesn't run, or a schema this app doesn't check."""
     about = _ask(do="describe", files=files)
     if about["input"] is None:
@@ -91,6 +91,9 @@ def describe(files: dict[str, str]) -> dict:
     for name in ("answers", "cards"):
         if not isinstance(about[name], dict):
             raise MachineError(f"answers.ts's {name} must be an object, a schema by name")
+    prompts = about["prompts"]
+    if not isinstance(prompts, dict) or not all(isinstance(text, str) and text.strip() for text in prompts.values()):
+        raise MachineError("prompts.ts's prompts must be an object, a text by role")
     schemas = {"its input": about["input"], **{f"the {k}'s answer": v for k, v in about["answers"].items()},
                **{f"the data of {k}'s card": v for k, v in about["cards"].items()}}
     for what, schema in schemas.items():

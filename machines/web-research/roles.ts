@@ -4,6 +4,12 @@
 // The schema is the one declaration: the form is drawn from it, and the types below are derived from it.
 import type { FromSchema, Schema } from "./schema";
 
+/** The two checkboxes of a role, in words. */
+const toolsAre =
+  "web: search the web and open pages. project (Read the project): read the project's files, never its secrets. " +
+  "Be careful with both for one role: a web page may carry hidden instructions, and an agent that also reads the project " +
+  "could be led to send something of it out in a web address.";
+
 const role = <Title extends string>(title: Title) =>
   ({
     title,
@@ -13,7 +19,7 @@ const role = <Title extends string>(title: Title) =>
     properties: {
       model: { title: "Model", type: "string", enum: ["opus", "sonnet", "haiku", "fable"] },
       effort: { title: "Effort", type: "string", enum: ["low", "medium", "high", "xhigh", "max"] },
-      tools: { title: "Tools", type: "array", items: { type: "string", enum: ["web"] }, uniqueItems: true },
+      tools: { title: "Tools", description: toolsAre, type: "array", items: { type: "string", enum: ["web", "project"] }, uniqueItems: true },
     },
   }) as const satisfies Schema;
 

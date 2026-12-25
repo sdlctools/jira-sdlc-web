@@ -924,6 +924,7 @@ const he: typeof en = {
       survey: "סקירה", stack: "Stack", executor: "מבצע", assigner: "מקצה", reviewer: "סוקר", qa: "QA",
       handover: "העברה", manager: "מנהל משימה", agent: "סוכן משימה", convert: "המרה למשימה",
       playground: "תור בשיחת מגרש משחקים",
+      task: "סוכן של עבודה (גרסה 2)",
     },
     usesDefault: "ברירת מחדל: {{min}} דק׳",
     overrides: "{{min}} דק׳ (ברירת מחדל {{default}}), נקבע על ידי {{by}}, {{when}}",
@@ -1407,6 +1408,7 @@ const he: typeof en = {
     error: "לא ניתן היה לקרוא את השאלות.",
     empty: "שום דבר לא ממתין לך.",
     signIn: "יש להיכנס כצוות כדי לענות.",
+    cards: { heading: "עבודות שממתינות לתשובה שלך", how: "אין לזה עדיין עמוד. כדי לראות:" },
   },
   newIssue: {
     formLabel: "issue חדש",
