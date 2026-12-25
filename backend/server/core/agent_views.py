@@ -1,4 +1,4 @@
-"""Agent sessions' API (JSW-41, JSW-55, ``core.agents``, ``core.actors``).
+r"""Agent sessions' API (JSW-41, JSW-55, ``core.agents``, ``core.actors``).
 
 | endpoint | who | what |
 | -- | -- | -- |
