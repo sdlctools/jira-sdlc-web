@@ -25,7 +25,7 @@ open(os.environ["FAKE_ARGS"], "w").write(json.dumps({"argv": sys.argv[1:], "stdi
 def say(event):
     print(json.dumps(event), flush=True)
 say({"type": "system", "subtype": "init", "session_id": sys.argv[sys.argv.index("--session-id") + 1]})
-for i, read in enumerate((700, 800, 900)):  # 70%, 80%, 90% of a 1,000-token window
+for i, read in enumerate((700, 820, 880)):  # of a 1,000-token window, whose runs wrap up at 900: 78%, 91%, 98% of it
     say({"type": "assistant", "message": {"id": f"m{i}", "model": "claude-test[1m]", "content": [],
          "usage": {"input_tokens": 0, "cache_read_input_tokens": read, "output_tokens": 5}}})
     time.sleep(0.5)
@@ -116,17 +116,20 @@ def test_context_high_is_emitted_once_per_level_and_never_twice_after_a_restart(
     path = tmp_path / "stream.jsonl"
     with open(path, "w") as f:
         tail = Tail(path)
-        for mid, read in (("a", 600), ("b", 700), ("c", 750)):
+        tail.tokens = 900_000  # the default: 900 of this window
+        for mid, read in (("a", 600), ("b", 810), ("c", 850)):
             _assistant(f, mid, read)
             tail.update(run)
         warned = list(Event.objects.filter(type="run.context_high").values_list("payload", flat=True))
-        assert warned == [{"key": "APP-1", "level": "warn", "threshold": 70, "context": 700, "window": 1000, "share": 0.7}]
+        assert warned == [{"key": "APP-1", "level": "warn", "threshold": 90, "context": 810, "window": 1000, "share": 0.81,
+                           "limit": 900}]
         restarted = Tail(path)  # a new heartbeat reads the stream again from the start
+        restarted.tokens = 900_000
         restarted.update(run)
         assert Event.objects.filter(type="run.context_high").count() == 1
-        _assistant(f, "d", 850)
+        _assistant(f, "d", 873)
         restarted.update(run)
-        _assistant(f, "e", 900)
+        _assistant(f, "e", 890)
         restarted.update(run)
     levels = list(Event.objects.filter(type="run.context_high").values_list("payload__level", flat=True))
     assert levels == ["warn", "high"]
@@ -135,12 +138,12 @@ def test_context_high_is_emitted_once_per_level_and_never_twice_after_a_restart(
 
 
 @pytest.mark.django_db
-def test_a_jump_past_both_levels_warns_high_only_and_an_unknown_window_never_warns(project):  # noqa: F811
+def test_a_jump_past_both_levels_warns_high_only_and_one_with_no_limit_never_warns(project):  # noqa: F811
     run = Run.objects.create(project=project, kind="survey", status="running")
     with transaction.atomic():
-        assert run_activity.warn_context(run, {"context": 5, "window": None, "share": None}) == ""
-        assert run_activity.warn_context(run, {"context": 95, "window": 100, "share": 0.95}) == "high"
-        assert run_activity.warn_context(run, {"context": 75, "window": 100, "share": 0.75}) == ""  # below what was said
+        assert run_activity.warn_context(run, {"context": 99, "window": 100, "limit": None}) == ""
+        assert run_activity.warn_context(run, {"context": 98, "window": None, "limit": 100}) == "high"  # window unknown
+        assert run_activity.warn_context(run, {"context": 92, "window": None, "limit": 100}) == ""  # below what was said
     assert list(Event.objects.values_list("type", "payload__level")) == [("setup_run.context_high", "high")]
 
 
@@ -165,7 +168,7 @@ def test_a_run_warns_live_and_its_end_keeps_the_reported_window(project, fake, m
     assert run.usage["context_window"] == 2000  # what Claude Code reported, kept on its usage
     shown = payload(run)
     assert shown["summary"]["window"] == 2000 and shown["summary"]["window_source"] == "reported"
-    assert shown["summary"]["share"] == 0.45  # 900 of 2,000
+    assert shown["summary"]["share"] == 0.44  # 880 of 2,000
 
 
 # --- the payload's summary ---------------------------------------------------------------------------------------------
@@ -181,7 +184,7 @@ def test_an_ended_runs_payload_summarises_its_usage_and_a_live_ones_doesnt(proje
     shown = payload(ended)
     assert shown["summary"] == {"turns": 4, "context": 700, "window": 1000, "window_source": "model", "share": 0.7,
                                 "totals": totals}
-    assert shown["context_levels"] == {"warn": 70, "high": 85} and shown["station"]
+    assert shown["context_levels"] == {"warn": 90, "high": 97} and shown["station"]
     live = Run.objects.create(project=project, kind="executor", status="running")
     assert payload(live)["summary"] is None
     # A run whose stream held no request is unmeasured: no summary, never zeros.
@@ -210,15 +213,15 @@ def test_a_station_copy_keeps_the_summary_its_station_gave(project):  # noqa: F8
 @pytest.mark.django_db
 def test_staff_set_each_models_window_and_the_warnings_thresholds(staff):  # noqa: F811
     seen = APIClient().get("/api/v1/prices/").json()
-    assert (seen["context_warn_pct"], seen["context_high_pct"]) == (70, 85)
-    assert seen["context_defaults"] == {"warn": 70, "high": 85}
+    assert (seen["context_warn_pct"], seen["context_high_pct"]) == (90, 97)
+    assert seen["context_defaults"] == {"warn": 90, "high": 97}
     assert {m["model"]: m["context_window"] for m in seen["models"]}["claude-opus-5-5"] == 1_000_000
     models = seen["models"]
     for body, why in [({"context_warn_pct": 0}, "between 1 and 99"), ({"context_high_pct": 100}, "between 1 and 99"),
                       ({"context_warn_pct": 70.5}, "whole percent"), ({"context_high_pct": "x"}, "whole percent"),
                       ({"context_warn_pct": True}, "whole percent"),
                       ({"context_warn_pct": 85, "context_high_pct": 85}, "below the high one"),
-                      ({"context_warn_pct": 90}, "below the high one"),
+                      ({"context_warn_pct": 97}, "below the high one"),
                       ({"models": [{**models[0], "context_window": 10}]}, "between 1,000"),
                       ({"models": [{**models[0], "context_window": 1.5e3 + 0.5}]}, "whole number"),
                       ({"models": [{**models[0], "context_window": "big"}]}, "whole number")]:

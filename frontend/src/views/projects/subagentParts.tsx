@@ -48,8 +48,9 @@ export function CallerContext({ caller, levels, testId }: { caller: SubagentCall
 }
 
 /** `help`: which sentence its exact numbers are said in; null: the chat header's. */
-function Context({ of: { context, window }, caption, help, levels, testId }: { of: Pick<Subagent, "context" | "window">; caption: string; help: "contextNow" | "contextEnd" | null; levels: ContextLevels; testId: string }) {
+function Context({ of: { context, window: holds, limit = null }, caption, help, levels, testId }: { of: Pick<Subagent, "context" | "window"> & { limit?: number | null }; caption: string; help: "contextNow" | "contextEnd" | null; levels: ContextLevels; testId: string }) {
   const { t, i18n } = useTranslation();
+  const window = limit ?? holds;  // a chat's own limit, else what its model can hold
   if (context === null) {
     return (
       <Typography variant="caption" component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.75, height: 24, color: "text.secondary", whiteSpace: "nowrap" }} data-testid={testId}>
@@ -67,7 +68,7 @@ function Context({ of: { context, window }, caption, help, levels, testId }: { o
       label={caption}
       caption={caption}
       text={window === null ? size(context) : t("playgrounds.chat.contextOf", { context: size(context), window: size(window) })}
-      description={help === null ? t(window === null ? "playgrounds.chat.contextHelpNoWindow" : "playgrounds.chat.contextHelp", exact)
+      description={help === null ? t(window === null ? "playgrounds.chat.contextHelpNoWindow" : limit === null ? "playgrounds.chat.contextHelp" : "playgrounds.chat.contextHelpLimit", exact)
         : t(window === null ? `playgrounds.agents.${help}NoWindow` : `playgrounds.agents.${help}`, exact)}
       warnAt={levels.warn / 100}
       highAt={levels.high / 100}

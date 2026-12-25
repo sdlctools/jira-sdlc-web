@@ -247,7 +247,7 @@ def window_k() -> float | None:
 
 
 def context_levels(row: CostSetting | None = None) -> dict:
-    """The live context warnings' thresholds, percent of the window (JSW-58): ``warn`` then ``high``."""
+    """The live context warnings' thresholds, percent of the run's own limit (JSW-58, ``core.run_limits``): ``warn`` then ``high``."""
     row = row or settings_row()
     return {"warn": row.context_warn_pct, "high": row.context_high_pct}
 

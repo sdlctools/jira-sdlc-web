@@ -10,6 +10,7 @@ import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
 import type { SetupRun } from "../../api/setup";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
+import { RoomNote } from "./RunContextLimit";
 
 /** What Continue sends when nothing is written: claude reads it, so it is the same words in every language. */
 export const GO_ON = "Fixed, go on";
@@ -45,6 +46,7 @@ type Props = {
 export default function RunStopped({ run, why, acts, off, blocked, message, onMessage, onContinue, onStartOver, testId }: Props) {
   const { t } = useTranslation();
   const held = off || blocked !== "";
+  const goes = run.revisable && run.room?.state !== "none";  // at its context limit, no round starts in its session
   const send = () => {
     if (!held) onContinue(message.trim() || GO_ON);
   };
@@ -58,7 +60,8 @@ export default function RunStopped({ run, why, acts, off, blocked, message, onMe
   return (
     <InlineAlert severity="warning" testId={testId}>
       {why}
-      {acts && run.revisable && (
+      {acts && run.revisable && <Box sx={{ mt: 1, "&:empty": { display: "none" } }}><RoomNote room={run.room} testId={`${testId}-room`} /></Box>}
+      {acts && goes && (
         <Box component="form" noValidate onSubmit={(event) => { event.preventDefault(); send(); }} onKeyDown={onKeyDown} sx={{ mt: 2 }} data-testid={`${testId}-form`}>
           <TextInputField
             label={t("setup.runs.goOn.message")}
@@ -81,9 +84,9 @@ export default function RunStopped({ run, why, acts, off, blocked, message, onMe
           </Stack>
         </Box>
       )}
-      {acts && !run.revisable && (
+      {acts && !goes && (
         <>
-          <Typography variant="body2" dir="auto" sx={{ mt: 1 }} data-testid={`${testId}-cant`}>{cant}</Typography>
+          {!run.revisable && <Typography variant="body2" dir="auto" sx={{ mt: 1 }} data-testid={`${testId}-cant`}>{cant}</Typography>}
           <Box sx={{ mt: 1 }}><StartOverButton off={off} blocked={blocked} onClick={onStartOver} testId={`${testId}-start-over`} /></Box>
         </>
       )}

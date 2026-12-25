@@ -141,7 +141,7 @@ def test_the_manager_run_gets_its_token_its_prompt_and_no_checkout_lock(project,
     assert argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config")] == [
         "Write", "Edit", "NotebookEdit", "Agent", "Task", "Monitor"]
     assert argv[argv.index("--allowedTools") + 1:] == ["Read", "Grep", "Glob"]
-    assert argv[argv.index("--tools") + 1:argv.index("--disallowedTools")] == [
+    assert argv[argv.index("--tools") + 1:argv.index("--append-system-prompt")] == [
         "Read", "Grep", "Glob", "Bash", "AskUserQuestion"]
     assert {"JSW_TOKEN", "JSW_URL", "JSW_JOB", "JSW_PROJECT"} <= set(called["env"])
     assert called["stdin"].startswith("/architecture-review --since 2026-11-01")

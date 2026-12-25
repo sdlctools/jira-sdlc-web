@@ -24,8 +24,8 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/grants/<id>/clear/`` | staff | clear a grant (kept for the record): 200, or 409 when it was cleared already |
 | ``GET/POST projects/<slug>/tool-rules/`` ``?issue=<KEY>`` / ``{rule, level, issue_key?, allow}`` | anyone / staff | the tools its runs may use beyond the fixed ones (JSW-38): the project's rules, the issue's, what is in force, the history; set one: 201, 400 with the reason |
 | ``POST projects/<slug>/tool-rules/<id>/clear/`` | staff | clear a rule (kept for the record): 200, or 409 when it was cleared already |
-| ``GET/POST projects/<slug>/run-limits/`` / ``{kind, minutes}`` | anyone / staff | its runs' time limits per kind (JSW-114): each kind's default, the project's row and the limit in force, the range, the history; set one (whole minutes, 5 to 480): 201, 400 with the reason |
-| ``POST projects/<slug>/run-limits/<kind>/clear/`` | staff | clear a kind's limit, back to its default (kept for the record): 200, 409 when it has none, 400 for an unknown kind |
+| ``GET/POST projects/<slug>/run-limits/`` / ``{kind, minutes}`` or ``{kind, tokens}`` | anyone / staff | its runs' two limits per kind (``core.run_limits``): ``time``, after how many minutes one notice is given (``value`` null: none), and ``context``, how many tokens a conversation may hold; each with its default, the project's row and what is in force; the ranges, the history; set one (whole minutes, 5 to 1,440, or null; or whole tokens, 100,000 to 5,000,000): 201, 400 with the reason |
+| ``POST projects/<slug>/run-limits/<kind>/clear/`` ``{what?}`` | staff | clear a kind's limit (``what``: ``time``, the default, or ``context``), back to its default (kept for the record): 200, 409 when it has none, 400 for an unknown kind |
 | ``GET/POST projects/<slug>/assigner/`` ``{request, profile?}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
@@ -470,8 +470,11 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         if (refused := actor_allows(request, "settings")) is not None:
             return refused
         body = request.data if isinstance(request.data, dict) else {}
+        if ("minutes" in body) == ("tokens" in body):  # a null minutes is a choice (no notice), so a missing one isn't
+            return Response({"error": "say minutes (null: no notice) or tokens"}, status=400)
         try:
-            row = run_limits.set_limit(project, kind=body.get("kind"), minutes=body.get("minutes"),
+            what = run_limits.CONTEXT if "tokens" in body else run_limits.TIME
+            row = run_limits.set_limit(project, kind=body.get("kind"), what=what, value=body.get("tokens", body.get("minutes")),
                                        by=actor_name(request))
         except run_limits.LimitRefused as exc:
             return Response({"error": str(exc)}, status=400)
@@ -485,8 +488,11 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
             return refused
         if kind not in run_limits.DEFAULTS:
             return Response({"error": f"kind must be one of {', '.join(run_limits.KINDS)}"}, status=400)
+        body = request.data if isinstance(request.data, dict) else {}
+        if (what := body.get("what", run_limits.TIME)) not in run_limits.WHAT:
+            return Response({"error": f"what must be one of {', '.join(run_limits.WHAT)}"}, status=400)
         try:
-            row = run_limits.clear_limit(project, kind=kind, by=actor_name(request))
+            row = run_limits.clear_limit(project, kind=kind, what=what, by=actor_name(request))
         except run_limits.LimitRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response({"run_limit": run_limits.payload(row), **run_limits.limits_payload(project)})

@@ -38,6 +38,7 @@ from core.setup_runs import (
     trial_step,
 )
 from core.tests.stack_doc import record_branches
+from core.context_limit import at_start
 
 FAKE = r'''#!PYTHON
 import json, os, sys, time
@@ -525,7 +526,7 @@ def test_ask_for_changes_resumes_the_same_session_with_the_note(project, fake_cl
     called = json.loads(fake_claude.read_text())
     argv = called["argv"]
     assert argv[argv.index("--resume") + 1] == first.session_id and "--session-id" not in argv
-    assert called["stdin"] == STACK_REVISION_PROMPT.format(note="Hard-link media/ too.", ending=REVISION_ENDING["survey"])
+    assert called["stdin"] == f"{at_start(revision)}\n\n" + STACK_REVISION_PROMPT.format(note="Hard-link media/ too.", ending=REVISION_ENDING["survey"])
     assert "Hard-link media/ too." in called["stdin"] and "Never push" in called["stdin"]
     with pytest.raises(RunRefused, match="only the latest"):
         queue_revision(first, by="s", note="the old one")  # the revision is the step's latest now

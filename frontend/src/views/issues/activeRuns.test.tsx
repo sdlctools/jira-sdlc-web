@@ -23,9 +23,9 @@ const NOW = new Date("2026-12-25T12:00:00Z");
 const ago = (min: number) => new Date(NOW.getTime() - min * 60_000).toISOString();
 
 type Latest = NonNullable<ActiveIssue["latest_run"]>;
-const activityAt = (share: number): RunActivity => ({ at: ago(0), tool: "Bash: Run the suite", turns: 9, context: share * 1_000_000, model: "claude-opus-5-6", window: 1_000_000, share, cost_usd: 1 });
+const activityAt = (share: number): RunActivity => ({ at: ago(0), tool: "Bash: Run the suite", turns: 9, context: share * 1_000_000, model: "claude-opus-5-6", window: 1_000_000, share, limit: 900_000, cost_usd: 1 });
 const run = (over: Partial<Latest>): Latest => ({
-  id: 7, kind: "executor", status: "running", created: ago(80), started: ago(20), activity: activityAt(0.45), context_levels: { warn: 70, high: 85 }, ...over,
+  id: 7, kind: "executor", status: "running", created: ago(80), started: ago(20), activity: activityAt(0.45), context_levels: { warn: 90, high: 97 }, context_limit: 900_000, ...over,
 });
 const row = (key: string, latest: Partial<Latest> | null, over: Partial<ActiveIssue> = {}): ActiveIssue => ({
   key, summary: "Worker profiles", project: { slug: "jsw", name: "jira-sdlc workspace", jira_key: "JSW" }, status: "In Progress", stack: { n: 17, state: "running" },
@@ -44,16 +44,16 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("a running row's context and time on Active (backlog 1096)", () => {
-  it("shows each run's context in a column of its own, as its block does: neutral, amber from 70 %, red from 85 %", async () => {
-    show([row("JSW-1", { id: 1 }), row("JSW-2", { id: 2, activity: activityAt(0.7) }), row("JSW-3", { id: 3, activity: activityAt(0.85) })]);
+  it("shows each run's context in a column of its own, as its block does: out of its limit, neutral, amber from 90 % of it, red from 97 %", async () => {
+    show([row("JSW-1", { id: 1 }), row("JSW-2", { id: 2, activity: activityAt(0.82) }), row("JSW-3", { id: 3, activity: activityAt(0.88) })]);
     renderApp("/active");
     const table = await screen.findByTestId("active-running-table");
     expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(
       ["Key", "Summary", "Jira status", "Stack", "Now", "Context", "Time", "Merge conflicts", "Latest run"]);
     const meters = within(table).getAllByRole("meter", { name: "Context" });
-    expect(meters.map((m) => m.textContent)).toEqual(["450K / 1M", "700K / 1M", "850K / 1M"]);
+    expect(meters.map((m) => m.textContent)).toEqual(["450K / 900K", "820K / 900K", "880K / 900K"]);
     expect(meters.map((m) => m.getAttribute("data-tone"))).toEqual(["neutral", "warning", "error"]);
-    expect(meters[0]).toHaveAttribute("title", "450,000 of 1,000,000 tokens (45%). Warns at 70%, high at 85%.");
+    expect(meters[0]).toHaveAttribute("title", "450,000 of the 900,000 tokens it may hold (50%). From 90% little room is left for another round, from 97% it is about to stop and report.");
     await expectNoAxeViolations(table);
   });
 
@@ -114,10 +114,41 @@ describe("a running row's context and time on Active (backlog 1096)", () => {
     await waitFor(() => expect(openStreams().at(-1)?.url).toContain("include=activity"));
     const stream = openEventStream();
     stream.send(appEvent({ type: "run.activity", subject_type: "Run", subject_id: 7, payload: { ...activityAt(0.9), tool: "Edit: the page" } }));
-    await waitFor(() => expect(screen.getByTestId("active-running-context-JSW-1-meter")).toHaveTextContent("900K / 1M"));
+    await waitFor(() => expect(screen.getByTestId("active-running-context-JSW-1-meter")).toHaveTextContent("900K / 900K"));
     expect(screen.getByTestId("active-running-context-JSW-1-meter")).toHaveAttribute("data-tone", "error");
-    expect(screen.getByTestId("active-running-context-JSW-2-meter")).toHaveTextContent("300K / 1M");
+    expect(screen.getByTestId("active-running-context-JSW-2-meter")).toHaveTextContent("300K / 900K");
     expect(screen.getByTestId("active-running-run-JSW-2")).not.toHaveTextContent("Edit: the page");
+  });
+
+  it("shows a run that went quiet as quiet though a beat came before the page was read, and the later of the two as its context", async () => {
+    installEventSource();
+    show([row("JSW-1", { id: 7 })]);
+    renderApp("/active");
+    await screen.findByTestId("active-running-context-JSW-1-meter");
+    const stream = openEventStream();
+    stream.send(appEvent({ type: "run.activity", subject_type: "Run", subject_id: 7, payload: { ...activityAt(0.5), at: ago(-1), tool: "Edit: the page" } }));
+    await waitFor(() => expect(screen.getByTestId("active-running-context-JSW-1-meter")).toHaveTextContent("500K / 900K"));
+    // Read again: the same last line, 14 minutes old by now; then a page that saw a line the beats didn't bring.
+    show([row("JSW-1", { id: 7, activity: { ...activityAt(0.5), at: ago(-1), tool: "Edit: the page" }, quiet_min: 14 })]);
+    stream.send(appEvent({ type: "run.over_time", subject_type: "Run", subject_id: 7, payload: {} }));
+    await waitFor(() => expect(screen.getByTestId("active-running-run-JSW-1")).toHaveTextContent("Edit: the page · quiet for 14 min"));
+    show([row("JSW-1", { id: 7, activity: { ...activityAt(0.6), at: ago(-20) } })]);
+    stream.send(appEvent({ type: "run.over_time", subject_type: "Run", subject_id: 7, payload: {} }));
+    await waitFor(() => expect(screen.getByTestId("active-running-context-JSW-1-meter")).toHaveTextContent("600K / 900K"));
+    expect(screen.getByTestId("active-running-run-JSW-1")).not.toHaveTextContent("quiet");
+  });
+
+  it("says a run past its minutes, one stopping at its context limit, and one that reached it, never as failed", async () => {
+    show([
+      row("JSW-1", { over_time: { limit_min: 120, worked_min: 131 } }),
+      row("JSW-2", { context_stop: { at: ago(1), context: 905_000, limit: 900_000 } }),
+      row("JSW-3", { status: "failed", outcome: "context_limit", context_stop: { at: ago(1), context: 905_000, limit: 900_000, by: "run" } }, { group: "rest", live: "", running: false }),
+    ]);
+    renderApp("/active");
+    expect(await screen.findByTestId("active-running-run-JSW-1")).toHaveTextContent("Bash: Run the suite · past 120 min");
+    expect(screen.getByTestId("active-running-run-JSW-2")).toHaveTextContent("at its context limit: stopping");
+    expect(screen.getByTestId("active-rest-run-JSW-3")).toHaveTextContent("Executor · Reached its context limit");
+    expect(screen.getByTestId("active-rest-run-JSW-3")).not.toHaveTextContent(/failed/i);
   });
 
   it("keeps the figures left to right in Hebrew", async () => {
@@ -125,7 +156,7 @@ describe("a running row's context and time on Active (backlog 1096)", () => {
     await i18n.changeLanguage("he");
     renderApp("/active");
     const meter = await screen.findByRole("meter", { name: "הקשר" });
-    expect(within(meter).getByText("450K / 1M")).toHaveAttribute("dir", "ltr");
+    expect(within(meter).getByText("450K / 900K")).toHaveAttribute("dir", "ltr");
     expect(screen.getByTestId("active-running-time-JSW-1-elapsed")).toHaveAttribute("dir", "ltr");
     expect(screen.getByRole("columnheader", { name: "זמן" })).toBeInTheDocument();
   });

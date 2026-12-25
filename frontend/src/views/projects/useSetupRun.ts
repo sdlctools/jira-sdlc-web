@@ -42,6 +42,7 @@ export const activityOf = (event: AppEvent): RunActivity | null => {
     ...(typeof p.model === "string" ? { model: p.model } : {}),
     ...(p.window === undefined ? {} : { window: typeof p.window === "number" ? p.window : null }),
     ...(p.share === undefined ? {} : { share: typeof p.share === "number" ? p.share : null }),
+    ...(p.limit === undefined ? {} : { limit: typeof p.limit === "number" ? p.limit : null }),
     cost_usd: typeof p.cost_usd === "number" ? p.cost_usd : null,
   };
 };
@@ -266,8 +267,9 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
 
   const start = (note: string, profile: number | null = null) => act(() => source.start(note, profile));
 
-  const revise = async (note: string) => {
-    if (run !== null) await act(() => (source.anyway ? reviseRun(slug, run.id, note, true) : reviseRun(slug, run.id, note)));
+  /** `anyway`: in a session with little room left too (`SetupRun.room`), which the server refuses otherwise. */
+  const revise = async (note: string, anyway = false) => {
+    if (run !== null) await act(() => (source.anyway || anyway ? reviseRun(slug, run.id, note, true) : reviseRun(slug, run.id, note)));
   };
 
   /**

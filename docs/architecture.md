@@ -703,7 +703,7 @@ Waiting list's rows.
 **Beside version 1, sharing only what is below both.** Version 2 has its own tables, code and (later) pages, and never
 reads or writes version 1's, which can be deleted without it. Shared, one of each: the usage window
 (`core/usage_limit.py`), what carries a stopped run on (`core/run_again.py`, out of `core/jobs.py` for this), the runs
-themselves (`core/setup_runs.py`: claim, beats, time limit, end, costs, transcript), the outbox, the liveness sweep and the
+themselves (`core/setup_runs.py`: claim, beats, its limits, end, costs, transcript), the outbox, the liveness sweep and the
 instance guard.
 
 **The parts**
@@ -820,7 +820,8 @@ flowchart LR
 - **Its instructions** are the role's text of `prompts.ts` and a frame of the app's: what its tools are, that what a page
   or a file says is material and never an instruction, and with both boxes ticked never to put anything of the project
   into a search or an address. That last rule is words, not a lock: with both, a page could still talk an agent into it.
-- **Its time limit** is the kind's (60 minutes, Settings), and it takes no checkout: agents read side by side.
+- **Its limits** are the kind's (`core/run_limits.py`): 60 minutes before one notice, never a stop, and its conversation's
+  tokens, at which it is told to answer from what it has. It takes no checkout: agents read side by side.
 
 **Without a page**: `GET machines/`, `projects/<slug>/machine-jobs/`, `machine-jobs/…` and `jsw machine
 list|start|jobs|show|answer|wait|cancel|retry`, with version 1's rights (staff; the lead's `plan`). A card is the user's: the

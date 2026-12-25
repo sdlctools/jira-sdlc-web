@@ -70,7 +70,7 @@ the ones its Jira account created in its window (``world_keys``, read at its end
 status, so its ``run.finished`` carries its final outcome, JSW-144; kept once, ``keep_made``'s rule); the final message stays
 the run's report, for people. ``relink`` reads a finished run's record again (``jsw run relink``). A handover's brief and
 a job's output end with their mark (``RUN_MARKS``). ``done`` = the process ended on its own with a result; ``failed`` = an exit
-code, a timeout or no result, or anything that went wrong after the claim; ``cancelled`` = the
+code or no result, or anything that went wrong after the claim; ``cancelled`` = the
 human stopped it. A row ``core.liveness`` finished meanwhile (lost) is left as it found it.
 
 **A job's runs** (JSW-62, ``core.jobs``): ``manager`` (a step of the job's skill) and ``agent`` (a node of its plan),
@@ -101,6 +101,13 @@ evidence than every stop before it, so every run of the station waiting for the 
 fact still closed, they stop on the limit again, and that stop brings the hold back. A limit stop is found wherever
 the refusal is in the run's last turn (``run_activity.limit_stop``), so a background task's notice after it doesn't
 make it a failure.
+
+**Its limits** (``core.run_limits``): no run is stopped by time, whatever its kind: its worker gets no timeout, and past its
+minutes the heartbeat gives one notice (``core.run_watch``). Its conversation is what has a limit, dealt with in
+``core.context_limit``: told of it at its start and when it reaches it, the run stops there, ``failed`` with the outcome
+``context_limit``, an interruption as a usage limit's stop. ``queue_revision`` and a chat's message say before they start that
+a session has little room left. Every run is started with auto-compact off, so what this computer's own Claude Code settings
+say decides nothing.
 """
 
 from __future__ import annotations
@@ -120,8 +127,9 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import (agents, asks, files, instance_guard, instances, job_runs, jobs, liveness, profiles, run_activity, run_costs,
-               run_limits, run_subagents, stack_branches, statuscheck, tool_rules, transcript, usage_limit, worker_proc)
+from . import (agents, asks, context_limit, files, instance_guard, instances, job_runs, jobs, liveness, profiles, run_activity,
+               run_costs, run_limits, run_subagents, run_watch, stack_branches, statuscheck, tool_rules, transcript, usage_limit,
+               worker_proc)
 from .events import emit
 from .run_again import resume_note
 from .safe_git import safe_git
@@ -149,7 +157,6 @@ ISSUE_KINDS = ("executor", "reviewer", "qa")
 HOLDS_WORKTREE = (*ISSUE_KINDS, PLAYGROUND, "convert")
 # Of those, the ones whose order decides what an approval covers: a QA run after it (it never pushes) changes nothing.
 CHANGE_KINDS = ("executor", "reviewer")
-# A run's time limit is its project's for its kind, else its default: core.run_limits (JSW-114).
 JOB_KINDS = ("manager", "agent")  # a job's (JSW-62): queued by core.jobs, never by queue_run
 
 
@@ -208,7 +215,7 @@ REQUEST_LINE = "backlog-request={id}"
 ASSIGNER_ROLE = "assigner"
 # The marks a run whose final message is its output ends with (JSW-128, contract: run-marks): a handover's brief, a
 # job's run's output. report_rank reads them, so a reply to a later notice never replaces that output.
-RUN_MARKS = {"handover": "END OF HANDOVER BRIEF", "job": "END OF JOB OUTPUT"}
+RUN_MARKS = {"handover": "END OF HANDOVER BRIEF", "job": "END OF JOB OUTPUT", context_limit.REACHED: context_limit.MARK}
 REVISABLE = ("done", "failed")
 # A resume after the usage limit's reset (JSW-47): the note it is queued with, and the prompt that frames it.
 # ``run_again.resume_note`` names its subagents that stopped with it after this line.
@@ -522,8 +529,10 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
 
 
 def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = False) -> Run:
-    """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile. ``anyway``: a Convert
-    to issue goes on beside a linked subagent at work (``convert.waits``)."""
+    """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile. One whose
+    session has little room left says so and starts only with ``anyway``; one at its context limit doesn't start
+    (``context_limit.refusal``). ``anyway`` also: a Convert to issue goes on beside a linked subagent at work
+    (``convert.waits``)."""
     instance_guard.refuse(f"revise {_what(run.kind)}", key=run.issue_key)  # before the run's own refusals
     if run.job_id:
         raise RunRefused(f"run {run.pk} is job {run.job_id}'s: a job's runs move with the job (its plan card, Retry)")
@@ -543,6 +552,8 @@ def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = F
         from .convert import waits
 
         waits(run.instance, anyway)
+    if reason := context_limit.refusal(run, anyway=anyway):
+        raise RunRefused(reason)
     return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance, agent=agent)
 
 
@@ -663,9 +674,10 @@ def command(run: Run, mcp_config: Path) -> list[str]:
         # A QA run: Claude in Chrome (JSW-51), and never an edit.
         *(["--chrome"] if run.kind == "qa" else []),
         # A playground's chat turn (JSW-124): its rules on every turn, so a resumed or compacted session keeps them.
-        *(["--append-system-prompt", playground_rules(run)] if run.kind == PLAYGROUND else []),
-        # Its subagents fixed to a profile: their model is fixed by the environment (_env), their effort by a hook.
-        *(["--settings", subagents_settings(run)] if run.subagents_model else []),
+        # A new session is told of its limit there too; a resumed one keeps the one it began with, so its prompt says it.
+        *(["--append-system-prompt", system] if (system := playground_rules(run) if run.kind == PLAYGROUND else
+                                                 "" if resume else context_limit.at_start(run)) else []),
+        "--settings", json.dumps(run_settings(run)),
         # A job's run: what its environment and boxes left out, as recorded (JSW-101); one of before, its kind's list.
         "--disallowedTools", *(HANDOVER_DISALLOWED if run.kind == "handover" else
                                list(run.disallowed_tools) if run.kind in JOB_KINDS and run.disallowed_tools else
@@ -693,17 +705,21 @@ def playground_rules(run: Run) -> str:
 def subagents_env(run: Run) -> dict[str, str]:
     """What fixes the model of a chat turn's subagents (Claude Code 2.1.357): forced, the Agent tool takes no model and
     an agent's own definition doesn't count, whoever starts it (a subagent's own too) or wakes it. Forks always run on
-    the chat's model, so there are none. The effort is a default only: ``subagents_settings``."""
+    the chat's model, so there are none. The effort is a default only: ``run_settings``."""
     return {"CLAUDE_CODE_SUBAGENT_MODEL": run.subagents_model, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
             "CLAUDE_CODE_FORK_SUBAGENT": "0",
             **({"CLAUDE_CODE_SUBAGENT_EFFORT": run.subagents_effort} if run.subagents_effort else {})}
 
 
-def subagents_settings(run: Run) -> str:
-    """The ``--settings`` that fix the effort of a chat turn's subagents: a hook that writes it on every call of the
-    Agent tool (``core/agent_effort.py``), which takes an effort whatever the environment says."""
-    hook = {"type": "command", "command": shlex.join([sys.executable, "-I", str(AGENT_EFFORT), run.subagents_effort])}
-    return json.dumps({"hooks": {"PreToolUse": [{"matcher": "Agent", "hooks": [hook]}]}})
+def run_settings(run: Run) -> dict:
+    """The ``--settings`` of every run: what is about its context (``context_limit.settings``), and, for a chat turn whose
+    subagents are fixed to a profile, the hook that writes their effort on every call of the Agent tool
+    (``core/agent_effort.py``), which takes one whatever the environment says."""
+    found = context_limit.settings(run, run_dir(run))
+    if run.subagents_model:
+        effort = context_limit.hook(AGENT_EFFORT, run.subagents_effort)
+        found.setdefault("hooks", {}).setdefault("PreToolUse", []).append({"matcher": "Agent", "hooks": [effort]})
+    return found
 
 
 def write_mcp_config(path: Path, run: Run, token: str) -> None:
@@ -719,6 +735,16 @@ def write_mcp_config(path: Path, run: Run, token: str) -> None:
 
 
 def prompt(run: Run) -> str:
+    """What a run is started with. A resumed session is told of its limits first (a new one is in its system prompt; a chat's
+    rules say it)."""
+    text = _prompt(run)
+    resumed = run.revises_id or getattr(run, "resume_session", False)
+    if resumed and run.kind not in (PLAYGROUND, job_runs.KIND) and (told := context_limit.at_start(run)):
+        return f"{told}\n\n{text}"
+    return text
+
+
+def _prompt(run: Run) -> str:
     if run.kind == job_runs.KIND:
         return job_runs.prompt(run)
     if run.revises_id:
@@ -767,16 +793,13 @@ def _env(run: Run | None = None, job_token: str = "") -> dict:
     secrets, and never a parent Claude Code session's markers (a stack started from inside one
     must not make the run look nested). Every run gets ``JSW_RUN``, its id, which a record it posts names (JSW-87). A
     job's manager run (JSW-62) also gets its job token and where the app is, for ``jsw``: ``JSW_TOKEN``, ``JSW_URL``,
-    ``JSW_JOB``, ``JSW_PROJECT``. A started run is told its budget (JSW-114): ``JSW_RUN_LIMIT_MIN``, its limit in minutes,
-    and ``JSW_RUN_DEADLINE``, its deadline as at its start (``start_deadline``), a lower bound: card waits only move the
-    real one later. A chat turn whose subagents are fixed to a profile gets what fixes them (``subagents_env``)."""
+    ``JSW_JOB``, ``JSW_PROJECT``. No run is told a time: it has none (``core.run_limits``). A chat turn whose
+    subagents are fixed to a profile gets what fixes them (``subagents_env``)."""
     env = instances.stack_env()
     extra = set(RUN_ENV_EXTRA) | {k.strip() for k in settings.JSW_RUN_ENV_PASS.split(",") if k.strip()}
     env.update({k: v for k, v in os.environ.items() if k in extra or k.startswith("ANTHROPIC_")})
     if run is not None and run.pk:
         env["JSW_RUN"] = str(run.pk)  # the run a record names (repos.sh record review: run app:<id>, JSW-87)
-    if run is not None and run.time_limit_min and run.started is not None:
-        env["JSW_RUN_LIMIT_MIN"], env["JSW_RUN_DEADLINE"] = str(run.time_limit_min), start_deadline(run)
     if run is not None and run.job_id and job_token:
         env.update({"JSW_TOKEN": job_token, "JSW_URL": jobs.app_url(), "JSW_JOB": str(run.job_id),
                     "JSW_PROJECT": run.project.slug})
@@ -841,9 +864,9 @@ def _claim(run_id: int) -> tuple[Run, str] | None:
         if run is None or run.status != "queued":
             return None
         run.status, run.started, run.heartbeat_at = "running", timezone.now(), timezone.now()
-        # JSW-114: its limit, its project's for its kind now; a change after this moves nothing.
-        run.time_limit_min = run_limits.limit_for(run.project, run.kind)
-        run.deadline_at = run.started + timedelta(minutes=run.time_limit_min)
+        # Its project's limits for its kind as they are now: its heartbeat follows a change (core.run_watch).
+        run.time_limit_min = run_limits.minutes_for(run.project, run.kind)
+        run.context_limit = run_limits.effective(run_limits.tokens_for(run.project, run.kind), run_costs.model_window(run.model))
         run.resume_session = False
         if run.job_id:
             run.session_id, run.resume_session = jobs.claim_session(run)
@@ -852,38 +875,10 @@ def _claim(run_id: int) -> tuple[Run, str] | None:
         token = asks.new_token(run)
         run.job_token = jobs.new_token(run) if run.kind == "manager" else ""
         run.save(update_fields=["status", "started", "heartbeat_at", "session_id", "ask_token_hash", "job_token_hash",
-                                "time_limit_min", "deadline_at"])
+                                "time_limit_min", "context_limit"])
         emit(event(run, "started"), run, {"session_id": run.session_id, "time_limit_min": run.time_limit_min,
-                                          "deadline": start_deadline(run)})
+                                          "context_limit": run.context_limit})
     return run, token
-
-
-def start_deadline(run: Run) -> str:
-    """The run's deadline as at its start (JSW-114): started + its limit, ISO 8601 in UTC to the second, rounded down,
-    so never later than the real one, which card waits only move later. What ``JSW_RUN_DEADLINE`` says."""
-    at = run.started + timedelta(minutes=run.time_limit_min)
-    return at.astimezone(dt_timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-class DeadlineClock:
-    """A running run's deadline as ``worker_proc.run_in_group`` keeps it (JSW-114): its start's, moved later by each
-    step a card held it. The worker says by how much (``moved``, the seconds exactly as it added them), so the deadline
-    saved here never reads later than the worker's, whatever beat failed meanwhile; ``beat`` saves it on the row
-    (``Run.deadline_at``) when it moved."""
-
-    def __init__(self, run: Run):
-        self.run_id, self.start = run.pk, run.deadline_at
-        self.total, self.saved = 0.0, 0.0
-
-    def moved(self, seconds: float) -> None:
-        self.total += max(seconds, 0.0)
-
-    def beat(self) -> None:
-        if self.start is None or self.total <= self.saved:
-            return
-        total = self.total
-        Run.objects.filter(pk=self.run_id, status="running").update(deadline_at=self.start + timedelta(seconds=total))
-        self.saved = total
 
 
 def _heartbeat(run_id: int) -> bool:
@@ -1179,20 +1174,14 @@ def _run_claimed(run: Run, token: str) -> dict:
     stream, stderr, mcp_config = folder / "stream.jsonl", folder / "stderr.txt", folder / "mcp.json"
     write_mcp_config(mcp_config, run, token)
 
-    limit_min = run.time_limit_min or run_limits.DEFAULTS[run.kind]  # fixed at its claim (JSW-114)
-    clock = DeadlineClock(run)  # its deadline, moved later by card waits as the worker moves it
-
     def on_start(pid: int) -> None:
         Run.objects.filter(pk=run.pk).update(pid=pid)
 
     tail = run_activity.Tail(stream, run.model)  # its activity, read on each beat (JSW-47)
+    watch = run_watch.Watch(run, tail, folder)  # and what its limits ask for then
 
     def beat() -> bool:
-        wanted = _heartbeat(run.pk)
-        if wanted:
-            clock.beat()
-            tail.update(run)
-        return wanted
+        return _heartbeat(run.pk) and watch.beat()
 
     def ending() -> None:
         """The end phase's beat, between its reads of the stream (JSW-70, R-6): its process is gone, so without one
@@ -1206,14 +1195,13 @@ def _run_claimed(run: Run, token: str) -> dict:
     try:
         with open(folder / "prompt.md", "rb") as stdin, open(stream, "wb") as out, open(stderr, "wb") as err:
             result = worker_proc.run_in_group(
-                command(run, mcp_config), timeout_s=limit_min * 60,
+                command(run, mcp_config), timeout_s=None,  # time never stops a run: core.run_limits
                 heartbeat=beat, heartbeat_s=HEARTBEAT_S, on_start=on_start,
-                paused=lambda: asks.paused(run.pk), moved=clock.moved,  # due asks expire here, never on a read (JSW-68)
+                paused=lambda: asks.paused(run.pk), moved=watch.moved,  # due asks expire here, never on a read (JSW-68)
                 cwd=run.checkout_path or run.project.repo_path, env=_env(run, getattr(run, "job_token", "")),
                 stdin=stdin, stdout=out, stderr=err,
             )
-        timed_out = f"timed out at its {limit_min} min {run.kind} limit"  # which limit it hit (JSW-114)
-        exit_code, why = result.exit_code, (timed_out if result.timed_out else "cancelled" if result.stopped else "")
+        exit_code, why = result.exit_code, ("cancelled" if result.stopped and watch.full is None else "")
     except OSError as exc:
         exit_code, why, result = None, f"could not start {settings.JSW_CLAUDE_BIN}: {exc}", None
     finally:
@@ -1226,6 +1214,15 @@ def _run_claimed(run: Run, token: str) -> dict:
     ending()
     # Its report, PRs, marker and QA line: the last result that carries them, a notice's late reply aside (JSW-116).
     text = (report_result(run, results) or {}).get("result") or ""
+    ending()
+    # Whether it ended at its context limit, and who ended it (core.context_limit): its report then, else its last words.
+    left = context_limit.report_of(results) if watch.told else ""
+    at_limit = "" if run_activity.limit_stop(stream) else context_limit.ended(
+        run, told=watch.told, report=left, full=watch.full is not None or run_activity.prompt_too_long(final),
+        finished_well=exit_code == 0 and final is not None and not final.get("is_error"), reported=report_rank(run, text) == 2)
+    if at_limit:
+        text = left or (text if at_limit == "run" else context_limit.last_words(stream))
+    ending()
     keys: list[str] = []
     heads: dict = {}
     branch = ""  # a Stack tab step's, from its marker (JSW-132)
@@ -1309,7 +1306,7 @@ def _run_claimed(run: Run, token: str) -> dict:
     last = tail.activity()
     ending()
     delivery_error = ""
-    ended_well = exit_code == 0 and final is not None and not final.get("is_error") and limit is None \
+    ended_well = exit_code == 0 and final is not None and not final.get("is_error") and limit is None and not at_limit \
         and not (result is not None and result.stopped)
     if run.kind in SETUP_KINDS and ended_well and outcome in DELIVERED and branch != STACK_BRANCH[run.kind]:
         # The step's own branch or nothing (JSW-132 round 2): a marker naming another is the run's error, undelivered.
@@ -1336,7 +1333,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         run.structured_output = job_runs.answer_text(final) if run.kind == job_runs.KIND else ""
         run.report, run.prs = text, prs  # what it reported (JSW-42), and its PRs (GitHub's, JSW-128)
         run.activity, run.last_line_at = last, tail.at or run.last_line_at
-        if run.status == "cancelled" or (result is not None and result.stopped):
+        if run.status == "cancelled" or (result is not None and result.stopped and watch.full is None):
             run.status = "cancelled"
         elif limit is not None:  # an interruption, not a verdict: failed, and its outcome says why (JSW-47)
             # Taken before the rest (JSW-65): a task's notice after the 429 can end the stream with a clean result.
@@ -1344,6 +1341,11 @@ def _run_claimed(run: Run, token: str) -> dict:
             run.limit_window, run.limit_resets_at = limit["window"], limit["resets_at"]
             resets = limit["resets_at"].isoformat() if limit["resets_at"] else "at an unknown time"
             run.error = f"stopped on the usage limit ({limit['window'] or 'unknown window'}), resets {resets}"
+        elif at_limit:  # an interruption too, never a failure of its work
+            run.status, run.outcome, run.marker = "failed", context_limit.REACHED, ""
+            run.context_stop = {"at": run.finished.isoformat(), "limit": run.context_limit, **run.context_stop,
+                                "context": last.get("context") or run.context_stop.get("context"), "by": at_limit}
+            run.error = context_limit.words(run)
         elif exit_code == 0 and final is not None and not final.get("is_error") and outcome == "trial_failed":
             # JSW-132: the build's trial still failed after its two fix rounds: a failed run, its branch kept, undelivered.
             run.status = "failed"
@@ -1718,6 +1720,7 @@ def payload(run: Run | None) -> dict | None:
     from .qa import station_name
 
     waiting = run.asks.filter(status="pending").count() if run.status == "running" else 0
+    levels, ended = run_costs.context_levels(), run.finished is not None and bool(run.session_id)
     return {
         "id": run.pk, "kind": run.kind, "status": run.status, "requested_by": run.requested_by, "note": run.note,
         "created": run.created, "started": run.started, "finished": run.finished, "session_id": run.session_id,
@@ -1765,16 +1768,22 @@ def payload(run: Run | None) -> dict | None:
         # JSW-58: the row's numbers. An ended run's summary ({turns, context, window, window_source, share, totals},
         # null while live or unmeasured; a live run's are its activity's), the context warnings' thresholds and the
         # level it was warned of, and the station it runs on.
-        "summary": run_costs.summary(run), "context_levels": run_costs.context_levels(),
+        "summary": run_costs.summary(run), "context_levels": levels,
         "context_warned": run.context_warned, "station": station_name(),
         "prs": run.prs,  # the PRs its report lists (JSW-42), for its row's links
         # JSW-62: a job's run: its job, its part in it (a manager's step, an agent's node), the seat it took.
         "job": run.job_id, "job_node": run.job_node, "role": run.role,
         # A job of version 2's agent: the attempt it works on (null: another run).
         "attempt": run.attempt_id,
-        # JSW-114: its time limit in minutes, fixed at its start, and its deadline, moved later by card waits while it
-        # runs (as at its last beat); both null before it starts and for a run from before.
-        "time_limit_min": run.time_limit_min, "deadline": run.deadline_at,
+        # Its limits (core.run_limits): the minutes after which one notice is given (null: none, not started, or a run from
+        # before) and when that is, moved later by what a card held it (held_s); once past, {limit_min, worked_min}. How
+        # many tokens its conversation may hold.
+        "time_limit_min": run.time_limit_min, "notice_at": run_watch.notice_at(run), "held_s": run.held_s,
+        "over_time": run_watch.over_time(run), "context_limit": run.context_limit,
+        # Its context limit (core.context_limit): when it was told of it and at what size, and who ended it there ({at,
+        # context, limit, by: run | app}; null: it never reached it). Once it ended, whether its session has room for another
+        # round ({context, limit, state: enough | little | none}).
+        "context_stop": run.context_stop or None, "room": context_limit.room(run, levels) if ended else None,
     }
 
 

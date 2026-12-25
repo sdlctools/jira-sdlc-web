@@ -41,7 +41,7 @@ describe("a run's numbers on its row (JSW-58)", () => {
     expect(screen.getByTestId("n-turns")).toHaveTextContent("Turns 42");
     const meter = within(group).getByRole("meter", { name: "Context" });
     expect(meter).toHaveTextContent("Context275K / 1M");
-    expect(meter).toHaveAttribute("title", "275,000 of 1,000,000 tokens (28%). Warns at 70%, high at 85%.");
+    expect(meter).toHaveAttribute("title", "275,000 of the 1,000,000 tokens its model can hold (28%).");
     expect(meter).toHaveAttribute("data-tone", "neutral");
     expect(screen.getByTestId("n-cost")).toHaveTextContent("Cost so far $3.10");
     expect(screen.getByTestId("n-last")).toHaveTextContent(/^Last Read · 20s ago$/);
@@ -86,25 +86,28 @@ describe("a run's numbers on its row (JSW-58)", () => {
     await expectNoAxeViolations(screen.getByTestId("n").parentElement!);
   });
 
-  it("shows a live run's limit and the time left to its deadline, paused while a card waits (JSW-114)", () => {
-    const live = run({ time_limit_min: 120, deadline: "2026-11-30T12:00:00Z" });
+  it("says a live run is past its minutes, never before, nor once it ended; a card holds its time still", () => {
+    const live = run({ time_limit_min: 120, notice_at: "2026-11-30T10:09:00Z" });
     const { rerender } = wrap(<RunNumbers run={fromSetupRun(live)} testId="n" />);
-    expect(screen.getByTestId("n-limit")).toHaveTextContent("Limit 120 min · 100 min left");
-    expect(screen.getByTestId("n-limit")).toHaveAttribute("title", expect.stringMatching(/^Its deadline: Nov 30, 2026.*a card moves it later\.$/));
-    expect(screen.getByTestId("n-limit")).not.toHaveClass("MuiChip-colorWarning");
-    rerender(<AppThemeWithLang><RunNumbers run={fromSetupRun({ ...live, deadline: "2026-11-30T10:25:00Z" })} testId="n" /></AppThemeWithLang>);
-    expect(screen.getByTestId("n-limit")).toHaveTextContent("Limit 120 min · 5 min left");
-    expect(screen.getByTestId("n-limit")).toHaveClass("MuiChip-colorWarning");  // near its end
-    rerender(<AppThemeWithLang><RunNumbers run={fromSetupRun({ ...live, waiting: 1 })} testId="n" /></AppThemeWithLang>);
-    expect(screen.getByTestId("n-limit")).toHaveTextContent("Limit 120 min · paused while it waits on you");
+    const show = (over: Partial<SetupRun>) => rerender(<AppThemeWithLang><RunNumbers run={fromSetupRun({ ...live, ...over })} testId="n" /></AppThemeWithLang>);
+    expect(screen.getByTestId("n-over-time")).toHaveTextContent("past 120 min");
+    expect(screen.getByTestId("n-over-time")).toHaveAttribute("title", expect.stringContaining("It has worked for 131 minutes, longer than the 120 set for its kind"));
+    show({ notice_at: "2026-11-30T10:21:00Z" });
+    expect(screen.queryByTestId("n-over-time")).toBeNull();
+    show({ waiting: 1 });
+    expect(screen.queryByTestId("n-over-time")).toBeNull();  // the server hadn't said it: a card holds it
+    show({ waiting: 1, over_time: { limit_min: 120, worked_min: 125 } });
+    expect(screen.getByTestId("n-over-time")).toBeInTheDocument();
+    show({ time_limit_min: null, notice_at: null });
+    expect(screen.queryByTestId("n-over-time")).toBeNull();
+    show({ status: "failed", outcome: "context_limit", finished: "2026-11-30T12:00:00Z" });
+    expect(screen.queryByTestId("n-over-time")).toBeNull();
+    expect(screen.queryByTestId("n-outcome")).toBeNull();  // its badge says it
   });
 
-  it("shows an ended run's limit, and none for a run from before or another station's copy (JSW-114)", () => {
-    const ended = { status: "failed" as const, finished: "2026-11-30T12:00:00Z", error: "timed out at its 120 min executor limit" };
-    const { rerender } = wrap(<RunNumbers run={fromSetupRun(run({ ...ended, time_limit_min: 120, deadline: "2026-11-30T12:00:00Z" }))} testId="n" />);
-    expect(screen.getByTestId("n-limit")).toHaveTextContent("Limit 120 min");
-    rerender(<AppThemeWithLang><RunNumbers run={fromSetupRun(run(ended))} testId="n" /></AppThemeWithLang>);
-    expect(screen.queryByTestId("n-limit")).toBeNull();  // a run from before: no limit recorded, none shown
+  it("keeps its hidden words in the row: the page gets no scrollbars from them", () => {
+    wrap(<RunNumbers run={fromSetupRun(run({ activity: {} }))} testId="n" />);
+    expect(getComputedStyle(within(screen.getByTestId("n-context")).getByTitle("not measured")).position).toBe("relative");
   });
 
   it("shows what wasn't measured as a dash titled not measured, never 0", () => {

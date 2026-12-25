@@ -12,7 +12,8 @@ import { liveContext } from "./runNumbers";
 export function Unmeasured() {
   const { t } = useTranslation();
   return (
-    <Box component="span" title={t("runNumbers.notMeasured")}>
+    // The hidden words are laid out in here: without a positioned box they would be the page's, and give it scrollbars.
+    <Box component="span" title={t("runNumbers.notMeasured")} sx={{ position: "relative" }}>
       <span aria-hidden="true">—</span>
       <Box component="span" sx={visuallyHidden}>{t("runNumbers.notMeasured")}</Box>
     </Box>
@@ -20,9 +21,10 @@ export function Unmeasured() {
 }
 
 /**
- * **A live run's context**, the one way it is shown (the run's block, Active's column): "637K / 1M" and a bar, amber from
- * the warning, red from the high mark, the exact numbers and the share in its tooltip; "window unknown" without a window,
- * the unmeasured dash without a request. `caption`: its name before it, where no column's header says it.
+ * **A live run's context**, the one way it is shown (the run's block, Active's column): "637K / 900K" and a bar,
+ * out of how many tokens its conversation may hold before it stops (its limit; its model's window for a run without one):
+ * amber from the warning (little room is left for another round), red from the high mark (it is about to stop), the exact
+ * numbers and the share in its tooltip; the unmeasured dash without a request. `caption`: its name before it, where no column's header says it.
  */
 export function RunContext({ activity, levels, caption, testId }: { activity: RunActivity | null; levels: ContextLevels; caption?: string; testId: string }) {
   const { t, i18n } = useTranslation();
@@ -33,16 +35,16 @@ export function RunContext({ activity, levels, caption, testId }: { activity: Ru
   return (
     <MeterChip
       value={context.context}
-      max={context.window}
+      max={context.max}
       label={t("runNumbers.context")}
       caption={caption}
-      text={context.window === null
+      text={context.max === null
         ? `${tokens(context.context)} · ${t("runNumbers.windowUnknown")}`
-        : t("runNumbers.contextOf", { context: tokens(context.context), window: tokens(context.window) })}
-      description={context.window === null
+        : t("runNumbers.contextOf", { context: tokens(context.context), max: tokens(context.max) })}
+      description={context.max === null
         ? t("runNumbers.windowUnknownHelp", { context: grouped(context.context) })
-        : t("runNumbers.contextExact", {
-          context: grouped(context.context), window: grouped(context.window), share: Math.round((context.share ?? 0) * 100),
+        : t(context.limit === null ? "runNumbers.contextOfWindow" : "runNumbers.contextExact", {
+          context: grouped(context.context), max: grouped(context.max), share: Math.round((context.share ?? 0) * 100),
           warn: levels.warn, high: levels.high,
         })}
       warnAt={levels.warn / 100}

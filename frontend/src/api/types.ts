@@ -3,7 +3,7 @@
  * read them. Unmeasured is not zero: a metric the profiler couldn't read is `null`.
  */
 
-import type { QaOutcome, RunActivity, RunKind, RunSummary, SetupRun } from "./setup";
+import type { QaOutcome, RunActivity, RunKind, RunSummary, SessionRoom, SetupRun } from "./setup";
 import type { RequestStatus } from "./backlog";
 import type { TeamChange, TeamRef } from "./teams";
 import type { IssueKind } from "../lib/workspace/issuePath";
@@ -589,7 +589,7 @@ export type ActiveIssue = {
   latest_run:
     | ({ kind: RunKind; status: SetupRun["status"]; created: string; id?: number; outcome?: SetupRun["outcome"] } & Pick<
         SetupRun,
-        "activity" | "last_line_at" | "quiet_min" | "limit" | "not_before" | "context_levels"
+        "activity" | "last_line_at" | "quiet_min" | "limit" | "not_before" | "context_levels" | "over_time" | "context_limit" | "context_stop"
       > & { started?: string | null; /** A station's run (JSW-46): its cost and end. */ cost_usd?: number | null; finished?: string | null })
     | null;
   group: "waiting" | "running" | "rest" | "quiet";
@@ -911,6 +911,8 @@ export type ChatSummary = ChatModel & {
   cost_usd: number | null;
   context: number | null;
   window: number | null;
+  /** How many tokens its conversation may hold before it is told to stop. */
+  limit?: number | null;
   /** Its turn under way. */
   live: number | null;
   /** How it stands: at work, asking the person something, stopped on the usage limit (its resume waiting for the reset
@@ -919,7 +921,7 @@ export type ChatSummary = ChatModel & {
 };
 
 /** The session a playground chat's next message resumes (backlog 688). */
-export type ChatResume = { session_id: string; turn: number; turns: number; context: number | null; window: number | null };
+export type ChatResume = { session_id: string; turn: number; turns: number; context: number | null; window: number | null; limit?: number | null; state?: SessionRoom["state"] };
 
 /** A playground's chat (JSW-124, `GET playgrounds/<id>/chat/?chat=…`): one chat's turns, oldest first, with their `count`
  * and the session they share; and of the playground, every chat's line, what a new one runs on, the turn under way in
@@ -1014,6 +1016,8 @@ export type SubagentCaller = {
   /** The caller's own conversation, never its subagents' added up. */
   context: number | null;
   window: number | null;
+  /** A chat's: how many tokens it may hold before it is told to stop. */
+  limit?: number | null;
   /** Its subagents', added up where known; `tokens_unknown`: of how many they aren't. */
   tokens: SubagentTokens | null;
   tokens_unknown: number;

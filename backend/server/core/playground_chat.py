@@ -8,6 +8,9 @@ claude does; a turn that never got as far as claude's first message (it failed t
 was stopped first) made no session, and its id is never resumed (``resumable_turn``): the next message resumes the
 turn before it, or starts a new session when none made one.
 
+**A chat's context limit** (``core.context_limit``): a message to a chat with little room left is refused with that, and
+goes with ``anyway``; to one at its limit none goes: it goes on in a new chat, or once the limit is raised.
+
 **A playground has chats** (backlog 930): a chat is a chain of turns through ``revises``, and its id is its first turn's
 (never the session's: a queued first turn has none yet, and one that failed before claude answered never made one). A
 message goes to the chat it names (``chat``), however old, and resumes that chat's session; sent **fresh** (backlog 688)
@@ -24,7 +27,7 @@ another profile, from which turn on it is that one's, the session kept.
 for one of them), or a worker profile the person fixed, which a message brings as it does ``profile`` and every later
 turn keeps. Fixed, every subagent of the turn runs on that profile's model and effort, their own subagents and an older
 one woken again too, and the chat can choose neither, nor start a fork, which would run on its own model
-(``setup_runs.subagents_env``, ``subagents_settings``). Its rules say which; but a resumed session keeps the system
+(``setup_runs.subagents_env``, ``run_settings``). Its rules say which; but a resumed session keeps the system
 prompt it started with until it is compacted (Claude Code's ``--system-prompt-snapshot``), so a turn on another setting
 than the one before it, or than its session's first, is told in its prompt too (``subagents_note``). The same goes for
 every other rule (``rules_note``: the instance's URLs after another start, a rule this app changed): each turn keeps what
@@ -70,7 +73,7 @@ from datetime import timezone as dt_timezone
 from django.urls import reverse
 from django.utils import timezone
 
-from . import files, instance_guard, profiles, run_subagents
+from . import context_limit, files, instance_guard, profiles, run_limits, run_subagents
 from .models import Instance, Run, RunAsk, StoredFile
 
 MESSAGE_MAX = 16000  # setup_runs.NOTE_MAX: a turn's message is its run's note
@@ -329,7 +332,7 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
     playground's. Where there is none to resume, it starts a new one. ``profile``: the ``WorkerProfile`` it runs on from
     here (None: the chat's own, or the default); ``subagents``: what its subagents do, a ``WorkerProfile`` or
     ``profiles.SAME`` as the chat (None: the chat's own). ``anyway``: beside a linked subagent at work too
-    (``playground_agents``). :class:`ChatRefused` with the reason, nothing queued."""
+    (``playground_agents``), and in a chat with little room left. :class:`ChatRefused` with the reason, nothing queued."""
     from . import playground_agents
     from .setup_runs import RunRefused, queue_run
 
@@ -349,7 +352,7 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
     if len(images) > IMAGES_MAX:
         raise ChatRefused(f"a message takes at most {IMAGES_MAX} images")
     if not isinstance(anyway, bool):
-        raise ChatRefused("anyway is true (beside a subagent at work) or false (wait for it)")
+        raise ChatRefused("anyway is true (beside a subagent at work, or with little room left) or false")
     if reason := refusal(instance) or ("" if anyway else playground_agents.refusal(instance)):
         raise ChatRefused(reason)
     latest = None  # of the chat it goes on with, whether claude answered in it or not: what it runs on is its own
@@ -365,6 +368,8 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
         previous, latest = _resumable(rows), rows[-1]
         if previous is None and profile is None and not rows[-1].team and rows[-1].profile and not rows[-1].profile.retired:
             profile = rows[-1].profile  # nothing to resume: a new chat, still on the profile picked for this one
+    if previous is not None and (reason := context_limit.refusal(previous, anyway=anyway, fresh="start a new chat")):
+        raise ChatRefused(reason)
     try:
         return queue_run(instance.project, "playground", by=by, note=message, instance=instance, revises=previous,
                          profile=profile, runs_on=latest if previous is not None else None,
@@ -380,8 +385,10 @@ def rules(run: Run, subagents: str = "") -> str:
     found = (instance.urls or {}) if instance is not None else {}
     urls = ", ".join(f"{label} {url}" for label, url in found.items()) or "none read yet (it may be stopped)"
     branch = instance.branch if instance is not None else "its playground branch"
-    return RULES.format(project=run.project.name, worktree=run.checkout_path, branch=branch, urls=urls,
+    said = RULES.format(project=run.project.name, worktree=run.checkout_path, branch=branch, urls=urls,
                         subagents=subagents or subagents_rule(run))
+    limits = context_limit.at_start(run)  # a line of its own: told again when they changed (rules_note)
+    return f"{said}\n- {limits}" if limits else said
 
 
 def prompt(run: Run) -> str:
@@ -418,7 +425,7 @@ def picture(instance_id: int, file_id: int) -> StoredFile | None:
 def resume_of(turn: Run | None) -> dict | None:
     """What the next message would resume (``turn``, ``resumable_turn``'s), for ``jsw playground chat``: its session id,
     how many turns ran in it, and its last turn's context and the model's window as its stream last showed them
-    (``Run.activity``, JSW-47/58; null = unmeasured). None when the next message starts a new session."""
+    (``Run.activity``, JSW-47/58; null = unmeasured), and its ``limit`` and ``state`` (``core.context_limit.room``). None when the next message starts a new session."""
     if turn is None:
         return None
     activity = turn.activity or {}
@@ -428,6 +435,7 @@ def resume_of(turn: Run | None) -> dict | None:
         "turns": turns(turn.instance).filter(session_id=turn.session_id).count(),
         "context": activity.get("context"),
         "window": activity.get("window"),
+        **{k: v for k, v in context_limit.room(turn).items() if k != "context"},
     }
 
 
@@ -458,23 +466,25 @@ def _states(chats: dict[int, list[Run]]) -> dict[int, str]:
     return {chat: state(run) for chat, run in latest.items()}
 
 
-def context_of(rows: list[Run]) -> dict:
+def context_of(rows: list[Run], tokens: int | None) -> dict:
     """How full a chat is (``rows``: its turns, oldest first), as its latest turn that measured it says: ``{context,
-    window}``, null when none did."""
+    window, limit}``, null when none did; ``tokens``: how many its conversation may hold now (``run_limits``)."""
     measured = next((r.activity for r in reversed(rows) if (r.activity or {}).get("context") is not None), {})
-    return {"context": measured.get("context"), "window": measured.get("window")}
+    window = measured.get("window")
+    return {"context": measured.get("context"), "window": window, "limit": run_limits.effective(tokens, window)}
 
 
 def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -> list[dict]:
     """The chats, the one with the newest turn first: ``id``, the session its next message resumes (``session_id``, null
     and ``resumable`` false when claude made none), how many ``turns``, when it ``started`` and when its ``last`` turn
     ended (or began), its ``first_message`` in plain words, cut to a line, and how many pictures came with it (``files``), what it cost so
-    far (Claude Code's running total for the session), how full it is (``context`` of ``window``), each as its latest
+    far (Claude Code's running total for the session), how full it is (``context`` of its ``limit``, in ``window``), each as its latest
     turn that measured it says (null = none did); then its latest turn's ``profile``, ``model``, ``effort`` and
     ``subagents``, ``live``, that turn's id while it is under way, and ``state`` (``_states``)."""
     from .setup_runs import LIVE
 
     states = _states(chats)
+    tokens = run_limits.tokens_for(next(iter(chats.values()))[0].project, "playground") if chats else None
     sent = Counter(Run.files.through.objects.filter(run_id__in=list(chats)).values_list("run_id", flat=True))
     found = []
     for chat, rows in sorted(chats.items(), key=lambda one: (one[1][-1].created, one[1][-1].pk), reverse=True):
@@ -485,7 +495,7 @@ def chats_payload(chats: dict[int, list[Run]], resumed: dict[int, Run | None]) -
             "last": latest.finished or latest.started or latest.created,
             "first_message": _first_words(first.note), "files": sent[chat],
             "cost_usd": next((r.cost_usd for r in reversed(rows) if r.cost_usd is not None), None),
-            **context_of(rows),
+            **context_of(rows, tokens),
             "profile": profiles.payload(latest.profile), "model": latest.model, "effort": latest.effort,
             "subagents": profiles.subagents_payload(latest),
             "live": latest.pk if latest.status in LIVE else None, "state": states[chat],
