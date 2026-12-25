@@ -42,6 +42,9 @@ then reads it again by its own path (``sync_playgrounds``: its state, or ``gone`
 issue (JSW-123, ``core.convert``) makes it an issue worktree's row, in place; one whose end the app missed is moved here
 (``convert.pending``) before the playgrounds are read.
 
+After the rows, a landed issue's instance that still runs is stopped (``core.landed_stops``, backlog item 181): one
+merged outside the app, or busy when it landed.
+
 After the rows, the sync checks every live issue worktree for merge conflicts (``core.conflicts.check_project``,
 JSW-32), each against its base and the others, reading the story machine (``repos.sh next``) again where one conflicts
 with its base or is already paused. An issue merged by hand on GitHub shows merged once the machine reads it so: the
@@ -505,15 +508,18 @@ def sync_project_instances(project: Project) -> dict:
         for type_, subject, payload in events:
             emit(type_, subject, payload)
     from .conflicts import check_project
+    from .landed_stops import stop_landed
     from .resources import sync_project_resources  # its check compares against every project's conf
 
     merge = check_project(project)
     resources = sync_project_resources(project)
+    stopping = stop_landed(project)
     if answered:
         with transaction.atomic():
             emit("instances.refreshed", project, {"instances": len(seen), "changed": len(events)})
     return {"instances": len(seen), "running": sum(s.state == "running" for s in seen), "changed": len(events),
-            "playgrounds": playgrounds, "merge": merge, "resource_fails": resources["fails"]}
+            "playgrounds": playgrounds, "merge": merge, "resource_fails": resources["fails"],
+            "landed_stops": stopping}
 
 
 def sync_playgrounds(project: Project) -> int:

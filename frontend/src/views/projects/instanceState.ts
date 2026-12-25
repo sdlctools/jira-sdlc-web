@@ -1,4 +1,4 @@
-import type { InstanceState, KeptState } from "../../api/types";
+import type { InstanceOp, InstanceState, KeptState } from "../../api/types";
 import type { StateBadgeState } from "../../design-system/components/feedback";
 import type { ExpandableRowTone } from "../../design-system/components/lists";
 
@@ -31,6 +31,9 @@ export const isKept = (instance: { state: InstanceState }): instance is { state:
 
 /** An op (or a run) still queued or running. */
 export const opLive = (op: { status: string } | null) => op !== null && (op.status === "queued" || op.status === "running");
+
+/** The app's own stop of a landed issue's instance (backlog item 181), when that is the last thing done to it. */
+export const landedStop = (op: InstanceOp | null) => (op !== null && op.action === "stop" && op.reason === "landed" ? op : null);
 
 export type When = (v: string) => string;
 

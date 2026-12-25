@@ -64,6 +64,9 @@ export type InstanceOp = {
   action: InstanceAction | "make";
   status: "queued" | "running" | "done" | "failed";
   requested_by: string;
+  /** Why the app itself asked for it: `landed`, a landed issue's stop (backlog item 181); "" for anybody else's. Absent
+   * from a server before it. */
+  reason?: string;
   prior_state: string;
   created: string;
   started: string | null;

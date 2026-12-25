@@ -27,7 +27,7 @@ import ConvertPanel from "../projects/ConvertPanel";
 import ExecutorRunPanel from "../projects/ExecutorRunPanel";
 import InstanceStack from "../projects/InstanceStack";
 import { KeptTalk } from "../projects/PlaygroundTalk";
-import { isKept, type When } from "../projects/instanceState";
+import { isKept, landedStop, type When } from "../projects/instanceState";
 import KeptInstance from "../projects/KeptInstance";
 import { LANDING_BADGE } from "../projects/landingState";
 import IssueReviewPanel from "../projects/IssueReviewPanel";
@@ -340,6 +340,10 @@ function OverviewTab({ work, when }: { work: IssueWork; when: When }) {
   const cost = work.cost;
   // The backlog request it was planned from, and its team (JSW-61).
   const request = work.request;
+  // Its instance, stopped by the app once the work landed (backlog item 181): said here, where the page opens.
+  const shown = work.instances.find((i) => i.id === work.shown);
+  const stop = shown === undefined || isKept(shown) ? null : landedStop(shown.last_op);
+  const landed = stop?.status === "done" && shown?.state === "running" ? null : stop;  // started again since, in a terminal
   const costText =
     cost.runs === 0 ? t("issue.costNoRuns")
       : cost.usd === null ? t("issue.costUnmeasured")
@@ -405,6 +409,18 @@ function OverviewTab({ work, when }: { work: IssueWork; when: When }) {
           rows={[
             { id: "branch", label: t("issue.fields.branch"), value: work.where.branch || "—", dir: "ltr" },
             { id: "worktree", label: t("issue.fields.worktree"), value: work.where.worktree || "—", dir: "ltr" },
+            ...(landed === null ? [] : [
+              {
+                id: "instance",
+                label: t("issue.instance"),
+                value: (
+                  <span data-testid="issue-instance-landed">
+                    {t(`instances.op.landed.${landed.status}`, { when: when(landed.finished ?? landed.created) })}{" "}
+                    <RouterLink to={`/issues/${work.key}/stack`}>{t("issue.tabs.stack")}</RouterLink>
+                  </span>
+                ),
+              },
+            ]),
             {
               id: "prs",
               label: t("issue.fields.prs"),

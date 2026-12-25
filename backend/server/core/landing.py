@@ -37,6 +37,9 @@ records what it did.
 
 A PR merged by hand before the landing's merge call is never counted as the landing's (``outcome``): only named.
 
+**Its last step**, once it has ended ``done``: the issue's instance is stopped (``landed_stops.stop_landed``, backlog item
+181), an instance op of its own; whatever comes of it, the landing stays as it ended.
+
 What reads a landing goes by ``done`` (``landed`` where the machine's kept answer is from before the merge), and by
 ``merged`` and ``tips``, whatever the status, for what merged. A landing never pauses (JSW-92): a conflict is merge's refusal, and Merge is asked again once it
 is resolved (Resolution rows record the attempts). Once it has landed, ``tips`` holds each merged PR's base tip.
@@ -861,6 +864,10 @@ def run_landing(landing_id: int) -> dict:
             moved(row.project, row.issue_key, by=f"landing {row.pk}")
         except Exception:  # noqa: BLE001 - the landing has ended; the next sync reads it anyway
             pass
+    if row.status == "done":  # its last step: nobody needs the landed issue's instance (never raises)
+        from .landed_stops import stop_landed
+
+        stop_landed(row.project, row.issue_key)
     return {"landing": row.pk, **summary}
 
 

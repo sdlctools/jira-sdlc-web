@@ -369,6 +369,14 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`repos.sh next`, kept per issue, read for every tracked issue not merged yet by the instances' sync, and by the
   merge check, a landing and the conflict check) since the worktree's latest run means the PRs landed, through the app
   or by hand: no Merge is offered, and the issue isn't "approved, not merged yet".
+- **A landed issue's instance stops by itself** (backlog item 181, `core/landed_stops.py`): one rule, asked as a landing's
+  last step (once it has ended, so nothing here fails it) and at each read of the instances and of the machine after it
+  (a merge by hand, on GitHub or from a terminal; a worktree that was busy when it landed). Only ever `./stack stop`: the
+  data, the worktree and the branch stay, and a wipe stays a person's. Never a playground's, a job's or the main
+  checkout's, nor a story's before its own landing; never while a run (QA, a chat's turn), a landing, an open merge
+  screen or a linked subagent uses the worktree: the next read asks again. Once per landing: started again on purpose, it
+  is kept. The op is the record (`requested_by` `app: landed`, the API's `reason` `landed`): its row on the Instances tab,
+  the issue's overview and its Stack tab say why it stopped, or that it couldn't.
 - **QA** (JSW-51, `core/qa.py`): a `qa` run is the plugin's `/jira-sdlc:jira-task-qa` run headless with Claude in
   Chrome (`--chrome`, its tools allowed, `Edit` disallowed), between the executor and the reviewer. An executor run
   that ends naming its QA plan (`QA plan: <path>`) queues one in its worktree when the project's QA setting (the `qa`
