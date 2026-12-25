@@ -79,6 +79,11 @@ def test_the_sensor_tags_a_run_with_its_checkout_and_an_op_with_its_instance():
     assert land.run_config == {"ops": {"run_landing": {"config": {"landing_id": 5}}}}
 
 
+def test_a_version_2_jobs_agent_holds_no_checkout():
+    """It only reads (core.job_runs), so three researchers work side by side, and beside a run in the same checkout."""
+    assert setup_run_request(8, "/src/app", "task", [{"rule": "Read"}]).tags == {}
+
+
 def _run(job, request):
     return SimpleNamespace(tags={**job.tags, **request.tags})
 

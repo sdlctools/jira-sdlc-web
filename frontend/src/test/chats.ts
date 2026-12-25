@@ -20,7 +20,8 @@ export function chatSummary(turns: readonly ChatTurn[], over: Partial<ChatSummar
     id: first.chat, session_id: resumed?.session_id ?? null, resumable: resumed !== undefined, turns: turns.length,
     started: first.created, last: latest.finished ?? latest.created, first_message: first.message, files: first.files?.length ?? 0,
     cost_usd: latest.cost_usd, context: null, window: null, profile: latest.profile, model: latest.model, effort: latest.effort, subagents: latest.subagents ?? null,
-    live: latest.status === "queued" || latest.status === "running" ? latest.id : null, ...over,
+    live: latest.status === "queued" || latest.status === "running" ? latest.id : null,
+    state: latest.outcome === "limit_stopped" ? "limit" : latest.status !== "queued" && latest.status !== "running" ? "" : latest.waiting > 0 ? "waiting" : "working", ...over,
   };
 }
 

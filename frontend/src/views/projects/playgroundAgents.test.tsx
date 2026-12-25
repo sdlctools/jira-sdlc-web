@@ -31,6 +31,7 @@ vi.mock("../../api/profiles", async (importOriginal) => ({
 import * as workspace from "../../api/workspace";
 import PlaygroundTalk from "./PlaygroundTalk";
 import { BLOCKS_STORAGE_KEY } from "./subagentBlocks";
+import { useOpenChat } from "./useOpenChat";
 import { usePlaygroundAgents } from "./usePlaygroundAgents";
 
 const WORKING = { state: "working", ended: null, doing: { tool: "Edit", what: "JobPage.tsx" } } as const;
@@ -48,7 +49,7 @@ const says = (kind: "user" | "text", text: string): TranscriptEntry => ({ kind, 
 
 function Page({ staff = true, readOnly = false }: { staff?: boolean; readOnly?: boolean }) {
   const read = usePlaygroundAgents("cta", 5);
-  return <PlaygroundTalk slug="cta" instanceId={5} staff={staff} readOnly={readOnly} agents={read} testId="talk" />;
+  return <PlaygroundTalk slug="cta" instanceId={5} staff={staff} readOnly={readOnly} agents={read} chat={useOpenChat(5)} testId="talk" />;
 }
 const draw = (props: Parameters<typeof Page>[0] = {}, at = "/p") => {
   const router = createMemoryRouter([{ path: "/p", element: <Page {...props} /> }], { initialEntries: [at] });
@@ -313,6 +314,13 @@ describe("a lead's that nobody linked", () => {
     expect(workspace.linkPlaygroundAgent).toHaveBeenLastCalledWith(5, "u1", "conv-old");
     expect(await screen.findByRole("region", { name: "lead-55" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Not linked yet" })).toBeNull();
+  });
+
+  it("says when another playground counts it now (backlog 1001)", async () => {
+    agents = playgroundAgents([], { unlinked: [unlinked("u1", { description: "Fix the build", playground: { id: 7, name: "flow-view", project: "cta" } })] });
+    draw({}, "/p?view=subagents");
+    const group = within(await screen.findByRole("region", { name: "Not linked yet" }));
+    expect(group.getByTestId("talk-agents-row-u1")).toHaveTextContent("started from lead-55 · counted in the playground flow-view: linking moves it here");
   });
 
   it("waits for a sign-in, and isn't offered once the playground is kept", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
@@ -22,6 +22,9 @@ const SIDE_TABS = ["stack", "changes", "github", "convert"] as const;
 type SideTab = (typeof SIDE_TABS)[number];
 const isSideTab = (v: string | null): v is SideTab => SIDE_TABS.includes(v as SideTab);
 
+/** What a low window leaves of the sticky column's tabs, px: themselves and the start of the open one's. */
+const TABS_MIN_PX = 200;
+
 type Props = {
   slug: string;
   instance: Instance;
@@ -35,6 +38,8 @@ type Props = {
   /** The linked subagents at work in it, for which Convert waits unless the person goes on. */
   holding: PlaygroundAgents["holding"];
   onChanged: () => void;
+  /** Between its services and its tabs: the chats, where the page has a right column. */
+  chats: ReactNode;
   /** Sticky beside the chat, scrolling on its own (the page's wide layout). */
   sticky: boolean;
   testId: string;
@@ -42,7 +47,8 @@ type Props = {
 
 /**
  * **A playground page's side panel**: beside the chat, sticky while the chat scrolls, its **Services** (always in view:
- * each service's health, its page and its port, `PlaygroundServices`), then its tabs: **Stack** (Start, Stop, Discard,
+ * each service's health, its page and its port, `PlaygroundServices`), its **Chats** (`PlaygroundChats`, handed in), then
+ * its tabs (the chats give way to them, down to two chats; in a lower window the column scrolls): **Stack** (Start, Stop, Discard,
  * where it lives and `./stack status` folded), **Changes** (per repo, files by folder), **GitHub**
  * (each repo's branch against its base; nothing is pushed until Convert) and **Convert** (to an issue, JSW-123). The tab
  * is in the address (`?tab=`), so a link opens it; without one, Convert when a conversion runs as the page opens, else
@@ -50,7 +56,7 @@ type Props = {
  * whoever started it (backlog 783). Its changes (`repos.sh diff`) are read once for both tabs that show them, again
  * after each op of it and each chat turn, and on request; the last answer stays on screen while they are read again.
  */
-export default function PlaygroundSide({ slug, instance, staff, when, made, making, turnsEnded, holding, onChanged, sticky, testId }: Props) {
+export default function PlaygroundSide({ slug, instance, staff, when, made, making, turnsEnded, holding, onChanged, chats, sticky, testId }: Props) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const asked = params.get("tab");
@@ -156,7 +162,7 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
   })();
 
   const tabsCard = (
-    <Paper variant="outlined" data-testid={testId} sx={{ borderRadius: 2, flex: "0 1 auto", minWidth: 0, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+    <Paper variant="outlined" data-testid={testId} sx={{ borderRadius: 2, flex: "0 1 auto", minWidth: 0, minHeight: sticky ? TABS_MIN_PX : 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
       <PanelTabs tabs={tabs} value={tab} onChange={pick} ariaLabel={t("playgrounds.side.tabs")} idPrefix={testId} testId={`${testId}-tabs`} />
       <Box {...tabPanelProps(testId, tab)} data-testid={`${testId}-panel-${tab}`} sx={{ p: 2, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
         {panel}
@@ -175,11 +181,14 @@ export default function PlaygroundSide({ slug, instance, staff, when, made, maki
           top: 0,
           // The window less the shell's header and footer and the page's padding: the tabs scroll on their own.
           maxHeight: "calc(100dvh - 150px)",
+          // A window too low for all of it: the column scrolls rather than hide its end.
+          overflowY: "auto",
         }),
       }}
     >
       {/* Its services, always in view whatever tab is open (round 2 of idea 45). */}
       {made && <Box sx={{ flex: "none" }}><PlaygroundServices slug={slug} instance={instance} staff={staff} when={when} testId="playground-services" /></Box>}
+      {chats}
       {tabsCard}
     </Box>
   );

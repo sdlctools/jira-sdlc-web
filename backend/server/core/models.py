@@ -684,7 +684,10 @@ class Run(models.Model):
       playground's ``Instance`` row becomes the issue's (``issue_key`` here and in ``issue_keys``).
     - ``playground``: one turn of a playground's chat (JSW-124, ``core.playground_chat``): no skill, the message is its
       prompt, in the playground's worktree (``instance``), holding it like the executor; a turn that goes on
-      with a chat resumes its last one (``revises``), so each of the playground's chats is one Claude session.
+      with a chat resumes its last one (``revises``), so each of the playground's chats is one Claude session;
+    - ``task``: one agent of a job of version 2 (``core.job_runs``): no skill, its machine's task is its prompt, its
+      answer is data (``structured_output``) and its tools are the ones ticked for its role. ``attempt`` is what it works
+      on; a resume of it works on the same one.
 
     One ``claude -p`` process, run by Dagster (``core.setup_runs.run_setup``): survey and stack in
     the project's main checkout (the skill makes its own worktree), the executor in
@@ -707,7 +710,7 @@ class Run(models.Model):
              ("executor", "jira-task-executor"),
              ("assigner", "jira-task-assigner"), ("reviewer", "jira-task-reviewer"), ("qa", "jira-task-qa"),
              ("handover", "handover"), ("manager", "job manager"), ("agent", "job agent"),
-             ("convert", "playground to issue"), ("playground", "playground chat")]
+             ("convert", "playground to issue"), ("playground", "playground chat"), ("task", "machine job agent")]
     STATUSES = [("queued", "queued"), ("running", "running"), ("done", "done"), ("failed", "failed"),
                 ("cancelled", "cancelled")]
     OUTCOMES = [("", "unknown"), ("written", "written"), ("untried", "written, trial not run"),
@@ -853,6 +856,12 @@ class Run(models.Model):
         help_text="a manager run: sha256 of its JSW_TOKEN, good for its job's verbs while it runs (core.jobs)")
     lost_resume = models.BooleanField(
         default=False, help_text="a job's run that resumes one lost (a restart, a dead worker): once only (JSW-62)")
+    # A job of version 2's (core.job_runs).
+    attempt = models.ForeignKey(
+        "JobAttempt", on_delete=models.CASCADE, null=True, blank=True, related_name="runs",
+        help_text="a task run: the attempt it works on; the latest of an attempt's runs says how it went")
+    structured_output = models.TextField(
+        blank=True, help_text="a task run: its answer in its role's shape, as JSON text; blank = it gave none")
     # JSW-114: its time limit, fixed at its claim from its project's table (core.run_limits), and its deadline.
     time_limit_min = models.PositiveSmallIntegerField(
         null=True, blank=True,

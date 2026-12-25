@@ -15,7 +15,8 @@ from core.setup_runs import queue_revision, queue_run, run_setup
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
 
 TODAY = {"survey": 45, "stack": 90, "release": 30, "executor": 120, "assigner": 60, "reviewer": 60, "qa": 45,
-         "handover": 20, "manager": 90, "agent": 60, "convert": 45, "playground": 60}  # playground: a chat turn (JSW-124)
+         "handover": 20, "manager": 90, "agent": 60, "convert": 45, "playground": 60,  # playground: a chat turn (JSW-124)
+         "task": 60}  # an agent of a job of version 2
 BASE = "/api/v1/projects/app/run-limits/"
 
 

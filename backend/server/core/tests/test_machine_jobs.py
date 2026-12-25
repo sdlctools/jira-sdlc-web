@@ -233,6 +233,53 @@ def test_an_answer_with_a_number_json_does_not_have_is_a_wrong_shape(extra, name
     assert (job.status, job.at, job.output) == ("ended", "end", [{"said": "done"}])
 
 
+def nested(deep: int) -> list:
+    value: list = []
+    for _ in range(deep - 1):
+        value = [value]
+    return value
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("deep", [101, 1_000, 50_000])
+def test_an_answer_nested_too_deep_is_a_wrong_shape(deep, project, world, machines):
+    """Item 1016: looking into it raised ``RecursionError``, and the job stayed ``running``, the same error each sweep."""
+    w = world()
+    job = machine_jobs.start_job(project, "small", by="s")
+    w.ends[attempt_of(job).pk] = End({"said": "x", "more": nested(deep)})
+    machine_jobs.advance_project(project)
+    first, second = job.blocks.get(at="first").tasks.get().attempts.all()
+    assert (first.status, first.answer, second.status) == ("failed", None, "working")
+    assert "the answer is nested more than 100 deep" in second.told
+    machine_jobs.agent_ended(second, End({"said": "x", "more": nested(deep)}))
+    job.refresh_from_db()
+    assert (job.status, job.at) == ("running", "second")
+
+
+@pytest.mark.django_db
+def test_nothing_nested_too_deep_comes_in_from_outside(project, world, machines):
+    world()
+    with pytest.raises(JobRefused, match="^the input is nested more than 100 deep$"):
+        machine_jobs.start_job(project, "small", {"much": nested(1_000)}, by="s")
+    job = machine_jobs.start_job(project, "small", by="s")
+    with pytest.raises(JobRefused, match="^the event is nested more than 100 deep$"):
+        machine_jobs.send(job, "EVENTS.EXTERNAL.SKIP", {"n": nested(1_000)}, by="s")
+    job = machine_jobs.send(job, "EVENTS.EXTERNAL.SKIP", {"n": nested(90)}, by="s")
+    assert (job.at, job.steps.get(type="EVENTS.EXTERNAL.SKIP").payload) == ("second", {"n": nested(90)})
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("payload", [[], ["x"], "text", "", 0, 7, False, True])
+def test_an_events_payload_is_an_object_or_refused(payload, project, world):
+    """Item 1017: such a step could never be taken, so its job stuck, and stuck again at each retry."""
+    world()
+    job = machine_jobs.start_job(project, "web-research", by="s")
+    with pytest.raises(JobRefused, match="^what is sent with an event must be an object$") as refused:
+        machine_jobs.send(job, "EVENTS.EXTERNAL.RETRY", payload, by="s")
+    job.refresh_from_db()
+    assert (refused.value.status, job.steps.count(), job.status) == (400, 1, "running")
+
+
 @pytest.mark.django_db
 def test_no_value_from_outside_brings_a_number_json_does_not_have(project, world, machines):
     """A job's input, an event's payload, a card's data: refused with the reason, and nothing is saved."""
@@ -600,7 +647,8 @@ def test_the_input_starts_as_the_form_does_and_is_checked(project, world):
 
 
 @pytest.mark.django_db
-def test_no_job_starts_without_agents_or_in_an_instance(project, world, settings):
+def test_no_job_starts_without_agents_or_in_an_instance(project, world, settings, monkeypatch):
+    monkeypatch.setattr(job_blocks, "AGENTS", None)
     with pytest.raises(JobRefused, match="no agents to work with yet"):
         machine_jobs.start_job(project, "web-research", by="s")
     w = world()

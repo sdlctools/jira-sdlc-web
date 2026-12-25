@@ -3,10 +3,12 @@
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
 from django.contrib.auth.models import User
+from django.db import connection
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -257,6 +259,25 @@ def test_few_wait_at_once_and_an_ended_one_makes_room():
     assert refused.status_code == 409 and "wait for the user already" in refused.json()["error"]
     expire(made[0][0])
     ask()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="SQLite has one writer, and no lock to try")
+def test_few_wait_at_once_also_when_they_ask_together():
+    """The count and the new row are one step: of eight asking at the same moment, five wait."""
+    def one(n):
+        try:
+            login_requests.ask({}, conversation=f"c-{n}", address="127.0.0.1")
+            return "asked"
+        except agents.AgentRefused as exc:
+            return exc.status
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(8) as pool:
+        said = list(pool.map(one, range(8)))
+    assert (said.count("asked"), said.count(409)) == (login_requests.MAX_PENDING, 3)
+    assert login_requests.pending().count() == login_requests.MAX_PENDING
 
 
 def test_asking_is_throttled_apart_from_the_users_sign_in():

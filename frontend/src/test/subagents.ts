@@ -32,7 +32,7 @@ export const unlinked = (id: string, over: Partial<UnlinkedSubagent> = {}): Unli
 
 /** What `GET playgrounds/5/agents/` answers. */
 export const playgroundAgents = (callers: SubagentCaller[] = [], over: Partial<PlaygroundAgents> = {}): PlaygroundAgents => ({
-  callers, unlinked: [], agents: callers.reduce((n, c) => n + c.agents, 0), chats: 1, live: null,
+  callers, unlinked: [], agents: callers.reduce((n, c) => n + c.agents, 0), chats: 1, runs: 1, live: null,
   working: callers.flatMap((c) => c.batches.flatMap((b) => b.agents)).filter((a) => a.state === "working").length,
   holding: [], refusal: "", cost: { cost_usd: 7.6, unknown: 0 }, context_levels: { warn: 70, high: 85 }, ...over,
 });

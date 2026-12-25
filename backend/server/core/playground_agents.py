@@ -10,7 +10,8 @@ Agent tool answers with the id), or later, its session named, while its files ar
 comes with it. A subagent is one playground's: that of the nearest linked one above it, itself included.
 
 **Not linked yet** (``unlinked``): a lead's subagent that edited files in this worktree (its edit tools' paths) and that
-nobody linked is offered, never counted, until someone links it.
+nobody linked is offered, never counted, until someone links it. One that another playground counts, through a linked one
+above it, is offered with that playground's name.
 
 **Costs are counted once.** A chat's subagents are inside what its run cost already (Claude Code's ``total_cost_usd``): a
 part of the chat's cost, never added to it. A lead's are in no run of the app's: they are added to the playground's total.
@@ -30,7 +31,7 @@ the asker may go on (``anyway: true``); and one whose session died is ``lost``, 
 
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/agents/`` | anyone: ``read``. ``callers``, the one with the newest batch first, each ``{kind: "chat" \\| "lead", id, label, number, agents, cost_usd, unknown, chat_cost_usd, context, window, tokens, tokens_unknown, batches: [{id, at, text, run, agents: [row]}]}`` (``id``: the chat's, or the lead's session; ``number``: the chat's, by age; ``batches`` newest first; ``run``: the chat's turn); ``unlinked`` (rows, each with its ``lead``: ``{label, session}``), ``agents`` (how many are counted), ``chats``, ``live`` (the chats' turn under way, else null: it may start more), ``working`` (how many of any caller's), ``holding`` (the linked ones that hold the worktree: ``[{id, description, lead}]``), ``refusal`` (what a message would be told for them), ``cost`` (``{cost_usd, unknown}``), ``context_levels`` (``{warn, high}``, percent) |
+| ``GET playgrounds/<id>/agents/`` | anyone: ``read``. ``callers``, the one with the newest batch first, each ``{kind: "chat" \\| "lead", id, label, number, agents, cost_usd, unknown, chat_cost_usd, context, window, tokens, tokens_unknown, batches: [{id, at, text, run, agents: [row]}]}`` (``id``: the chat's, or the lead's session; ``number``: the chat's, by age; ``batches`` newest first; ``run``: the chat's turn); ``unlinked`` (rows, each with its ``lead``: ``{label, session}``, and the ``playground`` that counts it now, ``{id, name, project}`` or null: linking it moves it here), ``agents`` (how many are counted), ``chats``, ``runs`` (its chats' turns and its Converts), ``live`` (the chats' turn under way, else null: it may start more), ``working`` (how many of any caller's), ``holding`` (the linked ones that hold the worktree: ``[{id, description, lead}]``), ``refusal`` (what a message would be told for them), ``cost`` (``{cost_usd, unknown}``), ``context_levels`` (``{warn, high}``, percent) |
 | ``POST playgrounds/<id>/agents/`` ``{agent, session?}`` | the ``run`` scope (a session with a lane is refused): link a lead's subagent: 201 with ``{linked: true, playground, agent: row}``, 200 with ``linked: false`` when it already was, 409 with the reason. ``session``: the lead conversation that started it; a lead leaves it out for its own |
 | ``GET playgrounds/<id>/agents/<agent>/`` ``?session=&after=`` | anyone: its row, and its conversation from byte ``after`` on (``{agent, entries, offset}``); 404 for one this playground doesn't show |
 
@@ -144,28 +145,35 @@ def _inside(worktree: str, paths) -> bool:
     return any(os.path.normpath(path).startswith(root) for path in paths for root in roots)
 
 
-def _unlinked(instance: Instance, linked: list[_Lead], live: set[str] | None) -> list[tuple[subagents.Subagent, str, str]]:
+def _unlinked(instance: Instance, linked: list[_Lead],
+              live: set[str] | None) -> list[tuple[subagents.Subagent, str, str, Instance | None]]:
     """The leads' subagents that edited files in this worktree since it was made and are linked nowhere: each as the one
-    its lead started (it may be one *it* started that edited), with its state and its lead's label."""
+    its lead started (it may be one *it* started that edited), with its state, its lead's label and the other playground it counts
+    in now (through a linked one above it), None for none."""
     from .playgrounds import made
 
     if instance.kind != "playground" or instance.retired or not made(instance):
         return []
     labels = _leads()
-    taken = set(PlaygroundAgent.objects.values_list("session_id", "agent_id"))
-    taken |= {(lead.session, one) for lead in linked for one in lead.roots}
+    links = {(link.session_id, link.agent_id): link.instance
+             for link in PlaygroundAgent.objects.select_related("instance")}
+    taken = set(links) | {(lead.session, one) for lead in linked for one in lead.roots}
     offered = []
     for session, folder in subagents.session_folders(labels).items():
         found = subagents.of_session(instance.project, session, folder)
-        tops = set()
+        tops: dict[str, Instance | None] = {}
         for one, agent in found.items():
             if (session, one) in taken or agent.mtime is None or agent.mtime < instance.created:
                 continue
             if agent.mentions(instance.worktree_path) and _inside(instance.worktree_path, agent.read.edited):
-                top = subagents.top_of(found, one)
-                tops.add(one if (session, top) in taken else top)
-        offered += [(found[one], subagents.state_of(found[one], None if live is None else session in live), labels[session])
-                    for one in tops]
+                # Under another playground's, it is that one's until it is linked itself: offered alone, and said so.
+                above = subagents.nearest(found, one, lambda up: (session, up) in links)
+                if above is None:
+                    tops[subagents.top_of(found, one)] = None
+                else:
+                    tops[one] = links[session, above]
+        offered += [(found[one], subagents.state_of(found[one], None if live is None else session in live), labels[session],
+                     theirs) for one, theirs in tops.items()]
     return sorted(offered, key=lambda one: (str(one[0].read.started or ""), one[0].id), reverse=True)
 
 
@@ -226,6 +234,7 @@ def _caller(kind: str, one, label: str, number: int | None, batches: list[dict],
 def read(instance: Instance) -> dict:
     """The playground's subagents (the module's table)."""
     from .playground_chat import chats_of, context_of
+    from .playgrounds import name_of
 
     prices, windows, leads = run_costs.all_prices(), run_costs.all_windows(), _linked(instance)
     callers, chat_costs = [], []
@@ -250,9 +259,12 @@ def read(instance: Instance) -> dict:
     lead_costs = [row["cost_usd"] for c in callers if c["kind"] == "lead" for b in c["batches"] for row in b["agents"]]
     return {
         "callers": callers,
-        "unlinked": [{**subagents.payload(agent, state, prices, windows), "lead": {"label": label, "session": agent.session}}
-                     for agent, state, label in offered],
+        "unlinked": [{**subagents.payload(agent, state, prices, windows), "lead": {"label": label, "session": agent.session},
+                      "playground": None if theirs is None else {
+                          "id": theirs.pk, "name": name_of(theirs) or theirs.branch, "project": theirs.project.slug}}
+                     for agent, state, label, theirs in offered],
         "agents": sum(c["agents"] for c in callers), "chats": len(chats),
+        "runs": sum(len(rows) for rows in chats.values()) + instance.own_runs().filter(kind="convert").count(),
         "live": next((run.pk for rows in chats.values() for run in rows if run.status in ("queued", "running")), None),
         "working": sum(row["state"] == "working" for c in callers for b in c["batches"] for row in b["agents"]),
         "holding": holding, "refusal": _refusal(holding),

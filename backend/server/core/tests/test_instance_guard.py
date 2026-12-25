@@ -540,7 +540,8 @@ def _write_endpoints():
 
 
 # Each guarded write: ``endpoint: (path, body)``. ``{other}`` is DEM-2's instance row, ``{done}`` / ``{running}`` /
-# ``{ask}`` runs and an ask on its worktree, ``{landing}`` a landing of it, ``{lead}`` a lead conversation.
+# ``{ask}`` runs and an ask on its worktree, ``{landing}`` a landing of it, ``{lead}`` a lead conversation,
+# ``{machine_job}`` a job of version 2 that is stuck, ``{card}`` a card of it that waits.
 GUARDED = {
     ("post", "ProjectViewSet.instance_ops"): ("projects/demo/instances/{other}/ops/", {"action": "stop"}),
     ("post", "ProjectViewSet.instance_runs"): ("projects/demo/instances/{other}/runs/", {"kind": "executor"}),
@@ -606,6 +607,11 @@ GUARDED = {
     ("post", "JobResumeView.post"): ("jobs/{job}/resume/", {}),
     # JSW-101: a job's environment is a worktree of the project's main checkout.
     ("post", "JobWipeEnvironmentView.post"): ("jobs/{job}/environment/wipe/", {}),
+    # Jobs of version 2 (JSW-162): their agents are real runs.
+    ("post", "ProjectMachineJobsView.post"): ("projects/demo/machine-jobs/", {"machine": "web-research"}),
+    ("post", "MachineJobCancelView.post"): ("machine-jobs/{machine_job}/cancel/", {}),
+    ("post", "MachineJobRetryView.post"): ("machine-jobs/{machine_job}/retry/", {}),
+    ("post", "MachineCardAnswerView.post"): ("machine-jobs/cards/{card}/answer/", {"answer": "approve"}),
     # JSW-126: a handover run is a skill run too (it forks the lead's conversation with claude).
     ("post", "LeadHandoverRunView.post"): ("agent/lead/{lead}/handover-run/", {}),
 }
@@ -651,11 +657,19 @@ def test_every_guarded_write_route_answers_the_instances_403(demo, be_instance, 
     from core.models import Job
 
     job = Job.objects.create(project=demo, skill="architecture-review", drive="fresh", by="main", state="plan_ready")
+    from core.models import JobBlock, JobMachine, JobStep, MachineJob
+
+    machine = JobMachine.objects.create(name="web-research", sha256="0" * 64, files={}, about={"events": [], "cards": {}})
+    machine_job = MachineJob.objects.create(project=demo, machine=machine, input={}, by="main", status="stuck", at="planReady")
+    step = JobStep.objects.create(job=machine_job, type="xstate.init", by="main")
+    card = JobBlock.objects.create(job=machine_job, step=step, at="planReady", kind="askUser", status="working",
+                                   input={"title": "Go on?", "answers": ["approve", "change"]})
     from core.tests.test_agents import lead_for
 
     _, lead = lead_for()
     ids = {"other": other.pk, "done": done.pk, "running": running.pk, "ask": ask.pk, "landing": landing.pk,
-           "other_repo": str(other_repo), "backlog_request": backlog_request.pk, "job": job.pk, "lead": lead.pk}
+           "other_repo": str(other_repo), "backlog_request": backlog_request.pk, "job": job.pk, "lead": lead.pk,
+           "machine_job": machine_job.pk, "card": card.pk}
     be_instance(n=own.n)
     counts = {model: model.objects.count() for model in (Event, Run, RunAsk, Landing, InstanceOp, StatusCheck,
                                                           SetupAction, Project)}
@@ -670,4 +684,7 @@ def test_every_guarded_write_route_answers_the_instances_403(demo, be_instance, 
     ask.refresh_from_db()
     landing.refresh_from_db()
     assert (running.status, ask.status, landing.status) == ("running", "pending", "queued")
+    machine_job.refresh_from_db()
+    card.refresh_from_db()
+    assert (machine_job.status, card.status) == ("stuck", "working")
     assert not (tmp_path / "jira.sh.calls").exists() and not os.path.exists(os.path.join(demo.repo_path, ".jst"))

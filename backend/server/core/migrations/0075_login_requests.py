@@ -8,7 +8,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0073_machine_jobs'),
+        ('core', '0074_task_runs'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

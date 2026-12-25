@@ -41,7 +41,7 @@ case $verb in
     echo "::step::Write the env file" >&2
     mkdir -p "$home"; printf 'DB_PASSWORD=hunter2-very-secret\nWEB_PORT=2000%s\n' "$n" > "$home/instance.env"
     echo "using DB_PASSWORD=hunter2-very-secret"
-    if [ -f "$HOME/fail-start" ]; then echo "::step-failed::Start the web (exit 1)" >&2; exit 1; fi
+    if [ -f "$HOME/fail-start" ]; then echo "NOT DONE: a notice"; echo "::step::Start the web"; cat "$HOME/fail-start"; echo; echo "::step-failed::Start the web (exit 1)" >&2; exit 1; fi
     mkdir -p "$home/run"; echo 0 > "$HOME/status-$n"; env > "$HOME/start-env"
     echo '{"instance": '"$n"', "urls": {"web": "http://127.0.0.1:2000'"$n"'/", "bad": "javascript:alert(1)"}}' ;;
   stop) echo 1 > "$HOME/status-$n" ;;
@@ -118,6 +118,11 @@ def test_a_failed_start_says_which_step(project, home):  # noqa: F811
     assert op.status == "failed" and op.exit_code == 1 and op.failed_step == "Start the web"
     assert op.error == "./stack start exited 1 at “Start the web”"
     assert one.state == "stopped" and one.urls == {}  # its env file is left in the home
+    # What that step says is missing, and what to do; never an earlier step's notice.
+    (home / "fail-start").write_text("NOT DONE: the main checkout's database isn't running: start it there, then start again")
+    assert _do(one, "start").error == (
+        "./stack start exited 1 at “Start the web”: NOT DONE: the main checkout's database isn't running: start it there, "
+        "then start again")
 
 
 @pytest.mark.django_db

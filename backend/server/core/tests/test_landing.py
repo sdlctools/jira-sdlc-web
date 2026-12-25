@@ -98,6 +98,14 @@ if args[:2] == ["api", "graphql"]:  # a commit's jsw/review (contracts/gh.txt, r
     context = json.load(open(path)) if os.path.exists(path) else None
     print(json.dumps({"data": {"viewer": {"login": "bot"}, "repository": {"object": {"status": {"context": context}}}}}))
     sys.exit(0)
+if args[:1] == ["api"] and "/pulls/" in args[1]:  # when a PR merged (contracts/gh.txt, pr-merged-at): merged-at-<slug>-<n>, else now
+    import datetime
+    _, owner, repo, _, n = args[1].split("/")
+    path = os.path.join(d, "merged-at-" + name(owner + "/" + repo, n))
+    if os.path.exists(path) and open(path).read() == "fail":
+        sys.exit("gh: Not Found (HTTP 404)")
+    print(open(path).read() if os.path.exists(path) else datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    sys.exit(0)
 if args[:1] == ["api"] and "/branches/" in args[1]:
     print(open(os.path.join(d, "tip")).read().strip() if os.path.exists(os.path.join(d, "tip")) else "0" * 40)
     sys.exit(0)

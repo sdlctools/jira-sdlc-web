@@ -15,6 +15,8 @@ from .job_views import (JobAgentsView, JobCancelView, JobKindCheckView, JobKinds
                         JobResumeView, JobView, JobWipeEnvironmentView, ProjectJobsView)
 from .login_request_views import (LoginRequestAnswerView, LoginRequestCollectView, LoginRequestStateView,
                                   LoginRequestsView, LoginRequestView)
+from .machine_job_views import (MachineCardAnswerView, MachineJobCancelView, MachineJobRetryView, MachineJobsView,
+                                MachineJobView, MachinesView, ProjectMachineJobsView)
 from .price_views import PricesView
 from .qa_views import QaSettingView, RunEvidence, RunEvidenceFile
 from .profile_views import ProfilesView, ProfileView, TeamsView, TeamView
@@ -124,6 +126,14 @@ urlpatterns = [
     path("jobs/<int:job_id>/take-over/", JobTakeOverView.as_view(), name="job-take-over"),
     path("jobs/<int:job_id>/resume/", JobResumeView.as_view(), name="job-resume"),
     path("jobs/<int:job_id>/environment/wipe/", JobWipeEnvironmentView.as_view(), name="job-environment-wipe"),
+    # Jobs version 2 (core.machine_jobs).
+    path("machines/", MachinesView.as_view(), name="machines"),
+    path("projects/<str:slug>/machine-jobs/", ProjectMachineJobsView.as_view(), name="project-machine-jobs"),
+    path("machine-jobs/", MachineJobsView.as_view(), name="machine-jobs"),
+    path("machine-jobs/<int:job_id>/", MachineJobView.as_view(), name="machine-job"),
+    path("machine-jobs/<int:job_id>/cancel/", MachineJobCancelView.as_view(), name="machine-job-cancel"),
+    path("machine-jobs/<int:job_id>/retry/", MachineJobRetryView.as_view(), name="machine-job-retry"),
+    path("machine-jobs/cards/<int:block_id>/answer/", MachineCardAnswerView.as_view(), name="machine-card-answer"),
     # The hub's stations (JSW-45).
     path("station/", ThisStationView.as_view(), name="this-station"),
     path("stations/", StationsView.as_view(), name="stations"),

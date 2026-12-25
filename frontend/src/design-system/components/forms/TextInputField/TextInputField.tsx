@@ -14,7 +14,8 @@ export type TextInputFieldProps = {
   error?: boolean;
   /** Shown while it is empty — an example, never the label's words. */
   placeholder?: string;
-  /** `ltr` for machine words (an id, a CSS value), `auto` for a reader's own. Absent, the page's. */
+  /** `ltr` for machine words (an id, a CSS value), `auto` for a reader's own: theirs once there are some, the page's while
+   * it is empty (the browser would lay a Hebrew placeholder out left to right). Absent, the page's. */
   dir?: "ltr" | "auto";
   disabled?: boolean;
   /** The input's `id` — for a host that moves focus to it. Absent, MUI's own. */
@@ -65,7 +66,7 @@ function TextInputField({ label, value, onChange, helperText, error = false, pla
       {...(monospace ? { sx: { "& textarea, & input": { fontFamily: theme.typography.fontFamilyMonospace, fontSize: "0.8125rem" } } } : {})}
       slotProps={{
         inputLabel: { shrink: true },
-        htmlInput: { "data-testid": testId, dir, spellCheck: multiline && !monospace, autoComplete: "off" },
+        htmlInput: { "data-testid": testId, dir: dir === "auto" && value === "" ? undefined : dir, spellCheck: multiline && !monospace, autoComplete: "off" },
       }}
     />
   );

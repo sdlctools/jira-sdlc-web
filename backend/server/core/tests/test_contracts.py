@@ -142,12 +142,13 @@ STATUSCHECK_BRANCHES = {"branches-read": (("INFO", "INFO"), "MEMBERS=none\nBASE_
 # user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
-GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "review-status", "api-error"}
+GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "pr-merged-at", "review-status", "api-error"}
 LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
-MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1}
+MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1,
+         "merge-after-failed": 0, "merge-partly-unknown": 4}
 # The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
 ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
          "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
@@ -232,7 +233,8 @@ EXPECTED = {
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "relink", "login-request"},
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "relink",
+                "machine", "login-request"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -251,7 +253,7 @@ EXPECTED = {
                       # /stack:release's (JSW-143)
                       "release-written", "release-not-written", "release-nothing", "release-in-a-sentence"},
     "lead-start": {"start", "start-first", "handover-late"},
-    "stack-verbs": {"urls", "step-failed", "status-instance", "status-none", "status-main", "near-miss-old-urls"},
+    "stack-verbs": {"urls", "step-failed", "not-done", "status-instance", "status-none", "status-main", "near-miss-old-urls"},
     "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",
                          "up-to-date", "busy", "busy-unknown", "near-miss-in-a-sentence"},
     "machine-rules": {"format", "layer1-facts", "layer2-facts", "refresh-facts"},
@@ -660,6 +662,7 @@ def _gh_from(*named: str):
         "pr-view": ("pr", "view", "7", "-R", "acme/app", "--json",
                     "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid"),
         "base-tip": ("api", "repos/acme/app/branches/development", "--jq", ".commit.sha"),
+        "pr-merged-at": ("api", "repos/acme/app/pulls/7", "--jq", ".merged_at"),
         "review-status": ("api", "graphql", "-f", f"query={records.status_query('acme/app', SHA)}"),
     }
     answers = {calls[n]: found[n] for n in named if n in calls}
@@ -726,6 +729,18 @@ def test_gh_base_tip(monkeypatch):
                      "sha": "89abcdef0123456789abcdef0123456789abcdef"}]
 
 
+def test_gh_pr_merged_at(monkeypatch):
+    """When a PR merged (JSW-163): a time, or why it isn't known, never a guess (null: it hasn't merged)."""
+    monkeypatch.setattr(landing, "gh", _gh_from("pr-merged-at"))
+    when, why = landing.merged_at(None, "acme/app", 7)
+    assert (when.isoformat(), why) == ("2026-12-24T16:02:11+00:00", "")
+    monkeypatch.setattr(landing, "gh", _gh_from())
+    when, why = landing.merged_at(None, "acme/app", 7)
+    assert when is None and "Not Found" in why
+    monkeypatch.setattr(landing, "gh", lambda *a, **k: (0, "null\n", ""))
+    assert landing.merged_at(None, "acme/app", 7)[0] is None
+
+
 def test_gh_merge_and_the_lander_are_no_longer_the_apps():
     """JSW-92: the app's landing runs repos.sh merge (contracts/repos-merge.txt), which runs gh.sh pr merge and the
     lander itself: the app parses neither any more, so nothing here may start reading them unnoticed."""
@@ -752,6 +767,14 @@ def test_repos_merge(name):
         assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
         assert found["landed"] == "89abcdef0123" and found["error"]
         assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 4, "head": "89abcdef0123"}
+        return
+    if name == "merge-after-failed":  # item 1018: the set merged, what failed after it is no refusal
+        assert found["state"] == "merged" and not found.get("error") and len(found["merged"]) == 1
+        assert found["after"].startswith("advance XX-5 answered exit 4")
+        return
+    if name == "merge-partly-unknown":  # item 1018: one merged, then a read failed: which is said
+        assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
+        assert not found.get("state") and "acme/app#11 merged" in found["error"]
         return
     assert found["merged"] == [] and found["error"] and not found.get("landed")  # no lander ran
     if name == "merge-ci-pending":
@@ -1132,6 +1155,60 @@ def test_jsw_api_backlog(tmp_path):
 
 
 @pytest.mark.django_db
+def test_jsw_api_machine(tmp_path, settings, monkeypatch):
+    """Jobs version 2: each call of ``jsw machine``, in the case's order, answered with the keys jsw reads."""
+    from core import job_blocks
+    from core.models import Event, Project
+    from core.tests.job_world import Path as Way
+    from core.tests.job_world import World
+    from core.tests.test_agents import lead_for
+
+    monkeypatch.setattr(job_blocks, "AGENTS", world := World(Way()))
+    Project.objects.create(slug="app", name="App", repo_path=str(tmp_path))
+    api, _ = lead_for()
+    ids, answer, called = {}, None, []
+    given = {"machine": "web-research", "input": {"topic": "Tea"}, "answer": "approve", "note": "n", "relayed": True,
+             "data": [{"id": "q1", "text": "Who?"}]}
+
+    def read(value, path):
+        for part in path.strip(".").split("."):
+            value = value[part.removesuffix("[]")]
+            if part.endswith("[]"):
+                assert value, path
+                value = value[0]
+        return value
+
+    calls = [[]]
+    for line in cases("jsw-api")["machine"].stdout.splitlines():
+        if line.startswith(("GET ", "POST ")):
+            calls.append([])
+        calls[-1].append(line)
+    for url, *rest in calls[1:]:
+        method, route = url.split(" ")
+        route = route.replace("<slug>", "app").replace("<id>", str(ids.get("job"))).replace("<card>", str(ids.get("card")))
+        sends = [key.lstrip(".") for line in rest if line.startswith("sends ") for key in line.split()[1:]]
+        answer = api.get(route) if method == "GET" else api.post(route, {key: given[key] for key in sends}, format="json")
+        called.append(route)
+        if route.endswith("/retry/"):
+            assert (answer.status_code, answer.json()["error"]) == (409, f"job {ids['job']} is ended: only a stuck job is tried again")
+            continue
+        assert answer.status_code in (200, 201), (route, answer.json())
+        for line in rest:
+            if line.startswith("reads "):
+                [read(answer.json(), path) for path in line.split()[1:]]
+            elif line.startswith("event "):
+                _, kind, path = line.split()
+                event = Event.objects.filter(type=kind, subject_type="MachineJob", subject_id=ids["job"]).last()
+                read({"payload": event.payload}, path)
+        if method == "POST" and "job" not in ids:
+            ids["job"] = answer.json()["id"]
+            world.turn(Project.objects.get())  # its planner answers: the card
+        if "waiting=1" in route:
+            ids["card"] = answer.json()["jobs"][0]["card"]["id"]
+    assert len(called) == 8
+
+
+@pytest.mark.django_db
 def test_jsw_api_relink(tmp_path, monkeypatch):
     """JSW-128: what ``run relink`` calls and reads, as the app answers it: the run's project from its detail, then the
     relink route (the lead's), answered with the run read again and ``relinked``."""
@@ -1364,6 +1441,9 @@ def test_stack_verbs():
         "web app": "http://i69.localhost:23206", "API docs": "http://i69.localhost:23204/api/docs/"}
     assert instance_ops.parse_start_instance(found["urls"].text) == 69
     assert instance_ops.failed_step(found["step-failed"].text) == found["step-failed"].attrs["reads"]
+    why = instance_ops.not_done(found["not-done"].text)  # its failed step's alone
+    assert why.startswith("NOT DONE: ") and found["not-done"].attrs["reads"] in why and "notice" not in why
+    assert instance_ops.not_done(found["step-failed"].text) == ""
     for name in ("status-instance", "status-none", "status-main"):
         got = instances.parse_status_instance(found[name].text)
         assert str(got["instance"]) == found[name].attrs["reads"], name

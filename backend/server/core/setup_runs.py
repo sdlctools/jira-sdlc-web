@@ -82,6 +82,10 @@ invocation, the job's frame, the step), its environment carries ``JSW_TOKEN`` (i
 ``JSW_URL`` and ``JSW_JOB``; an agent run's prompt is its brief, framed (``jobs.agent_prompt``). Their end moves the job
 (``jobs.run_ended``).
 
+**A job of version 2's agents** (``core.job_runs``): ``task``, queued there, never here. How one is started (its command,
+its prompt, its folder and the settings that close it) is that module's; its claim, its beats, its end, its usage limit
+and its cancel are these, as every run's. Its end keeps its answer as data (``structured_output``) and moves the job on.
+
 **Live activity and the usage limit** (JSW-47, ``core.run_activity``): each heartbeat keeps on the row what the
 stream last showed (its last line's time, its last tool call, turns, context, cost so far) and emits ``run.activity``.
 A run whose result is the API's 429 after a ``rejected`` rate-limit event ends ``failed`` with ``outcome``
@@ -116,8 +120,8 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import (agents, asks, files, instance_guard, instances, jobs, liveness, profiles, run_activity, run_costs, run_limits,
-               stack_branches, statuscheck, tool_rules, transcript, usage_limit, worker_proc)
+from . import (agents, asks, files, instance_guard, instances, job_runs, jobs, liveness, profiles, run_activity, run_costs,
+               run_limits, stack_branches, statuscheck, tool_rules, transcript, usage_limit, worker_proc)
 from .events import emit
 from .safe_git import safe_git
 from .models import Project, Run
@@ -154,6 +158,8 @@ def _what(kind: str) -> str:
         return "a playground's chat turn"
     if kind in JOB_KINDS:
         return f"a job's {kind} run"
+    if kind == job_runs.KIND:
+        return "a job's agent"
     name = {"qa": "QA", "convert": "Convert to issue"}.get(kind, kind)
     return f"{'an' if name[0] in 'aeiou' else 'a'} {name} run"
 # A handover run (JSW-56, ``core.lead_start``): an ended lead's conversation forked where it ran, holding no checkout.
@@ -296,7 +302,7 @@ def note_held(run_ids: list[int]) -> int:
 def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: Run | None = None,
               instance=None, profile=None, resolution=None, not_before=None, limit_resume: bool = False,
               lead=None, checkout: str = "", model: str = "", backlog_request=None,
-              resume_now: bool = False, agent=None, images=(), subagents=None) -> Run:
+              resume_now: bool = False, agent=None, images=(), subagents=None, runs_on: Run | None = None) -> Run:
     """A queued run. A Setup tab step runs one at a time per project (both make a worktree, push and
     open a PR); an executor run, one at a time per worktree (``instance``'s), beside the others.
     ``profile`` is the worker profile picked for this run (else its team's, ``core.profiles.resolve``: the team of
@@ -316,9 +322,10 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     session's becomes the asking session's (``_owner``).
     ``images``: a chat turn's pictures (``files.Checked``), kept with the run, their caption its note; ``FileRefused``
     when one can't be, and no run is queued. ``subagents``: a chat turn's, what its subagents run on
-    (``profiles.subagents_of``'s; None: as the run it revises, so a resume keeps its turn's)."""
-    if kind in JOB_KINDS:
-        raise RunRefused("a job's runs are queued by its job (core.jobs), not here")
+    (``profiles.subagents_of``'s; None: as the run it revises, so a resume keeps its turn's); ``runs_on``: the turn whose
+    profile it keeps when that isn't the one it revises (one picked with a message claude never answered)."""
+    if kind in (*JOB_KINDS, job_runs.KIND):
+        raise RunRefused("a job's runs are queued by its job, not here")
     if kind not in COMMANDS and kind != PLAYGROUND:
         raise RunRefused(f"kind must be one of {', '.join(COMMANDS)}")
     if kind == "handover":
@@ -356,7 +363,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         raise RunRefused(f"the {'request' if kind == 'assigner' else 'note'} is longer than {limit} characters")
     try:
         chosen, model, effort, team = profiles.resolve(
-            project, kind, chosen=profile, revises=revises,
+            project, kind, chosen=profile, revises=runs_on or revises,
             issue_key=instance.issue_key if in_worktree and instance is not None else "", request=backlog_request)
     except profiles.ProfileRefused as exc:
         raise RunRefused(str(exc)) from None
@@ -518,6 +525,8 @@ def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = F
     instance_guard.refuse(f"revise {_what(run.kind)}", key=run.issue_key)  # before the run's own refusals
     if run.job_id:
         raise RunRefused(f"run {run.pk} is job {run.job_id}'s: a job's runs move with the job (its plan card, Retry)")
+    if run.attempt_id:
+        raise RunRefused(f"run {run.pk} is an agent of a job: its job says what it is asked")
     if run.kind == PLAYGROUND:  # JSW-124: the chat's next message is its follow-up (core.playground_chat.say)
         raise RunRefused(f"run {run.pk} is a playground's chat turn: send the next message in its chat")
     if run.status not in REVISABLE or not run.session_id:
@@ -558,6 +567,8 @@ def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent
             return jobs.resume_run(run.job, run, by=by, now=resume_now)
         except jobs.JobRefused as exc:
             raise RunRefused(str(exc)) from None
+    if run.attempt_id:
+        return job_runs.resume_run(run, by=by, now=resume_now)
     if not resumable(run):
         raise RunRefused(run.reply_closed or f"run {run.pk} is {run.status}: only a run that ended with a session can be "
                          "resumed")
@@ -615,6 +626,8 @@ def cancel_run(run: Run, *, by: str) -> Run:
         run_ended(run)
     if run.job_id and run.finished is not None:  # its job stops, unless the job itself is being cancelled (JSW-62)
         jobs.run_ended(run)
+    if run.attempt_id and run.finished is not None:
+        job_runs.run_ended(run)
     return run
 
 
@@ -633,6 +646,8 @@ def command(run: Run, mcp_config: Path) -> list[str]:
     session = (["--resume", run.lead.conversation_id, "--fork-session", "--session-id", run.session_id]
                if run.kind == "handover" else
                ["--resume", run.session_id] if resume else ["--session-id", run.session_id])
+    if run.kind == job_runs.KIND:
+        return job_runs.command(run, run_dir(run), mcp_config, session)
     return [
         settings.JSW_CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose",
         "--plugin-dir", str(settings.JSW_PLUGIN_ROOT),
@@ -703,6 +718,8 @@ def write_mcp_config(path: Path, run: Run, token: str) -> None:
 
 
 def prompt(run: Run) -> str:
+    if run.kind == job_runs.KIND:
+        return job_runs.prompt(run)
     if run.revises_id:
         if run.limit_resume:  # JSW-47: whatever the skill, it carries on as it was asked to
             text = RESUME_PROMPT.format(note=run.note)
@@ -1054,7 +1071,7 @@ def report_rank(run: Run, text: str) -> int:
         return 2 if run_mark(text) == "handover" else 0
     if run.kind in JOB_KINDS:
         return 2 if run_mark(text) == "job" else 0
-    if run.kind == PLAYGROUND:
+    if run.kind in (PLAYGROUND, job_runs.KIND):
         return 0
     return 2 if marker_of(text)[0] else 0
 
@@ -1139,6 +1156,8 @@ def _fail(run: Run, why: str) -> dict:
         run_ended(run)
     elif run.job_id:  # the job moves on (JSW-62)
         jobs.run_ended(run)
+    elif run.attempt_id:
+        job_runs.run_ended(run)
     return {"run": run.pk, "status": run.status, "outcome": "", "marker": ""}
 
 
@@ -1146,10 +1165,16 @@ def _run_claimed(run: Run, token: str) -> dict:
     folder = run_dir(run)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "prompt.md").write_text(prompt(run), encoding="utf-8")
+    if run.kind == PLAYGROUND:  # what its session has been told of its rules, for its next turn
+        from .playground_chat import keep_rules
+
+        keep_rules(run)
     if run.kind == "qa":
         from .qa import evidence_dir
 
         evidence_dir(run).mkdir(parents=True, exist_ok=True)
+    if run.kind == job_runs.KIND:
+        job_runs.prepare(run, folder)
     stream, stderr, mcp_config = folder / "stream.jsonl", folder / "stderr.txt", folder / "mcp.json"
     write_mcp_config(mcp_config, run, token)
 
@@ -1256,6 +1281,8 @@ def _run_claimed(run: Run, token: str) -> dict:
     elif run.kind in JOB_KINDS or run.kind == PLAYGROUND:
         # Its final text is its output (a job's, JSW-62, read by its manager) or its reply (a chat turn's, JSW-124).
         marker, outcome, pr_url = "", "", ""
+    elif run.kind == job_runs.KIND:  # its answer is data, kept below; a link its text names is no PR of its own
+        marker, outcome, pr_url, prs = "", "", "", []
     elif run.kind == "assigner":
         # Its report's first line is the marker, read only to tell the report from a question; what it made is
         # Jira's (the issues its account created in its window, JSW-128), read here, before the row is saved, so its
@@ -1305,6 +1332,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         run.cost_usd = (final or {}).get("total_cost_usd")
         run.usage = usage  # its requests' tokens, for its costs and a follow-up's estimate (JSW-38)
         run.rule_uses = uses
+        run.structured_output = job_runs.answer_text(final) if run.kind == job_runs.KIND else ""
         run.report, run.prs = text, prs  # what it reported (JSW-42), and its PRs (GitHub's, JSW-128)
         run.activity, run.last_line_at = last, tail.at or run.last_line_at
         if run.status == "cancelled" or (result is not None and result.stopped):
@@ -1347,6 +1375,8 @@ def _run_claimed(run: Run, token: str) -> dict:
         after_run(run)
     elif run.job_id:  # the job moves on (JSW-62)
         jobs.run_ended(run)
+    elif run.attempt_id:
+        job_runs.run_ended(run)
     elif run.kind == "handover":
         from .lead_start import handover_run_ended
 
@@ -1720,7 +1750,8 @@ def payload(run: Run | None) -> dict | None:
         # JSW-38: the --allowedTools it was queued with ({rule, source, id}; a run from before: the fixed ones), and
         # its costs: a revision's own share beside the session's running total, the cost from its own tokens, a resume
         # that missed the cache, and what a follow-up would cost (resume or fresh).
-        "allowed_tools": run.allowed_tools or [{"rule": t, "source": "fixed", "id": None} for t in ALLOWED_TOOLS],
+        "allowed_tools": run.allowed_tools if run.attempt_id else  # a job's agent: none may mean none
+        run.allowed_tools or [{"rule": t, "source": "fixed", "id": None} for t in ALLOWED_TOOLS],
         **run_costs.costs_payload(run),
         # JSW-47: what its stream last showed ({at, tool, turns, context, cost_usd}; {} before its first line), quiet
         # minutes once its stream is quiet for the threshold (null otherwise, or while it waits on a card), a limit
@@ -1738,6 +1769,8 @@ def payload(run: Run | None) -> dict | None:
         "prs": run.prs,  # the PRs its report lists (JSW-42), for its row's links
         # JSW-62: a job's run: its job, its part in it (a manager's step, an agent's node), the seat it took.
         "job": run.job_id, "job_node": run.job_node, "role": run.role,
+        # A job of version 2's agent: the attempt it works on (null: another run).
+        "attempt": run.attempt_id,
         # JSW-114: its time limit in minutes, fixed at its start, and its deadline, moved later by card waits while it
         # runs (as at its last beat); both null before it starts and for a run from before.
         "time_limit_min": run.time_limit_min, "deadline": run.deadline_at,

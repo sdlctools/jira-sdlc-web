@@ -14,7 +14,8 @@ worktree; a lost op disables every button of its instance. This module notices, 
 | a ``cancelled`` ``Run`` with no ``finished`` | it hasn't beaten for ``RUNNING_LOST_AFTER``: the worker that should have stopped it is gone |
 
 A lost row finishes ``failed`` with the reason in ``error`` and its ``*.finished`` event (a
-cancelled one keeps its status and error, and gets ``finished``). A lost run's process group is
+cancelled one keeps its status and error, and gets ``finished``; a landing whose set had merged is ``done``,
+``_finish_landing``). A lost run's process group is
 killed first, but only when ``/proc/<pid>/cmdline`` still names the run's own MCP config (a pid
 on its own word could be anyone's by now); its asks expire and its MCP config (it holds the run's
 token) is removed.
@@ -230,12 +231,34 @@ def _finish_op(pk: int) -> str | None:
     return reason
 
 
+def _finish_landing(pk: int) -> str | None:
+    """A lost landing ends as ``landing.lost_end`` reads it (item 1018): ``done`` when its set has merged, else ``failed``
+    with ``lost``'s reason first and which PRs merged. A worker that died in its merge call said nothing of what it had
+    merged, so GitHub is asked first: outside the transaction, the row then locked and judged again."""
+    from .landing import lost_end
+
+    row = Landing.objects.select_related("project").filter(pk=pk).first()
+    if row is None or not (reason := lost(row)):
+        return None
+    end = lost_end(row, reason)
+    with transaction.atomic():
+        row = Landing.objects.select_for_update().filter(pk=pk).first()
+        if row is None or not lost(row):  # finished meanwhile, or its worker beats again
+            return None
+        row.finished = timezone.now()
+        row.status, row.error, row.steps, row.merged = end["status"], end["error"], end["steps"], end["merged"]
+        row.save(update_fields=["status", "finished", "error", "steps", "merged"])
+        emit("landing.finished", row, {"key": row.issue_key, "status": row.status, "error": row.error,
+                                       "merged": row.merged, "lost": True})
+    return reason
+
+
 FINISH = {
     Run: _finish_run,
     InstanceOp: _finish_op,
     StatusCheck: _finish_simple(StatusCheck, "statuscheck.finished", lambda check: {}),
     SetupAction: _finish_simple(SetupAction, "setup_action.finished", lambda action: {"kind": action.kind}),
-    Landing: _finish_simple(Landing, "landing.finished", lambda landing: {"key": landing.issue_key}),
+    Landing: _finish_landing,
     StoryAction: _finish_simple(StoryAction, "story_action.finished",
                                 lambda action: {"key": action.issue_key, "kind": action.kind, "target": action.target}),
 }
@@ -245,7 +268,8 @@ def expire(rows) -> dict[int, str]:
     """Finish every lost row of ``rows`` (a queryset of one of the six models); ``{pk: reason}``.
 
     Each row is locked and judged again before it is touched, so a queue function and the sweep
-    racing on one row finish it once."""
+    racing on one row finish it once. A lost landing is read again first (``_finish_landing``: the plugin and gh run), so
+    never expire landings inside a transaction."""
     model = rows.model
     candidates = rows.filter(status__in=LIVE)
     if model is Run:

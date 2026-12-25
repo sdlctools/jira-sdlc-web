@@ -39,7 +39,8 @@ import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePending
 import { RunActivityLine, RunLimitNotice } from "./RunActivity";
 import { runBadge } from "./runActivityState";
 import { isLive, useRun } from "./useSetupRun";
-import { useOpenChat, type OpenChat } from "./useOpenChat";
+import TurnWords from "./TurnWords";
+import { useOpenChat, type OpenChat, type OpenChatRead } from "./useOpenChat";
 import type { PageTools } from "./usePageTools";
 import { shortSession, TURN_CLAMP, unsent } from "./playgroundChatState";
 
@@ -62,6 +63,12 @@ type Props = {
   panel?: boolean;
   /** What the extension adds there: the page beside the chat, and choosing in it. */
   tools?: PageTools | null;
+  /** Which chat is open, read by a screen that shows more of the chats beside it; absent, the chat reads it itself. */
+  read?: OpenChatRead;
+  /** The screen lists the chats beside it (`PlaygroundChats`): the header lists none, and has no New chat. */
+  listed?: boolean;
+  /** It is on screen, not under another tab. */
+  visible?: boolean;
   testId: string;
 };
 
@@ -70,6 +77,7 @@ type Props = {
  * the chat takes no message while it runs). Never a run's activity, which the live turn patches in itself. */
 const aboutChat = (slug: string, instanceId: number, runs: ReadonlySet<number>) => (event: AppEvent) =>
   (event.type === "instance.agent_linked" && event.subject_id === instanceId) ||  // a linked subagent at work holds a message back
+  (event.type.startsWith("ask.") && runs.has(Number(event.payload.run))) ||  // a chat waits on the person, or no more
   !isActivity(event) && event.subject_type === "Run" &&
   (runs.has(event.subject_id) || (event.project_slug === slug && (event.payload.kind === "playground" || event.payload.kind === "convert")));
 
@@ -80,7 +88,8 @@ const aboutChat = (slug: string, instanceId: number, runs: ReadonlySet<number>) 
  * transcript, its question and permission cards, Stop). The composer sends the next message once the turn before has
  * ended; the server says why it can't (`refusal`). The lead sends the same through `jsw playground say`.
  *
- * A playground has **several chats** (backlog 930), one shown at a time (`useOpenChat`): its header (`ChatHeader`) opens a
+ * A playground has **several chats** (backlog 930), one shown at a time (`useOpenChat`): the page's list of them
+ * (`PlaygroundChats`, backlog 990), or where there is none beside it the chat's own header (`ChatHeader`), opens a
  * new one or a previous one, and a message goes to the chat that is open, on the model picked for it there. One turn at a
  * time in the worktree: while another chat works, that is said here, with a way to it. What is being written, its
  * pictures included, stays in the composer whichever chat is open.
@@ -93,17 +102,23 @@ const aboutChat = (slug: string, instanceId: number, runs: ReadonlySet<number>) 
  * extension's side panel (`tools`) the page's address, an element picked in it and pictures of it go too, the first two as
  * words after the message (`withPage`).
  */
-export default function PlaygroundChat(props: Props) {
-  return <Chats key={props.instanceId} {...props} />;  // another playground's chats start from nothing of this one's
+export default function PlaygroundChat({ read, ...props }: Props) {
+  // Another playground's chats start from nothing of this one's.
+  return read === undefined ? <OwnChats key={props.instanceId} {...props} /> : <Chats key={props.instanceId} read={read} {...props} />;
 }
 
-function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents, headingLevel = "h2", panel = false, tools = null, testId }: Props) {
+function OwnChats(props: Omit<Props, "read">) {
+  return <Chats {...props} read={useOpenChat(props.instanceId)} />;
+}
+
+function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents, headingLevel = "h2", panel = false, tools = null, read, listed = false, visible = true, testId }: Props & { read: OpenChatRead }) {
   const { t, i18n } = useTranslation();
   const { direction } = useTheme();  // the send arrow points the way the text runs
-  const { data: shown, error, open, before, turns, load, show, sent } = useOpenChat(instanceId);
+  const { data: shown, error, open, before, visits, turns, load, show, sent } = read;
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  const [refused, setRefused] = useState<string | null>(null);
+  const [refusal, setRefused] = useState<{ visit: number; text: string } | null>(null);
+  const refused = refusal?.visit === visits ? refusal.text : null;  // said of the chat it was sent from
   // The profiles picked for each chat's next message, its own and its subagents', until it goes.
   const [picks, setPicks] = useState<Partial<Record<OpenChat, { id: number; model: string }>>>({});
   const [subagentPicks, setSubagentPicks] = useState<Partial<Record<OpenChat, SubagentsPick>>>({});
@@ -129,9 +144,21 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
   const end = useRef<HTMLDivElement>(null);
   // A chat opens at its latest turn: in the panel from the start, on a page once the person has gone to another. Again
   // once the extension's part has joined the composer, which it makes taller.
-  const [moved, setMoved] = useState(false);
-  const drawn = turns === null ? "" : `${open}${tools === null ? "" : " and tools"}`;
-  useEffect(() => { if ((panel || moved) && drawn !== "") end.current?.scrollIntoView?.({ block: "end" }); }, [panel, moved, drawn]);
+  const drawn = turns === null ? "" : `${open} ${visits}${tools === null ? "" : " and tools"}`;
+  const scrolled = useRef("");
+  useEffect(() => {
+    if (!visible || (!panel && visits === 0) || drawn === "" || drawn === scrolled.current) return;
+    scrolled.current = drawn;
+    end.current?.scrollIntoView?.({ block: "end" });
+  }, [visible, panel, visits, drawn]);
+  // A new chat was asked for: its message is what's next, once the field is on screen.
+  const messageId = `${testId}-message-box`;
+  const focused = useRef(visits);
+  useEffect(() => {
+    if (!visible || open === null || focused.current === visits) return;
+    focused.current = visits;
+    if (open === "new") document.getElementById(messageId)?.focus();
+  }, [visible, open, visits, messageId]);
 
   if (shown === null || open === null) {
     if (error === undefined) return <LoadingLine testId={`${testId}-loading`}>{t("playgrounds.chat.loading")}</LoadingLine>;
@@ -143,15 +170,11 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
   const picked = picks[open] ?? null;
   const subagentsPicked = subagentPicks[open] ?? null;
   const working = shown.chats.find((one) => one.live !== null && one.id !== open);
+  const startsNew = chat !== undefined && !chat.resumable && chat.live === null;  // no session was made for a message to go on with
   const closed = readOnly || shown.playground.kind !== "playground";
   const nothing = draft.trim() === "" && pictures.length === 0;
-  const messageId = `${testId}-message-box`;
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
-  const go = (to: OpenChat) => {
-    setMoved(true);
-    setRefused(null);
-    void show(to);
-  };
+  const go = (to: OpenChat) => void show(to);
   const send = (anyway = false) => {
     const message = draft.trim();
     if (nothing) return;
@@ -174,7 +197,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
           setSubagentPicks((now) => ((now[open] ?? null) === subagentsPicked ? { ...now, [open]: undefined } : now));
         });
       },
-      (cause: unknown) => setRefused(refusalText(cause)),
+      (cause: unknown) => setRefused({ visit: visits, text: refusalText(cause) }),
     ).finally(() => setSending(false));
   };
   const paste = (e: ClipboardEvent) => {
@@ -211,9 +234,10 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
         levels={latest?.context_levels ?? CONTEXT_LEVELS_DEFAULT}
         closed={closed}
         staff={staff}
-        onNew={() => { go("new"); document.getElementById(messageId)?.focus(); }}
+        onNew={() => go("new")}
         onBack={open === "new" && before !== null ? () => go(before) : null}
         onOpen={go}
+        listed={listed}
         titleHidden={panel}
         headingLevel={headingLevel}
         testId={`${testId}-header`}
@@ -293,12 +317,12 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
           <TextInputField
             label={t("playgrounds.chat.message")}
             helperText={shown.refusal !== "" && working === undefined && !waits ? shown.refusal : undefined}
-            placeholder={t(open === "new" ? "playgrounds.chat.messageNew" : "playgrounds.chat.messageHelp")}
+            placeholder={t(open === "new" || startsNew ? "playgrounds.chat.messageNew" : "playgrounds.chat.messageHelp")}
             value={draft}
             onChange={setDraft}
             multiline
             rows={2}
-            dir={draft === "" ? undefined : "auto"}  // empty, "auto" would lay a Hebrew placeholder out left to right
+            dir="auto"
             disabled={!staff}
             id={messageId}
             testId={`${testId}-message`}
@@ -340,7 +364,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
             />
             <SignInHint text={t("auth.hint.run")} testId={`${testId}-sign-in-hint`} />
             <Box sx={{ flexGrow: 1 }} />
-            {chat !== undefined && !chat.resumable && chat.live === null && (
+            {startsNew && (
               <Typography variant="caption" sx={{ color: "text.secondary" }} data-testid={`${testId}-starts-new`}>{t("playgrounds.chat.startsNew")}</Typography>
             )}
             <Button
@@ -419,7 +443,7 @@ function Message({ turn, latest, testId }: { turn: ChatTurn; latest: boolean; te
           lessLabel={t("playgrounds.chat.showLess")}
           testId={`${testId}-message-clamp`}
         >
-          <MarkdownText markdown={turn.message} headingOffset={3} dense testId={`${testId}-message-text`} />
+          <TurnWords message={turn.message} testId={`${testId}-message-text`} />
         </ClampedContent>
       )}
       <TurnPictures files={turn.files ?? []} testId={`${testId}-pictures`} />

@@ -8,6 +8,7 @@ import { visuallyHidden } from "../../design-system/components/a11y";
 import { MeterChip } from "../../design-system/components/charts";
 import { DurationText } from "../../design-system/components/feedback";
 import { quietMinutes } from "../projects/runActivityState";
+import { compactNumber } from "../../lib/workspace/format";
 import { useNow } from "./useNow";
 import { runTeamText } from "./teamText";
 import { liveContext, profileText, secondsSince, tokensOf, toolName, type NumbersRun } from "./runNumbers";
@@ -64,7 +65,7 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
   const { t, i18n } = useTranslation();
   const live = run.status === "running";
   const now = useNow(live ? LIVE_TICK_MS : IDLE_TICK_MS);
-  const tokens = (n: number) => new Intl.NumberFormat(i18n.language, { notation: "compact", maximumFractionDigits: 1 }).format(n);
+  const tokens = (n: number) => compactNumber(n, i18n.language);
   const grouped = (n: number) => new Intl.NumberFormat(i18n.language).format(n);
   const usd = (n: number) => new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(n);
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));

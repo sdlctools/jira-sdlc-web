@@ -46,7 +46,7 @@ from django.utils import timezone
 
 from . import agents, instance_guard
 from .agents import AgentRefused
-from .events import emit
+from .events import _acquire_event_lock, emit
 from .models import AgentSession, LoginRequest
 
 TTL = timedelta(minutes=10)
@@ -153,6 +153,7 @@ def ask(data, *, conversation: str, address: str) -> tuple[LoginRequest, str, li
         before = _by_secret(data.get("replaces"), lock=True)
         if before is not None and before.status in OPEN and before.conversation_id == conversation:
             _end(before, "replaced" if before.expires_at > now else "time")
+        _acquire_event_lock()  # emit's own, taken early: two asking at once are counted one after the other
         waiting = set(pending(now).values_list("check_code", flat=True))
         if len(waiting) >= MAX_PENDING:
             raise AgentRefused(f"{MAX_PENDING} sign-in requests wait for the user already: they answer them in the app "
