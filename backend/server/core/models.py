@@ -1865,11 +1865,45 @@ class LeadSeat(models.Model):
     """The lead seat (JSW-41, JSW-55, ``core.agents``): one row, pk 1. ``session`` is the live lead conversation, who
     shares the seat with the user (null, or no row at all: the user plans alone). It is never taken from the user:
     binding a new lead conversation puts it here and ends the previous one (the handover), under this row's lock, so
-    one lead is live at a time. ``taken_by`` / ``taken_at``: who it changed for last, and when."""
+    one lead is live at a time. ``taken_by`` / ``taken_at``: who it changed for last, and when. ``threads_rev`` counts
+    the user's changes to the open threads, ``threads_seen`` how far a live lead has read them (``core.lead_threads``)."""
 
     session = models.ForeignKey(AgentSession, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     taken_by = models.CharField(max_length=40, blank=True)
     taken_at = models.DateTimeField(null=True, blank=True)
+    threads_rev = models.PositiveIntegerField(default=0)
+    threads_seen = models.PositiveIntegerField(default=0)
+
+
+class LeadThread(models.Model):
+    """An open thread of the lead's (backlog 992, ``core.lead_threads``): something agreed with or promised to the user
+    that isn't finished and that no other record says. It is the seat's, not one conversation's: the next lead has it.
+
+    ``waits_on``: ``user``, ``lead``, or what else it waits for, in words. ``ref``: what it hangs on, if anything (an
+    issue's key, ``idea:N``, ``item:N``, ``run:N``, a pull request's or a page's address). Closed (``closed_at``, by
+    whom, ``ending``: how it ended) by the lead or the user, never by the app; reopened, those three are empty again.
+
+    ``user_change`` / ``user_rev``: what the user did to it last, and the ``LeadSeat.threads_rev`` it made: past
+    ``threads_seen``, the lead hasn't read it yet."""
+
+    USER_CHANGES = [("added", "added"), ("edited", "edited"), ("closed", "closed"), ("reopened", "reopened")]
+
+    text = models.TextField()
+    waits_on = models.CharField(max_length=80)
+    ref = models.CharField(max_length=300, blank=True)
+    by = models.CharField(max_length=60)
+    created = models.DateTimeField(auto_now_add=True)
+    closed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    closed_by = models.CharField(max_length=60, blank=True)
+    ending = models.CharField(max_length=300, blank=True)
+    user_change = models.CharField(max_length=10, choices=USER_CHANGES, blank=True)
+    user_rev = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["created", "pk"]
+
+    def __str__(self):
+        return f"lead thread {self.pk} {'closed' if self.closed_at else 'open'}"
 
 
 class Station(models.Model):

@@ -17,9 +17,11 @@ vi.mock("../../api/lead", () => ({
   getLeadView: vi.fn(), createLeadConversation: vi.fn(), setAway: vi.fn(), saveInstructions: vi.fn(), getLeadDetail: vi.fn(),
   getHandoverEstimate: vi.fn(), queueHandoverRun: vi.fn(), getLeadRecap: vi.fn(), getInstructions: vi.fn(),
 }));
+vi.mock("../../api/leadThreads", () => ({ listThreads: vi.fn(), addThread: vi.fn(), editThread: vi.fn(), closeThread: vi.fn(), reopenThread: vi.fn() }));
 import * as authApi from "../../api/auth";
 import * as agentsApi from "../../api/agents";
 import * as api from "../../api/lead";
+import * as threadsApi from "../../api/leadThreads";
 
 const signIn = (staff: boolean) =>
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "s" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
@@ -67,6 +69,7 @@ const newLead = async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getLeadView).mockResolvedValue(view());
+  vi.mocked(threadsApi.listThreads).mockResolvedValue({ threads: [], counts: { open: 0, closed: 0 } });  // LeadThreads.test.tsx
 });
 
 describe("Settings → Lead", () => {
