@@ -411,8 +411,10 @@ def tracked(project) -> list[str]:
 def read_project(project) -> dict:
     """Every tracked issue's ``next`` read again, then each story's ``story`` (the instances' sync, every 15 minutes):
     how the app learns a PR opened, a verdict, a merge done by hand. Then what the stories' answers ask for
-    (``core.stories.after_read``). ``{read, failed, stories}``."""
+    (``core.stories.after_read``), and an issue it now reads merged has its instance stopped (``core.landed_stops``).
+    ``{read, failed, stories, landed_stops}``."""
     from . import stories as story_steps
+    from .landed_stops import stop_landed
 
     read, failed = [], []
     for key in tracked(project):
@@ -424,4 +426,4 @@ def read_project(project) -> dict:
         found.append(key)
         if not story.plan_error:
             story_steps.after_read(project, story)
-    return {"read": read, "failed": failed, "stories": found}
+    return {"read": read, "failed": failed, "stories": found, "landed_stops": stop_landed(project)}

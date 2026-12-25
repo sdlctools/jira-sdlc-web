@@ -483,7 +483,7 @@ def test_the_sync_reads_next_for_every_tracked_issue_then_each_story(story, repo
     Run.objects.create(project=story, kind="assigner", status="done", issue_keys=[C], requested_by="s")
     _next(repos, C, next_text(C, kind="feature", story=STORY, state="ready", action="cut", who="script"))
     assert machine.read_project(story) == {"read": sorted([A, B, C, "DEM-3", STORY]), "failed": [],
-                                           "stories": [STORY]}
+                                           "stories": [STORY], "landed_stops": []}
     assert "story DEM-10 --role executor" in (repos / "repos-log").read_text()
     MachineAnswer.objects.filter(issue_key=A).update(state="merged")  # a merged one isn't read again
     assert A not in machine.tracked(story)

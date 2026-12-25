@@ -1935,7 +1935,7 @@ const en = {
   /** A project's Instances tab (views/projects/InstancesTab, onboarding slice 5a). */
   instances: {
     title: "Instances",
-    intro: "Each issue worktree's instance of the project's ./stack: its number N, which ./stack hands the worktree at its first start (the executor's, or one here), and its state from ./stack status. The app reads them every 15 minutes; staff can start, stop and tear one down, and wipe it (worktree, branch and home) once its work is done.",
+    intro: "Each issue worktree's instance of the project's ./stack: its number N, which ./stack hands the worktree at its first start (the executor's, or one here), and its state from ./stack status. The app reads them every 15 minutes; staff can start, stop and tear one down, and wipe it (worktree, branch and home) once its work is done. The instance of an issue that is merged and landed stops by itself; nothing is removed.",
     refresh: "Read them now",
     refreshing: "Reading…",
     refused: "Could not ask for a read",
@@ -2123,6 +2123,14 @@ const en = {
         running: "{{action}} asked for by {{by}}: running…",
         done: "{{action}} done {{when}}.",
         failed: "{{action}} failed {{when}}",
+      },
+      landed: {
+        queued: "This issue's work is merged and landed, so the app is stopping its instance: waiting for Dagster…",
+        running: "This issue's work is merged and landed, so the app is stopping its instance…",
+        done: "The app stopped this instance {{when}}, because the issue's work is merged and landed. Its data, worktree and branch are kept: Start brings it back.",
+        failed: "The issue's work is merged and landed, but the app couldn't stop its instance ({{when}})",
+        short: "Stopped: its work landed",
+        failedBadge: "Landed, not stopped",
       },
       refused: "Could not ask for it",
       confirmTitle: "Tear down instance {{n}} ({{key}})?",

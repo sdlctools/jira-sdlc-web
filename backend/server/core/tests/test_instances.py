@@ -141,7 +141,7 @@ def test_each_issue_worktree_gets_its_n_and_state(project, home):
     merge = result.pop("merge")  # JSW-32: every live issue worktree is checked for conflicts (core.conflicts)
     assert merge["checked"] == 3 and merge["paused"] == 0
     assert result == {"instances": 3, "running": 1, "changed": 3, "playgrounds": 0,
-                      "resource_fails": []}
+                      "resource_fails": [], "landed_stops": []}
     one, two, three = _row(project, "DEM-1"), _row(project, "DEM-2"), _row(project, "DEM-3")
     assert (one.n, one.state, one.status_exit) == (n1, "running", 0)
     assert one.status_text == f"instance: {n1} (owner: {os.path.realpath(one.worktree_path)})\ninstance {n1} report"
