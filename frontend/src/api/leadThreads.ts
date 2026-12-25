@@ -1,7 +1,7 @@
 /**
  * The lead's open threads (backlog 992, `backend/server/core/lead_threads.py`): what was agreed with or promised to the
  * user, isn't finished, and is written nowhere else. One list, the lead seat's: the next lead has it. The live lead and
- * the user write it; what the user changes here, the app tells the lead until it has read it (`user_change`).
+ * the user write it; what the user changes here, the app tells the lead until it says it has read it (`user_change`).
  */
 import { apiRequest } from "./client";
 
@@ -30,7 +30,7 @@ export type LeadThread = {
   closed_at: string | null;
   closed_by: string;
   ending: string;
-  /** What the user did that the lead hasn't read yet; "" when it has read all of it. */
+  /** What the user did that the lead hasn't said it has read; "" when there is none. */
   user_change: "" | "added" | "edited" | "closed" | "reopened";
 };
 
@@ -47,6 +47,7 @@ const send = (method: string, body: unknown): RequestInit => ({ method, headers:
 
 export const listThreads = (status: "open" | "closed") => apiRequest<LeadThreads>(`${at}?status=${status}`);
 export const addThread = (fields: ThreadFields) => apiRequest<LeadThread>(at, send("POST", fields));
-export const editThread = (id: number, fields: ThreadFields) => apiRequest<LeadThread>(`${at}${id}/`, send("PATCH", fields));
+/** Only the fields given change. */
+export const editThread = (id: number, fields: Partial<ThreadFields>) => apiRequest<LeadThread>(`${at}${id}/`, send("PATCH", fields));
 export const closeThread = (id: number, ending: string) => apiRequest<LeadThread>(`${at}${id}/close/`, send("POST", { ending }));
 export const reopenThread = (id: number) => apiRequest<LeadThread>(`${at}${id}/reopen/`, send("POST", {}));

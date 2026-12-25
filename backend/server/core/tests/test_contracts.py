@@ -1114,7 +1114,7 @@ def test_jsw_api_login_request():
 @pytest.mark.django_db
 def test_jsw_api_lead_threads():
     """Backlog 992: each call of ``jsw lead thread``, served with what jsw sends and answered with what it reads; the
-    header that tells the lead the user changed them; and an unread change marked read by the list's own mark."""
+    header that tells the lead the user changed them, still there after the list; and a change confirmed by its number."""
     from core import lead_threads
     from core.front_door import THREADS_HEADER
     from core.tests.test_agents import lead_for
@@ -1141,9 +1141,9 @@ def test_jsw_api_lead_threads():
                     doc = doc[key.removesuffix("[]")]
                     doc = doc[0] if key.endswith("[]") else doc
             if method == "GET":
-                assert answer.headers[THREADS_HEADER] == "1"
-                values["mark"] = answer.json()["mark"]
-    assert called == [("GET", "?status=all"), ("POST", "seen"), ("POST", "threads"), ("PATCH", str(told.pk)), ("POST", "close"),
+                assert answer.headers[THREADS_HEADER] == api.get("/api/v1/agent/me/").headers[THREADS_HEADER] == "1"
+                values["changes"] = [change["number"] for change in answer.json()["changed"]]
+    assert called == [("GET", "?status=all"), ("POST", "read"), ("POST", "threads"), ("PATCH", str(told.pk)), ("POST", "close"),
                       ("POST", "reopen")]
     assert THREADS_HEADER not in api.get("/api/v1/agent/me/").headers
 

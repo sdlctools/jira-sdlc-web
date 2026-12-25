@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .agent_views import (AgentExchangeView, AgentMeView, AgentRenewView, AgentRunsView, AgentSessionRevokeView, AgentSessionsView, LeadAwayView,
                           LeadBriefView, LeadDetailView, LeadHandoverRunView, LeadHandoverView, LeadInstructionsView, LeadThreadCloseView,
-                          LeadThreadReopenView, LeadThreadsSeenView, LeadThreadsView, LeadThreadView, LeadView, RecapView)
+                          LeadThreadReopenView, LeadThreadsReadView, LeadThreadsView, LeadThreadView, LeadView, RecapView)
 from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
@@ -106,7 +106,7 @@ urlpatterns = [
     path("agent/lead/handover/", LeadHandoverView.as_view(), name="agent-lead-handover"),
     # Backlog 992: the lead's open threads (core.lead_threads).
     path("agent/lead/threads/", LeadThreadsView.as_view(), name="agent-lead-threads"),
-    path("agent/lead/threads/seen/", LeadThreadsSeenView.as_view(), name="agent-lead-threads-seen"),
+    path("agent/lead/threads/read/", LeadThreadsReadView.as_view(), name="agent-lead-threads-read"),
     path("agent/lead/threads/<int:thread_id>/", LeadThreadView.as_view(), name="agent-lead-thread"),
     path("agent/lead/threads/<int:thread_id>/close/", LeadThreadCloseView.as_view(), name="agent-lead-thread-close"),
     path("agent/lead/threads/<int:thread_id>/reopen/", LeadThreadReopenView.as_view(), name="agent-lead-thread-reopen"),

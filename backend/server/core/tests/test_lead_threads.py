@@ -13,7 +13,7 @@ from core.tests.test_agents import lead_for, token_for
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
 
 THREADS = "/api/v1/agent/lead/threads/"
-SEEN = f"{THREADS}seen/"
+READ = f"{THREADS}read/"
 
 pytestmark = pytest.mark.django_db
 
@@ -30,6 +30,10 @@ def add(api, text="Show the new price list before it goes out.", waits_on="lead"
 
 def close(api, thread, ending="Shown, and agreed."):
     return api.post(f"{one(thread)}close/", {"ending": ending}, format="json")
+
+
+def confirm(api, *numbers):
+    return api.post(READ, {"changes": list(numbers)}, format="json")
 
 
 def listed(api, status="") -> dict:
@@ -129,11 +133,11 @@ def test_only_the_live_lead_and_the_user_write_and_any_session_reads(client):  #
     from core.tests.test_agents import client as caller
 
     manager = caller(token)
-    assert [t["id"] for t in listed(manager)["threads"]] == [thread["id"]] and listed(manager)["mark"] is None
+    assert [t["id"] for t in listed(manager)["threads"]] == [thread["id"]]
     for api, why in ((manager, "plan"), (client, "staff session required")):
         for r in (api.post(THREADS, {"text": "x", "waits_on": "user"}, content_type="application/json") if api is client
                   else api.post(THREADS, {"text": "x", "waits_on": "user"}, format="json"),
-                  api.post(f"{one(thread)}close/"), api.post(f"{one(thread)}reopen/"), api.post(SEEN)):
+                  api.post(f"{one(thread)}close/"), api.post(f"{one(thread)}reopen/"), api.post(READ)):
             assert r.status_code == 403 and why in r.json()["error"]
     assert LeadThread.objects.get().closed_at is None
     assert listed(client)["counts"] == {"open": 1, "closed": 0}  # the reads are open here, as every read
@@ -163,39 +167,112 @@ def test_the_users_come_first_then_the_leads_then_the_rest_each_the_oldest_first
 # --- what the user changed, told to the lead -----------------------------------------------------------------------
 
 
-def test_every_answer_tells_the_lead_until_it_has_read_the_users_changes(staff):  # noqa: F811
+def test_every_answer_tells_the_lead_until_it_says_it_has_read_the_users_changes(staff):  # noqa: F811
     lead, _ = lead_for()
     kept, ended = add(lead, "Kept."), add(lead, "Ended.")
     assert THREADS_HEADER not in lead.get("/api/v1/agent/me/")  # its own writes are no news to it
     staff.patch(one(kept), {"text": "Kept, by Friday."}, format="json")
     close(staff, ended, "Not needed any more.")
-    new = add(staff, "Call the printer.", "lead")
+    new = add(staff, "Call the printer.", "lead", ref="/settings/lead")
 
     assert lead.get("/api/v1/projects/")[THREADS_HEADER] == "3"  # any call's answer
     assert THREADS_HEADER not in staff.get("/api/v1/projects/")
     answer = listed(lead)
+    assert next(iter(answer)) == "changed"  # before the threads: an answer shown in part still shows them
     assert [(c["id"], c["change"], c["status"], c["ending"]) for c in answer["changed"]] == [
         (kept["id"], "edited", "open", ""), (ended["id"], "closed", "closed", "Not needed any more."),
         (new["id"], "added", "open", "")]
+    assert (answer["changed"][2]["waits_on"], answer["changed"][2]["ref"]) == ("lead", "/settings/lead")
     assert [t["user_change"] for t in answer["threads"]] == ["edited", "added"]
-    assert lead.get("/api/v1/projects/")[THREADS_HEADER] == "3"  # reading alone clears nothing
+    # However often it is listed, and in whatever way: nothing is read until the lead says so.
+    assert listed(lead, "closed")["changed"] == listed(lead)["changed"] == answer["changed"]
+    assert lead.get("/api/v1/projects/")[THREADS_HEADER] == "3"
 
-    # Changed again between the list and its mark: that one is still told.
+    first, second, third = (c["number"] for c in answer["changed"])
+    r = confirm(lead, first)  # one of them: the others are still told
+    assert r.json() == {"read": [first], "unread": 2} and r[THREADS_HEADER] == "2"
+    assert [c["number"] for c in listed(lead)["changed"]] == [second, third]
+
+    # Changed again before the lead said so: what it read is not what is there now.
     staff.post(f"{one(ended)}reopen/")
-    r = lead.post(SEEN, {"mark": answer["mark"]}, format="json")
-    assert r.json() == {"unread": 1} and r[THREADS_HEADER] == "1"
-    again = listed(lead)
-    assert [(c["id"], c["change"]) for c in again["changed"]] == [(ended["id"], "reopened")]
-    r = lead.post(SEEN, {"mark": again["mark"]}, format="json")
-    assert r.json() == {"unread": 0} and THREADS_HEADER not in r
-    # An old mark sent again takes nothing back, one from the future reads nothing ahead.
-    lead.post(SEEN, {"mark": 0}, format="json")
-    lead.post(SEEN, {"mark": 999}, format="json")
+    r = confirm(lead, second, third)
+    assert r.status_code == 409 and str(second) in r.json()["error"] and str(third) not in r.json()["error"]
+    again = listed(lead)["changed"]  # nothing of a refused call counts
+    assert [(c["id"], c["change"]) for c in again] == [(new["id"], "added"), (ended["id"], "reopened")]
+    r = confirm(lead, *(c["number"] for c in again))
+    assert r.json()["unread"] == 0 and THREADS_HEADER not in r
     assert listed(lead)["changed"] == []
-    # Each look that read something is said once, so the page's "not read yet" goes by itself.
-    assert [e.payload["count"] for e in Event.objects.filter(type="lead_thread.read").order_by("pk")] == [2, 1]
+    # Each time is said once, so the page's "not read yet" goes by itself.
+    assert [e.payload["count"] for e in Event.objects.filter(type="lead_thread.read").order_by("pk")] == [1, 2]
     staff.patch(one(kept), {"waits_on": "user"}, format="json")
     assert [c["id"] for c in listed(lead)["changed"]] == [kept["id"]]
+
+
+def test_a_number_that_isnt_an_unread_change_is_refused(staff):  # noqa: F811
+    lead, _ = lead_for()
+    threads = [add(lead, f"Thread {n}.") for n in range(3)]
+    for thread in reversed(threads):
+        staff.patch(one(thread), {"waits_on": "user"}, format="json")
+    numbers = [c["number"] for c in listed(lead)["changed"]]
+    # A thread's id is never a change's number: read by mistake, it would confirm another thread's change.
+    for wrong in (threads[0]["id"], 0, max(numbers) + 1):
+        r = confirm(lead, numbers[0], wrong)
+        assert r.status_code == 409 and str(wrong) in r.json()["error"]
+    assert [c["number"] for c in listed(lead)["changed"]] == numbers
+    assert confirm(lead, numbers[0], numbers[0]).json()["read"] == [numbers[0]]  # twice in one call is once
+    assert confirm(lead, numbers[0]).status_code == 409  # read already
+    assert Event.objects.filter(type="lead_thread.read").count() == 1
+
+
+@pytest.mark.parametrize("changes", [None, [], "3", 3, ["3"], [-1], [True], [1.5], [2**70]])
+def test_what_isnt_a_list_of_numbers(changes):
+    lead, _ = lead_for()
+    assert lead.post(READ, {"changes": changes}, format="json").status_code == (409 if changes == [2**70] else 400)
+
+
+@pytest.mark.parametrize("words", ["Print 500 flyers, NOT before Sunday.", "הדפיסו 500 עלונים, לא לפני יום ראשון."])
+def test_the_lead_cant_write_over_an_edit_it_hasnt_read(staff, words):  # noqa: F811
+    lead, _ = lead_for()
+    thread = add(lead, "Print 100 flyers.")
+    staff.patch(one(thread), {"text": words}, format="json")
+    number = listed(lead)["changed"][0]["number"]
+    for r in (lead.patch(one(thread), {"text": "Print 100 flyers on blue paper."}, format="json"),
+              lead.patch(one(thread), {"waits_on": "the printer"}, format="json"), close(lead, thread, "Printed."),
+              lead.post(f"{one(thread)}reopen/")):
+        assert r.status_code == 409 and words in r.json()["error"] and str(number) in r.json()["error"]
+    row = listed(lead)["threads"][0]
+    assert (row["text"], row["waits_on"], row["status"], row["user_change"]) == (words, "lead", "open", "edited")
+    assert add(lead, "Another.")["status"] == "open"  # only that thread waits
+    confirm(lead, number)
+    assert lead.patch(one(thread), {"waits_on": "the printer"}, format="json").json()["text"] == words
+    assert close(lead, thread, "Printed.").status_code == 200
+
+
+def test_the_lead_cant_reopen_or_close_over_the_users_closing_or_reopening(staff):  # noqa: F811
+    lead, _ = lead_for()
+    thread = add(lead, "Print 100 flyers.")
+    close(staff, thread, "Don't print them: cancelled.")
+    for r in (lead.post(f"{one(thread)}reopen/"), close(lead, thread, "Printed.")):
+        assert r.status_code == 409 and "Don't print them: cancelled." in r.json()["error"]
+    assert LeadThread.objects.get().ending == "Don't print them: cancelled."
+    confirm(lead, listed(lead)["changed"][0]["number"])
+    assert lead.post(f"{one(thread)}reopen/").status_code == 200
+
+    close(lead, thread, "Printed.")
+    staff.post(f"{one(thread)}reopen/")
+    r = close(lead, thread, "Printed.")
+    assert r.status_code == 409 and "Print 100 flyers." in r.json()["error"]
+
+
+def test_the_users_writes_are_never_refused_for_the_leads(staff):  # noqa: F811
+    lead, _ = lead_for()
+    thread = add(lead, "Print 100 flyers.", "lead")
+    lead.patch(one(thread), {"waits_on": "the printer"}, format="json")
+    r = staff.patch(one(thread), {"text": "Print 500 flyers."}, format="json")  # the page sends only what they changed
+    assert (r.json()["text"], r.json()["waits_on"]) == ("Print 500 flyers.", "the printer")
+    assert staff.patch(one(thread), {"text": "Print 600 flyers."}, format="json").status_code == 200  # over their own too
+    assert close(staff, thread, "").status_code == 200
+    assert staff.post(f"{one(thread)}reopen/").status_code == 200
 
 
 def test_what_one_lead_didnt_read_is_told_to_the_next(staff):  # noqa: F811
@@ -214,17 +291,12 @@ def test_a_thread_the_user_added_and_then_edited_is_still_new_to_the_lead(staff)
     assert [(c["change"], c["text"]) for c in listed(lead)["changed"]] == [("added", "Call the printer on Monday.")]
 
 
-@pytest.mark.parametrize("mark", [None, "3", -1, True])
-def test_a_mark_that_isnt_one(mark):
-    lead, _ = lead_for()
-    assert lead.post(SEEN, {"mark": mark}, format="json").status_code == 400
-
-
 def test_the_users_look_isnt_the_leads(staff):  # noqa: F811
     lead_for()
     add(staff)
-    assert listed(staff)["mark"] is None
-    assert staff.post(SEEN, {"mark": 1}, format="json").status_code == 403
+    number = listed(staff)["changed"][0]["number"]
+    assert confirm(staff, number).status_code == 403
+    assert [c["number"] for c in listed(staff)["changed"]] == [number]
 
 
 # --- what it hangs on, and "may be finished" -----------------------------------------------------------------------

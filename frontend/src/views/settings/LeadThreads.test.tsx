@@ -104,9 +104,27 @@ describe("the lead's open threads", () => {
     await user.clear(text);
     await user.type(text, "Pick the blue.");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
-    expect(api.editThread).toHaveBeenCalledWith(1, { text: "Pick the blue.", waits_on: "user", ref: "idea:19" });
+    expect(api.editThread).toHaveBeenCalledWith(1, { text: "Pick the blue." });
     expect(await screen.findByTestId("lead-thread-form-refused")).toHaveTextContent("no idea 99");
     expect(text).toHaveValue("Pick the blue.");
+  });
+
+  it("sends only what the user changed, so what the lead changed meanwhile stays", async () => {
+    let kept = thread({ id: 1, text: "Print 100 flyers.", waits_on: "lead" });
+    vi.mocked(api.listThreads).mockImplementation(() => Promise.resolve({ threads: [kept], counts: { open: 1, closed: 0 } }));
+    vi.mocked(api.editThread).mockImplementation((_id, fields) => Promise.resolve(kept = { ...kept, ...fields }));
+    const user = userEvent.setup();
+    show();
+    await user.click(await screen.findByTestId("lead-thread-1-edit"));
+    const dialog = screen.getByRole("dialog", { name: "Edit the thread" });
+    kept = { ...kept, waits_on: "the printer" };  // the lead's, while the dialog is open
+    const text = within(dialog).getByLabelText(/What was agreed or promised/);
+    await user.clear(text);
+    await user.type(text, "Print 500 flyers.");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByTestId("lead-thread-1-text")).toHaveTextContent("Print 500 flyers."));
+    expect(screen.getByTestId("lead-thread-1-waits")).toHaveTextContent("Waits on: the printer");
+    expect(api.editThread).toHaveBeenCalledWith(1, { text: "Print 500 flyers." });
   });
 
   it("closes one with how it ended", async () => {

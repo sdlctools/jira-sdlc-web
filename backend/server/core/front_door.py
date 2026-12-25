@@ -26,7 +26,7 @@ Asking to sign in by a link (``core.login_requests``) is not among them: it is f
 is refused here, and with a token or a session by its own views.
 
 **On the way out**, an answer to a session near its end carries ``X-Jsw-Ends-In``, the seconds left; one to the live
-lead, ``X-Jsw-Threads-Changed`` while the user changed open threads it hasn't read since (``core.lead_threads``).
+lead, ``X-Jsw-Threads-Changed`` while the user's changes to the open threads aren't confirmed read (``core.lead_threads``).
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ OPEN = {"/api/v1/agent/exchange/", "/api/v1/auth/login/"}
 SESSION_ATTR = "jsw_agent_session"
 CALLER_ATTR = "jsw_calling_session"  # set by core.actors once it opened the session itself (loopback)
 ENDS_IN_HEADER = "X-Jsw-Ends-In"  # seconds: only while ``agents.ends_soon``
-THREADS_HEADER = "X-Jsw-Threads-Changed"  # to the live lead: how many open threads the user changed since it looked
+THREADS_HEADER = "X-Jsw-Threads-Changed"  # to the live lead: how many changes of the user's it hasn't confirmed reading
 NEEDED = "off loopback, a bearer token (Authorization: Bearer <token>) or a staff session is required"
 
 

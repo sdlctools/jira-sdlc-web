@@ -316,7 +316,7 @@ None carries a start code or a token. `conversation` is a Claude Code conversati
 | `lead_thread.edited` | LeadThread | the same keys, as they are now, and `was` (the changed ones as they were) |
 | `lead_thread.closed` | LeadThread | the same keys, and `ending` (how it ended; `""` when the user left it out) |
 | `lead_thread.reopened` | LeadThread | the same keys, and `ending` (what it had been closed with) |
-| `lead_thread.read` | LeadSeat | the live lead read what the user changed (`jsw lead thread list`): `count` (threads), `by` |
+| `lead_thread.read` | LeadSeat | the live lead said it has read changes of the user's (`jsw lead thread read N…`): `count` (changes), `by` |
 | `agent.away_used` | AgentSession | the lead was let through by a box: `label`, `role`, `lane`, `scopes`, `for`, `box`, `key` (the issue, `""` for none), `call` (the request: method and path), `by`. What it asked for may still be refused by its own conditions (a merge by the project's policy) |
 
 ### Signing in by a link (backlog item 49)

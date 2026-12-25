@@ -8,19 +8,23 @@ changes it in Settings → Lead.
 write); a manager, an ended lead, a job's run and a station are refused. Anyone who may read reads. Every write takes
 the seat's lock first, as a handover does (``agents.exchange``), so a lead that ends never writes after the next began.
 
-**What the user changed is told to the lead** (``changed``). Each change the user makes raises ``LeadSeat.threads_rev``
-and is kept on its thread (``user_rev``, ``user_change``); ``threads_seen`` is how far a live lead has read. While
-there is more, every answer the app gives the live lead says so (``unread``: ``core.front_door``,
+**What the user changed is told to the lead** (``changed``). Each change the user makes takes the next number
+(``LeadSeat.threads_rev``) and is kept on its thread (``user_rev``, ``user_change``) until the lead says it has read it.
+While there is one, every answer the app gives the live lead says so (``unread``: ``core.front_door``,
 ``X-Jsw-Threads-Changed``, which ``jsw`` says after any command), so it doesn't hang on the lead remembering to ask.
-Reading the list doesn't clear it (a read writes nothing, JSW-68): ``jsw lead thread list`` sends back the ``mark`` its
-answer carried once it has printed it (``seen``), so a lost answer, or a change made in between, is told again.
+Listing never clears it: an answer may be cut or thrown away on its way to the lead. The lead confirms the changes it
+read by their numbers (``confirm``, ``jsw lead thread read N…``); a thread the user changed again since has a new
+number, so its old one is refused and it is told again.
+
+**The lead never writes over a change it hasn't read** (``_unread_refused``): its edit, close and reopen of such a
+thread are refused (409), with the user's words. The user's writes are never refused for the lead's.
 
 **May be finished** (``may_be_finished``), read each time, never stored, and never acted on: the thread hangs on
 something that is done. An issue: Done. An idea or a backlog item: as the epics count them (``epics.item_progress``;
 an idea promoted or dropped). A run: its issue is Done. A pull request: a landing of the app merged it, or its run's
 issue is Done (GitHub isn't asked on a read). The lead or the user closes it.
 
-Events: ``lead_thread.opened``, ``.edited``, ``.closed``, ``.reopened`` (``docs/events.md``).
+Events: ``lead_thread.opened``, ``.edited``, ``.closed``, ``.reopened``, ``.read`` (``docs/events.md``).
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ WAITS_MAX = LeadThread._meta.get_field("waits_on").max_length
 REF_MAX = LeadThread._meta.get_field("ref").max_length
 ENDING_MAX = LeadThread._meta.get_field("ending").max_length
 CLOSED_MAX = 100
+CHANGES_FROM = 10_000  # the user's changes are numbered from here, so a thread's id given for a change's number is refused
 USER, LEAD = "user", "lead"
 STATUSES = ("open", "closed", "all")
 FIELDS = ("text", "waits_on", "ref")
@@ -126,11 +131,26 @@ def _locked(thread_id: int) -> LeadThread:
 
 def _by_user(seat: LeadSeat, row: LeadThread, change: str) -> None:
     """The user's change, for the lead to read. One it never read of a thread it never saw stays ``added``."""
-    fresh = row.user_change == "added" and row.user_rev > seat.threads_seen
-    seat.threads_rev += 1
+    fresh = row.user_change == "added"
+    seat.threads_rev = max(seat.threads_rev, CHANGES_FROM) + 1
     seat.save(update_fields=["threads_rev"])
     row.user_change = "added" if fresh and change != "closed" else change
     row.user_rev = seat.threads_rev
+
+
+def _unread_refused(row: LeadThread, session: AgentSession | None) -> None:
+    """Refuses the lead's write on a thread whose last change of the user's it hasn't read, showing that change."""
+    if session is None or not row.user_change:
+        return
+    did = f"they {row.user_change} it"
+    if row.user_change == "closed":
+        did += f": {row.ending}\n" if row.ending else ", without a word on how it ended. "
+    else:
+        did += ". "
+    words = f"{did}It reads: {row.text} (waits on: {row.waits_on}; hangs on: {row.ref or 'nothing'})"
+    raise ThreadRefused(f"the user changed thread {row.pk} and you haven't confirmed reading it, so nothing was written. "
+                        f"Change {row.user_rev}, {words}\nGo by it, confirm it (jsw lead thread read {row.user_rev}), then "
+                        "write what still holds", 409)
 
 
 def _said(row: LeadThread, by: str, session: AgentSession | None) -> dict:
@@ -161,6 +181,7 @@ def edit(thread_id: int, data, *, by: str, session: AgentSession | None) -> Lead
     with transaction.atomic():
         seat = _seat(session)
         row = _locked(thread_id)
+        _unread_refused(row, session)
         if row.closed_at is not None:
             raise ThreadRefused(f"thread {row.pk} is closed: reopen it first", 409)
         # A reference kept as it was isn't checked again: what it names may be gone by now.
@@ -183,6 +204,7 @@ def close(thread_id: int, data, *, by: str, session: AgentSession | None) -> Lea
     with transaction.atomic():
         seat = _seat(session)
         row = _locked(thread_id)
+        _unread_refused(row, session)
         if row.closed_at is not None:
             raise ThreadRefused(f"thread {row.pk} was closed already, by {row.closed_by}", 409)
         row.closed_at, row.closed_by, row.ending = timezone.now(), by[:60], ending
@@ -197,6 +219,7 @@ def reopen(thread_id: int, *, by: str, session: AgentSession | None) -> LeadThre
     with transaction.atomic():
         seat = _seat(session)
         row = _locked(thread_id)
+        _unread_refused(row, session)
         if row.closed_at is None:
             raise ThreadRefused(f"thread {row.pk} is open", 409)
         ending, row.closed_at, row.closed_by, row.ending = row.ending, None, "", ""
@@ -207,34 +230,34 @@ def reopen(thread_id: int, *, by: str, session: AgentSession | None) -> LeadThre
     return row
 
 
-# --- what the user changed since the lead looked -------------------------------------------------------------------
+# --- what the user changed, and the lead has read -------------------------------------------------------------------
 
 
-def seen(data, *, session: AgentSession | None) -> int:
-    """The live lead read the list up to ``mark`` (the one its answer carried); how many changes it still hasn't read.
-    The user's own look is nobody's: refused."""
-    mark = _body(data).get("mark")
-    if isinstance(mark, bool) or not isinstance(mark, int) or mark < 0:
-        raise ThreadRefused("mark is the number the list's answer carried")
+def confirm(data, *, session: AgentSession | None) -> dict:
+    """The live lead says which of the user's changes it has read: ``{changes: [number, …]}``, each a ``number`` of
+    ``changed``; all of them or none (409 when one isn't an unread change). Answers ``{read, unread}``, ``unread`` how
+    many are left. The user's own look is nobody's: refused."""
+    numbers = _body(data).get("changes")
+    if not isinstance(numbers, list) or not numbers or any(type(n) is not int or n < 0 for n in numbers):
+        raise ThreadRefused("changes is a list of the numbers the list's changed carries")
     if session is None:
         raise ThreadRefused("only the live lead says it has read the threads", 403)
     with transaction.atomic():
         seat = _seat(session)
-        if (upto := min(mark, seat.threads_rev)) > seat.threads_seen:
-            read = LeadThread.objects.filter(user_rev__gt=seat.threads_seen, user_rev__lte=upto).count()
-            seat.threads_seen = upto
-            seat.save(update_fields=["threads_seen"])
-            if read:  # the page's "not read yet" goes
-                emit("lead_thread.read", seat, {"count": read, "by": agents.name_of(session)})
-    return unread()
+        rows = {row.user_rev: row for row in LeadThread.objects.select_for_update().exclude(user_change="")}
+        if wrong := sorted(set(numbers) - set(rows)):
+            raise ThreadRefused(f"no unread change of the user's has the number {', '.join(map(str, wrong))} (read already, "
+                                "changed again since, or never one): nothing was marked read. List the threads again: "
+                                "changed has the numbers", 409)
+        read = sorted(set(numbers))
+        LeadThread.objects.filter(pk__in=[rows[n].pk for n in read]).update(user_change="")
+        emit("lead_thread.read", seat, {"count": len(read), "by": agents.name_of(session)})  # the page's "not read yet" goes
+    return {"read": read, "unread": unread()}
 
 
 def unread() -> int:
-    """How many threads the user changed since a live lead last read the list."""
-    seat = LeadSeat.objects.filter(pk=agents.SEAT_PK).first()
-    if seat is None or seat.threads_rev <= seat.threads_seen:
-        return 0
-    return LeadThread.objects.filter(user_rev__gt=seat.threads_seen).count()
+    """How many threads have a change of the user's that no live lead said it has read."""
+    return LeadThread.objects.exclude(user_change="").count()
 
 
 # --- the list ------------------------------------------------------------------------------------------------------
@@ -245,30 +268,25 @@ def _rank(row: LeadThread) -> tuple:
     return ({USER: 0, LEAD: 1}.get(row.waits_on, 2), row.created, row.pk)
 
 
-def listing(status: str = "open", *, session: AgentSession | None = None) -> dict:
-    """``GET agent/lead/threads/``: ``{threads, counts: {open, closed}, changed, mark}``. ``status``: ``open`` (the
-    default), ``closed`` (the last closed first, ``CLOSED_MAX`` at most) or ``all`` (the open, then the closed).
-    ``changed``: the threads the user changed since the lead last read them, whatever ``status`` asks for, closed ones
-    too: ``[{id, change, status, text, ending}]``. ``mark``: for the live lead alone, what it sends back once it has
-    read them (``seen``); null for anyone else."""
+def listing(status: str = "open") -> dict:
+    """``GET agent/lead/threads/``: ``{changed, threads, counts: {open, closed}}``. ``status``: ``open`` (the default),
+    ``closed`` (the last closed first, ``CLOSED_MAX`` at most) or ``all`` (the open, then the closed). ``changed``: what
+    the user changed that the lead hasn't said it has read (``confirm``, by ``number``), whatever ``status`` asks for,
+    closed threads too: ``[{number, id, change, status, text, waits_on, ref, ending}]``, first, so that an answer shown
+    only in part still shows it."""
     if status not in STATUSES:
         raise ThreadRefused(f"status is one of {', '.join(STATUSES)}")
-    # The mark before the threads: a change made between the two reads is past it, so it is told again, never lost.
-    seat = LeadSeat.objects.select_related("session").filter(pk=agents.SEAT_PK).first()
-    rev, read = (seat.threads_rev, seat.threads_seen) if seat is not None else (0, 0)
-    lead = agents.live_lead() if session is not None else None
     rows: list[LeadThread] = []
     if status != "closed":
         rows += sorted(LeadThread.objects.filter(closed_at__isnull=True), key=_rank)
     if status != "open":
         rows += LeadThread.objects.filter(closed_at__isnull=False).order_by("-closed_at", "-pk")[:CLOSED_MAX]
-    changed = LeadThread.objects.filter(user_rev__gt=read).order_by("user_rev")
-    return {"threads": payloads(rows, read),
+    changed = LeadThread.objects.exclude(user_change="").order_by("user_rev")
+    return {"changed": [{"number": row.user_rev, "id": row.pk, "change": row.user_change, "status": _status(row),
+                         "text": row.text, "waits_on": row.waits_on, "ref": row.ref, "ending": row.ending} for row in changed],
+            "threads": payloads(rows),
             "counts": {"open": LeadThread.objects.filter(closed_at__isnull=True).count(),
-                       "closed": LeadThread.objects.filter(closed_at__isnull=False).count()},
-            "changed": [{"id": row.pk, "change": row.user_change, "status": _status(row), "text": row.text,
-                         "ending": row.ending} for row in changed],
-            "mark": rev if lead is not None and session is not None and lead.pk == session.pk else None}
+                       "closed": LeadThread.objects.filter(closed_at__isnull=False).count()}}
 
 
 def _status(row: LeadThread) -> str:
@@ -276,13 +294,12 @@ def _status(row: LeadThread) -> str:
 
 
 def payload(row: LeadThread) -> dict:
-    seat = LeadSeat.objects.filter(pk=agents.SEAT_PK).first()
-    return payloads([row], seat.threads_seen if seat is not None else 0)[0]
+    return payloads([row])[0]
 
 
-def payloads(rows: list[LeadThread], read: int) -> list[dict]:
+def payloads(rows: list[LeadThread]) -> list[dict]:
     """The threads as the page and ``jsw`` show them. ``link`` is what ``ref`` names (``_links``), null without one;
-    ``user_change`` what the user did that the lead hasn't read yet, "" when it has read all of it."""
+    ``user_change`` what the user did that the lead hasn't said it has read, "" when there is none."""
     links = _links({row.ref for row in rows if row.ref})
     out = []
     for row in rows:
@@ -291,7 +308,7 @@ def payloads(rows: list[LeadThread], read: int) -> list[dict]:
         out.append({"id": row.pk, "text": row.text, "waits_on": row.waits_on, "ref": row.ref, "link": link,
                     "may_be_finished": done and row.closed_at is None, "status": _status(row), "by": row.by,
                     "created": row.created, "closed_at": row.closed_at, "closed_by": row.closed_by, "ending": row.ending,
-                    "user_change": row.user_change if row.user_rev > read else ""})
+                    "user_change": row.user_change})
     return out
 
 

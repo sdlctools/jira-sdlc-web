@@ -203,12 +203,18 @@ function ThreadDialog({ thread, onClose, onSaved }: DialogProps & { thread: Lead
   const [refused, setRefused] = useState<string | null>(null);
   const waitsOn = side === "else" ? other.trim() : side;
   const fields: ThreadFields = { text: text.trim(), waits_on: waitsOn, ref: ref.trim() };
-  const dirty = fields.text !== (thread?.text ?? "") || fields.ref !== (thread?.ref ?? "") || (thread !== null && waitsOn !== thread.waits_on);
+  // Only what they changed is sent: the lead may have changed the rest since the dialog opened, and that stays.
+  const changed: Partial<ThreadFields> = thread === null ? fields : {
+    ...(fields.text !== thread.text && { text: fields.text }),
+    ...(waitsOn !== thread.waits_on && { waits_on: waitsOn }),
+    ...(fields.ref !== thread.ref && { ref: fields.ref }),
+  };
+  const dirty = thread === null ? fields.text !== "" || fields.ref !== "" : Object.keys(changed).length > 0;
   useUnsavedWorkGuard(dirty);
   const save = () => {
     setBusy(true);
     setRefused(null);
-    (thread === null ? addThread(fields) : editThread(thread.id, fields)).then(onSaved, (cause: unknown) => { setRefused(refusalText(cause)); setBusy(false); });
+    (thread === null ? addThread(fields) : editThread(thread.id, changed)).then(onSaved, (cause: unknown) => { setRefused(refusalText(cause)); setBusy(false); });
   };
   return (
     <FormDialog open onClose={onClose} onSubmit={save} width="sm" busy={busy} testId="lead-thread-form"
