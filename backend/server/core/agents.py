@@ -446,6 +446,8 @@ def revoke(session: AgentSession, *, by: str) -> AgentSession:
         if session.revoked_at is not None:
             raise AgentRefused(f"{session.label} was handed over already ({session.revoked_by})"
                                if session.ended_how == "handover" else
+                               f"{session.label} was {session.revoked_by} already"
+                               if session.ended_how == "replaced" else
                                f"{session.label} was revoked already, by {session.revoked_by}", 409)
         now = timezone.now()
         was_away = session.away_on

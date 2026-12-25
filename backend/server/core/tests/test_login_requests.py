@@ -252,6 +252,22 @@ def test_a_page_of_another_site_cannot_ask_with_a_form():
         assert jsw().generic("POST", ASK, "label=x", content_type=content_type).status_code == 415
 
 
+def test_nor_with_no_body_at_all():
+    """No parser reads an empty body, so none refuses it: the call itself must say JSON. Refused before the throttle, or
+    a page could use up the user's own ten a minute."""
+    for content_type in ("", "text/plain", "application/x-www-form-urlencoded", "text/plain; application/json"):
+        for _ in range(4):
+            assert jsw().generic("POST", ASK, "", content_type=content_type).status_code == 415, content_type
+    assert not LoginRequest.objects.exists()
+    ask()
+
+
+def test_a_request_waits_ten_minutes():
+    ask()
+    row = LoginRequest.objects.get()
+    assert timedelta(minutes=9, seconds=59) < row.expires_at - row.created <= timedelta(minutes=10)
+
+
 def test_few_wait_at_once_and_an_ended_one_makes_room():
     made = [ask(jsw(f"c-{n}")) for n in range(login_requests.MAX_PENDING)]
     assert len({r["check"] for r, _ in made}) == login_requests.MAX_PENDING
@@ -451,15 +467,69 @@ def test_the_live_lead_does_not_ask_for_a_managers_place():
     assert r.status_code == 409 and "live lead" in r.json()["error"]
 
 
+def test_nor_does_a_conversation_that_became_the_lead_since(staff):
+    request, secret = ask()
+    answer(staff, request)
+    lead_for(CONV)
+    r = collect(secret)
+    assert r.status_code == 403 and "live lead" in r.json()["error"]
+    assert not AgentSession.objects.filter(role="manager").exists()
+
+
+def test_a_plain_terminal_asks_again_by_the_name_it_has(staff):
+    """No conversation to tell it by: its own name is no clash, its session before goes on to its end."""
+    _, old = signed_in(staff, "", label="deploys")
+    assert jsw("").post(ASK, {"label": "deploys"}, format="json").status_code == 409  # a new one by that name
+    _, new = signed_in(staff, "", label="deploys", again=True)
+    old.refresh_from_db()
+    assert old.revoked_at is None and new.label.startswith("manager-")
+    signed_in(staff, "c-1", label="other")
+    assert jsw("").post(ASK, {"label": "other", "again": True}, format="json").status_code == 409
+
+
+def test_revoking_a_replaced_session_says_what_took_its_place(staff):
+    _, old = signed_in(staff, label="deploys")
+    signed_in(staff, label="deploys", again=True)
+    with pytest.raises(agents.AgentRefused, match="deploys was replaced by deploys already"):
+        agents.revoke(old, by="s")
+
+
+def test_the_liveness_job_records_the_requests_past_their_time():
+    import sys
+    from pathlib import Path
+
+    from dagster import build_op_context
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # the repository root, where pipeline/ is
+    from pipeline.sync import sweep_liveness_all
+
+    request, _ = ask()
+    expire(request)
+    sweep_liveness_all(build_op_context())
+    assert LoginRequest.objects.get().status == "ended"
+
+
 def test_the_links_address_is_an_instances_own(settings):
     settings.JSW_INSTANCE, settings.CSRF_TRUSTED_ORIGINS = "13", ["http://i13.localhost:23050"]
     assert ask()[0]["web"] == "http://i13.localhost:23050"
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="SQLite has one writer, and no lock to try")
 def test_two_collects_at_once_give_one_token(staff):
     request, secret = ask()
     answer(staff, request)
-    login_requests.collect(secret, conversation=CONV)
-    with pytest.raises(agents.AgentRefused, match="once"):
-        login_requests.collect(secret, conversation=CONV)
+
+    def one(_):
+        try:
+            login_requests.collect(secret, conversation=CONV)
+            return "token"
+        except agents.AgentRefused as exc:
+            return exc.status
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(4) as pool:
+        said = list(pool.map(one, range(4)))
+    assert (said.count("token"), said.count(409)) == (1, 3)
     assert admin().agent_sessions.count() == 1

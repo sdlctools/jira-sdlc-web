@@ -11,8 +11,9 @@
 | ``POST agent/requests/<id>/deny/`` | staff | deny it; 409 likewise |
 
 The first three are the session's: no token and no session is read there (an expired token asks again), the caller's
-address must be this computer's, and the body must be JSON, so a web page of another site can't ask from the user's
-browser (a form post is refused, a JSON one needs a leave this app never gives). A secret goes in a body, never in a
+address must be this computer's, and the call must say its body is JSON (``AskerView.initial``: an empty one too, which
+no parser reads, and before it counts for the throttle), so a web page of another site can't ask from the user's browser
+(a form post is refused, a JSON one needs a leave this app never gives). A secret goes in a body, never in a
 URL. A refusal is ``{"error": reason}``.
 """
 
@@ -20,6 +21,7 @@ import time
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, extend_schema_view
+from rest_framework.exceptions import UnsupportedMediaType
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -46,6 +48,11 @@ class AskerView(APIView):
     permission_classes: list = []
     parser_classes = [JSONParser]
     throttle_classes = [ScopedRateThrottle]
+
+    def initial(self, request, *args, **kwargs):
+        if request.method == "POST" and request.META.get("CONTENT_TYPE", "").split(";")[0].strip().lower() != "application/json":
+            raise UnsupportedMediaType(request.META.get("CONTENT_TYPE", ""))
+        super().initial(request, *args, **kwargs)
 
     def post(self, request):
         if not front_door.is_loopback(request.META.get("REMOTE_ADDR")):

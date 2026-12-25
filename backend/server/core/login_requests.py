@@ -27,7 +27,8 @@ purpose: a scope added to ``core.actors`` isn't in it by itself.
 
 **Asked again** (``jsw login --request --again``): a session near its end, or past it, asks with what it had. Once the new
 one is collected, the conversation's earlier manager session ends (``ended_how`` ``replaced``): its token was in the file
-the new one takes. Its runs stay the conversation's to watch (``setup_runs._mine``).
+the new one takes. Its runs stay the conversation's to watch (``setup_runs._mine``). A plain terminal has no conversation
+to tell it by: its session before goes on to its own end, and the new one takes the next free name.
 
 Each step is an event (``agent.login_requested``, ``_allowed``, ``_denied``, ``_ended``, ``_collected``); none carries the
 secret, the check code or a token. A request past its time reads ``ended`` at once and is recorded by the liveness job
@@ -142,11 +143,11 @@ def ask(data, *, conversation: str, address: str) -> tuple[LoginRequest, str, li
     lane = agents._lane(data.get("lane"), "manager")
     hours = _hours(data.get("hours", agents.DEFAULT_HOURS), agents.MAX_HOURS)
     now = timezone.now()
-    theirs = agents.live(now=now).filter(exchanged_at__isnull=False)
-    if conversation and theirs.filter(role="lead", conversation_id=conversation).exists():
-        raise AgentRefused("this conversation is the live lead: it is signed in, with no end, and a manager's sign-in "
-                           "would take its place", 409)
-    if label and theirs.filter(label=label).exclude(conversation_id=conversation or None).exists():
+    _not_the_lead(conversation, now, 409)
+    others = agents.live(now=now).filter(exchanged_at__isnull=False, label=label)
+    if conversation or data.get("again") is True:  # its own; with no conversation, a plain terminal's asking again
+        others = others.exclude(conversation_id=conversation)
+    if label and others.exists():
         raise AgentRefused(f"a live session is called {label} already: ask with another --label", 409)
     secret = secrets.token_urlsafe(32)
     with transaction.atomic():
@@ -167,6 +168,15 @@ def ask(data, *, conversation: str, address: str) -> tuple[LoginRequest, str, li
             expires_at=now + TTL)
         emit("agent.login_requested", row, _summary(row))
     return row, secret, left_out
+
+
+def _not_the_lead(conversation: str, now, status: int) -> None:
+    """Asked at both ends: a conversation may become the lead between its request and its token, which would then take
+    the place of the lead's in its file."""
+    if conversation and agents.live(now=now).filter(exchanged_at__isnull=False, role="lead",
+                                                    conversation_id=conversation).exists():
+        raise AgentRefused("this conversation is the live lead: it is signed in, with no end, and a manager's sign-in "
+                           "would take its place", status)
 
 
 def _check_code() -> str:
@@ -202,6 +212,7 @@ def collect(secret, *, conversation: str) -> tuple[AgentSession, str]:
             raise AgentRefused({"collected": "this request's token was handed over already (each is, once): ask again",
                                 "pending": "the user hasn't answered this request yet",
                                 "denied": "the user denied this request"}.get(now_state, "this request ended"), 409)
+        _not_the_lead(row.conversation_id, now, 403)
         user = row.answered_by
         if user is None or not (user.is_active and user.is_staff):
             raise AgentRefused("the user who allowed this request is no longer staff here", 403)

@@ -46,7 +46,10 @@ function Pending({ request, onAnswered, onEnd }: { request: LoginRequest; onAnsw
   const left = useCountdown(request.ends_in_s, request);
   const ended = left === 0;
   useEffect(() => {
-    if (ended) onEnd();
+    if (!ended) return;
+    // A second later: the seconds left were rounded down, and a request read before its end would still wait, at 0:00.
+    const timer = setTimeout(onEnd, 1000);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ended]);
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));

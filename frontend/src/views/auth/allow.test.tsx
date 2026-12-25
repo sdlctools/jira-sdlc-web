@@ -121,7 +121,7 @@ describe("The page a session's sign-in link opens", () => {
     renderApp("/allow/abc123");
     await screen.findByTestId("allow-check");
     vi.mocked(api.getLoginRequest).mockResolvedValue({ ...row, state: "ended" });
-    await waitFor(() => expect(screen.getByTestId("allow-outcome")).toHaveTextContent("This request has ended"), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByTestId("allow-outcome")).toHaveTextContent("This request has ended"), { timeout: 5000 });
     expect(screen.queryByRole("button", { name: "The codes match: allow" })).not.toBeInTheDocument();
   });
 
