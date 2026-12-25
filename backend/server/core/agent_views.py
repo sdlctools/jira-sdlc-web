@@ -16,7 +16,7 @@
 | ``GET agent/lead/<id>/brief/`` ``?version=N`` | anyone (read) | its brief alone, the latest or that version: ``{lead, version, text, how, by, at, run, chars, budget, versions}`` (``jsw lead brief``); 404 when it has none |
 | ``GET agent/lead/instructions/`` | anyone | the standing instructions: ``{version, text, by, at, versions}`` (``jsw lead instructions``) |
 | ``PUT agent/lead/instructions/`` ``{text}`` | staff | a new version of them; 409 when the text is the current one |
-| ``PUT agent/lead/handover/`` ``{text}`` | the live lead | its own handover brief, a new version (``jsw lead handover``); anybody else 403; 400 over the budget (``lead_start.BRIEF_MAX``, 8,000 characters) |
+| ``PUT agent/lead/handover/`` ``{text}`` | the live lead | its own handover brief, a new version (``jsw lead handover``); anybody else 403; 400 when a start line can't carry it (``lead_start.ARGUMENT_MAX``, 100,000 bytes with its command, code and header) |
 | ``GET agent/lead/<id>/handover-run/`` | staff | what a late handover would cost: ``{available, reason, context, model, cost_usd, …}`` |
 | ``POST agent/lead/<id>/handover-run/`` | staff | queue it: a ``handover`` run forking that lead's conversation (201 with the run); 409 when it has a brief, one is under way, or its transcript isn't here |
 | ``GET recap/`` ``?since&until&session&conversation&issue&project&as=markdown`` | anyone (read) | the recap of a window, scripted (``core.recap``): JSON, or ``{markdown}`` |

@@ -374,7 +374,7 @@ function HandoverAsk({ before, busy, awaiting, error, usd, onMake, onWait, onWit
     <BaseDialog open onClose={onClose} title={t("settings.lead.ask.title", { name: before.label })} width="sm" testId="lead-ask"
       actions={<Button onClick={onClose} disabled={busy} data-testid="lead-ask-cancel">{t("register.cancel")}</Button>}>
       <Stack sx={{ gap: 2 }}>
-        <Typography variant="body2">{t("settings.lead.ask.intro", { name: before.label, budget: new Intl.NumberFormat(i18n.language).format(before.brief_budget) })}</Typography>
+        <Typography variant="body2">{t("settings.lead.ask.intro", { name: before.label })}</Typography>
         {awaiting && (
           <InlineAlert severity="info" testId="lead-ask-awaiting">
             {running ? t("settings.lead.ask.awaitingRun", { name: before.label, run: run?.id }) : t("settings.lead.ask.awaiting", { name: before.label })}

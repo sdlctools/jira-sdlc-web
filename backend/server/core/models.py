@@ -724,7 +724,8 @@ class Run(models.Model):
                 # JSW-51: a QA run's marker (core.qa.MARKER_RE).
                 ("qa_passed", "QA passed"), ("qa_failed", "QA failed"), ("qa_incomplete", "QA incomplete"),
                 ("qa_not_needed", "QA not needed"),
-                # JSW-59: a late handover run whose final message is over the brief's budget (not stored).
+                # JSW-59, backlog 992: a late handover run whose final message is too long for a start line to carry
+                # (lead_start.ARGUMENT_MAX, bytes; no budget any more, the label is from then): not stored.
                 ("brief_too_long", "brief over its budget"),
                 # JSW-123: a convert run's marker (core.convert): CONVERTED <KEY> <PR urls>, NOT CONVERTED: <reason>.
                 ("converted", "converted to an issue"), ("not_converted", "not converted"),

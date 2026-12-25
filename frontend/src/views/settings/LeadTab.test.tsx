@@ -52,7 +52,7 @@ const view = (over: Partial<LeadView> = {}): LeadView => ({
     { box: "land-story", name: "Land a story", what: "land a story into development", risky: false, available: true },
   ],
   code_minutes: 10, instructions: { version: 2, text: "- jsw first", by: "s", at: "2026-11-29T09:00:00Z" },
-  predecessor: { id: 5, label: "lead-2", live: true, handover: true, handover_run: null, brief_budget: 8000 }, ...over,
+  predecessor: { id: 5, label: "lead-2", live: true, handover: true, handover_run: null }, ...over,
 });
 
 const BRIEF = { version: 1, text: "The user wants blue.\nNext: the header.", how: "lead" as const, by: "lead-1 for s", at: "2026-11-29T10:00:30Z", run: null };
@@ -215,7 +215,7 @@ describe("Settings → Lead", () => {
 
   it("holds the new lead while the live predecessor has no brief, and goes on once it writes one (its /jira-sdlc:handover)", async () => {
     signIn(true);
-    const gate = view({ predecessor: { id: 5, label: "lead-2", live: true, handover: false, handover_run: null, brief_budget: 8000 } });
+    const gate = view({ predecessor: { id: 5, label: "lead-2", live: true, handover: false, handover_run: null } });
     vi.mocked(api.getLeadView).mockResolvedValue(gate);
     vi.mocked(api.getHandoverEstimate).mockResolvedValue(ESTIMATE);
     vi.mocked(api.createLeadConversation).mockResolvedValue(NEW);
@@ -223,7 +223,8 @@ describe("Settings → Lead", () => {
     renderApp("/settings/lead");
     await user.click(await newLead());
     const dialog = await screen.findByRole("dialog", { name: "lead-2 has no handover brief yet" });
-    expect(dialog).toHaveTextContent("A brief is at most 8,000 characters.");
+    expect(dialog).toHaveTextContent("so the new lead starts with what only lead-2's conversation holds");
+    expect(dialog).not.toHaveTextContent("at most");  // backlog 992: a brief has no size to fit any more
     // The three ways on, each its own section.
     expect(within(dialog).getByRole("heading", { name: "Write it in its conversation" })).toBeInTheDocument();
     expect(within(dialog).getByRole("heading", { name: "Make it from its conversation" })).toBeInTheDocument();
@@ -245,7 +246,7 @@ describe("Settings → Lead", () => {
   it("makes a late handover from an ended predecessor's conversation, with its cost, and waits for its brief", async () => {
     signIn(true);
     vi.mocked(api.getLeadView).mockResolvedValue(view({ lead: null, past: [past],
-      predecessor: { id: 4, label: "lead-1", live: false, handover: false, handover_run: null, brief_budget: 8000 } }));
+      predecessor: { id: 4, label: "lead-1", live: false, handover: false, handover_run: null } }));
     vi.mocked(api.getHandoverEstimate).mockResolvedValue(ESTIMATE);
     vi.mocked(api.queueHandoverRun).mockResolvedValue({ run: RUN });
     const user = userEvent.setup();
@@ -262,17 +263,17 @@ describe("Settings → Lead", () => {
     expect(api.createLeadConversation).not.toHaveBeenCalled();
   });
 
-  it("says why a late handover wrote no brief (over the budget), and starts without it when the user chooses so", async () => {
+  it("says why a late handover wrote no brief (too long for a start line), and starts without it when the user chooses so", async () => {
     signIn(true);
-    const refused = { ...RUN, status: "done", outcome: "brief_too_long", refused: "the brief is 9,100 characters, over its budget of 8,000" };
-    vi.mocked(api.getLeadView).mockResolvedValue(view({ predecessor: { id: 4, label: "lead-1", live: false, handover: false, handover_run: refused, brief_budget: 8000 } }));
+    const refused = { ...RUN, status: "done", outcome: "brief_too_long", refused: "the brief is too long for the next lead's start command: the part that carries it would be 104,312 bytes" };
+    vi.mocked(api.getLeadView).mockResolvedValue(view({ predecessor: { id: 4, label: "lead-1", live: false, handover: false, handover_run: refused } }));
     vi.mocked(api.getHandoverEstimate).mockResolvedValue({ available: false, reason: "lead-1's conversation x isn't synced on this station",
       context: null, model: "", model_from: "", cost_usd: null, project: null, cwd: "" });
     vi.mocked(api.createLeadConversation).mockResolvedValue(NEW);
     const user = userEvent.setup();
     renderApp("/settings/lead");
     await user.click(await newLead());
-    expect(await screen.findByTestId("lead-ask-run-refused")).toHaveTextContent("Handover run 31 wrote no briefthe brief is 9,100 characters");
+    expect(await screen.findByTestId("lead-ask-run-refused")).toHaveTextContent("Handover run 31 wrote no briefthe brief is too long for the next lead's start command");
     expect(await screen.findByTestId("lead-ask-unavailable")).toHaveTextContent("isn't synced on this station");
     expect(screen.getByTestId("lead-ask-make")).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Start without lead-1's brief" }));

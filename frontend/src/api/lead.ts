@@ -21,7 +21,7 @@ export type Handover = { version: number; text: string; how: "lead" | "late"; by
 export type HandoverRun = {
   id: number; status: string; outcome: string; by: string; created: string; finished: string | null;
   cost_usd: number | null; error: string; session_id: string; project: string;
-  /** Why its final message wasn't stored as the brief (over the budget, JSW-59), the server's English; "" otherwise. */
+  /** Why its final message wasn't stored as the brief (too long for a start line, JSW-59), the server's English; "" otherwise. */
   refused: string;
 };
 
@@ -61,9 +61,9 @@ export type LeadView = {
   instructions: Instructions;
   /**
    * Whose brief a new lead would start with. While it has none, the app refuses a code (409) unless the user starts
-   * without it, and the view offers the three ways on (JSW-59). `brief_budget`: a brief's most characters.
+   * without it, and the view offers the three ways on (JSW-59).
    */
-  predecessor: { id: number; label: string; live: boolean; handover: boolean; handover_run: HandoverRun | null; brief_budget: number } | null;
+  predecessor: { id: number; label: string; live: boolean; handover: boolean; handover_run: HandoverRun | null } | null;
 };
 
 export type LeadDetail = LeadConversation & { handovers: Handover[]; start_brief_text: string };

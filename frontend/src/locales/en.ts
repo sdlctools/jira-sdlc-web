@@ -3064,7 +3064,7 @@ const en = {
       detailError: "This lead conversation could not be loaded.",
       ask: {
         title: "{{name}} has no handover brief yet",
-        intro: "A new lead's start line carries its predecessor's brief, so the new lead starts with what only {{name}}'s conversation holds. {{name}} has none yet, so the app holds the new code until it has one, or until you choose to start without it. A brief is at most {{budget}} characters.",
+        intro: "A new lead's start line carries its predecessor's brief, so the new lead starts with what only {{name}}'s conversation holds. {{name}} has none yet, so the app holds the new code until it has one, or until you choose to start without it.",
         ownTitle: "Write it in its conversation",
         own: "The best brief is the one {{name}} writes itself: run /jira-sdlc:handover in it. This view waits, and makes the new code once the brief is written.",
         ownEnded: "{{name}} has ended: it can't write its brief any more. Make it from its conversation instead.",

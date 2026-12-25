@@ -744,6 +744,5 @@ def lead_payload() -> dict:
             "predecessor": None if before is None else {
                 "id": before.pk, "label": before.label, "live": lead is not None and lead.pk == before.pk,
                 "handover": lead_start.latest_handover(before) is not None,
-                "brief_budget": lead_start.BRIEF_MAX,
                 "handover_run": lead_start.handover_run_payload(
                     before.handover_runs.order_by("-created", "-pk").first())}}
