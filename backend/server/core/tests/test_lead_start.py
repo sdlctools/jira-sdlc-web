@@ -150,7 +150,8 @@ def test_a_new_lead_starts_with_its_predecessors_latest_brief_never_a_recap(staf
 def test_no_code_while_the_predecessor_has_no_brief_unless_the_user_starts_without_it(staff):  # noqa: F811
     _, old = lead_for("conv-1")
     view = staff.get(LEAD).json()
-    assert view["predecessor"]["handover"] is False and view["predecessor"]["brief_budget"] == lead_start.BRIEF_MAX
+    assert view["predecessor"]["handover"] is False
+    assert "brief_budget" not in view["predecessor"]  # backlog 992: a brief has no size to fit any more
     r = staff.post(LEAD, {}, format="json")
     assert r.status_code == 409
     assert r.json()["error"] == ('lead-1 has no handover brief yet: run /jira-sdlc:handover in it, or start without '
@@ -186,22 +187,50 @@ def test_no_code_while_the_predecessor_has_no_brief_unless_the_user_starts_witho
     assert stub_claude_args(r.json()["command"])[-1].endswith("\n\nlead-2's brief")
 
 
+def longest_brief(label: str = "lead-1", how: str = "written by the lead") -> int:
+    """The bytes a first brief may have: the argument's most, less the command, the code and the header before it."""
+    before = f"/jira-sdlc:lead {'x' * 32}\nHandover brief of {label} (v1, {how}):\n\n"
+    return lead_start.ARGUMENT_MAX - len(before.encode())
+
+
 @pytest.mark.django_db
-def test_a_brief_over_its_budget_is_refused_and_one_reads_the_brief_alone(staff):  # noqa: F811
+def test_a_brief_is_as_long_as_it_needs_up_to_what_one_argument_carries(staff):  # noqa: F811
+    """Backlog 992: no 8,000-character budget; the guard counts the whole argument's bytes, not the brief's characters."""
     lead, session = lead_for("conv-1")
-    r = lead.put(HANDOVER, {"text": "x" * (lead_start.BRIEF_MAX + 1)}, format="json")
+    most = longest_brief()
+    r = lead.put(HANDOVER, {"text": "x" * (most + 1)}, format="json")
     assert r.status_code == 400
-    assert r.json()["error"].startswith("the brief is 8,001 characters, over its budget of 8,000:")
-    assert lead.put(HANDOVER, {"text": "x" * lead_start.BRIEF_MAX}, format="json").status_code == 200
+    assert r.json()["error"] == (
+        "the brief is too long for the next lead's start command: the part that carries it would be 100,001 bytes, and it "
+        "can be 100,000 at most, because a terminal command can't carry much more. Make the brief at least 1 bytes "
+        "shorter (an English letter is one byte, most others are two or three)")
+    # Bytes, not characters: half as many two-byte letters, and one more, is over it too.
+    assert lead.put(HANDOVER, {"text": "é" * (most // 2 + 1)}, format="json").status_code == 400
+    assert not session.handovers.exists()
+    assert lead.put(HANDOVER, {"text": "x" * most}, format="json").status_code == 200
+    # The longest one really starts a program: its whole argument is the most, and Linux takes it.
+    r = staff.post(LEAD, {}, format="json")
+    assert len(r.json()["code"]) == lead_start.CODE_CHARS
+    line = r.json()["command"]
+    assert len(stub_claude_args(line)[-1].encode()) == lead_start.ARGUMENT_MAX
+    started = subprocess.run(["bash", "-c", line.replace("claude", "/usr/bin/printf '%s\\0'", 1)], capture_output=True,
+                             check=True).stdout
+    assert len(started.split(b"\0")[-2]) == lead_start.ARGUMENT_MAX
+
+
+@pytest.mark.django_db
+def test_one_reads_the_brief_alone(staff):  # noqa: F811
+    lead, session = lead_for("conv-1")
+    assert lead.put(HANDOVER, {"text": "x" * 8_001}, format="json").status_code == 200  # over JSW-59's old budget
     lead.put(HANDOVER, {"text": "v2: the user wants blue"}, format="json")
     # The brief alone, never the recap: read scope, so a manager (or the next lead) reads it.
     manager, _ = token_for(label="m")
     got = client(manager).get(f"{LEAD}{session.pk}/brief/").json()
-    assert (got["lead"], got["version"], got["text"], got["how"], got["budget"]) == (
-        {"id": session.pk, "label": "lead-1"}, 2, "v2: the user wants blue", "lead", 8_000)
-    assert [(v["version"], v["chars"]) for v in got["versions"]] == [(2, 23), (1, 8_000)]
-    assert "events" not in got and "runs" not in got
-    assert client(manager).get(f"{LEAD}{session.pk}/brief/", {"version": 1}).json()["chars"] == 8_000
+    assert (got["lead"], got["version"], got["text"], got["how"]) == (
+        {"id": session.pk, "label": "lead-1"}, 2, "v2: the user wants blue", "lead")
+    assert [(v["version"], v["chars"]) for v in got["versions"]] == [(2, 23), (1, 8_001)]
+    assert "events" not in got and "runs" not in got and "budget" not in got
+    assert client(manager).get(f"{LEAD}{session.pk}/brief/", {"version": 1}).json()["chars"] == 8_001
     r = client(manager).get(f"{LEAD}{session.pk}/brief/", {"version": 7})
     assert (r.status_code, r.json()) == (404, {"error": "lead-1 has no handover brief v7"})
     assert client(manager).get(f"{LEAD}{session.pk}/brief/", {"version": "x"}).status_code == 400
@@ -368,10 +397,10 @@ def test_a_late_handover_forks_the_leads_conversation_and_stores_its_final_messa
 
 
 @pytest.mark.django_db
-def test_a_late_handovers_final_message_over_the_budget_is_not_stored_and_its_run_says_why(  # noqa: F811
+def test_a_late_handovers_final_message_too_long_for_a_start_line_is_not_stored_and_its_run_says_why(  # noqa: F811
         project, staff, fake_claude, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("JSW_CLAUDE_PROJECTS_DIR", str(tmp_path / "claude-projects"))
-    monkeypatch.setenv("FAKE_RESULT", "b" * (lead_start.BRIEF_MAX + 500))
+    monkeypatch.setenv("FAKE_RESULT", "b" * (lead_start.ARGUMENT_MAX + 500))
     _, old = lead_for("conv-1")
     file = transcript(tmp_path / "claude-projects" / "-app", "conv-1", [("user", "go"), ("assistant", "ok")],
                       cwd=project.repo_path)
@@ -381,12 +410,13 @@ def test_a_late_handovers_final_message_over_the_budget_is_not_stored_and_its_ru
     run = Run.objects.get(pk=staff.post(f"{LEAD}{old.pk}/handover-run/", format="json").json()["run"]["id"])
     assert run_setup(run.pk)["status"] == "done"
     run.refresh_from_db()
-    assert run.outcome == "brief_too_long" and len(run.report) > lead_start.BRIEF_MAX  # kept whole on the run
+    assert run.outcome == "brief_too_long" and len(run.report) > lead_start.ARGUMENT_MAX  # kept whole on the run
     assert not old.handovers.exists()  # never clipped into a brief
     row = next(p for p in staff.get(LEAD).json()["past"] if p["id"] == old.pk)
     assert row["handover"] is None and row["handover_run"]["outcome"] == "brief_too_long"
-    assert row["handover_run"]["refused"].startswith("the brief is 8,5")
-    assert staff.get(LEAD).json()["predecessor"]["handover_run"]["refused"].endswith("(jsw recap has the facts)")
+    assert row["handover_run"]["refused"].startswith("the brief is too long for the next lead's start command: the part "
+                                                     "that carries it would be 100,6")
+    assert staff.get(LEAD).json()["predecessor"]["handover_run"]["refused"] == row["handover_run"]["refused"]
     assert staff.post(LEAD, {}, format="json").status_code == 409  # the gate still holds
 
 

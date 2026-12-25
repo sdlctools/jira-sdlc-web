@@ -1273,12 +1273,12 @@ def _run_claimed(run: Run, token: str) -> dict:
             prs, pr_url, prs_unread = read_prs(run)  # the PRs it reviewed: GitHub's, by the issue's branch (JSW-128)
             outcome, marker, heads = records.review_outcome(run, reviewed_heads(run))
     elif run.kind == "handover":
-        # Its final message is the brief (JSW-56): stored on its lead after the row is saved, unless it is over the
-        # brief's budget (JSW-59): then it isn't stored, never clipped, and its outcome says so.
-        from .lead_start import late_text, over_budget
+        # Its final message is the brief (JSW-56): stored on its lead after the row is saved, unless it is too
+        # long for a start line to carry (backlog 992): then it isn't stored, never clipped, and its outcome says so.
+        from .lead_start import late_text, too_long
 
         marker, pr_url, brief = "", "", late_text(text)
-        outcome = "brief_too_long" if over_budget(brief) else "written" if brief else "not_written"
+        outcome = "brief_too_long" if too_long(brief, run.lead, "late") else "written" if brief else "not_written"
     elif run.kind in JOB_KINDS or run.kind == PLAYGROUND:
         # Its final text is its output (a job's, JSW-62, read by its manager) or its reply (a chat turn's, JSW-124).
         marker, outcome, pr_url = "", "", ""

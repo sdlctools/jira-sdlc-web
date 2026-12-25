@@ -15,9 +15,12 @@ on this station only, and its final message is stored as the brief (``handover_r
 is estimated first (``handover_estimate``): the transcript's context written to the cache once, at its model's 1-hour
 write price.
 
-**The brief's budget** (``BRIEF_MAX``, JSW-59): a brief over it is refused when it is written (``_brief``: 400, the
-budget and its size said), so ``/jira-sdlc:handover``, which states the budget, writes it to fit; a late handover run's
-final message over it isn't stored (its outcome ``brief_too_long``, the reason on its run's payload), never clipped.
+**How long a brief may be** (``ARGUMENT_MAX``, backlog 992): as long as it helps the next lead; there is no budget to
+fit (JSW-59's 8,000 characters are gone: reading a longer brief costs less than finding its facts again). What stays is
+a guard for what one shell argument can carry, in bytes, over the whole argument the brief rides in (the command, the
+code, the header, the brief: ``too_long``). Over it a brief is refused when it is written (``_brief``: 400, the size in
+plain words), and a late handover run's final message isn't stored (its outcome ``brief_too_long``, the reason on its
+run's payload), never clipped.
 
 **The start line** (``start_line``, JSW-59): ``claude --plugin-dir <plugin> --append-system-prompt '<instructions>'
 '/jira-sdlc:lead <code>`` + newline + ``<the predecessor's brief>'``, every argument shell-quoted here (single quotes,
@@ -43,9 +46,11 @@ from .models import AgentSession, Conversation, LeadHandover, LeadInstructions, 
 LEAD_SKILL = "/jira-sdlc:lead"
 HANDOVER_SKILL = "/jira-sdlc:handover"
 INSTRUCTIONS_MAX = 32_000
-# The brief's budget, in characters (JSW-59): it rides every new lead's first message, so a lead pays it at its start
-# and reads it from the cache on every turn after. A typical brief is ~1.5k tokens; the largest good one was ~6 KB.
-BRIEF_MAX = 8_000
+# The most bytes the start line's last argument (command, code, header, brief) may have: Linux refuses to start a
+# program with one argument over 131,072 bytes (MAX_ARG_STRLEN), so the line would fail in the user's terminal. The rest
+# is room to spare. Measured 2026-12-25: a 100,000-byte argument pasted whole and exact in gnome-terminal, xterm, VS Code, tmux.
+ARGUMENT_MAX = 100_000
+CODE_CHARS = 32  # a start code's length (``agents``: ``secrets.token_urlsafe(24)``): a brief is written before its code
 
 
 class LeadRefused(ValueError):
@@ -129,11 +134,11 @@ def _store(session: AgentSession, text: str, *, how: str, by: str, run: Run | No
     return row
 
 
-def _brief(text) -> str:
+def _brief(text, session: AgentSession, how: str) -> str:
     if not isinstance(text, str) or not text.strip():
         raise LeadRefused('body must be {"text": "<the brief>"}, not empty')
     text = text.replace("\r\n", "\n").strip()
-    if (why := over_budget(text)):
+    if (why := too_long(text, session, how)):
         raise LeadRefused(why)
     if "\x00" in text:
         raise LeadRefused("the brief can't hold a NUL character: no shell argument can")
@@ -150,12 +155,20 @@ def late_text(report: str | None) -> str:
     return "\n".join(ln for ln in lines if bare(ln) != RUN_MARKS["handover"]).strip()
 
 
-def over_budget(text: str) -> str:
-    """Why ``text`` can't be a brief for its size, or ``""``: it is over ``BRIEF_MAX``."""
-    if len(text) <= BRIEF_MAX:
+def too_long(text: str, session: AgentSession | None, how: str) -> str:
+    """Why ``text`` can't be ``session``'s brief for its size, or ``""``: the argument it would ride in, whole, is over
+    ``ARGUMENT_MAX`` bytes. ``session`` None (a handover run whose lead is gone): no brief, so nothing to refuse."""
+    if session is None:
         return ""
-    return (f"the brief is {len(text):,} characters, over its budget of {BRIEF_MAX:,}: it rides the next lead's start "
-            "line, so keep what only the conversation holds and point at the rest (jsw recap has the facts)")
+    brief = LeadHandover(session=session, version=(session.handovers.aggregate(m=Max("version"))["m"] or 0) + 1,
+                         text=text, how=how)
+    size = len(first_message("x" * CODE_CHARS, brief_text(brief)).encode("utf-8"))
+    if size <= ARGUMENT_MAX:
+        return ""
+    return (f"the brief is too long for the next lead's start command: the part that carries it would be {size:,} "
+            f"bytes, and it can be {ARGUMENT_MAX:,} at most, because a terminal command can't carry much more. Make the brief "
+            f"at least {size - ARGUMENT_MAX:,} bytes shorter (an English letter is one byte, most others are two or "
+            "three)")
 
 
 def write_handover(session: AgentSession | None, data, *, by: str) -> LeadHandover:
@@ -169,7 +182,7 @@ def write_handover(session: AgentSession | None, data, *, by: str) -> LeadHandov
                           "conversation", 403)
     if session.role != "lead":
         raise LeadRefused(f"{session.label} is a {session.role}: a handover is the lead conversation's", 403)
-    text = _brief(data.get("text") if isinstance(data, dict) else None)
+    text = _brief(data.get("text") if isinstance(data, dict) else None, session, "lead")
     with transaction.atomic():
         lead = live_lead()
         if lead is None or lead.pk != session.pk:
@@ -203,6 +216,11 @@ def brief_text(brief: LeadHandover) -> str:
     return f"Handover brief of {brief.session.label} (v{brief.version}, {brief.get_how_display()}):\n\n{brief.text}"
 
 
+def first_message(code: str, after: str = "") -> str:
+    """The line's last argument, unquoted: the skill's command, the code, then ``after`` on its own lines."""
+    return f"{LEAD_SKILL} {code}" + (f"\n{after.rstrip()}" if after.strip() else "")
+
+
 def start_line(code: str, *, instructions: LeadInstructions | None, after: str = "") -> str:
     """The whole line, every argument quoted for a POSIX shell; ``after`` what follows the code on its own lines (the
     brief, or the line saying it was started without one).
@@ -215,8 +233,7 @@ def start_line(code: str, *, instructions: LeadInstructions | None, after: str =
     parts = ["claude", "--plugin-dir", sh_quote(str(settings.JSW_PLUGIN_ROOT))]
     if instructions is not None and instructions.text.strip():
         parts += ["--append-system-prompt", sh_quote(instructions.text)]
-    first = f"{LEAD_SKILL} {code}" + (f"\n{after.rstrip()}" if after.strip() else "")
-    parts.append(sh_quote(first))
+    parts.append(sh_quote(first_message(code, after)))
     return " ".join(parts)
 
 
@@ -274,8 +291,8 @@ def brief_payload(lead: AgentSession, version=None) -> dict:
         raise LeadRefused(f"{lead.label} has no handover brief" + (f" v{version}" if version not in (None, "") else ""),
                           404)
     return {"lead": {"id": lead.pk, "label": lead.label}, **handover_payload(row), "chars": len(row.text),
-            "budget": BRIEF_MAX, "versions": [{"version": h.version, "how": h.how, "by": h.by, "at": h.created,
-                                               "chars": len(h.text)} for h in rows]}
+            "versions": [{"version": h.version, "how": h.how, "by": h.by, "at": h.created, "chars": len(h.text)}
+                         for h in rows]}
 
 
 # --- the late handover ---------------------------------------------------------------------------------------------
@@ -363,18 +380,20 @@ def queue_handover_run(session: AgentSession, *, by: str) -> Run:
 
 
 def handover_run_ended(run: Run) -> None:
-    """A handover run's end: its final message, when it ended done with one under the budget, is its lead's brief
-    (``late``), recorded as the app's, saying who asked: ``late_text`` (a NUL character dropped). Over the budget it
-    isn't stored, never clipped: the run's outcome is ``brief_too_long`` (``setup_runs``), and its payload says why
+    """A handover run's end: its final message, when it ended done with one a start line can carry, is its lead's brief
+    (``late``), recorded as the app's, saying who asked: ``late_text`` (a NUL character dropped). A longer one
+    (``too_long``) isn't stored, never clipped: the run's outcome is ``brief_too_long`` (``setup_runs``), and its
+    payload says why
     (``handover_run_payload``)."""
     text = late_text(run.report)
-    if run.kind != "handover" or run.lead_id is None or run.status != "done" or not text or over_budget(text):
+    if run.kind != "handover" or run.lead_id is None or run.status != "done" or not text \
+            or too_long(text, run.lead, "late"):
         return
     with transaction.atomic():
         session = AgentSession.objects.select_for_update().get(pk=run.lead_id)
         if latest_handover(session) is not None:  # the lead wrote its own meanwhile: that one stands
             return
-        _store(session, _brief(text), how="late", by=f"run {run.pk}, asked by {run.requested_by}",
+        _store(session, _brief(text, session, "late"), how="late", by=f"run {run.pk}, asked by {run.requested_by}",
                run=run)
 
 
@@ -386,6 +405,6 @@ def handover_run_payload(run: Run | None) -> dict | None:
     return {"id": run.pk, "status": run.status, "outcome": run.outcome, "by": run.requested_by, "created": run.created,
             "finished": run.finished, "cost_usd": own_cost(run), "error": run.error, "session_id": run.session_id,
             "project": run.project.slug,
-            # Why its final message wasn't stored as the brief (JSW-59: over the budget), or "".
-            "refused": over_budget(late_text(run.report)) if run.outcome == "brief_too_long" else ""}
+            # Why its final message wasn't stored as the brief (too long for a start line), or "".
+            "refused": too_long(late_text(run.report), run.lead, "late") if run.outcome == "brief_too_long" else ""}
 
