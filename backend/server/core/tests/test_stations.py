@@ -12,6 +12,7 @@ from pathlib import Path
 from datetime import timedelta
 
 import pytest
+from django.conf import settings as django_settings
 from django.contrib.auth.models import User
 from django.test import Client
 from django.utils import timezone
@@ -152,7 +153,7 @@ def test_off_loopback_a_refusal_carries_the_csrf_cookie_so_the_login_can_follow(
     client = Client(REMOTE_ADDR=HUB_LAN, enforce_csrf_checks=True)
     refused = client.get("/api/v1/auth/session/")
     assert refused.status_code == 401
-    csrf = refused.cookies["jsw_csrftoken"].value
+    csrf = refused.cookies[django_settings.CSRF_COOKIE_NAME].value
     r = client.post("/api/v1/auth/login/", json.dumps({"username": "t", "password": "pw-long-enough-1"}),
                     content_type="application/json", HTTP_X_CSRFTOKEN=csrf)
     assert r.status_code == 200, r.content

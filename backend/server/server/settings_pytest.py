@@ -40,6 +40,8 @@ JSW_RUN_ENV_PASS = "FAKE_CLAUDE,FAKE_ARGS,FAKE_OUT,FAKE_QUESTION,FAKE_RESULT,FAK
 # these (core/tests/test_instance_guard.py).
 JSW_INSTANCE = None
 JSW_INSTANCE_HOME = ""
+# Made again: settings.py named them after the shell's instance, when it has one.
+SESSION_COOKIE_NAME, CSRF_COOKIE_NAME = cookie_names(REPO_DIR)
 
 # What station/ reads of this machine (core/this_station.py): never this machine's own Dagster or its update record.
 DAGSTER_GRAPHQL_URL = "http://127.0.0.1:9/graphql"

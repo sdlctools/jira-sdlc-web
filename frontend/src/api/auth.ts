@@ -13,8 +13,10 @@ export type Session = {
   instance: string | null;
   station: string;
   main_url: string;
-  /** What `client.ts` sends with a write from a frame that can't read its cookies (the Chrome extension's side panel). */
+  /** What `client.ts` sends with a write when it can't read the CSRF cookie: its name not known yet, or hidden (a frame). */
   csrf_token?: string;
+  /** The CSRF cookie's name: each installation has its own (backend/server/server/cookies.py). */
+  csrf_cookie?: string;
 };
 
 const json = (body: unknown): RequestInit => ({

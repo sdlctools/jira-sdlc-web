@@ -35,15 +35,16 @@ describe("sending them", () => {
   it("goes as one form with the message, and as JSON without pictures", async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}", { status: 201 }));
     vi.stubGlobal("fetch", fetch);
+    const sent = (n: number) => fetch.mock.calls.filter(([url]) => url.endsWith("/chat/"))[n][1];  // not the CSRF token's read
     const shot = file("a.png", "image/png");
     await sayToPlayground(5, "See this.", { fresh: true, images: [shot, shot] });
-    const form = fetch.mock.calls[0][1].body as FormData;
+    const form = sent(0).body as FormData;
     expect([form.get("message"), form.get("fresh"), form.has("chat"), form.getAll("images").length]).toEqual(["See this.", "true", false, 2]);
-    expect(new Headers(fetch.mock.calls[0][1].headers).has("Content-Type")).toBe(false);  // the browser's, with the boundary
+    expect(new Headers(sent(0).headers).has("Content-Type")).toBe(false);  // the browser's, with the boundary
     await sayToPlayground(5, "Words.", { chat: 60, profile: 2 });
-    expect(fetch.mock.calls[1][1].body).toBe('{"message":"Words.","chat":60,"profile":2}');
+    expect(sent(1).body).toBe('{"message":"Words.","chat":60,"profile":2}');
     await sayToPlayground(5, "Again.", { chat: 60, profile: 2, images: [shot] });
-    const again = fetch.mock.calls[2][1].body as FormData;
+    const again = sent(2).body as FormData;
     expect([again.get("chat"), again.get("profile"), again.has("fresh")]).toEqual(["60", "2", false]);
   });
 });

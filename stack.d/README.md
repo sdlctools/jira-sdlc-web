@@ -161,7 +161,9 @@ sign you in on another one, or on the main checkout (`127.0.0.1`, a different ho
 frontend (Vite) proxies `/api`, `/admin` and `/static` to the API by address with
 `changeOrigin: false`, so Django sees the browser's `Host`. An instance's ports opened by
 address (`127.0.0.1:<port>`) get a 400 from Django, so no one can sign in there and overwrite
-the main checkout's cookie.
+the main checkout's cookie. The cookies' names are each installation's own too (`backend/server/server/cookies.py`, from
+the computer and the instance's home, or the checkout), so even on one host two apps keep a login each; the host stays
+the first wall.
 
 **Why not a reverse proxy.** One port for every instance, routed by `Host`, would add a
 long-running service and a dependency. The port block was already reserved and checked.
