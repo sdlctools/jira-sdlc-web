@@ -21,7 +21,7 @@ import { jobPath } from "../jobs/jobFormat";
 import AssignerPanel from "./AssignerPanel";
 import ExecutorRunPanel from "./ExecutorRunPanel";
 import InstanceStack from "./InstanceStack";
-import { INSTANCE_FAMILIES, isKept, opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
+import { INSTANCE_FAMILIES, isKept, landedStop, opLive, STATE_BADGE, STATE_TONE, type When } from "./instanceState";
 import KeptInstance from "./KeptInstance";
 import MergePanel, { LandingLine } from "./MergePanel";
 import NewPlaygroundDialog from "./NewPlaygroundDialog";
@@ -245,6 +245,7 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
   const op = instance.last_op;
   const running = opLive(op);
   const qa = instance.last_qa ?? null;
+  const landed = landedStop(op);
 
   return (
     <ExpandableRow
@@ -255,6 +256,9 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
           <StateBadge state={STATE_BADGE[instance.state]} label={t(`instances.state.${instance.state}`)} size="small" testId={`${testId}-state`} />
           {running && op !== null && (
             <StateBadge state={op.status === "queued" ? "waiting" : "running"} label={t(`instances.op.live.${op.action}`)} size="small" testId={`${testId}-op-live`} />
+          )}
+          {landed?.status === "failed" && instance.state !== "absent" && (
+            <StateBadge state="failed" label={t("instances.op.landed.failedBadge")} size="small" testId={`${testId}-landed-failed`} />
           )}
           {instance.last_run !== null && opLive(instance.last_run) && (
             <StateBadge
@@ -301,6 +305,7 @@ function InstanceRow({ slug, instance, staff, reviewable, when, onChanged }: Row
         <>
           {playground !== null && <><PlaygroundAge created={instance.created} testId={`${testId}-age`} /> · </>}
           {instance.n === null && instance.state === "absent" && <>{playground !== null && !playground.made ? t("playgrounds.notMade") : t("instances.noInstance")} · </>}
+          {landed?.status === "done" && instance.state === "stopped" && <><span data-testid={`${testId}-landed`}>{t("instances.op.landed.short")}</span> · </>}
           <span dir="ltr">{instance.branch || instance.worktree_path}</span>
         </>
       }

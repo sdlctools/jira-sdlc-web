@@ -35,6 +35,9 @@ reads issue worktrees): the op's own read after it keeps its row current.
 teardown or wipe first checks that N's ``owner`` file (./stack's record, stack contract 4) still names the row's
 worktree, refusing otherwise; nothing here computes N from the issue key, which two keys can share.
 
+**A landed issue's stop** (backlog item 181, ``core.landed_stops``) is asked for by the app itself (``LANDED_BY``): the
+op's ``reason`` is ``landed``, and it doesn't run when the worktree got busy since it was queued.
+
 The checkout is the worktree; a stale instance's (its worktree gone) is the main checkout, whose
 stack acts on N alike. Which actions an instance allows is ``refusal``; the human confirms a
 teardown or a wipe in the UI (D3: teardown stays a human decision).
@@ -107,6 +110,7 @@ WIPE_STEP_TIMEOUT_S = 90
 REMOVE_HOME = ("rm", "-r")
 REMOVE_HOME_TIMEOUT_S = 300
 HEARTBEAT_S = liveness.HEARTBEAT_S
+LANDED_BY = "app: landed"  # who asked for a landed issue's stop (core.landed_stops): no user's name has a space
 TAIL_BYTES = 256 * 1024
 LOG_READ_BYTES = 64 * 1024
 STEP_FAILED_RE = re.compile(r"^::step-failed::(.+?)(?: \(exit \d+\))?\s*$", re.M)
@@ -218,6 +222,11 @@ def live_op(instance: Instance) -> InstanceOp | None:
     return instance.ops.filter(status__in=["queued", "running"]).order_by("-created").first()
 
 
+def reason_of(op: InstanceOp) -> str:
+    """Why the app itself asked for the op: ``landed`` (``core.landed_stops``), "" for anybody else's."""
+    return "landed" if op.requested_by == LANDED_BY else ""
+
+
 def note_held(op_ids: list[int]) -> int:
     """The sensor found Dagster holding these ops' runs (JSW-18): their queued clock restarts."""
     return liveness.note_held(InstanceOp, op_ids)
@@ -243,7 +252,8 @@ def queue_op(instance: Instance, action: str, *, by: str, anyway: bool = False) 
             raise OpRefused(reason)
         op = InstanceOp.objects.create(instance=instance, action=action, requested_by=by[:40],
                                        prior_state=instance.state)
-        emit("instance_op.queued", op, {"action": action, "key": instance.issue_key, "n": instance.n, "by": by})
+        emit("instance_op.queued", op, {"action": action, "key": instance.issue_key, "n": instance.n, "by": by,
+                                        **({"reason": reason_of(op)} if reason_of(op) else {})})
     return op
 
 
@@ -444,6 +454,11 @@ def execute(op: InstanceOp) -> dict:
     instance, action = op.instance, op.action
     if reason := refusal(instance, action):
         raise OpError(reason)
+    if reason_of(op) == "landed":  # queued a moment ago: a run may have taken the worktree since
+        from .landed_stops import busy
+
+        if used := busy(instance):
+            raise OpError(f"left running: {used}. The app asks again once that has ended")
     if action == "wipe":
         return wipe(op)
     if action == "make":
@@ -1014,7 +1029,7 @@ def op_payload(op: InstanceOp | None) -> dict | None:
         return None
     return {
         "id": op.pk, "action": op.action, "status": op.status, "requested_by": op.requested_by,
-        "prior_state": op.prior_state, "created": op.created, "started": op.started, "finished": op.finished,
+        "reason": reason_of(op), "prior_state": op.prior_state, "created": op.created, "started": op.started, "finished": op.finished,
         "exit_code": op.exit_code, "failed_step": op.failed_step, "error": op.error, "urls": op.urls,
         "left": op.left, "has_log": bool(op.log_path),
     }

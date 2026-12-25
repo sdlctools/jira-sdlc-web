@@ -18,7 +18,7 @@ import { DisclosureRow, KeyValueList } from "../../design-system/components/list
 import InstanceCopyHint from "../shared/InstanceCopyHint";
 import SignInHint from "../shared/SignInHint";
 import { useLoad } from "../shared/useLoad";
-import { opLive, type When } from "./instanceState";
+import { landedStop, opLive, type When } from "./instanceState";
 import { DiscardSummary } from "./PlaygroundChanges";
 
 const ACTIONS: InstanceAction[] = ["start", "stop", "teardown", "wipe"];
@@ -266,14 +266,17 @@ function DiscardDialog({ slug, instance, busy, onClose, onConfirm, testId }: {
   );
 }
 
-/** An op of the instance (its latest, or one of a kept row's record): what was asked, how it went, its log on request. */
+/** An op of the instance (its latest, or one of a kept row's record): what was asked, how it went, its log on request. The
+ * app's own stop of a landed issue's instance says why instead (backlog item 181). */
 export function LastOp({ slug, instanceId, op, when, testId }: { slug: string; instanceId: number; op: InstanceOp; when: When; testId: string }) {
   const { t } = useTranslation();
   const [log, setLog] = useState<InstanceOpLog | null>(null);
   const [logFailed, setLogFailed] = useState(false);
   const live = opLive(op);
   const action = t(`instances.op.name.${op.action}`);
-  const line = live
+  const line = landedStop(op) !== null
+    ? t(`instances.op.landed.${op.status}`, { when: when(op.finished ?? op.created) })
+    : live
     ? t(`instances.op.status.${op.status}`, { action, by: op.requested_by })
     : t(`instances.op.status.${op.status}`, { action, when: when(op.finished ?? op.created) });
   const showLog = async () => {

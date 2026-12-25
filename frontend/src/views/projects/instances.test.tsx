@@ -356,6 +356,37 @@ describe("the Instances tab", () => {
     await expectNoAxeViolations(screen.getByTestId("instances"));
   });
 
+  it.each([
+    ["en", "Stopped: its work landed", "because the issue's work is merged and landed"],
+    ["he", "נעצר: העבודה על המשימה נחתה", "כי העבודה על המשימה מוזגה ונחתה"],
+  ])("says why the app stopped a landed issue's instance, on its row and in it (%s)", async (language, short, why) => {
+    await i18n.changeLanguage(language);
+    const landed = (over: Partial<InstanceOp>) => op({ action: "stop", requested_by: "app: landed", reason: "landed", ...over });
+    setUp(true, { ...INSTANCES, instances: [
+      instance({ state: "stopped", status_exit: 1, last_op: landed({}) }),
+      instance({ id: 2, issue_key: "CTA-2", state: "stopped", status_exit: 1, last_op: op({ action: "stop" }) }),
+      // Started again in a terminal since: it runs, and its row says nothing of a stop.
+      instance({ id: 3, issue_key: "CTA-3", last_op: landed({ id: 8 }) }),
+    ] });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("instance-CTA-1-landed")).toHaveTextContent(short);
+    expect(screen.queryByTestId("instance-CTA-2-landed")).toBeNull();
+    expect(screen.queryByTestId("instance-CTA-3-landed")).toBeNull();
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    expect(screen.getByTestId("instance-CTA-1-op-line")).toHaveTextContent(why);
+    await expectNoAxeViolations(screen.getByTestId("instances"));
+  });
+
+  it("shows a landed issue's stop that failed on the row, with its reason inside", async () => {
+    const failed = op({ action: "stop", requested_by: "app: landed", reason: "landed", status: "failed", exit_code: 1, error: "./stack stop exited 1" });
+    setUp(true, { ...INSTANCES, instances: [instance({ last_op: failed })] });
+    renderApp("/projects/cta/instances");
+    expect(await screen.findByTestId("instance-CTA-1-landed-failed")).toHaveTextContent("Landed, not stopped");
+    await userEvent.click(screen.getByTestId("instance-CTA-1-summary"));
+    expect(screen.getByTestId("instance-CTA-1-op-failed")).toHaveTextContent("the app couldn't stop its instance");
+    expect(screen.getByTestId("instance-CTA-1-op-failed")).toHaveTextContent("./stack stop exited 1");
+  });
+
   it("runs the executor in the worktree for staff, with a note, and follows it", async () => {
     setUp(true, { ...INSTANCES, instances: [instance({ state: "absent", status_exit: 1 })] });
     const queued = executorRun({ status: "queued", started: null, note: "keep the old API" });

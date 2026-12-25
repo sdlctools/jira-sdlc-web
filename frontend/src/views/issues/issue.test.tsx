@@ -216,6 +216,19 @@ describe("the issue view", () => {
     expect(await screen.findByTestId(/-numbers-team$/)).toHaveTextContent("beta");
   });
 
+  it.each([["en", "The app stopped this instance"], ["he", "האפליקציה עצרה את המופע הזה"]])(
+    "says where the page opens that the app stopped the landed issue's instance (%s)", async (language, said) => {
+      await i18n.changeLanguage(language);
+      const stop = {
+        id: 7, action: "stop" as const, status: "done" as const, requested_by: "app: landed", reason: "landed", prior_state: "running",
+        created: "2026-11-26T08:00:00Z", started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:01:00Z", exit_code: 0,
+        failed_step: "", error: "", urls: {}, left: [], has_log: true,
+      };
+      setUp(false, { ...LIVE, instances: [instance({ state: "stopped", status_exit: 1, last_op: stop }), ...LIVE.instances.slice(1)] });
+      renderApp("/issues/JSW-20");
+      expect(await screen.findByTestId("issue-instance-landed")).toHaveTextContent(said);
+    });
+
   it("shows no request where the issue wasn't planned from one (JSW-61)", async () => {
     setUp(false, { ...LIVE, request: null });
     renderApp("/issues/JSW-20");
