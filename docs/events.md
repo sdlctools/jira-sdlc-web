@@ -77,7 +77,8 @@ report lists), `cost_usd`, `own_cost_usd`, `usage`, `issue_keys`, `asks`.
 before its first line), `last_line_at` (when its stream last grew), `quiet_min` (a running run's stream quiet for `quiet_after_min`
 minutes, `JSW_RUN_QUIET_MIN`, default 10: how long; null otherwise, and while it waits on a card: waiting on you is not
 quiet), `limit` (`{window, resets_at}` when it stopped on the usage limit, else null), `resumable`, `not_before` (a
-queued resume's: it doesn't start before then) and `limit_resume` (it resumes a run stopped on the limit). Unmeasured
+queued resume's: it doesn't start before then), `started` and `context_levels` (Active's time and context columns; no
+`context_levels` on a station's copy) and `limit_resume` (it resumes a run stopped on the limit). Unmeasured
 is null, never 0: `context` before any request, `cost_usd` without the model's prices.
 
 **A run's numbers for its row** (JSW-58), on the same JSON: `summary`, an ended run's `{turns, context, window, window_source, share, totals}` (`totals` each model's `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`,

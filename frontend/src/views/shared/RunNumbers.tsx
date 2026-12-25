@@ -4,12 +4,11 @@ import Box from "@mui/material/Box";
 import Chip from "@mui/material/Chip";
 import Link from "@mui/material/Link";
 
-import { visuallyHidden } from "../../design-system/components/a11y";
-import { MeterChip } from "../../design-system/components/charts";
 import { DurationText } from "../../design-system/components/feedback";
 import { quietMinutes } from "../projects/runActivityState";
 import { compactNumber } from "../../lib/workspace/format";
 import { useNow } from "./useNow";
+import { RunContext, RunElapsed, Unmeasured } from "./RunFigures";
 import { runTeamText } from "./teamText";
 import { liveContext, profileText, secondsSince, tokensOf, toolName, type NumbersRun } from "./runNumbers";
 
@@ -18,17 +17,6 @@ const LIVE_TICK_MS = 5_000;
 const IDLE_TICK_MS = 60_000;
 /** A live run this close to its deadline (minutes) shows its limit in amber (JSW-114). */
 const LIMIT_WARN_MIN = 10;
-
-/** A dash for what the profilers couldn't measure: titled "not measured", and read so; never 0. */
-function Unmeasured() {
-  const { t } = useTranslation();
-  return (
-    <Box component="span" title={t("runNumbers.notMeasured")}>
-      <span aria-hidden="true">—</span>
-      <Box component="span" sx={visuallyHidden}>{t("runNumbers.notMeasured")}</Box>
-    </Box>
-  );
-}
 
 /** One figure: its name, then its value, or the unmeasured dash. A value is numbers or a time (`dir="ltr"`), or `words`
  * with numbers in them, which take the page's direction (the numbers keep theirs). A time inherits the chip's size. */
@@ -88,10 +76,9 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
     }
   } else if (live) {
     const activity = run.activity;
-    const context = liveContext(activity);
     figures.push(
       <Figure key="elapsed" name={t("runNumbers.elapsed")} testId={`${testId}-elapsed`}
-        value={run.started === null ? null : <DurationText start={new Date(run.started).getTime()} end={null} testId={`${testId}-elapsed-time`} />} />,
+        value={run.started === null ? null : <RunElapsed started={run.started} testId={`${testId}-elapsed-time`} />} />,
       <Figure key="turns" name={t("runNumbers.turns")} value={activity === null ? null : grouped(activity.turns)} testId={`${testId}-turns`} />,
     );
     if (run.timeLimitMin !== null) {
@@ -105,32 +92,9 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
           title={run.deadline === null ? t("runNumbers.limitHelp") : t("runNumbers.limitEnds", { when: when(run.deadline) })} testId={`${testId}-limit`} />,
       );
     }
-    if (context === null) {
-      figures.push(<Figure key="context" name={t("runNumbers.context")} value={null} testId={`${testId}-context`} />);
-    } else {
-      const share = context.share;
-      figures.push(
-        <MeterChip
-          key="context"
-          value={context.context}
-          max={context.window}
-          label={t("runNumbers.context")}
-          caption={t("runNumbers.context")}
-          text={context.window === null
-            ? `${tokens(context.context)} · ${t("runNumbers.windowUnknown")}`
-            : t("runNumbers.contextOf", { context: tokens(context.context), window: tokens(context.window) })}
-          description={context.window === null
-            ? t("runNumbers.windowUnknownHelp", { context: grouped(context.context) })
-            : t("runNumbers.contextExact", {
-              context: grouped(context.context), window: grouped(context.window), share: Math.round((share ?? 0) * 100),
-              warn: run.levels.warn, high: run.levels.high,
-            })}
-          warnAt={run.levels.warn / 100}
-          highAt={run.levels.high / 100}
-          testId={`${testId}-context`}
-        />,
-      );
-    }
+    figures.push(liveContext(activity) === null
+      ? <Figure key="context" name={t("runNumbers.context")} value={null} testId={`${testId}-context`} />
+      : <RunContext key="context" activity={activity} levels={run.levels} caption={t("runNumbers.context")} testId={`${testId}-context`} />);
     figures.push(<Figure key="cost" name={t("runNumbers.cost")} value={activity?.cost_usd == null ? null : usd(activity.cost_usd)} testId={`${testId}-cost`} />);
     const quiet = quietMinutes({ ...run, quiet_after_min: run.quiet_after_min }, now);
     const at = run.last_line_at ?? activity?.at ?? null;

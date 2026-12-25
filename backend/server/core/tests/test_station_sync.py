@@ -235,6 +235,7 @@ def test_a_station_run_shows_on_active_with_its_badge_waiting_on_the_station(pc2
     mine = next(r for r in rows if r["station"] is not None)
     assert (mine["key"], mine["station"]["name"], mine["station"]["stale"]) == ("APP-1", "pc2", False)
     assert (mine["live"], mine["waiting_on"], mine["group"]) == ("waiting", "station", "waiting")
+    assert mine["latest_run"]["started"] and "context_levels" not in mine["latest_run"]  # its station's aren't copied
     assert mine["latest_run"]["id"] == 12 and mine["project"]["slug"] == "app" and mine["read_only"]
     assert next(r for r in rows if r["key"] == "APP-2")["station"] is None
 

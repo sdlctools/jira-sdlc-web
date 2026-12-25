@@ -515,7 +515,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`ExecutorRunPanel`, `ReviewerRunPanel`, `MergePanel`) take the runs and the landing, the instance optional, and the
   Instances tab and the review screen still work as before. `/active` (`GET active/`) lists every project's issues in
   flight (an instance whose Jira status isn't the project's Done, or a run, op or landing queued or running), waiting
-  on you first (a run's ask, an approved issue not merged yet), then running, then the rest.
+  on you first (a run's ask, an approved issue not merged yet), then running, then the rest. A running row shows its
+  latest run's context and how long it has been going with the run block's own figures (`views/shared/RunFigures.tsx`).
 - **Kept instances** (JSW-26): a wipe that finished done keeps its row as `wiped` (who, when, the wipe's op with what
   it `left`), and a worktree the sync finds missing keeps its row as `gone`; both still emit `instance.gone` (once: a
   wipe ending on a row the sync made `gone` meanwhile makes it `wiped`, an `instance.state`), and the row's ops, runs

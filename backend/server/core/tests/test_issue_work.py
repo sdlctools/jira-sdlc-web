@@ -1,6 +1,6 @@
 """JSW-23: an issue's work in one read (runs by key, with or without an instance) and the Active page."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from django.utils import timezone
@@ -133,6 +133,12 @@ def test_the_active_page_groups_what_waits_on_you_first_then_what_runs(project, 
     assert (rows["APP-2"]["group"], rows["APP-2"]["waiting_on"]) == ("waiting", "approved")
     assert (rows["APP-3"]["group"], rows["APP-6"]["group"], rows["APP-5"]["group"]) == ("running", "running", "rest")
     assert rows["APP-1"]["latest_run"]["kind"] == "executor" and rows["APP-5"]["latest_run"] is None
+    # Its start (null while queued) and the context levels, for the row's time and context columns.
+    assert (rows["APP-1"]["latest_run"]["started"], rows["APP-1"]["latest_run"]["context_levels"]) == (None, {"warn": 70, "high": 85})
+    asking.started = timezone.now()
+    asking.save(update_fields=["started"])
+    again = {r["key"]: r for r in _get("/api/v1/active/").json()["rows"]}["APP-1"]["latest_run"]
+    assert datetime.fromisoformat(again["started"]) == asking.started
     assert rows["APP-2"]["stack"] == {"n": 7, "state": "stopped"} and rows["APP-6"]["stack"] is None
     assert rows["APP-1"]["project"] == {"slug": "app", "name": "App", "jira_key": "APP"}
     assert body["live"] is True
