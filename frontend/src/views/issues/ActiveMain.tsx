@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import Box from "@mui/material/Box";
@@ -12,7 +12,7 @@ import { listJobsIn, type ProjectJob } from "../../api/jobs";
 import type { RunActivity } from "../../api/setup";
 import type { ActiveIssue, ActiveIssues, PlaygroundBrief } from "../../api/types";
 import { getActiveIssues, listProjects } from "../../api/workspace";
-import { IssueStatusChip, ProjectKeyChip } from "../../blocks/status";
+import { IssueStatusChip } from "../../blocks/status";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { ExpandableRow } from "../../design-system/components/lists";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
@@ -26,6 +26,8 @@ import { QUIET_TICK_MS, scheduledFor } from "../projects/runActivityState";
 import { activityOf } from "../projects/useSetupRun";
 import { useNow } from "../shared/useNow";
 import { MergeConflictBadges } from "../shared/MergeConflicts";
+import { RunContext, RunElapsed } from "../shared/RunFigures";
+import { CONTEXT_LEVELS_DEFAULT, shownActivity } from "../shared/runNumbers";
 import { StationChip } from "../shared/StationRuns";
 import ScreenHeader from "../shared/ScreenHeader";
 import { useLoad } from "../shared/useLoad";
@@ -38,7 +40,8 @@ import { playgroundPath } from "../projects/playgroundFormat";
 
 const GROUPS = ["waiting", "running", "rest", "quiet"] as const;
 type GroupId = (typeof GROUPS)[number];
-type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "merge" | "run";
+type Column = "key" | "summary" | "status" | "stack" | "live" | "context" | "time" | "merge" | "run";
+type LatestRun = NonNullable<ActiveIssue["latest_run"]>;
 
 /**
  * `/active` — **the issues in flight, across every project** (JSW-23): those with an instance whose Jira status isn't
@@ -47,11 +50,13 @@ type Column = "key" | "summary" | "project" | "status" | "stack" | "live" | "mer
  * run: old worktrees whose issues never reached Done) fold into one row at the end, closed (JSW-25), so the work in
  * flight is what shows. Each row opens the issue's view. A running run's row says what it is doing, live (JSW-47: its
  * last tool call, "quiet for N min"), a run stopped on the usage limit says so and when it resets, and a resume waiting
- * for the reset when it starts. Another station's issue (JSW-46) is a row of its own with its station's badge (stale
+ * for the reset when it starts. Beside it, that run's context now and how long it has been going, as the run's own block
+ * shows them (`RunFigures`); a dash for a run that isn't going. An issue's key says its project; a job and a playground,
+ * which have none, say theirs after their name. Another station's issue (JSW-46) is a row of its own with its station's badge (stale
  * when that station's copies may be behind), its card "answer on pc2", and its run's end with its cost; it opens the
  * issue's view here, which links to the station's own page. **Jobs** (JSW-63) come first, a row each while one runs,
- * waits for its plan's Run, pauses for the usage limit or stopped: its project, its title, where it is and its cost so
- * far, opening its page. **Playgrounds** (JSW-122) follow, a row each: its project, its name, its stack's state and its
+ * waits for its plan's Run, pauses for the usage limit or stopped: its title, its project, where it is and its cost so
+ * far, opening its page. **Playgrounds** (JSW-122) follow, a row each: its name, its project, its stack's state and its
  * age, opening its page; staff make a new one here (New playground: a project and a name).
  */
 export default function ActiveMain() {
@@ -125,12 +130,24 @@ function NewPlaygroundOnActive({ onClose }: { onClose: () => void }) {
   return <NewPlaygroundDialog open onClose={onClose} projects={(projects.data ?? []).map((p) => ({ slug: p.slug, name: p.name }))} testId="active-new-playground-dialog" />;
 }
 
+/** The name of a row without an issue key, then whose it is: its project, which a key would have said. */
+function NameOfProject({ project, testId, children }: { project: string; testId: string; children: ReactNode }) {
+  return (
+    <span data-testid={testId}>
+      {children}{" "}
+      <Box component="span" sx={{ color: "text.secondary" }}>· <bdi>{project}</bdi></Box>
+    </span>
+  );
+}
+
 /** The live playgrounds (JSW-122), a row each, opening the playground's page. */
 function PlaygroundsGroup({ rows }: { rows: PlaygroundBrief[] }) {
   const { t } = useTranslation();
-  const columns: DataTableColumn<PlaygroundBrief, "project" | "name" | "state" | "age">[] = [
-    { id: "project", header: t("playgrounds.columns.project"), dir: "auto", render: (p) => p.project.name },
-    { id: "name", header: t("playgrounds.columns.name"), dir: "ltr", render: (p) => p.name },
+  const columns: DataTableColumn<PlaygroundBrief, "name" | "state" | "age">[] = [
+    {
+      id: "name", header: t("playgrounds.columns.name"),
+      render: (p) => <NameOfProject project={p.project.name} testId={`active-playgrounds-name-${p.id}`}><span dir="ltr">{p.name}</span></NameOfProject>,
+    },
     {
       id: "state",
       header: t("playgrounds.columns.state"),
@@ -143,7 +160,7 @@ function PlaygroundsGroup({ rows }: { rows: PlaygroundBrief[] }) {
   return (
     <Stack component="section" aria-labelledby="active-playgrounds-title" sx={{ gap: 1 }} data-testid="active-playgrounds">
       <Typography variant="h6" component="h2" id="active-playgrounds-title">{t("active.groups.playgrounds")}</Typography>
-      <DataTable<PlaygroundBrief, "project" | "name" | "state" | "age">
+      <DataTable<PlaygroundBrief, "name" | "state" | "age">
         columns={columns}
         rows={rows}
         rowId={(p) => String(p.id)}
@@ -162,16 +179,18 @@ function PlaygroundsGroup({ rows }: { rows: PlaygroundBrief[] }) {
 /** The jobs in flight (JSW-63), a row each, opening the job's page. */
 function JobsGroup({ rows }: { rows: ProjectJob[] }) {
   const { t } = useTranslation();
-  const columns: DataTableColumn<ProjectJob, "project" | "title" | "state" | "cost">[] = [
-    { id: "project", header: t("active.columns.project"), dir: "auto", render: (j) => j.project_name },
-    { id: "title", header: t("active.jobColumns.title"), dir: "auto", render: (j) => j.title },
+  const columns: DataTableColumn<ProjectJob, "title" | "state" | "cost">[] = [
+    {
+      id: "title", header: t("active.jobColumns.title"),
+      render: (j) => <NameOfProject project={j.project_name} testId={`active-jobs-name-${j.id}`}><bdi>{j.title}</bdi></NameOfProject>,
+    },
     { id: "state", header: t("active.jobColumns.state"), render: (j) => <JobProgress job={j} testId={`active-jobs-state-${j.id}`} /> },
     { id: "cost", header: t("active.jobColumns.cost"), dir: "ltr", render: (j) => (j.cost_usd === null ? "—" : `$${j.cost_usd.toFixed(2)}`) },
   ];
   return (
     <Stack component="section" aria-labelledby="active-jobs-title" sx={{ gap: 1 }} data-testid="active-jobs">
       <Typography variant="h6" component="h2" id="active-jobs-title">{t("active.groups.jobs")}</Typography>
-      <DataTable<ProjectJob, "project" | "title" | "state" | "cost">
+      <DataTable<ProjectJob, "title" | "state" | "cost">
         columns={columns}
         rows={rows}
         rowId={(j) => String(j.id)}
@@ -209,10 +228,14 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
   const { t, i18n } = useTranslation();
   const now = useNow(QUIET_TICK_MS);
   // The row's run's state: a limit stop says so and when it resets, never "failed" (JSW-47).
-  const runStatus = (run: NonNullable<ActiveIssue["latest_run"]>) =>
+  const runStatus = (run: LatestRun) =>
     run.outcome === "limit_stopped"
       ? run.limit?.resets_at ? t("active.runLimit", { when: when(run.limit.resets_at) }) : t("active.runLimitUnknown")
       : t(`setup.runs.status.${run.status}`);
+  // The beat patched in since the page was read; none on a station's row: its run's id is the station's own, which a run
+  // of this hub's can have too, and its beats don't come here.
+  const beatOf = (r: ActiveIssue, run: LatestRun) => (r.station === null && run.id !== undefined ? activity[run.id] : undefined);
+  const activityShown = (r: ActiveIssue, run: LatestRun) => beatOf(r, run) ?? shownActivity(run.activity);
   // What the row's run says beside its state (JSW-47): a resume's wait, or what it is doing.
   const runExtra = (r: ActiveIssue): string[] => {
     const run = r.latest_run;
@@ -224,11 +247,10 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
       return [new Intl.NumberFormat(i18n.language, { style: "currency", currency: "USD" }).format(run.cost_usd)];
     }
     if (run.status !== "running") return [];
-    const live = run.id !== undefined ? activity[run.id] : undefined;
-    const shown = live ?? (run.activity && "turns" in run.activity ? run.activity : null);
+    const shown = activityShown(r, run);
     // The backend's own reading (JSW_RUN_QUIET_MIN, from the run's last line or its start, never its time in the queue,
     // and none while it waits on a card), as of the page's last read; a line since then means it isn't quiet.
-    const quiet = live === undefined ? (run.quiet_min ?? null) : null;
+    const quiet = beatOf(r, run) === undefined ? (run.quiet_min ?? null) : null;
     return [...(shown !== null && shown.tool !== "" ? [shown.tool] : []), ...(quiet !== null ? [t("active.runQuiet", { min: quiet })] : [])];
   };
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
@@ -247,13 +269,13 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
       id: "summary",
       header: t("active.columns.summary"),
       dir: "auto",
+      wrap: true,
       render: (r) => (
-        <Box sx={{ maxWidth: 340, overflow: "hidden", textOverflow: "ellipsis" }} title={r.summary}>
+        <Box sx={{ minWidth: 180, maxWidth: 340, overflowWrap: "anywhere" }}>
           {r.summary || <Box component="span" sx={{ color: "text.secondary" }}>{t("active.notSynced")}</Box>}
         </Box>
       ),
     },
-    { id: "project", header: t("active.columns.project"), render: (r) => <ProjectKeyChip projectKey={r.project.jira_key || r.project.slug} name={r.project.name} testId={`${testId}-project-${r.key}`} /> },
     { id: "status", header: t("active.columns.status"), render: (r) => (r.status === "" ? "—" : <IssueStatusChip status={r.status} testId={`${testId}-status-${r.key}`} />) },
     {
       id: "stack",
@@ -284,6 +306,24 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
         ),
     },
     {
+      id: "context",
+      header: t("runNumbers.context"),
+      cellTestId: (r) => `${testId}-context-${r.key}`,
+      render: (r) => (r.latest_run?.status !== "running" ? "—" : (
+        <RunContext activity={activityShown(r, r.latest_run)} levels={r.latest_run.context_levels ?? CONTEXT_LEVELS_DEFAULT} testId={`${testId}-context-${r.key}-meter`} />
+      )),
+    },
+    {
+      id: "time",
+      header: t("active.columns.time"),
+      cellTestId: (r) => `${testId}-time-${r.key}`,
+      render: (r) => (r.latest_run?.status !== "running" ? "—" : (
+        <span title={r.latest_run.started ? when(r.latest_run.started) : undefined}>
+          <RunElapsed started={r.latest_run.started ?? null} testId={`${testId}-time-${r.key}-elapsed`} />
+        </span>
+      )),
+    },
+    {
       id: "merge",
       header: t("active.columns.merge"),
       render: (r) =>
@@ -298,13 +338,17 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
     {
       id: "run",
       header: t("active.columns.run"),
+      wrap: true,
       render: (r) =>
         r.latest_run === null ? (
           <Box component="span" sx={{ color: "text.secondary" }}>{t("active.noRun")}</Box>
         ) : (
-          <Box component="span" dir="auto" data-testid={`${testId}-run-${r.key}`}>
-            {[t("active.run", { role: t(`issue.roles.${r.latest_run.kind}`), status: runStatus(r.latest_run), when: when(r.latest_run.created) }),
-              ...runExtra(r)].join(" · ")}
+          <Box dir="auto" sx={{ minWidth: 240, overflowWrap: "anywhere" }} data-testid={`${testId}-run-${r.key}`}>
+            {/* When it was asked for, unless the Time column says how long it has been going. */}
+            {[r.latest_run.status === "running" && r.latest_run.started
+              ? t("active.runGoing", { role: t(`issue.roles.${r.latest_run.kind}`), status: runStatus(r.latest_run) })
+              : t("active.run", { role: t(`issue.roles.${r.latest_run.kind}`), status: runStatus(r.latest_run), when: when(r.latest_run.created) }),
+            ...runExtra(r)].join(" · ")}
           </Box>
         ),
     },

@@ -38,6 +38,10 @@ export const activityOf = (event: AppEvent): RunActivity | null => {
     tool: typeof p.tool === "string" ? p.tool : "",
     turns: typeof p.turns === "number" ? p.turns : 0,
     context: typeof p.context === "number" ? p.context : null,
+    // JSW-58's, only when the beat has them: absent (a beat from before) isn't null (unknown).
+    ...(typeof p.model === "string" ? { model: p.model } : {}),
+    ...(p.window === undefined ? {} : { window: typeof p.window === "number" ? p.window : null }),
+    ...(p.share === undefined ? {} : { share: typeof p.share === "number" ? p.share : null }),
     cost_usd: typeof p.cost_usd === "number" ? p.cost_usd : null,
   };
 };

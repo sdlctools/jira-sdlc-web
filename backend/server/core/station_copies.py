@@ -91,8 +91,9 @@ def project_of(key: str) -> dict | None:
 
 def latest_brief(copy: StationRun) -> dict:
     """An Active row's run, as the hub's own (``issue_work._latest_brief``) with its cost: a copy has no quiet reading
-    or scheduled resume of its own."""
+    or scheduled resume of its own, nor its station's context levels."""
     return {"id": copy.origin_id, "kind": copy.kind, "status": copy.status, "created": copy.created or copy.copied_at,
+            "started": copy.started,
             "outcome": copy.outcome, "activity": copy.activity or {}, "last_line_at": copy.last_line_at,
             "quiet_min": None, "limit": copy.limit, "not_before": None, "cost_usd": copy.cost_usd,
             "own_cost_usd": copy.own_cost_usd, "finished": copy.finished}

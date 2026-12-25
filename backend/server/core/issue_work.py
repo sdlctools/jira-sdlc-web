@@ -33,7 +33,7 @@ import re
 
 from django.db.models import Count, Sum
 
-from . import instance_guard, station_copies
+from . import instance_guard, run_costs, station_copies
 from .conflicts import summary as conflict_summary
 from .landing import landed, landing_payload
 from .landing import paused as landing_paused
@@ -82,13 +82,14 @@ def request_brief(project: Project, key: str) -> dict | None:
             "team": teams.brief(req.team), "team_changes": teams.changes(req)}
 
 
-def _latest_brief(run: Run, *, asking: bool) -> dict:
-    """The Active row's run: its kind, status and time, and (JSW-47) what its stream last showed, quiet minutes, a
-    limit stop and a scheduled resume's not-before time."""
+def _latest_brief(run: Run, *, asking: bool, levels: dict) -> dict:
+    """The Active row's run: its kind, status and times, and (JSW-47) what its stream last showed, quiet minutes, a
+    limit stop and a scheduled resume's not-before time; ``levels``, the context warnings', as the run's own JSON."""
     from . import run_activity
 
-    return {"id": run.pk, "kind": run.kind, "status": run.status, "created": run.created, "outcome": run.outcome,
-            "activity": run.activity or {}, "last_line_at": run.last_line_at,
+    return {"id": run.pk, "kind": run.kind, "status": run.status, "created": run.created, "started": run.started,
+            "outcome": run.outcome, "activity": run.activity or {}, "context_levels": levels,
+            "last_line_at": run.last_line_at,
             "quiet_min": run_activity.quiet_min(run, waiting=asking) if run.status == "running" else None,
             "limit": run_activity.limit_payload(run), "not_before": run.not_before}
 
@@ -225,6 +226,7 @@ def active_issues() -> dict:
     issues = {i.key: i for i in JiraIssue.objects.filter(key__in={key for _, key in found})}
     kinds = _kinds(issues.values())
     done_of: dict = {}
+    levels = run_costs.context_levels()
     rows = []
     for (project_id, key), project in found.items():
         issue = issues.get(key) if issues.get(key) is not None and issues[key].project_id == project_id else None
@@ -243,7 +245,8 @@ def active_issues() -> dict:
             "kind": kinds.get(issue.pk, "issue") if issue is not None else "issue",  # JSW-96: the page it opens
             "stack": {"n": own[0].n, "state": own[0].state} if own else None,
             "merge": conflict_summary(own[0]) if own else None,  # JSW-32: the pause and the pairwise warnings
-            "latest_run": (_latest_brief(latest, asking=state["waiting_on"] == "ask") if latest is not None else None),
+            "latest_run": (_latest_brief(latest, asking=state["waiting_on"] == "ask", levels=levels)
+                           if latest is not None else None),
             "read_only": instance_guard.refusal("act on an issue", key=key),  # JSW-126
             "group": ("waiting" if state["waiting_on"] else "running" if state["running"]
                       else "quiet" if latest is None and (not own or own[0].state == "no_stack") else "rest"),

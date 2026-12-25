@@ -41,7 +41,8 @@ export type NumbersRun = {
   station: string | null;
 };
 
-const activityOf = (activity: SetupRun["activity"]): RunActivity | null => (activity && "turns" in activity ? (activity as RunActivity) : null);
+/** A run's activity once its stream showed something (`{}` before its first line). */
+export const shownActivity = (activity: SetupRun["activity"]): RunActivity | null => (activity && "turns" in activity ? (activity as RunActivity) : null);
 const prsOf = (prs: { url: string }[] | undefined, prUrl: string) => [...new Set([...(prs ?? []).map((p) => p.url), ...(prUrl ? [prUrl] : [])])];
 
 /** This station's run. */
@@ -49,7 +50,7 @@ export function fromSetupRun(run: SetupRun): NumbersRun {
   return {
     status: run.status, waiting: run.waiting, outcome: run.outcome, started: run.started, finished: run.finished,
     not_before: run.not_before ?? null, profile: run.profile?.name ?? "", model: run.model, effort: run.effort, team: run.team ?? "",
-    activity: activityOf(run.activity), last_line_at: run.last_line_at ?? null, quiet_after_min: run.quiet_after_min,
+    activity: shownActivity(run.activity), last_line_at: run.last_line_at ?? null, quiet_after_min: run.quiet_after_min,
     summary: run.summary ?? null, levels: run.context_levels ?? CONTEXT_LEVELS_DEFAULT,
     own_cost_usd: run.own_cost_usd, session_cost_usd: run.session_cost_usd, revision: run.revises !== null,
     prs: prsOf(run.prs, run.pr_url), station: run.station ?? null,
@@ -63,7 +64,7 @@ export function fromStationRun(run: StationRun): NumbersRun {
   return {
     status: run.status, waiting: run.waiting, outcome: run.outcome, started: run.started, finished: run.finished,
     not_before: null, profile: run.profile, model: run.model, effort: run.effort, team: run.team ?? "",
-    activity: activityOf(run.activity), last_line_at: run.last_line_at, quiet_after_min: undefined,
+    activity: shownActivity(run.activity), last_line_at: run.last_line_at, quiet_after_min: undefined,
     summary: run.summary ?? null, levels: CONTEXT_LEVELS_DEFAULT,
     own_cost_usd: own, session_cost_usd: run.cost_usd,
     // A copy names no revised run: a session total above its own share says it resumed one.

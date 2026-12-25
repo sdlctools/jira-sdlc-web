@@ -584,12 +584,13 @@ export type ActiveIssue = {
   stack: { n: number | null; state: InstanceState } | null;
   /** Its newest instance's merge conflicts (JSW-32); null without an instance. */
   merge: MergeConflicts | null;
-  /** Its latest run; JSW-47 adds what its stream last showed, quiet minutes, a limit stop and a resume's wait. */
+  /** Its latest run; JSW-47 adds what its stream last showed, quiet minutes, a limit stop and a resume's wait; `started`
+   * (null while queued) and `context_levels` (not on a station's: its own aren't copied) are for its time and context. */
   latest_run:
     | ({ kind: RunKind; status: SetupRun["status"]; created: string; id?: number; outcome?: SetupRun["outcome"] } & Pick<
         SetupRun,
-        "activity" | "last_line_at" | "quiet_min" | "limit" | "not_before"
-      > & { /** A station's run (JSW-46): its cost and end. */ cost_usd?: number | null; finished?: string | null })
+        "activity" | "last_line_at" | "quiet_min" | "limit" | "not_before" | "context_levels"
+      > & { started?: string | null; /** A station's run (JSW-46): its cost and end. */ cost_usd?: number | null; finished?: string | null })
     | null;
   group: "waiting" | "running" | "rest" | "quiet";
   live: IssueLive;
