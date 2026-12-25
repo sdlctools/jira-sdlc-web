@@ -233,7 +233,7 @@ EXPECTED = {
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "relink",
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "run-show", "relink",
                 "machine", "login-request"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
@@ -1035,6 +1035,7 @@ def test_jsw_api_playground(tmp_path, settings, monkeypatch):
     assert posted["status"] == "queued" and posted["id"] == playground_chat.turns(row).get().pk
     assert posted["revises"] is None
     chat = answers[("GET", f"/api/v1/playgrounds/{row.pk}/chat/")]
+    assert chat["turns"][0]["unfinished_subagents"] == []  # it is queued
     assert chat["turns"][0]["message"] == "Move the tabs to the left." and chat["live"] == posted["id"]
     assert at(answers[("GET", "/api/v1/active/")], ".playgrounds[].id") == row.pk
 
@@ -1206,6 +1207,22 @@ def test_jsw_api_machine(tmp_path, settings, monkeypatch):
         if "waiting=1" in route:
             ids["card"] = answer.json()["jobs"][0]["card"]["id"]
     assert len(called) == 8
+
+
+@pytest.mark.django_db
+def test_jsw_api_run_show(tmp_path, client):
+    """``run show``: the run's detail, with the subagents that stopped in it and never finished, as the contract says."""
+    from core.models import Project
+    from core.tests import claude_files as cf
+
+    route, reads = [line for line in cases("jsw-api")["run-show"].stdout.splitlines() if line]
+    project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP")
+    now = timezone.now()
+    run = Run.objects.create(project=project, kind="executor", status="done", session_id="s1", started=now, finished=now)
+    cf.subagent(str(tmp_path), "s1", "a1", cf.Script(now).user("Go.").limit(), meta={"description": "Reader 1"})
+    answer = client.get(route.split()[1].replace("<id>", str(run.pk))).json()
+    assert all(key.lstrip(".") in answer for key in reads.split()[1:])
+    assert answer["unfinished_subagents"] == [{"id": "a1", "description": "Reader 1", "state": "limit", "parent": ""}]
 
 
 @pytest.mark.django_db

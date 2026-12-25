@@ -4,7 +4,8 @@ A **caller** is a chat of the playground (``core.playground_chat``) or a lead co
 from its own folder. The page's Subagents tab groups them by caller, then by **batch**: the person's message that led to
 them, then a row each (``core.subagents``: what each is read from, its state, its cost).
 
-**A chat's** are its sessions' own, found by themselves; a batch is the turn under way when they started. **A lead's** are
+**A chat's** are its sessions' own, found by themselves; a batch is the turn under way when they started, and how each
+stands is ``core.run_subagents``'. **A lead's** are
 its to name: ``jsw playground agent <playground> <agent id>`` (``link``, a ``PlaygroundAgent`` row) as it starts one (the
 Agent tool answers with the id), or later, its session named, while its files are there. What a subagent started itself
 comes with it. A subagent is one playground's: that of the nearest linked one above it, itself included.
@@ -41,12 +42,11 @@ After Convert to issue they stay with the row, as the chat does: read, never lin
 from __future__ import annotations
 
 import os
-from datetime import timedelta
 from pathlib import Path
 
 from django.db import IntegrityError, transaction
 
-from . import run_costs, subagents
+from . import run_costs, run_subagents, subagents
 from .events import emit
 from .models import AgentSession, Instance, PlaygroundAgent, Run
 
@@ -182,23 +182,13 @@ def _unlinked(instance: Instance, linked: list[_Lead],
 
 def _chat_batches(instance: Instance, rows: list[Run], prices: dict, windows: dict) -> list[dict]:
     """A chat's subagents, by the turn under way when each started (``rows``: its turns, oldest first)."""
-    batches: dict[int, dict] = {}
-    # The turn under way is the session's process: one silent since before it went with an earlier turn's.
-    running = rows[-1].started if rows[-1].status == "running" else None
+    batches, turns = {}, {run.pk: run for run in rows}
     for session in dict.fromkeys(run.session_id for run in rows if run.session_id):
-        turns = [run for run in rows if run.session_id == session]
-        found = subagents.of_session(instance.project, session, subagents.folder_at(turns[0].checkout_path, session))
-        tops = {one: subagents.top_of(found, one) for one in found}
-        for one, agent in found.items():
-            # What a subagent started is beside it, in its batch, even when a later turn woke it.
-            began = found[tops[one]].read.started or agent.read.started
-            run = next((r for r in reversed(turns) if began is not None and r.started is not None
-                        and r.started - timedelta(seconds=1) <= began), turns[0])
+        for one in run_subagents.of_session([run for run in rows if run.session_id == session]):
+            run = turns[one.began]
             batch = batches.setdefault(run.pk, {"id": str(run.pk), "at": run.created, "run": run.pk, "agents": [],
                                                 "text": subagents.one_line(subagents.plain(run.note))})
-            alive = running is not None and (agent.mtime is None or agent.mtime >= running)
-            state = subagents.state_of(agent, alive, grace=timedelta(0))
-            batch["agents"].append(subagents.payload(agent, state, prices, windows))
+            batch["agents"].append(subagents.payload(one.agent, one.state, prices, windows))
     return list(batches.values())
 
 

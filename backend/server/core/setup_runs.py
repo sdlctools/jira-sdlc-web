@@ -90,7 +90,7 @@ and its cancel are these, as every run's. Its end keeps its answer as data (``st
 stream last showed (its last line's time, its last tool call, turns, context, cost so far) and emits ``run.activity``.
 A run whose result is the API's 429 after a ``rejected`` rate-limit event ends ``failed`` with ``outcome``
 ``limit_stopped``, its window and reset time kept (``limit_window``, ``limit_resets_at``), and ``run.limit_stopped``
-emitted: an interruption, not a crash. ``queue_resume`` resumes its session with ``RESUME_NOTE`` (a revision,
+emitted: an interruption, not a crash. ``queue_resume`` resumes its session with ``run_again.resume_note`` (a revision,
 ``limit_resume``): at once when the reset has passed, else not before it (``not_before``: the sensor doesn't request
 the row earlier, and ``core.liveness`` counts its queued time from then), or until a later run proves the window
 reopened (``core.usage_limit.release_window_waits``, JSW-64). It holds its worktree while it waits, and a
@@ -121,8 +121,9 @@ from django.db.models import Q
 from django.utils import timezone
 
 from . import (agents, asks, files, instance_guard, instances, job_runs, jobs, liveness, profiles, run_activity, run_costs,
-               run_limits, stack_branches, statuscheck, tool_rules, transcript, usage_limit, worker_proc)
+               run_limits, run_subagents, stack_branches, statuscheck, tool_rules, transcript, usage_limit, worker_proc)
 from .events import emit
+from .run_again import resume_note
 from .safe_git import safe_git
 from .models import Project, Run
 from .resolutions import is_resolver, resolver_marker
@@ -210,6 +211,7 @@ ASSIGNER_ROLE = "assigner"
 RUN_MARKS = {"handover": "END OF HANDOVER BRIEF", "job": "END OF JOB OUTPUT"}
 REVISABLE = ("done", "failed")
 # A resume after the usage limit's reset (JSW-47): the note it is queued with, and the prompt that frames it.
+# ``run_again.resume_note`` names its subagents that stopped with it after this line.
 RESUME_NOTE = "You stopped on the usage limit at {at}; continue where you stopped."
 RESUME_PROMPT = """{note}
 
@@ -551,7 +553,7 @@ def resumable(run: Run) -> bool:
 
 
 def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent=None) -> Run:
-    """"Resume after the reset" (JSW-47): a revision of ``run``'s session with ``RESUME_NOTE``, at once when its
+    """"Resume after the reset" (JSW-47): a revision of ``run``'s session with ``run_again.resume_note``, at once when its
     window's reset has passed (or isn't known), else not before it. A resolution's resolver or review that stopped is
     carried on by the resume (its run is the resume's now).
 
@@ -588,13 +590,12 @@ def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent
     if resume_now:
         usage_limit.window_open(by=by, run=run)
     now = now or timezone.now()
-    at = (run.finished or now).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     not_before = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > now and not resume_now else None
     from .models import Resolution
 
     resolution = (Resolution.objects.filter(resolver_run=run, status="resolving").first()
                   or Resolution.objects.filter(review_run=run, status="reviewing").first())
-    return queue_run(run.project, run.kind, by=by, note=RESUME_NOTE.format(at=at), revises=run, instance=run.instance,
+    return queue_run(run.project, run.kind, by=by, note=resume_note(run, now), revises=run, instance=run.instance,
                      resolution=resolution, not_before=not_before, limit_resume=True, resume_now=resume_now,
                      agent=agent)
 
@@ -1780,12 +1781,14 @@ def payload(run: Run | None) -> dict | None:
 def detail(run: Run) -> dict:
     """``GET runs/<id>/`` (JSW-42): the run as ``payload`` gives it (its outcome, marker, cost and own cost, issue keys),
     with what its end kept (its report, the PRs it lists, its usage), its asks, its project's slug, the id of its
-    limit resume queued now (JSW-65) and the agent session it is for (JSW-111)."""
+    limit resume queued now (JSW-65), the agent session it is for (JSW-111) and the subagents its end names
+    (``unfinished_subagents``: ``core.run_subagents``)."""
     held = usage_limit.queued_resume(run) if run.outcome == "limit_stopped" else None
     # JSW-65: its project (jsw's resume calls the project's route) and its limit resume queued now, if any.
     owner = run.agent_session
     return {**payload(run), "report": run.report, "prs": run.prs, "usage": run.usage, "asks": asks.run_asks(run.pk),
             "project": run.project.slug, "queued_resume": held.pk if held else None,
+            "unfinished_subagents": run_subagents.of_run(run),
             # JSW-111: the agent session it is for, or null (a staff session's, the app's own).
             "agent_session": {"id": owner.pk, "label": owner.label} if owner else None}
 
@@ -1894,7 +1897,7 @@ def read_stream(run: Run, offset: int) -> dict:
 
 def read_follow(run: Run, offset: int) -> dict:
     """What the Setup tab follows: the transcript from ``offset``, the run, and its asks."""
-    return {**read_stream(run, offset), "run": payload(run), "asks": asks.run_asks(run.pk)}
+    return {**read_stream(run, offset), "run": {**payload(run), "unfinished_subagents": run_subagents.of_run(run)}, "asks": asks.run_asks(run.pk)}
 
 
 # --- the survey's document (slice 4c, JSW-5) -----------------------------------------------------

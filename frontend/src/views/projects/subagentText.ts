@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import type { Subagent, UnlinkedSubagent } from "../../api/types";
@@ -20,8 +21,9 @@ export const useAgentName = () => {
   return (agent: Pick<Subagent, "id" | "description">) => agent.description || t("playgrounds.agents.unnamed", { id: agent.id.slice(0, 8) });
 };
 
-/** What it is doing now ("Edit · JobPage.tsx"), why it failed, or nothing. */
-export function agentNow(agent: Subagent): { text: string; bad: boolean } | null {
+/** What it is doing now ("Edit · JobPage.tsx"), that the usage limit stopped it (no failure), why it failed, or nothing. */
+export function agentNow(agent: Subagent, t: TFunction): { text: string; bad: boolean } | null {
+  if (agent.state === "limit") return { text: t("playgrounds.agents.limitStopped"), bad: false };
   if (agent.doing !== null) return { text: agent.doing.what === "" ? agent.doing.tool : `${agent.doing.tool} · ${agent.doing.what}`, bad: false };
   return agent.error === "" ? null : { text: agent.error, bad: true };
 }

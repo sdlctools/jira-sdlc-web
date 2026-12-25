@@ -37,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: 5167b934a0009179871129414307795d5f0eb22e  # JSW-164 (the jsw-api contract's login-request case, signing in by a link; with JSW-162's machine case and JSW-163's; the head of feature/JSW-164-sign-in-by-a-link-the-user-allows, sdlctools/plugins#399)
+  JSW_PLUGIN_REF: adc971e72822bd4e556686cd9cda6bfba6f38053  # backlog 1024 (the jsw-api contract's run-show case and a turn's unfinished_subagents; playground/subagents-limit, on sdlctools/plugins#399's merge)
 
 jobs:
   backend:

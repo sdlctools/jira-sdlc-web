@@ -4,6 +4,7 @@ import { refusalText } from "../../api/client";
 import { eventHub, isActivity, type AppEvent } from "../../api/events";
 import {
   answerAsk,
+  askToResumeSubagents,
   cancelRun,
   getConvertRuns,
   getRun,
@@ -273,6 +274,11 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
     if (run !== null) await act(() => resumeRun(slug, of ?? run.id, now));
   };
 
+  /** Its session asked to resume its subagents that the usage limit stopped. */
+  const resumeSubagents = async () => {
+    if (run !== null) await act(() => askToResumeSubagents(slug, run.id));
+  };
+
   const cancel = async () => {
     if (run !== null) await act(() => cancelRun(slug, run.id));
   };
@@ -292,5 +298,5 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
    * shown run's reads still in flight are dropped with it (`stopped`). */
   const show = (next: SetupRun) => setRun((before) => (before === null || next.id > before.id ? next : before));
 
-  return { slug, run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, show };
+  return { slug, run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, resumeSubagents, show };
 }

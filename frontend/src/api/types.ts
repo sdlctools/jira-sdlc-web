@@ -952,9 +952,9 @@ export type PlaygroundChat = {
   can_go_on?: boolean;
 };
 
-/** How a subagent stands: `stopped` by its caller or the person; `lost` when it gave no sign of life for too long, as one
+/** How a subagent stands: `limit`, stopped by the plan's usage limit; `stopped` by its caller or the person; `lost` when it gave no sign of life for too long, as one
  * whose session died. */
-export type SubagentState = "working" | "finished" | "failed" | "stopped" | "lost";
+export type SubagentState = "working" | "finished" | "limit" | "failed" | "stopped" | "lost";
 
 /** A subagent (Claude Code's Agent tool), as its files say (`core/subagents.py`); null or "" = unknown. */
 /** Tokens over all of a subagent's requests, by what they cost; cache reads are most of them, and cost least. */
@@ -982,8 +982,10 @@ export type Subagent = {
   tokens: SubagentTokens | null;
   cost_usd: number | null;
   state: SubagentState;
-  /** Why it failed. */
+  /** Why it failed, or the usage limit's own words. */
   error: string;
+  /** It works again after it had stopped or failed. */
+  resumed?: boolean;
   /** What it is doing now: the tool, and on what (its description, or a file's name). */
   doing: { tool: string; what: string } | null;
   /** Its transcript is still there to open. */

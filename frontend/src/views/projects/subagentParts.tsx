@@ -13,7 +13,7 @@ import { compactNumber, fullNumber } from "../../lib/workspace/format";
 import { modelText } from "./playgroundChatState";
 import { useCost } from "./subagentText";
 
-const BADGE: Record<SubagentState, StateBadgeState> = { working: "running", finished: "done", failed: "failed", stopped: "cancelled", lost: "cancelled" };
+const BADGE: Record<SubagentState, StateBadgeState> = { working: "running", finished: "done", limit: "waiting", failed: "failed", stopped: "cancelled", lost: "cancelled" };
 
 /** How long it took, or has so far, without the time it slept until a message woke it. */
 export function AgentTime({ agent, testId }: { agent: Subagent; testId: string }) {
@@ -122,9 +122,10 @@ export function TokensUsed({ tokens, unknown = null, testId }: { tokens: Subagen
 
 export function AgentState({ agent, testId }: { agent: Subagent; testId: string }) {
   const { t } = useTranslation();
+  const help = agent.state === "lost" ? t("playgrounds.agents.lostHelp") : agent.state === "limit" ? t("playgrounds.agents.limitStopped") : undefined;
   return (
-    <Box component="span" title={agent.state === "lost" ? t("playgrounds.agents.lostHelp") : undefined} sx={{ display: "inline-flex" }}>
-      <StateBadge state={BADGE[agent.state]} label={t(`playgrounds.agents.state.${agent.state}`)} size="small" testId={testId} />
+    <Box component="span" title={help} sx={{ display: "inline-flex" }}>
+      <StateBadge state={BADGE[agent.state]} label={t(`playgrounds.agents.state.${agent.state === "working" && agent.resumed === true ? "resumed" : agent.state}`)} size="small" testId={testId} />
     </Box>
   );
 }

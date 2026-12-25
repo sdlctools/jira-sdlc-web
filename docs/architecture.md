@@ -1091,6 +1091,18 @@ conversations' sync hard-links the shown ones' files under `conversations/<slug>
 old transcripts. After Convert they stay with the row, read only, on the issue view beside the chat. The chat's rules
 (`RULES`) tell Claude when to use subagents.
 
+**Subagents that never finished** (backlog 1024, `core/run_subagents.py`, the one place that says how a run's subagents
+stand, for every kind of run): one the plan's usage limit stopped is `limit`, told by Claude Code's own last line in its
+transcript (`apiError` `usage_limit_reached`; its meta file calls it finished all the same), never `failed`; a message to
+its id wakes it, and it is Resumed on its one row until it ends. A run's end and a turn's card name those that stopped or
+failed in it and haven't finished since (`unfinished_subagents`: `GET runs/<id>/`, a chat's turns, `jsw run show`, `jsw
+playground chat`), computed at each read, nothing kept. A resume after the limit lists every one of the session's that the
+limit stopped, by description and agent id, and asks for each to be resumed with SendMessage, or started again when that is
+refused (`run_again.resume_note`); a lost run's resume those cut off with it too. Where only the subagents stopped and the
+run went on, one press sends the session the same request as its next message (`POST projects/<slug>/runs/<id>/subagents/resume/`:
+a chat's next turn, another run's revision). Nothing wakes by itself. Whether another subagent did a stopped one's work under
+another id can't be known: it stays listed, and the session says in its report what it did about each.
+
 **Pictures in the chat** (backlog 917): the composer takes up to five images (PNG, JPEG, GIF, WebP, told by their
 bytes; 10 MB each), pasted, dropped or picked, and sends them in the message's own request (`multipart/form-data`,
 `images` parts), all or nothing. They go into the file store (`StoredFile`, `core/files.py`), the message their

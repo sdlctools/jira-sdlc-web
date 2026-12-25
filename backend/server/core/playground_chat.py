@@ -49,7 +49,7 @@ turn, can open them again.
 
 | who | what |
 | -- | -- |
-| ``GET playgrounds/<id>/chat/`` ``?chat=<id>`` / ``?chat=latest`` | anyone: the turns (``read``), oldest first, the last ``TURNS_MAX`` of every chat's, or of that chat's alone (``latest``: the one of the newest turn; 404 for an unknown one). Each is its run (``setup_runs.payload``) with its ``chat``, its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) and ``reply`` (the turn's final text, "" until it ends). Of the turns it answers about: ``chat`` (that chat's id, null for every chat's), ``count``, the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one). Of the playground, whichever is asked: ``chats`` (``chats_payload``), ``default_profile`` (what a new chat runs on: ``{profile, model, effort}``), the turn under way (``live``), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``; ``can_go_on``: it is a linked subagent at work alone, and ``anyway`` goes on) |
+| ``GET playgrounds/<id>/chat/`` ``?chat=<id>`` / ``?chat=latest`` | anyone: the turns (``read``), oldest first, the last ``TURNS_MAX`` of every chat's, or of that chat's alone (``latest``: the one of the newest turn; 404 for an unknown one). Each is its run (``setup_runs.payload``) with its ``chat``, its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) ``reply`` (the turn's final text, "" until it ends) and ``unfinished_subagents`` (those that stopped or failed in it and never finished, ``[{id, description, state, parent}]``: ``core.run_subagents``). Of the turns it answers about: ``chat`` (that chat's id, null for every chat's), ``count``, the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one). Of the playground, whichever is asked: ``chats`` (``chats_payload``), ``default_profile`` (what a new chat runs on: ``{profile, model, effort}``), the turn under way (``live``), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``; ``can_go_on``: it is a linked subagent at work alone, and ``anyway`` goes on) |
 | ``POST playgrounds/<id>/chat/`` ``{message, chat?, fresh?, profile?, subagents?, anyway?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), in ``chat``, or in a new one with ``fresh: true`` (never both), or in the last one; on the worker profile ``profile`` (its id) when given, its subagents on ``subagents`` (a profile's id, or ``"same"``: as the chat again) when given; beside a linked subagent at work with ``anyway: true`` (``core.playground_agents``): 201 with its run and its ``chat``, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``chat``, ``fresh`` and ``anyway`` (``true`` / ``false``), ``profile``, ``subagents`` and an ``images`` part per picture |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone, as the chat: one picture of this chat's, with the type its bytes were read as; 404 for any other file, or one whose bytes aren't here |
 
@@ -70,7 +70,7 @@ from datetime import timezone as dt_timezone
 from django.urls import reverse
 from django.utils import timezone
 
-from . import files, instance_guard, profiles
+from . import files, instance_guard, profiles, run_subagents
 from .models import Instance, Run, RunAsk, StoredFile
 
 MESSAGE_MAX = 16000  # setup_runs.NOTE_MAX: a turn's message is its run's note
@@ -399,13 +399,15 @@ def prompt(run: Run) -> str:
     return first + "\n".join([intro, *(f"- {files.path_of(f)} (sent as {f.name})" for f in pictures)]) + "\n"
 
 
-def turn_payload(run: Run, chat: int | None = None) -> dict:
+def turn_payload(run: Run, chat: int | None = None, unfinished: list[dict] | None = None) -> dict:
     """A turn: its run as every run reads (``setup_runs.payload``), with the chat it is in (``chat``, when the caller
-    knows it), the message it was sent, the pictures sent with it and its reply."""
+    knows it), the message it was sent, the pictures sent with it, its reply, and the subagents that stopped or failed in
+    it and never finished (``unfinished``, when the caller read them for the whole chat)."""
     from .setup_runs import payload
 
     sent = [files.payload(f, reverse("playground-chat-file", args=[run.instance_id, f.pk])) for f in run.files.all()]
-    return {**payload(run), "chat": chat or chat_of(run), "message": run.note, "files": sent, "reply": run.report}
+    return {**payload(run), "chat": chat or chat_of(run), "message": run.note, "files": sent, "reply": run.report,
+            "unfinished_subagents": run_subagents.of_run(run) if unfinished is None else unfinished}
 
 
 def picture(instance_id: int, file_id: int) -> StoredFile | None:
@@ -514,6 +516,9 @@ def read(instance: Instance, chat: int | str | None = None) -> dict:
              .select_related("profile", "subagents_profile", "project", "revises").prefetch_related("files"))
     last = (resumed[chat] if chat is not None else
             max((r for r in resumed.values() if r), key=lambda r: (r.created, r.pk), default=None))
+    named: dict[int, list[dict]] = {}  # each session read once, however many turns it had
+    for session in dict.fromkeys(r.session_id for r in about if r.session_id):
+        named.update(run_subagents.unfinished([r for r in about if r.session_id == session]))
     profile, model, effort, _ = profiles.resolve(instance.project, "playground")
     return {
         "playground": {
@@ -525,7 +530,7 @@ def read(instance: Instance, chat: int | str | None = None) -> dict:
         "chat": chat,
         "session_id": last.session_id if last is not None else None,  # the session the next message resumes
         "resume": resume_of(last),  # and what it holds (backlog 688)
-        "turns": [turn_payload(r, ids[r.pk]) for r in shown],
+        "turns": [turn_payload(r, ids[r.pk], named.get(r.pk, [])) for r in shown],
         "count": len(about),
         "chats": listed,
         "default_profile": {"profile": profiles.payload(profile), "model": model, "effort": effort},

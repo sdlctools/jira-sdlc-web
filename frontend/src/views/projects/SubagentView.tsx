@@ -49,7 +49,7 @@ export default function SubagentView({ instanceId, open, onBack, action, levels,
   const asked = entries.findIndex((entry) => entry.kind === "user");
   const prompt = asked >= 0 && asked < 3 ? entries[asked] : null;
   const rest = useMemo(() => (prompt === null ? entries : entries.slice(asked + 1)), [entries, prompt, asked]);
-  const now = agent === null ? null : agentNow(agent);
+  const now = agent === null ? null : agentNow(agent, t);
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5, minWidth: 0 }} data-testid={testId}>
       <Box>
@@ -75,7 +75,9 @@ export default function SubagentView({ instanceId, open, onBack, action, levels,
             <AgentContext agent={agent} levels={levels} testId={`${testId}-context`} />
             <TokensUsed tokens={agent.tokens} testId={`${testId}-tokens`} />
           </Box>
-          {now !== null && (now.bad
+          {now !== null && (agent.state === "limit"
+            ? <InlineAlert severity="warning" title={now.text} testId={`${testId}-limit`}><span dir="auto">{agent.error}</span></InlineAlert>
+            : now.bad
             ? <InlineAlert severity="error" testId={`${testId}-failed`}><span dir="auto">{now.text}</span></InlineAlert>
             : <Typography variant="body2" dir="auto" sx={{ color: "text.secondary", overflowWrap: "anywhere" }} data-testid={`${testId}-now`}>{now.text}</Typography>)}
           {prompt !== null && prompt.kind === "user" && (

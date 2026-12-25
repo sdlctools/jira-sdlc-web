@@ -17,10 +17,12 @@ it holds nothing of a subagent's own subagents, and no effort. The transcripts a
 | ``totals`` | each model's tokens, once per message id (one id spans several lines, the last the fullest) |
 | ``context`` | how full its conversation is, now or at its end: its last request's whole prompt (``run_costs.context``), never a sum. Its window is its last model's row on Settings → Prices, as a run's (``run_costs.window_of``) before Claude Code reports one: a transcript never does |
 | ``model``, ``effort`` | its last request's: what it really ran on, whatever was asked for |
-| ``end`` | what its last message says: ``finished`` (its reply, or its ``SubagentHandback``), ``failed`` (an API error Claude Code gave up on), ``stopped`` (its caller, or the person, stopped it); "" while in the middle of something |
+| ``end`` | what its last message says: ``finished`` (its reply, or its ``SubagentHandback``), ``limit`` (the plan's usage limit stopped it: Claude Code's own line, ``apiError`` ``usage_limit_reached``, "You've hit your 5-hour limit …"), ``failed`` (any other API error Claude Code gave up on, a 429 for too many requests at once too), ``stopped`` (its caller, or the person, stopped it); "" while in the middle of something |
+| ``resumed`` | a message woke it after it had stopped (``limit``, ``failed`` or ``stopped``), and it hasn't finished since |
 
 **Its state** (``state_of``): ``finished`` is written in the meta file when it ends, and taken out again when a message
-wakes it. One that was stopped, or whose session died, never gets it. So one with no end is ``working`` only while there
+wakes it. The limit's stop gets it too, so what the last message says comes first. One that was stopped, or whose session
+died, never gets it. So one with no end is ``working`` only while there
 is a sign of it: its session lives (Claude Code's ``~/.claude/sessions/<pid>.json``) and its file isn't silent for
 ``SILENT_MAX``; else it is ``lost``. Nothing waits on a lost one, so a session that died blocks nothing for good.
 
@@ -44,6 +46,7 @@ from django.utils import timezone
 
 from . import run_costs
 from .conversation_sync import PROVIDER, claude_projects_dir, encode, keep_copy
+from .run_activity import LIMIT_TEXT
 from .transcript import claude_entries
 
 log = logging.getLogger(__name__)
@@ -54,7 +57,9 @@ AGENT_TOOLS = ("Agent", "Task")  # the tool's name, and the one it had before
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 HANDBACK = "SubagentHandback"  # the call a subagent gives its report with
 INTERRUPTED = "[Request interrupted by user"
-STATES = ("working", "finished", "failed", "stopped", "lost")
+STATES = ("working", "finished", "limit", "failed", "stopped", "lost")
+HALTED = ("limit", "failed", "stopped")  # the ends that aren't its work done: a message may still wake it
+LIMIT_ERROR = "usage_limit_reached"  # Claude Code's ``apiError`` for the plan's limit
 KEPT = "subagents"  # their folder among a project's conversations' copies
 WHAT_MAX = 120
 TEXT_MAX = 300
@@ -211,6 +216,7 @@ class Read:
     what: str = ""
     end: str = ""
     error: str = ""
+    resumed: bool = False
     edited: frozenset = frozenset()  # the files its edit tools were given
 
 
@@ -233,7 +239,8 @@ def _end_of(record: dict) -> tuple[str, str]:
     blocks, text = _blocks(record), text_of(record).strip()
     if record.get("type") == "assistant":
         if record.get("isApiErrorMessage"):
-            return "failed", one_line(text)
+            limit = record.get("apiError") == LIMIT_ERROR or LIMIT_TEXT.match(text)
+            return "limit" if limit else "failed", one_line(text)
         message = record["message"]
         calls = any(b.get("type") == "tool_use" for b in blocks)
         return ("finished", "") if text and not calls and message.get("stop_reason") in ("end_turn", "stop_sequence") else ("", "")
@@ -249,6 +256,7 @@ def _read(path: str, tool_use_id: str, _size: int, _mtime: int) -> Read:
     started = last = None
     idle, own_at, at = 0.0, 0, 0
     model = effort = tool = what = end = error = ""
+    resumed = False
     handed = ""  # the call that gives its report: its result is the end
     with open(path, "rb") as f:
         for raw in f:
@@ -266,7 +274,7 @@ def _read(path: str, tool_use_id: str, _size: int, _mtime: int) -> Read:
             if tool_use_id and tool_use_id in results:  # a fork: all before this was its caller's
                 messages, edited, started, idle, own_at = {}, set(), None, 0.0, at - len(raw)
                 model = effort = tool = what = end = error = handed = ""
-                last = None
+                last, resumed = None, False
             if when is not None:
                 if started is None:
                     started = when
@@ -291,6 +299,8 @@ def _read(path: str, tool_use_id: str, _size: int, _mtime: int) -> Read:
                     tool, what = str(block.get("name") or ""), _what(given)
                     if tool in EDIT_TOOLS and isinstance(path_ := given.get("file_path") or given.get("notebook_path"), str):
                         edited.add(path_)
+            if end:  # something after an end: it was woken
+                resumed = end in HALTED
             end, error = ("finished", "") if handed and handed in results else _end_of(record)
     totals: dict[str, dict] = {}
     context = None
@@ -301,7 +311,8 @@ def _read(path: str, tool_use_id: str, _size: int, _mtime: int) -> Read:
             for k in run_costs.FIELDS:
                 into[k] += one["usage"][k]
     return Read(at=own_at, started=started, last=last, idle_s=idle, model=model, effort=effort, totals=totals,
-                context=context, tool=tool, what=what, end=end, error=error, edited=frozenset(edited))
+                context=context, tool=tool, what=what, end=end, error=error, resumed=resumed,
+                edited=frozenset(edited))
 
 
 @lru_cache(maxsize=4096)
@@ -445,7 +456,7 @@ def state_of(agent: Subagent, alive: bool | None, *, now: datetime | None = None
     """One of ``STATES`` (the module's rule). ``alive``: whether its session is running (None: that can't be told);
     ``grace``: how long after its last line one whose session isn't is still taken for working."""
     read = agent.read
-    if read.end in ("failed", "stopped"):
+    if read.end in HALTED:
         return read.end
     if agent.meta.get("finished") is True:
         return "finished"
@@ -476,7 +487,7 @@ def tokens_of(totals: dict) -> dict | None:
 def payload(agent: Subagent, state: str, prices: dict | None = None, windows: dict | None = None, *,
             description: str = "") -> dict:
     """A subagent as its row shows it; what isn't known is null or "". ``ended`` is null while it works, and ``doing``
-    (``{tool, what}``) null once it doesn't. ``context`` of ``window`` is how full it is, ``tokens`` all it used
+    (``{tool, what}``) null once it doesn't; ``resumed``: it works again after it had stopped. ``context`` of ``window`` is how full it is, ``tokens`` all it used
     (``tokens_of``)."""
     read = agent.read
     working = state == "working"
@@ -487,6 +498,7 @@ def payload(agent: Subagent, state: str, prices: dict | None = None, windows: di
         "ended": None if working else read.last, "idle_s": round(read.idle_s),
         "context": read.context, "window": run_costs.model_window(read.model, windows), "tokens": tokens_of(read.totals),
         "cost_usd": cost_of(agent, prices), "state": state, "error": read.error,
+        "resumed": working and read.resumed,
         "doing": {"tool": read.tool, "what": read.what} if working and read.tool else None,
         "transcript": agent.path is not None,
     }

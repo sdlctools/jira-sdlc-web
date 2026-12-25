@@ -132,12 +132,42 @@ def test_a_fork_starts_after_its_callers_conversation():
     (lambda s: s.says(call=("c", "Bash", {"command": "make"})), False, True, "working"),
     (lambda s: s.says(call=("c", "Bash", {"command": "make"})), False, None, "working"),
     (lambda s: s.says(call=("c", "Bash", {"command": "make"})), False, False, "lost"),
-    (lambda s: s.says("API Error: You've hit your 5-hour limit", isApiErrorMessage=True), True, True, "failed"),
+    # Claude Code calls one the limit stopped finished in its meta file: what its transcript says comes first.
+    (lambda s: s.limit(), True, True, "limit"),
+    (lambda s: s.says(cf.LIMIT, isApiErrorMessage=True), True, False, "limit"),  # a version that names no apiError
+    (lambda s: s.says("API Error: Request rejected (429) · too many requests", isApiErrorMessage=True, apiErrorStatus=429), True, True, "failed"),
+    (lambda s: s.says("API Error: 529 Overloaded", isApiErrorMessage=True), True, True, "failed"),
+    (lambda s: s.says(cf.LIMIT), True, True, "finished"),  # its own words, not the CLI's
+    (lambda s: s.limit().woken().says(call=("c", "Bash", {})), False, True, "working"),
+    (lambda s: s.limit().woken().says("Done."), True, True, "finished"),
+    (lambda s: s.limit().woken().says(call=("c", "Bash", {})).result("c").limit(), True, True, "limit"),
+    (lambda s: s.limit().woken().says(call=("c", "Bash", {})), False, False, "lost"),
     (lambda s: s.says(call=("c", "Bash", {})).result("c", "stopped").user("[Request interrupted by user for tool use]"), False, True, "stopped"),
 ])
 def test_its_state(finish, finished, alive, state):
     cf.subagent(CWD, S, "a1", finish(_script(10).user("Go.")), meta={}, finished=finished)
     assert state_of(_agent(), alive) == state
+
+
+@pytest.mark.parametrize("steps,resumed", [
+    (lambda s: s.limit().woken().says(call=("c", "Bash", {})), True),
+    (lambda s: s.limit().woken(), True),
+    (lambda s: s.says(call=("c", "Bash", {})).result("c").user("[Request interrupted by user]").woken().says(call=("d", "Bash", {})), True),
+    (lambda s: s.says(call=("c", "Bash", {})), False),
+    (lambda s: s.says("Done.").woken("One more thing.").says(call=("c", "Bash", {})), False),  # it hadn't stopped
+    (lambda s: s.limit().woken().says("Done.").woken("One more thing.").says(call=("c", "Bash", {})), False),
+])
+def test_one_that_works_again_after_it_stopped_is_resumed(steps, resumed):
+    cf.subagent(CWD, S, "a1", steps(_script(10).user("Go.")), meta={}, finished=False)
+    row = subagents.payload(_agent(), state_of(_agent(), True), {}, {})
+    assert (row["state"], row["resumed"]) == ("working", resumed)
+
+
+def test_one_that_was_resumed_keeps_one_row_its_time_and_cost_together():
+    s = _script(60).user("Go.").says(call=("c", "Bash", {}), output=2).result("c").limit().woken(after=1800).says("Done.", output=3)
+    cf.subagent(CWD, S, "a1", s, meta={})
+    row = subagents.payload(_agent(), state_of(_agent(), False), {cf.MODEL: cf.PRICES}, {})
+    assert (row["state"], row["cost_usd"], row["idle_s"], row["error"], row["resumed"]) == ("finished", 5.0, 1800, "", False)
 
 
 def test_a_silent_one_is_lost_even_when_its_session_seems_to_live():
