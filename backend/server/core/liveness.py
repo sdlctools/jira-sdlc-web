@@ -34,7 +34,8 @@ sensor). After the lost rows, the sweep expires the project's asks past their ti
 stepping; ``asks.expire_due_in``), drops an instances refresh asked for and never run (``refresh_lost``: the queued
 rows' rule, with ``instances.refresh_lost``), and moves on the resolutions (``core.resolutions.advance``), the
 planning backlog requests (``core.backlog.advance``) and the jobs. The ``liveness`` job also ends away grants past
-their end first (``core.agents.expire_away``). None of these runs on a page's GET.
+their end first (``core.agents.expire_away``) and records the sign-in requests nobody answered in time
+(``core.login_requests.end_due``). None of these runs on a page's GET.
 
 **Who calls it.** The queue functions (``queue_run``, ``queue_op``, ``queue_check``,
 ``queue_action``, ``queue_landing``) expire their own scope before deciding what is busy, and the ``liveness`` job

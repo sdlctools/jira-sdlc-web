@@ -1258,13 +1258,14 @@ def agent_landings(session, *, live: bool = False, after: int | None = None) -> 
     elif since is not None:
         rows = rows.filter(since)
     lead = session.role == "lead"
-    asked = Q(agent_session__role="lead") if lead else Q(agent_session=session)
+    asked = _mine(session)  # its conversation's earlier sessions' too (core.login_requests)
     watched = set(Run.objects.filter(_mine(session)).exclude(issue_key="").values_list("project_id", "issue_key"))
     rows = rows.filter(asked | Q(issue_key__in={key for _, key in watched}))
     found = []
     for row in rows.order_by("-pk"):
-        mine = row.agent_session is not None and (row.agent_session.role == "lead" if lead
-                                                  else row.agent_session_id == session.pk)
+        by = row.agent_session
+        mine = by is not None and (by.role == "lead" if lead else by.pk == session.pk or (
+            by.role == session.role and by.conversation_id == session.conversation_id != ""))
         if not mine and (row.project_id, row.issue_key) not in watched:  # the same key in another project
             continue
         found.append({"id": row.pk, "issue_key": row.issue_key, "project": row.project.slug, "status": row.status,

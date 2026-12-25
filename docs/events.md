@@ -303,7 +303,7 @@ None carries a start code or a token. `conversation` is a Claude Code conversati
 | `agent.session_created` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its user), `by`. A lead conversation made in the Lead view is `role` `lead`, with `instructions` (the standing instructions' version its start line carries, or null) JSW-56; JSW-59: `brief_of` (the predecessor whose brief it carries, or null), `brief` (that brief's version, or null) and `without_brief` (true: the user chose to start it without one, the predecessor had none) |
 | `agent.session_started` | AgentSession | `label`, `role`, `lane`, `scopes`, `for` (its start code was exchanged for its token), `conversation` (the conversation it is bound to from then on, `""` for none) |
 | `agent.session_renewed` | AgentSession | a station session's token was traded for a new one by its hub: `label`, `role`, `lane`, `scopes`, `for`, `expires_at` (the new one's) |
-| `agent.session_revoked` | AgentSession | `label`, `role`, `lane`, `scopes`, `for`, `by` |
+| `agent.session_revoked` | AgentSession | `label`, `role`, `lane`, `scopes`, `for`, `by` (the user; or the session its conversation signed in again as, which took its place) |
 | `agent.lead_handed_over` | AgentSession | the lead that ended, because a new lead conversation was bound: `label`, `role`, `lane`, `scopes`, `for`, `conversation` (its own), `to` (the new lead's label), `to_session` (its id), `to_conversation`, `by` (the new lead's name) |
 | `agent.lead_seat_taken` | LeadSeat | who shares the seat with the user now: `holder` (the live lead's label, or `user`: none, after a revoke), `session` (its id, or null), `by`; `conversation` with a lead |
 | `agent.away_on` | AgentSession | the live lead's away mode was switched on: `label`, `role`, `lane`, `scopes`, `for`, `boxes` (the boxes ticked: `merge`, `done`, `wipe`, `approve`, `answer`, `permission`), `until` (its end, or null), `by` |
@@ -313,6 +313,20 @@ None carries a start code or a token. `conversation` is a Claude Code conversati
 | `agent.lead_instructions_changed` | LeadInstructions | JSW-56: the user saved the lead's standing instructions (Settings → Lead): `version` (the new one), `previous` (or null), `chars`, `by`. The text isn't in the event |
 | `agent.handover_written` | AgentSession | JSW-56: a lead's handover brief was stored: `label`, `version`, `how` (`lead`: the live lead wrote it, `/jira-sdlc:handover`; `late`: a handover run made it from its conversation), `by` (the lead's name, or `run <id>, asked by <user>`), `chars`, `run` (a late one's run id, else null). The brief isn't in the event |
 | `agent.away_used` | AgentSession | the lead was let through by a box: `label`, `role`, `lane`, `scopes`, `for`, `box`, `key` (the issue, `""` for none), `call` (the request: method and path), `by`. What it asked for may still be refused by its own conditions (a merge by the project's policy) |
+
+### Signing in by a link (backlog item 49)
+
+A session's request to sign in, which the user allows or denies on its page (`core/login_requests.py`). None carries the
+request's secret, its check code or a token. Every payload has what was asked: `label` (`""`: none), `scopes`, `lane`,
+`hours`, `conversation` (`""` for none) and `address` (where the call came from).
+
+| type | subject | payload |
+| -- | -- | -- |
+| `agent.login_requested` | LoginRequest | the keys above |
+| `agent.login_allowed` | LoginRequest | and `allowed_scopes`, `allowed_hours` (as asked, or less), `by` |
+| `agent.login_denied` | LoginRequest | and `by` |
+| `agent.login_ended` | LoginRequest | and `reason`: `time` (nobody answered), `not collected` (allowed, but the session never came for its token), `replaced` (the session asked again). One whose time passed is recorded within a minute; it could no longer be allowed from that moment |
+| `agent.login_collected` | LoginRequest | its token was handed over, once: and `session` (the agent session's id), `as` (its label). `agent.session_created` and `agent.session_started` come with it |
 
 ### Stations (JSW-45, on the hub)
 

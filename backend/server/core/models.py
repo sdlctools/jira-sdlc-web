@@ -1747,7 +1747,8 @@ class AgentSession(models.Model):
         max_length=80, blank=True, db_index=True,
         help_text="the Claude Code conversation it is bound to (its session id); blank = none")
     ended_how = models.CharField(max_length=10, blank=True,
-                                 help_text="how it ended: revoked, or handover (a lead's, to the next lead); blank = not ended")
+                                 help_text="how it ended: revoked, handover (a lead's, to the next lead) or replaced (its "
+                                           "conversation signed in again, core.login_requests); blank = not ended")
     previous = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True, related_name="successors",
                                  help_text="a lead conversation: the lead it took over from")
     away_on = models.BooleanField(default=False, help_text="a lead conversation: away mode's switch")
@@ -1778,6 +1779,40 @@ class AgentSession(models.Model):
 
     def __str__(self):
         return f"{self.label} ({self.role}) for {self.user}"
+
+
+class LoginRequest(models.Model):
+    """A session's request to sign in, which the user allows or denies in the app (backlog item 49,
+    ``core.login_requests``). ``public_id`` is in the link and opens nothing by itself; ``secret_hash`` is the sha256 of
+    the secret ``jsw`` holds, which alone collects the token, once. The ``AgentSession`` is made when it is collected."""
+
+    STATUSES = [(s, s) for s in ("pending", "allowed", "denied", "ended", "collected")]
+
+    public_id = models.CharField(max_length=32, unique=True, help_text="names it in its link; not a secret")
+    secret_hash = models.CharField(max_length=64, unique=True, help_text="sha256 of the secret jsw collects its token with")
+    check_code = models.CharField(max_length=7, help_text="shown by the session and on the page, for the user to compare")
+    label = models.CharField(max_length=20, blank=True, help_text="the label asked for; blank = the next free manager-N")
+    scopes = models.JSONField(default=list, help_text="the scopes asked for")
+    lane = models.JSONField(default=list, blank=True, help_text="issue keys asked for; [] = any issue")
+    hours = models.PositiveIntegerField(help_text="how long it asked for")
+    conversation_id = models.CharField(max_length=80, blank=True, help_text="the conversation it says it comes from")
+    address = models.CharField(max_length=45, help_text="the client address it was asked from")
+    created = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    status = models.CharField(max_length=10, choices=STATUSES, default="pending", db_index=True)
+    ended_why = models.CharField(max_length=20, blank=True, help_text="time, not collected, or replaced (asked again)")
+    answered_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    answered_at = models.DateTimeField(null=True, blank=True)
+    allowed_scopes = models.JSONField(default=list, blank=True)
+    allowed_hours = models.PositiveIntegerField(null=True, blank=True)
+    session = models.ForeignKey(AgentSession, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                                help_text="the session its token opened, once collected")
+
+    class Meta:
+        ordering = ["-created", "-pk"]
+
+    def __str__(self):
+        return f"{self.label or 'a session'} asks to sign in ({self.status})"
 
 
 class LeadInstructions(models.Model):

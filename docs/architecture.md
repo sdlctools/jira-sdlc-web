@@ -58,7 +58,7 @@ pipelines.
 7. **One actor model** (JSW-41). A write's caller is a staff session or an
    agent session's bearer token (`core/agents.py`: a start code from Settings →
    Agents, single use and ten minutes, traded at `POST agent/exchange/`; only
-   sha256s kept). Every write asks `core.actors.actor_allows(request, scope, issue)`: staff may do everything, and is never refused; an agent only its scopes
+   sha256s kept; or a link the user allows, below). Every write asks `core.actors.actor_allows(request, scope, issue)`: staff may do everything, and is never refused; an agent only its scopes
    (`read`, `run`, `answer` on an issue run's question cards, `sync`,
    `command`, `plan` for the lead conversation, which an assigner's
    question cards need too, `merge`), a manager only on its lane's issues
@@ -70,6 +70,17 @@ pipelines.
    (JSW-45), is what a hub reads this station with: `read` only (JSW-100), no
    lane, never the lead, and `actors.refusal` refuses it every other scope
    whatever its row holds.
+   **Signing in by a link** (`core/login_requests.py`, backlog 49): a session asks
+   (`jsw login --request`, `POST agent/requests/`, from loopback only), the user
+   opens `/allow/<id>`, compares its check code with the session's, and allows it with
+   the rights asked for or fewer, or denies it; `jsw login --wait` then collects the
+   token. The link names the request and opens nothing: the token goes once, to the
+   secret `jsw` got when it asked (its sha256 kept) and to the conversation that asked.
+   Only a staff session's own POST answers a request (never a GET, never an agent),
+   and it can't give the lead's role, `plan`, `merge` or a station. A `LoginRequest`
+   ends unanswered after ten minutes; five wait at most. Asking again in the same
+   conversation ends its session before (`ended_how` `replaced`), whose runs stay its
+   own. In a session's last half hour every answer carries `X-Jsw-Ends-In`.
    **The lead is one conversation** (JSW-55): made in Settings → Lead, started
    with `claude "/jira-sdlc:lead <code>"`, and bound to that Claude Code
    conversation's id (`jsw` sends it on every call as `X-Jsw-Conversation`; its

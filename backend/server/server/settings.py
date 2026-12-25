@@ -128,7 +128,9 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
     "PAGE_SIZE": 50,
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
-    "DEFAULT_THROTTLE_RATES": {"login": "10/min"},
+    # A session's sign-in requests and its waits on them have rates of their own (core.login_requests): from this
+    # computer every caller is one address, and asking must not use up the user's own sign-in tries.
+    "DEFAULT_THROTTLE_RATES": {"login": "10/min", "login_request": "10/min", "login_request_wait": "120/min"},
     # No proxy in front of the app (JSW-45): a throttle keys on REMOTE_ADDR, never on X-Forwarded-For, which a
     # caller writes itself (rotating it would make every login and start-code exchange a new client).
     "NUM_PROXIES": 0,

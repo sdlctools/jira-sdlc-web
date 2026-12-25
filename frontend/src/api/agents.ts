@@ -14,8 +14,9 @@ export type AgentRole = "lead" | "manager" | "station";
 export type CreatableRole = Exclude<AgentRole, "lead">;
 /** What a station session may hold (JSW-45, `core.agents.STATION_SCOPES`): a hub's read of this station, `read` only (JSW-100). */
 export const STATION_SCOPES: readonly AgentScope[] = ["read"];
-/** `waiting`: its code isn't exchanged yet; `code_expired`: nor will it be; `handed_over`: a lead, to the next one. */
-export type AgentState = "live" | "waiting" | "code_expired" | "expired" | "revoked" | "handed_over";
+/** `waiting`: its code isn't exchanged yet; `code_expired`: nor will it be; `handed_over`: a lead, to the next one;
+ * `replaced`: its conversation signed in again by a link (`api/loginRequests.ts`). */
+export type AgentState = "live" | "waiting" | "code_expired" | "expired" | "revoked" | "handed_over" | "replaced";
 
 /** A lead's away grant as it stands now (`core.agents.away`, JSW-55). */
 export type AwayGrant = {
@@ -52,8 +53,8 @@ export type AgentSession = {
   exchanged_at: string | null;
   revoked_at: string | null;
   revoked_by: string;
-  /** How it ended: `revoked`, or `handover` (a lead's, to the next lead); "" while it hasn't. */
-  ended_how: "" | "revoked" | "handover";
+  /** How it ended: `revoked`, `handover` (a lead's, to the next lead) or `replaced`; "" while it hasn't. */
+  ended_how: "" | "revoked" | "handover" | "replaced";
   /** The Claude Code conversation it is bound to; "" for none. */
   conversation_id: string;
   last_call_at: string | null;

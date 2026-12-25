@@ -19,6 +19,7 @@ import { visuallyHidden } from '../../design-system/components/a11y';
 import ColorModeIconDropdown from '../../theme/ColorModeIconDropdown';
 import LanguageSwitch from '../../theme/LanguageSwitch';
 import InstanceBanner from './InstanceBanner';
+import LoginRequestsNotice from './LoginRequestsNotice';
 import SideBar from './Sidebar';
 import { Footer } from './Footer';
 import { useShellCompact } from './shellCompact';
@@ -419,6 +420,7 @@ const DefaultLayout = () => {
                             </Box>
                         )}
                         <Box sx={{ mb: 2, '&:empty': { display: 'none' } }}><InstanceBanner /></Box>
+                        <Box sx={{ mb: 2, '&:empty': { display: 'none' } }}><LoginRequestsNotice /></Box>
                         <Outlet />
                     </Box>
                 </Box>

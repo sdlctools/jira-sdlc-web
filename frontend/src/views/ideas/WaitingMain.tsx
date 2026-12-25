@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { useTranslation } from "react-i18next";
+import Box from "@mui/material/Box";
 import Link from "@mui/material/Link";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
@@ -12,6 +13,7 @@ import { jobPath } from "../jobs/jobFormat";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { EmptyState, LoadingLine } from "../../design-system/components/states";
 import { useIsStaff } from "../auth/AuthProvider";
+import { allowPath, useLoginRequests } from "../auth/useLoginRequests";
 import IdeaQuestionCard from "../shared/IdeaQuestionCard";
 import { IDEA_STATE, ideaPath } from "../shared/ideaFormat";
 import ScreenHeader from "../shared/ScreenHeader";
@@ -38,7 +40,8 @@ const byIdea = (questions: WaitingQuestion[]): Group[] => {
  * each answerable here (an answer keeps the user's words, who and when). Live: any `idea.*` event reads it again, as it
  * does the sidebar's count. Above them, the jobs whose plan card waits for the user (JSW-62), each linking to it; the
  * page says nothing waits only when none does. And the jobs of version 2 whose card waits: they have no page yet, so each
- * says the command that shows its card.
+ * says the command that shows its card. First of all, the sessions asking to sign in (backlog item 49), each linking to
+ * its own page, where it is allowed or denied.
  */
 export default function WaitingMain() {
   const { t } = useTranslation();
@@ -57,12 +60,28 @@ export default function WaitingMain() {
   useEventRefresh(ofFamilies(["machine_job.", "machine_card."]), () => setCardsVersion((v) => v + 1));
   const questions = loaded.data?.questions ?? kept;
   const plansWaiting = (plans.data?.jobs.length ?? 0) > 0;
+  const asking = useLoginRequests() ?? [];
   const cardsWaiting = (cards.data?.jobs.length ?? 0) > 0;
 
   return (
     <Stack sx={{ gap: 2 }}>
       <ScreenHeader title={t("pages.waiting")} subtitle={t("waiting.intro")} />
       <SignInHint text={t("waiting.signIn")} testId="waiting-sign-in-hint" />
+      {asking.length > 0 && (
+        <Stack component="section" aria-labelledby="waiting-sign-ins" sx={{ gap: 1 }} data-testid="waiting-sign-ins">
+          <Typography variant="h6" component="h2" id="waiting-sign-ins">{t("loginRequest.waiting.heading")}</Typography>
+          {asking.map((r) => (
+            <Stack key={r.id} direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+              <Link component={RouterLink} to={allowPath(r.id)} data-testid={`waiting-sign-in-${r.id}`}>
+                {r.label === "" ? t("loginRequest.waiting.unnamed") : t("loginRequest.waiting.named", { label: r.label })}
+              </Link>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                {t("loginRequest.checkCode")}: <Box component="span" dir="ltr" sx={{ fontFamily: "monospace" }}>{r.check}</Box>
+              </Typography>
+            </Stack>
+          ))}
+        </Stack>
+      )}
       {plansWaiting && (
         <Stack component="section" aria-labelledby="waiting-plans" sx={{ gap: 1 }} data-testid="waiting-plans">
           <Typography variant="h6" component="h2" id="waiting-plans">{t("jobs.waiting.heading")}</Typography>
@@ -96,7 +115,7 @@ export default function WaitingMain() {
       {questions === null
         ? loaded.error === undefined && <LoadingLine testId="waiting-loading">{t("waiting.loading")}</LoadingLine>
         : questions.length === 0
-          ? !plansWaiting && !cardsWaiting && <EmptyState testId="waiting-empty">{t("waiting.empty")}</EmptyState>
+          ? !plansWaiting && !cardsWaiting && asking.length === 0 && <EmptyState testId="waiting-empty">{t("waiting.empty")}</EmptyState>
           : (
             <Stack sx={{ gap: 3 }} data-testid="waiting-list">
               {byIdea(questions).map((group) => (

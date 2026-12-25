@@ -20,6 +20,7 @@ import JobsMain from "./views/jobs/JobsMain";
 import PlaygroundMain from "./views/projects/PlaygroundMain";
 import PlaygroundPanelMain from "./views/projects/PlaygroundPanelMain";
 import IssueReviewMain from "./views/projects/IssueReviewMain";
+import AllowMain from "./views/auth/AllowMain";
 import LoginMain from "./views/auth/LoginMain";
 
 /**
@@ -102,6 +103,8 @@ export const appRoutes: RouteObject[] = [
       { path: "/about", element: <AboutMain />, handle: { title: "pages.about" } },
       // Sign in (`?next=` the page to return to): every write needs a staff session.
       { path: "/login", element: <LoginMain />, handle: { title: "pages.login" } },
+      // A session's request to sign in, allowed or denied by the user (`jsw login --request` prints this link).
+      { path: "/allow/:id", element: <AllowMain />, handle: { title: "pages.allow" } },
       // Settings: one tab per segment. `/settings` and an unknown tab land on the first.
       { path: "/settings", element: <SettingsMain />, handle: { title: "pages.settings" } },
       { path: "/settings/:tab", element: <SettingsMain />, handle: { title: "pages.settings" } },

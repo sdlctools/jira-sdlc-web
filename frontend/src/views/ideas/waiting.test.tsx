@@ -19,10 +19,12 @@ vi.mock("../../api/jobs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/jobs")>()),
   listJobsIn: vi.fn(),
 }));
+vi.mock("../../api/loginRequests", () => ({ listLoginRequests: vi.fn() }));
 vi.mock("../../api/machineJobs", () => ({ listWaitingMachineJobs: vi.fn() }));
 import * as authApi from "../../api/auth";
 import * as jobsApi from "../../api/jobs";
 import * as ideasApi from "../../api/ideas";
+import * as loginRequestsApi from "../../api/loginRequests";
 import * as machineJobsApi from "../../api/machineJobs";
 import { NAV_COUNT_POLL_MS } from "../shared/pollPeriods";
 import { SIDEBAR_STORAGE_KEY } from "../main/sidebarState";
@@ -46,11 +48,23 @@ const PLAN = {
   agent_role: "reviewer" as const, agents: { total: 3, live: 0, done: 0 }, environment: MAIN_ENVIRONMENT,
 };
 
+const CARD_JOB: machineJobsApi.MachineJob = {
+  id: 7, project: "jsw", project_name: "jira-sdlc", machine: "web-research", topic: "Tea", status: "running", at: "planReady", error: "",
+  by: "admin", created: "2026-12-24T10:00:00Z", finished: null, steps_taken: 2,
+  card: { id: 31, at: "planReady", title: "Research these questions?", answers: ["approve", "change"], takes_data: true },
+};
+const REQUEST: loginRequestsApi.LoginRequest = {
+  id: "abc1", state: "pending", check: "KXT-479", label: "deploys", scopes: ["read"], lane: [], hours: 12, created: "2026-12-24T10:00:00Z",
+  expires_at: "2026-12-24T10:10:00Z", ends_in_s: 600, conversation_id: "conv-7", conversation: null, address: "127.0.0.1", replaces: null,
+  allowed_scopes: [], allowed_hours: null, answered_by: "", answered_at: null, session: null,
+};
+
 const setUp = (staff: boolean) => {
   vi.mocked(authApi.getSession).mockResolvedValue({ authenticated: staff, username: staff ? "admin" : "", is_staff: staff, instance: null, station: "pc1", main_url: "" });
   vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: QUESTIONS, count: 3 });
   vi.mocked(jobsApi.listJobsIn).mockResolvedValue({ jobs: [] });
   vi.mocked(machineJobsApi.listWaitingMachineJobs).mockResolvedValue({ jobs: [] });
+  vi.mocked(loginRequestsApi.listLoginRequests).mockResolvedValue({ requests: [] });
 };
 
 beforeEach(() => vi.clearAllMocks());
@@ -79,17 +93,38 @@ describe("Waiting on you", () => {
   it("lists the version 2 jobs whose card waits, with the command that shows it, and counts them", async () => {
     setUp(true);
     vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: [], count: 0 });
-    vi.mocked(machineJobsApi.listWaitingMachineJobs).mockResolvedValue({ jobs: [{
-      id: 7, project: "jsw", project_name: "jira-sdlc", machine: "web-research", topic: "Tea", status: "running", at: "planReady", error: "",
-      by: "admin", created: "2026-12-24T10:00:00Z", finished: null, steps_taken: 2,
-      card: { id: 31, at: "planReady", title: "Research these questions?", answers: ["approve", "change"], takes_data: true },
-    }] });
+    vi.mocked(machineJobsApi.listWaitingMachineJobs).mockResolvedValue({ jobs: [CARD_JOB] });
     const { container } = renderApp("/waiting");
     const card = await screen.findByTestId("waiting-card-7");
     for (const text of ["Tea", "Research these questions?", "jira-sdlc", "jsw machine show 7"]) expect(within(card).getByText(text)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId("layout-nav-count-waiting")).toHaveTextContent("1"));
     expect(screen.queryByTestId("waiting-empty")).not.toBeInTheDocument();
     await expectNoAxeViolations(container);
+  });
+
+  it("shows a job with a card and a session asking to sign in together, and counts both (backlog item 49)", async () => {
+    setUp(true);
+    vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: [], count: 0 });
+    vi.mocked(machineJobsApi.listWaitingMachineJobs).mockResolvedValue({ jobs: [CARD_JOB] });
+    vi.mocked(loginRequestsApi.listLoginRequests).mockResolvedValue({ requests: [REQUEST] });
+    const { container } = renderApp("/waiting");
+    expect(await screen.findByTestId("waiting-card-7")).toBeInTheDocument();
+    const asking = await screen.findByTestId("waiting-sign-ins");
+    expect(within(asking).getByRole("link")).toHaveAttribute("href", "/allow/abc1");
+    expect(within(asking).getByText("KXT-479")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("layout-nav-count-waiting")).toHaveTextContent("2"));
+    expect(screen.queryByTestId("waiting-empty")).not.toBeInTheDocument();
+    await expectNoAxeViolations(container);
+  });
+
+  it("with only a session asking to sign in, doesn't say nothing waits", async () => {
+    setUp(true);
+    vi.mocked(ideasApi.listWaitingQuestions).mockResolvedValue({ questions: [], count: 0 });
+    vi.mocked(loginRequestsApi.listLoginRequests).mockResolvedValue({ requests: [REQUEST] });
+    renderApp("/waiting");
+    await screen.findByTestId("waiting-sign-ins");
+    await waitFor(() => expect(screen.getByTestId("layout-nav-count-waiting")).toHaveTextContent("1"));
+    expect(screen.queryByTestId("waiting-empty")).not.toBeInTheDocument();
   });
 
   it("lists every project's open questions by idea, each idea linking to its panel, and counts them in the sidebar", async () => {

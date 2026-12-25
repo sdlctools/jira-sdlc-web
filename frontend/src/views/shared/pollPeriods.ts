@@ -22,6 +22,11 @@ export const REQUEST_POLL_MS = 5000;
 /** Settings → Lead while an agent waits on staff, or a lead conversation is awaited. */
 export const LEAD_POLL_MS = 5000;
 
+/** A sign-in request's page while it waits (it ends in ten minutes, and its session's token follows the answer), and the
+ * requests waiting, which every page shows a staff user. */
+export const LOGIN_REQUEST_POLL_MS = 3000;
+export const LOGIN_REQUESTS_POLL_MS = 15_000;
+
 /** An issue's or a project's timeline while something of it is going. */
 export const TIMELINE_POLL_MS = 10_000;
 
