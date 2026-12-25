@@ -199,7 +199,7 @@ def _backend_copy(tmp_path, env_local):
     """The settings modules and the stack in a throwaway checkout, its ``backend/.env.local`` given."""
     server = tmp_path / "backend" / "server" / "server"
     server.mkdir(parents=True)
-    for name in ("__init__.py", "settings.py", "settings_local.py"):
+    for name in ("__init__.py", "cookies.py", "settings.py", "settings_local.py"):
         (server / name).write_text((settings.BASE_DIR / "server" / name).read_text())
     (tmp_path / "backend" / ".env.local").write_text(env_local)
     (tmp_path / "stack").write_text((settings.REPO_DIR / "stack").read_text())
