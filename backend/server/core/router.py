@@ -2,8 +2,8 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .agent_views import (AgentExchangeView, AgentMeView, AgentRenewView, AgentRunsView, AgentSessionRevokeView, AgentSessionsView, LeadAwayView,
-                          LeadBriefView, LeadDetailView, LeadHandoverRunView, LeadHandoverView, LeadInstructionsView, LeadView,
-                          RecapView)
+                          LeadBriefView, LeadDetailView, LeadHandoverRunView, LeadHandoverView, LeadInstructionsView, LeadThreadCloseView,
+                          LeadThreadReopenView, LeadThreadsReadView, LeadThreadsView, LeadThreadView, LeadView, RecapView)
 from .ask_views import RunAskView, RunAsksView
 from .auth_views import LoginView, LogoutView, SessionView
 from .backlog_views import IdeaQuestionsView
@@ -104,6 +104,12 @@ urlpatterns = [
     # JSW-56: the standing instructions, the handover brief, a lead's detail and its late handover, the recap.
     path("agent/lead/instructions/", LeadInstructionsView.as_view(), name="agent-lead-instructions"),
     path("agent/lead/handover/", LeadHandoverView.as_view(), name="agent-lead-handover"),
+    # Backlog 992: the lead's open threads (core.lead_threads).
+    path("agent/lead/threads/", LeadThreadsView.as_view(), name="agent-lead-threads"),
+    path("agent/lead/threads/read/", LeadThreadsReadView.as_view(), name="agent-lead-threads-read"),
+    path("agent/lead/threads/<int:thread_id>/", LeadThreadView.as_view(), name="agent-lead-thread"),
+    path("agent/lead/threads/<int:thread_id>/close/", LeadThreadCloseView.as_view(), name="agent-lead-thread-close"),
+    path("agent/lead/threads/<int:thread_id>/reopen/", LeadThreadReopenView.as_view(), name="agent-lead-thread-reopen"),
     path("agent/lead/<int:session_id>/", LeadDetailView.as_view(), name="agent-lead-detail"),
     path("agent/lead/<int:session_id>/brief/", LeadBriefView.as_view(), name="agent-lead-brief"),
     path("agent/lead/<int:session_id>/handover-run/", LeadHandoverRunView.as_view(), name="agent-lead-handover-run"),

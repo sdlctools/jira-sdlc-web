@@ -25,7 +25,8 @@ it opens is kept on the request, so the call is checked (and recorded) once.
 Asking to sign in by a link (``core.login_requests``) is not among them: it is for this computer only, so off loopback it
 is refused here, and with a token or a session by its own views.
 
-**On the way out**, an answer to a session near its end carries ``X-Jsw-Ends-In``, the seconds left.
+**On the way out**, an answer to a session near its end carries ``X-Jsw-Ends-In``, the seconds left; one to the live
+lead, ``X-Jsw-Threads-Changed`` while the user's changes to the open threads aren't confirmed read (``core.lead_threads``).
 """
 
 from __future__ import annotations
@@ -35,13 +36,14 @@ import ipaddress
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
 
-from . import agents
+from . import agents, lead_threads
 
 # The paths reachable off loopback with neither a token nor a session: both throttled, both POST.
 OPEN = {"/api/v1/agent/exchange/", "/api/v1/auth/login/"}
 SESSION_ATTR = "jsw_agent_session"
 CALLER_ATTR = "jsw_calling_session"  # set by core.actors once it opened the session itself (loopback)
 ENDS_IN_HEADER = "X-Jsw-Ends-In"  # seconds: only while ``agents.ends_soon``
+THREADS_HEADER = "X-Jsw-Threads-Changed"  # to the live lead: how many changes of the user's it hasn't confirmed reading
 NEEDED = "off loopback, a bearer token (Authorization: Bearer <token>) or a staff session is required"
 
 
@@ -106,4 +108,6 @@ class FrontDoor:
         session = getattr(request, SESSION_ATTR, None) or getattr(request, CALLER_ATTR, None)
         if session is not None and agents.ends_soon(session):
             response[ENDS_IN_HEADER] = str(agents.ends_in(session))
+        if session is not None and session.role == "lead" and (changed := lead_threads.unread()):
+            response[THREADS_HEADER] = str(changed)
         return response

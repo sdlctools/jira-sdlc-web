@@ -1,4 +1,4 @@
-"""Agent sessions' API (JSW-41, JSW-55, ``core.agents``, ``core.actors``).
+r"""Agent sessions' API (JSW-41, JSW-55, ``core.agents``, ``core.actors``).
 
 | endpoint | who | what |
 | -- | -- | -- |
@@ -17,6 +17,12 @@
 | ``GET agent/lead/instructions/`` | anyone | the standing instructions: ``{version, text, by, at, versions}`` (``jsw lead instructions``) |
 | ``PUT agent/lead/instructions/`` ``{text}`` | staff | a new version of them; 409 when the text is the current one |
 | ``PUT agent/lead/handover/`` ``{text}`` | the live lead | its own handover brief, a new version (``jsw lead handover``); anybody else 403; 400 when a start line can't carry it (``lead_start.ARGUMENT_MAX``, 100,000 bytes with its command, code and header) |
+| ``GET agent/lead/threads/`` ``?status=open\|closed\|all`` | anyone (read) | the lead's open threads (``core.lead_threads``): ``{changed, threads, counts}``; it marks nothing read; ``jsw lead thread list`` |
+| ``POST agent/lead/threads/`` ``{text, waits_on, ref?}`` | staff, the live lead | open one: 201 with the thread |
+| ``PATCH agent/lead/threads/<id>/`` ``{text?, waits_on?, ref?}`` | staff, the live lead | change an open one's words, who it waits on, what it hangs on; 409 when closed, and to the lead (as its close and reopen) over a change of the user's it hasn't read, whose words the reason shows |
+| ``POST agent/lead/threads/<id>/close/`` ``{ending}`` | staff, the live lead | close it, with how it ended (the user may leave that out); 409 when closed already |
+| ``POST agent/lead/threads/<id>/reopen/`` | staff, the live lead | open it again; 409 when open |
+| ``POST agent/lead/threads/read/`` ``{changes: [number, …]}`` | the live lead | it has read these of the list's ``changed``: ``{read, unread}``; 409, and none marked, when one isn't an unread change; until then every answer to it carries ``X-Jsw-Threads-Changed`` |
 | ``GET agent/lead/<id>/handover-run/`` | staff | what a late handover would cost: ``{available, reason, context, model, cost_usd, …}`` |
 | ``POST agent/lead/<id>/handover-run/`` | staff | queue it: a ``handover`` run forking that lead's conversation (201 with the run); 409 when it has a brief, one is under way, or its transcript isn't here |
 | ``GET recap/`` ``?since&until&session&conversation&issue&project&as=markdown`` | anyone (read) | the recap of a window, scripted (``core.recap``): JSON, or ``{markdown}`` |
@@ -33,7 +39,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from . import agents, front_door, lead_start, recap
+from . import agents, front_door, lead_start, lead_threads, recap
 from .actors import AUTH, actor_allows, actor_name, actor_of
 from .landing import agent_landings
 from .setup_runs import agent_pending, agent_runs
@@ -275,6 +281,72 @@ class LeadHandoverView(CsrfErrorMixin, APIView):
         except lead_start.LeadRefused as exc:
             return _lead_refused(exc)
         return Response({"session": actor.session.label, "handover": lead_start.handover_payload(row)})
+
+
+def _thread_write(request, work, status: int = 200) -> Response:
+    """A write on the lead's threads: the user's or the live lead's (``plan``), ``work(by, session)`` answering a thread."""
+    if (refused := actor_allows(request, "plan")) is not None:
+        return refused
+    actor = actor_of(request)
+    try:
+        return Response(lead_threads.payload(work(actor.name, actor.session)), status=status)
+    except lead_threads.ThreadRefused as exc:
+        return Response({"error": str(exc)}, status=exc.status)
+
+
+@extend_schema_view(get=JSON, post=JSON)
+class LeadThreadsView(CsrfErrorMixin, APIView):
+    """The lead's open threads (backlog 992, ``core.lead_threads``): anyone who may read reads them."""
+
+    authentication_classes = AUTH
+
+    def get(self, request):
+        try:
+            return Response(lead_threads.listing(request.query_params.get("status") or "open"))
+        except lead_threads.ThreadRefused as exc:
+            return Response({"error": str(exc)}, status=exc.status)
+
+    def post(self, request):
+        return _thread_write(request, lambda by, session: lead_threads.add(request.data, by=by, session=session), 201)
+
+
+@extend_schema_view(patch=JSON)
+class LeadThreadView(CsrfErrorMixin, APIView):
+    authentication_classes = AUTH
+
+    def patch(self, request, thread_id):
+        return _thread_write(request, lambda by, session: lead_threads.edit(thread_id, request.data, by=by, session=session))
+
+
+@extend_schema_view(post=JSON)
+class LeadThreadCloseView(CsrfErrorMixin, APIView):
+    authentication_classes = AUTH
+
+    def post(self, request, thread_id):
+        return _thread_write(request, lambda by, session: lead_threads.close(thread_id, request.data, by=by, session=session))
+
+
+@extend_schema_view(post=JSON)
+class LeadThreadReopenView(CsrfErrorMixin, APIView):
+    authentication_classes = AUTH
+
+    def post(self, request, thread_id):
+        return _thread_write(request, lambda by, session: lead_threads.reopen(thread_id, by=by, session=session))
+
+
+@extend_schema_view(post=JSON)
+class LeadThreadsReadView(CsrfErrorMixin, APIView):
+    """The live lead has read these changes of the user's: its own look only, so not the user's to say."""
+
+    authentication_classes = AUTH
+
+    def post(self, request):
+        if (refused := actor_allows(request, "plan")) is not None:
+            return refused
+        try:
+            return Response(lead_threads.confirm(request.data, session=actor_of(request).session))
+        except lead_threads.ThreadRefused as exc:
+            return Response({"error": str(exc)}, status=exc.status)
 
 
 @extend_schema_view(get=JSON, post=JSON)

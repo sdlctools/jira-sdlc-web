@@ -313,6 +313,11 @@ None carries a start code or a token. `conversation` is a Claude Code conversati
 | `agent.away_expired` | AgentSession | its `until` passed (recorded within a minute; the boxes were inert from that moment): `label`, `role`, `lane`, `scopes`, `for`, `boxes`, `until` |
 | `agent.lead_instructions_changed` | LeadInstructions | JSW-56: the user saved the lead's standing instructions (Settings → Lead): `version` (the new one), `previous` (or null), `chars`, `by`. The text isn't in the event |
 | `agent.handover_written` | AgentSession | JSW-56: a lead's handover brief was stored: `label`, `version`, `how` (`lead`: the live lead wrote it, `/jira-sdlc:handover`; `late`: a handover run made it from its conversation), `by` (the lead's name, or `run <id>, asked by <user>`), `chars`, `run` (a late one's run id, else null). The brief isn't in the event |
+| `lead_thread.opened` | LeadThread | backlog 992: an open thread of the lead's was written down (`core/lead_threads.py`): `text`, `waits_on` (`user`, `lead`, or what else in words), `ref` (what it hangs on, or `""`), `by`, `by_user` (true: the user, false: the live lead) |
+| `lead_thread.edited` | LeadThread | the same keys, as they are now, and `was` (the changed ones as they were) |
+| `lead_thread.closed` | LeadThread | the same keys, and `ending` (how it ended; `""` when the user left it out) |
+| `lead_thread.reopened` | LeadThread | the same keys, and `ending` (what it had been closed with) |
+| `lead_thread.read` | LeadSeat | the live lead said it has read changes of the user's (`jsw lead thread read N…`): `count` (changes), `by` |
 | `agent.away_used` | AgentSession | the lead was let through by a box: `label`, `role`, `lane`, `scopes`, `for`, `box`, `key` (the issue, `""` for none), `call` (the request: method and path), `by`. What it asked for may still be refused by its own conditions (a merge by the project's policy) |
 
 ### Signing in by a link (backlog item 49)

@@ -234,7 +234,7 @@ EXPECTED = {
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "run-show", "relink",
-                "machine", "login-request"},
+                "machine", "login-request", "lead-threads"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
     "resolve-markers": {"note", "resolved", "not-resolved", "near-miss-no-sha", "near-miss-upper-sha"},
@@ -252,7 +252,7 @@ EXPECTED = {
                       "skipped", "not-written", "in-a-sentence",
                       # /stack:release's (JSW-143)
                       "release-written", "release-not-written", "release-nothing", "release-in-a-sentence"},
-    "lead-start": {"start", "start-first", "handover-late"},
+    "lead-start": {"start", "start-with-threads", "start-first", "handover-late"},
     "stack-verbs": {"urls", "step-failed", "not-done", "status-instance", "status-none", "status-main", "near-miss-old-urls"},
     "stack-main-verbs": {"clone-made", "clone-bootstrap-failed", "discarded", "discarded-already", "would-lose", "updated",
                          "up-to-date", "busy", "busy-unknown", "near-miss-in-a-sentence"},
@@ -1112,6 +1112,43 @@ def test_jsw_api_login_request():
 
 
 @pytest.mark.django_db
+def test_jsw_api_lead_threads():
+    """Backlog 992: each call of ``jsw lead thread``, served with what jsw sends and answered with what it reads; the
+    header that tells the lead the user changed them, still there after the list; and a change confirmed by its number."""
+    from core import lead_threads
+    from core.front_door import THREADS_HEADER
+    from core.tests.test_agents import lead_for
+
+    lines = [line for line in cases("jsw-api")["lead-threads"].stdout.splitlines() if line]
+    assert lines.pop() == f"header {THREADS_HEADER}"
+    api, _ = lead_for()
+    told = lead_threads.add({"text": "Call the printer.", "waits_on": "lead", "ref": "https://example.com/a"}, by="s", session=None)
+    values = {"text": "Pick the blue.", "waits_on": "user", "ref": "", "ending": "The dark one."}
+    called, method, url = [], "", ""
+    for line in lines:
+        word, _, rest = line.partition(" ")
+        if word in ("GET", "POST", "PATCH"):
+            method, url, sent = word, rest.replace("<id>", str(told.pk)).replace("<status>", "all"), {}
+        elif word == "sends":
+            sent = {key.lstrip("."): values[key.lstrip(".")] for key in rest.split()}
+        else:
+            answer = getattr(api, method.lower())(url, **({} if method == "GET" else {"data": sent, "format": "json"}))
+            assert answer.status_code in (200, 201), (url, answer.content)
+            called.append((method, url.rstrip("/").rsplit("/", 1)[-1]))
+            for path in rest.split():
+                doc = answer.json()
+                for key in path.lstrip(".").split("."):
+                    doc = doc[key.removesuffix("[]")]
+                    doc = doc[0] if key.endswith("[]") else doc
+            if method == "GET":
+                assert answer.headers[THREADS_HEADER] == api.get("/api/v1/agent/me/").headers[THREADS_HEADER] == "1"
+                values["changes"] = [change["number"] for change in answer.json()["changed"]]
+    assert called == [("GET", "?status=all"), ("POST", "read"), ("POST", "threads"), ("PATCH", str(told.pk)), ("POST", "close"),
+                      ("POST", "reopen")]
+    assert THREADS_HEADER not in api.get("/api/v1/agent/me/").headers
+
+
+@pytest.mark.django_db
 def test_jsw_api_backlog(tmp_path):
     """JSW-127: the lead's writes on a backlog item (``jsw backlog edit|merge|reject|reopen|done``), each route served
     with what jsw sends, answered with the item's keys the lead reads, in the order the case lists them."""
@@ -1428,6 +1465,9 @@ def test_lead_start_line_and_handover(settings):
     after = "\n".join(start.lines[1:])
     line = lead_start.start_line(code, instructions=None, after=after)
     assert line.endswith(lead_start.sh_quote(start.text.rstrip("\n")))
+    older = found["start-with-threads"]  # a brief that still has the section goes on the line as it is
+    line = lead_start.start_line(code, instructions=None, after="\n".join(older.lines[1:]))
+    assert line.endswith(lead_start.sh_quote(older.text.rstrip("\n")))
     assert found["start-first"].lines == [f"{lead_start.LEAD_SKILL} {code}"]
     assert lead_start.start_line(code, instructions=None).endswith(lead_start.sh_quote(found["start-first"].lines[0]))
     assert found["handover-late"].lines == [f"{lead_start.HANDOVER_SKILL} mode=late"]

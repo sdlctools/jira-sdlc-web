@@ -24,6 +24,7 @@ import { useUnsavedWorkGuard } from "../main/unsavedWork";
 import { LEAD_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
 import { useLoad } from "../shared/useLoad";
+import LeadThreads from "./LeadThreads";
 
 type PastColumn = "lead" | "started" | "ended" | "how" | "chain" | "instructions" | "brief" | "handover" | "conversation";
 type Predecessor = NonNullable<LeadView["predecessor"]>;
@@ -57,6 +58,8 @@ const fromField = (value: string) => (value === "" || Number.isNaN(new Date(valu
  * predecessor has none, the app refuses a code (409), and "New lead conversation" offers three ways on: run
  * `/jira-sdlc:handover` in it (when it is live), make a late one from its conversation (the cost shown), both followed
  * on the agents' events until the brief exists, then the code is made; or start without it, chosen explicitly.
+ *
+ * Backlog 992: the lead's **open threads** come first (`LeadThreads.tsx`): what waits on the user is what they come for.
  */
 export default function LeadTab() {
   const { t, i18n } = useTranslation();
@@ -241,6 +244,8 @@ export default function LeadTab() {
             </Stack>
           </InlineAlert>
         )}
+
+        <LeadThreads />
 
         <SettingsSection title={t("settings.lead.live")} testId="lead-live">
           {view === undefined ? (

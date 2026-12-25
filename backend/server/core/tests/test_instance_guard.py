@@ -495,6 +495,12 @@ ALLOWED = {
     ("put", "LeadInstructionsView.put"): "a new version of the lead's instructions (JSW-56): a row in the instance's own "
                                          "database",
     ("put", "LeadHandoverView.put"): "the lead's handover brief (JSW-56): a row in the instance's own database",
+    # The lead's open threads (JSW-169).
+    ("post", "LeadThreadsView.post"): "opens a thread: a row in the instance's own database",
+    ("patch", "LeadThreadView.patch"): "changes a thread: a row in the instance's own database",
+    ("post", "LeadThreadCloseView.post"): "closes a thread: a row in the instance's own database",
+    ("post", "LeadThreadReopenView.post"): "opens a thread again: a row in the instance's own database",
+    ("post", "LeadThreadsReadView.post"): "the lead read the user's changes: rows in the instance's own database",
     # The hub's stations (JSW-45): on an instance its own registry, the token files in its home's stations/
     # (core.stations.stations_dir), never the main app's; the calls to a station are reads with its own token.
     ("post", "StationsView.post"): "adds a station: a row in the instance's own database, a token file in its home",
