@@ -20,6 +20,7 @@ import { runBadge } from "./runActivityState";
 import RunProfileField, { RunCostLine, RunProfileText } from "./RunProfileField";
 import ProjectReleases from "./ProjectReleases";
 import SurveyDocument from "./SurveyDocument";
+import UnfinishedSubagents from "./UnfinishedSubagents";
 import { isLive, useSetupRun } from "./useSetupRun";
 
 const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
@@ -89,7 +90,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
   const [profile, setProfile] = useState<number | null>(null);
   const [revising, setRevising] = useState(false);
   const [changes, setChanges] = useState("");
-  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, slug } = follow;
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, resumeSubagents, slug } = follow;
   // A decided question or permission is drawn under the tool call that raised it.
   const placed = useMemo(() => new Set(entries.flatMap((e) => (e.kind === "tool" && e.id !== "" ? [e.id] : []))), [entries]);
   const afterTool = (toolId: string) => {
@@ -160,6 +161,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
           <RunActivityLine run={run} testId={`${id}-activity`} />
           <RunScheduled run={run} onResumeNow={staff ? () => void resume(true, run.revises ?? undefined) : undefined} disabled={busy} testId={`${id}-scheduled`} />
           <RunLimitNotice run={run} canResume={!live && run.resumable === true} disabled={!staff || busy} onResume={(now) => void resume(now)} testId={`${id}-limit`} />
+          <UnfinishedSubagents run={run} onAsk={!live && run.revisable ? resumeSubagents : undefined} disabled={!staff || busy} resumes={!live && run.resumable === true} testId={`${id}-unfinished`} />
           {run.revises !== null && (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${id}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
           )}

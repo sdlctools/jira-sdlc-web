@@ -172,6 +172,9 @@ export type InstanceRunKind = "executor" | "reviewer" | "qa";
 export const QA_OUTCOMES = ["qa_passed", "qa_failed", "qa_incomplete", "qa_not_needed"] as const;
 export type QaOutcome = (typeof QA_OUTCOMES)[number];
 
+/** A subagent a run went on without (`core/run_subagents.py`); `parent`: the subagent that started it, "" for the session. */
+export type UnfinishedSubagent = { id: string; description: string; state: "limit" | "failed" | "stopped" | "lost"; parent: string };
+
 export type SetupRun = {
   id: number;
   kind: RunKind;
@@ -259,6 +262,8 @@ export type SetupRun = {
   not_before?: string | null;
   /** It resumes a run stopped on the usage limit. */
   limit_resume?: boolean;
+  /** Once it ended: the subagents that stopped or failed in it and never finished since. Absent in a list of runs. */
+  unfinished_subagents?: UnfinishedSubagent[];
   /** JSW-58: an ended run's numbers for its row; null while it runs (its activity has them) or when unmeasured. */
   summary?: RunSummary | null;
   /** The context warnings' thresholds, percent of the window (Settings → Prices). */
@@ -508,6 +513,10 @@ export const answerAsk = (slug: string, runId: number, askId: number, decision: 
  */
 export const resumeRun = (slug: string, id: number, now = false) =>
   apiRequest<SetupRun>(at(slug, `runs/${id}/resume/`), send("POST", { now }));
+
+/** Ask a run's session to resume its subagents that the usage limit stopped: a chat's next turn, another run's revision. */
+export const askToResumeSubagents = (slug: string, id: number) =>
+  apiRequest<SetupRun>(at(slug, `runs/${id}/subagents/resume/`), send("POST"));
 
 export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/cancel/`), send("POST"));
 

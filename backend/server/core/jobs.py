@@ -113,7 +113,7 @@ from django.utils import timezone
 from . import epics
 from .events import emit
 from .models import Job, Project, Run
-from .run_again import again
+from .run_again import again, resume_note
 from .usage_limit import limit_hold, paused, queued_resume, window_open
 
 log = logging.getLogger(__name__)
@@ -360,10 +360,9 @@ def guard(project: Project) -> None:
 
 def resume_run(job: Job, run: Run, *, by: str, now: bool) -> Run:
     """"Resume now" or "Resume after the reset" on a job's run that stopped on the usage limit (JSW-65): a revision of
-    its session (``RESUME_NOTE``, ``limit_resume``), never a fresh run. Its resume already queued: ``now`` releases it
+    its session (``run_again.resume_note``, ``limit_resume``), never a fresh run. Its resume already queued: ``now`` releases it
     (``window_open``), else it is refused. ``now`` also records the user's word that the window is open."""
-    from .setup_runs import RESUME_NOTE, resumable
-    from datetime import timezone as dt_timezone
+    from .setup_runs import resumable
 
     if run.outcome != "limit_stopped":
         raise JobRefused(f"run {run.pk} didn't stop on the usage limit: Retry the job instead", 409)
@@ -385,13 +384,13 @@ def resume_run(job: Job, run: Run, *, by: str, now: bool) -> Run:
         return held
     if now:
         window_open(by=by, run=run, job=job)
-    at = (run.finished or timezone.now()).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    note = resume_note(run, timezone.now())
     reset = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > timezone.now() else None
     with transaction.atomic():
         job = _lock(job)
         if queued_resume(run) is not None:  # the step mover queued it meanwhile
             raise JobRefused(f"run {run.pk}'s resume is already queued", 409)
-        return queue_job_run(job, run.kind, run.job_node, by=by, note=RESUME_NOTE.format(at=at), revises=run,
+        return queue_job_run(job, run.kind, run.job_node, by=by, note=note, revises=run,
                              not_before=None if now else reset, limit_resume=True, role=run.role, now=now)
 
 
@@ -411,13 +410,7 @@ def resume_job(job: Job, *, by: str) -> Job:
         job = _lock(job)
         for run in stopped:
             if queued_resume(run) is None:
-                from datetime import timezone as dt_timezone
-
-                from .setup_runs import RESUME_NOTE
-
-                at = (run.finished or timezone.now()).astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-
-                queue_job_run(job, run.kind, run.job_node, by=by, note=RESUME_NOTE.format(at=at), revises=run,
+                queue_job_run(job, run.kind, run.job_node, by=by, note=resume_note(run, timezone.now()), revises=run,
                               limit_resume=True, role=run.role, now=True)
         emit("job.resumed", job, {"by": by, "now": True, "state": job.state,
                                   "resumed": [r.pk for r in stopped]})

@@ -9,6 +9,7 @@ from pathlib import Path
 from core.conversation_sync import claude_projects_dir, encode
 
 MODEL = "claude-opus-5-6"
+LIMIT = "You've hit your 5-hour limit · resets 1:10am (UTC)"
 # At these prices (per MTok) a request of ``usage(output=N)`` costs N dollars per million.
 PRICES = {"input": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "output": 1_000_000}
 
@@ -57,6 +58,19 @@ class Script:
         return self.add({"type": "assistant", "effort": "high", **more, "message": {
             "id": message or f"m{id(self)}-{self.n}", "model": model, "role": "assistant", "content": blocks,
             "stop_reason": "tool_use" if call else "end_turn", "usage": used or usage(output)}}, after)
+
+
+    def limit(self, after: float = 1) -> Script:
+        """The plan's usage limit stops it: the line Claude Code 2.1.358 writes, but for its ids."""
+        self.says(LIMIT, model="<synthetic>", after=after, error="rate_limit", isApiErrorMessage=True, apiErrorStatus=429,
+                  apiError="usage_limit_reached", apiErrorType="rate_limit_error",
+                  apiErrorParams={"rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour"}})
+        self.records[-1]["message"]["stop_reason"] = "stop_sequence"
+        return self
+
+    def woken(self, text: str = "Go on where you stopped.", after: float = 60) -> Script:
+        """A message to its id (SendMessage) wakes it."""
+        return self.user(text, after, isMeta=True, origin={"kind": "coordinator"})
 
 
 def folder(cwd: str, session: str) -> Path:

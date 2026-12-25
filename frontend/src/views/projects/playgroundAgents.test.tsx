@@ -67,6 +67,31 @@ beforeEach(() => {
   vi.mocked(workspace.getPlaygroundChat).mockResolvedValue(playgroundChat([chatTurn({})]));
 });
 
+describe("one the usage limit stopped", () => {
+  const LIMIT = "You've hit your 5-hour limit · resets 1:10am (UTC)";
+  const stopped = subagent("c1", { session: "5e1d", description: "Write the crash tests", state: "limit", error: LIMIT });
+
+  it("is told as a run's stop is, never as failed", async () => {
+    agents = playgroundAgents([chatCaller([batch("60", [stopped], { run: 60 })])]);
+    vi.mocked(workspace.getPlaygroundAgent).mockResolvedValue({ agent: stopped, entries: [], offset: 0 });
+    draw({}, "/p?view=subagents");
+    const row = "talk-agents-row-c1";
+    const state = await screen.findByTestId(`${row}-state`);
+    expect(state).toHaveTextContent(/^Usage limit$/);
+    expect(screen.getByTestId(`${row}-now`)).toHaveTextContent(/^Stopped on the usage limit$/);
+    expect(await list()).not.toHaveTextContent("Failed");
+    await userEvent.click(screen.getByTestId(`${row}-open`));
+    expect(await screen.findByTestId(/-limit$/)).toHaveTextContent(`Stopped on the usage limit${LIMIT}`);
+  });
+
+  it("is Resumed once the same id works again, on its one row", async () => {
+    agents = playgroundAgents([chatCaller([batch("60", [subagent("c1", { session: "5e1d", ...WORKING, resumed: true }), subagent("c2", { session: "5e1d", ...WORKING, resumed: false })], { run: 60 })])]);
+    draw({}, "/p?view=subagents");
+    expect(await screen.findByTestId("talk-agents-row-c1-state")).toHaveTextContent(/^Resumed$/);
+    expect(screen.getByTestId("talk-agents-row-c2-state")).toHaveTextContent(/^Working$/);
+  });
+});
+
 describe("the two tabs", () => {
   it("count what they hold, with the playground's cost beside them, and the address keeps the open one", async () => {
     const user = userEvent.setup();

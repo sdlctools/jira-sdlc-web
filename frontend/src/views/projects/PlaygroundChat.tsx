@@ -16,7 +16,7 @@ import StopRoundedIcon from "@mui/icons-material/StopRounded";
 
 import { refusalText } from "../../api/client";
 import { isActivity, type AppEvent } from "../../api/events";
-import { getRunStream, type RunEntry } from "../../api/setup";
+import { askToResumeSubagents, getRunStream, type RunEntry } from "../../api/setup";
 import type { ChatTurn } from "../../api/types";
 import { sayToPlayground } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
@@ -40,6 +40,7 @@ import { RunActivityLine, RunLimitNotice } from "./RunActivity";
 import { runBadge } from "./runActivityState";
 import { isLive, useRun } from "./useSetupRun";
 import TurnWords from "./TurnWords";
+import UnfinishedSubagents from "./UnfinishedSubagents";
 import { useOpenChat, type OpenChat, type OpenChatRead } from "./useOpenChat";
 import type { PageTools } from "./usePageTools";
 import { shortSession, TURN_CLAMP, unsent } from "./playgroundChatState";
@@ -95,7 +96,9 @@ const aboutChat = (slug: string, instanceId: number, runs: ReadonlySet<number>) 
  * pictures included, stays in the composer whichever chat is open.
  *
  * While a lead's linked subagent works in the worktree a message waits, as beside a run; the person may send it anyway.
- * A message that led to subagents says how many, and leads to them (`agents`).
+ * A message that led to subagents says how many, and leads to them (`agents`); a turn that went on without some of them
+ * names those, and one press sends the chat the message that asks to resume the ones the usage limit stopped
+ * (`UnfinishedSubagents`).
  *
  * Pictures (backlog 917) are pasted, dropped on the composer or picked, shown there with a Remove each, and sent with the
  * message in one request, so a refusal leaves both in place; a paste with text in it stays a text paste. In the Chrome
@@ -175,6 +178,8 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
   const nothing = draft.trim() === "" && pictures.length === 0;
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const go = (to: OpenChat) => void show(to);
+  // To this chat, as a message of the person's: when none can go, neither can it.
+  const ask = { disabled: !staff || closed || shown.refusal !== "", why: working === undefined && !waits ? shown.refusal : "", done: () => void load() };
   const send = (anyway = false) => {
     const message = draft.trim();
     if (nothing) return;
@@ -268,10 +273,11 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
                     staff={staff && !closed}
                     when={when}
                     onEnded={() => void load()}
+                    ask={closed ? undefined : ask}
                     agents={agents}
                     testId={id}
                   />
-                ) : <EarlierTurn slug={slug} turn={turn} when={when} agents={agents} testId={id} />}
+                ) : <EarlierTurn slug={slug} turn={turn} when={when} ask={closed ? undefined : ask} agents={agents} testId={id} />}
               </Box>
             );
           })}
@@ -507,9 +513,25 @@ function TurnSubagents({ turn, agents, testId }: { turn: ChatTurn; agents: TurnA
   );
 }
 
+/** Sending the chat the request to resume a turn's subagents: whether it can't be now, and why; `done` once it went. */
+type Asking = { disabled: boolean; why: string; done: () => void };
+
+function TurnUnfinished({ slug, turn, ask, resumes = false, testId }: { slug: string; turn: ChatTurn; ask: Asking | undefined; resumes?: boolean; testId: string }) {
+  return (
+    <UnfinishedSubagents
+      run={turn}
+      onAsk={ask === undefined ? undefined : () => askToResumeSubagents(slug, turn.id).then(ask.done)}
+      disabled={ask?.disabled}
+      why={ask?.why}
+      resumes={resumes}
+      testId={`${testId}-unfinished`}
+    />
+  );
+}
+
 /** An earlier turn: its message and its reply, both clamped, and its whole transcript when asked for (read once, from
  * its stream). */
-function EarlierTurn({ slug, turn, when, agents, testId }: { slug: string; turn: ChatTurn; when: (v: string) => string; agents?: TurnAgents; testId: string }) {
+function EarlierTurn({ slug, turn, when, ask, agents, testId }: { slug: string; turn: ChatTurn; when: (v: string) => string; ask: Asking | undefined; agents?: TurnAgents; testId: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [entries, setEntries] = useState<RunEntry[] | null>(null);
@@ -529,6 +551,7 @@ function EarlierTurn({ slug, turn, when, agents, testId }: { slug: string; turn:
           : entries === null ? <LoadingLine testId={`${testId}-transcript-loading`}>{t("playgrounds.chat.transcriptLoading")}</LoadingLine>
             : <TranscriptView entries={entries} tail={TURN_CLAMP.steps} label={t("setup.runs.transcript")} emptyText={t("setup.runs.noTranscript")} testId={`${testId}-transcript`} />
       ) : <Reply turn={turn} open={false} testId={testId} />}
+      <TurnUnfinished slug={slug} turn={turn} ask={ask} testId={testId} />
       <TurnSubagents turn={turn} agents={agents} testId={testId} />
       <WholeTurnToggle open={open} onToggle={toggle} testId={testId} />
     </TurnCard>
@@ -537,8 +560,8 @@ function EarlierTurn({ slug, turn, when, agents, testId }: { slug: string; turn:
 
 /** The latest turn, open and followed live (`useRun`): its message and reply whole; while it works (or when it ended
  * with no reply) its latest steps as they come, its cards, and Stop. */
-function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, agents, testId }: {
-  slug: string; instanceId: number; turn: ChatTurn; staff: boolean; when: (v: string) => string; onEnded: () => void; agents?: TurnAgents; testId: string;
+function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, ask, agents, testId }: {
+  slug: string; instanceId: number; turn: ChatTurn; staff: boolean; when: (v: string) => string; onEnded: () => void; ask: Asking | undefined; agents?: TurnAgents; testId: string;
 }) {
   const { t } = useTranslation();
   const follow = useRun(slug, turn, { start: (note) => sayToPlayground(instanceId, note, { chat: turn.chat }) });
@@ -601,6 +624,7 @@ function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, agents, test
           <WholeTurnToggle open={whole} onToggle={() => setWhole(!whole)} testId={testId} />
         </>
       ) : transcript}
+      {!live && <TurnUnfinished slug={slug} turn={current} ask={ask} resumes={ask !== undefined && current.resumable === true} testId={testId} />}
       <TurnSubagents turn={current} agents={agents} testId={testId} />
       <ConfirmDialog
         open={stopping}

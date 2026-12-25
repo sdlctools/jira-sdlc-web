@@ -25,6 +25,7 @@ import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
 import { runBadge } from "./runActivityState";
 import RunStopped, { StartOverButton, type GoOnDraft } from "./RunStopped";
 import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
+import UnfinishedSubagents from "./UnfinishedSubagents";
 import { useRun, type RunSource } from "./useSetupRun";
 
 /** The words a skill's panel uses (the screen's translations), and what its start asks for. */
@@ -114,7 +115,7 @@ export default function SkillRunPanel({
 }: Props) {
   const { t, i18n } = useTranslation();
   const follow = useRun(slug, initial, source);
-  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume } = follow;
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, resumeSubagents } = follow;
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [revising, setRevising] = useState(false);
@@ -250,6 +251,13 @@ export default function SkillRunPanel({
             disabled={off}
             onResume={(now) => void resume(now).then(onChanged)}
             testId={`${testId}-limit`}
+          />
+          <UnfinishedSubagents
+            run={run}
+            onAsk={!readOnly && !live && run.revisable ? () => resumeSubagents().then(onChanged) : undefined}
+            disabled={off}
+            resumes={!readOnly && canResume}
+            testId={`${testId}-unfinished`}
           />
           {run.revises !== null && !turn && (
             <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>

@@ -270,7 +270,8 @@ function AgentRow({ agent, under, action, levels, onOpen, listId }: { agent: Sub
   const name = useAgentName();
   const id = rowId(listId, agent);
   const testId = `${listId}-row-${agent.id}`;
-  const now = agentNow(agent);
+  const { t } = useTranslation();
+  const now = agentNow(agent, t);
   return (
     <Box component="li" sx={{ display: "flex", alignItems: "center", minWidth: 0 }}>
       {/* The whole row is the pointer's; the keyboard's is the name, a button of its own: the tokens are another. */}
@@ -280,7 +281,7 @@ function AgentRow({ agent, under, action, levels, onOpen, listId }: { agent: Sub
           position: "relative", flex: "1 1 0", minWidth: 0, px: 2, py: 1.25, cursor: "pointer",
           display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1.5, rowGap: 0.25,
           "&:hover": { bgcolor: "action.hover" },
-          [WIDE]: { display: "grid", alignItems: "start", gridTemplateColumns: action === undefined ? "minmax(0, 1fr) 6.75rem 4rem 3.75rem 6rem" : "minmax(0, 1fr) 10.5rem 4rem 3.75rem", gridTemplateRows: "auto 1fr" },
+          [WIDE]: { display: "grid", alignItems: "start", gridTemplateColumns: action === undefined ? "minmax(0, 1fr) 6.75rem 4rem 3.75rem 7rem" : "minmax(0, 1fr) 10.5rem 4rem 3.75rem", gridTemplateRows: "auto 1fr" },
         }}
         data-testid={testId}
         data-state={agent.state}
