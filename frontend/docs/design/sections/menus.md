@@ -23,6 +23,8 @@ Gallery: `/dev/design/menus` — right-click the box, or click the button.
   end is picked from the theme); entries that are actions or real links, the
   current one marked (`aria-current`).
 - **Props** — `anchorEl: HTMLElement | null`, `onClose`, `entries: { id,
-  label, icon?, onClick?, link?, selected?, disabled? }[]`, `testId`.
+  label, icon?, onClick?, link?, selected?, checked?, disabled? }[]`, `testId`.
+  An entry with `checked` is a check (`menuitemcheckbox`), and choosing it
+  leaves the menu open: several are ticked in one visit.
 - **Variations** — link entries with the current one marked; action entries
-  with icons.
+  with icons; checks.

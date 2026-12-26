@@ -12,6 +12,11 @@ who may is the caller's check (``core.backlog_views``: staff and the lead, JSW-1
 replaces them, ``add_refs`` adds to them, after ``refs`` when both are given (so ``refs: []`` with ``add_refs: [X]``
 leaves exactly ``[X]``); its ``edited`` event records them as they were and as they became.
 
+**Its tags** (backlog 1020; the project's list and its rules: ``core.backlog_tags``): names from that list, never a new
+one. ``add`` takes ``tags``; ``edit`` takes ``tags`` (replaces), ``add_tags`` and ``remove_tags``, recorded on the
+``edited`` event as the refs are. A tag says what an item is about, not what it asks, so an edit of nothing else
+(``only_tags``) goes on an item in any state.
+
 **Done by an issue** (``done_by_issue``, JSW-127): an item the work of an issue settles, with no request (the lead
 filing it after the fact; later Convert to issue and a request's plan, items 431 and 104) → ``planned`` with that key in
 its ``issue_keys``, as a request's run leaves its items. No status of its own: whether the issue is Done is read from
@@ -20,7 +25,8 @@ model at the next sync: until then its ``issues`` row says ``known: false``).
 
 **Requests** (``BacklogRequest``): ``make_request`` takes triaged items (in the order given) into a ``draft`` whose
 text is prefilled from them (``prefill``) → the items are ``in_request``; the request is on the epic its items share,
-if they share one (JSW-76). A draft's title, text and items are edited (``edit_request``; an item it drops is
+if they share one (JSW-76). ``triage=True`` takes new items too, triaged on the way (a batch from a filtered list is one
+step, backlog 1020). A draft's title, text and items are edited (``edit_request``; an item it drops is
 ``triaged`` again) or it is discarded (``discard_request``: its items back to ``triaged``). ``plan`` queues the
 assigner with its text (``setup_runs.queue_assigner``; ``Epic: <KEY>`` first when the request is on an epic, JSW-76)
 → ``planning``; its refusals (an instance's guard, another main-checkout run live for the project, the text's length)
@@ -87,6 +93,7 @@ REASON_MAX = 2000
 # How long a run that ended with its report may wait for after_run to filter its keys before advance does it itself.
 KEYS_GRACE = timedelta(minutes=10)
 EDITABLE = ("new", "triaged")  # an item's fields, and the states merge and reject start from
+TAG_FIELDS = {"tags", "add_tags", "remove_tags"}  # an edit's, in any state (backlog 1020)
 ITEM_FIELDS = ("title", "what", "why", "urgency", "impact", "source", "refs", "run")
 STATUS_ORDER = [s for s, _ in BacklogItem.STATUSES]
 CHOICES = {"urgency": [c for c, _ in BacklogItem.URGENCIES], "impact": [c for c, _ in BacklogItem.IMPACTS],
@@ -210,9 +217,12 @@ COMMAND = {"added_kind": "command"}  # manage.py backlog: its ``by`` is what it 
 
 
 def add(project: Project, data: dict, *, by: str, user=None, idea=None, added: dict | None = None) -> BacklogItem:
-    """A new item: ``title`` (required), ``what``, ``why``, ``urgency``, ``impact``, ``source``, ``refs``, ``run``.
+    """A new item: ``title`` (required), ``what``, ``why``, ``urgency``, ``impact``, ``source``, ``refs``, ``run``,
+    ``tags`` (names from the project's list).
     ``idea``: the idea it is promoted from (``core.ideas.promote``). ``added``: who adds it (``adder``; none: the
     command line, ``COMMAND``)."""
+    from . import backlog_tags  # it reads the backlog's refusal: imported here, not at the top
+
     if not isinstance(data, dict):
         raise BacklogRefused("body must be an object", 400)
     by = _by(by)
@@ -220,15 +230,27 @@ def add(project: Project, data: dict, *, by: str, user=None, idea=None, added: d
         raise BacklogRefused("say the title", 400)
     values = _values(project, data, ITEM_FIELDS)
     with transaction.atomic():
+        tags = backlog_tags.resolve(project, data.get("tags"))
         item = BacklogItem.objects.create(project=project, by=by, user=user if user and user.is_authenticated else None,
                                           idea=idea, **(added or COMMAND), **values)
-        _emit_item("added", item, by, title=item.title, source=item.source)
+        item.tags.set(tags)
+        _emit_item("added", item, by, title=item.title, source=item.source,
+                   **({"tags": [tag.name for tag in tags]} if tags else {}))
     return item
+
+
+def only_tags(data) -> bool:
+    """Whether an edit changes an item's tags and nothing else: any state takes it, and so does whoever may add items
+    (``core.backlog_views``)."""
+    return isinstance(data, dict) and bool(data) and set(data) <= TAG_FIELDS
 
 
 def edit(item: BacklogItem, data: dict, *, by: str) -> BacklogItem:
     """A new or triaged item's fields (``ITEM_FIELDS``); ``refs`` replaces its refs, ``add_refs`` adds to them (after
-    ``refs``, when both are given)."""
+    ``refs``, when both are given). Its tags alike: ``tags`` replaces them, then ``add_tags``, then ``remove_tags``; an
+    edit of its tags alone (``only_tags``) goes in any state."""
+    from . import backlog_tags
+
     if not isinstance(data, dict):
         raise BacklogRefused("body must be an object", 400)
     by = _by(by)
@@ -236,19 +258,25 @@ def edit(item: BacklogItem, data: dict, *, by: str) -> BacklogItem:
     adding = _refs(data["add_refs"]) if "add_refs" in data else []
     with transaction.atomic():
         item = _lock(item)
-        if item.status not in EDITABLE:
+        if item.status not in EDITABLE and not only_tags(data):
             raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is edited")
         if adding:
             values["refs"] = _refs([*values.get("refs", item.refs), *adding])
         changed = [field for field, value in values.items() if getattr(item, field) != value]
+        said = {"refs": {"was": list(item.refs), "now": values["refs"]}} if "refs" in changed else {}
+        tags_were = sorted(item.tags.all(), key=lambda tag: tag.name)  # as edited sorts them, not the database
+        tags = backlog_tags.edited(item.project, tags_were, data)
+        if tags != tags_were:
+            changed.append("tags")
+            said["tags"] = {"was": [tag.name for tag in tags_were], "now": [tag.name for tag in tags]}
         if not changed:
             return item
-        was = list(item.refs)
-        for field in changed:
+        for field in values.keys() & set(changed):
             setattr(item, field, values[field])
         item.save()
-        _emit_item("edited", item, by, fields=changed,
-                   **({"refs": {"was": was, "now": list(item.refs)}} if "refs" in changed else {}))
+        if "tags" in changed:
+            item.tags.set(tags)
+        _emit_item("edited", item, by, fields=changed, **said)
     return item
 
 
@@ -404,9 +432,9 @@ def _return(item: BacklogItem) -> None:
     item.save()
 
 
-def make_request(project: Project, item_ids, *, title: str, by: str) -> BacklogRequest:
+def make_request(project: Project, item_ids, *, title: str, by: str, triage: bool = False) -> BacklogRequest:
     """A draft request of triaged items, in the order given, its text prefilled from them; on the epic its items share
-    (JSW-76)."""
+    (JSW-76). ``triage``: a new item is triaged on the way (backlog 1020), else it is refused."""
     from . import epics  # epics reads the backlog's refusal: imported here, not at the top
 
     by = _by(by)
@@ -414,6 +442,9 @@ def make_request(project: Project, item_ids, *, title: str, by: str) -> BacklogR
     ids = _ids(item_ids)
     with transaction.atomic():
         items = _locked_items(project, ids)
+        fresh = [item for item in items if triage and item.status == "new"]
+        for item in fresh:
+            item.status = "triaged"
         req = BacklogRequest.objects.create(project=project, title=title, text=prefill(items), by=by)
         for item in items:
             _take(req, item, by)
@@ -421,6 +452,8 @@ def make_request(project: Project, item_ids, *, title: str, by: str) -> BacklogR
         emit("backlog_request.made", req, {"by": by, "items": ids, "title": title})
         if epic := epics.shared_epic(project.pk, "item", ids):  # JSW-76: its items' one epic is the request's
             epics.follow(project, "request", req.pk, epic, by=by, via="items")
+        for item in fresh:
+            emit("backlog_item.triaged", item, {"by": by, "status": "triaged", "request": req.pk})
         for item in items:
             _emit_item("in_request", item, by, request=req.pk)
     return req
@@ -815,6 +848,7 @@ def item_payload(item: BacklogItem, *, detail: bool = False) -> dict:
         "idea": item.idea_id, "created": item.created, "updated": item.updated,
         "epic": _epic(item.project_id, "item", item.pk),  # JSW-76
         "added_by": added_by(item),  # JSW-100
+        "tags": [tag.name for tag in item.tags.all()],  # backlog 1020
     }
     if detail:
         target = item.merged_into
@@ -870,11 +904,14 @@ def _multi(value) -> list[str]:
 
 def list_items(project: Project, filters: dict | None = None) -> dict:
     """The project's items, newest first, filtered (``status``, ``urgency``, ``impact``, ``source``: one value or
-    several, comma-separated; ``q``: text in the title, what, why or by), and the counts per status. A read: the
+    several, comma-separated; ``tag``: the items that have all of them; ``q``: text in the title, what, why or by), and
+    the counts per status. A read: the
     liveness sweep moves a request whose run ended unseen (``advance``)."""
+    from . import backlog_tags
+
     filters = filters or {}
-    qs = project.backlog_items.select_related("project", "user", "added_session__user", "added_run").order_by(
-        "-created", "-pk")
+    qs = project.backlog_items.select_related("project", "user", "added_session__user", "added_run").prefetch_related(
+        "tags").order_by("-created", "-pk")
     for field in ("status", "urgency", "impact", "source"):
         values = _multi(filters.get(field))
         allowed = STATUS_ORDER if field == "status" else CHOICES[field]
@@ -883,6 +920,8 @@ def list_items(project: Project, filters: dict | None = None) -> dict:
             raise BacklogRefused(f"{field} must be one of {', '.join(allowed)}", 400)
         if values:
             qs = qs.filter(**{f"{field}__in": values})
+    for tag in backlog_tags.resolve(project, _multi(filters.get("tag")), lock=False):
+        qs = qs.filter(tags=tag)
     if q := str(filters.get("q") or "").strip():
         qs = qs.filter(Q(title__icontains=q) | Q(what__icontains=q) | Q(why__icontains=q) | Q(by__icontains=q))
     return {"items": [item_payload(item) for item in qs], "counts": counts(project)}

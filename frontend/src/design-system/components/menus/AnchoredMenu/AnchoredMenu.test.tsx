@@ -28,6 +28,29 @@ describe("AnchoredMenu", () => {
     anchor.remove();
   });
 
+  it("leaves the menu open when a check is chosen, and says whether it is on", () => {
+    const anchor = document.createElement("button");
+    document.body.appendChild(anchor);
+    const onClose = vi.fn();
+    const toggle = vi.fn();
+    render(
+      <AnchoredMenu
+        anchorEl={anchor}
+        onClose={onClose}
+        entries={[{ id: "a", label: "Paid", checked: true, onClick: toggle }, { id: "b", label: "Late", checked: false }, { id: "c", label: "More" }]}
+        testId="probe"
+      />,
+    );
+    expect(screen.getByRole("menuitemcheckbox", { name: "Paid" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menuitemcheckbox", { name: "Late" })).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(screen.getByTestId("probe-a"));
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "More" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    anchor.remove();
+  });
+
   it("is closed without an anchor", () => {
     render(<AnchoredMenu anchorEl={null} onClose={() => {}} entries={[{ id: "a", label: "A" }]} testId="probe" />);
     expect(screen.queryByRole("menu")).toBeNull();

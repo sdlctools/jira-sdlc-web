@@ -33,7 +33,7 @@ Each section is a folder with an `index.ts` that is its **whole public surface**
 | Autocompletes | `SelectAutocomplete`, `SuggestAutocomplete`, `ChipsAutocomplete` | [autocompletes.md](./sections/autocompletes.md) |
 | Feedback | `InlineAlert`, `FeedbackStrip`, `StatusText`, `StateBadge`, `AttentionMark`, `DurationText`, `SnackbarProvider` (+ `useSnackbar`) | [feedback.md](./sections/feedback.md) |
 | States | `EmptyState`, `MissState`, `LoadingLine`, `LoadingSpinnerLine`, `ProgressLine`, `ProgressChip` | [states.md](./sections/states.md) |
-| Toolbars | `IconAction`, `ToggleIconAction`, `HintButton`, `ActionBar`, `SelectionBar`, `ListScreenHeader`, `ViewToggle` | [toolbars.md](./sections/toolbars.md) |
+| Toolbars | `IconAction`, `ToggleIconAction`, `HintButton`, `ActionBar`, `SelectionBar`, `ListScreenHeader`, `ViewToggle`, `FilterChips` | [toolbars.md](./sections/toolbars.md) |
 | Navigation | `NavDrawer`, `Breadcrumbs`, `BackButton`, `ExpandToggle` | [navigation.md](./sections/navigation.md) |
 | Tabs | `PanelTabs` | [tabs.md](./sections/tabs.md) |
 | Menus | `AnchoredMenu`, `ContextMenu` | [menus.md](./sections/menus.md) |

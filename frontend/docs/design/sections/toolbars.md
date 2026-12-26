@@ -72,6 +72,17 @@ Gallery: `/dev/design/toolbars`.
 - **Props** — `value`, `onChange`, `options` (`{ value, label, icon }`),
   `ariaLabel`, `testId` (each button `<testId>-<value>`).
 
+## FilterChips
+
+- **Purpose** — a filter of several values over a list, each a chip with how
+  many rows have it: a wrapping group of toggle buttons (`aria-pressed`),
+  filled while on.
+- **Props** — `value: string[]`, `onChange(string[])` (in the options' order),
+  `options: { value, label, count? }[]`, `countLabel?` (what a count counts,
+  read after it and not shown), `ariaLabel` (say in it whether several mean
+  any or all), `testId` (each chip `<testId>-<value>`).
+- **Variations** — with counts; without.
+
 ## SelectionBar
 
 - **Purpose** — what the picks of a list can do: a tri-state select-all, a

@@ -1556,6 +1556,8 @@ class BacklogItem(models.Model):
                                       related_name="+", help_text="the agent session that added it")
     added_run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
                                   help_text="the job's manager run that added it, by its own token")
+    tags = models.ManyToManyField("BacklogTag", blank=True, related_name="items",
+                                  help_text="what it is about, from its project's list (core.backlog_tags)")
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
 
@@ -1565,6 +1567,24 @@ class BacklogItem(models.Model):
 
     def __str__(self):
         return f"{self.project.slug} backlog item {self.pk} {self.status}"
+
+
+class BacklogTag(models.Model):
+    """A tag of a project's backlog (backlog 1020, ``core.backlog_tags``): which part of the app or which kind of work an
+    item is about. One short list per project: an item takes tags from it (several), and a new one is made on purpose.
+    ``name`` is kept as ``backlog_tags.name_of`` writes it (lower case, hyphens for spaces), so one word is one tag."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="backlog_tags")
+    name = models.CharField(max_length=40)
+    by = models.CharField(max_length=100)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["project", "name"]
+        constraints = [models.UniqueConstraint(fields=["project", "name"], name="backlog_tag_once")]
+
+    def __str__(self):
+        return f"{self.project.slug} backlog tag {self.name}"
 
 
 class BacklogRequest(models.Model):

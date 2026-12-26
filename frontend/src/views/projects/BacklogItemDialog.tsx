@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import Stack from "@mui/material/Stack";
 
 import { refusalText } from "../../api/client";
-import { IMPACTS, SOURCES, URGENCIES, type BacklogItem, type ItemFields } from "../../api/backlog";
+import { IMPACTS, SOURCES, URGENCIES, type BacklogItem, type BacklogTag, type ItemFields } from "../../api/backlog";
+import { ChipsAutocomplete } from "../../design-system/components/autocompletes";
 import { FormDialog } from "../../design-system/components/dialogs";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { SelectField, TextInputField } from "../../design-system/components/forms";
@@ -13,14 +14,18 @@ type Props = {
   open: boolean;
   /** The item edited; absent, a new one is added. */
   item?: BacklogItem;
+  /** The project's list of tags. */
+  tags: BacklogTag[];
+  /** A new item's tags to begin with: the ones the list is filtered by. */
+  startTags?: string[];
   /** Saves the fields; a refusal rejects, and the dialog shows the server's words. */
   onSave: (fields: ItemFields & { title: string }) => Promise<void>;
   onClose: () => void;
   testId: string;
 };
 
-/** **Add or edit a backlog item** (JSW-35): its title, what and why (Markdown), urgency, impact, source and refs. */
-export default function BacklogItemDialog({ open, item, onSave, onClose, testId }: Props) {
+/** **Add or edit a backlog item** (JSW-35): its title, what and why (Markdown), urgency, impact, source, refs and tags. */
+export default function BacklogItemDialog({ open, item, tags, startTags = [], onSave, onClose, testId }: Props) {
   const { t } = useTranslation();
   const [title, setTitle] = useState(item?.title ?? "");
   const [what, setWhat] = useState(item?.what ?? "");
@@ -29,6 +34,7 @@ export default function BacklogItemDialog({ open, item, onSave, onClose, testId 
   const [impact, setImpact] = useState<string>(item?.impact ?? "medium");
   const [source, setSource] = useState<string>(item?.source ?? "human");
   const [refs, setRefs] = useState((item?.refs ?? []).join("\n"));
+  const [itemTags, setItemTags] = useState(item?.tags ?? startTags);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,7 +43,7 @@ export default function BacklogItemDialog({ open, item, onSave, onClose, testId 
     setError(null);
     onSave({
       title: title.trim(), what, why, urgency: urgency as ItemFields["urgency"], impact: impact as ItemFields["impact"],
-      source: source as ItemFields["source"], refs: parseRefs(refs),
+      source: source as ItemFields["source"], refs: parseRefs(refs), tags: itemTags,
     }).then(onClose, (cause: unknown) => setError(refusalText(cause))).finally(() => setBusy(false));
   };
 
@@ -71,6 +77,9 @@ export default function BacklogItemDialog({ open, item, onSave, onClose, testId 
             options={SOURCES.map((s) => ({ value: s, label: t(`backlog.source.${s}`) }))} testId={`${testId}-source`} />
         </Stack>
         <TextInputField label={t("backlog.fields.refs")} helperText={t("backlog.form.refsHelp")} value={refs} onChange={setRefs} multiline rows={2} dir="ltr" testId={`${testId}-refs`} />
+        {tags.length > 0 && (
+          <ChipsAutocomplete label={t("backlog.fields.tags")} value={itemTags} onChange={setItemTags} options={tags.map((tag) => tag.name)} freeSolo={false} testId={`${testId}-tags`} />
+        )}
       </Stack>
     </FormDialog>
   );

@@ -233,7 +233,7 @@ EXPECTED = {
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "run-show", "relink",
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "backlog-tags", "run-show", "relink",
                 "machine", "login-request", "lead-threads"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
@@ -1190,6 +1190,50 @@ def test_jsw_api_backlog(tmp_path):
     assert (answers["reject"]["status"], answers["reject"]["reject_reason"]) == ("rejected", "a duplicate")
     assert answers["reopen"]["status"] == "new"
     assert (answers["done"]["status"], answers["done"]["issue_keys"]) == ("planned", ["APP-12"])
+
+
+@pytest.mark.django_db
+def test_jsw_api_backlog_tags(tmp_path):
+    """Backlog 1020: an item's tags and the project's list of them (``jsw backlog add|edit|list --tag``, ``jsw backlog
+    tags …``), each route served with what jsw sends, in the case's order, answered with the keys a session reads."""
+    from core import backlog_tags
+    from core.models import BacklogItem, Project
+    from core.tests.test_agents import lead_for
+
+    project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP")
+    for name in ("chat", "runs"):
+        backlog_tags.make(project, name, by="s")
+    item = BacklogItem.objects.create(project=project, title="A", by="s")
+    item.tags.set(project.backlog_tags.filter(name="chat"))
+    api, _ = lead_for(label="lead-3")
+    values = {"title": "B", "tags": ["chat"], "add_tags": ["runs"], "remove_tags": ["chat"], "into": "runs"}
+    new_names, url, method, sent, called = iter(["docs", "live-chat"]), "", "", {}, []
+
+    def read(value, path):
+        for part in path.strip(".").split("."):
+            value = value[part.removesuffix("[]")]
+            if part.endswith("[]"):
+                assert value, (url, path)
+                value = value[0]
+
+    for line in [line for line in cases("jsw-api")["backlog-tags"].stdout.splitlines() if line]:
+        word, _, rest = line.partition(" ")
+        if word == "sends":
+            sent = {k: next(new_names) if k == "name" else values[k] for k in (key.lstrip(".") for key in rest.split())}
+        elif word == "reads":
+            tag = "chat" if "live-chat" not in project.backlog_tags.values_list("name", flat=True) else "live-chat"
+            tag = "docs" if method == "DELETE" else tag
+            at = url.replace("<slug>", "app").replace("<id>", str(item.pk)).replace("<tag>", tag)
+            answer = getattr(api, method.lower())(at, **({"data": sent, "format": "json"} if sent else {}))
+            assert answer.status_code in (200, 201), (method, at, answer.json())
+            for path in rest.split():
+                read(answer.json(), path)
+            called.append(method)
+        else:
+            method, url, sent = word, rest, {}
+    assert called == ["GET", "POST", "PATCH", "GET", "POST", "PATCH", "POST", "DELETE"]
+    assert list(item.tags.values_list("name", flat=True)) == ["runs"]
+    assert backlog_tags.list_tags(project) == {"tags": [{"name": "runs", "open": 2, "total": 2}]}  # chat became live-chat, then runs
 
 
 @pytest.mark.django_db

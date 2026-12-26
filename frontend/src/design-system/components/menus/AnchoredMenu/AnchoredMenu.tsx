@@ -4,6 +4,8 @@ import ListItemText from "@mui/material/ListItemText";
 import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
 import { useTheme } from "@mui/material/styles";
+import CheckBoxOutlineBlankRoundedIcon from "@mui/icons-material/CheckBoxOutlineBlankRounded";
+import CheckBoxRoundedIcon from "@mui/icons-material/CheckBoxRounded";
 
 import type { VisibleLabel } from "../../a11y";
 import { linkProps, type LinkTarget } from "../../link";
@@ -18,6 +20,12 @@ export type AnchoredMenuEntry = {
   link?: LinkTarget;
   /** The entry for where the reader already is. */
   selected?: boolean;
+  /**
+   * The entry is a check, on or off: a `menuitemcheckbox` with a box before its
+   * words. Choosing it leaves the menu open, so several are ticked in one visit.
+   * Absent, an ordinary entry.
+   */
+  checked?: boolean;
   disabled?: boolean;
 };
 
@@ -39,7 +47,8 @@ export type AnchoredMenuProps = {
 /**
  * **A menu hanging from a button** — a record's "more" menu:
  * under its anchor, aligned to the anchor's inline end, entries that are
- * actions or real links, the current one marked. Choosing an entry closes it.
+ * actions or real links, the current one marked. Choosing an entry closes it,
+ * unless the entry is a check (`checked`).
  */
 function AnchoredMenu({ anchorEl, onClose, entries, testId, entryTestIdPrefix = testId }: AnchoredMenuProps) {
   const { direction } = useTheme();
@@ -60,14 +69,21 @@ function AnchoredMenu({ anchorEl, onClose, entries, testId, entryTestIdPrefix = 
           key={entry.id}
           selected={entry.selected}
           disabled={entry.disabled}
+          role={entry.checked === undefined ? undefined : "menuitemcheckbox"}
+          aria-checked={entry.checked}
           aria-current={entry.selected === true ? "page" : undefined}
           data-testid={`${entryTestIdPrefix}-${entry.id}`}
           onClick={() => {
-            onClose();
+            if (entry.checked === undefined) onClose();
             entry.onClick?.();
           }}
           {...linkProps(entry.link)}
         >
+          {entry.checked !== undefined && (
+            <ListItemIcon>
+              {entry.checked ? <CheckBoxRoundedIcon fontSize="small" color="primary" /> : <CheckBoxOutlineBlankRoundedIcon fontSize="small" />}
+            </ListItemIcon>
+          )}
           {entry.icon !== undefined && <ListItemIcon>{entry.icon}</ListItemIcon>}
           <ListItemText>{entry.label}</ListItemText>
         </MenuItem>

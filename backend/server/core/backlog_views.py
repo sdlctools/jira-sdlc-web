@@ -2,13 +2,15 @@
 
 | endpoint | who | what |
 | -- | -- | -- |
-| ``GET projects/<slug>/backlog/items/`` ``?status=&urgency=&impact=&source=&q=`` | anyone | the items, newest first, and the counts per status |
-| ``POST projects/<slug>/backlog/items/`` ``{title, what?, why?, urgency?, impact?, source?, refs?, run?}`` | ``backlog`` (below) | add an item: 201, ``added_by`` who added it as the app knows it |
-| ``GET/PATCH projects/<slug>/backlog/items/<id>/`` ``{title?, what?, why?, urgency?, impact?, source?, refs?, add_refs?, run?}`` | anyone / ``backlog``, then staff (the lead too) | an item in full (its history, what merged into it, its requests); edit its fields: ``refs`` replaces its refs, ``add_refs`` adds to them (after ``refs``, JSW-127) |
+| ``GET projects/<slug>/backlog/items/`` ``?status=&urgency=&impact=&source=&tag=&q=`` | anyone | the items, newest first, and the counts per status; ``tag`` repeated, or with commas: the items that have all of them |
+| ``POST projects/<slug>/backlog/items/`` ``{title, what?, why?, urgency?, impact?, source?, refs?, run?, tags?}`` | ``backlog`` (below) | add an item: 201, ``added_by`` who added it as the app knows it |
+| ``GET/PATCH projects/<slug>/backlog/items/<id>/`` ``{title?, what?, why?, urgency?, impact?, source?, refs?, add_refs?, run?, tags?, add_tags?, remove_tags?}`` | anyone / ``backlog``, then staff (the lead too) unless it changes only tags | an item in full (its history, what merged into it, its requests); edit its fields: ``refs`` replaces its refs, ``add_refs`` adds to them (after ``refs``, JSW-127); ``tags``, ``add_tags`` and ``remove_tags`` alike, names from the project's list, on an item in any state |
+| ``GET/POST projects/<slug>/backlog/tags/`` ``{name}`` | anyone / staff | the project's tags (backlog 1020, ``core.backlog_tags``), ``{tags: [{name, open, total}]}``, by name; make one: 201. Every write on the list answers with the list |
+| ``PATCH/DELETE projects/<slug>/backlog/tags/<name>/`` ``{name}``, ``POST …/merge/`` ``{into}`` | staff | rename a tag, take it out of the list, merge it into another: on every item that has it. 404 no such tag, 409 a name another has |
 | ``POST projects/<slug>/backlog/items/<id>/triage/``, ``…/merge/`` ``{into}``, ``…/reject/`` ``{reason}``, ``…/reopen/`` | staff | triage it, merge it into another, reject it, reopen it |
 | ``POST projects/<slug>/backlog/items/<id>/done/`` ``{issue}`` | staff | done by an issue's work (JSW-127, ``backlog.done_by_issue``): planned with the key in its ``issue_keys``; 409 in a request, merged or rejected; 400 a malformed key |
 | ``GET projects/<slug>/backlog/requests/`` | anyone | the requests, newest first |
-| ``POST projects/<slug>/backlog/requests/`` ``{items: [id…], title}`` | staff | combine triaged items into a draft, its text prefilled: 201 |
+| ``POST projects/<slug>/backlog/requests/`` ``{items: [id…], title, triage?}`` | staff | combine triaged items into a draft, its text prefilled: 201; ``triage: true``: new items too, triaged on the way (backlog 1020) |
 | ``POST projects/<slug>/backlog/requests/prompt/`` ``{text, epic?, team?, profile?}`` | staff | the page's New issue (JSW-145): a request holding only ``text`` (no items), titled by its first line, on ``epic`` (an epic's key of the project), planned at once as ``…/plan/`` plans: 201, the request planning; a refusal leaves no request |
 | ``GET/PATCH projects/<slug>/backlog/requests/<id>/`` ``{title?, text?, items?}`` | anyone / staff | a request in full (its run, its history); edit a draft |
 | ``POST projects/<slug>/backlog/requests/<id>/plan/`` ``{team?, profile?}`` | staff | queue the assigner with its text: the request, planning; a refusal leaves it a draft. ``team`` a team's id (JSW-61; none: the station's default team), ``profile`` the assigner run's own |
@@ -27,7 +29,7 @@
 A refusal is ``{"error": reason}``: 400 a bad value, 403 not yours to do (staff only, an instance), 409 not in this
 state (another run live for the project included). ``by`` is the actor's name (``core.actors``): the staff user, or
 ``lead-3 for admin``. "staff" and "plan" above are the same rule (``plan``, JSW-55): a staff session, always, or the
-live lead conversation, which shares the seat with the user; a manager is refused. **Adding an item, and editing one**
+live lead conversation, which shares the seat with the user; a manager is refused. **Adding an item, and tagging one**
 (JSW-100), is the ``backlog`` scope (``core.actors``): a staff session, the lead, a manager whose start code ticked
 it, and a job's manager run by its own token, on its job's project; never a station, nor a signed-in user who isn't
 staff (every write needs a right: a non-staff role would get its rights on purpose). An agent's item's ``source`` is its role, a run's ``run``, unless it says one; who added it is
@@ -43,14 +45,15 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import backlog, ideas, profiles, teams
+from . import backlog, backlog_tags, ideas, profiles, teams
 from .actors import AUTH, actor_allows, actor_name, actor_of, agent_session_of, refusal
 from .models import BacklogItem, BacklogRequest, Idea
 
 FILTERS = [OpenApiParameter(name, str, description=what) for name, what in (
     ("status", "new, triaged, in_request, planned, merged, rejected (comma-separated for several)"),
     ("urgency", "now, soon, later"), ("impact", "high, medium, low"),
-    ("source", "human, session, run, review, lead, manager"), ("q", "text in the title, what, why or by"))]
+    ("source", "human, session, run, review, lead, manager"),
+    ("tag", "a tag of the project's; several (repeated, or comma-separated): the items that have all of them"), ("q", "text in the title, what, why or by"))]
 IDEA_FILTERS = [OpenApiParameter(name, str, description=what) for name, what in (
     ("status", "seed, exploring, shaped, promoted, parked, dropped (comma-separated for several)"),
     ("q", "text in the title, words, body or by"))]
@@ -83,7 +86,7 @@ def _user(request):
 
 
 def _backlog_refused(request, project) -> Response | None:
-    """An item's add or edit (JSW-100): the ``backlog`` scope (``core.actors``), as every write: nobody, and a signed-in
+    """An item's add, edit or tagging (JSW-100): the ``backlog`` scope (``core.actors``), as every write: nobody, and a signed-in
     user who isn't staff, are refused."""
     return actor_allows(request, "backlog", project=project)
 
@@ -132,7 +135,8 @@ class ProjectBacklogActions:
         project = self.get_object()
         try:
             if request.method == "GET":
-                return Response(backlog.list_items(project, request.query_params))
+                params = request.query_params
+                return Response(backlog.list_items(project, {**params.dict(), "tag": params.getlist("tag")}))
             if (refused := _backlog_refused(request, project)) is not None:
                 return refused
             data = request.data if isinstance(request.data, dict) else None
@@ -154,8 +158,9 @@ class ProjectBacklogActions:
         if request.method == "PATCH":
             if (refused := _backlog_refused(request, item.project)) is not None:
                 return refused
-            if not _may_triage(request):  # editing is staff's and the lead's
-                return Response({"error": f"{actor_name(request)} adds items; editing one is staff's or the lead's"},
+            # Whoever adds items tags them (backlog 1020); any other edit is staff's and the lead's.
+            if not backlog.only_tags(request.data) and not _may_triage(request):
+                return Response({"error": f"{actor_name(request)} adds and tags items; editing one is staff's or the lead's"},
                                 status=403)
             try:
                 item = backlog.edit(item, request.data if isinstance(request.data, dict) else None,
@@ -214,6 +219,40 @@ class ProjectBacklogActions:
         return self._item_action(request, item_id, "close items",
                                  lambda item, body, by: backlog.done_by_issue(item, body.get("issue"), by=by, via=via))
 
+    def _tag_write(self, request, call, *, status: int = 200):
+        """A change of the project's list of tags (staff's and the lead's), answered with the list."""
+        if (refused := _staff(request, "change the tags")) is not None:
+            return refused
+        project = self.get_object()
+        try:
+            call(project, _body(request), actor_name(request))
+        except backlog.BacklogRefused as exc:
+            return _refused(exc)
+        return Response(backlog_tags.list_tags(project), status=status)
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["get", "post"], url_path="backlog/tags", authentication_classes=AUTH)
+    def backlog_tags(self, request, slug=None):
+        if request.method == "GET":
+            return Response(backlog_tags.list_tags(self.get_object()))
+        return self._tag_write(request, lambda project, body, by: backlog_tags.make(project, body.get("name"), by=by),
+                               status=201)
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["patch", "delete"], url_path=r"backlog/tags/(?P<name>[^/]+)",
+            authentication_classes=AUTH)
+    def backlog_tag(self, request, slug=None, name=None):
+        if request.method == "DELETE":
+            return self._tag_write(request, lambda project, _b, by: backlog_tags.remove(project, name, by=by))
+        return self._tag_write(request, lambda project, body, by: backlog_tags.rename(project, name, body.get("name"),
+                                                                                      by=by))
+
+    @extend_schema(**JSON)
+    @action(detail=True, methods=["post"], url_path=r"backlog/tags/(?P<name>[^/]+)/merge", authentication_classes=AUTH)
+    def backlog_tag_merge(self, request, slug=None, name=None):
+        return self._tag_write(request, lambda project, body, by: backlog_tags.merge(project, name, body.get("into"),
+                                                                                     by=by))
+
     @extend_schema(**JSON)
     @action(detail=True, methods=["get", "post"], url_path="backlog/requests",
             authentication_classes=AUTH)
@@ -226,7 +265,7 @@ class ProjectBacklogActions:
         body = _body(request)
         try:
             req = backlog.make_request(project, body.get("items"), title=body.get("title"),
-                                       by=actor_name(request))
+                                       by=actor_name(request), triage=body.get("triage") is True)
         except backlog.BacklogRefused as exc:
             return _refused(exc)
         return Response(backlog.request_payload(req, detail=True), status=201)

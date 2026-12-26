@@ -20,6 +20,12 @@ vi.mock("../../api/backlog", async (importOriginal) => ({
   triageBacklogItem: vi.fn(),
   rejectBacklogItem: vi.fn(),
   makeBacklogRequest: vi.fn(),
+  editBacklogItem: vi.fn(),
+  listBacklogTags: vi.fn(),
+  addBacklogTag: vi.fn(),
+  renameBacklogTag: vi.fn(),
+  mergeBacklogTag: vi.fn(),
+  removeBacklogTag: vi.fn(),
   getBacklogRequest: vi.fn(),
   editBacklogRequest: vi.fn(),
   planBacklogRequest: vi.fn(),
@@ -62,7 +68,7 @@ const item = (id: number, over: Partial<BacklogItem> = {}): BacklogItem => ({
   id, epic: null, project: "cta", title: `Finding ${id}`, what: "", why: "", urgency: "soon", impact: "medium", source: "session",
   by: "session 4", added_by_user: "", run: null, refs: [], status: "triaged", merged_into: null, request: null,
   issue_keys: [], issues: [], reject_reason: "", created: `2026-11-2${id}T10:00:00Z`, updated: "2026-11-28T10:00:00Z",
-  added_by: { kind: "command", session: null, run: null }, ...over,
+  added_by: { kind: "command", session: null, run: null }, tags: [], ...over,
 });
 const ITEMS = [
   item(1, { title: "Lost runs block the queue", urgency: "now", impact: "high" }),
@@ -92,6 +98,7 @@ const setUp = (who: "staff" | "member" | "anonymous") => {
   vi.mocked(workspace.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(backlogApi.listBacklog).mockResolvedValue({ items: ITEMS, counts: COUNTS });
   vi.mocked(backlogApi.listBacklogRequests).mockResolvedValue({ requests: [] });
+  vi.mocked(backlogApi.listBacklogTags).mockResolvedValue({ tags: [] });
   vi.mocked(backlogApi.getBacklogItem).mockImplementation((_slug, id) => Promise.resolve(detail(ITEMS.find((i) => i.id === id)!)));
   vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue(REQUEST);
   vi.mocked(teamsApi.getTeams).mockResolvedValue(TEAMS);
@@ -138,7 +145,7 @@ describe("a project's backlog", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Refs" }), "CTA-3{enter}backlog/ui-fixes-01.md");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(backlogApi.addBacklogItem).toHaveBeenCalledWith("cta", {
-      title: "New one", what: "It **breaks**.", why: "", urgency: "soon", impact: "medium", source: "human", refs: ["CTA-3", "backlog/ui-fixes-01.md"],
+      title: "New one", what: "It **breaks**.", why: "", urgency: "soon", impact: "medium", source: "human", refs: ["CTA-3", "backlog/ui-fixes-01.md"], tags: [],
     }));
   });
 
@@ -204,7 +211,7 @@ describe("a project's backlog", () => {
     await userEvent.click(screen.getByTestId("backlog-combine"));
     await userEvent.type(within(screen.getByRole("dialog", { name: "Combine into a request" })).getByRole("textbox", { name: "Title" }), "Queue fixes");
     await userEvent.click(screen.getByRole("button", { name: "Make the draft" }));
-    await waitFor(() => expect(backlogApi.makeBacklogRequest).toHaveBeenCalledWith("cta", [1, 3], "Queue fixes"));
+    await waitFor(() => expect(backlogApi.makeBacklogRequest).toHaveBeenCalledWith("cta", [1, 3], "Queue fixes", false));
     expect(await screen.findByTestId("backlog-request")).toHaveTextContent("Queue fixes");
   });
 

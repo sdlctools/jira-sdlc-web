@@ -262,15 +262,19 @@ machine's state.
 
 | type | subject | payload |
 | -- | -- | -- |
-| `backlog_item.added` | BacklogItem | `by`, `status`, `title`, `source` |
-| `backlog_item.edited` | BacklogItem | `by`, `status`, `fields`; `refs` `{was, now}` (the refs before and after the edit, JSW-127) when the refs changed |
-| `backlog_item.triaged` | BacklogItem | `by`, `status` |
+| `backlog_item.added` | BacklogItem | `by`, `status`, `title`, `source`; `tags` (their names, backlog 1020) when it was added with some |
+| `backlog_item.edited` | BacklogItem | `by`, `status`, `fields`; `refs` `{was, now}` (the refs before and after the edit, JSW-127) when the refs changed; `tags` `{was, now}` alike (backlog 1020) |
+| `backlog_item.triaged` | BacklogItem | `by`, `status`; `request` when making that request triaged it on the way (backlog 1020) |
 | `backlog_item.merged` | BacklogItem | `by`, `status`, `into` |
 | `backlog_item.rejected` | BacklogItem | `by`, `status`, `reason` |
 | `backlog_item.reopened` | BacklogItem | `by`, `status`, `was`; `from` (the item it was merged into) or `reason` |
 | `backlog_item.in_request` | BacklogItem | `by`, `status`, `request` |
 | `backlog_item.returned` | BacklogItem | `by`, `status`, `request`, `why` |
 | `backlog_item.planned` | BacklogItem | two shapes. A request's plan: `by`, `status`, `request`, `keys` (the issues its run created). Done by an issue (JSW-127, `backlog.done_by_issue`): `by`, `status`, `keys` (the item's issue keys now, this one included), `issue` (the key it was done by), `via` (`jsw` for an agent, `app` for staff), no `request` |
+| `backlog_tag.made` | BacklogTag | backlog 1020: a tag added to the project's list (`core/backlog_tags.py`): `by`, `name` |
+| `backlog_tag.renamed` | BacklogTag | `by`, `name`, `was`: on every item that has it, which emit nothing of their own |
+| `backlog_tag.merged` | BacklogTag | its subject is the tag that stays: `by`, `name`, `was` (the tag that is gone), `items` (the ids of the items that had it) |
+| `backlog_tag.removed` | BacklogTag | `by`, `name`, `items` (the ids of the items it was taken off) |
 | `backlog_request.made` | BacklogRequest | `by`, `items`, `title` |
 | `backlog_request.edited` | BacklogRequest | `by`, `fields`; `items` when they changed |
 | `backlog_request.discarded` | BacklogRequest | `by` |

@@ -80,6 +80,15 @@ never a typed `--by`.
 - **Refs on an edit** (JSW-127): `--ref` adds to the item's refs, `--no-refs` clears them first, so `--no-refs --ref X`
   leaves exactly `[X]`, in `jsw backlog edit` and `manage.py backlog edit` alike (the API's PATCH: `refs` replaces,
   `add_refs` adds after it). The `backlog_item.edited` event records `refs: {was, now}` when they changed.
+- **Tags** (backlog 1020, `core/backlog_tags.py`): an item takes several from the project's one list, `jsw backlog add
+  --tag T…`, `edit ID --tag T… --no-tag T…` (in any state), `list --tag T…` (the items with all of them), `jsw backlog
+  tags` (the list, how many open items each has). Read the list before you add an item. A name it hasn't is refused with
+  the closest one: the list is staff's and the lead's (`jsw backlog tags add|rename|merge|remove`), and a new tag is made
+  only when none of them fits.
+- **Tagging the items from before** (once per project; the user's, in the main checkout): `manage.py backlog tags suggest
+  --out F` writes a line per open item with no tag, `number | tags | title`, its tags suggested from words found (the
+  tag's name or its `--words`, in the title or three times in the text). It tags nothing: the user looks the file through
+  and changes it, then `tags apply --file F` puts its tags on, all of them or none.
 - **Done by an issue** (JSW-127, `backlog.done_by_issue`): `jsw backlog done ID --issue KEY` (`POST …/items/<id>/done/`
   `{issue}`, the plan scope) takes a new or triaged item to `planned` with `issue_keys` `[KEY]` (a planned item gets
   KEY added), and emits `backlog_item.planned` `{by, keys, issue, via}`. No status of its own: the issue's Done-ness is
@@ -89,16 +98,20 @@ never a typed `--by`.
 
 ```bash
 manage.py backlog add --project <slug> --title T --by "<session label>" [--what W | --what-file F] [--why W | --why-file F] \
-    [--urgency now|soon|later] [--impact high|medium|low] [--source human|session|run|review|lead|manager] [--ref R]… [--run <id>]
-manage.py backlog list --project <slug> [--status S] [--urgency U] [--impact I] [--source S] [--q TEXT]   # several values: a,b
+    [--urgency now|soon|later] [--impact high|medium|low] [--source human|session|run|review|lead|manager] [--ref R]… [--tag T]… [--run <id>]
+manage.py backlog list --project <slug> [--status S] [--urgency U] [--impact I] [--source S] [--tag T]… [--q TEXT]   # several values: a,b
 manage.py backlog show <id>
-manage.py backlog edit <id> --by B [--title …] [--what … | --what-file …] [--why …] [--urgency …] [--impact …] [--no-refs] [--ref R]…   # --ref adds
+manage.py backlog edit <id> --by B [--title …] [--what … | --what-file …] [--why …] [--urgency …] [--impact …] [--no-refs] [--ref R]… [--tag T]… [--no-tag T]…   # --ref adds
 manage.py backlog triage <id> --by B
 manage.py backlog merge <id> --into <id> --by B
 manage.py backlog reject <id> --reason R --by B
 manage.py backlog reopen <id> --by B
 manage.py backlog request make <id>… --title T --by B     # triaged items, in this order: a draft, its text prefilled
 manage.py backlog request show <id>
+manage.py backlog tags list --project <slug>
+manage.py backlog tags add --project <slug> <name>… --by B
+manage.py backlog tags suggest --project <slug> --out F [--words TAG=WORD,WORD]…     # a file to look through; tags nothing
+manage.py backlog tags apply --project <slug> --file F --by B
 ```
 
 `add`'s source defaults to `session`; `--what-file -` reads stdin. Planning a request isn't a command: it stays the
@@ -106,11 +119,14 @@ human's **Plan it** on the tab. **The output is a contract** (sessions parse it;
 `test_the_commands_json_is_stable` fixes it): one JSON document on stdout; a refusal is its reason on stderr and exit
 1 (a bad argument: argparse's usage, exit 2).
 
-- an item (`add`, `show`, `edit`, `triage`, `merge`, `reject`, `reopen`): `id, project, title, what, why, urgency, impact, source, by, added_by_user, run, refs, status, merged_into, request, issue_keys, issues, reject_reason, idea, created, updated, epic, added_by, merged_into_item, merged_items, requests, history`; `added_by` (JSW-100) is
+- an item (`add`, `show`, `edit`, `triage`, `merge`, `reject`, `reopen`): `id, project, title, what, why, urgency, impact, source, by, added_by_user, run, refs, status, merged_into, request, issue_keys, issues, reject_reason, idea, created, updated, epic, added_by, tags, merged_into_item, merged_items, requests, history`; `added_by` (JSW-100) is
   `{kind, session, run}`: `kind` `staff`, `agent`, `run`, `command` (this command: its `--by` is what it was
   told) or "" (from before), `session` `{id, label, role, name, conversation}` or null, `run` `{id, kind, job, node, issue, conversation}` or null; `issues` is `[{key, summary, status, known, story}]`,
   the planned issues as the Jira read model has them now (`story`: a story, a Jira Story with sub-tasks, under an Epic or not (JSW-75), its page `/stories/<KEY>`, JSW-73); `history` is `[{id, type, payload, created}]`, its events.
-- `list`: `{items: [the item's fields up to added_by], counts: {new, triaged, in_request, planned, merged, rejected}}`.
+- `tags`, on an item: its tags' names, by name. `tags list` and `tags add`: `{tags: [{name, open, total}]}`, `open` its
+  items not planned yet (new, triaged or in a request); `tags suggest`: `{file, suggested, without}`; `tags apply`:
+  `{tagged, unchanged}`, items' ids.
+- `list`: `{items: [the item's fields up to tags], counts: {new, triaged, in_request, planned, merged, rejected}}`.
 - a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run, waiting_for_reply, issue_keys, issues, error, by, created, updated, team, team_changes, epic, run_detail, history`;
   `items` is `[{id, title, status, position}]`, `team` `{id, name}` or null (JSW-61), `team_changes`
   `[{by, at, from, to}]`.

@@ -55,6 +55,17 @@ describe("FormDialog", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it("leaves an Enter its field used alone: a suggestion picked is not a save", () => {
+    const onSubmit = vi.fn();
+    render(
+      <FormDialog open onClose={() => {}} onSubmit={onSubmit} title="Name" submitLabel="Save" cancelLabel="Cancel" testId="probe">
+        <input data-testid="picker" onKeyDown={(event) => event.preventDefault()} />
+      </FormDialog>,
+    );
+    fireEvent.keyDown(screen.getByTestId("picker"), { key: "Enter" });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("submits by no route while there is nothing to save", () => {
     const { onSubmit } = renderForm({ submitDisabled: true });
     expect(screen.getByTestId("probe-submit")).toBeDisabled();
