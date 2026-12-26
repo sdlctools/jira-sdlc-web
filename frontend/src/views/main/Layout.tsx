@@ -18,6 +18,7 @@ import { AuthContext } from '../auth/AuthProvider';
 import { visuallyHidden } from '../../design-system/components/a11y';
 import ColorModeIconDropdown from '../../theme/ColorModeIconDropdown';
 import LanguageSwitch from '../../theme/LanguageSwitch';
+import DatabaseDownBanner from './DatabaseDownBanner';
 import InstanceBanner from './InstanceBanner';
 import LoginRequestsNotice from './LoginRequestsNotice';
 import SideBar from './Sidebar';
@@ -340,6 +341,7 @@ const DefaultLayout = () => {
             >
                 <SkipLink onSkip={focusMain} />
                 <Header compact={compact} onOpenNav={openNav} />
+                <DatabaseDownBanner />
 
                 <Box
                     data-testid="layout-wrapper"

@@ -16,6 +16,7 @@ import { LoadingLine } from "../../design-system/components/states";
 import { IconAction } from "../../design-system/components/toolbars";
 import { issuePath } from "../../lib/workspace/issuePath";
 import { AuthContext, useIsStaff } from "../auth/AuthProvider";
+import DatabaseDownBanner from "../main/DatabaseDownBanner";
 import InstanceBanner from "../main/InstanceBanner";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { ofFamilies, useEventRefresh } from "../shared/useEventRefresh";
@@ -114,6 +115,7 @@ export default function PlaygroundPanelMain() {
         <Box sx={{ flexGrow: 1 }} />
         <IconAction label={t("playgrounds.panel.openPage")} link={{ component: RouterLink, to: page }} testId="playground-panel-page"><OpenInNewRoundedIcon fontSize="small" /></IconAction>
       </Stack>
+      <DatabaseDownBanner />
       <InstanceBanner />
       {body}
     </Box>
