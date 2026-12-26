@@ -71,8 +71,12 @@ describe("the backlog's tags (backlog 1020)", () => {
     await waitFor(() => expect(query(router)).toBe("?tag=chat&tag=playground"));
     await userEvent.click(within(chips).getByRole("button", { name: "chat 2 open items" }));
     expect(query(router)).toBe("?tag=playground");
-    // Signed out: the tags are read, and nothing changes them.
-    expect(screen.getByTestId("backlog-row-tags-2")).toHaveTextContent("chatplayground");
+  });
+
+  it("shows the tags signed out, with nothing to change them", async () => {
+    setUp(false);
+    renderApp("/projects/cta/backlog?tag=chat");
+    expect(await screen.findByTestId("backlog-row-tags-2")).toHaveTextContent("chatplayground");
     expect(screen.queryByTestId("backlog-row-tags-2-edit")).not.toBeInTheDocument();
     expect(screen.queryByTestId("backlog-tags-manage")).not.toBeInTheDocument();
     expect(screen.queryByTestId("backlog-combine-shown")).not.toBeInTheDocument();
