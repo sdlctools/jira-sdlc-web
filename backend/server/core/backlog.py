@@ -196,7 +196,10 @@ def _values(project: Project, data: dict, fields) -> dict:
 
 
 def _lock(item: BacklogItem) -> BacklogItem:
-    return BacklogItem.objects.select_for_update().get(pk=item.pk)
+    """The item, held against other writes of it. ``no_key``: not against a row that only points at it. A tag's merge
+    gives its items the other tag, which checks each item at commit, with the event's lock held; a full lock would make
+    it wait for this edit, and this edit's own event for it (JSW-173)."""
+    return BacklogItem.objects.select_for_update(no_key=True).get(pk=item.pk)
 
 
 def _emit_item(what: str, item: BacklogItem, by: str, **extra) -> None:
@@ -257,6 +260,7 @@ def edit(item: BacklogItem, data: dict, *, by: str) -> BacklogItem:
     values = _values(item.project, data, ITEM_FIELDS)
     adding = _refs(data["add_refs"]) if "add_refs" in data else []
     with transaction.atomic():
+        asked = backlog_tags.asked(item.project, data)  # held before the item, as a merge or a removal holds them
         item = _lock(item)
         if item.status not in EDITABLE and not only_tags(data):
             raise BacklogRefused(f"item {item.pk} is {item.get_status_display()}: only a new or triaged item is edited")
@@ -265,7 +269,7 @@ def edit(item: BacklogItem, data: dict, *, by: str) -> BacklogItem:
         changed = [field for field, value in values.items() if getattr(item, field) != value]
         said = {"refs": {"was": list(item.refs), "now": values["refs"]}} if "refs" in changed else {}
         tags_were = sorted(item.tags.all(), key=lambda tag: tag.name)  # as edited sorts them, not the database
-        tags = backlog_tags.edited(item.project, tags_were, data)
+        tags = backlog_tags.edited(tags_were, asked)
         if tags != tags_were:
             changed.append("tags")
             said["tags"] = {"was": [tag.name for tag in tags_were], "now": [tag.name for tag in tags]}
@@ -275,7 +279,9 @@ def edit(item: BacklogItem, data: dict, *, by: str) -> BacklogItem:
             setattr(item, field, values[field])
         item.save()
         if "tags" in changed:
-            item.tags.set(tags)
+            # The difference only: the list as read a moment ago may have a tag that is removed by now.
+            item.tags.remove(*(tag for tag in tags_were if tag not in tags))
+            item.tags.add(*(tag for tag in tags if tag not in tags_were))
         _emit_item("edited", item, by, fields=changed, **said)
     return item
 

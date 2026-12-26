@@ -15,6 +15,11 @@ a line per open item that has no tag, its suggested tags in it, for the user to 
 ``apply`` puts them on. A suggestion is only a word found: the tag's name, or a word given for it, in the item's title,
 or three times in its text.
 
+**Locks, in one order** (JSW-173): the tags, by name, then the items, then the event's (``emit``). Whoever tags an item
+holds the tags its edit names before the item (``asked``), so a merge or a removal beside it waits, or is waited for,
+and never both. Only the rows meant are locked (``of=("self",)``, no order through the project): every event of the
+project needs its row at commit.
+
 Every change emits its event last in its transaction: ``backlog_tag.<made|renamed|merged|removed>``; an item's own tags
 are its ``backlog_item.edited``.
 """
@@ -70,17 +75,33 @@ def resolve(project: Project, value, *, lock: bool = True) -> list[BacklogTag]:
     if not names:
         return []
     qs = BacklogTag.objects.filter(project=project, name__in=names).order_by("name")
-    found = list(qs.select_for_update() if lock else qs)
+    found = list(qs.select_for_update(of=("self",)) if lock else qs)
     if missing := [name for name in names if name not in {tag.name for tag in found}]:
         raise _unknown(missing[0], list(project.backlog_tags.values_list("name", flat=True)))
     return found
 
 
-def edited(project: Project, was: list[BacklogTag], data: dict) -> list[BacklogTag]:
+def asked(project: Project, data: dict) -> dict[str, list[BacklogTag]]:
+    """The tags an item's edit names, by its field (``tags``, ``add_tags``, ``remove_tags``), held to the transaction's
+    end: all of them at once and by name, before the item is. ``tags`` replaces the item's, so it holds the whole list:
+    those it takes off too."""
+    fields = {field: _names(data[field]) for field in ("tags", "add_tags", "remove_tags") if field in data}
+    if not fields:
+        return {}
+    tags = BacklogTag.objects.filter(project=project)
+    if "tags" not in fields:
+        tags = tags.filter(name__in={name for names in fields.values() for name in names})
+    held = {tag.name: tag for tag in tags.order_by("name").select_for_update(of=("self",))}
+    for names in fields.values():
+        if missing := [name for name in names if name not in held]:
+            raise _unknown(missing[0], list(project.backlog_tags.values_list("name", flat=True)))
+    return {field: [held[name] for name in names] for field, names in fields.items()}
+
+
+def edited(was: list[BacklogTag], asked: dict[str, list[BacklogTag]]) -> list[BacklogTag]:
     """An item's tags after an edit: ``tags`` replaces them, ``add_tags`` adds, ``remove_tags`` takes off."""
-    tags = {tag.pk: tag for tag in (resolve(project, data["tags"]) if "tags" in data else was)}
-    tags |= {tag.pk: tag for tag in resolve(project, data.get("add_tags"))}
-    for tag in resolve(project, data.get("remove_tags")):
+    tags = {tag.pk: tag for tag in [*asked.get("tags", was), *asked.get("add_tags", [])]}
+    for tag in asked.get("remove_tags", []):
         tags.pop(tag.pk, None)
     return sorted(tags.values(), key=lambda tag: tag.name)
 
@@ -98,7 +119,7 @@ def list_tags(project: Project) -> dict:
 def _locked(project: Project, name) -> BacklogTag:
     """One tag of the list to change, held; a name it hasn't is a 404."""
     name = name_of(name)
-    tag = BacklogTag.objects.select_for_update().filter(project=project, name=name).first()
+    tag = BacklogTag.objects.select_for_update(of=("self",)).filter(project=project, name=name).order_by("name").first()
     if tag is None:
         raise BacklogRefused(str(_unknown(name, list(project.backlog_tags.values_list("name", flat=True)))), 404)
     return tag
@@ -222,9 +243,14 @@ def apply(project: Project, text: str, *, by: str) -> dict:
     be read, an item the project hasn't, a tag its list hasn't). ``{tagged, unchanged}``: the items' ids."""
     by = _by(by)
     out: dict[str, list[int]] = {"tagged": [], "unchanged": []}
+    lines = _lines(text)
     with transaction.atomic():
-        for n, pk, tags in _lines(text):
-            item = BacklogItem.objects.filter(project=project, pk=pk).first()
+        # Each edit emits, so every lock they need is taken before the first: the list's, then the items'.
+        list(BacklogTag.objects.filter(project=project).order_by("name").select_for_update(of=("self",)))
+        items = {item.pk: item for item in BacklogItem.objects.filter(project=project, pk__in={pk for _, pk, _ in lines})
+                 .order_by("pk").select_for_update(of=("self",), no_key=True)}
+        for n, pk, tags in lines:
+            item = items.get(pk)
             if item is None:
                 raise BacklogRefused(f"line {n}: no item {pk} in this project", 400)
             before = item.tags.count()

@@ -1,6 +1,10 @@
 """Backlog 1020: tags on backlog items, from one list per project (``core.backlog_tags``)."""
 
+import threading
+import time
+
 import pytest
+from django.db import DatabaseError, connection
 from rest_framework.test import APIClient
 
 from core import backlog, backlog_tags
@@ -272,3 +276,124 @@ def test_a_file_with_one_bad_line_tags_nothing(tags):
     BacklogTag.objects.all().delete()
     with pytest.raises(BacklogRefused, match="has no tags yet"):
         backlog_tags.suggest(tags)
+
+
+# --- two writes at once ---------------------------------------------------------------------------
+
+
+def at_once(monkeypatch, first, second) -> list[str]:
+    """``first`` and ``second`` in two transactions, met on purpose: ``first`` is held where it has its locks and hasn't
+    emitted (an item's save, a change of the list's event) until ``second`` has ended or waits for a lock. How each
+    ended: "done", a refusal's status, or the database error a caller would get as a 500."""
+    held, go, ended = threading.Event(), threading.Event(), {}
+    save, emit = BacklogItem.save, backlog_tags.emit
+
+    def hold():
+        if threading.current_thread().name == "first" and not held.is_set():
+            held.set()
+            assert go.wait(30)
+
+    def run(write):
+        try:
+            write()
+            ended[threading.current_thread().name] = "done"
+        except BacklogRefused as exc:
+            ended[threading.current_thread().name] = str(exc.status)
+        except DatabaseError as exc:
+            ended[threading.current_thread().name] = type(exc.__cause__ or exc).__name__
+        finally:
+            connection.close()
+
+    def waits() -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                           "AND wait_event_type = 'Lock'")
+            return cursor.fetchone()[0] > 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(BacklogItem, "save", lambda self, *a, **kw: (hold(), save(self, *a, **kw))[1])
+        patch.setattr(backlog_tags, "emit", lambda *a, **kw: (hold(), emit(*a, **kw))[1])
+        one, two = (threading.Thread(target=run, args=(write,), name=name)
+                    for write, name in ((first, "first"), (second, "second")))
+        one.start()
+        try:
+            assert held.wait(30)
+            two.start()
+            until = time.monotonic() + 30
+            while two.is_alive() and not waits():
+                assert time.monotonic() < until
+                time.sleep(0.01)
+        finally:
+            go.set()
+        one.join(30)
+        two.join(30)
+    assert not one.is_alive() and not two.is_alive()
+    return [ended["first"], ended["second"]]
+
+
+on_postgres = pytest.mark.skipif(connection.vendor != "postgresql", reason="SQLite has one writer, and no lock to try")
+LIST_CHANGES = {
+    "rename": lambda p: backlog_tags.rename(p, "runs", "skill-runs", by="s"),
+    "merge": lambda p: backlog_tags.merge(p, "runs", "playground", by="s"),
+    "remove": lambda p: backlog_tags.remove(p, "runs", by="s"),
+}
+# An item's tags before, its edit, and its tags after both writes: {the list's change: names}, "" for every change.
+EDITS = {
+    "the title of an item with no tags": ([], {"title": "B"}, {"": []}),
+    "the title of an item that has it": (
+        ["runs"], {"title": "B"}, {"rename": ["skill-runs"], "merge": ["playground"], "remove": []}),
+    "another tag put on": (["runs"], {"add_tags": ["chat"]}, {
+        "rename": ["chat", "skill-runs"], "merge": ["chat", "playground"], "remove": ["chat"]}),
+    "every tag replaced": (["runs"], {"tags": ["chat"]}, {"": ["chat"]}),
+}
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("change", LIST_CHANGES)
+def test_the_list_changes_while_an_item_is_edited(project, monkeypatch, change):  # noqa: F811
+    """Neither write fails, whichever is first, and the item ends with both."""
+    ends = {}
+    for edit, (had, data, after) in EDITS.items():
+        for edit_first in (True, False):
+            BacklogTag.objects.all().delete()
+            for name in ("playground", "chat", "runs"):
+                backlog_tags.make(project, name, by="s")
+            item = add(project, "A", *had)
+            writes = [lambda item=item, data=data: backlog.edit(item, data, by="s"),
+                      lambda: LIST_CHANGES[change](project)]
+            how = at_once(monkeypatch, *(writes if edit_first else reversed(writes)))
+            said = (*how, names(item))
+            if said != ("done", "done", after.get(change, after.get(""))):
+                ends[f"{edit}, {'the edit' if edit_first else 'the ' + change} first"] = said
+    assert ends == {}
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("change", LIST_CHANGES)
+def test_an_edit_names_the_tag_the_list_is_changing(tags, monkeypatch, change):
+    """First, the edit is done and the list's change reaches its item; second, it is refused as any gone name is."""
+    ends = {}
+    for field, had in (("add_tags", ["chat"]), ("remove_tags", ["chat", "runs"]), ("tags", ["chat"])):
+        for edit_first in (True, False):
+            BacklogTag.objects.exclude(name__in=["chat", "playground"]).delete()
+            backlog_tags.make(tags, "runs", by="s")
+            item = add(tags, "A", *had)
+            writes = [lambda item=item, field=field: backlog.edit(item, {field: ["runs"]}, by="s"),
+                      lambda: LIST_CHANGES[change](tags)]
+            how = at_once(monkeypatch, *(writes if edit_first else reversed(writes)))
+            if how != (["done", "done"] if edit_first else ["done", "400"]):
+                ends[f"{field}, {'the edit' if edit_first else 'the ' + change} first"] = how
+    assert ends == {}
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+def test_a_file_is_applied_while_one_of_its_items_is_edited(tags, monkeypatch):
+    one, two = add(tags, "A"), add(tags, "B")
+    text = f"{one.pk} | chat | A\n{two.pk} | runs | B\n"
+    assert at_once(monkeypatch, lambda: backlog.edit(two, {"title": "B2"}, by="s"),
+                   lambda: backlog_tags.apply(tags, text, by="s")) == ["done", "done"]
+    two.refresh_from_db()
+    assert (names(one), two.title, names(two)) == (["chat"], "B2", ["runs"])
