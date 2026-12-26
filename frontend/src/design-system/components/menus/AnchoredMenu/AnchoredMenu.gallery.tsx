@@ -46,6 +46,21 @@ const gallery: GalleryModule = {
           { id: "black", label: "Play as Black", icon: <SportsEsportsOutlinedIcon fontSize="small" />, onClick: () => {}, disabled: true },
         ]),
     },
+    {
+      name: "Checks: the menu stays open while several are ticked",
+      render: () => (
+        <WithState<string[]> initial={["late"]}>
+          {(on, setOn) =>
+            menu("Labels", [
+              ...[["paid", "Paid"], ["late", "Late"], ["hebrew", "ממתין לאישור"]].map(([id, label]) => ({
+                id, label, checked: on.includes(id), onClick: () => setOn(on.includes(id) ? on.filter((v) => v !== id) : [...on, id]),
+              })),
+              { id: "manage", label: "Manage the labels…", onClick: () => {} },
+            ])
+          }
+        </WithState>
+      ),
+    },
   ],
 };
 

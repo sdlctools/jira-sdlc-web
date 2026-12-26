@@ -757,7 +757,7 @@ def test_a_prompts_request_is_planned_at_its_runs_end_before_after_runs_syncs(pr
 
 ITEM_KEYS = ["id", "project", "title", "what", "why", "urgency", "impact", "source", "by", "added_by_user", "run",
              "refs", "status", "merged_into", "request", "issue_keys", "issues", "reject_reason", "idea", "created",
-             "updated", "epic", "added_by"]
+             "updated", "epic", "added_by", "tags"]
 ITEM_DETAIL_KEYS = [*ITEM_KEYS, "merged_into_item", "merged_items", "requests", "history"]
 REQUEST_KEYS = ["id", "project", "title", "text", "text_max", "status", "items", "run", "current_run",
                 "waiting_for_reply", "issue_keys", "issues", "error", "by", "created", "updated", "team", "team_changes",
@@ -793,6 +793,7 @@ def test_the_backlog_is_in_the_openapi_schema(project):  # noqa: F811
     paths = APIClient().get("/api/schema/", {"format": "json"}).json()["paths"]
     for path in ("backlog/items/", "backlog/items/{item_id}/", "backlog/items/{item_id}/triage/",
                  "backlog/items/{item_id}/merge/", "backlog/items/{item_id}/reject/", "backlog/items/{item_id}/reopen/",
-                 "backlog/items/{item_id}/done/", "backlog/requests/", "backlog/requests/prompt/", "backlog/requests/{request_id}/", "backlog/requests/{request_id}/plan/",
+                 "backlog/items/{item_id}/done/", "backlog/tags/", "backlog/tags/{name}/", "backlog/tags/{name}/merge/",
+                 "backlog/requests/", "backlog/requests/prompt/", "backlog/requests/{request_id}/", "backlog/requests/{request_id}/plan/",
                  "backlog/requests/{request_id}/discard/", "backlog/requests/{request_id}/stop/"):
         assert f"/api/v1/projects/{{slug}}/{path}" in paths, path

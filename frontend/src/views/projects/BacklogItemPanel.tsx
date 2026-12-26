@@ -9,7 +9,7 @@ import Typography from "@mui/material/Typography";
 
 import {
   editBacklogItem, getBacklogItem, mergeBacklogItem, rejectBacklogItem, reopenBacklogItem, triageBacklogItem,
-  type BacklogItem, type BacklogItemDetail, type PlannedIssue,
+  type BacklogItem, type BacklogItemDetail, type BacklogTag, type PlannedIssue,
 } from "../../api/backlog";
 import { refusalText } from "../../api/client";
 import { IssueStatusChip } from "../../blocks/status";
@@ -25,6 +25,7 @@ import EpicField from "../shared/EpicField";
 import { useLoad } from "../shared/useLoad";
 import BacklogHistory from "./BacklogHistory";
 import BacklogItemDialog from "./BacklogItemDialog";
+import ItemTags from "./ItemTags";
 import { ITEM_STATE } from "./backlogFormat";
 
 type Props = {
@@ -32,12 +33,17 @@ type Props = {
   id: number;
   /** The list's items: what this one can be merged into. */
   items: BacklogItem[];
+  /** The project's list of tags. */
+  tags: BacklogTag[];
+  /** The list's reads so far: a change made on the item's row reads it again here. */
+  listVersion: number;
   staff: boolean;
   /** The signed-in user's name ("" signed out): they edit the new items they added. */
   /** A change was saved: the list reads again. */
   onChanged: () => void;
   onOpenItem: (id: number) => void;
   onOpenRequest: (id: number) => void;
+  onManageTags: () => void;
   onClose: () => void;
   testId?: string;
 };
@@ -74,11 +80,13 @@ export function PlannedIssues({ issues, testId }: { issues: PlannedIssue[]; test
  * stored on it), what merged into it and the requests that held it; its history (the events); and the triage actions,
  * staff's (a user edits the new items they added).
  */
-export default function BacklogItemPanel({ slug, id, items, staff, onChanged, onOpenItem, onOpenRequest, onClose, testId = "backlog-item" }: Props) {
+export default function BacklogItemPanel({ slug, id, items, tags, listVersion, staff, onChanged, onOpenItem, onOpenRequest, onManageTags, onClose, testId = "backlog-item" }: Props) {
   const { t, i18n } = useTranslation();
   const [version, setVersion] = useState(0);
   const [shown, setShown] = useState<BacklogItemDetail | null>(null);
-  const loaded = useLoad(() => getBacklogItem(slug, id), `backlog-item:${slug}:${id}:${version}`);
+  const loaded = useLoad(() => getBacklogItem(slug, id), `backlog-item:${slug}:${id}:${version}:${listVersion}`);
+  // Kept while it is read again, so the panel doesn't blink.
+  if (loaded.data !== undefined && loaded.data !== shown) setShown(loaded.data);
   const item = loaded.data ?? (shown?.id === id ? shown : undefined);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -143,6 +151,12 @@ export default function BacklogItemPanel({ slug, id, items, staff, onChanged, on
         {(item.status === "merged" || item.status === "rejected") && button(t("backlog.actions.reopen"), () => void act(() => reopenBacklogItem(slug, item.id)), "reopen")}
       </Stack>
       <SignInHint text={t("backlog.signIn")} testId={`${testId}-sign-in-hint`} />
+      <Stack direction="row" sx={{ gap: 0.5, alignItems: "center", flexWrap: "wrap" }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>{t("backlog.fields.tags")}</Typography>
+        {item.tags.length === 0 && <Typography variant="body2">{t("backlog.tags.none")}</Typography>}
+        <ItemTags slug={slug} item={item} tags={tags} staff={staff} removable onManage={onManageTags} testId={`${testId}-tags`}
+          onChanged={(next) => { setShown(next); onChanged(); }} />
+      </Stack>
       <EpicField slug={slug} kind="item" id={item.id} epic={item.epic} staff={staff}
         onChanged={() => { setVersion((v) => v + 1); onChanged(); }} testId={`${testId}-epic`} />
       {item.issues.length > 0 && <PlannedIssues issues={item.issues} testId={`${testId}-issues`} />}
@@ -217,6 +231,7 @@ export default function BacklogItemPanel({ slug, id, items, staff, onChanged, on
           key={item.updated}
           open
           item={item}
+          tags={tags}
           onSave={(fields) => {
             setBusy(true);
             return editBacklogItem(slug, item.id, fields).then((next) => {

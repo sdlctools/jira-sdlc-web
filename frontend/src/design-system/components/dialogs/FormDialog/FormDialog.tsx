@@ -70,7 +70,8 @@ function FormDialog({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    // An Enter the field itself used (a suggestion picked from an autocomplete) is not the form's.
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.defaultPrevented) return;
     // A text input is a one-line field; a checkbox or a button keeps its own Enter.
     const target = event.target as HTMLElement;
     const oneLineField =

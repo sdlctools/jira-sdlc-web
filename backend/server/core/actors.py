@@ -18,7 +18,7 @@ scopes allow**, and an issue-scoped action only on its lane's issues (no lane = 
 | ``plan`` | the backlog's triage and requests, the ideas' writes (JSW-52: add, edit, status, promote, ask and withdraw a question), an issue's review edits, the assigner and its question cards: **the lead conversation's only** | the review's |
 | ``merge`` | merge by policy (JSW-44, ``core.merge_policy``): ``POST issues/<KEY>/merge/``, under the project's setting; the Merge button's landing stays the user's | yes |
 | ``land-story`` (needs ``merge``) | land a story into its base (JSW-73, ``core.stories``): ``POST issues/<STORY>/merge/``, under the project's setting, as a merge by policy | yes |
-| ``backlog`` | add a backlog item, and edit one with ``plan`` too (JSW-100): granted on purpose, never by default (the lead's; a manager's when its start code ticks it; never a station's) | |
+| ``backlog`` | add a backlog item and tag one (backlog 1020), and edit one with ``plan`` too (JSW-100): granted on purpose, never by default (the lead's; a manager's when its start code ticks it; never a station's) | |
 
 **The lead conversation shares the seat with the user** (JSW-55, ``core.agents``): the one live lead conversation
 plans (``plan``) with nothing to take, and the user is never refused while it is live. The seat's exclusivity only

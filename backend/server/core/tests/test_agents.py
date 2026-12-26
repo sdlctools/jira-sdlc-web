@@ -699,7 +699,7 @@ def test_an_agents_backlog_item_names_it_and_its_role(project):  # noqa: F811
     r = client(token).post(f"/api/v1/projects/app/backlog/items/{item}/triage/", format="json")
     assert (r.status_code, r.json()) == (403, {"error": "manager-2 has no plan scope"})
     r = client(token).patch(f"/api/v1/projects/app/backlog/items/{item}/", {"title": "x"}, format="json")
-    assert (r.status_code, r.json()) == (403, {"error": "manager-2 for s adds items; editing one is staff's or the lead's"})
+    assert (r.status_code, r.json()) == (403, {"error": "manager-2 for s adds and tags items; editing one is staff's or the lead's"})
     lead, lead_session = lead_for()
     assert "backlog" in lead_session.scopes
     r = lead.post("/api/v1/projects/app/backlog/items/", {"title": "The lead's"}, format="json")

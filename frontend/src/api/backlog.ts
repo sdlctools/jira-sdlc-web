@@ -49,7 +49,13 @@ export type BacklogItem = {
   epic: EpicRef | null;
   /** Who added it, as the app knew it from the token (JSW-100). */
   added_by: AddedBy;
+  /** What it is about (backlog 1020): names from the project's list, by name. */
+  tags: string[];
 };
+
+/** A tag of the project's list (`core/backlog_tags.py`): `open` its items not planned yet, `total` all of them. */
+export type BacklogTag = { name: string; open: number; total: number };
+export type BacklogTagList = { tags: BacklogTag[] };
 
 /** `kind`: `staff`, `agent` (its `session`), `run` (a job's manager run), `command`
  * (`manage.py backlog`), or "" for an item from before JSW-100. */
@@ -100,20 +106,23 @@ export type BacklogRequest = {
 
 export type BacklogRequestDetail = BacklogRequest & { run_detail: SetupRun | null; history: BacklogEvent[] };
 
-export type ItemFilters = Partial<{ status: string; urgency: string; impact: string; source: string; q: string }>;
+export type ItemFilters = Partial<{ status: string; urgency: string; impact: string; source: string; q: string; /** The items that have all of them. */ tag: string[] }>;
 export type ItemFields = Partial<{
   title: string; what: string; why: string; urgency: Urgency; impact: Impact; source: Source; refs: string[];
+  /** `tags` replaces an item's; the other two put some on and take some off, in any state. */
+  tags: string[]; add_tags: string[]; remove_tags: string[];
 }>;
 
 const at = (slug: string, rest: string) => `/projects/${encodeURIComponent(slug)}/backlog/${rest}`;
-const send = (method: "POST" | "PATCH", body: unknown = {}): RequestInit => ({
+const send = (method: "POST" | "PATCH" | "DELETE", body: unknown = {}): RequestInit => ({
   method,
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
 
 export const listBacklog = (slug: string, filters: ItemFilters = {}) => {
-  const query = new URLSearchParams(Object.entries(filters).filter(([, v]) => v !== undefined && v !== "") as [string, string][]);
+  const query = new URLSearchParams(Object.entries(filters).flatMap(([k, v]) => (Array.isArray(v) ? v : [v])
+    .filter((one): one is string => one !== undefined && one !== "").map((one) => [k, one])));
   const qs = query.toString();
   return apiRequest<BacklogList>(at(slug, `items/${qs ? `?${qs}` : ""}`));
 };
@@ -131,9 +140,20 @@ export const rejectBacklogItem = (slug: string, id: number, reason: string) =>
 export const reopenBacklogItem = (slug: string, id: number) =>
   apiRequest<BacklogItemDetail>(at(slug, `items/${id}/reopen/`), send("POST"));
 
+export const listBacklogTags = (slug: string) => apiRequest<BacklogTagList>(at(slug, "tags/"));
+/** Every change of the list is answered with the list. */
+export const addBacklogTag = (slug: string, name: string) => apiRequest<BacklogTagList>(at(slug, "tags/"), send("POST", { name }));
+export const renameBacklogTag = (slug: string, tag: string, name: string) =>
+  apiRequest<BacklogTagList>(at(slug, `tags/${encodeURIComponent(tag)}/`), send("PATCH", { name }));
+export const mergeBacklogTag = (slug: string, tag: string, into: string) =>
+  apiRequest<BacklogTagList>(at(slug, `tags/${encodeURIComponent(tag)}/merge/`), send("POST", { into }));
+export const removeBacklogTag = (slug: string, tag: string) =>
+  apiRequest<BacklogTagList>(at(slug, `tags/${encodeURIComponent(tag)}/`), send("DELETE"));
+
 export const listBacklogRequests = (slug: string) => apiRequest<{ requests: BacklogRequest[] }>(at(slug, "requests/"));
-export const makeBacklogRequest = (slug: string, items: number[], title: string) =>
-  apiRequest<BacklogRequestDetail>(at(slug, "requests/"), send("POST", { items, title }));
+/** `triage`: the new items among them are triaged on the way (backlog 1020); without it a new one is refused. */
+export const makeBacklogRequest = (slug: string, items: number[], title: string, triage = false) =>
+  apiRequest<BacklogRequestDetail>(at(slug, "requests/"), send("POST", { items, title, triage }));
 export const getBacklogRequest = (slug: string, id: number) => apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/`));
 export const editBacklogRequest = (slug: string, id: number, fields: Partial<{ title: string; text: string; items: number[] }>) =>
   apiRequest<BacklogRequestDetail>(at(slug, `requests/${id}/`), send("PATCH", fields));
