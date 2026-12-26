@@ -1105,6 +1105,7 @@ const en = {
     combine: {
       title: "Combine into a request",
       intro_one: "{{count}} item goes into a draft request. Its text is filled from the item, and you can edit it before planning.",
+      intro_two: "{{count}} items go into a draft request. Its text is filled from the items, in the order shown, and you can edit it before planning.",
       intro_other: "{{count}} items go into a draft request. Its text is filled from the items, in the order shown, and you can edit it before planning.",
       fresh_one: "{{count}} of them is new: it is triaged on the way.",
       fresh_two: "{{count}} of them are new: they are triaged on the way.",

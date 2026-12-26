@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
+import i18n from "../../i18n";
 import type { BacklogItem, BacklogItemDetail, BacklogRequestDetail } from "../../api/backlog";
 import type { Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
@@ -98,6 +99,21 @@ describe("the backlog's tags (backlog 1020)", () => {
     expect(query(router)).toBe("");
   });
 
+  it("disables the menu's tags while one is saved, so a second quick tick isn't lost without a sign", async () => {
+    setUp();
+    let save = () => {};
+    const saved = vi.mocked(backlogApi.editBacklogItem).getMockImplementation()!;
+    vi.mocked(backlogApi.editBacklogItem).mockImplementationOnce((...args) => new Promise((resolve) => { save = () => resolve(saved(...args)); }));
+    renderApp("/projects/cta/backlog");
+    await userEvent.click(within(await screen.findByTestId("backlog-row-tags-1")).getByRole("button", { name: "Tags of Finding 1" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "runs" }));
+    expect(screen.getByRole("menuitemcheckbox", { name: "playground" })).toHaveAttribute("aria-disabled", "true");
+    save();
+    await waitFor(() => expect(screen.getByRole("menuitemcheckbox", { name: "playground" })).not.toHaveAttribute("aria-disabled"));
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "playground" }));
+    await waitFor(() => expect(screen.getByTestId("backlog-row-tags-1")).toHaveTextContent("chatplaygroundruns"));
+  });
+
   it("takes a tag off by its chip in the item's panel, and the row follows", async () => {
     setUp();
     renderApp("/projects/cta/backlog?item=2");
@@ -121,6 +137,23 @@ describe("the backlog's tags (backlog 1020)", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Make the draft" }));
     await waitFor(() => expect(backlogApi.makeBacklogRequest).toHaveBeenCalledWith("cta", [1, 2], "chat", true));
     await waitFor(() => expect(query(router)).toBe("?tag=chat&request=9"));
+  });
+
+  it("makes no request of the list from before a filter that was refused", async () => {
+    setUp();
+    const { router } = renderApp("/projects/cta/backlog");
+    await screen.findByTestId("backlog-row-tags-1");
+    vi.mocked(backlogApi.listBacklog).mockImplementation((_slug, filters) => (filters?.tag === undefined
+      ? Promise.resolve({ items, counts: COUNTS }) : Promise.reject(new ApiError(400, "400", { error: "no tag chat in this project" }))));
+    await userEvent.click(screen.getByTestId("backlog-filter-tags-chat"));
+    expect(await screen.findByTestId("backlog-error")).toHaveTextContent("no tag chat in this project");
+    expect(query(router)).toBe("?tag=chat");
+    expect(screen.getByTestId("backlog-row-tags-2")).toBeInTheDocument(); // the unfiltered list is still there
+    expect(screen.getByTestId("backlog-combine-shown")).toBeDisabled();
+  });
+
+  it("says how many items go into the request in Hebrew, two of them too", () => {
+    for (const count of [1, 2, 3]) expect(i18n.t("backlog.combine.intro", { count, lng: "he" })).toMatch(/לטיוטת בקשה/);
   });
 
   it("offers no request of a list that isn't filtered", async () => {

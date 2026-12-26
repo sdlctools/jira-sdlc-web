@@ -216,8 +216,9 @@ export default function BacklogTab({ slug }: { slug: string }) {
                     {t("backlog.tags.manage")}
                   </Button>
                 )}
+                {/* A filter that was refused leaves the list from before on the page: not what a request would be of. */}
                 {staff && filtered && pickedIds.length === 0 && takeable.length > 0 && (
-                  <Button size="small" variant="outlined" startIcon={<MergeTypeRoundedIcon />} disabled={loaded.loading} data-testid="backlog-combine-shown"
+                  <Button size="small" variant="outlined" startIcon={<MergeTypeRoundedIcon />} disabled={loaded.loading || loaded.error !== undefined} data-testid="backlog-combine-shown"
                     onClick={() => combine({ ids: takeable.map((item) => item.id), fresh: takeable.filter((item) => item.status === "new").length, left: items.length - takeable.length })}>
                     {t("backlog.actions.combineShown", { count: takeable.length })}
                   </Button>

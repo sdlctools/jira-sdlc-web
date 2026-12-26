@@ -29,7 +29,8 @@ type Props = {
 
 /**
  * **A backlog item's tags** (backlog 1020), on its row and in its panel: a chip each, and for staff a menu of the project's
- * tags, each ticked on or off (it stays open for several). A click in it never reaches the row.
+ * tags, each ticked on or off (it stays open for several, disabled while one is saved). A click in it never reaches
+ * the row.
  */
 export default function ItemTags({ slug, item, tags, staff, onChanged, onManage, removable = false, testId }: Props) {
   const { t } = useTranslation();
@@ -63,7 +64,7 @@ export default function ItemTags({ slug, item, tags, staff, onChanged, onManage,
           anchorEl={anchor}
           onClose={() => setAnchor(null)}
           entries={[
-            ...tags.map((tag) => ({ id: `tag-${tag.name}`, label: <bdi>{tag.name}</bdi>, checked: item.tags.includes(tag.name), onClick: () => toggle(tag.name) })),
+            ...tags.map((tag) => ({ id: `tag-${tag.name}`, label: <bdi>{tag.name}</bdi>, checked: item.tags.includes(tag.name), disabled: busy, onClick: () => toggle(tag.name) })),
             { id: "manage", label: t("backlog.tags.change"), onClick: onManage },
           ]}
           testId={`${testId}-menu`}
