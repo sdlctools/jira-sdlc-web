@@ -10,7 +10,9 @@
 #   ./stack start     [--instance N|auto [--kind issue|job]]   bootstrap, Postgres, the Dagster database, migrate,
 #                                      then the API, Dagster (the runs its last stop left for dead failed
 #                                      first) and the frontend; waits until they answer. An instance ends
-#                                      with {"instance": N, "urls": {…}} on stdout
+#                                      with {"instance": N, "urls": {…}} on stdout. Postgres then comes back by
+#                                      itself when Docker restarts, until it is stopped (stop, stop --infra);
+#                                      restart sets that too, so ./stack update brings it to what already runs
 #   ./stack stop      [--instance N|auto]   stop the services (an instance: also its Postgres, data
 #                                      kept); --infra: the main checkout's Postgres too. Only what this
 #                                      checkout's start started: never a process that has a service's old
@@ -438,7 +440,20 @@ make_network() {
   log "  $NET created ($INSTANCE_SUBNET)"
 }
 
-start_postgres() { compose up -d --wait --wait-timeout 60 >&2; }
+start_postgres() { compose up -d --wait --wait-timeout 60 >&2 && keep_postgres; }
+
+# keep_postgres: Postgres comes back with Docker (a system upgrade restarts it), unless it was stopped on purpose
+# (./stack stop): Docker's unless-stopped. Set on the container, which goes on running, never in a compose file: that
+# change would have the next start make the container anew under the services. The main checkout's also gives it to each
+# running instance's, whose own ./stack may be older. A container it can't be set on works as before: said, not a failure.
+keep_postgres() {
+  local ours="$NAME_PREFIX(-i[0-9]+)?" found
+  [ "$MODE" = main ] || ours=$NAME
+  found=$(docker ps --format '{{.Names}}' | grep -E "^$ours-postgres$") || return 0   # none runs
+  # shellcheck disable=SC2086
+  docker update --restart unless-stopped $found >/dev/null \
+    || log "  $(warn "Postgres won't come back by itself when Docker restarts") (docker update failed: $(echo $found))"
+}
 
 make_dagster_db() {
   local db; db=$(env_get DAGSTER_POSTGRES_DB)
@@ -815,6 +830,8 @@ restart() {
   # The bind switched off since the start: its listener is stopped, not started again.
   if [ -z "$LAN" ] && [[ " $which " == *" api-lan "* ]]; then stop_service api-lan; which=${which/api-lan/}; fi
   case " $which " in *" api "* | *" dagster "*) step "Install XState" ready_xstate ;; esac   # both take a job's steps
+  # An update restarts what changed, by the new ./stack: so it reaches the containers of a PC that already runs the app.
+  step "Keep Postgres across Docker's restarts" keep_postgres
   for s in $which; do stop_service "$s"; done
   for s in $which; do step "Start $s" start_svc "$s"; done
   for s in $which; do step "Wait for $s" wait_svc "$s"; done
