@@ -13,6 +13,7 @@ import {
   resumeRun,
   reviseRun,
   type AskDecision,
+  type ReviseOptions,
   type RunActivity,
   type RunAsk,
   type RunEntry,
@@ -42,6 +43,7 @@ export const activityOf = (event: AppEvent): RunActivity | null => {
     ...(typeof p.model === "string" ? { model: p.model } : {}),
     ...(p.window === undefined ? {} : { window: typeof p.window === "number" ? p.window : null }),
     ...(p.share === undefined ? {} : { share: typeof p.share === "number" ? p.share : null }),
+    ...(p.limit === undefined ? {} : { limit: typeof p.limit === "number" ? p.limit : null }),
     cost_usd: typeof p.cost_usd === "number" ? p.cost_usd : null,
   };
 };
@@ -266,8 +268,12 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
 
   const start = (note: string, profile: number | null = null) => act(() => source.start(note, profile));
 
+  /** In a session with little room left (`SetupRun.room`), which the panel says before it is asked, the request says so
+   * too: the server refuses it otherwise. Beside a linked subagent at work only the person's own word goes on (`source.anyway`). */
   const revise = async (note: string) => {
-    if (run !== null) await act(() => (source.anyway ? reviseRun(slug, run.id, note, true) : reviseRun(slug, run.id, note)));
+    if (run === null) return;
+    const options: ReviseOptions = { ...(source.anyway ? { anyway: true } : {}), ...(run.room?.state === "little" ? { little_room: true } : {}) };
+    await act(() => (Object.keys(options).length > 0 ? reviseRun(slug, run.id, note, options) : reviseRun(slug, run.id, note)));
   };
 
   /**

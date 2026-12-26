@@ -110,7 +110,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import epics
+from . import context_limit, epics
 from .events import emit
 from .models import Job, Project, Run
 from .run_again import again, resume_note
@@ -1191,7 +1191,9 @@ def take_over(job: Job, *, by: str) -> Job:
 
 
 def retry(job: Job, *, by: str) -> Job:
-    """A stopped job carries on: the run that stopped it, its step's or its node's, queued again (fresh)."""
+    """A stopped job carries on: the run that stopped it, its step's or its node's, queued again (fresh). A ``continue`` job's
+    step resumes the job's conversation, unless that is at its context limit: the job goes on in a new one then, from here on.
+    A new session that takes over from a run at its limit gets that run's report."""
     with transaction.atomic():
         job = _lock(job)
         if job.state != "stopped":
@@ -1209,7 +1211,15 @@ def retry(job: Job, *, by: str) -> Job:
         if stopped is not None and not (job.drive == "terminal" and stopped.kind == "manager"):
             # Fresh: a manager step's prompt made again from the job; an agent's, its node's brief.
             node = next((n for n in job.plan if n.get("id") == stopped.job_node), None)
-            note = ((node or {}).get("brief") or stopped.note) if stopped.kind == "agent" else ""
+            left = context_limit.carried(stopped)
+            if stopped.kind == "agent":
+                note = ((node or {}).get("brief") or stopped.note) + left
+            else:
+                if job.drive == "continue" and job.session_id and context_limit.room(stopped)["state"] == "none":
+                    job.session_id = ""  # ``claim_session`` makes the job's new one
+                    job.save(update_fields=["session_id", "updated"])
+                first = job.drive == "fresh" or not job.session_id
+                note = manager_note(job, stopped.job_node, first=True) + left if first and left else ""
             queue_job_run(job, stopped.kind, stopped.job_node, by=by, note=note, role=stopped.role, retry=True)
     advance(job)
     return job
@@ -1378,6 +1388,8 @@ def _advance(job: Job) -> None:
         if run.status == "cancelled":
             return _stop(job, run, f"{_what(run)} was cancelled ({run.error or 'by the user'})")
         why = _resume(job, run, now)
+        if why == "not mechanical" and run.outcome == context_limit.REACHED:
+            return _stop(job, run, f"{_what(run)} {run.error}")
         if why == "not mechanical":
             return _stop(job, run, f"{_what(run)} failed: {(run.error or 'no reason given')[:500]}")
         if why:

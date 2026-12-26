@@ -358,6 +358,8 @@ def test_it_is_waited_for_or_passed_by_whoever_asks(playground, busy, staff, wha
     assert r.status_code in (400, 409), r.json()
     assert "a subagent is working in this worktree (Sketch the job page, started by lead-56)" in r.json()["error"]
     assert not Run.objects.exists() and not InstanceOp.objects.exists()
+    # What the page sends by itself in a chat with little room left is no word on a subagent at work.
+    assert staff.post(path, {**body, "little_room": True}, format="json").status_code in (400, 409)
     r = staff.post(path, {**body, "anyway": True}, format="json")
     assert r.status_code == 201, r.json()
 
@@ -422,8 +424,11 @@ def test_a_message_with_pictures_goes_on_too_and_anyway_is_a_yes_or_a_no(playgro
 
     url = f"/api/v1/playgrounds/{playground.pk}/chat/"
     assert staff.post(url, {"message": "x", "anyway": "perhaps"}, format="json").status_code == 409
+    assert staff.post(url, {"message": "x", "anyway": True, "little_room": "perhaps"}, format="json").status_code == 409
     form = {"message": "Like this.", "images": [_image()]}
     assert staff.post(url, form, format="multipart").status_code == 409
+    little = staff.post(url, {"message": "Like this.", "images": [_image()], "little_room": "true"}, format="multipart")
+    assert little.status_code == 409 and "a subagent is working" in little.json()["error"]
     assert staff.post(url, {"message": "Like this.", "images": [_image()], "anyway": "true"}, format="multipart").status_code == 201
 
 
@@ -432,6 +437,8 @@ def test_a_conversions_continue_waits_too(playground, busy):  # noqa: F811
                              checkout_path=playground.worktree_path, finished=timezone.now())
     with pytest.raises(RunRefused, match="a subagent is working"):
         queue_revision(run, by="s", note="Go on.")
+    with pytest.raises(RunRefused, match="a subagent is working"):
+        queue_revision(run, by="s", note="Go on.", little_room=True)
     assert queue_revision(run, by="s", note="Go on.", anyway=True).revises_id == run.pk
 
 
@@ -492,6 +499,6 @@ def test_the_page_reads_as_json(playground, staff):  # noqa: F811
     """What the page is given: these keys (the frontend's types name them)."""
     got = _read(staff, playground)
     assert set(got) == {"callers", "unlinked", "agents", "chats", "runs", "live", "working", "holding", "refusal", "cost", "context_levels"}
-    assert got["context_levels"] == {"warn": 70, "high": 85}
+    assert got["context_levels"] == {"warn": 90, "high": 97}
     json.dumps(got)
     assert playground_agents.refusal(playground) == ""

@@ -231,10 +231,16 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
   const runStatus = (run: LatestRun) =>
     run.outcome === "limit_stopped"
       ? run.limit?.resets_at ? t("active.runLimit", { when: when(run.limit.resets_at) }) : t("active.runLimitUnknown")
-      : t(`setup.runs.status.${run.status}`);
-  // The beat patched in since the page was read; none on a station's row: its run's id is the station's own, which a run
-  // of this hub's can have too, and its beats don't come here.
-  const beatOf = (r: ActiveIssue, run: LatestRun) => (r.station === null && run.id !== undefined ? activity[run.id] : undefined);
+      : run.outcome === "context_limit" ? t("setup.runs.contextLimit.reached") : t(`setup.runs.status.${run.status}`);
+  // The beat patched in since the page was read, unless the page was read after it: then the page knows more. None on a
+  // station's row: its run's id is the station's own, which a run of this hub's can have too, and its beats don't come here.
+  const beatOf = (r: ActiveIssue, run: LatestRun) => {
+    const beat = r.station === null && run.id !== undefined ? activity[run.id] : undefined;
+    const at = beat?.at ? Date.parse(beat.at) : null;
+    const read = Date.parse(shownActivity(run.activity)?.at ?? run.last_line_at ?? "");
+    // The same line seen by both: the beat's reading of it, and the page's of how long ago that was.
+    return beat === undefined || (at !== null && at < read) ? undefined : { ...beat, later: at === null || Number.isNaN(read) || at > read };
+  };
   const activityShown = (r: ActiveIssue, run: LatestRun) => beatOf(r, run) ?? shownActivity(run.activity);
   // What the row's run says beside its state (JSW-47): a resume's wait, or what it is doing.
   const runExtra = (r: ActiveIssue): string[] => {
@@ -250,8 +256,13 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
     const shown = activityShown(r, run);
     // The backend's own reading (JSW_RUN_QUIET_MIN, from the run's last line or its start, never its time in the queue,
     // and none while it waits on a card), as of the page's last read; a line since then means it isn't quiet.
-    const quiet = beatOf(r, run) === undefined ? (run.quiet_min ?? null) : null;
-    return [...(shown !== null && shown.tool !== "" ? [shown.tool] : []), ...(quiet !== null ? [t("active.runQuiet", { min: quiet })] : [])];
+    const quiet = beatOf(r, run)?.later ? null : (run.quiet_min ?? null);
+    return [
+      ...(shown !== null && shown.tool !== "" ? [shown.tool] : []),
+      ...(run.over_time != null ? [t("runNumbers.overTime", { min: run.over_time.limit_min })] : []),
+      ...(run.context_stop != null ? [t("active.runStopping")] : []),
+      ...(quiet !== null ? [t("active.runQuiet", { min: quiet })] : []),
+    ];
   };
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const testId = heading ? `active-${group}` : `active-${group}-rows`;

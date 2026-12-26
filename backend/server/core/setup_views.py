@@ -16,7 +16,7 @@
 | ``GET projects/<slug>/setup/runs/<id>/stream/?offset=N`` | anyone | the run's transcript from byte N, the next offset, the run and its asks |
 | ``GET projects/<slug>/setup/document/`` | anyone | the survey's ``stack.d/STACK.md`` as its branch or PR has it, and where it was read (slice 4c, JSW-132) |
 | ``GET projects/<slug>/setup/releases/`` | anyone | its releases, read-only (JSW-143, ``core.releases``): each repo's latest ``vX.Y.Z``, a workspace's pinned member versions, the GitHub pages |
-| ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note}`` | staff | ask for changes: a run that resumes this one's session (slice 4c) |
+| ``POST projects/<slug>/setup/runs/<id>/revise/`` ``{note, anyway?, little_room?}`` | staff | ask for changes: a run that resumes this one's session (slice 4c); with little room left in it, only with ``anyway`` or ``little_room`` (``anyway`` also goes on beside a linked subagent at work) |
 | ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}`` (an agent recording the user's own answer adds ``relayed: true``, JSW-55); decide a permission ``{allow, note?, scope?, rule?}`` (slice 4b; ``scope`` ``run`` / ``project``, JSW-38: never an agent's) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 | ``projects/<slug>/runs/<id>/stream/``, ``…/cancel/``, ``…/revise/``, ``…/asks/<ask>/answer/`` | as above | the same, for any run of the project: an executor's too (slice 6a) |
@@ -368,6 +368,7 @@ class ProjectSetupActions:
         try:
             revision = queue_revision(run, by=actor_name(request), note=str(request.data.get("note") or ""),
                                       anyway=request.data.get("anyway") is True,
+                                      little_room=request.data.get("little_room") is True,
                                       agent=agent_session_of(request))
         except RunRefused as exc:
             return _refused(exc)

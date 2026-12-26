@@ -18,6 +18,7 @@ from core.models import Event, ModelPrice, Run, RunAsk
 from core.run_activity import Tail, limit_stop, quiet_min, tool_line
 from core.setup_runs import RESUME_NOTE, RunRefused, cancel_run, payload, queue_resume, queue_run, run_setup
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
+from core.context_limit import at_start
 
 RESETS = 1795896600  # 2026-11-28 20:10 UTC
 
@@ -182,7 +183,7 @@ def test_the_tail_reads_the_main_sessions_requests_and_last_tool_a_beat_at_a_tim
         _line(f, {"type": "system", "subtype": "init"})
         assert tail.read() and tail.activity({}, {}) == {"at": tail.activity({}, {})["at"], "tool": "", "turns": 0,
                                                          "context": None, "model": "", "window": None, "share": None,
-                                                         "cost_usd": None}
+                                                         "limit": None, "cost_usd": None}
         _line(f, {"type": "assistant", "message": {"id": "a", "model": "m", "usage": usage, "content": [
             {"type": "tool_use", "name": "Bash", "input": {"command": "rm -rf secret", "description": "Run   the suite"}}]}})
         _line(f, {"type": "assistant", "message": {"id": "a", "model": "m", "usage": usage, "content": []}})  # same request
@@ -219,7 +220,7 @@ def test_a_live_run_keeps_its_activity_on_its_row_and_emits_it_on_its_beats(proj
     tools = [e.payload["tool"] for e in beats]
     assert tools[0] == "Bash: Run the suite" and tools[-1] == "Read"  # a tool without a description: its name only
     for e in beats:  # the tool's name and description, and numbers: no transcript text
-        assert set(e.payload) == {"at", "tool", "turns", "context", "model", "window", "share", "cost_usd"}
+        assert set(e.payload) == {"at", "tool", "turns", "context", "model", "window", "share", "limit", "cost_usd"}
         assert "/secret/text.py" not in json.dumps(e.payload) and "pytest -q" not in json.dumps(e.payload)
     assert len({json.dumps(e.payload) for e in beats}) == len(beats)  # only when something changed
     assert run.activity["turns"] == 2 and run.activity["context"] == 1210
@@ -278,7 +279,7 @@ def test_a_resume_after_the_reset_resumes_the_same_session_with_the_standard_not
     resumed.refresh_from_db()
     called = json.loads(fake.read_text())
     assert called["argv"][called["argv"].index("--resume") + 1] == stopped.session_id == resumed.session_id
-    assert called["stdin"].startswith(resumed.note) and "Carry on with what this session was asked to do" in called["stdin"]
+    assert called["stdin"].startswith(f"{at_start(resumed)}\n\n{resumed.note}") and "Carry on with what this session was asked to do" in called["stdin"]
     assert resumed.status == "done"
 
 

@@ -10,7 +10,7 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/instances/<id>/ops/`` ``{action, confirm?, anyway?}`` | staff | start, stop, tear down or wipe (slice 5b): 201 with the op, 409 with the reason it can't now; a playground's wipe (its Discard, JSW-122) needs ``confirm: true``, else 409 saying what it loses |
 | ``GET/POST projects/<slug>/playgrounds/`` ``{name}`` | anyone / staff | the project's live playgrounds (JSW-122, ``core.playgrounds``); New playground: its row and its make queued (``repos.sh playground <name>``, then ``./stack start``): 201 with the instance, 409 with the reason |
 | ``GET/POST projects/<slug>/instances/<id>/convert/`` ``{note?, profile?, anyway?}`` | anyone / staff (``plan``) | a playground's Convert to issue (JSW-123, ``core.convert``): its convert runs (``latest``, ``history``); queue one, the assigner's playground mode in its worktree (``note``: the session's requests, context for the issue): 201 with the run, 400 with the reason |
-| ``GET/POST playgrounds/<id>/chat/`` ``?chat=<id>`` / ``{message, chat?, fresh?, profile?, subagents?, anyway?}`` | anyone / ``run`` | a playground's chats (JSW-124, ``core.playground_chat``): the turns, oldest first, of every chat or of one (``?chat=<id>``, ``?chat=latest``; 404 for an unknown one), each a run with its ``chat``, ``message``, ``files`` (its pictures, backlog 917) and ``reply``; ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none); ``chats``, each one's line (backlog 930), and ``default_profile``, what a new one runs on; ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, in ``chat``, in a new one with ``fresh: true`` (backlog 688), else in the last one, on ``profile`` from then on when given (backlog 934), its subagents on ``subagents`` (a profile, or ``"same"``: as the chat): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (the same fields, ``images`` parts). Kept, read only, after Convert to issue |
+| ``GET/POST playgrounds/<id>/chat/`` ``?chat=<id>`` / ``{message, chat?, fresh?, profile?, subagents?, anyway?, little_room?}`` | anyone / ``run`` | a playground's chats (JSW-124, ``core.playground_chat``): the turns, oldest first, of every chat or of one (``?chat=<id>``, ``?chat=latest``; 404 for an unknown one), each a run with its ``chat``, ``message``, ``files`` (its pictures, backlog 917) and ``reply``; ``resume`` (the session the next message resumes: its id, turns, context and window; null when there is none); ``chats``, each one's line (backlog 930), and ``default_profile``, what a new one runs on; ``held_by`` (a Convert to issue holding its worktree, else null), and ``refusal`` (why no message can be sent now, "" when one can); a message: the next turn queued in its worktree, in ``chat``, in a new one with ``fresh: true`` (backlog 688), else in the last one, on ``profile`` from then on when given (backlog 934), its subagents on ``subagents`` (a profile, or ``"same"``: as the chat): 201 with the turn, 409 with the reason; with pictures, as ``multipart/form-data`` (the same fields, ``images`` parts). Kept, read only, after Convert to issue |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone | a picture sent in that chat (backlog 917, ``core.files``), with its checked type; else 404 |
 | ``GET/POST playgrounds/<id>/agents/`` ``{agent, session?}``, ``GET playgrounds/<id>/agents/<agent>/`` ``?session=&after=`` | anyone / ``run`` | a playground's subagents (``core.playground_agents``): its chats' and the leads' linked ones, by caller and message, what they cost; link a lead's; one's conversation |
 | ``GET projects/<slug>/instances/<id>/changes/`` | anyone | what its worktree changed per repo, ``repos.sh diff`` read now (a playground's page, its Discard's confirm): ``{repos, error, lost}`` |
@@ -24,8 +24,8 @@ merge screen, grants, tool rules, profiles and an issue's approval stay the user
 | ``POST projects/<slug>/grants/<id>/clear/`` | staff | clear a grant (kept for the record): 200, or 409 when it was cleared already |
 | ``GET/POST projects/<slug>/tool-rules/`` ``?issue=<KEY>`` / ``{rule, level, issue_key?, allow}`` | anyone / staff | the tools its runs may use beyond the fixed ones (JSW-38): the project's rules, the issue's, what is in force, the history; set one: 201, 400 with the reason |
 | ``POST projects/<slug>/tool-rules/<id>/clear/`` | staff | clear a rule (kept for the record): 200, or 409 when it was cleared already |
-| ``GET/POST projects/<slug>/run-limits/`` / ``{kind, minutes}`` | anyone / staff | its runs' time limits per kind (JSW-114): each kind's default, the project's row and the limit in force, the range, the history; set one (whole minutes, 5 to 480): 201, 400 with the reason |
-| ``POST projects/<slug>/run-limits/<kind>/clear/`` | staff | clear a kind's limit, back to its default (kept for the record): 200, 409 when it has none, 400 for an unknown kind |
+| ``GET/POST projects/<slug>/run-limits/`` / ``{kind, minutes}`` or ``{kind, tokens}`` | anyone / staff | its runs' two limits per kind (``core.run_limits``): ``time``, after how many minutes one notice is given (``value`` null: none), and ``context``, how many tokens a conversation may hold; each with its default, the project's row and what is in force; the ranges, the history; set one (whole minutes, 5 to 1,440, or null; or whole tokens, 100,000 to 5,000,000): 201, 400 with the reason |
+| ``POST projects/<slug>/run-limits/<kind>/clear/`` ``{what?}`` | staff | clear a kind's limit (``what``: ``time``, the default, or ``context``), back to its default (kept for the record): 200, 409 when it has none, 400 for an unknown kind |
 | ``GET/POST projects/<slug>/assigner/`` ``{request, profile?}`` | anyone / staff | the project's assigner runs; plan a request into issues and worktrees (slice 6b): 201, or 400 with the reason |
 | ``GET projects/<slug>/issues/<KEY>/review/`` | anyone | an issue an assigner run created, read live from Jira: its summary, its description as Markdown, its approval (JSW-17) |
 | ``PATCH projects/<slug>/issues/<KEY>/review/`` ``{summary?, description?, base}`` | staff | write what changed to Jira: the issue as Jira then holds it; 409 when Jira changed since ``base`` |
@@ -470,8 +470,11 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
         if (refused := actor_allows(request, "settings")) is not None:
             return refused
         body = request.data if isinstance(request.data, dict) else {}
+        if ("minutes" in body) == ("tokens" in body):  # a null minutes is a choice (no notice), so a missing one isn't
+            return Response({"error": "say minutes (null: no notice) or tokens"}, status=400)
         try:
-            row = run_limits.set_limit(project, kind=body.get("kind"), minutes=body.get("minutes"),
+            what = run_limits.CONTEXT if "tokens" in body else run_limits.TIME
+            row = run_limits.set_limit(project, kind=body.get("kind"), what=what, value=body.get("tokens", body.get("minutes")),
                                        by=actor_name(request))
         except run_limits.LimitRefused as exc:
             return Response({"error": str(exc)}, status=400)
@@ -485,8 +488,11 @@ class ProjectViewSet(CsrfErrorMixin, ProjectSetupActions, ProjectBacklogActions,
             return refused
         if kind not in run_limits.DEFAULTS:
             return Response({"error": f"kind must be one of {', '.join(run_limits.KINDS)}"}, status=400)
+        body = request.data if isinstance(request.data, dict) else {}
+        if (what := body.get("what", run_limits.TIME)) not in run_limits.WHAT:
+            return Response({"error": f"what must be one of {', '.join(run_limits.WHAT)}"}, status=400)
         try:
-            row = run_limits.clear_limit(project, kind=kind, by=actor_name(request))
+            row = run_limits.clear_limit(project, kind=kind, what=what, by=actor_name(request))
         except run_limits.LimitRefused as exc:
             return Response({"error": str(exc)}, status=409)
         return Response({"run_limit": run_limits.payload(row), **run_limits.limits_payload(project)})
@@ -641,7 +647,7 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
         body = request.data if isinstance(request.data, dict) else {}
         message, fresh, images = body.get("message", ""), body.get("fresh", False), []
         chat, profile, anyway = body.get("chat"), body.get("profile"), body.get("anyway", False)
-        subagents = body.get("subagents")
+        subagents, little_room = body.get("subagents"), body.get("little_room", False)
         if isinstance(body, QueryDict):  # multipart, with pictures: its values are text, its line ends CRLF
             images = request.FILES.getlist("images")
             if len(images) != sum(len(sent) for _, sent in request.FILES.lists()):  # a file as message or fresh too
@@ -649,11 +655,13 @@ class PlaygroundChatView(CsrfErrorMixin, APIView):
                                 status=409)
             said = {"true": True, "false": False}
             message, fresh, anyway = message.replace("\r\n", "\n"), said.get(fresh, fresh), said.get(anyway, anyway)
+            little_room = said.get(little_room, little_room)
             chat, profile, subagents = _number(chat), _number(profile), _number(subagents)
         try:
             run = playground_chat.say(instance, message, by=actor_name(request), agent=agent_session_of(request),
                                       chat=chat, fresh=fresh, profile=profiles.pick(profile),
-                                      subagents=profiles.pick_subagents(subagents), images=images, anyway=anyway)
+                                      subagents=profiles.pick_subagents(subagents), images=images, anyway=anyway,
+                                      little_room=little_room)
         except (playground_chat.ChatRefused, profiles.ProfileRefused) as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(playground_chat.turn_payload(run), status=201)

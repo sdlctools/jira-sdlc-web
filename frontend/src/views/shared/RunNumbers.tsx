@@ -5,7 +5,7 @@ import Chip from "@mui/material/Chip";
 import Link from "@mui/material/Link";
 
 import { DurationText } from "../../design-system/components/feedback";
-import { quietMinutes } from "../projects/runActivityState";
+import { overTime, quietMinutes } from "../projects/runActivityState";
 import { compactNumber } from "../../lib/workspace/format";
 import { useNow } from "./useNow";
 import { RunContext, RunElapsed, Unmeasured } from "./RunFigures";
@@ -15,8 +15,6 @@ import { liveContext, profileText, secondsSince, tokensOf, toolName, type Number
 /** How often a live row reads the clock again ("Read · 20 s ago"); the elapsed time ticks on its own. */
 const LIVE_TICK_MS = 5_000;
 const IDLE_TICK_MS = 60_000;
-/** A live run this close to its deadline (minutes) shows its limit in amber (JSW-114). */
-const LIMIT_WARN_MIN = 10;
 
 /** One figure: its name, then its value, or the unmeasured dash. A value is numbers or a time (`dir="ltr"`), or `words`
  * with numbers in them, which take the page's direction (the numbers keep theirs). A time inherits the chip's size. */
@@ -42,10 +40,9 @@ function Figure({ name, value, title, color, words, testId }: { name: string; va
 
 /**
  * **A run's numbers on its collapsed row** (JSW-58): compact chips on one line that wrap. Live: its profile, the time
- * and its team (JSW-61), the time it has run (ticking), turns, a context meter out of its window (neutral, then amber from the warning, red from the
+ * and its team (JSW-61), the time it has run (ticking), turns, a context meter out of its limit (neutral, then amber from the warning, red from the
  * high mark; the exact numbers in its tooltip), the cost so far, its last activity ("Read · 20 s ago", quiet, or
- * waiting on you), its time limit and the time left to its deadline (JSW-114: paused while a card waits, amber near
- * the end) and its station. Ended: its outcome, how long it took, turns, tokens in and out with the cache's
+ * waiting on you), once it is past its kind's minutes that it is (a notice, in amber: nothing stops it) and its station. Ended: its outcome, how long it took, turns, tokens in and out with the cache's
  * share, its own cost (and a revision's session total), its PRs as links. Queued: its profile and a scheduled resume.
  * What wasn't measured is a dash titled "not measured", never 0.
  */
@@ -81,15 +78,11 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
         value={run.started === null ? null : <RunElapsed started={run.started} testId={`${testId}-elapsed-time`} />} />,
       <Figure key="turns" name={t("runNumbers.turns")} value={activity === null ? null : grouped(activity.turns)} testId={`${testId}-turns`} />,
     );
-    if (run.timeLimitMin !== null) {
-      // JSW-114: its limit and the time left to its deadline, which a card's wait moves later (paused meanwhile).
-      const left = run.deadline === null ? null : Math.max(0, Math.floor((new Date(run.deadline).getTime() - now) / 60_000));
-      const value = run.waiting > 0 ? t("runNumbers.limitPaused", { min: run.timeLimitMin })
-        : left === null ? t("runNumbers.limitValue", { min: run.timeLimitMin })
-          : t("runNumbers.limitLeft", { min: run.timeLimitMin, left });
+    const over = overTime(run, now);
+    if (over !== null) {
       figures.push(
-        <Figure key="limit" name={t("runNumbers.limit")} value={value} words color={left !== null && left <= LIMIT_WARN_MIN && run.waiting === 0 ? "warning" : undefined}
-          title={run.deadline === null ? t("runNumbers.limitHelp") : t("runNumbers.limitEnds", { when: when(run.deadline) })} testId={`${testId}-limit`} />,
+        <Chip key="over" size="small" variant="outlined" color="warning" label={t("runNumbers.overTime", { min: over.limit_min })}
+          title={t("runNumbers.overTimeHelp", { min: over.limit_min, worked: over.worked_min })} data-testid={`${testId}-over-time`} />,
       );
     }
     figures.push(liveContext(activity) === null
@@ -110,7 +103,7 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
     );
     if (run.station !== null) figures.push(<Figure key="station" name={t("runNumbers.station")} value={run.station} testId={`${testId}-station`} />);
   } else {
-    if (run.outcome !== "" && run.outcome !== "limit_stopped") {
+    if (run.outcome !== "" && run.outcome !== "limit_stopped" && run.outcome !== "context_limit") {
       figures.push(<Chip key="outcome" size="small" variant="outlined" label={t(`runNumbers.outcome.${run.outcome}`, { defaultValue: run.outcome })} data-testid={`${testId}-outcome`} />);
     }
     const took = run.started !== null && run.finished !== null
@@ -130,9 +123,6 @@ export default function RunNumbers({ run, testId }: { run: NumbersRun; testId: s
         })} />,
       <Figure key="own" name={t("runNumbers.ownCost")} value={own} words={run.revision} title={t("runNumbers.ownCostHelp")} testId={`${testId}-own`} />,
     );
-    if (run.timeLimitMin !== null) {
-      figures.push(<Figure key="limit" name={t("runNumbers.limit")} value={t("runNumbers.limitValue", { min: run.timeLimitMin })} words title={t("runNumbers.limitHelp")} testId={`${testId}-limit`} />);
-    }
     if (run.prs.length > 0) {
       figures.push(
         <Box key="prs" component="span" sx={{ display: "inline-flex", gap: 0.75, alignItems: "center", flexWrap: "wrap" }} data-testid={`${testId}-prs`}>

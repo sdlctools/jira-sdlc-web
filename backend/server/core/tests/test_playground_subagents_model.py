@@ -1,5 +1,5 @@
 """The model a playground's chat fixes for its subagents (``core.profiles.subagents_of``, ``core.setup_runs``'s
-``subagents_env`` and ``subagents_settings``): the same as the chat until a message picks a profile, kept from then on."""
+``subagents_env`` and ``run_settings``): the same as the chat until a message picks a profile, kept from then on."""
 
 import json
 import shlex
@@ -39,6 +39,12 @@ def _subagent_env(run) -> dict:
     return {k: v for k, v in _env(run).items() if "SUBAGENT" in k}
 
 
+def _effort_hooks(argv) -> list:
+    """Of the hooks on the Agent tool that a run's settings name, those that write the effort."""
+    hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"]
+    return [h for h in hooks if "agent_effort.py" in h["hooks"][0]["command"]]
+
+
 def _rules(argv) -> str:
     return argv[argv.index("--append-system-prompt") + 1]
 
@@ -47,7 +53,7 @@ def _rules(argv) -> str:
 def test_by_default_they_run_as_the_chat_does(playground, staff, fake_claude):  # noqa: F811
     run = _ran(playground, "Start.")  # as a chat from before the select: nothing recorded
     argv = _called(fake_claude)["argv"]
-    assert _fixed(run) == (None, "", "") and _subagent_env(run) == {} and "--settings" not in argv
+    assert _fixed(run) == (None, "", "") and _subagent_env(run) == {} and _effort_hooks(argv) == []
     assert SAME_RULE in _rules(argv) and "fixed it" not in _rules(argv)
     chat = staff.get(_url(playground)).json()
     assert (chat["chats"][0]["subagents"], chat["turns"][0]["subagents"]) == (None, None)
@@ -71,7 +77,7 @@ def test_fixed_to_a_profile_nothing_else_can_be_chosen(playground, staff, fake_c
     assert SAME_RULE not in _rules(argv)
     assert "They run on claude-haiku-5-5 at medium effort: the person fixed it for this chat" in _rules(argv)
     # The effort: the hook its settings name, run as Claude Code runs it.
-    hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"]
+    hooks = _effort_hooks(argv)
     assert [h["matcher"] for h in hooks] == ["Agent"]
     call = json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "Go.", "description": "d", "effort": "max"}})
     done = subprocess.run(hooks[0]["hooks"][0]["command"], shell=True, input=call, capture_output=True, text=True, check=True)
@@ -208,4 +214,4 @@ def test_no_other_kind_of_run_is_touched(playground, staff, fake_claude, haiku, 
     run = queue_executor(playground, by="s", profile=haiku)
     assert _fixed(run) == (None, "", "") and _subagent_env(run) == {} and payload(run)["subagents"] is None
     run_setup(run.pk)
-    assert "--settings" not in _called(fake_claude)["argv"]
+    assert _effort_hooks(_called(fake_claude)["argv"]) == []

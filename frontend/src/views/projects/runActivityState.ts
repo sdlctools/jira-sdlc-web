@@ -1,7 +1,7 @@
 /** What the run panels and Active compute from a run's JSW-47 fields: quiet, a resume's wait, a limit stop's words. */
 import type { TFunction } from "i18next";
 
-import type { SetupRun } from "../../api/setup";
+import type { OverTime, SetupRun } from "../../api/setup";
 import type { StateBadgeState } from "../../design-system/components/feedback";
 
 /** How often "quiet for N min" is read again from the clock (no event comes while a run is quiet). */
@@ -16,6 +16,15 @@ export function quietMinutes(run: Pick<SetupRun, "status" | "waiting" | "last_li
   if (since === null || since === undefined) return null;
   const min = Math.floor((now - new Date(since).getTime()) / 60_000);
   return min >= (run.quiet_after_min ?? QUIET_DEFAULT_MIN) ? min : null;
+}
+
+/** A running run past the minutes after which it gets its notice, by the clock: how many, and how long it has worked (what a
+ * card held it left out); null before, for one with none, and while a card holds it (its time stands still). */
+export function overTime(run: Pick<SetupRun, "status" | "waiting" | "started" | "time_limit_min" | "notice_at" | "over_time">, now: number): OverTime | null {
+  if (run.status !== "running" || run.time_limit_min == null || run.notice_at == null) return null;
+  const past = Math.floor((now - new Date(run.notice_at).getTime()) / 60_000);
+  if (run.waiting > 0) return run.over_time ?? null;
+  return past >= 0 ? { limit_min: run.time_limit_min, worked_min: run.time_limit_min + past } : null;
 }
 
 /** A queued resume still waiting for the reset: its not-before time; null when it starts as soon as it can. */
@@ -34,9 +43,10 @@ const RUN_STATE: Record<SetupRun["status"], StateBadgeState> = {
 };
 
 /** A run's state badge: "Waiting for you" while a card is pending, "Stopped: usage limit" for a limit stop (never
- * "failed", JSW-47), else its status. */
+ * "failed", JSW-47), "Reached its context limit" for a run that did, else its status. */
 export function runBadge(run: Pick<SetupRun, "status" | "waiting" | "outcome">, t: TFunction): { state: StateBadgeState; label: string } {
   if (run.status === "running" && run.waiting > 0) return { state: "waiting", label: t("setup.runs.waitingForYou") };
   if (run.outcome === "limit_stopped") return { state: "waiting", label: t("setup.runs.limit.stopped") };
+  if (run.outcome === "context_limit") return { state: "waiting", label: t("setup.runs.contextLimit.reached") };
   return { state: RUN_STATE[run.status], label: t(`setup.runs.status.${run.status}`) };
 }

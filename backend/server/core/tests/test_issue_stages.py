@@ -188,10 +188,15 @@ def test_a_limit_stop_is_resumed_and_a_failure_started_again(project):
     stages = _stages()
     assert (stages["executor"]["state"], stages["executor"]["tone"], stages["executor"]["action"]) == ("now", "failed", "resume")
 
+    _run(project, "executor", at=15, status="failed", outcome="context_limit", error="reached its context limit")
+    stages = _stages()  # no failure: the next round is the user's to start
+    assert (stages["executor"]["state"], stages["executor"]["tone"], stages["executor"]["action"]) == ("now", "", "start")
+    assert stages["executor"]["note"] == "reached its context limit"
+
     _run(project, "executor", at=20, status="failed", error="claude exited 1")
     stages = _stages()
     assert stages["executor"]["action"] == "start" and stages["executor"]["note"] == "claude exited 1"
-    assert stages["executor"]["count"] == 2
+    assert stages["executor"]["count"] == 3
 
 
 @pytest.mark.django_db

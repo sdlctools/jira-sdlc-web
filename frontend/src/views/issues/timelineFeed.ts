@@ -11,7 +11,7 @@ import { useEventRefresh } from "../shared/useEventRefresh";
 export const ISSUE_TIMELINE_PAGE = 100;
 
 /** Beats of `run.activity` (JSW-47) patched into the running runs they name: what each stream last showed, without a
- * read. */
+ * read. Another station's run is left out: its id there may be one of this hub's runs. */
 export function patchActivity(page: TimelinePage, beats: AppEvent[]): TimelinePage {
   const latest = new Map<number, RunActivity>();
   for (const beat of beats) if (beat.subject_type === "Run") latest.set(beat.subject_id, beat.payload as unknown as RunActivity);
@@ -19,7 +19,7 @@ export function patchActivity(page: TimelinePage, beats: AppEvent[]): TimelinePa
   return {
     ...page,
     results: page.results.map((entry) => {
-      const activity = entry.kind === "run" ? latest.get(entry.detail.run) : undefined;
+      const activity = entry.kind === "run" && entry.detail.station_run === undefined ? latest.get(entry.detail.run) : undefined;
       if (entry.kind !== "run" || activity === undefined || entry.detail.status !== "running") return entry;
       return { ...entry, detail: { ...entry.detail, activity, last_line_at: activity.at ?? entry.detail.last_line_at } };
     }),

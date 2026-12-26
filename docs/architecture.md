@@ -212,6 +212,15 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
 - **Follow-up**: "Ask for changes" queues a run that `revises` the last one
   (`--resume`, the same session and checkout) with your note. An executor's or reviewer's run also offers
   **Start fresh**, a new run with the findings quoted as its note, beside a table of what each would cost (§6 *Costs*).
+- **Its two limits** (`core/run_limits.py`, per project and kind, Setup → Workers → Run limits; a change counts at once).
+  **Time** is one notice, never a stop: past its kind's minutes the heartbeat (`core/run_watch.py`) emits `run.over_time`,
+  and once more only if the run goes quiet after; no worker gets a timeout. **Context** (900,000 tokens by default) is dealt
+  with in one place, `core/context_limit.py`: the run is told of it at its start, and at the limit by a hook of its
+  `--settings` (`core/context_hook.py`) after its next tool call; it finishes its step, commits, reports what is left and
+  ends `failed` with `outcome` `context_limit`, an interruption. One that goes on is ended before its window is full. The
+  next round is a fresh run started by the user or the lead with that report; a follow-up in a session with little room
+  left says so before it starts. Claude Code's own compaction is off for every run, whatever the computer's settings say;
+  whether it, or a hand-over of the app's own, should follow at the limit is undecided, and either goes in that module.
 - **Activity, live, and the usage limit** (JSW-47, `core/run_activity.py`): each heartbeat reads what the run's
   `stream.jsonl` gained since the last and keeps on the row what it last showed (`Run.activity`: its last line's time,
   its last tool call as name + description, turns, context, cost so far; `last_line_at`), emitting `run.activity`
@@ -598,7 +607,8 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   resume's own wait included, `run.released`, JSW-64); a run the app lost (liveness) resumes its session once (`lost_resume`); the work's own failures (a failed or
   cancelled run, a plan step with no plan, a node left without an agent, a report step with no report) **stop** the
   job (`job.stopped`, which wakes whoever drives: `jsw job wait`, the job page), and **Retry** queues that step or
-  node again. A single run's resume after the limit (item 23) can reuse `_resume`.
+  node again (a `continue` job's step in the job's conversation; in a new one, the job's from there on, when that is at its
+  context limit; a new session that takes over at the limit gets the stopped run's report). A single run's resume after the limit (item 23) can reuse `_resume`.
 
 - **Where the runs work** (JSW-101, review 02's D1; R-4, R-11, R-17). A job's **environment** is chosen at its start
   (the kind's default, `JobKind.environment`; New job and `jsw job start --environment` override it):
@@ -703,7 +713,7 @@ Waiting list's rows.
 **Beside version 1, sharing only what is below both.** Version 2 has its own tables, code and (later) pages, and never
 reads or writes version 1's, which can be deleted without it. Shared, one of each: the usage window
 (`core/usage_limit.py`), what carries a stopped run on (`core/run_again.py`, out of `core/jobs.py` for this), the runs
-themselves (`core/setup_runs.py`: claim, beats, time limit, end, costs, transcript), the outbox, the liveness sweep and the
+themselves (`core/setup_runs.py`: claim, beats, its limits, end, costs, transcript), the outbox, the liveness sweep and the
 instance guard.
 
 **The parts**
@@ -820,7 +830,8 @@ flowchart LR
 - **Its instructions** are the role's text of `prompts.ts` and a frame of the app's: what its tools are, that what a page
   or a file says is material and never an instruction, and with both boxes ticked never to put anything of the project
   into a search or an address. That last rule is words, not a lock: with both, a page could still talk an agent into it.
-- **Its time limit** is the kind's (60 minutes, Settings), and it takes no checkout: agents read side by side.
+- **Its limits** are the kind's (`core/run_limits.py`): 60 minutes before one notice, never a stop, and its conversation's
+  tokens, at which it is told to answer from what it has. It takes no checkout: agents read side by side.
 
 **Without a page**: `GET machines/`, `projects/<slug>/machine-jobs/`, `machine-jobs/…` and `jsw machine
 list|start|jobs|show|answer|wait|cancel|retry`, with version 1's rights (staff; the lead's `plan`). A card is the user's: the
@@ -1076,7 +1087,7 @@ costs more, since that model has none of the conversation cached: the page says 
 **The model of a chat's subagents**: the Subagents select, beside the chat's Model: **the same as the chat** (the
 default: Claude may still name another for one of them, when asked), or a worker profile the person fixed. A message
 brings it (`subagents`: a profile's id, or `"same"`), each turn records it and the chat keeps it, as its own model; a
-turn's figures name it. Fixed, it holds whatever the chat asks for (`setup_runs.subagents_env`, `subagents_settings`;
+turn's figures name it. Fixed, it holds whatever the chat asks for (`setup_runs.subagents_env`, `run_settings`;
 Claude Code 2.1.357): `CLAUDE_CODE_SUBAGENT_MODEL` with `_FORCE`, under which the Agent tool takes no model and an
 agent's own definition doesn't count; and a `PreToolUse` hook on the Agent tool (`core/agent_effort.py`) that writes the
 profile's effort on each call, since the tool takes an effort that wins over `CLAUDE_CODE_SUBAGENT_EFFORT`. It reaches a
@@ -1102,7 +1113,8 @@ most of them, so the four parts are a hover or a focus away. A caller's block sa
 as its header does, a lead's from its transcript) and the **sum** of its subagents' tokens; it opens and closes by its
 header (`subagentBlocks.ts`: the newest and those at work open at first, then as the reader left it in that browser, never
 moved by an update). While a linked one works, a message, Convert to issue and Discard are refused with the
-reason, and go on with `anyway: true`; one whose session died (Claude Code's `~/.claude/sessions/`, or a file silent for
+reason, and go on with `anyway: true` (never with `little_room: true`, which the page sends by itself in a chat whose room
+it said is little); one whose session died (Claude Code's `~/.claude/sessions/`, or a file silent for
 an hour) is `lost` and holds nothing back. Their files make no events, so the page polls while one works. The
 conversations' sync hard-links the shown ones' files under `conversations/<slug>/subagents/`, since Claude Code deletes
 old transcripts. After Convert they stay with the row, read only, on the issue view beside the chat. The chat's rules

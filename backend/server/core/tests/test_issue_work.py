@@ -134,7 +134,7 @@ def test_the_active_page_groups_what_waits_on_you_first_then_what_runs(project, 
     assert (rows["APP-3"]["group"], rows["APP-6"]["group"], rows["APP-5"]["group"]) == ("running", "running", "rest")
     assert rows["APP-1"]["latest_run"]["kind"] == "executor" and rows["APP-5"]["latest_run"] is None
     # Its start (null while queued) and the context levels, for the row's time and context columns.
-    assert (rows["APP-1"]["latest_run"]["started"], rows["APP-1"]["latest_run"]["context_levels"]) == (None, {"warn": 70, "high": 85})
+    assert (rows["APP-1"]["latest_run"]["started"], rows["APP-1"]["latest_run"]["context_levels"]) == (None, {"warn": 90, "high": 97})
     asking.started = timezone.now()
     asking.save(update_fields=["started"])
     again = {r["key"]: r for r in _get("/api/v1/active/").json()["rows"]}["APP-1"]["latest_run"]

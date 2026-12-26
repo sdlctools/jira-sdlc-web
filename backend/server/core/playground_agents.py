@@ -46,7 +46,7 @@ from pathlib import Path
 
 from django.db import IntegrityError, transaction
 
-from . import run_costs, run_subagents, subagents
+from . import run_costs, run_limits, run_subagents, subagents
 from .events import emit
 from .models import AgentSession, Instance, PlaygroundAgent, Run
 
@@ -227,7 +227,7 @@ def read(instance: Instance) -> dict:
     from .playgrounds import name_of
 
     prices, windows, leads = run_costs.all_prices(), run_costs.all_windows(), _linked(instance)
-    callers, chat_costs = [], []
+    callers, chat_costs, tokens = [], [], run_limits.tokens_for(instance.project, "playground")
     chats = chats_of(instance)
     for number, chat in enumerate(sorted(chats), start=1):
         rows = chats[chat]
@@ -235,7 +235,7 @@ def read(instance: Instance) -> dict:
         cost = next((run.cost_usd for run in reversed(rows) if run.cost_usd is not None), None)
         chat_costs.append(cost)
         if batches := _chat_batches(instance, rows, prices, windows):
-            callers.append(_caller("chat", chat, "", number, batches, cost, context_of(rows)))
+            callers.append(_caller("chat", chat, "", number, batches, cost, context_of(rows, tokens)))
     for lead in leads:
         batches: dict[str, dict] = {}
         for one, root in lead.roots.items():

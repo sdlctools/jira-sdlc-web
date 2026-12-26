@@ -3,7 +3,7 @@
  * and its outbox, never guessed. The server merges, filters and pages them (`count`, `next`, `results`, as every list).
  */
 import { apiRequest } from "./client";
-import type { RunActivity, RunLimit, SetupRun } from "./setup";
+import type { ContextStop, OverTime, RunActivity, RunLimit, SetupRun } from "./setup";
 import type { Page } from "./types";
 
 /** What an entry can be filtered by: each entry is in one or more. */
@@ -27,8 +27,8 @@ export type TimelineRun = {
   outcome: SetupRun["outcome"];
   marker: string;
   error: string;
-  /** "" = it wasn't: a usage-limit stop (`limit`, never a failure), lost, cancelled, or copied live into an instance. */
-  interrupted: "" | "limit" | "lost" | "cancelled" | "copied";
+  /** "" = it wasn't: a usage-limit stop (`limit`) or its context limit (`full`), never a failure; lost, cancelled, or copied live into an instance. */
+  interrupted: "" | "limit" | "full" | "lost" | "cancelled" | "copied";
   cancelled_by: string;
   revises: number | null;
   limit_resume: boolean;
@@ -49,10 +49,12 @@ export type TimelineRun = {
   waiting: number;
   quiet_min: number | null;
   quiet_after_min: number;
-  /** JSW-114: its time limit in minutes, fixed when it started, and its deadline, moved later by card waits (as at its
-   * last beat); null before it starts and for a run from before. */
+  /** Its limits, as `SetupRun` has them. */
   time_limit_min?: number | null;
-  deadline?: string | null;
+  notice_at?: string | null;
+  over_time?: OverTime | null;
+  context_limit?: number | null;
+  context_stop?: ContextStop | null;
   /** A run another station ran (JSW-46, its read-only copy; the entry's `station` names it): `<station>:<id>` (`run` is
    * its id there), and its issue on that station's own UI (`""` when this hub doesn't know its web address). */
   station_run?: string;

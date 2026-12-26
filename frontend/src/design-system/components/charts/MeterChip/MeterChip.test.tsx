@@ -35,6 +35,7 @@ describe("MeterChip", () => {
     expect(screen.queryByRole("meter")).toBeNull();
     expect(screen.queryByTestId("m-fill")).toBeNull();
     expect(screen.getByTestId("m")).toHaveTextContent("Context 300K · window unknown");
+    expect(getComputedStyle(screen.getByTestId("m")).position).toBe("relative");  // its hidden label is laid out in it
   });
 
   it("shows a caption before its text when given", () => {

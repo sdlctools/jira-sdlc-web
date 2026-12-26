@@ -35,7 +35,7 @@ function useFormats() {
 function runState(run: TimelineRun): StatusTimelineState {
   if (run.status === "running") return "running";
   if (run.status === "queued") return "waiting";
-  if (run.interrupted === "limit" || run.status === "cancelled") return "warning";
+  if (run.interrupted === "limit" || run.interrupted === "full" || run.status === "cancelled") return "warning";
   if (run.status === "failed") return "failed";
   if (run.outcome === "changes_requested" || run.outcome === "not_resolved") return "warning";
   // A QA run (JSW-51) that found a failure, or couldn't check every case: worth a look, as a review's changes are.
@@ -55,6 +55,7 @@ function runLabel(run: TimelineRun, t: TFunction, when: (v: string) => string): 
   const parts = [t(`timeline.run.${run.role}`, { id: run.run })];
   if (run.revises !== null) parts.push(t(run.limit_resume ? "timeline.run.resumes" : "timeline.run.revises", { id: run.revises }));
   if (run.interrupted === "limit") parts.push(limitLabel(run, when, t));
+  else if (run.interrupted === "full") parts.push(t("setup.runs.contextLimit.reached"));
   else if (run.interrupted === "lost") parts.push(t("timeline.run.lost"));
   else if (run.interrupted === "cancelled") parts.push(run.cancelled_by ? t("timeline.run.cancelledBy", { name: run.cancelled_by }) : t("timeline.run.status.cancelled"));
   else if (run.interrupted === "copied") parts.push(t("timeline.run.copied"));

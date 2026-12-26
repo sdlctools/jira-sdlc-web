@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_LIMITS, followupBadge, freshNote, warmLeftMs, windowShare } from "./followup";
+import { DEFAULT_LIMITS, followupBadge, freshNote, reportNote, warmLeftMs, windowShare } from "./followup";
 
 const at = (warm: boolean, context: number) => ({ warm, context, depends: false, length: null, limits: DEFAULT_LIMITS });
 
@@ -51,5 +51,18 @@ describe("the follow-up's arithmetic", () => {
     expect(freshNote(128, "Rename the flag.\nKeep the API.")).toBe(
       "A follow-up to run 128, started fresh. The findings:\n\n> Rename the flag.\n> Keep the API.");
     expect(freshNote(1, "x".repeat(5000)).length).toBe(2000);
+  });
+
+  it("quotes a run's report whole, and of one too long keeps its start and its end, where what is left is", () => {
+    expect(reportNote(7, "  ")).toBe("");
+    const short = reportNote(7, "Did the parser.\n\nLeft to do: the rows.");
+    expect(short).toContain("> Did the parser.\n> \n> Left to do: the rows.");
+    expect(short).not.toContain("left out");
+    const long = reportNote(7, `Did the parser.\n${"a line of what was done\n".repeat(1500)}Left to do: the rows.\nNext: export.py.`);
+    expect(long.length).toBeLessThanOrEqual(15_000);
+    expect(long).toContain("> Did the parser.\n");
+    expect(long).toContain("> [The middle of this report is left out: it was too long.]");
+    expect(long.endsWith("> Left to do: the rows.\n> Next: export.py.")).toBe(true);
+    expect(reportNote(7, "🙂".repeat(20_000))).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 });

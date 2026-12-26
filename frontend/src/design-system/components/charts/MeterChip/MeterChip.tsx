@@ -46,6 +46,8 @@ function MeterChip({ value, max, text, label, caption, description, warnAt, high
       data-tone={tone}
       {...meter}
       sx={{
+        // Its hidden label is laid out in it, never in the page, which would get scrollbars of its own.
+        position: "relative",
         display: "inline-flex", alignItems: "center", gap: 0.75, height: 24, width: "fit-content",
         ...(plain ? {} : { px: 1, borderRadius: 3, border: 1, borderColor: tone === "neutral" ? "divider" : `${tone}.main` }), whiteSpace: "nowrap", verticalAlign: "middle",
       }}

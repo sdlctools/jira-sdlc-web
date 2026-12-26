@@ -10,6 +10,7 @@ from core import setup_runs
 from core.models import Event, Instance, Run
 from core.setup_runs import REVISION_ENDING, REVISION_PROMPT, RunRefused, queue_executor, queue_revision, queue_run, run_setup
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
+from core.context_limit import at_start
 
 
 @pytest.fixture
@@ -165,7 +166,8 @@ def test_ask_for_changes_resumes_the_executors_session_in_its_worktree(
     assert (revision.checkout_path, revision.instance_id, revision.issue_key) == (instance.worktree_path, instance.pk, "APP-7")
     run_setup(revision.pk)
     called = json.loads(fake_claude.read_text())
-    assert called["stdin"] == REVISION_PROMPT.format(note="Rename the flag.", ending=REVISION_ENDING["executor"])
+    revision.refresh_from_db()
+    assert called["stdin"] == f"{at_start(revision)}\n\n" + REVISION_PROMPT.format(note="Rename the flag.", ending=REVISION_ENDING["executor"])
     assert called["argv"][called["argv"].index("--resume") + 1] == first.session_id
 
 

@@ -15,6 +15,7 @@ refuses everything else (see each docstring).
 """
 
 import logging
+import math
 import os
 import signal
 import subprocess
@@ -126,7 +127,7 @@ def _carrying_on(callback: Callable | None, answer):
 def run_in_group(
     command,
     *,
-    timeout_s: float,
+    timeout_s: float | None,
     heartbeat: Callable[[], bool] | None = None,
     heartbeat_s: float = 30.0,
     on_start: Callable[[int], None] | None = None,
@@ -137,7 +138,8 @@ def run_in_group(
     """Run ``command`` in its own process group; kill the group on timeout or stop.
 
     Preconditions: ``command`` is valid :class:`subprocess.Popen` input;
-    ``timeout_s`` and ``heartbeat_s`` are positive; ``heartbeat``, when given,
+    ``timeout_s`` is positive or ``None``, no timeout at all (a skill run: time never
+    stops one, ``core.run_limits``), and ``heartbeat_s`` positive; ``heartbeat``, when given,
     is a callable returning a truthy value to continue or a falsy value to
     stop; ``on_start``, when given, is called once with the child PID right
     after the process starts. Anything else raises (``ValueError`` for a bad
@@ -156,9 +158,8 @@ def run_in_group(
     still runs (before the timeout check); when truthy, the deadline moves later
     by that step's length, so time spent paused (a worker waiting on a
     permission answer) doesn't count toward ``timeout_s``. Heartbeats go on
-    while paused. ``moved``, when given, is then called with the seconds the
-    deadline moved by, exactly as added (JSW-114: a run's shown deadline follows
-    this one, so it can never read later than it).
+    while paused. ``moved``, when given, is then called with that step's seconds,
+    with a timeout or without one (a run's time leaves them out, ``Run.held_s``).
 
     **A callback that raises never stops the group** (JSW-70, R-1): the exception
     (an ``Exception``; a ``BaseException`` such as ``KeyboardInterrupt`` still kills
@@ -168,8 +169,8 @@ def run_in_group(
     to stop: whether the row is lost is ``core.liveness``'s decision, and only a
     falsy ``heartbeat()`` (the row no longer runs) stops the group.
     """
-    if timeout_s is None or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
-        raise ValueError(f"timeout_s must be a positive number, not {timeout_s!r}")
+    if timeout_s is not None and (not isinstance(timeout_s, (int, float)) or timeout_s <= 0):
+        raise ValueError(f"timeout_s must be a positive number or None, not {timeout_s!r}")
     if heartbeat_s is None or not isinstance(heartbeat_s, (int, float)) or heartbeat_s <= 0:
         raise ValueError(f"heartbeat_s must be a positive number, not {heartbeat_s!r}")
     proc = subprocess.Popen(command, start_new_session=True, **popen_kwargs)
@@ -180,7 +181,7 @@ def run_in_group(
     try:
         if on_start is not None:
             on_start(proc.pid)
-        deadline = time.monotonic() + timeout_s
+        deadline = time.monotonic() + timeout_s if timeout_s is not None else math.inf
         while True:
             step_start = time.monotonic()
             remaining = deadline - step_start

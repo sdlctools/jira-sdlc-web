@@ -85,13 +85,16 @@ def request_brief(project: Project, key: str) -> dict | None:
 def _latest_brief(run: Run, *, asking: bool, levels: dict) -> dict:
     """The Active row's run: its kind, status and times, and (JSW-47) what its stream last showed, quiet minutes, a
     limit stop and a scheduled resume's not-before time; ``levels``, the context warnings', as the run's own JSON."""
-    from . import run_activity
+    from . import run_activity, run_watch
 
     return {"id": run.pk, "kind": run.kind, "status": run.status, "created": run.created, "started": run.started,
             "outcome": run.outcome, "activity": run.activity or {}, "context_levels": levels,
             "last_line_at": run.last_line_at,
             "quiet_min": run_activity.quiet_min(run, waiting=asking) if run.status == "running" else None,
-            "limit": run_activity.limit_payload(run), "not_before": run.not_before}
+            "limit": run_activity.limit_payload(run), "not_before": run.not_before,
+            # Its limits (core.run_limits): the notice once it is past its minutes, and that it was told of its context limit.
+            "over_time": run_watch.over_time(run), "context_limit": run.context_limit,
+            "context_stop": run.context_stop or None}
 
 
 def live_state(project: Project, key: str, instance_ids: list[int], done: bool) -> dict:

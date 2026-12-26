@@ -70,7 +70,7 @@ export default function ChatHeader({ open, chats, runsOn, picked, onPick, subage
   const chat = chats.find((one) => one.id === open);
   const others = chats.filter((one) => one.id !== open).length;
   const context = chat?.context ?? null;
-  const window = chat?.window ?? null;
+  const max = chat?.limit ?? chat?.window ?? null;  // its limit, else what its model can hold
   const size = (v: number) => compactNumber(v, i18n.language);
   const exact = (v: number) => fullNumber(v, i18n.language);
   return (
@@ -92,10 +92,11 @@ export default function ChatHeader({ open, chats, runsOn, picked, onPick, subage
         <Box sx={{ display: "flex", order: { xs: -1, sm: 0 } }}>
           <MeterChip
             value={context}
-            max={window}
+            max={max}
             label={t("playgrounds.chat.context")}
-            text={window === null ? size(context) : t("playgrounds.chat.contextOf", { context: size(context), window: size(window) })}
-            description={window === null ? t("playgrounds.chat.contextHelpNoWindow", { context: exact(context) }) : t("playgrounds.chat.contextHelp", { context: exact(context), window: exact(window) })}
+            text={max === null ? size(context) : t("playgrounds.chat.contextOf", { context: size(context), window: size(max) })}
+            description={max === null ? t("playgrounds.chat.contextHelpNoWindow", { context: exact(context) })
+              : t(chat?.limit == null ? "playgrounds.chat.contextHelp" : "playgrounds.chat.contextHelpLimit", { context: exact(context), window: exact(max) })}
             warnAt={levels.warn / 100}
             highAt={levels.high / 100}
             testId={`${testId}-context`}

@@ -118,10 +118,11 @@ def _finished(stage: dict, entry: dict) -> dict:
 
 
 def _failed(stage: dict, entry: dict) -> dict:
-    """The latest try ended without its result: a limit stop is resumed, anything else started again."""
+    """The latest try ended without its result: a limit stop is resumed, anything else started again. One that reached its
+    context limit didn't fail: its stage waits for its next round."""
     d = entry["detail"]
     _finished(stage, entry)
-    stage.update(state="failed", action="resume" if d["interrupted"] == "limit" else "start",
+    stage.update(state="pending" if d["interrupted"] == "full" else "failed", action="resume" if d["interrupted"] == "limit" else "start",
                  note=d["error"] or d["marker"] or d["status"])
     return stage
 
