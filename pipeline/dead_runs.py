@@ -1,4 +1,6 @@
-"""Dagster runs left for dead by a stop (JSW-27): ``python -m pipeline.dead_runs``, which ``./stack`` runs just before it
+"""Dagster runs whose worker is gone: failed, before Dagster starts and while it runs.
+
+**Left for dead by a stop** (JSW-27): ``python -m pipeline.dead_runs``, which ``./stack`` runs just before it
 launches ``dagster dev`` (``start`` and ``restart``), with the Dagster home and the env file Dagster gets.
 
 A stop (``./stack stop`` or ``restart``, a reboot) kills Dagster's process group, its run workers with it, and leaves
@@ -13,9 +15,14 @@ heartbeat). The worker's pid is the one its ``Started process for run (pid: N).`
 it is gone unless ``/proc`` shows a live (not zombie) process of that pid whose command line names
 ``multiprocessing`` (the worker is a spawn child of the code server) or ``dagster``. A pid reused by another program
 is gone; one reused by another Dagster worker counts as live and is left alone, the safe side. A run with no such
-event has no worker: what would have started it stopped with Dagster.
+event has no worker: what would have started it stopped with Dagster. Prints how many it marked (and their ids) on one line; exit 0 even when there were none.
 
-Prints how many it marked (and their ids) on one line; exit 0 even when there were none.
+**While Dagster runs**: the ``dead_workers`` sensor, every 30 s, for a worker that died with the database down. Neither it
+nor Dagster's code server could write that it ended, and the server's thread that watches the workers ends at its first
+database error, so nothing in Dagster would ever say so: the run would hold its slots (its checkout's, its kind's, the
+sweep's own) until a restart. Here only a worker known to be gone counts: a run with no worker yet is being started. A
+sensor, not the liveness sweep, which is itself a run that may be the dead one. A skill run ``core.liveness`` finds lost has
+its Dagster run ended by this, or, its worker alive after all, by that worker's next beat.
 """
 
 from __future__ import annotations
@@ -23,7 +30,17 @@ from __future__ import annotations
 import re
 import sys
 
-from dagster import DagsterEventType, DagsterInstance, DagsterRunStatus, RunsFilter
+from dagster import (
+    DagsterEventType,
+    DagsterInstance,
+    DagsterRun,
+    DagsterRunStatus,
+    DefaultSensorStatus,
+    RunsFilter,
+    SensorEvaluationContext,
+    SkipReason,
+    sensor,
+)
 
 STUCK = (DagsterRunStatus.STARTED, DagsterRunStatus.STARTING, DagsterRunStatus.CANCELING)
 STARTED_RE = re.compile(r"^Started process for run \(pid: (\d+)\)")
@@ -54,6 +71,37 @@ def worker_alive(pid: int, proc: str = "/proc") -> bool:
     if not fields or fields[0] in ("Z", "X"):
         return False
     return any(marker in cmdline for marker in MARKERS)
+
+
+def worker_gone(instance: DagsterInstance, run: DagsterRun) -> int | None:
+    """The pid of ``run``'s worker when it had one and it is gone; None while it lives, or before it has one."""
+    if run.status not in STUCK:
+        return None
+    pid = worker_pid(instance, run.run_id)
+    return pid if pid is not None and not worker_alive(pid) else None
+
+
+def fail_gone(instance: DagsterInstance) -> list[str]:
+    """The runs whose worker is gone, failed (their ids), while Dagster runs."""
+    failed = []
+    for run in instance.get_runs(filters=RunsFilter(statuses=list(STUCK))):
+        pid = worker_gone(instance, run)
+        # Read again: one that ended meanwhile wrote so before its worker went.
+        if pid is None or (now := instance.get_run_by_id(run.run_id)) is None or now.status not in STUCK:
+            continue
+        instance.report_run_failed(now, message=f"Marked failed by the dead_workers sensor: its run worker (pid {pid}) is "
+                                                "gone, and it couldn't say how it ended (was the database down?).")
+        failed.append(run.run_id)
+    return failed
+
+
+@sensor(minimum_interval_seconds=30, default_status=DefaultSensorStatus.RUNNING)
+def dead_workers(context: SensorEvaluationContext):
+    """Ends the runs whose worker is gone; it launches none."""
+    failed = fail_gone(context.instance)
+    if failed:
+        context.log.warning(f"their workers were gone, marked failed: {', '.join(failed)}")
+    return SkipReason(f"{len(failed)} run(s) whose worker was gone marked failed" if failed else "every run has its worker")
 
 
 def reason(pid: int | None) -> str:

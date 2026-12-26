@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from dagster import DagsterInstance, DagsterRunStatus
+from dagster._core.events import EngineEventData
 
 from pipeline import busy
 from pipeline.definitions import defs
@@ -86,6 +87,17 @@ def test_every_unfinished_state_counts_from_the_queue_on_and_finished_runs_dont(
         with DagsterInstance.get() as instance:
             for run_id in ids:
                 instance.report_run_failed(instance.get_run_by_id(run_id))
+
+
+def test_a_run_whose_worker_is_gone_has_nothing_left_to_kill(home):
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait()
+    run_id = _run(setup_run, DagsterRunStatus.STARTED, setup_run_request(1, "/w/APP-1").run_config)
+    assert busy.read(lambda: [])[0] == busy.BUSY  # its worker isn't known yet: on the safe side
+    with DagsterInstance.get() as instance:
+        instance.report_engine_event(f"Started process for run (pid: {done.pid}).", instance.get_run_by_id(run_id),
+                                     EngineEventData.in_process(done.pid))
+    assert busy.read(lambda: []) == (busy.IDLE, "idle: nothing a restart would kill")
 
 
 def test_a_queued_app_row_is_busy_with_nothing_in_dagster(home):
