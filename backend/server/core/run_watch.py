@@ -59,6 +59,13 @@ class Watch:
         self.told = False
         self.full: int | None = None  # what it held when the app ended it
 
+    def resume(self) -> None:
+        """Of a run whose worker is gone: what that one knew, read again from the row, the folder and the whole stream."""
+        self.held, self.told = self.run.held_s, bool(self.run.context_stop)
+        self.tail.tokens, self.tail.window = run_limits.tokens_for(self.run.project, self.run.kind), self._window()
+        while self.tail.read():
+            pass
+
     def moved(self, seconds: float) -> None:
         """A card held the run for another ``seconds``."""
         self.held += max(seconds, 0.0)

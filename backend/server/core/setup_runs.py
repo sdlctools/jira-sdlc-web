@@ -71,7 +71,9 @@ status, so its ``run.finished`` carries its final outcome, JSW-144; kept once, `
 the run's report, for people. ``relink`` reads a finished run's record again (``jsw run relink``). A handover's brief and
 a job's output end with their mark (``RUN_MARKS``). ``done`` = the process ended on its own with a result; ``failed`` = an exit
 code or no result, or anything that went wrong after the claim; ``cancelled`` = the
-human stopped it. A row ``core.liveness`` finished meanwhile (lost) is left as it found it.
+human stopped it. A row ``core.liveness`` finished meanwhile (lost) is left as it found it. A run that ended with its
+worker gone (the database down just then) isn't lost: the sweep ends it from its stream, by the same ``_end``
+(``end_unwatched``).
 
 **A job's runs** (JSW-62, ``core.jobs``): ``manager`` (a step of the job's skill) and ``agent`` (a node of its plan),
 queued by ``core.jobs.queue_job_run``, never here, in the job's environment (JSW-101: the main checkout, or its
@@ -122,7 +124,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from django.conf import settings
-from django.db import transaction
+from django.db import InterfaceError, OperationalError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -284,6 +286,9 @@ as before: CONVERTED <KEY> <PR urls>, or NOT CONVERTED: <reason>.
 log = logging.getLogger(__name__)
 RUN_ENV_EXTRA = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "TERM", "CLAUDE_CONFIG_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
                  "http_proxy", "https_proxy", "no_proxy")
+
+
+DATABASE_GONE = (OperationalError, InterfaceError)
 
 
 class RunRefused(ValueError):
@@ -1105,7 +1110,7 @@ def report_result(run: Run, results: list[dict]) -> dict | None:
 
 def run_setup(run_id: int) -> dict:
     """Dagster's op: claim, run the skill, record how it ended. Whatever goes wrong after the claim,
-    the row finishes (R-H4)."""
+    the row finishes (R-H4): here, or, when it is the database that went away, on the liveness sweep."""
     claimed = _claim(run_id)
     if claimed is None:
         return {"run": run_id, "skipped": "not queued"}
@@ -1123,6 +1128,8 @@ def run_setup(run_id: int) -> dict:
             return _fail(run, reason)
     try:
         return _run_claimed(run, token)
+    except DATABASE_GONE:
+        raise  # says nothing of the run: core.liveness reads how it ended from its stream, or finds it lost
     except Exception as exc:  # noqa: BLE001 - the row must finish
         return _fail(run, f"{type(exc).__name__}: {exc}")
 
@@ -1182,15 +1189,6 @@ def _run_claimed(run: Run, token: str) -> dict:
     def beat() -> bool:
         return _heartbeat(run.pk) and watch.beat()
 
-    def ending() -> None:
-        """The end phase's beat, between its reads of the stream (JSW-70, R-6): its process is gone, so without one
-        liveness would count a slow end as a dead run after ``PROCESS_GONE_AFTER``. Nothing is left to stop, so its
-        answer is ignored, and a beat that can't be written is logged (the final transaction finds what liveness did)."""
-        try:
-            _heartbeat(run.pk)
-        except Exception:  # noqa: BLE001 - liveness decides whether the row is lost
-            log.exception("run %s: its end phase couldn't beat", run.pk)
-
     try:
         with open(folder / "prompt.md", "rb") as stdin, open(stream, "wb") as out, open(stderr, "wb") as err:
             result = worker_proc.run_in_group(
@@ -1200,16 +1198,57 @@ def _run_claimed(run: Run, token: str) -> dict:
                 cwd=run.checkout_path or run.project.repo_path, env=_env(run, getattr(run, "job_token", "")),
                 stdin=stdin, stdout=out, stderr=err,
             )
-        exit_code, why = result.exit_code, ("cancelled" if result.stopped and watch.full is None else "")
+        exit_code, why, stopped = result.exit_code, ("cancelled" if result.stopped and watch.full is None else ""), result.stopped
     except OSError as exc:
-        exit_code, why, result = None, f"could not start {settings.JSW_CLAUDE_BIN}: {exc}", None
+        exit_code, why, stopped = None, f"could not start {settings.JSW_CLAUDE_BIN}: {exc}", False
     finally:
         mcp_config.unlink(missing_ok=True)
+    return _end(run, watch, exit_code=exit_code, why=why, stopped=stopped)
+
+
+def end_unwatched(run_id: int) -> dict:
+    """The end of a run whose worker died before it could record it (the database was down when it ended, Dagster was
+    stopped), read from its stream as the worker would have: ``core.liveness``'s sweep, which found that the stream holds
+    it. Whatever goes wrong, the row finishes, as in ``run_setup``."""
+    if not _heartbeat(run_id):  # and from here ``_end`` beats, as in its worker
+        return {"run": run_id, "skipped": "not running"}
+    run = Run.objects.select_related("project", "job").get(pk=run_id)
+    folder = run_dir(run)
+    (folder / "mcp.json").unlink(missing_ok=True)  # it holds the run's token
+    tail = run_activity.Tail(folder / "stream.jsonl", run.model)
+    try:
+        watch = run_watch.Watch(run, tail, folder)
+        watch.resume()
+        run.finished = tail.at  # when its stream last grew, not when somebody came to read it
+        return _end(run, watch, unwatched=True)
+    except DATABASE_GONE:
+        raise  # again: the next sweep reads it
+    except Exception as exc:  # noqa: BLE001 - the row must finish
+        return _fail(run, f"{type(exc).__name__}: {exc}")
+
+
+def _end(run: Run, watch: run_watch.Watch, *, exit_code: int | None = None, why: str = "", stopped: bool = False,
+         unwatched: bool = False) -> dict:
+    """A run's end, once its process is gone: what its stream says, kept on its row, and what it moves on. ``stopped``: its
+    heartbeat stopped it; ``unwatched``: nobody was there when it ended, so there is no exit code: its last result says how."""
+    folder, tail, ended_at = watch.folder, watch.tail, run.finished
+    stream, stderr = folder / "stream.jsonl", folder / "stderr.txt"
+
+    def ending() -> None:
+        """The end phase's beat, between its reads of the stream (JSW-70, R-6): its process is gone, so without one
+        liveness would count a slow end as a dead run after ``PROCESS_GONE_AFTER``. Nothing is left to stop, so its
+        answer is ignored, and a beat that can't be written is logged (the final transaction finds what liveness did)."""
+        try:
+            _heartbeat(run.pk)
+        except Exception:  # noqa: BLE001 - liveness decides whether the row is lost
+            log.exception("run %s: its end phase couldn't beat", run.pk)
+
     ending()
     asks.expire_for_run(run.pk, "run ended")
 
     results = stream_results(stream)
     final = results[-1] if results else None  # the run's status, cost and window: its last turn's
+    finished_well = (unwatched or exit_code == 0) and final is not None and not final.get("is_error")
     ending()
     # Its report, PRs, marker and QA line: the last result that carries them, a notice's late reply aside (JSW-116).
     text = (report_result(run, results) or {}).get("result") or ""
@@ -1218,7 +1257,7 @@ def _run_claimed(run: Run, token: str) -> dict:
     left = context_limit.report_of(results) if watch.told else ""
     at_limit = "" if run_activity.limit_stop(stream) else context_limit.ended(
         run, told=watch.told, report=left, full=watch.full is not None or run_activity.prompt_too_long(final),
-        finished_well=exit_code == 0 and final is not None and not final.get("is_error"), reported=report_rank(run, text) == 2)
+        finished_well=finished_well, reported=report_rank(run, text) == 2)
     if at_limit:
         text = left or (text if at_limit == "run" else context_limit.last_words(stream))
     ending()
@@ -1299,14 +1338,13 @@ def _run_claimed(run: Run, token: str) -> dict:
     uses = tool_rules.rule_uses(run, stream)  # each project or issue rule's matched calls, for the panel (JSW-38)
     ending()
     # JSW-47; a refusal anywhere in the last turn, whatever its last result says (JSW-65)
-    limit = run_activity.limit_stop(stream) if exit_code is not None else None
+    limit = run_activity.limit_stop(stream) if unwatched or exit_code is not None else None
     ending()
     tail.read()  # what arrived since the last beat: the row's last activity is the run's last
     last = tail.activity()
     ending()
     delivery_error = ""
-    ended_well = exit_code == 0 and final is not None and not final.get("is_error") and limit is None and not at_limit \
-        and not (result is not None and result.stopped)
+    ended_well = finished_well and limit is None and not at_limit and not stopped
     if run.kind in SETUP_KINDS and ended_well and outcome in DELIVERED and branch != STACK_BRANCH[run.kind]:
         # The step's own branch or nothing (JSW-132 round 2): a marker naming another is the run's error, undelivered.
         delivery_error = (f"the marker names {branch or 'no branch'}, not {STACK_BRANCH[run.kind]}: "
@@ -1323,7 +1361,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         if run.status not in ("running", "cancelled") or run.finished is not None:
             # core.liveness found it lost and finished it meanwhile (or a cancel took it for dead): kept.
             return {"run": run.pk, "status": run.status, "skipped": "ended elsewhere"}
-        run.exit_code, run.finished = exit_code, timezone.now()
+        run.exit_code, run.finished = exit_code, ended_at or timezone.now()
         run.marker, run.outcome, run.pr_url, run.issue_keys, run.heads = marker, outcome, pr_url, keys, heads
         run.issue_key = key  # a convert run's, once its marker names the issue it made (JSW-123)
         run.cost_usd = (final or {}).get("total_cost_usd")
@@ -1332,7 +1370,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         run.structured_output = job_runs.answer_text(final) if run.kind == job_runs.KIND else ""
         run.report, run.prs = text, prs  # what it reported (JSW-42), and its PRs (GitHub's, JSW-128)
         run.activity, run.last_line_at = last, tail.at or run.last_line_at
-        if run.status == "cancelled" or (result is not None and result.stopped and watch.full is None):
+        if run.status == "cancelled" or (stopped and watch.full is None):
             run.status = "cancelled"
         elif limit is not None:  # an interruption, not a verdict: failed, and its outcome says why (JSW-47)
             # Taken before the rest (JSW-65): a task's notice after the 429 can end the stream with a clean result.
@@ -1345,12 +1383,12 @@ def _run_claimed(run: Run, token: str) -> dict:
             run.context_stop = {"at": run.finished.isoformat(), "limit": run.context_limit, **run.context_stop,
                                 "context": last.get("context") or run.context_stop.get("context"), "by": at_limit}
             run.error = context_limit.words(run)
-        elif exit_code == 0 and final is not None and not final.get("is_error") and outcome == "trial_failed":
+        elif finished_well and outcome == "trial_failed":
             # JSW-132: the build's trial still failed after its two fix rounds: a failed run, its branch kept, undelivered.
             run.status = "failed"
             run.error = (f"the trial failed at {trial_step(marker) or 'a step'}: the stack is on {branch or 'its branch'}, "
                          "with its commits and the trial's logs, not delivered")
-        elif exit_code == 0 and final is not None and not final.get("is_error"):
+        elif finished_well:
             run.status = "done"
             if prs_unread:  # said on the run, never a silent "no PR": jsw run relink reads them again
                 run.error = prs_unread
@@ -1359,7 +1397,8 @@ def _run_claimed(run: Run, token: str) -> dict:
         else:
             run.status = "failed"
             said = stderr.read_text(errors="replace").strip()[-500:] if stderr.exists() else ""
-            run.error = why or (f"exit {exit_code}" + (f": {said}" if said else "")) or "no result"
+            how = "its last result is an error" if unwatched else f"exit {exit_code}"
+            run.error = why or how + (f": {said}" if said else "")
         if run.kind == "assigner":  # its issues, kept once (keep_made's rule) in the same save as its end (JSW-144)
             if made is not None and run.keys_kept_at is None:
                 run.issue_keys, run.keys_kept_at = made, timezone.now()

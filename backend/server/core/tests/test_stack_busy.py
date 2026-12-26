@@ -15,6 +15,7 @@ def _restart(*args: str, check: str = "", alive: bool = True) -> subprocess.Comp
     """Source ./stack (functions only), the services and the check stubbed, then run ``main restart <args>``."""
     script = f"""
         . {STACK}
+        docker() {{ :; }}  # never this PC's: a restart sets its containers' policy (keep_postgres)
         load_env() {{ :; }}
         main_checkout_only() {{ :; }}
         alive() {{ {'true' if alive else 'false'}; }}

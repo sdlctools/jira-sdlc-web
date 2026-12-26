@@ -298,6 +298,25 @@ def limit_stop(stream: Path) -> dict | None:
     return {"window": window, "resets_at": at}
 
 
+def ended(stream: Path) -> bool:
+    """The stream holds its run's end: a result with no turn after it."""
+    found = False
+    try:
+        with open(stream, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not any(kind in line for kind in ('"result"', '"assistant"', '"user"')):  # cheap skip
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(event, dict) and event.get("type") in ("result", "assistant", "user"):
+                    found = event["type"] == "result"
+    except OSError:
+        return False
+    return found
+
+
 TOO_LONG = re.compile(r"^\s*prompt is too long\b", re.IGNORECASE)
 
 
