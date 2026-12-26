@@ -110,7 +110,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import epics
+from . import context_limit, epics
 from .events import emit
 from .models import Job, Project, Run
 from .run_again import again, resume_note
@@ -1378,6 +1378,8 @@ def _advance(job: Job) -> None:
         if run.status == "cancelled":
             return _stop(job, run, f"{_what(run)} was cancelled ({run.error or 'by the user'})")
         why = _resume(job, run, now)
+        if why == "not mechanical" and run.outcome == context_limit.REACHED:
+            return _stop(job, run, f"{_what(run)} {run.error}")
         if why == "not mechanical":
             return _stop(job, run, f"{_what(run)} failed: {(run.error or 'no reason given')[:500]}")
         if why:

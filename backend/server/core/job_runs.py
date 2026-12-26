@@ -272,6 +272,8 @@ def _about(run: Run) -> tuple[str, dict]:
 def prepare(run: Run, folder: Path) -> None:
     """Before the process starts: its folder, and the settings that close what it may not read. Raises when what the
     project denies, or what git ignores, can't be read: the run fails rather than start without it."""
+    from .setup_runs import run_settings
+
     ticked = boxes(run.attempt.task.tools)
     if PROJECT not in ticked:
         Path(run.checkout_path).mkdir(parents=True, exist_ok=True)
@@ -282,21 +284,24 @@ def prepare(run: Run, folder: Path) -> None:
             raise RuntimeError(f"what is closed to an agent in {run.checkout_path} is too much to tell Claude Code ({len(rules)} "
                                f"rules, {size} characters, at most {RULES_MAX}), so no agent starts: git ignores too many "
                                "separate files there; ignoring their folders whole makes one rule of each")
-    (folder / "settings.json").write_text(json.dumps({"permissions": {"deny": rules}}, indent=1), encoding="utf-8")
+    (folder / "settings.json").write_text(json.dumps({"permissions": {"deny": rules}, **run_settings(run)}, indent=1),
+                                          encoding="utf-8")
 
 
 def command(run: Run, folder: Path, mcp_config: Path, session: list[str]) -> list[str]:
     from .setup_runs import PERMIT_TOOL
+    from .context_limit import at_start
 
     ticked = boxes(run.attempt.task.tools)
     instructions, schema = _about(run)
+    system = SYSTEM.format(instructions=instructions.strip(), may=MAY[ticked])
     return [
         settings.JSW_CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose", *session,
         "--restricted", "--disable-slash-commands", "--no-chrome", "--permission-mode", "default",
         "--tools", *(tool_names(ticked) or [""]),
         "--settings", str(folder / "settings.json"),
         "--mcp-config", str(mcp_config), "--strict-mcp-config", "--permission-prompt-tool", PERMIT_TOOL,
-        "--system-prompt", SYSTEM.format(instructions=instructions.strip(), may=MAY[ticked]),
+        "--system-prompt", "\n\n".join(part for part in (system, at_start(run)) if part),
         "--json-schema", json.dumps(schema),
         "--model", run.model, "--effort", run.effort,
         # The file tools need no rule: inside the folder they are allowed, and outside it nothing allows them.

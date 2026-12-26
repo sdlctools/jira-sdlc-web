@@ -117,6 +117,35 @@ describe("a playground's chats (backlog 930)", () => {
     await expectNoAxeViolations(screen.getByTestId("chat"));
   });
 
+  it("says little room is left before a message goes and sends it all the same; at its limit it takes none", async () => {
+    const user = userEvent.setup();
+    more = { 60: { context: 820_000, window: 1_000_000, limit: 900_000 } };
+    const resume = (context: number, state: "little" | "none") => ({ session_id: "5e1d", turn: 61, turns: 2, context, window: 1_000_000, limit: 900_000, state });
+    rest = { resume: resume(820_000, "little") };
+    draw();
+    const header = await ready();
+    expect(header.getByRole("meter", { name: "Context" })).toHaveTextContent("820K of 900K");
+    expect(header.getByRole("meter", { name: "Context" })).toHaveAttribute("data-tone", "warning");
+    expect(screen.getByTestId("chat-room")).toHaveTextContent("this chat holds 820K of its 900K tokens, so your message has about 80K");
+    await user.type(box(), "Go on.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(sent()).toEqual([5, "Go on.", { chat: 60, images: [], anyway: true }]);
+    await screen.findByTestId("chat-turn-62-message");
+    // It filled up: that turn says so, never as a failure, and only a new chat takes a message.
+    chats.set(60, chats.get(60)!.map((t) => (t.id === 62 ? { ...t, status: "failed" as const, outcome: "context_limit" as const, error: "reached its context limit", reply: "Left to do: the footer." } : t)));
+    rest = { resume: resume(905_000, "none") };
+    await user.type(box(), "And the footer.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByTestId("chat-turn-62-context-limit")).toHaveTextContent("This conversation is full. What is left to do is in its reply: go on in a new chat.");
+    expect(screen.queryByTestId("chat-turn-62-error")).toBeNull();
+    expect(screen.getByTestId("chat-room")).toHaveTextContent("takes no more messages");
+    await user.type(box(), "More.");
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    await user.click((await ready()).getByRole("button", { name: "New chat" }));
+    expect(screen.queryByTestId("chat-room")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+
   it("opens a new chat that sends nothing, a press away from the one before, the draft kept", async () => {
     const user = userEvent.setup();
     draw();

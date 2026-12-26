@@ -43,7 +43,7 @@ describe("Settings → Prices", () => {
     expect(within(opus).getByRole("spinbutton", { name: "Cache write 1 h $/MTok" })).toHaveValue(8);
     expect(within(opus).getByRole("spinbutton", { name: "Output $/MTok" })).toBeDisabled();
     expect(within(opus).getByRole("spinbutton", { name: "Context window (tokens)" })).toHaveValue(1_000_000);
-    expect(screen.getByRole("spinbutton", { name: "Warn at (% of the window)" })).toHaveValue(70);
+    expect(screen.getByRole("spinbutton", { name: "Warn at (% of the limit)" })).toHaveValue(70);
     expect(screen.getByTestId("prices-read-only")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save the prices" })).not.toBeInTheDocument();
     await expectNoAxeViolations(screen.getByTestId("prices"));
@@ -68,7 +68,7 @@ describe("Settings → Prices", () => {
     }
     await user.type(within(added).getByRole("spinbutton", { name: "Context window (tokens)" }), "200000");
     await user.type(screen.getByRole("spinbutton", { name: /^K: dollars per 1%/ }), "0.1");
-    const warn = screen.getByRole("spinbutton", { name: "Warn at (% of the window)" });
+    const warn = screen.getByRole("spinbutton", { name: "Warn at (% of the limit)" });
     await user.clear(warn);
     await user.type(warn, "60");
     const resumeShort = screen.getByRole("spinbutton", { name: "Resume up to, a short fix (tokens)" });

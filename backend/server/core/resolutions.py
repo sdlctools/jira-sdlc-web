@@ -34,6 +34,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import grants, instance_guard
+from .context_limit import REACHED
 from .events import emit
 from .models import Instance, Resolution, Run
 
@@ -294,7 +295,8 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
         _finish(res, "failed", "the worktree's instance is gone")
         return
     if run.status != "done":
-        _finish(res, "failed", f"the resolver run {run.pk} {run.status}: {run.error or 'no reason given'}")
+        said = run.error if run.outcome == REACHED else f"{run.status}: {run.error or 'no reason given'}"
+        _finish(res, "failed", f"the resolver run {run.pk} {said}")
         return
     if run.outcome != "resolved":
         _finish(res, "failed", run.marker or f"the resolver run {run.pk} ended without its marker line")

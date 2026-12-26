@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Claude Code's ``PreToolUse`` hook on the Agent tool, for a playground's chat whose subagents are fixed to a profile
-(``setup_runs.subagents_settings``): ``python -I core/agent_effort.py <effort>`` writes that effort on each call, over the
+(``setup_runs.run_settings``): ``python -I core/agent_effort.py <effort>`` writes that effort on each call, over the
 one Claude chose and an agent's own; with an empty one (the profile names none) it takes away what Claude chose.
 
 Standard library only: it runs as ``python -I`` and never imports Django. A call it can't read goes on as it is.

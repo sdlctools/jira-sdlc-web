@@ -721,6 +721,8 @@ class Run(models.Model):
                 ("resolved", "conflict resolved"), ("not_resolved", "conflict not resolved"),
                 # JSW-47: it stopped on the plan's usage limit (status failed): an interruption, not a verdict.
                 ("limit_stopped", "stopped: usage limit"),
+                # Its conversation reached its limit (status failed, an interruption too): it wrote its note, or was ended.
+                ("context_limit", "reached its context limit"),
                 # JSW-51: a QA run's marker (core.qa.MARKER_RE).
                 ("qa_passed", "QA passed"), ("qa_failed", "QA failed"), ("qa_incomplete", "QA incomplete"),
                 ("qa_not_needed", "QA not needed"),
@@ -863,15 +865,23 @@ class Run(models.Model):
         help_text="a task run: the attempt it works on; the latest of an attempt's runs says how it went")
     structured_output = models.TextField(
         blank=True, help_text="a task run: its answer in its role's shape, as JSON text; blank = it gave none")
-    # JSW-114: its time limit, fixed at its claim from its project's table (core.run_limits), and its deadline.
+    # Its limits (core.run_limits): the time after which one notice is given, and how much its conversation may hold.
     time_limit_min = models.PositiveSmallIntegerField(
         null=True, blank=True,
-        help_text="its time limit in minutes, taken at its claim (core.run_limits, JSW-114); null = not started, or a "
-                  "run from before")
-    deadline_at = models.DateTimeField(
+        help_text="after how many minutes of work one notice is given (core.run_limits); it never stops the run; null = "
+                  "no notice, not started, or a run from before")
+    held_s = models.PositiveIntegerField(
+        default=0, help_text="seconds a card held it (it waited on the human): no part of the time it worked")
+    time_noticed = models.CharField(
+        max_length=10, blank=True,
+        help_text="the notice given of its time (run.over_time): '', over, or quiet (it was quiet then: the last one)")
+    context_limit = models.PositiveIntegerField(
         null=True, blank=True,
-        help_text="when its limit runs out: started + time_limit_min, moved later on its beats by the time a card held "
-                  "it (worker_proc's pause, JSW-114); null = not started, or a run from before")
+        help_text="how many tokens its conversation may hold before it is told to stop, as last read while it ran; null = none")
+    context_stop = models.JSONField(
+        default=dict, blank=True,
+        help_text="{} = it never reached it; else when it was told and at what size {at, context, limit} and, once it ended "
+                  "there, who ended it {by: run | app} (core.context_limit)")
 
     class Meta:
         ordering = ["project", "-created"]
@@ -1305,13 +1315,18 @@ class ToolRule(models.Model):
 
 
 class RunLimit(models.Model):
-    """A project's time limit for one kind of run (JSW-114; ``core.run_limits``), over its default. Kept like a tool
-    rule: setting one clears the one it replaces, clearing one restores the default, and a cleared row is kept for the
-    record. A run takes the one in force when it starts (``Run.time_limit_min``)."""
+    """A project's limit for one kind of run (``core.run_limits``), over its default: ``time``, the minutes after which
+    one notice is given (``minutes`` null: none is), or ``context``, the ``tokens`` its conversation may hold. Kept like a
+    tool rule: setting one clears the one it replaces, clearing one restores the default, and a cleared row is kept for
+    the record."""
+
+    WHAT = [("time", "time: a notice"), ("context", "context: the run stops")]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="run_limits")
     kind = models.CharField(max_length=20, choices=Run.KINDS)
-    minutes = models.PositiveSmallIntegerField()
+    what = models.CharField(max_length=10, choices=WHAT, default="time")
+    minutes = models.PositiveSmallIntegerField(null=True, blank=True)
+    tokens = models.PositiveIntegerField(null=True, blank=True)
     set_by = models.CharField(max_length=40)
     set_at = models.DateTimeField()
     cleared_by = models.CharField(max_length=40, blank=True)
@@ -1322,7 +1337,8 @@ class RunLimit(models.Model):
         indexes = [models.Index(fields=["project", "kind"])]
 
     def __str__(self):
-        return f"{self.project.slug} {self.kind} {self.minutes} min"
+        said = f"{self.tokens} tokens" if self.what == "context" else f"{self.minutes} min" if self.minutes else "no notice"
+        return f"{self.project.slug} {self.kind} {said}"
 
 
 class ModelPrice(models.Model):
@@ -1352,10 +1368,11 @@ class CostSetting(models.Model):
     of a subscription's 5-hour window (``backlog/cache-resume-vs-fresh.md`` §2b); null = dollars only. The follow-up
     badge's two session sizes (§7): a warm session up to ``resume_short_max_tokens`` resumes for a short fix (and by
     default), up to ``resume_long_max_tokens`` for a long one. A live run's context warnings (JSW-58,
-    ``run.context_high``): ``context_warn_pct`` and ``context_high_pct`` of its window, 0 < warn < high < 100."""
+    ``run.context_high``): ``context_warn_pct`` and ``context_high_pct`` of its limit (``core.run_limits``), 0 < warn <
+    high < 100. From the first on, a session has little room for another round (``core.context_limit.room``)."""
 
     RESUME_SHORT_DEFAULT, RESUME_LONG_DEFAULT = 200_000, 100_000
-    CONTEXT_WARN_DEFAULT, CONTEXT_HIGH_DEFAULT = 70, 85
+    CONTEXT_WARN_DEFAULT, CONTEXT_HIGH_DEFAULT = 90, 97
 
     window_k_usd = models.FloatField(null=True, blank=True)
     resume_short_max_tokens = models.PositiveIntegerField(default=RESUME_SHORT_DEFAULT)

@@ -12,8 +12,9 @@ keeps on the row what the stream last showed (``Run.activity``):
 | ``turns`` | the main session's requests so far (an assistant message, once per message id) |
 | ``context`` | the last request's whole prompt (``run_costs.context``); null before any request |
 | ``model`` | the last request's model, as the stream names it ("" before any request) |
-| ``window`` | that model's context window from its row on Settings → Prices (``run_costs.model_window``); null = unknown |
+| ``window`` | the session's context window: as Claude Code says it with each call (``core/context_hook.py``), before one the model's row on Settings → Prices (``run_costs.model_window``); null = unknown |
 | ``share`` | ``context`` / ``window`` (0–1); null when either is unknown, never a made-up percentage |
+| ``limit`` | how many tokens it may hold before it is told to stop (``run_limits.effective``, read again on every beat); null: its kind has no such limit |
 | ``cost_usd`` | this run's own tokens at the run model's prices (``run_costs.tokens_cost``); null without prices, never 0 |
 
 Parsed as ``run_costs.read_usage`` does: assistant events only, a sub-agent's lines (``parent_tool_use_id``) left out.
@@ -21,11 +22,12 @@ Only a tool's name and its description leave the stream: no transcript text is c
 An update that changed something emits ``run.activity`` (``setup_run.activity``), hidden from the outbox's readers
 unless they ask (``include=activity``, ``core.events``): it is a heartbeat, one per beat per live run at most.
 
-**Context warnings** (JSW-58): when a beat's ``share`` first reaches ``CostSetting.context_warn_pct`` (70 by default),
-then ``context_high_pct`` (85), it emits ``run.context_high`` (``setup_run.context_high``) ``{key, level, threshold,
-context, window, share}``, ``level`` ``warn`` or ``high``: once per level per run (a beat that jumps past both warns
-``high`` only). The level warned is kept on the row (``Run.context_warned``) and raised by a conditional update, so a
-restarted heartbeat (a new ``Tail``) never warns twice. Never hidden: ``jsw wait RUN`` wakes on it.
+**Context warnings** (JSW-58): when a beat's ``context`` first reaches ``CostSetting.context_warn_pct`` of its ``limit`` (90
+by default: from there its session has little room for another round, ``core.context_limit.room``), then ``context_high_pct`` (97:
+it is about to stop), it emits ``run.context_high`` (``setup_run.context_high``) ``{key, level, threshold, context, window,
+share, limit}``, ``level`` ``warn`` or ``high``: once per level per run (a beat that jumps past both warns ``high`` only). The
+level warned is kept on the row (``Run.context_warned``) and raised by a conditional update, so a restarted heartbeat (a new
+``Tail``) never warns twice. Never hidden: ``jsw wait`` wakes on it. What happens at the limit is ``core.run_watch``'s.
 
 **Quiet** (``quiet_min``): a running run whose stream showed no line for ``JSW_RUN_QUIET_MIN`` minutes, and isn't
 waiting on a card (``asks.run_waiting``: waiting on you is not quiet). It reads ``last_line_at`` (else ``started``),
@@ -55,7 +57,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import run_costs
+from . import run_costs, run_limits
 from .events import emit
 from .models import Run
 
@@ -85,6 +87,9 @@ class Tail:
         self.tool = ""
         self.at: datetime | None = None
         self.shown: dict = {}
+        # As core.run_watch reads them before each update: its context limit as set now, and its session's window.
+        self.tokens: int | None = None
+        self.window: int | None = None
 
     def read(self) -> bool:
         """Read the lines added since the last read; whether any arrived."""
@@ -137,7 +142,7 @@ class Tail:
                 into[k] += m["usage"][k]
         context = run_costs.context(requests[-1]["usage"]) if requests else None
         model = requests[-1]["model"] if requests else ""
-        window = run_costs.model_window(model, windows) if model else None
+        window = self.window or (run_costs.model_window(model, windows) if model else None)
         return {
             "at": self.at.isoformat() if self.at else None,
             "tool": self.tool,
@@ -146,6 +151,7 @@ class Tail:
             "model": model,
             "window": window,
             "share": run_costs.share(context, window),
+            "limit": run_limits.effective(self.tokens, window),
             "cost_usd": run_costs.tokens_cost({"totals": totals}, prices) if totals else None,
         }
 
@@ -155,7 +161,8 @@ class Tail:
         from .setup_runs import event
 
         try:
-            if not self.read():
+            if not self.read() and (not self.shown or self.shown["limit"] == run_limits.effective(
+                    self.tokens, self.shown["window"])):
                 return False
             shown = self.activity()
             if shown == self.shown:
@@ -187,7 +194,7 @@ def warn_context(run: Run, shown: dict) -> str:
     from .setup_runs import event
 
     levels = run_costs.context_levels()
-    level = context_level(shown.get("share"), levels)
+    level = context_level(run_costs.share(shown.get("context"), shown.get("limit")), levels)
     if not level:
         return ""
     below = ("",) if level == "warn" else ("", "warn")
@@ -196,7 +203,7 @@ def warn_context(run: Run, shown: dict) -> str:
     run.context_warned = level
     emit(event(run, "context_high"), run, {
         "key": run.issue_key, "level": level, "threshold": levels[level], "context": shown.get("context"),
-        "window": shown.get("window"), "share": shown.get("share")})
+        "window": shown.get("window"), "share": shown.get("share"), "limit": shown.get("limit")})
     return level
 
 
@@ -289,6 +296,15 @@ def limit_stop(stream: Path) -> dict | None:
         at = None
     window = str(last.get("rateLimitType") or "")[:20]
     return {"window": window, "resets_at": at}
+
+
+TOO_LONG = re.compile(r"^\s*prompt is too long\b", re.IGNORECASE)
+
+
+def prompt_too_long(result: dict | None) -> bool:
+    """``result`` is Claude Code's refusal of a conversation past its model's window: an error whose text says so (its
+    subtype is still ``success``)."""
+    return bool(result and result.get("is_error") and TOO_LONG.match(str(result.get("result") or "")))
 
 
 def limit_payload(run: Run) -> dict | None:

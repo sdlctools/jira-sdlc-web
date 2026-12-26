@@ -15,7 +15,9 @@ import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-syst
 import { TextInputField } from "../../design-system/components/forms";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
-import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
+import { RunActivityLine, RunLimitNotice, RunNotices, RunScheduled } from "./RunActivity";
+import { RoomNote, RunContextLimit } from "./RunContextLimit";
+import { reportNote } from "./followup";
 import { runBadge } from "./runActivityState";
 import RunProfileField, { RunCostLine, RunProfileText } from "./RunProfileField";
 import ProjectReleases from "./ProjectReleases";
@@ -33,6 +35,8 @@ const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   resolved: "done", not_resolved: "failed",
   // JSW-47: stopped on the usage limit, an interruption (the run's panel offers its resume).
   limit_stopped: "waiting",
+  // Its context limit: an interruption too, its report says what is left.
+  context_limit: "waiting",
   // A QA run's (JSW-51): never a Setup step's outcome either.
   qa_passed: "done", qa_failed: "failed", qa_incomplete: "waiting", qa_not_needed: "idle",
   // A convert run's (JSW-123): never a Setup step's outcome either.
@@ -112,7 +116,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
         {run !== null && (
           <StateBadge state={runBadge(run, t).state} label={runBadge(run, t).label} testId={`${id}-status`} />
         )}
-        {run !== null && run.outcome !== "" && run.outcome !== "limit_stopped" && (
+        {run !== null && run.outcome !== "" && run.outcome !== "limit_stopped" && run.outcome !== "context_limit" && (
           <StateBadge state={OUTCOME[run.outcome]} label={t(`setup.runs.outcome.${run.outcome}`)} variant="text" testId={`${id}-outcome`} />
         )}
         <Box sx={{ flexGrow: 1 }} />
@@ -121,7 +125,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
             {t("setup.runs.cancel")}
           </Button>
         )}
-        {staff && !live && run !== null && run.revisable && (
+        {staff && !live && run !== null && run.revisable && run.room?.state !== "none" && (
           <Button variant="outlined" startIcon={<EditNoteRoundedIcon />} onClick={() => setRevising(true)} disabled={busy || othersLive} data-testid={`${id}-revise`}>
             {t("setup.runs.revise")}
           </Button>
@@ -159,6 +163,15 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
             <RunCostLine run={run} testId={`${id}-cost`} />
           </Typography>
           <RunActivityLine run={run} testId={`${id}-activity`} />
+          <RunNotices run={run} testId={`${id}-notice`} />
+          {run.outcome === "context_limit" && !live && (
+            <RunContextLimit
+              run={run}
+              onStartFresh={(report) => { setNote(reportNote(run.id, report)); setAsking(true); }}
+              disabled={!staff || busy || othersLive}
+              testId={`${id}-context-limit`}
+            />
+          )}
           <RunScheduled run={run} onResumeNow={staff ? () => void resume(true, run.revises ?? undefined) : undefined} disabled={busy} testId={`${id}-scheduled`} />
           <RunLimitNotice run={run} canResume={!live && run.resumable === true} disabled={!staff || busy} onResume={(now) => void resume(now)} testId={`${id}-limit`} />
           <UnfinishedSubagents run={run} onAsk={!live && run.revisable ? resumeSubagents : undefined} disabled={!staff || busy} resumes={!live && run.resumable === true} testId={`${id}-unfinished`} />
@@ -216,7 +229,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <span dir="ltr">{run.marker}</span>
             </InlineAlert>
           )}
-          {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && run.outcome !== "trial_failed" && (
+          {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && run.outcome !== "context_limit" && run.outcome !== "trial_failed" && (
             // A finished run with an error is one whose branch wasn't delivered (JSW-132): the skill's work is done.
             <InlineAlert severity="error" title={t(run.status === "done" ? "setup.runs.notDelivered" : "setup.runs.failed")} testId={`${id}-error`}>
               <span dir="auto">{run.error}</span>
@@ -261,7 +274,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
         onClose={() => setRevising(false)}
         onSubmit={() => {
           setRevising(false);
-          void revise(changes.trim());
+          void revise(changes.trim(), run?.room?.state === "little");
           setChanges("");
         }}
         title={t("setup.runs.reviseTitle")}
@@ -271,6 +284,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
         testId={`${id}-revise-confirm`}
       >
         <Typography variant="body2" sx={{ mb: 2 }}>{t("setup.runs.reviseIntro")}</Typography>
+        <Box sx={{ mb: 2, "&:empty": { display: "none" } }}><RoomNote room={run?.room} testId={`${id}-little-room`} /></Box>
         <TextInputField label={t("setup.runs.changes")} value={changes} onChange={setChanges} multiline rows={4} dir="auto" testId={`${id}-changes-input`} />
       </FormDialog>
       <ConfirmDialog

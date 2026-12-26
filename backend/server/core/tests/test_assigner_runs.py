@@ -10,6 +10,7 @@ from core.models import Event, Run
 from core.setup_runs import REPLY_PROMPT, RunRefused, queue_assigner, queue_revision, queue_run, run_setup
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
+from core.context_limit import at_start
 
 REAL_WORLD_KEYS = setup_runs.world_keys  # the real read, before the world fixture stands in for it
 
@@ -49,7 +50,8 @@ def test_a_question_in_prose_ends_the_run_and_the_reply_resumes_it(project, fake
     reply = queue_revision(first, by="s", note="The analysis board.")
     run_setup(reply.pk)
     called = json.loads(fake_claude.read_text())
-    assert called["stdin"] == REPLY_PROMPT.format(note="The analysis board.")
+    reply.refresh_from_db()
+    assert called["stdin"] == f"{at_start(reply)}\n\n" + REPLY_PROMPT.format(note="The analysis board.")
     assert called["argv"][called["argv"].index("--resume") + 1] == first.session_id
     reply.refresh_from_db()
     assert reply.issue_keys == ["APP-12", "APP-13", "APP-14"]

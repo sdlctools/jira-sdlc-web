@@ -10,6 +10,7 @@ from core.models import Run
 from core.setup_runs import REVIEW_PROMPT, RunRefused, queue_executor, queue_revision, run_setup
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
+from core.context_limit import at_start
 
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -104,7 +105,8 @@ def test_the_reviewer_shares_the_worktree_with_the_executor_and_its_follow_up_is
     follow = queue_revision(first, by="s", note="Is the teardown header fine too?")
     run_setup(follow.pk)
     called = json.loads(fake_claude.read_text())
-    assert called["stdin"] == REVIEW_PROMPT.format(note="Is the teardown header fine too?")
+    follow.refresh_from_db()
+    assert called["stdin"] == f"{at_start(follow)}\n\n" + REVIEW_PROMPT.format(note="Is the teardown header fine too?")
 
 
 @pytest.mark.django_db

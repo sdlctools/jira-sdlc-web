@@ -20,8 +20,9 @@ import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
 import FollowupChoice from "./FollowupChoice";
-import { freshNote } from "./followup";
-import { RunActivityLine, RunLimitNotice, RunScheduled } from "./RunActivity";
+import { freshNote, reportNote } from "./followup";
+import { RunActivityLine, RunLimitNotice, RunNotices, RunScheduled } from "./RunActivity";
+import { RoomNote, RunContextLimit } from "./RunContextLimit";
 import { runBadge } from "./runActivityState";
 import RunStopped, { StartOverButton, type GoOnDraft } from "./RunStopped";
 import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
@@ -143,7 +144,10 @@ export default function SkillRunPanel({
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const why = blocked;
   // It stopped short (a skill with `goOn`): why; and whether its way on is the usage limit's own resume.
-  const stopped = goOn !== undefined && run !== null && !live ? goOn.why(run) : null;
+  const stopped = goOn !== undefined && run !== null && !live && run.outcome !== "context_limit" ? goOn.why(run) : null;
+  // At its context limit no round starts in its session: the next one is a fresh run, with its report as the note.
+  const atLimit = run !== null && !live && run.outcome === "context_limit";
+  const noRoom = run !== null && !live && run.room?.state === "none";
   // A run that failed, was stopped or met the usage limit says so itself; one that finished didn't get done.
   const badge = run === null ? null
     : goOn !== undefined && stopped !== null && run.status === "done" ? { state: "waiting" as const, label: goOn.badge } : runBadge(run, t);
@@ -151,16 +155,18 @@ export default function SkillRunPanel({
   // Which actions this run offers; without staff they show disabled, the hint under them saying why.
   const offers = {
     cancel: !readOnly && live,
-    revise: goOn === undefined && !readOnly && !live && run !== null && run.revisable,
+    revise: goOn === undefined && !readOnly && !live && run !== null && run.revisable && !noRoom,
     start: !readOnly && !live && startable && (goOn === undefined || run === null),
     goOn: !readOnly && stopped !== null,
   };
   // Resume or start fresh (JSW-38): an executor's or reviewer's finished run offers both, with what each costs.
   const followup = offers.revise && run !== null && run.followup !== undefined ? run.followup : null;
-  const fresh = followup !== null && offers.start && run !== null && (run.kind === "executor" || run.kind === "reviewer");
+  const fresh = (followup !== null || (noRoom && !atLimit)) && offers.start && run !== null && (run.kind === "executor" || run.kind === "reviewer");
   const startFresh = (findings: string) => {
     if (run === null) return;
-    setNote(findings.trim() === "" ? "" : freshNote(run.id, findings));
+    // The assigner's note is its request, the whole of its task: it goes first again.
+    const quoted = atLimit ? reportNote(run.id, findings) : findings.trim() === "" ? "" : freshNote(run.id, findings);
+    setNote(run.kind === "assigner" && run.revises === null ? `${run.note.trim()}\n\n${quoted}`.trim() : quoted);
     setRevising(false);
     setAsking(true);
   };
@@ -239,6 +245,11 @@ export default function SkillRunPanel({
             <RunCostLine run={run} testId={`${testId}-cost`} />
           </Typography>
           <RunActivityLine run={run} testId={`${testId}-activity`} />
+          <RunNotices run={run} testId={`${testId}-notice`} />
+          {atLimit && (
+            <RunContextLimit run={run} onStartFresh={!readOnly && startable ? startFresh : undefined} disabled={off} why={why} testId={`${testId}-context-limit`} />
+          )}
+          {!atLimit && noRoom && run.revisable && !readOnly && <RoomNote room={run.room} testId={`${testId}-no-room`} />}
           <RunScheduled
             run={run}
             onResumeNow={readOnly ? undefined : () => void resume(true, run.revises ?? undefined).then(onChanged)}
@@ -291,7 +302,7 @@ export default function SkillRunPanel({
               blocked={why}
               message={goOn?.draft?.run === run.id ? goOn.draft.text : ""}
               onMessage={(text) => goOn?.onDraft({ run: run.id, text })}
-              onContinue={(message) => void revise(message).then(onChanged)}
+              onContinue={(message) => void revise(message, run.room?.state === "little").then(onChanged)}
               onStartOver={() => setAsking(true)}
               testId={`${testId}-stopped`}
             />
@@ -303,7 +314,7 @@ export default function SkillRunPanel({
               <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
             </Typography>
           )}
-          {run.error !== "" && stopped === null && run.status !== "cancelled" && run.outcome !== "limit_stopped" && (
+          {run.error !== "" && stopped === null && run.status !== "cancelled" && run.outcome !== "limit_stopped" && !atLimit && (
             <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${testId}-error`}>
               <span dir="auto">{run.error}</span>
             </InlineAlert>
@@ -358,7 +369,7 @@ export default function SkillRunPanel({
         onSubmit={() => {
           setRevising(false);
           // The issue view lists its runs: it reads again, so the revision gets its own row.
-          void revise(changes.trim()).then(onChanged);
+          void revise(changes.trim(), run?.room?.state === "little").then(onChanged);
           setChanges("");
         }}
         title={texts.reviseTitle}
@@ -368,6 +379,7 @@ export default function SkillRunPanel({
         testId={`${testId}-revise-confirm`}
       >
         <Typography variant="body2" sx={{ mb: 2 }}>{texts.reviseIntro}</Typography>
+        <Box sx={{ mb: 2, "&:empty": { display: "none" } }}><RoomNote room={run?.room} testId={`${testId}-little-room`} /></Box>
         <TextInputField label={texts.changesLabel} value={changes} onChange={setChanges} multiline rows={4} dir="auto" testId={`${testId}-changes-input`} />
         {fresh && (
           <Box sx={{ mt: 2 }}>

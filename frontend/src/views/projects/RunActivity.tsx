@@ -10,7 +10,7 @@ import type { RunActivity, SetupRun } from "../../api/setup";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { compactNumber } from "../../lib/workspace/format";
 import { useNow } from "../shared/useNow";
-import { limitLabel, QUIET_TICK_MS, quietMinutes, scheduledFor } from "./runActivityState";
+import { limitLabel, overTime, QUIET_TICK_MS, quietMinutes, scheduledFor } from "./runActivityState";
 
 function useFormats() {
   const { t, i18n } = useTranslation();
@@ -25,14 +25,14 @@ function useFormats() {
 }
 
 /** What the line reads of a run: a panel's `SetupRun`, or a timeline's run (JSW-48). */
-export type ActivityRun = Pick<SetupRun, "status" | "activity" | "last_line_at" | "waiting" | "started" | "quiet_after_min" | "time_limit_min" | "deadline">;
+export type ActivityRun = Pick<SetupRun, "status" | "activity" | "last_line_at" | "waiting" | "started" | "quiet_after_min" | "time_limit_min" | "notice_at" | "over_time">;
 
 /**
  * **What a live run is doing** (JSW-47): its stream's last line's time, its last tool call (name and description),
- * turns, context (out of its model's window and its share, JSW-58; "window unknown" without one) and cost so far, as
+ * turns, context (out of its limit, and its share; "window unknown" without one) and cost so far, as
  * `run.activity` keeps them live; and, beside them, "Waiting on you" (a card is
- * pending) or "Quiet for N min" (no line for the threshold: a hung run shows without reading files), and its time
- * limit with the minutes left to its deadline (JSW-114; paused while a card waits). Unmeasured shows as unknown, never 0. Nothing while the run isn't running.
+ * pending) or "Quiet for N min" (no line for the threshold: a hung run shows without reading files), and, past its
+ * kind's minutes, that it is: a notice, nothing stops it. Unmeasured shows as unknown, never 0. Nothing while the run isn't running.
  */
 export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: string }) {
   const { t, time, tokens, usd, percent } = useFormats();
@@ -40,13 +40,14 @@ export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: str
   if (run.status !== "running") return null;
   const contextText = (a: RunActivity) => {
     if (a.context === null) return t("setup.runs.activity.contextUnknown");
-    const window = a.window ?? null;
-    if (window === null) return a.window === undefined ? t("setup.runs.activity.context", { tokens: tokens(a.context) }) : t("setup.runs.activity.contextNoWindow", { tokens: tokens(a.context) });
-    return t("setup.runs.activity.contextOf", { tokens: tokens(a.context), window: tokens(window), share: percent(a.share ?? a.context / window) });
+    const max = a.limit ?? a.window ?? null;
+    if (max === null) return a.window === undefined ? t("setup.runs.activity.context", { tokens: tokens(a.context) }) : t("setup.runs.activity.contextNoWindow", { tokens: tokens(a.context) });
+    return t("setup.runs.activity.contextOf", { tokens: tokens(a.context), max: tokens(max), share: percent(a.context / max) });
   };
   const activity = run.activity && "turns" in run.activity ? (run.activity as RunActivity) : null;
   const at = run.last_line_at ?? activity?.at ?? null;
   const quiet = quietMinutes(run, now);
+  const over = overTime(run, now);
   const parts = [
     at === null ? t("setup.runs.activity.noLine") : t("setup.runs.activity.lastLine", { when: time(at) }),
     ...(activity === null ? [] : [
@@ -54,12 +55,6 @@ export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: str
       t("setup.runs.activity.turns", { count: activity.turns }),
       contextText(activity),
       activity.cost_usd === null ? t("setup.runs.activity.costUnknown") : t("setup.runs.activity.cost", { cost: usd(activity.cost_usd) }),
-    ]),
-    // JSW-114: its limit and the time left to its deadline, which a card's wait moves later (paused meanwhile).
-    ...(run.time_limit_min == null ? [] : [
-      run.waiting > 0 ? t("setup.runs.activity.limitPaused", { min: run.time_limit_min })
-        : run.deadline == null ? t("setup.runs.activity.limit", { min: run.time_limit_min })
-          : t("setup.runs.activity.limitLeft", { min: run.time_limit_min, left: Math.max(0, Math.floor((new Date(run.deadline).getTime() - now) / 60_000)) }),
     ]),
   ];
   return (
@@ -71,10 +66,45 @@ export function RunActivityLine({ run, testId }: { run: ActivityRun; testId: str
           <StateBadge state="waiting" label={t("setup.runs.activity.quiet", { min: quiet })} size="small" testId={`${testId}-quiet`} />
         </Box>
       ) : null}
+      {over !== null && (
+        <Box component="span" title={t("runNumbers.overTimeHelp", { min: over.limit_min, worked: over.worked_min })}>
+          <StateBadge state="waiting" label={t("runNumbers.overTime", { min: over.limit_min })} size="small" testId={`${testId}-over-time`} />
+        </Box>
+      )}
       <Typography variant="caption" dir="auto" sx={{ color: "text.secondary" }} data-testid={`${testId}-text`}>
         {parts.join(" · ")}
       </Typography>
     </Stack>
+  );
+}
+
+/**
+ * **A run's notices** while it works: that it has worked longer than its kind's minutes, how long, and what it is doing or
+ * waits for (time never stops it: letting it go on needs nothing); and that it reached its context limit and is stopping.
+ */
+export function RunNotices({ run, testId }: { run: ActivityRun & Pick<SetupRun, "context_stop">; testId: string }) {
+  const { t, tokens } = useFormats();
+  const now = useNow(QUIET_TICK_MS);
+  if (run.status !== "running") return null;
+  const over = overTime(run, now);
+  const quiet = quietMinutes(run, now);
+  const tool = run.activity && "tool" in run.activity ? run.activity.tool : "";
+  const stop = run.context_stop ?? null;
+  return (
+    <>
+      {over !== null && (
+        <InlineAlert severity="info" title={t("setup.runs.overTime.title", { min: over.limit_min })} testId={`${testId}-over-time`}>
+          {t("setup.runs.overTime.body", { worked: over.worked_min })}{" "}
+          {run.waiting > 0 ? t("setup.runs.overTime.waiting") : quiet !== null ? t("setup.runs.overTime.quiet", { min: quiet })
+            : tool !== "" ? <>{t("setup.runs.overTime.doing")} <bdi>{tool}</bdi></> : null}
+        </InlineAlert>
+      )}
+      {stop !== null && stop.limit !== null && (
+        <InlineAlert severity="info" title={t("setup.runs.contextLimit.stoppingTitle")} testId={`${testId}-context-limit`}>
+          {t("setup.runs.contextLimit.stopping", { limit: tokens(stop.limit) })}
+        </InlineAlert>
+      )}
+    </>
   );
 }
 

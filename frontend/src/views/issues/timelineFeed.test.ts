@@ -31,4 +31,12 @@ describe("patchActivity (JSW-48)", () => {
     expect(done).toBe(before.results[1]);
     expect(patchActivity(before, [])).toBe(before);
   });
+
+  it("leaves another station's run alone, whose id there is a run of this hub's here", () => {
+    const theirs = entry(1, "running");
+    if (theirs.kind === "run") theirs.detail.station_run = "pc2:1";
+    const before = page([theirs]);
+    const after = patchActivity(before, [appEvent({ type: "run.activity", subject_type: "Run", subject_id: 1, payload: { at: null, tool: "Edit" } })]);
+    expect(after.results[0]).toBe(theirs);
+  });
 });

@@ -17,8 +17,8 @@ absent, never guessed, and an unmeasured cost or context is null. The entries, b
 
 **Interruptions** are a run's ``detail.interrupted``: ``limit`` (JSW-47's usage-limit stop: status ``failed``, never a
 crash), ``lost`` (``core.liveness.was_lost``: finished while queued or running; a landing's ``detail.lost``),
-``cancelled``, ``copied`` (an instance's copied database held it live); a resume is the run with ``limit_resume``
-that ``revises`` it. **Who** is the recorded name (``requested_by``, ``by``: ``core.actors.actor_name``) and its kind:
+``full`` (it reached its context limit, ``core.context_limit``), ``cancelled``, ``copied`` (an instance's
+copied database held it live); a resume is the run with ``limit_resume`` that ``revises`` it. **Who** is the recorded name (``requested_by``, ``by``: ``core.actors.actor_name``) and its kind:
 ``agent`` (``manager-2 for admin``), ``app`` (the app's own parts: ``landing 10``, ``resolution 3``, ``grant 2``,
 ``run 12``, the executor run whose end queued a QA run (JSW-51), ``liveness``), ``unknown`` (a blank name: the row recorded nobody), else ``user``; null where nothing records it (Jira's
 transitions). **Where** is ``station_of``: ``hub`` for this hub's own rows, the station's name for a run another
@@ -40,7 +40,7 @@ from datetime import timezone as dt_timezone
 
 from django.conf import settings
 
-from . import run_activity, run_costs
+from . import context_limit, run_activity, run_costs, run_watch
 from .convert import MAKER_KINDS
 from .issue_work import assigner_runs_of
 from .landing import conflict_sensitive, machine_conflict
@@ -125,6 +125,8 @@ def _role(run: Run, landing_reviews: set[int]) -> str:
 def _interrupted(run: Run) -> str:
     if run.outcome == "limit_stopped":
         return "limit"
+    if run.outcome == context_limit.REACHED:
+        return "full"
     if run.status == "cancelled":
         return "cancelled"
     if was_lost(run):  # core.liveness finished it: queued and never started, or running and gone
@@ -156,8 +158,9 @@ def _run_entry(run: Run, *, landing_reviews: set[int], landing_of: dict[int, int
         "activity": run.activity or {}, "last_line_at": run.last_line_at, "waiting": asking,
         "quiet_min": run_activity.quiet_min(run, waiting=asking > 0) if run.status == "running" else None,
         "quiet_after_min": settings.JSW_RUN_QUIET_MIN,
-        # JSW-114: its time limit and live deadline, as the run panel's payload has them (null: not known).
-        "time_limit_min": run.time_limit_min, "deadline": run.deadline_at,
+        # Its limits, as the run panel's payload has them (core.setup_runs.payload).
+        "time_limit_min": run.time_limit_min, "notice_at": run_watch.notice_at(run), "over_time": run_watch.over_time(run),
+        "context_limit": run.context_limit, "context_stop": run.context_stop or None,
     }
     keys = run.issue_keys if run.kind in MAKER_KINDS else [run.issue_key] if run.issue_key else []
     return _entry(("Run", run.pk), run.created, "run", groups, keys, detail, by=run.requested_by,
@@ -191,6 +194,8 @@ def _station_role(copy: StationRun) -> str:
 def _station_interrupted(copy: StationRun) -> str:
     if copy.outcome == "limit_stopped":
         return "limit"
+    if copy.outcome == context_limit.REACHED:
+        return "full"
     return "cancelled" if copy.status == "cancelled" else ""
 
 

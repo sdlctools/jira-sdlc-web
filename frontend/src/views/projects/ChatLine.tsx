@@ -40,7 +40,7 @@ export default function ChatLine({ chat, openChip = false, testId }: { chat: Cha
         <span title={t("playgrounds.chat.lastUsed", { when })}>{ageText(chat.last, now, i18n.language)}</span>
         <span>{t("playgrounds.chat.turnsCount", { count: chat.turns })}</span>
         {model !== "" && <span dir="ltr">{model}</span>}
-        {chat.context !== null && <span title={t("playgrounds.chat.context")} dir="ltr">{compactNumber(chat.context, i18n.language)}{chat.window !== null && ` / ${compactNumber(chat.window, i18n.language)}`}</span>}
+        {chat.context !== null && <span title={t("playgrounds.chat.context")} dir="ltr">{compactNumber(chat.context, i18n.language)}{(chat.limit ?? chat.window) !== null && ` / ${compactNumber((chat.limit ?? chat.window) as number, i18n.language)}`}</span>}
         {cost !== null && <span dir="ltr">{cost}</span>}
       </Box>
     </Box>

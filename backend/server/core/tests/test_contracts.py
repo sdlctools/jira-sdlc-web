@@ -21,7 +21,7 @@ import pytest
 from django.conf import settings
 from django.utils import timezone
 
-from core import (conflicts, convert, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jobs, jst_config,
+from core import (conflicts, context_limit, convert, credential_profiles, epics, events, instance_ops, instances, issue_review, jira_sync, jobs, jst_config,
                   landing, lead_start, machine, merge_screen, playgrounds, qa, records, resolutions, resources, setup_runs,
                   stack_branches, stack_conf, statuscheck, stories, version)
 from core.models import Run
@@ -263,7 +263,7 @@ EXPECTED = {
     "convert-markers": set(CONVERT),
     "assigner-report": {"report", "report-heading", "report-after-a-sentence", "near-miss-in-a-sentence",
                         "near-miss-question", "note"},
-    "run-marks": {"handover", "job", "near-miss-in-a-sentence", "near-miss-lower-case"},
+    "run-marks": {"handover", "job", "context-limit", "near-miss-in-a-sentence", "near-miss-lower-case"},
 }
 
 
@@ -1312,6 +1312,9 @@ def test_run_marks(name):
     assert (setup_runs.run_mark(case.text) or "-") == case.attrs["reads"]
     if name == "handover":
         assert setup_runs.RUN_MARKS["handover"] not in lead_start.late_text(case.text)
+    if name == "context-limit":  # the app's own message asks for it, and the run's report is kept without it
+        assert context_limit.MARK in context_limit.TOLD.format(begins="", context=1, limit=1, mark=context_limit.MARK)
+        assert context_limit.report_of([{"result": case.text}]).endswith("the export's rows.")
     if name == "job":
         assert setup_runs.RUN_MARKS["job"] in jobs.JOB_FRAME and setup_runs.RUN_MARKS["job"] in jobs.AGENT_PROMPT
 

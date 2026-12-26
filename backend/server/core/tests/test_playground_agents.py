@@ -492,6 +492,6 @@ def test_the_page_reads_as_json(playground, staff):  # noqa: F811
     """What the page is given: these keys (the frontend's types name them)."""
     got = _read(staff, playground)
     assert set(got) == {"callers", "unlinked", "agents", "chats", "runs", "live", "working", "holding", "refusal", "cost", "context_levels"}
-    assert got["context_levels"] == {"warn": 70, "high": 85}
+    assert got["context_levels"] == {"warn": 90, "high": 97}
     json.dumps(got)
     assert playground_agents.refusal(playground) == ""

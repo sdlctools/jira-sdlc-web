@@ -121,17 +121,21 @@ describe("an issue's timeline (JSW-48)", () => {
     expect(await screen.findByTestId("issue-timeline-empty")).toHaveTextContent("Nothing recorded yet.");
   });
 
-  it("shows the live run's time limit and the minutes left, as the run panel does (JSW-114)", async () => {
+  it("says a live run past its minutes, and one that reached its context limit as that, never a failure", async () => {
     installEventSource();
-    const live = run(171, new Date(Date.now() - 600_000).toISOString(), {
-      status: "running", finished: null, started: new Date(Date.now() - 600_000).toISOString(),
-      last_line_at: new Date().toISOString(), time_limit_min: 60,
-      deadline: new Date(Date.now() + 50 * 60_000 + 30_000).toISOString(),
+    const started = new Date(Date.now() - 71 * 60_000).toISOString();
+    const live = run(171, started, {
+      status: "running", finished: null, started, last_line_at: new Date().toISOString(), time_limit_min: 60,
+      notice_at: new Date(Date.now() - 11 * 60_000).toISOString(),
     }, null);
-    vi.mocked(timelineApi.getIssueTimeline).mockResolvedValue(page([live, ...STEPS]));
+    const full = run(172, started, { status: "failed", outcome: "context_limit", interrupted: "full", error: "reached its context limit" }, null);
+    vi.mocked(timelineApi.getIssueTimeline).mockResolvedValue(page([live, full, ...STEPS]));
     renderApp("/issues/JSW-44/timeline");
     const activity = await screen.findByTestId("issue-timeline-list-run-171-detail-activity");
-    expect(activity).toHaveTextContent("limit 60 min, 50 min left");
+    expect(activity).toHaveTextContent("past 60 min");
+    const stopped = screen.getByTestId("issue-timeline-list-run-172");
+    expect(stopped).toHaveAttribute("data-state", "warning");
+    expect(stopped).toHaveTextContent("Reached its context limit");
   });
 
   it("shows the live run's activity, quiet and waiting on you, a beat patched in and a change read again", async () => {

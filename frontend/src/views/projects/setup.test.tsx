@@ -1326,15 +1326,57 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
     expect(screen.getByTestId("setup-run-stack-cancel")).toBeEnabled();
   });
 
-  it("shows a running run's limit and the minutes left to its deadline (JSW-114)", async () => {
+  it("says once a run is past its minutes, how long it worked and what it does, and that nothing stops it", async () => {
     const live = run({
-      kind: "stack", time_limit_min: 90, deadline: new Date(Date.now() + (40 * 60 + 30) * 1000).toISOString(),
-      last_line_at: new Date().toISOString(), activity: { at: null, tool: "", turns: 3, context: null, cost_usd: null },
+      kind: "stack", time_limit_min: 90, notice_at: new Date(Date.now() - (12 * 60 + 30) * 1000).toISOString(),
+      last_line_at: new Date().toISOString(), activity: { at: null, tool: "Bash: Run the full suite", turns: 3, context: null, cost_usd: null },
     });
     arrange(STAFF, { ...SETUP, runs: { survey: null, stack: live, history: [live] } });
     vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(live, []));
     renderApp("/projects/demo/setup/stack");
-    expect(await screen.findByTestId("setup-run-stack-activity")).toHaveTextContent("limit 90 min, 40 min left");
+    const notice = await screen.findByTestId("setup-run-stack-notice-over-time");
+    expect(notice).toHaveTextContent("Working longer than 90 minutes");
+    expect(notice).toHaveTextContent("It has worked for 102 minutes so far. Nothing stops it for that: let it go on, or stop it. Now: Bash: Run the full suite");
+    expect(screen.getByTestId("setup-run-stack-activity-over-time")).toHaveTextContent("past 90 min");
+  });
+
+  it("shows a run that reached its context limit as that, with its report, and starts fresh with it", async () => {
+    const user = userEvent.setup();
+    const full = run({
+      kind: "stack", status: "failed", outcome: "context_limit", error: "reached its context limit (905,000 tokens)", revisable: true, session_id: "s",
+      finished: new Date().toISOString(), context_stop: { at: "", context: 905_000, limit: 900_000, by: "run" },
+      room: { context: 905_000, limit: 900_000, state: "none" },
+    });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: full, history: [full] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(full, []));
+    vi.mocked(setupApi.getRun).mockResolvedValue({ ...full, report: "Built **six** of eight services. Left to do: the last two." } as never);
+    renderApp("/projects/demo/setup/stack");
+    const box = await screen.findByTestId("setup-run-stack-context-limit");
+    expect(box).toHaveTextContent("Its conversation was full (905,000 tokens), so it stopped and reported. It didn't fail");
+    expect(await within(box).findByTestId("setup-run-stack-context-limit-report")).toHaveTextContent("Left to do: the last two.");
+    expect(screen.getByTestId("setup-run-stack-status")).toHaveTextContent("Reached its context limit");
+    expect(screen.queryByTestId("setup-run-stack-error")).toBeNull();
+    expect(screen.queryByTestId("setup-run-stack-revise")).toBeNull();  // no round starts in its session
+    await user.click(within(box).getByRole("button", { name: "Start fresh with its report…" }));
+    expect((await screen.findByTestId("setup-run-stack-note-input") as HTMLTextAreaElement).value).toContain(`Run ${full.id} did this until it reached its context limit`);
+    expect((screen.getByTestId("setup-run-stack-note-input") as HTMLTextAreaElement).value).toContain("> Built **six** of eight services.");
+  });
+
+  it("says little room is left before a round starts, and sends it when it is asked for all the same", async () => {
+    const user = userEvent.setup();
+    const done = run({
+      kind: "stack", status: "done", outcome: "written", revisable: true, session_id: "s", finished: new Date().toISOString(),
+      room: { context: 820_000, limit: 900_000, state: "little" },
+    });
+    arrange(STAFF, { ...SETUP, runs: { survey: null, stack: done, history: [done] } });
+    vi.mocked(setupApi.getRunStream).mockResolvedValue(stream(done, []));
+    vi.mocked(setupApi.reviseRun).mockResolvedValue({ ...done, id: 99, status: "queued" });
+    renderApp("/projects/demo/setup/stack");
+    await user.click(await screen.findByTestId("setup-run-stack-revise"));
+    expect(await screen.findByTestId("setup-run-stack-little-room")).toHaveTextContent("this conversation holds 820K of its 900K tokens, so another round has about 80K");
+    await user.type(screen.getByTestId("setup-run-stack-changes-input"), "Rename it.");
+    await user.click(screen.getByRole("button", { name: i18n.t("setup.runs.reviseButton") }));
+    expect(setupApi.reviseRun).toHaveBeenLastCalledWith("demo", done.id, "Rename it.", true);
   });
 
   it("shows what a running run is doing, quiet once its stream is, and waiting on you rather than quiet", async () => {

@@ -36,7 +36,8 @@ import ChatHeader, { ModelName, SubagentsModel, type SubagentsPick } from "./Cha
 import { PendingAttachments, TurnPictures } from "./ChatPictures";
 import { ElementTile, PageActions, PageAddress, PageStatus } from "./PageToolsParts";
 import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePendingPictures } from "./chatPictures";
-import { RunActivityLine, RunLimitNotice } from "./RunActivity";
+import { RunActivityLine, RunLimitNotice, RunNotices } from "./RunActivity";
+import { RoomNote } from "./RunContextLimit";
 import { runBadge } from "./runActivityState";
 import { isLive, useRun } from "./useSetupRun";
 import TurnWords from "./TurnWords";
@@ -174,6 +175,10 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
   const subagentsPicked = subagentPicks[open] ?? null;
   const working = shown.chats.find((one) => one.live !== null && one.id !== open);
   const startsNew = chat !== undefined && !chat.resumable && chat.live === null;  // no session was made for a message to go on with
+  // How much room the chat has left (`resume` is the open chat's): little is said before the message goes, none stops it.
+  const resume = open === "new" || startsNew ? null : shown.resume ?? null;
+  const room = resume?.state === undefined ? null : { context: resume.context, limit: resume.limit ?? null, state: resume.state };
+  const full = room?.state === "none";
   const closed = readOnly || shown.playground.kind !== "playground";
   const nothing = draft.trim() === "" && pictures.length === 0;
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
@@ -190,7 +195,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
       ...(picked === null ? {} : { profile: picked.id }),
       ...(subagentsPicked === null ? {} : { subagents: subagentsPicked }),
       images: pictures.map((p) => p.file),
-      ...(anyway ? { anyway } : {}),
+      ...(anyway || room?.state === "little" ? { anyway: true } : {}),
     }).then(
       (turn) => {
         setDraft((now) => unsent(now, draft));
@@ -288,7 +293,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
         <Paper
           component="form"
           variant="outlined"
-          onSubmit={(e) => { e.preventDefault(); if (shown.refusal === "") send(); }}
+          onSubmit={(e) => { e.preventDefault(); if (shown.refusal === "" && !full) send(); }}
           onPaste={paste}
           onDragOver={dragOver}
           onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
@@ -310,7 +315,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
               severity="warning"
               dense
               action={(
-                <Button size="small" color="inherit" disabled={!staff || sending || turns === null || nothing} onClick={() => send(true)} data-testid={`${testId}-send-anyway`}>
+                <Button size="small" color="inherit" disabled={!staff || sending || turns === null || nothing || full} onClick={() => send(true)} data-testid={`${testId}-send-anyway`}>
                   {t("playgrounds.agents.wait.send")}
                 </Button>
               )}
@@ -319,6 +324,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
               {t("playgrounds.agents.wait.chat")}
             </InlineAlert>
           )}
+          {live === null && <RoomNote room={room} chat testId={`${testId}-room`} />}
           {tools !== null && <PageAddress tools={tools} onRemoved={() => document.getElementById(messageId)?.focus()} testId={`${testId}-page-address`} />}
           <TextInputField
             label={t("playgrounds.chat.message")}
@@ -377,7 +383,7 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
               type="submit"
               variant="contained"
               startIcon={<SendRoundedIcon style={direction === "rtl" ? { transform: "scaleX(-1)" } : undefined} />}
-              disabled={!staff || sending || turns === null || nothing || shown.refusal !== ""}
+              disabled={!staff || sending || turns === null || nothing || full || shown.refusal !== ""}
               data-testid={`${testId}-send`}
             >
               {t("playgrounds.chat.send")}
@@ -480,9 +486,10 @@ function Reply({ turn, open, testId }: { turn: ChatTurn; open: boolean; testId: 
   );
 }
 
-/** Why a turn ended without its reply: its error, unless it was stopped (its badge says so) or stopped on the limit. */
+/** Why a turn ended without its reply, or before its work was done: its context limit, or its error, unless it was stopped (its badge says so) or stopped on the limit. */
 function TurnError({ turn, testId }: { turn: ChatTurn; testId: string }) {
   const { t } = useTranslation();
+  if (turn.outcome === "context_limit") return <InlineAlert severity="warning" title={t("setup.runs.contextLimit.title")} testId={`${testId}-context-limit`}>{t("setup.runs.contextLimit.chat")}</InlineAlert>;
   if (turn.error === "" || turn.status === "cancelled" || turn.outcome === "limit_stopped") return null;
   return <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${testId}-error`}><span dir="auto">{turn.error}</span></InlineAlert>;
 }
@@ -612,6 +619,7 @@ function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, ask, agents,
     >
       <Message turn={current} latest testId={testId} />
       <RunActivityLine run={current} testId={`${testId}-activity`} />
+      <RunNotices run={current} testId={`${testId}-notice`} />
       <RunLimitNotice run={current} canResume={staff && !live && current.resumable === true} disabled={!staff || busy} onResume={(now) => void resume(now).then(onEnded)} testId={`${testId}-limit`} />
       {error !== null && (
         <InlineAlert severity="error" title={t("setup.runs.refused")} testId={`${testId}-refused`}><span dir="auto">{error}</span></InlineAlert>

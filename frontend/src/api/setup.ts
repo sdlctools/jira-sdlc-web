@@ -189,6 +189,8 @@ export type SetupRun = {
   /** What the skill's last line reported: its document or stack written, written but its trial not run, written but its
    * trial still failing after the run's fix rounds (JSW-132: a failed run, its branch kept), skipped, or not. */
   outcome: "" | "written" | "untried" | "trial_failed" | "skipped" | "not_written" | "approved" | "changes_requested" | "resolved" | "not_resolved" | "limit_stopped"
+    /** It reached its context limit (`core/context_limit.py`): an interruption, its report says what is left to do. */
+    | "context_limit"
     /** JSW-87: a reviewer run's heads carry a jsw/review status that isn't a record of this app (a look-alike). */
     | "record_invalid"
     /** JSW-123: a convert run's marker, `CONVERTED <KEY> <PR urls>` or `NOT CONVERTED: <reason>`. */
@@ -266,7 +268,7 @@ export type SetupRun = {
   unfinished_subagents?: UnfinishedSubagent[];
   /** JSW-58: an ended run's numbers for its row; null while it runs (its activity has them) or when unmeasured. */
   summary?: RunSummary | null;
-  /** The context warnings' thresholds, percent of the window (Settings → Prices). */
+  /** The context warnings' thresholds, percent of the run's own `context_limit` (Settings → Prices). */
   context_levels?: ContextLevels;
   /** The warning it was sent (`run.context_high`): "", "warn" or "high". */
   context_warned?: "" | "warn" | "high";
@@ -274,12 +276,26 @@ export type SetupRun = {
   station?: string;
   /** The PRs its report lists (JSW-42), kept at its end. */
   prs?: RunPr[];
-  /** JSW-114: its time limit in minutes, fixed when it started (its project's for its kind); null before it starts,
-   * and for a run from before. */
+  /** After how many minutes of work it gets its one notice (Setup, Run limits); null: none, not started, or a run from
+   * before. Time never stops a run. */
   time_limit_min?: number | null;
-  /** When its limit runs out: as at its start, moved later by the time a card held it (as at its last beat). */
-  deadline?: string | null;
+  /** When that is: its start and those minutes, and what a card held it (`held_s`, seconds, as at its last beat). */
+  notice_at?: string | null;
+  held_s?: number;
+  /** A running run past it, as at this read; else null. */
+  over_time?: OverTime | null;
+  /** How many tokens its conversation may hold before it is told to stop; null: no limit. */
+  context_limit?: number | null;
+  /** It was told of that limit; `by` once it ended there: `run`, it reported; `app`, it was ended first. Null: never. */
+  context_stop?: ContextStop | null;
+  /** An ended run's: whether its session has room for another round. */
+  room?: SessionRoom | null;
 };
+
+export type OverTime = { limit_min: number; worked_min: number };
+export type ContextStop = { at: string; context: number | null; limit: number | null; by?: "run" | "app" };
+/** `little`: a round starts there only when it is asked for all the same; `none`: at its limit, none does. */
+export type SessionRoom = { context: number | null; limit: number | null; state: "enough" | "little" | "none" };
 
 export type ContextLevels = { warn: number; high: number };
 
@@ -309,6 +325,8 @@ export type RunActivity = {
   model?: string;
   window?: number | null;
   share?: number | null;
+  /** How many tokens it may hold before it is told to stop; null: no limit. Absent on a run from before. */
+  limit?: number | null;
   /** Its tokens at its model's prices; null = no prices (unknown, never 0). */
   cost_usd: number | null;
 };

@@ -239,7 +239,7 @@ def test_a_fresh_message_starts_a_new_session_and_the_next_resumes_that(playgrou
     chat = staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()
     # What the composer offers to resume: the session, its turns, its last context and the model's window.
     assert chat["resume"] == {"session_id": first.session_id, "turn": first.pk, "turns": 1, "context": 120000,
-                              "window": 1000000}
+                              "window": 1000000, "limit": 900000, "state": "enough"}
 
     r = staff.post(f"/api/v1/playgrounds/{playground.pk}/chat/", {"message": "Something else.", "fresh": True},
                    format="json")

@@ -3,11 +3,11 @@
  * view's `runs.<kind>[]`) or another station's copy (`StationRun`, JSW-46). Pure: the component words and lays it out.
  * Unmeasured is null here, never 0: the row shows it as a dash titled "not measured".
  */
-import type { ContextLevels, RunActivity, RunSummary, SetupRun } from "../../api/setup";
+import type { ContextLevels, OverTime, RunActivity, RunSummary, SetupRun } from "../../api/setup";
 import type { StationRun } from "../../api/types";
 
 /** The defaults the backend's `CostSetting` ships with, for a copy or a run from before that carries none. */
-export const CONTEXT_LEVELS_DEFAULT: ContextLevels = { warn: 70, high: 85 };
+export const CONTEXT_LEVELS_DEFAULT: ContextLevels = { warn: 90, high: 97 };
 
 export type NumbersRun = {
   status: SetupRun["status"];
@@ -34,9 +34,11 @@ export type NumbersRun = {
   revision: boolean;
   /** Its PRs' URLs, in order, each once. */
   prs: string[];
-  /** Its time limit in minutes and its live deadline (JSW-114); null = not known (not started, a run from before, a copy). */
-  timeLimitMin: number | null;
-  deadline: string | null;
+  /** After how many minutes of work it gets its notice, when that is, and that it is past it as the server read it; null =
+   * none, or not known (not started, a run from before, a copy). */
+  time_limit_min: number | null;
+  notice_at: string | null;
+  over_time: OverTime | null;
   /** The station's name to show; null where the row already says it. */
   station: string | null;
 };
@@ -54,7 +56,7 @@ export function fromSetupRun(run: SetupRun): NumbersRun {
     summary: run.summary ?? null, levels: run.context_levels ?? CONTEXT_LEVELS_DEFAULT,
     own_cost_usd: run.own_cost_usd, session_cost_usd: run.session_cost_usd, revision: run.revises !== null,
     prs: prsOf(run.prs, run.pr_url), station: run.station ?? null,
-    timeLimitMin: run.time_limit_min ?? null, deadline: run.deadline ?? null,
+    time_limit_min: run.time_limit_min ?? null, notice_at: run.notice_at ?? null, over_time: run.over_time ?? null,
   };
 }
 
@@ -69,7 +71,7 @@ export function fromStationRun(run: StationRun): NumbersRun {
     own_cost_usd: own, session_cost_usd: run.cost_usd,
     // A copy names no revised run: a session total above its own share says it resumed one.
     revision: own !== null && run.cost_usd !== null && run.cost_usd > own,
-    prs: prsOf(run.prs, run.pr_url), station: null, timeLimitMin: null, deadline: null,
+    prs: prsOf(run.prs, run.pr_url), station: null, time_limit_min: null, notice_at: null, over_time: null,
   };
 }
 
@@ -92,12 +94,14 @@ export function tokensOf(summary: RunSummary | null): { input: number; cacheRead
   return { input, cacheRead, output, cached: input > 0 ? cacheRead / input : null };
 }
 
-/** The live context: tokens, the window (null = unknown) and the share (null when either is unknown). */
-export function liveContext(activity: RunActivity | null): { context: number; window: number | null; share: number | null } | null {
+/** The live context: tokens, how many the conversation may hold (`max`: its limit, else its model's window; null = neither is
+ * known), the window, and the share of `max`. */
+export function liveContext(activity: RunActivity | null): { context: number; max: number | null; limit: number | null; window: number | null; share: number | null } | null {
   if (activity === null || activity.context === null) return null;
   const window = activity.window ?? null;
-  const share = activity.share ?? (window ? activity.context / window : null);
-  return { context: activity.context, window, share };
+  const limit = activity.limit ?? null;
+  const max = limit ?? window;
+  return { context: activity.context, max, limit, window, share: max ? activity.context / max : null };
 }
 
 /** A tool call's short form for the row: its name, without the description. */
