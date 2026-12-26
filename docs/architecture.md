@@ -607,7 +607,8 @@ the work; every one an app run, with its row, heartbeats, liveness, cards, activ
   resume's own wait included, `run.released`, JSW-64); a run the app lost (liveness) resumes its session once (`lost_resume`); the work's own failures (a failed or
   cancelled run, a plan step with no plan, a node left without an agent, a report step with no report) **stop** the
   job (`job.stopped`, which wakes whoever drives: `jsw job wait`, the job page), and **Retry** queues that step or
-  node again. A single run's resume after the limit (item 23) can reuse `_resume`.
+  node again (a `continue` job's step in the job's conversation; in a new one, the job's from there on, when that is at its
+  context limit; a new session that takes over at the limit gets the stopped run's report). A single run's resume after the limit (item 23) can reuse `_resume`.
 
 - **Where the runs work** (JSW-101, review 02's D1; R-4, R-11, R-17). A job's **environment** is chosen at its start
   (the kind's default, `JobKind.environment`; New job and `jsw job start --environment` override it):
@@ -1111,7 +1112,8 @@ most of them, so the four parts are a hover or a focus away. A caller's block sa
 as its header does, a lead's from its transcript) and the **sum** of its subagents' tokens; it opens and closes by its
 header (`subagentBlocks.ts`: the newest and those at work open at first, then as the reader left it in that browser, never
 moved by an update). While a linked one works, a message, Convert to issue and Discard are refused with the
-reason, and go on with `anyway: true`; one whose session died (Claude Code's `~/.claude/sessions/`, or a file silent for
+reason, and go on with `anyway: true` (never with `little_room: true`, which the page sends by itself in a chat whose room
+it said is little); one whose session died (Claude Code's `~/.claude/sessions/`, or a file silent for
 an hour) is `lost` and holds nothing back. Their files make no events, so the page polls while one works. The
 conversations' sync hard-links the shown ones' files under `conversations/<slug>/subagents/`, since Claude Code deletes
 old transcripts. After Convert they stay with the row, read only, on the issue view beside the chat. The chat's rules
