@@ -9,6 +9,8 @@
  * overriding.
  */
 
+import { DATABASE_DOWN, databaseBack, databaseDown, databaseIsDown } from "./databaseDown";
+
 /** The base URL: `VITE_API_BASE_URL`, else `""` (same origin). */
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
 
@@ -65,12 +67,11 @@ function readCookie(name: string): string | null {
 async function csrfToken(): Promise<string | null> {
   const token = csrfCookie === undefined ? null : readCookie(csrfCookie);
   if (token !== null) return token;
-  const session = await apiRequest<{ csrf_token?: string; csrf_cookie?: string }>("/auth/session/");
+  const session = await send<{ csrf_token?: string; csrf_cookie?: string }>("/auth/session/");
   csrfCookie = session.csrf_cookie;
   return session.csrf_token ?? null;
 }
 
-/** `GET`/`POST` … `/api/v1<path>`; resolves to the JSON body (`undefined` for 204), rejects with `ApiError`. */
 /** The server's own words for a refusal (`{"error": …}`), English, shown as data. */
 export function refusalText(cause: unknown): string {
   const body = cause instanceof ApiError ? (cause.body as { error?: unknown } | null) : null;
@@ -78,8 +79,45 @@ export function refusalText(cause: unknown): string {
   return serverMessage(body, cause instanceof Error ? cause.message : String(cause));
 }
 
+const methodOf = (init?: RequestInit) => (init?.method ?? "GET").toUpperCase();
+
+/** The reads waiting for the database, by path: a screen that polls meanwhile waits once. */
+const waiting = new Map<string, Promise<unknown>>();
+
+/**
+ * `GET`/`POST` … `/api/v1<path>`; resolves to the JSON body (`undefined` for 204), rejects with `ApiError`. While the app's
+ * database is down (`databaseDown.ts`) a read waits for it, then asks again; a write is refused at once, never sent later,
+ * when nobody expects it any more.
+ */
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const method = (init?.method ?? "GET").toUpperCase();
+  if (methodOf(init) !== "GET") return send<T>(path, init);
+  if (databaseDown() === null) {
+    try {
+      return await send<T>(path, init);
+    } catch (cause) {
+      if (!isDatabaseDown(cause)) throw cause;
+    }
+  }
+  let again = waiting.get(path);
+  if (again === undefined) {
+    again = databaseBack().then(() => {
+      waiting.delete(path);
+      return apiRequest<T>(path, init);
+    });
+    waiting.set(path, again);
+  }
+  return again as Promise<T>;
+}
+
+const isDatabaseDown = (cause: unknown) =>
+  cause instanceof ApiError && cause.status === 503 && (cause.body as { reason?: unknown } | null)?.reason === DATABASE_DOWN;
+
+/** Ask the app whether its database answers: false while it doesn't, or the app itself doesn't. */
+export const databaseAnswers = (): Promise<boolean> =>
+  send("/events/?limit=1").then(() => true, (cause: unknown) => cause instanceof ApiError && cause.status > 0 && cause.status < 500);
+
+async function send<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = methodOf(init);
   const headers = new Headers(init?.headers);
   if (method !== "GET" && method !== "HEAD" && !headers.has("X-CSRFToken")) {
     const token = await csrfToken();
@@ -93,7 +131,9 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   }
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
-    throw new ApiError(response.status, serverMessage(body, `${response.status} ${response.statusText}`.trim()), body);
+    const refused = new ApiError(response.status, serverMessage(body, `${response.status} ${response.statusText}`.trim()), body);
+    if (isDatabaseDown(refused)) databaseIsDown({ start: String((body as { start?: unknown }).start ?? "") }, databaseAnswers);
+    throw refused;
   }
   return (response.status === 204 ? undefined : await response.json()) as T;
 }

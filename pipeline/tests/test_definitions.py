@@ -196,10 +196,11 @@ def test_an_instances_dagster_only_syncs():
     assert not jobs & acting
     assert {"sync_git", "sync_jira", "sync_jira_full", "sync_conversations", "sync_instances", "sync_project",
             "sync_instances_project", "liveness", "station_sync"} == jobs
-    assert {s.name for s in instance.sensors} == {"sync_queue", "station_pulls"}
+    assert {s.name for s in instance.sensors} == {"sync_queue", "station_pulls", "dead_workers"}
     assert {s.job_name for s in instance.schedules} == {s.job_name for s in defs.schedules}  # the syncs' schedules
     # The main app's: every job, both queues.
-    assert acting <= set(JOBS) and {s.name for s in defs.sensors} == {"sync_queue", "setup_queue", "station_pulls"}
+    assert acting <= set(JOBS) and {s.name for s in defs.sensors} == {"sync_queue", "setup_queue", "station_pulls",
+                                                                          "dead_workers"}
     # Read as settings.JSW_INSTANCE is: the process's environment, blank is none.
     assert is_instance({"JSW_INSTANCE": "71"}) and not is_instance({"JSW_INSTANCE": " "}) and not is_instance({})
 

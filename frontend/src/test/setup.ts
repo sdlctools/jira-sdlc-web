@@ -5,6 +5,7 @@ import { cleanup, configure } from "@testing-library/react";
 // i18next is initialised by importing it, as `main.tsx` does: a component's
 // `useTranslation` finds the catalogs whether or not its test imports it.
 import i18n from "../i18n";
+import { resetDatabaseDown } from "../api/databaseDown";
 import { resetEventHub } from "../api/events";
 import { resetTabVisibility, uninstallEventSource } from "./eventSource";
 
@@ -66,6 +67,7 @@ afterEach(async () => {
   uninstallEventSource();
   resetTabVisibility();
   resetEventHub();
+  resetDatabaseDown();
   vi.restoreAllMocks();
   installMatchMedia();
   localStorage.clear();

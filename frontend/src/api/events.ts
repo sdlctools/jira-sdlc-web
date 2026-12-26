@@ -7,7 +7,8 @@
  *
  * The stream (`GET /api/v1/events/stream/`) starts from now; its first message (`ready`) says its cursor. The hub keeps
  * the last id it read: when the browser reconnects it sends `Last-Event-ID`; when it gives up (the server answered
- * something other than a stream), the hub opens a new one after `REOPEN_MS`, from that id. **While the tab is hidden**
+ * something other than a stream), the hub asks why (the database down is said by the shell, also on a screen that reads
+ * nothing just then) and opens a new one after `REOPEN_MS`, from that id. **While the tab is hidden**
  * (the Page Visibility API) the stream is closed and nothing polls; once it is visible again, a new one opens from the
  * last id (and each followed run's last line), so what happened meanwhile arrives with nothing lost. A run newly
  * followed opens a new stream too, from the same cursors. Without `EventSource` (jsdom, the tests) it is never up, and
@@ -17,7 +18,7 @@
  * a screen asks for it (`wantActivity`: a run panel following a live run, Active); `isActivity` tells it apart, and
  * the screens that read again on a run's events ignore it (`ofFamilies`, `aboutRun`): it patches what it names.
  */
-import { API_BASE_URL } from "./client";
+import { API_BASE_URL, databaseAnswers } from "./client";
 
 /** An event as the outbox gives it (`docs/events.md`, version 1). */
 export type AppEvent = {
@@ -259,6 +260,7 @@ export class EventHub {
       if (source.readyState === 2 && this.source === source) {
         source.close();
         this.source = null;
+        void databaseAnswers();
         if (this.wanted && !this.hidden) this.reopen = setTimeout(() => this.open(), REOPEN_MS);
       }
     };

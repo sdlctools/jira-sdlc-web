@@ -37,6 +37,12 @@ def postgres_locking(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def an_old_database(monkeypatch):
+    """Lost work is silent for longer than the database is up (``core.liveness``); CI's Postgres starts with the suite."""
+    monkeypatch.setattr("core.liveness.database_since", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def documented_events():
     """Every event a test makes the app emit is a type ``docs/events.md`` lists (JSW-42): the outbox is a contract, and
     a type the doc doesn't name is a change to it nobody wrote down. The check covers the types made at run time (an

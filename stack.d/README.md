@@ -36,6 +36,13 @@ refuse another existing checkout's N too, and a verb without `--instance` is ref
 | dagster | `venv/bin/dagster dev -m pipeline.definitions -h 127.0.0.1 -p <port>` | 127.0.0.1:8690 | `i<N>.localhost:<api + 1>` | `GET /server_info` answers |
 | frontend | `yarn dev` (Vite, `JSW_BIND_HOST`, `JSW_FRONTEND_PORT`, `JSW_API_ORIGIN`) | 127.0.0.1:8790 | `i<N>.localhost:<api + 2>` | `GET /` → 200 |
 
+**Postgres comes back with Docker** (a system upgrade restarts it): `./stack start` gives its container Docker's
+`unless-stopped` policy, so one stopped on purpose (`./stack stop`, `stop --infra`) stays stopped. It is set on the
+container (`docker update`), not in the compose files: that would make a running database's container anew. A PC that
+already runs the app gets it with its next `./stack update` that restarts something (or `start`, or `restart`), the main
+checkout's for each running instance's Postgres too; the containers and their data stay as they are. The services aren't
+Docker's: they go on by themselves once the database answers.
+
 ## What an instance shares and what it gets
 
 | Asset | Shared or isolated | Why | How |

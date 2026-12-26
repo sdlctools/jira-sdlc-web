@@ -8,7 +8,8 @@ A restart kills Dagster's process group, its run workers with it. What that lose
   the stations' pulls, every one of them idempotent and run again by its schedule or sensor; a pull stores a page only
   when it is complete), in any state from the sensor's request to its end: ``QUEUED``, ``NOT_STARTED``, ``STARTING``,
   ``STARTED`` or ``CANCELING``. A kind not in ``SAFE_KINDS``, a kind added later or a run with none counts as busy,
-  the safe side; ``BUSY_KINDS`` names the known ones so that ``pipeline/tests/test_busy.py`` can check every job's
+  the safe side; one whose worker process is gone (``dead_runs.worker_gone``) has nothing left to kill and doesn't
+  count; ``BUSY_KINDS`` names the known ones so that ``pipeline/tests/test_busy.py`` can check every job's
   kind is classified;
 - **an app row a Dagster run claims and a restart would lose** (``core.liveness.live_work``: skill runs, instance
   ops, setup and story actions, landings), queued or running, so one the sensor asked for and no process holds yet
@@ -27,6 +28,7 @@ from pathlib import Path
 
 from dagster import DagsterInstance, DagsterRunStatus, RunsFilter
 
+from .dead_runs import worker_gone
 from .setup import (
     INSTANCE_OP_KEY,
     LANDING_KEY,
@@ -54,9 +56,9 @@ IDLE, BUSY, UNKNOWN = 0, 3, 4
 
 
 def dagster_runs(instance: DagsterInstance) -> list[tuple[str | None, str | None, str, str]]:
-    """The unfinished Dagster runs: ``[(kind, run key, run id, status)]``."""
+    """The unfinished Dagster runs, less those whose worker is gone: ``[(kind, run key, run id, status)]``."""
     return [(run.tags.get(KIND_TAG), run.tags.get(RUN_KEY_TAG), run.run_id, run.status.value)
-            for run in instance.get_runs(filters=RunsFilter(statuses=list(COUNTED)))]
+            for run in instance.get_runs(filters=RunsFilter(statuses=list(COUNTED))) if worker_gone(instance, run) is None]
 
 
 def verdict(runs, work) -> tuple[int, str]:

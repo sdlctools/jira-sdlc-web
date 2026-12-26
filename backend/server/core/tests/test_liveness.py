@@ -112,6 +112,29 @@ def test_a_run_whose_process_is_gone_is_lost_sooner_and_one_still_running_is_not
     assert liveness.lost(run) == ""
 
 
+REAL_DATABASE_SINCE = liveness.database_since  # conftest's an_old_database stubs it
+
+
+@pytest.mark.django_db
+def test_silence_counts_only_while_the_database_was_up(project, monkeypatch):
+    """An hour with Postgres down: nobody could beat, and Dagster could note nothing it holds."""
+    working = _running_run(project, heartbeat_at=ago(hours=1))
+    waiting = Run.objects.create(project=project, kind="survey", dagster_seen_at=ago(hours=1))
+    stopping = Run.objects.create(project=project, kind="survey", status="cancelled", heartbeat_at=ago(hours=1))
+    monkeypatch.setattr(liveness, "database_since", lambda: ago(seconds=20))
+    assert (liveness.lost(working), liveness.lost(waiting), liveness.unfinished_cancel(stopping)) == ("", "", False)
+    monkeypatch.setattr(liveness, "database_since", lambda: ago(seconds=50))
+    assert liveness.lost(working) and not liveness.lost(waiting) and liveness.unfinished_cancel(stopping)
+    monkeypatch.setattr(liveness, "database_since", lambda: ago(minutes=11))
+    assert liveness.lost(waiting)
+
+
+@pytest.mark.django_db
+def test_when_the_database_started():
+    since = REAL_DATABASE_SINCE()
+    assert since is None if connection.vendor == "sqlite" else since < timezone.now()
+
+
 # --- runs ---------------------------------------------------------------------------------------
 
 
@@ -416,9 +439,11 @@ def test_live_work_is_every_row_a_dagster_restart_would_lose_and_nothing_else(pr
     from core.models import Landing, StoryAction
 
     queued = Run.objects.create(project=project, kind="executor", issue_key="APP-1", status="queued")
-    running = _running_run(project)
+    running = _running_run(project, heartbeat_at=timezone.now())
+    _running_run(project)  # lost already: no worker holds it, so a restart loses nothing
     stopping = Run.objects.create(project=project, kind="reviewer", status="cancelled")
     Run.objects.create(project=project, kind="reviewer", status="cancelled", finished=timezone.now())
+    Run.objects.create(project=project, kind="reviewer", status="cancelled", started=ago(minutes=5))  # its worker gone
     Run.objects.create(project=project, kind="survey", status="done", finished=ago(hours=1))
     op = InstanceOp.objects.create(instance=box, action="start", status="queued")
     StatusCheck.objects.create(project=project, status="running")

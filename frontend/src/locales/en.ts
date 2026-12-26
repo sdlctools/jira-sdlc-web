@@ -2215,6 +2215,12 @@ const en = {
       notStaff: "Signed in as {{username}}, who isn't staff: only staff can act here.",
     },
   },
+  /** Above every screen while the app's database is down (views/main/DatabaseDownBanner). */
+  databaseDown: {
+    title: "The app's database is down",
+    what: "Nothing can be read or saved until it is back; then this page goes on by itself. Runs at work go on.",
+    start: "To start it, on this computer:",
+  },
   /** An instance's app (./stack --instance N) never writes to the real world (views/shared/InstanceCopyHint, JSW-126). */
   instanceGuard: {
     bannerTitle: "Instance {{n}} on {{station}}: a copy, not the real app",

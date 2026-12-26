@@ -1,4 +1,5 @@
-"""JSW-27: the runs a stop left for dead are failed when Dagster starts; one whose worker is alive is left alone."""
+"""The runs whose worker is gone are failed, when Dagster starts (JSW-27: a stop left them) and while it runs (the
+``dead_workers`` sensor); one whose worker is alive is left alone."""
 
 import multiprocessing
 import subprocess
@@ -6,7 +7,7 @@ import sys
 import time
 
 import pytest
-from dagster import DagsterRunStatus, instance_for_test
+from dagster import DagsterEvent, DagsterEventType, DagsterRunStatus, EventLogEntry, SkipReason, build_sensor_context, instance_for_test
 from dagster._core.events import EngineEventData
 
 from pipeline import dead_runs
@@ -108,3 +109,35 @@ def test_a_pid_is_a_live_worker_only_by_its_command_line(tmp_path, worker):
     (zombie / "stat").write_text("77 (python) Z 1 77")
     (zombie / "cmdline").write_bytes(b"python\0-m\0dagster\0")
     assert not dead_runs.worker_alive(77, proc=str(tmp_path))
+
+
+# --- while Dagster runs (the dead_workers sensor) ---------------------------------------------------------------------
+
+
+def test_the_sensor_ends_a_run_whose_worker_is_gone_and_no_other(instance, worker):
+    """A worker that died with the database down: Dagster itself never notices."""
+    dead = [_run(instance, status, _gone_pid()) for status in (DagsterRunStatus.STARTED, DagsterRunStatus.CANCELING)]
+    kept = [_run(instance, DagsterRunStatus.STARTED, worker), _run(instance, DagsterRunStatus.STARTING),  # being started
+            _run(instance, DagsterRunStatus.SUCCESS, _gone_pid())]
+    before = [_status(instance, r) for r in kept]
+    said = dead_runs.dead_workers(build_sensor_context(instance=instance))
+    assert isinstance(said, SkipReason) and "2 run(s)" in said.skip_message
+    assert [_status(instance, r) for r in dead] == [DagsterRunStatus.FAILURE] * 2
+    assert [_status(instance, r) for r in kept] == before
+    assert dead_runs.fail_gone(instance) == []
+
+
+def test_a_run_that_ended_while_the_sensor_looked_keeps_its_end(instance, monkeypatch):
+    run = _run(instance, DagsterRunStatus.STARTED, _gone_pid())
+
+    def alive(pid):  # it wrote its end, then went
+        instance.handle_new_event(_success(run))
+        return False
+
+    monkeypatch.setattr(dead_runs, "worker_alive", alive)
+    assert dead_runs.fail_gone(instance) == [] and _status(instance, run) == DagsterRunStatus.SUCCESS
+
+
+def _success(run) -> EventLogEntry:
+    return EventLogEntry(error_info=None, level="debug", user_message="", run_id=run.run_id, timestamp=time.time(),
+                         job_name=run.job_name, dagster_event=DagsterEvent(DagsterEventType.PIPELINE_SUCCESS.value, run.job_name))

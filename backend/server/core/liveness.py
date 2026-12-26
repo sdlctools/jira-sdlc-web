@@ -13,6 +13,13 @@ worktree; a lost op disables every button of its instance. This module notices, 
 | a ``running`` ``Run`` | also: its process is gone (``Run.pid``, matched against the run's own marker) and it hasn't beaten for ``PROCESS_GONE_AFTER`` |
 | a ``cancelled`` ``Run`` with no ``finished`` | it hasn't beaten for ``RUNNING_LOST_AFTER``: the worker that should have stopped it is gone |
 
+Silence counts only while the database was up (``database_since``): with Postgres down nobody could beat, and Dagster could
+hold nothing, so the clocks of every row start again when it does.
+
+**A run whose stream holds its end isn't lost** (``ended_unseen``): it finished, and only its worker wasn't there to record
+it (the database was down just then, Dagster was stopped). The sweep ends it from its stream, as its worker would have, with
+its report, outcome and cost (``setup_runs.end_unwatched``). The queue functions leave it to the sweep: that end reads GitHub.
+
 A lost row finishes ``failed`` with the reason in ``error`` and its ``*.finished`` event (a
 cancelled one keeps its status and error, and gets ``finished``; a landing whose set had merged is ``done``,
 ``_finish_landing``). A lost run's process group is
@@ -51,6 +58,7 @@ one as quickly as a dead run.
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 from django.db import connection, transaction
@@ -59,6 +67,8 @@ from django.utils import timezone
 from . import asks, worker_proc
 from .events import emit
 from .models import InstanceOp, Landing, Project, Run, SetupAction, StatusCheck, StoryAction
+
+log = logging.getLogger(__name__)
 
 HEARTBEAT_S = 10
 QUEUED_LOST_AFTER = timedelta(minutes=10)
@@ -78,12 +88,26 @@ def _span(after: timedelta) -> str:
     return f"{seconds // 60} min" if seconds % 60 == 0 else f"{seconds} s"
 
 
+def database_since():
+    """When the database started; None when it can't say (SQLite)."""
+    if connection.vendor != "postgresql":
+        return None
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_postmaster_start_time()")
+        return cursor.fetchone()[0]
+
+
+def _silent(since, now, after: timedelta) -> bool:
+    """Nothing was written since ``since`` for more than ``after``, the database up all that time."""
+    return now - since > after and ((up := database_since()) is None or now - up > after)
+
+
 def queued_lost(created, seen, now, after: timedelta = QUEUED_LOST_AFTER) -> str:
     """Why a queued row counts as lost ("" while it doesn't): Dagster never received its run within
     ``after``, or hasn't held it for ``after``. One waiting in Dagster's queue is seen every tick."""
     if seen is None:
-        return f"{NEVER_STARTED}{_span(after)} (is Dagster running?)" if now - created > after else ""
-    if now - seen > after:
+        return f"{NEVER_STARTED}{_span(after)} (is Dagster running?)" if _silent(created, now, after) else ""
+    if _silent(seen, now, after):
         return f"{NOT_HELD}{_span(after)} (its run ended before it started, or Dagster stopped)"
     return ""
 
@@ -118,8 +142,9 @@ def reconnect_if_broken() -> None:
         connection.close()
 
 
-def _quiet(row, now):
-    return now - (row.heartbeat_at or row.started or row.created)
+def _quiet(row, now, after: timedelta) -> bool:
+    """``row`` hasn't beaten for more than ``after``."""
+    return _silent(row.heartbeat_at or row.started or row.created, now, after)
 
 
 def run_marker(run: Run) -> str:
@@ -149,10 +174,9 @@ def lost(row, now=None) -> str:
         return queued_lost(since, row.dagster_seen_at, now)
     if row.status != "running":
         return ""
-    quiet = _quiet(row, now)
-    if quiet > RUNNING_LOST_AFTER:
+    if _quiet(row, now, RUNNING_LOST_AFTER):
         return f"{LOST_RUNNING}no heartbeat for {_span(RUNNING_LOST_AFTER)} (its Dagster run died?)"
-    if isinstance(row, Run) and quiet > PROCESS_GONE_AFTER and process_alive(row) is False:
+    if isinstance(row, Run) and _quiet(row, now, PROCESS_GONE_AFTER) and process_alive(row) is False:
         return f"{LOST_RUNNING}its process is gone and its Dagster run stopped answering"
     return ""
 
@@ -167,7 +191,15 @@ def was_lost(row) -> bool:
 def unfinished_cancel(run: Run, now=None) -> bool:
     """A run cancelled while it ran whose worker never stopped it (it would have, within a beat)."""
     now = now or timezone.now()
-    return run.status == "cancelled" and run.finished is None and _quiet(run, now) > RUNNING_LOST_AFTER
+    return run.status == "cancelled" and run.finished is None and _quiet(run, now, RUNNING_LOST_AFTER)
+
+
+def ended_unseen(run: Run) -> bool:
+    """A run its worker no longer beats (``lost``'s rule) whose stream holds its end: it finished, unseen."""
+    from .run_activity import ended
+    from .setup_runs import run_dir
+
+    return run.status == "running" and bool(lost(run)) and ended(run_dir(run) / "stream.jsonl")
 
 
 def kill(run: Run) -> bool:
@@ -189,7 +221,7 @@ def _finish_run(pk: int) -> str | None:
             return None
         now = timezone.now()
         reason = lost(run, now)
-        if not reason and not unfinished_cancel(run, now):
+        if (not reason and not unfinished_cancel(run, now)) or ended_unseen(run):
             return None
         killed = kill(run)
         (run_dir(run) / "mcp.json").unlink(missing_ok=True)  # it holds the run's token
@@ -282,6 +314,24 @@ def expire(rows) -> dict[int, str]:
     return done
 
 
+def end_unseen(project: Project) -> list[int]:
+    """The runs of ``project`` that finished with nobody to record it (``ended_unseen``), ended from their streams; a
+    process that lingers after its result is killed first. The sweep's, one at a time."""
+    from .setup_runs import end_unwatched
+
+    done = []
+    for run in project.runs.filter(status="running"):
+        if not ended_unseen(run):
+            continue
+        kill(run)
+        try:
+            end_unwatched(run.pk)
+            done.append(run.pk)
+        except Exception:  # noqa: BLE001 - still running, its end still in its stream: the next sweep's
+            log.exception("run %s: its end couldn't be recorded", run.pk)
+    return done
+
+
 # --- an instance's copied database (JSW-27) ----------------------------------------------------------
 
 
@@ -362,14 +412,15 @@ def _work_label(row) -> str:
 def live_work() -> list[tuple[str, int, str]]:
     """What a Dagster restart would lose of the app's own rows (JSW-97, ``python -m pipeline.busy``): each
     ``RESTART_LOSES`` row that is queued or running (one the sensor asked Dagster for and its process hasn't claimed
-    yet included), and a cancelled run still stopping (no ``finished``). ``[(model name, pk, label)]``, oldest first
-    within a model. Only reads."""
+    yet included), and a cancelled run still stopping (no ``finished``); never one that is lost already, its worker gone
+    and only the sweep yet to finish it. ``[(model name, pk, label)]``, oldest first within a model. Only reads."""
     work = []
     for model in RESTART_LOSES:
         rows = model.objects.filter(status__in=LIVE)
         if model is Run:
             rows |= Run.objects.filter(status="cancelled", finished__isnull=True)
-        work += [(model.__name__, row.pk, _work_label(row)) for row in rows.order_by("pk")]
+        work += [(model.__name__, row.pk, _work_label(row)) for row in rows.order_by("pk")
+                 if not lost(row) and not (model is Run and unfinished_cancel(row))]
     return work
 
 
@@ -405,6 +456,7 @@ def sweep(project: Project) -> dict:
     from .instances import request_refresh
 
     found = {
+        "ended": end_unseen(project),
         "runs": expire(project.runs.all()),
         "ops": expire(InstanceOp.objects.filter(instance__project=project)),
         "checks": expire(project.status_checks.all()),

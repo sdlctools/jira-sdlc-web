@@ -281,11 +281,19 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   Cancelling a run whose worker is gone kills it and finishes it at once. Dagster's own runs left `STARTED` by a stop
   (their worker killed with Dagster's process group) are failed by `./stack` just before it launches Dagster
   (`pipeline/dead_runs.py`, JSW-27), unless their worker still lives, so no one-at-a-time kind (the sweep itself)
-  queues behind one for good. Restarting Dagster (`./stack restart dagster|all`, and so the workspace's `./stack update`)
+  queues behind one for good; one whose worker died while Dagster runs, by its `dead_workers` sensor within 30 s: Dagster
+  itself doesn't notice once the database was down (the thread that watches its workers ends at its first database error).
+  **The database down for a while** (Docker restarted, backlog item 1147): silence counts only while it was up
+  (`liveness.database_since`), so a run at work isn't lost when it comes back; a run that finished meanwhile, its worker dead
+  because it could record nothing, isn't lost either: its stream holds its end, and the sweep ends it from there as its
+  worker would have (`liveness.end_unseen`, `setup_runs.end_unwatched`), with its report, outcome and cost, `finished` when
+  its stream last grew, `exit_code` null. Every request that fails for it is one 503 (`core/database_down.py`), which the
+  page says above every screen while its reads wait (`frontend/src/api/databaseDown.ts`); Postgres comes back with Docker
+  (`stack.d/README.md`). Restarting Dagster (`./stack restart dagster|all`, and so the workspace's `./stack update`)
   is refused while it would kill work (`pipeline/busy.py`, JSW-97, the one busy check): a Dagster run from `QUEUED`
   to `CANCELING` of any kind but the safe ones (the syncs, `liveness`, `statuscheck`, `station-sync`: redone by their
   schedule or sensor), or a row `liveness.live_work` names (a skill run, an op, a setup or story action, a landing,
-  queued or running); unreadable reads as unknown and refuses too; `--force` restarts anyway. An instance's copied database has the main app's live work failed at its first start,
+  queued or running, and not lost already), less a Dagster run whose worker process is gone; unreadable reads as unknown and refuses too; `--force` restarts anyway. An instance's copied database has the main app's live work failed at its first start,
   "copied from the main database while live" (`liveness.fail_copied_live`, JSW-27), never found lost later.
   The worker never decides "lost" on its own (JSW-70): a heartbeat, `on_start` or `paused` callback that raises (the
   database restarting) is logged and the process carries on (`worker_proc.run_in_group`); only a falsy heartbeat (the
