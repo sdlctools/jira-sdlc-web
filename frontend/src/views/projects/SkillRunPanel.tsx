@@ -20,7 +20,7 @@ import SignInHint from "../shared/SignInHint";
 import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
 import FollowupChoice from "./FollowupChoice";
-import { freshNote } from "./followup";
+import { freshNote, reportNote } from "./followup";
 import { RunActivityLine, RunLimitNotice, RunNotices, RunScheduled } from "./RunActivity";
 import { RoomNote, RunContextLimit } from "./RunContextLimit";
 import { runBadge } from "./runActivityState";
@@ -28,9 +28,6 @@ import RunStopped, { StartOverButton, type GoOnDraft } from "./RunStopped";
 import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
 import UnfinishedSubagents from "./UnfinishedSubagents";
 import { useRun, type RunSource } from "./useSetupRun";
-
-/** How much of a report a fresh run's note carries (`setup_runs.NOTE_MAX` is 16,000). */
-const REPORT_NOTE_MAX = 15_000;
 
 /** The words a skill's panel uses (the screen's translations), and what its start asks for. */
 export type SkillRunTexts = {
@@ -168,7 +165,7 @@ export default function SkillRunPanel({
   const startFresh = (findings: string) => {
     if (run === null) return;
     // The assigner's note is its request, the whole of its task: it goes first again.
-    const quoted = findings.trim() === "" ? "" : freshNote(run.id, findings, REPORT_NOTE_MAX);
+    const quoted = atLimit ? reportNote(run.id, findings) : findings.trim() === "" ? "" : freshNote(run.id, findings);
     setNote(run.kind === "assigner" && run.revises === null ? `${run.note.trim()}\n\n${quoted}`.trim() : quoted);
     setRevising(false);
     setAsking(true);

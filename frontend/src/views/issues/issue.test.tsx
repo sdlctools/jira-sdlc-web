@@ -303,7 +303,7 @@ describe("the issue view", () => {
     for (const id of ["error", "revise", "fresh"]) expect(within(tab).queryByTestId(`issue-executor-run-${id}`)).toBeNull();
     await userEvent.click(within(box).getByRole("button", { name: "Start fresh with its report…" }));
     expect((await screen.findByTestId("issue-executor-run-note-input") as HTMLTextAreaElement).value).toBe(
-      "A follow-up to run 11, started fresh. The findings:\n\n> The parser is done.\n> \n> Left to do: the export's rows.");
+      "Run 11 did this until it reached its context limit; go on from there. Its work is in this place already. Its report:\n\n> The parser is done.\n> \n> Left to do: the export's rows.");
   });
 
   it("shows an executor run stopped on the usage limit as such, and resumes it after the reset (JSW-47)", async () => {

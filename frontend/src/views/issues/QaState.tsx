@@ -65,6 +65,7 @@ function Current({ qa, testId }: { qa: IssueQa; testId: string }) {
       );
     }
     if (run.status === "queued" || run.status === "running") return text(t(`qa.state.live.${run.status}`, { id: run.id }));
+    if (run.outcome === "context_limit") return text(t("qa.state.ended", { id: run.id, status: t("setup.runs.contextLimit.reached") }));
     return text(t("qa.state.ended", { id: run.id, status: t(`setup.runs.status.${run.status}`) }) + (run.error !== "" ? `: ${run.error}` : ""));
   }
   switch (qa.current) {

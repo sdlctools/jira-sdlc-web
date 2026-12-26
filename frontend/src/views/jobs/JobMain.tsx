@@ -138,7 +138,8 @@ export default function JobMain() {
       role: t(`teams.roles.${run.role || (run.kind === "manager" ? "manager" : "reviewer")}`),
       state: runState({ status: run.status, waiting }),
       stateLabel: run.status === "running" && waiting > 0 ? t("jobs.waitingForYou")
-        : run.status === "queued" ? t("jobs.queued") : t(`jobs.runStatus.${run.status}`),
+        : run.status === "queued" ? t("jobs.queued")
+          : run.outcome === "context_limit" ? t("setup.runs.contextLimit.reached") : t(`jobs.runStatus.${run.status}`),
       figures: [
         ...(tokens !== null ? [t("jobs.figures.tokens", { n: compactNumber(tokens, i18n.language) })] : []),
         ...(cost !== null ? [t("jobs.figures.cost", { n: cost.toFixed(2) })] : []),

@@ -1358,7 +1358,7 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
     expect(screen.queryByTestId("setup-run-stack-error")).toBeNull();
     expect(screen.queryByTestId("setup-run-stack-revise")).toBeNull();  // no round starts in its session
     await user.click(within(box).getByRole("button", { name: "Start fresh with its report…" }));
-    expect((await screen.findByTestId("setup-run-stack-note-input") as HTMLTextAreaElement).value).toContain(`A follow-up to run ${full.id}, started fresh`);
+    expect((await screen.findByTestId("setup-run-stack-note-input") as HTMLTextAreaElement).value).toContain(`Run ${full.id} did this until it reached its context limit`);
     expect((screen.getByTestId("setup-run-stack-note-input") as HTMLTextAreaElement).value).toContain("> Built **six** of eight services.");
   });
 

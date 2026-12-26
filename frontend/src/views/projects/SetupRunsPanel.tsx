@@ -17,7 +17,7 @@ import TranscriptView from "../shared/TranscriptView";
 import RunAsks, { Decided } from "./AskCards";
 import { RunActivityLine, RunLimitNotice, RunNotices, RunScheduled } from "./RunActivity";
 import { RoomNote, RunContextLimit } from "./RunContextLimit";
-import { freshNote } from "./followup";
+import { reportNote } from "./followup";
 import { runBadge } from "./runActivityState";
 import RunProfileField, { RunCostLine, RunProfileText } from "./RunProfileField";
 import ProjectReleases from "./ProjectReleases";
@@ -44,9 +44,6 @@ const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   // An assigner run's, once its issues are read from Jira (JSW-128): never a Setup step's outcome either.
   planned: "done", unmarked: "waiting", asked: "waiting", no_issues: "failed",
 };
-
-/** How much of a report a fresh run's note carries (`setup_runs.NOTE_MAX` is 16,000). */
-const REPORT_NOTE_MAX = 15_000;
 
 type Props = { slug: string; initial: SetupRuns; staff: boolean; check: StatusCheck | null };
 
@@ -170,7 +167,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
           {run.outcome === "context_limit" && !live && (
             <RunContextLimit
               run={run}
-              onStartFresh={(report) => { setNote(report === "" ? "" : freshNote(run.id, report, REPORT_NOTE_MAX)); setAsking(true); }}
+              onStartFresh={(report) => { setNote(reportNote(run.id, report)); setAsking(true); }}
               disabled={!staff || busy || othersLive}
               testId={`${id}-context-limit`}
             />

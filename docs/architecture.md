@@ -212,6 +212,15 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
 - **Follow-up**: "Ask for changes" queues a run that `revises` the last one
   (`--resume`, the same session and checkout) with your note. An executor's or reviewer's run also offers
   **Start fresh**, a new run with the findings quoted as its note, beside a table of what each would cost (§6 *Costs*).
+- **Its two limits** (`core/run_limits.py`, per project and kind, Setup → Workers → Run limits; a change counts at once).
+  **Time** is one notice, never a stop: past its kind's minutes the heartbeat (`core/run_watch.py`) emits `run.over_time`,
+  and once more only if the run goes quiet after; no worker gets a timeout. **Context** (900,000 tokens by default) is dealt
+  with in one place, `core/context_limit.py`: the run is told of it at its start, and at the limit by a hook of its
+  `--settings` (`core/context_hook.py`) after its next tool call; it finishes its step, commits, reports what is left and
+  ends `failed` with `outcome` `context_limit`, an interruption. One that goes on is ended before its window is full. The
+  next round is a fresh run started by the user or the lead with that report; a follow-up in a session with little room
+  left says so before it starts. Claude Code's own compaction is off for every run, whatever the computer's settings say;
+  whether it, or a hand-over of the app's own, should follow at the limit is undecided, and either goes in that module.
 - **Activity, live, and the usage limit** (JSW-47, `core/run_activity.py`): each heartbeat reads what the run's
   `stream.jsonl` gained since the last and keeps on the row what it last showed (`Run.activity`: its last line's time,
   its last tool call as name + description, turns, context, cost so far; `last_line_at`), emitting `run.activity`

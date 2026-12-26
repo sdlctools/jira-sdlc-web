@@ -55,3 +55,15 @@ export function freshNote(runId: number, findings: string, max = 2000): string {
   const note = `A follow-up to run ${runId}, started fresh. The findings:\n\n${quoted}`;
   return note.length <= max ? note : note.slice(0, max);
 }
+
+/** How much of a report a fresh run's note carries (`core/setup_runs.py` NOTE_MAX is 16,000). */
+const REPORT_NOTE_MAX = 15_000;
+
+/** The note of the fresh run after one that reached its context limit: that run's report, quoted; "" without one. Claude
+ * reads it, so it is the same words in every language. */
+export function reportNote(runId: number, report: string): string {
+  if (report.trim() === "") return "";
+  const quoted = report.trim().split("\n").map((line) => `> ${line}`).join("\n");
+  const note = `Run ${runId} did this until it reached its context limit; go on from there. Its work is in this place already. Its report:\n\n${quoted}`;
+  return note.length <= REPORT_NOTE_MAX ? note : note.slice(0, REPORT_NOTE_MAX);
+}

@@ -47,8 +47,8 @@ describe("the run limits panel", () => {
       .mockResolvedValueOnce(answer({ kinds: kinds({ executor: 180 }, { executor: 700_000 }) }));
     wrap(<RunLimitsPanel slug="demo" staff testId="limits" />);
     expect(await screen.findByTestId("limits-kind-executor-state")).toHaveTextContent("Defaults");
-    const minutes = screen.getByRole("spinbutton", { name: "Executor: notice, minutes" });
-    const tokens = screen.getByRole("spinbutton", { name: "Executor: thousand tokens" });
+    const minutes = screen.getByRole("spinbutton", { name: "Notice, minutes: Executor" });
+    const tokens = screen.getByRole("spinbutton", { name: "Thousand tokens: Executor" });
     const save = screen.getByRole("button", { name: "Save the Executor limits" });
     expect([(minutes as HTMLInputElement).value, (tokens as HTMLInputElement).value]).toEqual(["120", "900"]);
     expect(save).toBeDisabled();  // nothing changed
@@ -74,13 +74,13 @@ describe("the run limits panel", () => {
     vi.mocked(limitsApi.setRunLimit).mockRejectedValueOnce(new ApiError(400, "nope", { error: "a wipe is under way" }))
       .mockResolvedValueOnce(answer({ kinds: kinds({ qa: null }) }));
     wrap(<RunLimitsPanel slug="demo" staff testId="limits" />);
-    await user.clear(await screen.findByRole("spinbutton", { name: "QA: notice, minutes" }));
+    await user.clear(await screen.findByRole("spinbutton", { name: "Notice, minutes: QA" }));
     await user.click(screen.getByRole("button", { name: "Save the QA limits" }));
     expect(limitsApi.setRunLimit).toHaveBeenLastCalledWith("demo", "qa", { minutes: null });
     expect(await screen.findByTestId("limits-refused")).toHaveTextContent("a wipe is under way");
     await user.click(screen.getByRole("button", { name: "Save the QA limits" }));
     expect(await screen.findByText(/Notice set by ada/)).toBeInTheDocument();
-    expect(screen.getByRole("spinbutton", { name: "QA: notice, minutes" })).toHaveValue(null);
+    expect(screen.getByRole("spinbutton", { name: "Notice, minutes: QA" })).toHaveValue(null);
   });
 
   it("restores a kind's defaults, both of them, and keeps the changes in its history", async () => {

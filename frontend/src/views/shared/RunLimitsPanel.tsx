@@ -103,7 +103,7 @@ function LimitsBody({ slug, staff, initial, testId }: Props & { initial: RunLimi
               const name = kindName(row.kind);
               return (
                 <Box component="li" key={row.kind} data-testid={rowId}
-                  sx={{ display: "grid", gap: 1.5, alignItems: "start", gridTemplateColumns: { xs: "1fr", md: "minmax(11rem, 1fr) 11rem 13rem minmax(15rem, auto)" } }}>
+                  sx={{ display: "grid", gap: 1.5, alignItems: "start", gridTemplateColumns: { xs: "1fr", md: "minmax(11rem, 1fr) 14rem 14rem minmax(15rem, auto)" } }}>
                   <Box sx={{ alignSelf: "center" }}>
                     <Typography variant="body2" component="div" sx={{ fontWeight: 600 }}>{name}</Typography>
                     <Typography variant="caption" component="div" dir="auto" sx={{ color: "text.secondary" }} data-testid={`${rowId}-state`}>

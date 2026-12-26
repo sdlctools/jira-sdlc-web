@@ -37,7 +37,7 @@ env:
   # commit the app is written against. It is bumped in the web PR that needs a newer plugin, to the plugin PR's
   # head while that is open and to its merge commit once it merges. The workspace's landing PR runs the same
   # contract tests with the plugin it records (sdlctools/jira-sdlc .github/workflows/contracts.yml).
-  JSW_PLUGIN_REF: d2f8cf3dda8cc818f91b91b1b583ce3386996d98  # item 286 (run-marks: CONTEXT LIMIT REACHED; jsw wait's notices; playground run-limits)
+  JSW_PLUGIN_REF: 217a1d044c10c1f924877c73ddbf7fca1de6ca7d  # item 286 (run-marks: CONTEXT LIMIT REACHED; jsw wait's notices; playground run-limits)
 
 jobs:
   backend:
