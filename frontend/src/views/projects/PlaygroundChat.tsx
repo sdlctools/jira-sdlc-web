@@ -195,7 +195,8 @@ function Chats({ slug, instanceId, staff, readOnly = false, onTurnEnded, agents,
       ...(picked === null ? {} : { profile: picked.id }),
       ...(subagentsPicked === null ? {} : { subagents: subagentsPicked }),
       images: pictures.map((p) => p.file),
-      ...(anyway || room?.state === "little" ? { anyway: true } : {}),
+      ...(anyway ? { anyway: true } : {}),
+      ...(room?.state === "little" ? { little_room: true } : {}),  // said above the message: no word on a subagent at work
     }).then(
       (turn) => {
         setDraft((now) => unsent(now, draft));

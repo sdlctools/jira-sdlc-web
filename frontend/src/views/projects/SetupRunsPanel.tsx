@@ -274,7 +274,7 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
         onClose={() => setRevising(false)}
         onSubmit={() => {
           setRevising(false);
-          void revise(changes.trim(), run?.room?.state === "little");
+          void revise(changes.trim());
           setChanges("");
         }}
         title={t("setup.runs.reviseTitle")}

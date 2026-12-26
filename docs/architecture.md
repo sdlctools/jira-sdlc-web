@@ -1085,7 +1085,7 @@ costs more, since that model has none of the conversation cached: the page says 
 **The model of a chat's subagents**: the Subagents select, beside the chat's Model: **the same as the chat** (the
 default: Claude may still name another for one of them, when asked), or a worker profile the person fixed. A message
 brings it (`subagents`: a profile's id, or `"same"`), each turn records it and the chat keeps it, as its own model; a
-turn's figures name it. Fixed, it holds whatever the chat asks for (`setup_runs.subagents_env`, `subagents_settings`;
+turn's figures name it. Fixed, it holds whatever the chat asks for (`setup_runs.subagents_env`, `run_settings`;
 Claude Code 2.1.357): `CLAUDE_CODE_SUBAGENT_MODEL` with `_FORCE`, under which the Agent tool takes no model and an
 agent's own definition doesn't count; and a `PreToolUse` hook on the Agent tool (`core/agent_effort.py`) that writes the
 profile's effort on each call, since the tool takes an effort that wins over `CLAUDE_CODE_SUBAGENT_EFFORT`. It reaches a

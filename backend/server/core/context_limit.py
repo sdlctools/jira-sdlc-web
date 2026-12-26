@@ -163,6 +163,16 @@ def words(run: Run) -> str:
     return f"{said}: its report says what is left to do"
 
 
+def carried(run: Run) -> str:
+    """What a new session that takes over ``run``'s work is told after its own prompt: the report ``run`` left at its limit,
+    quoted; "" for a run that ended any other way."""
+    if run.outcome != REACHED or not run.report.strip():
+        return ""
+    quoted = "\n".join(f"> {line}" for line in run.report.strip().splitlines())
+    return (f"\n\nRun {run.pk} did part of this before its conversation reached its context limit; go on from there. Its work "
+            f"is in this place already. Its report:\n\n{quoted}")
+
+
 # --- another round in the same session ------------------------------------------------------------------------------------
 
 

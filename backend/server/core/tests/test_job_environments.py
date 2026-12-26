@@ -63,6 +63,12 @@ def rules(entries) -> list[str]:
     return [e["rule"] for e in entries]
 
 
+def offered(argv: list[str]) -> list[str]:
+    """The built-in tools a command offers its run: ``--tools``'s values, up to the next flag."""
+    after = argv[argv.index("--tools") + 1:]
+    return after[:next(i for i, arg in enumerate(after) if arg.startswith("--"))]
+
+
 # --- the tools, per environment and kind ------------------------------------------------------------------------------
 
 
@@ -394,8 +400,7 @@ def test_project_rules_never_widen_the_manager_nor_a_shell_agent(project, envs):
         ask = asks.file_ask(run, {"tool_name": tool, "input": data})
         assert (ask.status, ask.decided_by) == ("denied", "environment"), tool
     argv = setup_runs.command(run, Path("/tmp/mcp.json"))
-    assert argv[argv.index("--tools") + 1:argv.index("--disallowedTools")] == ["Read", "Grep", "Glob", "Bash",
-                                                                               "AskUserQuestion"]
+    assert offered(argv) == ["Read", "Grep", "Glob", "Bash", "AskUserQuestion"]
     # A shell agent: no Monitor, from the project or a card, and never a writing tool's slot without the write box.
     shell = to_running(made(start(project, "worktree", ["shell"])))
     agent_run = jobs.start_agent(shell, "a", by="m")
@@ -406,7 +411,7 @@ def test_project_rules_never_widen_the_manager_nor_a_shell_agent(project, envs):
     agent_run.save()
     assert asks.file_ask(agent_run, {"tool_name": "Monitor", "input": {"command": "touch x"}}).status == "denied"
     argv = setup_runs.command(agent_run, Path("/tmp/mcp.json"))
-    tools = argv[argv.index("--tools") + 1:argv.index("--disallowedTools")]
+    tools = offered(argv)
     assert "Monitor" not in tools and "Bash" in tools and "Write" not in tools and "WebSearch" in tools
 
 

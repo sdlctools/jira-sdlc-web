@@ -14,12 +14,12 @@ from pathlib import Path
 import pytest
 from django.utils import timezone
 
-from core import backlog, context_hook, context_limit, playground_chat, resolutions, run_limits, setup_runs
+from core import backlog, context_hook, context_limit, jobs, playground_chat, resolutions, run_limits, setup_runs
 from core.models import Event, ModelPrice, Resolution, Run, RunLimit
 from core.run_limits import CONTEXT
 from core.setup_runs import RunRefused, command, payload, queue_executor, queue_revision, queue_run, run_setup
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
-from core.tests.test_jobs import job_of, step
+from core.tests.test_jobs import agent, end, job_of, proposed_and_run, step
 from core.tests.test_playground_chat import playground  # noqa: F401 - fixture
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
 
@@ -276,6 +276,8 @@ def test_a_round_with_little_room_says_so_before_it_starts_and_goes_on_only_anyw
     assert Run.objects.count() == 1
     revision = queue_revision(first, by="s", note="Rename the flag.", anyway=True)
     assert revision.revises_id == first.pk
+    revision.delete()
+    assert queue_revision(first, by="s", note="Rename the flag.", little_room=True).revises_id == first.pk
 
 
 @pytest.mark.django_db
@@ -283,7 +285,7 @@ def test_no_round_starts_at_the_limit_until_it_is_raised(project, staff, fake): 
     fake.set([500, 905, 910, 915])
     full = _ran(queue_run(project, "survey", by="s"))
     url = f"/api/v1/projects/app/runs/{full.pk}/revise/"
-    refused = staff.post(url, {"note": "Go on.", "anyway": True}, format="json")
+    refused = staff.post(url, {"note": "Go on.", "anyway": True, "little_room": True}, format="json")
     assert refused.status_code == 400 and "is at its context limit" in refused.json()["error"]
     assert "with its report as the note, or raise the limit" in refused.json()["error"]
     _limit(project, 890)
@@ -326,13 +328,57 @@ def test_what_waits_for_its_work_hears_that_it_reached_its_limit(project, instan
 
 
 @pytest.mark.django_db
-def test_a_jobs_step_at_its_limit_stops_the_job_with_that_and_its_retry_is_a_fresh_session(project, fake):  # noqa: F811
-    job = job_of(project)
+@pytest.mark.parametrize("drive", ["fresh", "continue"])
+def test_a_jobs_step_at_its_limit_stops_the_job_with_that_and_its_retry_is_a_fresh_session(project, fake, drive):  # noqa: F811
+    job = job_of(project, drive=drive)
     fake.set([500, 905, 910, 915])
     plan = _ran(step(job, "plan"))
     job.refresh_from_db()
     assert plan.outcome == "context_limit" and job.state == "stopped"
     assert "reached its context limit" in job.stop_reason and "failed" not in job.stop_reason
+    jobs.retry(job, by="s")
+    again = step(job, "plan")
+    assert again.pk != plan.pk and again.revises_id is None
+    fake.set([500], result="Proposed.")
+    again = _ran(again)
+    assert again.outcome != "context_limit" and again.session_id != plan.session_id
+    call = fake.calls[-1]
+    assert "--resume" not in call["argv"] and "/architecture-review --since 2026-11-01" in call["stdin"]  # the skill again
+    assert f"Run {plan.pk} did part of this" in call["stdin"] and "> Left to do: the export's rows" in call["stdin"]
+    assert "CONTEXT LIMIT REACHED" not in call["stdin"]
+    job.refresh_from_db()
+    assert job.session_id == (again.session_id if drive == "continue" else "")  # its next steps go on there
+
+
+@pytest.mark.django_db
+def test_a_continue_jobs_retry_goes_on_in_its_conversation_once_the_limit_is_raised(project, fake):  # noqa: F811
+    _limit(project, 600, kind="manager")
+    job = job_of(project, drive="continue")
+    fake.set([500, 605, 610, 615])
+    plan = _ran(step(job, "plan"))
+    assert plan.outcome == "context_limit"
+    _limit(project, 900, kind="manager")
+    job.refresh_from_db()
+    jobs.retry(job, by="s")
+    fake.set([700], result="Proposed.")
+    again = _ran(step(job, "plan"))
+    assert again.session_id == plan.session_id and "--resume" in fake.calls[-1]["argv"]
+    assert "did part of this" not in fake.calls[-1]["stdin"]  # its own report is in that conversation
+
+
+@pytest.mark.django_db
+def test_an_agents_retry_after_its_limit_has_its_brief_and_what_the_last_one_left(project):  # noqa: F811
+    job = proposed_and_run(project)
+    node = job.plan[0]
+    first = end(jobs.start_agent(job, node["id"], by="m"), "failed", outcome="context_limit", report="Left to do: the rows.",
+                error="reached its context limit")
+    jobs.run_ended(first)
+    job.refresh_from_db()
+    assert job.state == "stopped"
+    jobs.retry(job, by="s")
+    again = agent(job, node["id"])
+    assert again.pk != first.pk and again.revises_id is None
+    assert again.note.startswith(node["brief"]) and again.note.endswith("> Left to do: the rows.")
 
 
 # --- a playground's chat ---------------------------------------------------------------------------------------------------
@@ -351,7 +397,9 @@ def test_a_chat_with_little_room_says_so_and_one_at_its_limit_goes_on_in_a_new_c
     assert (chat["resume"]["state"], chat["resume"]["limit"], chat["chats"][0]["limit"]) == ("little", 900, 900)
     with pytest.raises(playground_chat.ChatRefused, match="start a new chat, or go on anyway"):
         playground_chat.say(playground, "Now the footer.", by="s")
-    fake.set([830, 905, 910, 915])
+    fake.set([830], result="Done.")
+    _ran(playground_chat.say(playground, "Now the header.", by="s", little_room=True))
+    fake.set([840, 905, 910, 915])
     full = _ran(playground_chat.say(playground, "Now the footer.", by="s", anyway=True))
     assert full.outcome == "context_limit" and "Next: write the rows" in playground_chat.turn_payload(full)["reply"]
     with pytest.raises(playground_chat.ChatRefused, match="at its context limit"):

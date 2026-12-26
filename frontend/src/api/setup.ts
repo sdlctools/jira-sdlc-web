@@ -518,8 +518,12 @@ export type ProjectReleases = {
 
 export const getReleases = (slug: string) => apiRequest<ProjectReleases>(at(slug, "setup/releases/"));
 
-export const reviseRun = (slug: string, id: number, note: string, anyway = false) =>
-  apiRequest<SetupRun>(at(slug, `runs/${id}/revise/`), send("POST", { note, ...(anyway ? { anyway } : {}) }));
+/** What the person was told before a revision and goes on with: `little_room`, its session has little room left; `anyway`,
+ * that and a linked subagent at work in its worktree. */
+export type ReviseOptions = { anyway?: true; little_room?: true };
+
+export const reviseRun = (slug: string, id: number, note: string, options: ReviseOptions = {}) =>
+  apiRequest<SetupRun>(at(slug, `runs/${id}/revise/`), send("POST", { note, ...options }));
 
 export const answerAsk = (slug: string, runId: number, askId: number, decision: AskDecision) =>
   apiRequest<RunAsk>(at(slug, `runs/${runId}/asks/${askId}/answer/`), send("POST", decision));

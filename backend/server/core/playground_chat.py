@@ -53,7 +53,7 @@ turn, can open them again.
 | who | what |
 | -- | -- |
 | ``GET playgrounds/<id>/chat/`` ``?chat=<id>`` / ``?chat=latest`` | anyone: the turns (``read``), oldest first, the last ``TURNS_MAX`` of every chat's, or of that chat's alone (``latest``: the one of the newest turn; 404 for an unknown one). Each is its run (``setup_runs.payload``) with its ``chat``, its ``message``, its ``files`` (the pictures sent with it: ``{id, name, type, size, url, missing}``, ``missing`` when their bytes aren't on this machine, as in an instance's copy) ``reply`` (the turn's final text, "" until it ends) and ``unfinished_subagents`` (those that stopped or failed in it and never finished, ``[{id, description, state, parent}]``: ``core.run_subagents``). Of the turns it answers about: ``chat`` (that chat's id, null for every chat's), ``count``, the session the next message resumes (``session_id``, and ``resume``: its id, how many turns it has had, its last turn's context and the model's window, null = unknown; both null when the next message starts one). Of the playground, whichever is asked: ``chats`` (``chats_payload``), ``default_profile`` (what a new chat runs on: ``{profile, model, effort}``), the turn under way (``live``), the other run holding its worktree (``held_by``, a Convert to issue's id, else null), and whether a message can be sent now (``refusal``; ``can_go_on``: it is a linked subagent at work alone, and ``anyway`` goes on) |
-| ``POST playgrounds/<id>/chat/`` ``{message, chat?, fresh?, profile?, subagents?, anyway?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), in ``chat``, or in a new one with ``fresh: true`` (never both), or in the last one; on the worker profile ``profile`` (its id) when given, its subagents on ``subagents`` (a profile's id, or ``"same"``: as the chat again) when given; beside a linked subagent at work with ``anyway: true`` (``core.playground_agents``): 201 with its run and its ``chat``, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``chat``, ``fresh`` and ``anyway`` (``true`` / ``false``), ``profile``, ``subagents`` and an ``images`` part per picture |
+| ``POST playgrounds/<id>/chat/`` ``{message, chat?, fresh?, profile?, subagents?, anyway?, little_room?}`` | the ``run`` scope (a session with a lane is refused: a playground is on no issue): the next turn queued (``say``), in ``chat``, or in a new one with ``fresh: true`` (never both), or in the last one; on the worker profile ``profile`` (its id) when given, its subagents on ``subagents`` (a profile's id, or ``"same"``: as the chat again) when given; beside a linked subagent at work with ``anyway: true`` (``core.playground_agents``), which also goes on in a chat with little room left; ``little_room: true`` does that alone: 201 with its run and its ``chat``, 409 with the reason. With pictures, the same as ``multipart/form-data``: ``message``, ``chat``, ``fresh``, ``anyway`` and ``little_room`` (``true`` / ``false``), ``profile``, ``subagents`` and an ``images`` part per picture |
 | ``GET playgrounds/<id>/chat/files/<file>/`` | anyone, as the chat: one picture of this chat's, with the type its bytes were read as; 404 for any other file, or one whose bytes aren't here |
 
 **After Convert to issue** the row is an issue's (its ``kind`` ``issue``, JSW-123), at the same path: its turns stay
@@ -325,14 +325,15 @@ def notes(run: Run) -> str:
 
 
 def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = None, fresh: bool = False, profile=None,
-        subagents=None, images=(), anyway: bool = False) -> Run:
+        subagents=None, images=(), anyway: bool = False, little_room: bool = False) -> Run:
     """The next turn: ``message``, with the uploaded ``images`` (it may be empty when there are any), queued as a run in
     the playground's worktree. It goes on with ``chat``, resuming its last turn whose session claude made
     (``resumable_turn``), or starts a new chat with ``fresh``; with neither, it goes on with the last session of the
     playground's. Where there is none to resume, it starts a new one. ``profile``: the ``WorkerProfile`` it runs on from
     here (None: the chat's own, or the default); ``subagents``: what its subagents do, a ``WorkerProfile`` or
     ``profiles.SAME`` as the chat (None: the chat's own). ``anyway``: beside a linked subagent at work too
-    (``playground_agents``), and in a chat with little room left. :class:`ChatRefused` with the reason, nothing queued."""
+    (``playground_agents``), and in a chat with little room left; ``little_room``: in such a chat alone, as the page says it
+    before the message goes. :class:`ChatRefused` with the reason, nothing queued."""
     from . import playground_agents
     from .setup_runs import RunRefused, queue_run
 
@@ -353,6 +354,8 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
         raise ChatRefused(f"a message takes at most {IMAGES_MAX} images")
     if not isinstance(anyway, bool):
         raise ChatRefused("anyway is true (beside a subagent at work, or with little room left) or false")
+    if not isinstance(little_room, bool):
+        raise ChatRefused("little_room is true (go on in a chat with little room left) or false")
     if reason := refusal(instance) or ("" if anyway else playground_agents.refusal(instance)):
         raise ChatRefused(reason)
     latest = None  # of the chat it goes on with, whether claude answered in it or not: what it runs on is its own
@@ -368,7 +371,8 @@ def say(instance: Instance, message, *, by: str, agent=None, chat: int | None = 
         previous, latest = _resumable(rows), rows[-1]
         if previous is None and profile is None and not rows[-1].team and rows[-1].profile and not rows[-1].profile.retired:
             profile = rows[-1].profile  # nothing to resume: a new chat, still on the profile picked for this one
-    if previous is not None and (reason := context_limit.refusal(previous, anyway=anyway, fresh="start a new chat")):
+    if previous is not None and (reason := context_limit.refusal(previous, anyway=anyway or little_room,
+                                                                       fresh="start a new chat")):
         raise ChatRefused(reason)
     try:
         return queue_run(instance.project, "playground", by=by, note=message, instance=instance, revises=previous,

@@ -696,7 +696,7 @@ describe("Convert to issue (JSW-123)", () => {
     await user.click(within(waits).getByRole("button", { name: "Convert anyway" }));
     expect(screen.queryByTestId("playground-side-convert-waits")).not.toBeInTheDocument();
     await user.click(within(box).getByRole("button", { name: "Continue" }));
-    expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, "Fixed, go on", true);
+    expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, "Fixed, go on", { anyway: true });
   });
 
   it.each([

@@ -116,10 +116,9 @@ import json
 import logging
 import os
 import re
-import shlex
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone as dt_timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from django.conf import settings
@@ -528,11 +527,11 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
                      resolution=resolution, agent=agent)
 
 
-def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = False) -> Run:
+def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = False, little_room: bool = False) -> Run:
     """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile. One whose
-    session has little room left says so and starts only with ``anyway``; one at its context limit doesn't start
-    (``context_limit.refusal``). ``anyway`` also: a Convert to issue goes on beside a linked subagent at work
-    (``convert.waits``)."""
+    session has little room left says so and starts only with ``anyway`` or ``little_room``; one at its context limit
+    doesn't start (``context_limit.refusal``). ``anyway`` also: a Convert to issue goes on beside a linked subagent at work
+    (``convert.waits``), which ``little_room`` says nothing of."""
     instance_guard.refuse(f"revise {_what(run.kind)}", key=run.issue_key)  # before the run's own refusals
     if run.job_id:
         raise RunRefused(f"run {run.pk} is job {run.job_id}'s: a job's runs move with the job (its plan card, Retry)")
@@ -552,7 +551,7 @@ def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = F
         from .convert import waits
 
         waits(run.instance, anyway)
-    if reason := context_limit.refusal(run, anyway=anyway):
+    if reason := context_limit.refusal(run, anyway=anyway or little_room):
         raise RunRefused(reason)
     return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance, agent=agent)
 

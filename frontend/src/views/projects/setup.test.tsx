@@ -1376,7 +1376,7 @@ describe("a run's activity, live, and its usage-limit stop (JSW-47)", () => {
     expect(await screen.findByTestId("setup-run-stack-little-room")).toHaveTextContent("this conversation holds 820K of its 900K tokens, so another round has about 80K");
     await user.type(screen.getByTestId("setup-run-stack-changes-input"), "Rename it.");
     await user.click(screen.getByRole("button", { name: i18n.t("setup.runs.reviseButton") }));
-    expect(setupApi.reviseRun).toHaveBeenLastCalledWith("demo", done.id, "Rename it.", true);
+    expect(setupApi.reviseRun).toHaveBeenLastCalledWith("demo", done.id, "Rename it.", { little_room: true });
   });
 
   it("shows what a running run is doing, quiet once its stream is, and waiting on you rather than quiet", async () => {

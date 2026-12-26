@@ -129,7 +129,7 @@ describe("a playground's chats (backlog 930)", () => {
     expect(screen.getByTestId("chat-room")).toHaveTextContent("this chat holds 820K of its 900K tokens, so your message has about 80K");
     await user.type(box(), "Go on.");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    expect(sent()).toEqual([5, "Go on.", { chat: 60, images: [], anyway: true }]);
+    expect(sent()).toEqual([5, "Go on.", { chat: 60, images: [], little_room: true }]);
     await screen.findByTestId("chat-turn-62-message");
     // It filled up: that turn says so, never as a failure, and only a new chat takes a message.
     chats.set(60, chats.get(60)!.map((t) => (t.id === 62 ? { ...t, status: "failed" as const, outcome: "context_limit" as const, error: "reached its context limit", reply: "Left to do: the footer." } : t)));

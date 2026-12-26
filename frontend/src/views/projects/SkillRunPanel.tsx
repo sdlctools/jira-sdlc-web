@@ -302,7 +302,7 @@ export default function SkillRunPanel({
               blocked={why}
               message={goOn?.draft?.run === run.id ? goOn.draft.text : ""}
               onMessage={(text) => goOn?.onDraft({ run: run.id, text })}
-              onContinue={(message) => void revise(message, run.room?.state === "little").then(onChanged)}
+              onContinue={(message) => void revise(message).then(onChanged)}
               onStartOver={() => setAsking(true)}
               testId={`${testId}-stopped`}
             />
@@ -369,7 +369,7 @@ export default function SkillRunPanel({
         onSubmit={() => {
           setRevising(false);
           // The issue view lists its runs: it reads again, so the revision gets its own row.
-          void revise(changes.trim(), run?.room?.state === "little").then(onChanged);
+          void revise(changes.trim()).then(onChanged);
           setChanges("");
         }}
         title={texts.reviseTitle}

@@ -59,11 +59,22 @@ export function freshNote(runId: number, findings: string, max = 2000): string {
 /** How much of a report a fresh run's note carries (`core/setup_runs.py` NOTE_MAX is 16,000). */
 const REPORT_NOTE_MAX = 15_000;
 
+/** A quoted report in at most `max` characters: a longer one keeps its start and, for the most part, its end, where "Left to
+ * do" is. */
+function keepEnds(quoted: string, max: number): string {
+  if (quoted.length <= max) return quoted;
+  const gap = "…\n>\n> [The middle of this report is left out: it was too long.]\n>\n> …";
+  const start = Math.floor((max - gap.length) / 4);
+  const end = max - gap.length - start;
+  // A cut never leaves half of a character that takes two.
+  return quoted.slice(0, start).replace(/[\uD800-\uDBFF]$/, "") + gap + quoted.slice(-end).replace(/^[\uDC00-\uDFFF]/, "");
+}
+
 /** The note of the fresh run after one that reached its context limit: that run's report, quoted; "" without one. Claude
  * reads it, so it is the same words in every language. */
 export function reportNote(runId: number, report: string): string {
   if (report.trim() === "") return "";
   const quoted = report.trim().split("\n").map((line) => `> ${line}`).join("\n");
-  const note = `Run ${runId} did this until it reached its context limit; go on from there. Its work is in this place already. Its report:\n\n${quoted}`;
-  return note.length <= REPORT_NOTE_MAX ? note : note.slice(0, REPORT_NOTE_MAX);
+  const intro = `Run ${runId} did this until it reached its context limit; go on from there. Its work is in this place already. Its report:\n\n`;
+  return intro + keepEnds(quoted, REPORT_NOTE_MAX - intro.length);
 }
