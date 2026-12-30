@@ -2,9 +2,11 @@
 one line when an app's is public, and ``new-secret-key`` changes that line only. The real functions, sourced; the keys
 here are the tests' own, and no output may hold one."""
 
+import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -253,6 +255,47 @@ def test_with_no_random_bytes_the_file_stays(tmp_path):
     done = _bash(tmp_path, "head() { :; }; new_secret_key")
     assert done.returncode != 0 and "::step-failed::Write a random secret key" in done.stderr
     assert env.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == [".env.local"]
+
+
+# --- the copy it writes ---------------------------------------------------------------------------------
+
+
+def _killed(tmp_path: Path) -> tuple[Path, list[Path]]:
+    """An app whose new-secret-key was killed outright (``kill -9``) with its copy written and not yet in place."""
+    env = _env(tmp_path, f"DJANGO_SECRET_KEY={OWN}\n")
+    before = env.read_bytes()
+    done = _bash(tmp_path, "mv() { kill -9 $BASHPID; }; new_secret_key")
+    assert done.returncode != 0 and env.read_bytes() == before
+    return env, [p for p in tmp_path.iterdir() if p.is_file() and p != env]
+
+
+def test_the_copy_has_a_name_git_ignores_and_the_example_doesnt(tmp_path):
+    _, left = _killed(tmp_path)
+    assert len(left) == 1 and oct(left[0].stat().st_mode & 0o777) == "0o600"  # what no program can prevent
+    ignored = lambda name: subprocess.run(["git", "-C", ROOT, "check-ignore", "-q", "--no-index", f"backend/{name}"]).returncode == 0  # noqa: E731
+    assert ignored(left[0].name) and ignored(".env.local") and not ignored(".env.local.example")
+
+
+@pytest.mark.parametrize("then", ["new_secret_key", "step 'Write backend/.env.local' write_main_env"])
+def test_a_copy_a_killed_one_left_goes_with_the_next_write_or_start(tmp_path, then):
+    env, [left] = _killed(tmp_path)
+    assert _bash(tmp_path, then).returncode == 0
+    assert left.exists()  # a moment old: it could be another one's, being written
+    old = time.time() - 300
+    os.utime(left, (old, old))
+    assert _bash(tmp_path, then).returncode == 0
+    assert not left.exists() and [p.name for p in tmp_path.iterdir() if p.is_file()] == [env.name]
+
+
+@pytest.mark.parametrize("signal", ["INT", "TERM", "HUP"])
+def test_any_other_end_leaves_none(tmp_path, signal):
+    env = _env(tmp_path, f"DJANGO_SECRET_KEY={OWN}\n")
+    before = env.read_bytes()
+    _bash(tmp_path, f"mv() {{ kill -{signal} $BASHPID; sleep 5; }}; new_secret_key")
+    assert env.read_bytes() == before and [p.name for p in tmp_path.iterdir() if p.is_file()] == [env.name]
+
+
+# --- and then ---------------------------------------------------------------------------------------------
 
 
 def test_the_api_that_runs_is_restarted_and_nothing_else(tmp_path):

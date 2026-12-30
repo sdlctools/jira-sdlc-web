@@ -326,7 +326,8 @@ key_line() {
 write_key() {
   local from=$1 to
   to=$(readlink -f "$2")   # a linked env file stays a link
-  tmp=$(mktemp "$(dirname "$to")/.env.XXXXXX")
+  drop_key_copies "$to"
+  tmp=$(mktemp "$to.new.XXXXXX")   # git ignores backend/.env.local.new.*
   trap 'rm -f "$tmp"' EXIT
   { head -c 48 /dev/urandom | base64 | tr '+/' '-_'; } | LC_ALL=C awk "$KEY_AWK"'
     pass == 0 { new = new $0; next }
@@ -338,7 +339,12 @@ write_key() {
   mv "$tmp" "$to"
 }
 
+# drop_key_copies FILE: what a write_key killed outright (kill -9, which nothing can catch; the PC switched off) left beside
+# FILE, all its secrets in it. Before the next write and at every start; two minutes old, so never one being written.
+drop_key_copies() { find "$(dirname "$1")" -maxdepth 1 -type f -name "$(basename "$1").new.*" -mmin +1 -delete; }
+
 write_main_env() {
+  drop_key_copies "$(readlink -f "$ENV_FILE")"
   if [ ! -f "$ENV_FILE" ]; then
     write_key "$BACKEND/.env.local.example" "$ENV_FILE"
     log "  created backend/.env.local from the example, with a random secret key (review the other values)"
@@ -376,6 +382,7 @@ ADDRESS_COMMENT="# The addresses, rewritten by ./stack at every bootstrap:"
 write_instance_env() {
   [ -x "$PY" ] || { log "  no venv python at $PY"; return 1; }
   mkdir -p "$LOGS" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
+  drop_key_copies "$ENV_FILE"
   local keys said
   # The new file holds the secrets: removed whatever ends the step (a refusal, an errexit, a
   # signal). Not `local`: the trap runs after the function returns, in step's subshell (the
@@ -769,7 +776,7 @@ remove_network() {
 }
 
 remove_files() {
-  rm -rf -- "$ENV_FILE" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
+  rm -rf -- "$ENV_FILE" "$ENV_FILE".new.* "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
   rm -f -- "$H/owner"   # last: N is free again
   log "  removed (logs kept in $LOGS)"
 }
