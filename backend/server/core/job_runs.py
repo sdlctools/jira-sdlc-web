@@ -153,7 +153,7 @@ def _waits_until(run: Run) -> datetime | None:
 
 
 def _then(run: Run) -> Again | str | None:
-    from .playground_chat import session_made
+    from .go_on import session_made
 
     return again(run, timezone.now(), session=session_made(run))
 

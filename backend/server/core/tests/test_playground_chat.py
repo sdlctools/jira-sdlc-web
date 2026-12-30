@@ -10,7 +10,7 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import playground_chat
+from core import go_on, playground_chat
 from core.models import Event, Instance, Run, RunAsk
 from core.setup_runs import RunRefused, cancel_run, queue_executor, queue_revision, run_setup
 from core.tests.test_agents import client, token_for
@@ -188,7 +188,7 @@ def test_a_first_turn_that_made_no_session_starts_the_next_afresh(playground, st
     first = playground_chat.say(playground, "Start.", by="s")
     assert run_setup(first.pk)["status"] == "failed"
     first.refresh_from_db()
-    assert first.session_id and not playground_chat.session_made(first)
+    assert first.session_id and not go_on.session_made(first)
     assert staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()["session_id"] is None
     # The next message starts a session of its own, never --resume on one claude doesn't have.
     settings.JSW_CLAUDE_BIN = real
@@ -198,7 +198,7 @@ def test_a_first_turn_that_made_no_session_starts_the_next_afresh(playground, st
     second.refresh_from_db()
     argv = json.loads(fake_claude.read_text())["argv"]
     assert "--resume" not in argv and argv[argv.index("--session-id") + 1] == second.session_id != first.session_id
-    assert playground_chat.session_made(second)
+    assert go_on.session_made(second)
     # A later turn that never starts doesn't end the chat either: the next resumes the last session claude made.
     settings.JSW_CLAUDE_BIN = str(tmp_path / "no-such-claude")
     third = playground_chat.say(playground, "Go on.", by="s")

@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 
-from core import playground_chat
+from core import go_on, playground_chat
 from core.models import Instance, Run, RunAsk, WorkerProfile
 from core.playground_chat import say
 from core.setup_runs import RunRefused, queue_resume, run_setup
@@ -39,7 +39,7 @@ def _never_answered(row, message, settings, **more) -> Run:
     real, settings.JSW_CLAUDE_BIN = settings.JSW_CLAUDE_BIN, "/no/such/claude"
     run = _ran(row, message, **more)
     settings.JSW_CLAUDE_BIN = real
-    assert run.status == "failed" and not playground_chat.session_made(run)
+    assert run.status == "failed" and not go_on.session_made(run)
     return run
 
 
