@@ -22,11 +22,13 @@ FILE = "# mine\nPOSTGRES_PASSWORD=pw kept  # yes\n{key}JSW_LAN_BIND=10.0.0.3\r\n
 
 
 def _bash(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
-    """``body`` after ``./stack``'s functions, as the main checkout whose env file is ``tmp_path/.env.local``."""
+    """``body`` after ``./stack``'s functions, as the main checkout whose env file is ``tmp_path/.env.local``. Nothing of
+    the checkout the tests run in is used: no service is started, and Dagster's home, which its start writes in and asks for
+    runs left for dead, is a scratch one that isn't asked."""
     script = f"""
         . {STACK}
-        use_main; ENV_FILE={tmp_path}/.env.local RUN={tmp_path}/run LOGS={tmp_path}/logs
-        alive() {{ false; }}; port_up() {{ false; }}
+        use_main; ENV_FILE={tmp_path}/.env.local RUN={tmp_path}/run LOGS={tmp_path}/logs DAGSTER_HOME_DIR={tmp_path}/run/dagster
+        alive() {{ false; }}; port_up() {{ false; }}; fail_dead_runs() {{ :; }}; launch() {{ log "launch $1: not in a test"; return 1; }}
         {body}
     """
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
@@ -195,6 +197,28 @@ def test_an_instance_names_its_own_restart(tmp_path):
     _env(tmp_path, f"DJANGO_SECRET_KEY={OWN}\n")
     done = _bash(tmp_path, f"{API} MODE=instance N=9; echo 4242 >$RUN/api.public-key; key_line")
     assert "./stack restart api --instance 9 gives it that" in done.stdout
+
+
+# --- update, which brings this to an app that exists --------------------------------------------------
+
+
+@pytest.mark.parametrize(("line", "lines"), [(f"DJANGO_SECRET_KEY={PUBLIC}\n", 1), ("DJANGO_SECRET_KEY=\n", 1), (f"DJANGO_SECRET_KEY={OWN}\n", 0)])
+@pytest.mark.parametrize("updated", [0, 1, 3])
+def test_update_says_it_once_whatever_it_restarts(tmp_path, line, lines, updated):
+    """Dagster restarted by it, the api not: a restart says it too when it is asked for by itself (below)."""
+    _env(tmp_path, line)
+    done = _bash(tmp_path, f"""{API} main_checkout_only() {{ :; }}; main_only() {{ :; }}; use_main() {{ :; }}; guard_dagster() {{ :; }}
+        recorded_update() {{ update_restart dagster; echo '{{"updated": {{}}}}'; return {updated}; }}
+        eval "$(declare -f main | sed 's#\\. "$ROOT/stack.d/main.sh"#:#')"; main update""")
+    assert done.returncode == updated, done.stderr
+    assert done.stderr.count("secret key") == lines and done.stdout == '{"updated": {}}\n'
+
+
+def test_a_restart_says_it_so_the_update_that_brings_this_does(tmp_path):
+    """That update is still the older ``./stack``'s, but what it restarts Dagster with is this one."""
+    _env(tmp_path, f"DJANGO_SECRET_KEY={PUBLIC}\n")
+    done = _bash(tmp_path, f"{API} guard_dagster() {{ :; }}; wait_svc() {{ return 1; }}; restart dagster")
+    assert done.returncode == 1 and done.stderr.count("secret key: this app's is public") == 1  # before its wait, too
 
 
 # --- a new one ---------------------------------------------------------------------------------------

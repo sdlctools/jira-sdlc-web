@@ -50,8 +50,9 @@
 #   ./stack logs <api|api-lan|dagster|frontend|postgres|autostart> [--instance N]
 #   ./stack new-secret-key [--instance N|auto]   a random DJANGO_SECRET_KEY in the env file (that one line, nothing
 #                                      else), then the api restarted when it runs: everybody signs in once more,
-#                                      agents' tokens go on. An env file ./stack makes has a random one already; start
-#                                      and status say it, in one line, while an app's is public (key_is_public).
+#                                      agents' tokens go on. An env file ./stack makes has a random one already; start,
+#                                      status, restart and update say it, in one line, while an app's is public
+#                                      (key_is_public) or its api still has a public one (api_key_is_public).
 #                                      The key itself is never printed
 #   ./stack autostart <on|off|status>  the main checkout starts with the PC (off by default; stack.d/station.sh): a
 #                                      systemd user unit that runs ./stack update, then ./stack start, whatever the
@@ -927,6 +928,9 @@ restart() {
   # An update restarts what changed, by the new ./stack: so it reaches the containers of a PC that already runs the app.
   step "Keep Postgres across Docker's restarts" keep_postgres
   for s in $which; do stop_service "$s"; done
+  # Here too, before anything can stop it: so the update that first brings this says it (the older ./stack's, which restarts
+  # Dagster with this one). An update from here on says it itself, once, at its end.
+  if [ -n "${JSW_KEY_SAID:-}" ]; then unset JSW_KEY_SAID; else key_line >&2; fi
   for s in $which; do step "Start $s" start_svc "$s"; done
   for s in $which; do step "Wait for $s" wait_svc "$s"; done
 }
@@ -1093,7 +1097,7 @@ update_busy() {
   said=${said#busy: }; echo "${said#unknown: }"   # what runs, as the contract's busy line names it
   return $rc
 }
-update_restart() { ( restart "$1" ) >/dev/null; }
+update_restart() { ( JSW_KEY_SAID=1; restart "$1" ) >/dev/null; }
 
 # --- the command line -------------------------------------------------------------------------------
 
@@ -1124,7 +1128,9 @@ main() {
       main_only update   # refused before anything is recorded
       set +e
       recorded_update "$RUN/last-update" main_verb update "${args[@]}"
-      exit $? ;;
+      kind=$?
+      key_line >&2
+      exit "$kind" ;;
     *) usage; exit 2 ;;
   esac
   [ -z "$kind" ] || [ "$instance" = auto ] || refuse "--kind goes only with --instance auto"

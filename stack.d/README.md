@@ -137,7 +137,7 @@ time (the backup's name says before which migration), and `./stack start`.
 `DJANGO_SECRET_KEY`, in the main checkout's `backend/.env.local` or an instance's env file: what the app signs its
 sign-ins with. An env file `./stack` makes has a random one (backlog 1105). An app whose key is public (the example's, or
 no `DJANGO_SECRET_KEY` line: the settings then fall back to one that is in the repository too) is told so in one line, at
-every `start` and in `status`, until it is changed. So is one whose key is empty: Django refuses that, the app answers
+every `start`, `restart` and `update` and in `status`, until it is changed. So is one whose key is empty: Django refuses that, the app answers
 nothing, and `start` ends at its wait, which is why the line comes first:
 
 ```bash
