@@ -144,7 +144,8 @@ nothing, and `start` ends at its wait, which is why the line comes first:
 ./stack new-secret-key                    # the main checkout; an instance: --instance auto
 ```
 
-It writes a random key on that one line (the file stays `0600`) and restarts the api, if it runs. Everybody signs in once
+It writes a random key on that one line (the file stays `0600`) and restarts the api, if it runs. Stopped between the
+two, the api goes on with the old key, and `status` says so, with the command that ends it. Everybody signs in once
 more; agents' tokens go on (the app keeps a sha256 of each, no signature). No key is ever printed or logged.
 
 ## Trial notes

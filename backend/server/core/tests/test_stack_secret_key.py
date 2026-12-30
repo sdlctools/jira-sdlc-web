@@ -154,6 +154,47 @@ def test_another_checkouts_instance_is_refused_before_a_word_of_its_key(tmp_path
     assert (done.returncode, done.stderr) == (3, "refused\n")
 
 
+# --- the key the api was started with ----------------------------------------------------------------
+
+API = """
+    mkdir -p "$RUN"; echo 4242 >"$RUN/api.pid"; ready_xstate() { :; }; keep_postgres() { :; }; load_env() { :; }; wait_svc() { :; }
+    alive() { [ "$1" = api ] && [ -s "$RUN/api.pid" ]; }; stop_service() { rm -f "$RUN/$1.pid"; }; launch() { echo 4343 >"$RUN/$1.pid"; }
+"""
+STILL = "secret key: the api still has the public one it was started with"
+
+
+def test_stopped_before_the_restart_status_still_says_the_apis_key_is_public(tmp_path):
+    env = _env(tmp_path, f"DJANGO_SECRET_KEY={PUBLIC}\n")
+    stopped = _bash(tmp_path, f"{API} restart() {{ exit 9; }}; new_secret_key")  # written, and then stopped
+    assert stopped.returncode == 9 and _key(env) != PUBLIC
+    for _ in range(2):  # as often as it is asked
+        said = _bash(tmp_path, f"{API} key_line")
+        assert said.stdout.count("\n") == 1 and STILL in said.stdout and "./stack restart api gives it that" in said.stdout
+        assert instances.services("instance: main\n" + said.stdout, {}, True) == []
+        assert not any(key in said.stdout for key in (PUBLIC, _key(env)))
+    restarted = _bash(tmp_path, f"{API} restart api; key_line")
+    assert restarted.returncode == 0, restarted.stderr
+    assert "secret key" not in restarted.stdout + restarted.stderr
+
+
+def test_a_file_changed_by_hand_is_no_change_to_the_api_that_runs(tmp_path):
+    env = _env(tmp_path, f"DJANGO_SECRET_KEY={PUBLIC}\n")
+    started = _bash(tmp_path, f"{API} rm \"$RUN/api.pid\"; start_svc api; key_line")
+    assert "this app's is public" in started.stdout
+    env.write_text(env.read_text().replace(PUBLIC, OWN))
+    later = API.replace("4242", "4343")
+    assert STILL in _bash(tmp_path, f"{later} key_line").stdout
+    assert _bash(tmp_path, f"{API} key_line").stdout == ""  # another api since, started by who knows whom
+    assert _bash(tmp_path, f"{later} rm \"$RUN/api.pid\"; key_line").stdout == ""  # none runs
+    assert _bash(tmp_path, f"{later} stop_service api; start_svc api; key_line").stdout == ""
+
+
+def test_an_instance_names_its_own_restart(tmp_path):
+    _env(tmp_path, f"DJANGO_SECRET_KEY={OWN}\n")
+    done = _bash(tmp_path, f"{API} MODE=instance N=9; echo 4242 >$RUN/api.public-key; key_line")
+    assert "./stack restart api --instance 9 gives it that" in done.stdout
+
+
 # --- a new one ---------------------------------------------------------------------------------------
 
 
@@ -216,7 +257,7 @@ def test_with_no_random_bytes_the_file_stays(tmp_path):
 
 def test_the_api_that_runs_is_restarted_and_nothing_else(tmp_path):
     _env(tmp_path, f"DJANGO_SECRET_KEY={PUBLIC}\n")
-    done = _bash(tmp_path, 'alive() { [ "$1" = api ]; }; restart() { echo "restart $*"; }; new_secret_key')
+    done = _bash(tmp_path, 'mkdir -p "$RUN"; alive() { [ "$1" = api ]; }; restart() { echo "restart $*"; }; new_secret_key')
     assert done.returncode == 0 and done.stdout == "restart api\n"
     assert "everybody signs in once more; agents' tokens go on" in done.stderr
 

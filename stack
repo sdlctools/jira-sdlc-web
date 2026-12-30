@@ -299,11 +299,26 @@ key_is_public() {
   ' example=1 "$BACKEND/.env.local.example" example= "$ENV_FILE"
 }
 
+# The api keeps the key it was started with until it is restarted. While that one is public its pid is in
+# $RUN/api.public-key, so a key changed in the file alone (new-secret-key stopped before its restart, or by hand) isn't
+# taken for the api's.
+remember_key() {
+  if key_is_public; then pid_of api >"$RUN/api.public-key"; else rm -f "$RUN/api.public-key"; fi
+}
+api_key_is_public() {
+  alive api && [ -s "$RUN/api.public-key" ] && [ "$(cat "$RUN/api.public-key")" = "$(pid_of api)" ]
+}
+
 # The one line about a public key, at every start and in status until it is changed; nothing about a key of its own.
 # (No "up", "down" or "running" in it: the app reads the lines of status that say one as a service's, core/instances.py.)
 key_line() {
-  key_is_public || return 0
-  echo "  $(warn "secret key: this app's is public") (the example's, or none): ./stack new-secret-key$([ "$MODE" = main ] || echo " --instance $N") writes a random one and restarts the api; everybody signs in once more"
+  local at=""
+  [ "$MODE" = main ] || at=" --instance $N"
+  if key_is_public; then
+    echo "  $(warn "secret key: this app's is public") (the example's, or none): ./stack new-secret-key$at writes a random one and restarts the api; everybody signs in once more"
+  elif api_key_is_public; then
+    echo "  $(warn "secret key: the api still has the public one it was started with") (the file has one of its own): ./stack restart api$at gives it that; everybody signs in once more"
+  fi
 }
 
 # write_key FROM TO: TO is FROM with a random key on its key's line (the last one; added at the end when it has none) and
@@ -657,7 +672,7 @@ start_svc() {
     return 1
   fi
   case $name in
-    api) launch api "$SERVER" "$PY" manage.py runserver "$BIND:$API_PORT" ;;
+    api) launch api "$SERVER" "$PY" manage.py runserver "$BIND:$API_PORT" && remember_key ;;
     # The same api on the LAN address (JSW-45): another runserver of the same code, at the same port.
     api-lan) launch api-lan "$SERVER" "$PY" manage.py runserver "$(addr_port "$LAN" "$API_PORT")" ;;
     dagster)
@@ -914,6 +929,7 @@ restart() {
 new_secret_key() {
   [ "$MODE" = main ] || refuse_others new-secret-key
   [ -f "$ENV_FILE" ] || refuse "there is no $ENV_FILE yet: ./stack start makes it, with a random secret key"
+  if alive api && key_is_public; then remember_key; fi   # one that an older ./stack started: until its restart, below
   step "Write a random secret key" write_key "$ENV_FILE" "$ENV_FILE"
   log "  written: $ENV_FILE (that line alone)"
   if alive api || alive api-lan; then
