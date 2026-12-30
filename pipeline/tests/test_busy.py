@@ -53,6 +53,9 @@ def test_an_app_row_is_named_once_with_its_dagster_run_and_one_without_a_run_sti
     assert said == ("busy: 2 would be killed: run 286 (planner, queued) in Dagster run 5eed5eed (QUEUED); "
                     "instance op 12 (start, running)")
     assert busy.verdict([], work[1:])[0] == busy.BUSY  # a row alone (its run not in Dagster yet) is busy
+    # Asked for again (JSW-177): still that row's, named once.
+    assert busy.verdict([("setup-run", "setup-run-286-2", "5eed" * 8, "QUEUED")], work[:1])[1] == (
+        "busy: 1 would be killed: run 286 (planner, queued) in Dagster run 5eed5eed (QUEUED)")
 
 
 @pytest.fixture

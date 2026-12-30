@@ -31,9 +31,20 @@ records, on the rows still queued, that Dagster holds them (``note_held``): a ro
 restarts then, so a run waiting behind others isn't expired, while one Dagster never received (or
 dropped before it started) still is. The same for the four lifecycles, checks and actions too
 (``core.liveness``, JSW-19, whose sweep runs every minute: ``pipeline/sync.py``).
+
+**A skill run whose start failed is asked for again** (JSW-177, ``next_start``). Dagster makes one run per run key, so a start
+that ended before it took the run (its worker couldn't be made, its imports broke) was the only one, and the run waited for
+nothing until it was lost. Now, when Dagster's own record says that the last start has ended and the run is still queued, it is
+asked for under the next key (``setup-run-7``, ``setup-run-7-2``, ``setup-run-7-3``: ``STARTS`` in all, counted from Dagster's
+runs). After the last one the run fails at once, with Dagster's own words (``core.setup_runs.never_started``). Never two
+processes for one run: the next start is asked for only once the one before has ended, and whichever comes takes the run under
+its lock, once, from queued to running (``setup_runs._claim``); one that comes late finds it taken and does nothing.
 """
 
+import re
+
 from dagster import (
+    DagsterEventType,
     DagsterInstance,
     DagsterRunStatus,
     DefaultSensorStatus,
@@ -55,6 +66,7 @@ PROJECT_TAG = "jsw/project"
 BROWSER_TAG = "jsw/browser"  # a QA run's (JSW-51): the station's one browser, one QA run at a time
 RUN_KEY_TAG = "dagster/run_key"  # set by Dagster on a run a sensor's RunRequest made
 SETUP_RUN_KEY = "setup-run-"
+STARTS = 3  # how often a skill run is asked for before it is given up
 INSTANCE_OP_KEY = "instance-op-"
 STATUSCHECK_KEY = "statuscheck-"
 SETUP_ACTION_KEY = "setup-action-"
@@ -179,7 +191,46 @@ HANDOVER = "handover"  # a lead's handover run (JSW-56): a fork that reads, hold
 WRITE_TOOLS = ("Write", "Edit", "Bash")  # core.jobs.WRITE_TOOLS: a job's run given one writes in its environment
 
 
-def setup_run_request(run_id: int, checkout: str, kind: str = "", allowed: list | None = None) -> RunRequest:
+def setup_run_key(run_id: int, start: int = 1) -> str:
+    return f"{SETUP_RUN_KEY}{run_id}" + (f"-{start}" if start > 1 else "")
+
+
+def row_of(key: str, prefix: str) -> tuple[int, int] | None:
+    """``(the row, which start of it)`` a run key names; None when it isn't one of ``prefix``'s."""
+    found = re.fullmatch(rf"{re.escape(prefix)}(\d+)(?:-(\d+))?", key or "")
+    return (int(found[1]), int(found[2] or 1)) if found else None
+
+
+def start_error(instance: DagsterInstance, run_id: str) -> str:
+    """Why a Dagster run ended, in its own words: the cause under the last error it recorded, else its last failure's line."""
+    said = line = ""
+    for entry in instance.all_logs(run_id):
+        event = entry.dagster_event
+        if event is None:
+            continue
+        error = getattr(event.event_specific_data, "error", None)
+        while error is not None:
+            said, error = error.message.strip() or said, error.cause
+        if event.is_failure or event.event_type == DagsterEventType.RUN_CANCELED:
+            line = (event.message or "").strip() or line
+    return (said or line or "Dagster recorded no reason").split("\n", 1)[0]
+
+
+def next_start(instance: DagsterInstance, run_id: int) -> tuple[int | None, str]:
+    """Which start of a skill run that is queued to ask Dagster for: the first; the one it has, while that hasn't ended (it is
+    made once: asking again changes nothing); the next. ``(None, why)`` once ``STARTS`` of them ended without taking it."""
+    keys = [setup_run_key(run_id, start) for start in range(1, STARTS + 1)]
+    runs = {row_of(run.tags[RUN_KEY_TAG], SETUP_RUN_KEY)[1]: run for run in
+            instance.get_runs(filters=RunsFilter(job_name="setup_run", tags={RUN_KEY_TAG: keys}))}
+    if not runs:
+        return 1, ""
+    last = max(runs)
+    if not runs[last].is_finished:
+        return last, ""
+    return (last + 1, "") if last < STARTS else (None, start_error(instance, runs[last].run_id))
+
+
+def setup_run_request(run_id: int, checkout: str, kind: str = "", allowed: list | None = None, start: int = 1) -> RunRequest:
     """A skill run's request: one per checkout (``CHECKOUT_TAG``); a QA run's also takes the browser (``BROWSER_TAG``).
     A handover run takes none: it reads a lead's forked conversation and writes nothing (JSW-101, R-17); nor does a
     version 2 job's agent (``TASK``), which only reads. A job's run (JSW-62) takes none either, its agents reading side by side in the skill runs' slots only, unless it was given a
@@ -191,7 +242,7 @@ def setup_run_request(run_id: int, checkout: str, kind: str = "", allowed: list 
     else:
         tags = {CHECKOUT_TAG: checkout, **({BROWSER_TAG: "chrome"} if kind == "qa" else {})}
     return RunRequest(
-        run_key=f"{SETUP_RUN_KEY}{run_id}", job_name="setup_run", tags=tags,
+        run_key=setup_run_key(run_id, start), job_name="setup_run", tags=tags,
         run_config={"ops": {"run_setup_run": {"config": {"run_id": run_id}}}},
     )
 
@@ -208,9 +259,8 @@ def held_ids(instance: DagsterInstance, job_name: str, key_prefix: str) -> list[
     """The rows whose run Dagster holds, not finished: the ids in the run keys of ``job_name``'s runs."""
     ids = []
     for run in instance.get_runs(filters=RunsFilter(job_name=job_name, statuses=HELD)):
-        key = run.tags.get(RUN_KEY_TAG, "")
-        if key.startswith(key_prefix) and key[len(key_prefix):].isdigit():
-            ids.append(int(key[len(key_prefix):]))
+        if (row := row_of(run.tags.get(RUN_KEY_TAG, ""), key_prefix)) is not None:
+            ids.append(row[0])
     return ids
 
 
@@ -330,7 +380,12 @@ def setup_queue(context: SensorEvaluationContext):
                   .filter(Q(not_before__isnull=True) | Q(not_before__lte=timezone.now())).order_by("id"))
         for run_id, checkout, repo, kind, allowed in queued.values_list(
                 "id", "checkout_path", "project__repo_path", "kind", "allowed_tools"):
-            yield setup_run_request(run_id, checkout or repo, kind, allowed)
+            start, why = next_start(context.instance, run_id)
+            if start is None:
+                setup_runs.never_started(run_id, starts=STARTS, why=why)
+            # Read again: a start may have taken it, and ended, between the list above and Dagster's answer.
+            elif start == 1 or Run.objects.filter(pk=run_id, status="queued").exists():
+                yield setup_run_request(run_id, checkout or repo, kind, allowed, start)
         for op_id, instance_id in InstanceOp.objects.filter(status="queued").order_by("id").values_list("id", "instance_id"):
             yield instance_op_request(op_id, instance_id)
         # In id order: Dagster's queue keeps it, so a project's landings land in the order they were asked for.

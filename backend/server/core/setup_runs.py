@@ -294,6 +294,7 @@ RUN_ENV_EXTRA = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "TERM", "CLAUDE_CONFIG_DIR", 
 
 
 DATABASE_GONE = (OperationalError, InterfaceError)
+NEVER_TOOK = "it never started"  # how the error of a run begins whose every start failed (``never_started``)
 
 
 class RunRefused(ValueError):
@@ -1160,16 +1161,23 @@ def run_setup(run_id: int) -> dict:
         return _fail(run, f"{type(exc).__name__}: {exc}")
 
 
-def _fail(run: Run, why: str) -> dict:
-    """Finish a claimed run that broke (an exception after the claim): ``failed`` with ``why``, its
-    asks expired, its MCP config gone. A run already finished is left as it is."""
+def never_started(run_id: int, *, starts: int, why: str) -> dict:
+    """A queued run that Dagster was asked for ``starts`` times and that no start took (``pipeline.setup.next_start``, JSW-177):
+    failed at once, with ``why``, Dagster's own words. One taken or cancelled meanwhile is left as it is."""
+    run = Run.objects.select_related("project", "job").get(pk=run_id)
+    return _fail(run, f"{NEVER_TOOK}: Dagster tried {starts} times, and the last try ended with: {why}", queued=True)
+
+
+def _fail(run: Run, why: str, *, queued: bool = False) -> dict:
+    """Finish a claimed run that broke (an exception after the claim), or one that never got to its claim (``queued``):
+    ``failed`` with ``why``, its asks expired, its MCP config gone. A run already finished is left as it is."""
     (run_dir(run) / "mcp.json").unlink(missing_ok=True)
     asks.expire_for_run(run.pk, "run ended")
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=run.pk)
-        if run.status not in ("running", "cancelled") or run.finished is not None:
+        if run.status not in (("queued",) if queued else ("running", "cancelled")) or run.finished is not None:
             return {"run": run.pk, "status": run.status, "skipped": "ended elsewhere", "error": why}
-        if run.status == "running":
+        if run.status != "cancelled":
             run.status, run.error = "failed", why[:2000]
         run.finished = timezone.now()
         run.save(update_fields=["status", "error", "finished"])
