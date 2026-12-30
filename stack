@@ -271,7 +271,8 @@ load_env() {
 
 # The app's secret key, DJANGO_SECRET_KEY in the env file (backlog 1105): what the app signs its sign-ins with. **Public**
 # is what the repository shows: the example's value, the settings' own (django-insecure-…, Django's word for one nobody
-# may keep), which is what an app with no key falls back to; so a missing or an empty one is public too. A key is never
+# may keep), which is what an app with no DJANGO_SECRET_KEY line falls back to, so a missing one is public too. An empty
+# one is no key at all: Django refuses it, and the app answers nothing. It is said as they are. A key is never
 # printed, logged or an argument: awk reads it from the file, and the only thing said of one is whether it is public.
 # KEY_AWK reads its line as the settings do (python-dotenv; an instance's file: the shell): the last one counts.
 KEY_AWK='
@@ -832,6 +833,8 @@ bootstrap() {
 }
 
 start() {
+  [ "$MODE" = main ] || own_instance   # another checkout's instance is refused before a word about its key
+  key_line >&2   # before anything can stop this: with an empty key the api answers nothing, and the wait for it ends here
   bootstrap
   load_env
   [ "$MODE" = main ] || step "Check the instance's name" check_name
@@ -845,7 +848,6 @@ start() {
   [ "$MODE" = main ] || step "Create the UI-check staff user" ui_check_user
   step "Start the services" start_services
   step "Wait for the services" wait_services
-  key_line >&2
   if [ "$MODE" = main ]; then
     log "URLs: api http://$BIND:$API_PORT/api/docs/ · dagster http://$BIND:$DAGSTER_PORT · frontend http://$BIND:$FRONTEND_PORT"
   else

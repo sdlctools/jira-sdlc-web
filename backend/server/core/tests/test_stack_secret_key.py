@@ -118,19 +118,40 @@ def test_no_env_file_yet_says_nothing(tmp_path):
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
 
 
-@pytest.mark.parametrize(("line", "lines"), [(f"DJANGO_SECRET_KEY={PUBLIC}\n", 1), ("", 1), (f"DJANGO_SECRET_KEY={OWN}\n", 0)])
+# Each step of ``start`` for real, in ``step``, but for what it does; ``{stops}`` is where it ends.
+STEPS = """
+    for f in check_host write_main_env ready_xstate load_env start_postgres make_dagster_db migrate_main start_services wait_services \
+             infra_lines autostart_lines svc_line compose; do eval "$f() { :; }"; done
+"""
+
+
+@pytest.mark.parametrize(("line", "lines"), [(f"DJANGO_SECRET_KEY={PUBLIC}\n", 1), ("", 1), ("DJANGO_SECRET_KEY=\n", 1), (f"DJANGO_SECRET_KEY={OWN}\n", 0)])
 def test_start_and_status_each_say_it_once(tmp_path, line, lines):
     _env(tmp_path, line)
-    stubs = """
-        step() { :; }; load_env() { :; }; svc_line() { :; }; infra_lines() { :; }; autostart_lines() { :; }
-        compose() { :; }
-    """
-    start = _bash(tmp_path, f"{stubs} start")
+    start = _bash(tmp_path, f"{STEPS} start")
     assert start.returncode == 0, start.stderr
     assert start.stderr.count("secret key") == lines and "secret key" not in start.stdout
-    status = _bash(tmp_path, f"{stubs} status")
+    status = _bash(tmp_path, f"{STEPS} status")
     assert status.stdout.count("secret key") == lines and status.stdout.startswith("instance: main\n")
     assert not any(key in done.stdout + done.stderr for done in (start, status) for key in (PUBLIC, OWN))
+
+
+@pytest.mark.parametrize("stops", ["check_host", "write_main_env", "start_postgres", "migrate_main", "start_services", "wait_services"])
+@pytest.mark.parametrize("line", ["DJANGO_SECRET_KEY=\n", f"DJANGO_SECRET_KEY={PUBLIC}\n"])
+def test_start_says_it_wherever_it_stops(tmp_path, line, stops):
+    """With an empty key Django answers nothing at all, so ``start`` ends at its wait for the services: said before that,
+    and before anything else that can stop it (the review's finding 3)."""
+    _env(tmp_path, line)
+    done = _bash(tmp_path, f"{STEPS} {stops}() {{ return 1; }}; start")
+    assert done.returncode == 1 and "::step-failed::" in done.stderr
+    assert done.stderr.count("secret key: this app's is public") == 1
+    assert done.stderr.index("secret key") < done.stderr.index("::step::")
+
+
+def test_another_checkouts_instance_is_refused_before_a_word_of_its_key(tmp_path):
+    _env(tmp_path, "")
+    done = _bash(tmp_path, f"{STEPS} MODE=instance N=9; own_instance() {{ log refused; exit 3; }}; start")
+    assert (done.returncode, done.stderr) == (3, "refused\n")
 
 
 # --- a new one ---------------------------------------------------------------------------------------
