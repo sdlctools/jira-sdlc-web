@@ -59,7 +59,8 @@ describe("Settings → Credential profiles", () => {
     vi.mocked(api.createCredentialProfile).mockResolvedValue({ ...profile({ name: "globex" }), checks_queued: [] });
     renderApp("/settings/credentials");
     await userEvent.click(await screen.findByTestId("credential-profiles-new"));
-    await pasteInto(screen.getByTestId("credential-profile-form-name"), "globex");
+    // The name is typed: a field nobody can type into must fail here ("replaces one key" types into a key's).
+    await userEvent.type(screen.getByTestId("credential-profile-form-name"), "globex");
     const submit = screen.getByRole("button", { name: "Write it" });
     expect(submit).toBeDisabled();
     for (const key of ["PROFILE_GITHUB_OWNERS", ...CREDENTIAL_KEYS]) await pasteInto(screen.getByTestId(`credential-profile-form-${key}`), `v-${key}`);

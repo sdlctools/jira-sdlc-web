@@ -31,8 +31,9 @@ error) and excluded from `tsconfig.app.json`.
 
 - jest-dom matchers; `asyncUtilTimeout` 5 s (per-test timeout is 20 s in the config).
 - **The time zone is UTC**, whatever the PC's or the shell's (`test.env` in `vite.config.ts`, checked by
-  `src/test/timeZone.test.ts`). A test about another zone sets `process.env.TZ` itself and puts it back
-  (`timeScale.test.ts`).
+  `src/test/timeZone.test.ts`). So a fault that shows only in another zone, a time shown or saved as UTC, shows in no
+  run unless a test sets the zone itself: `vi.stubEnv("TZ", "Asia/Jerusalem")`, put back in `onTestFinished`
+  (`LeadTab.test.tsx`; `timeScale.test.ts` does it by hand). A screen that converts a time needs such a test.
 - i18next initialised (imported, as `main.tsx` does), in English.
 - `matchMedia` stubbed: **every query answers no** — a wide window, a light system, no reduced motion. Installed anew
   after each test, so a stub (`stubNarrowViewport`, `stubReducedMotion`) lasts for its own test only.
@@ -55,7 +56,7 @@ error) and excluded from `tsconfig.app.json`.
 | `stubNarrowViewport()` (`viewport.ts`) | Every `max-width` query answers yes: the shell is under its breakpoint and the sidebar is a drawer. |
 | `stubReducedMotion()` (`reducedMotion.ts`) | `prefers-reduced-motion: reduce` answers yes. |
 | `installEventSource()`, `openEventStream()`, `openStreams()`, `setTabHidden(hidden)`, `appEvent({type, …})` (`eventSource.ts`) | A fake `EventSource` for one test: the tab's one stream (`stream.send(appEvent(…))`, `stream.fail()`), which also carries a followed run's lines (`runs=` in its URL; `send({run, line, offset, entries}, { event: "line" })`, `{ event: "run_end" }`); `setTabHidden` hides or shows the tab (the stream closes, and resumes from its last id). With the stream up, or the tab hidden, a screen must not poll: advance the timers and count the API mock's calls (`mockClear()` it first: a module mock's calls outlive `restoreAllMocks`). |
-| `pasteInto(field, text)` (`pasteInto.ts`) | Fills a field in one go. `userEvent.type` sends each key through the whole form, which redraws every time: a form's worth of values took seconds, and ran out of the 20 s on a busy PC. Use it where the test is about what the form does with its values; a test of what happens while one types keeps `type`. |
+| `pasteInto(field, text)` (`pasteInto.ts`) | Fills a field in one go. `userEvent.type` sends each key through the whole form, which redraws every time: a form's worth of values took seconds, and ran out of the 20 s on a busy PC. Use it where the test is about what the form does with its values, and **type one field all the same**: pasted whole, a form nobody can type into passes. A test of what happens while one types keeps `type`. |
 
 To render one component rather than the app, wrap it in `<AppThemeWithLang>` (and a `MemoryRouter` if it links), as
 `Sidebar.test.tsx` does.
