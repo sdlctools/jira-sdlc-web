@@ -1,8 +1,15 @@
 """A run reads its own saved output without a card, and nothing else (backlog 1062, ``core/own_output.py``): what the list
 names passes, and each way past it that the issue and the builder thought of asks."""
 
+import ast
 import os
+import re
+import re._constants as ops
+import re._parser as parser
+import signal
 import subprocess
+import time
+from itertools import islice
 from pathlib import Path
 
 import pytest
@@ -194,11 +201,116 @@ def test_a_link_put_in_its_place_is_seen_at_the_next_look(saved, tmp_path):
     assert not passes(f"cat {own}")
 
 
-def test_a_long_or_costly_line_ends_soon_and_asks(saved):
+# --- how long the check takes: the whole app waits for a pattern (Python lets nothing else run meanwhile) -------------
+
+SOON = 0.25  # seconds, for a text grown step by step to the longest line there may be: honestly about a thousandth of one
+
+
+def patterns() -> dict[str, re.Pattern]:
+    """Every pattern of the module, wherever it stands: a new one is tried with the rest."""
+    found: dict[str, re.Pattern] = {}
+
+    def look(name, value):
+        if isinstance(value, re.Pattern):
+            found[name] = value
+        elif isinstance(value, dict | list | tuple):
+            for key, one in value.items() if isinstance(value, dict) else enumerate(value):
+                look(f"{name}[{key}]", one)
+
+    for name, value in vars(own_output).items():
+        if not name.startswith("__"):
+            look(name, value)
+    return found
+
+
+def too_slow(check, start: str, piece: str, end: str) -> str:
+    """The text ``check`` is stopped at, as ``piece`` is repeated in it up to the longest line there may be, when that takes
+    longer than ``SOON`` in all, three times over (a slow moment of the computer isn't the check's); "" when it doesn't."""
+
+    def stop(*_):
+        raise TimeoutError  # Python's matcher looks for a signal as it goes, so one that would never end does too
+
+    text, before = "", signal.signal(signal.SIGALRM, stop)
+    try:
+        for _ in range(3):
+            try:
+                signal.setitimer(signal.ITIMER_REAL, SOON)
+                n = 1
+                while len(text := start + piece * n + end) <= own_output.LINE_MAX:
+                    check(text)
+                    n = n + 1 if n < 8 else n * 2 if n > 32 else n + 6
+                return ""
+            except TimeoutError:
+                continue
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+        return text
+    finally:
+        signal.signal(signal.SIGALRM, before)
+
+
+def grown(texts):
+    """``(start, piece, end)`` for each short piece of each text: the piece to repeat, and the rest without its first
+    letter, which mostly lets nothing match: a pattern is slow when it fails at the end and tries every other way."""
+    return sorted({(text[:i], text[i:j], text[j + 1:]) for text in texts for i in range(len(text)) for j in range(i + 1, min(i + 6, len(text)) + 1)})
+
+
+def test_no_pattern_takes_longer_and_longer():
+    """The review's finding: ``\\[\\^?(?:[^…])+\\]`` read a ``[^a]`` in two ways, so N of them took 2^N tries."""
+    words = {word for line in LISTED for program in own_output.pipeline(line.replace("{f}", "/f")) for word in program}
+    found = patterns()
+    assert {"SED", "NUMBER", "FROM", "RANGES", "ONE"} <= set(found) and len(found) > 8
+    slow = (f"{name}: {text[:60]!r}… ({len(text)} characters)" for name, pattern in found.items() for pump in grown(words)
+            if (text := too_slow(pattern.fullmatch, *pump)))
+    assert list(islice(slow, 2)) == []
+
+
+def test_no_line_takes_the_check_longer_and_longer():
+    lines = [line.replace("{f}", "/f") for line in LISTED if len(line) < 60]
+    slow = (text[:80] for pump in grown(lines) if (text := too_slow(own_output.read_file, *pump)))
+    assert list(islice(slow, 2)) == []
+
+
+def test_every_repetition_keeps_what_it_took():
+    """Why none of them can: a repetition that never gives a letter back (``++``, ``*+``, ``?+``) leaves one way to read a
+    text. It tells of a slow pattern too whose slow text no listed command leads to."""
+
+    def gives_back(tree) -> bool:
+        return any(op in (ops.MAX_REPEAT, ops.MIN_REPEAT) or any(
+            gives_back(part) for arg in (value if isinstance(value, tuple | list) else [value])
+            for part in (arg if isinstance(arg, list) else [arg]) if isinstance(part, parser.SubPattern)) for op, value in tree)
+
+    assert gives_back(parser.parse("a(?:b|c*)d")) and not gives_back(parser.parse("a(?:b|c*+)++d"))
+    assert [name for name, pattern in patterns().items() if gives_back(parser.parse(pattern.pattern))] == []
+    # And none is made inside a function, where ``patterns`` wouldn't see it.
+    tree = ast.parse(Path(own_output.__file__).read_text())
+    inside = [ast.unparse(call.func) for made in ast.walk(tree) if isinstance(made, ast.FunctionDef) for call in ast.walk(made)
+              if isinstance(call, ast.Call) and ast.unparse(call.func).startswith("re.")]
+    assert inside == []
+
+
+def test_the_reviews_line_and_others_like_it_end_at_once(saved):
     own = saved / "b1.txt"
-    for line in (f"cat {own}" + " " * 5000, f"cat {own} | grep '{'a' * 5000}'", f"cat {own}" + "|cat" * 2000,
-                 f"sed -n '/{'[a' * 900}/p' {own}", f"sed -n '{'1p; ' * 900}x' {own}", "'" * 3999):
-        assert not passes(line)
+    for n in (*range(2, 30), 60, 100):  # the review's: 26 columns stopped the app for 30 seconds
+        for line in (f"sed -n '/^{'[^,]*,' * n}/q' {own}", f"sed -n '/{'[^^]' * n}/q' {own}", f"sed -n '/{'[a' * n}/p' {own}",
+                     f"sed -n '{'1p; ' * n}x' {own}", f"grep '{'[^a]' * n}' {own} x", f"cat {own}" + " |cat" * n + " x"):
+            began = time.perf_counter()
+            assert not passes(line)
+            assert time.perf_counter() - began < 0.5, line
+
+
+def test_a_line_longer_than_any_honest_read_asks_before_a_pattern_sees_it(saved, monkeypatch):
+    """The longest read found in a PC's past conversations had 232 characters (134 of them); the limit is 1,000."""
+    read = f"grep '{{}}' {saved}/b1.txt"
+    room = own_output.LINE_MAX - len(read.format(""))
+    assert own_output.LINE_MAX == 1000 and passes(read.format("a" * room))
+
+    def seen(line):
+        raise AssertionError("a pattern saw it")
+
+    monkeypatch.setattr(own_output, "pipeline", seen)
+    for line in (read.format("a" * (room + 1)), "[^a]" * 16_000):
+        assert own_output.read_file(line) is None
 
 
 # --- from a run's ask to its record ------------------------------------------------------------------

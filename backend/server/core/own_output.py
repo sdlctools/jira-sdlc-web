@@ -50,6 +50,7 @@ asks, and so does an error while checking. Where the list leaves room, the narro
   value may be joined to its option (``-c1-500``, ``-n60``) and flags to each other (``-nE``), never flags to a value (``-nA5``).
 - A sed pattern has no ``/`` inside brackets, where seds differ on whether it ends the pattern, no backslash there, and
   after a backslash only a mark or one of ``n s S w W b B < >``.
+- A line is at most 1,000 characters (``LINE_MAX``), four times the longest read found in a PC's past conversations.
 - A quoted text has no control character but a tab, and a word doesn't start with ``=`` (zsh would look a program up).
 
 **What this can't close**, and what using it takes:
@@ -76,33 +77,40 @@ log = logging.getLogger(__name__)
 
 # What allowed it (``RunAsk.decided_by`` ``rule:own:output``): the app itself, never a rule a human sets (as jsw's).
 RULE = {"rule": "own-output", "source": "own", "id": "output"}
-LINE_MAX = 4000
+# Longer than any honest read: the longest found in a PC's past conversations had 232 characters. A longer one asks before a
+# pattern sees it.
+LINE_MAX = 1000
+
+# Python lets nothing else of the app run while a pattern is tried, so none may take long (JSW-176's first review: one that
+# could read ``[^a]`` in two ways held the whole app for 30 seconds with 26 of them). So every repetition here is one that
+# never gives back what it took (``++``, ``*+``, ``?+``), which leaves one way to read a text, and every pattern stands here,
+# not in a function: the tests try each with a growing text.
 
 # (e) The pieces of a word: plain characters, a single-quoted text, a double-quoted one with nothing the shell expands.
-PIECE = re.compile(r"[A-Za-z0-9_./:=,@%+-]+"
-                   r"|'[^'\x00-\x08\x0a-\x1f\x7f]*'"
-                   r'|"[^"$`\\!\x00-\x08\x0a-\x1f\x7f]*"')
+PIECE = re.compile(r"[A-Za-z0-9_./:=,@%+-]++"
+                   r"|'[^'\x00-\x08\x0a-\x1f\x7f]*+'"
+                   r'|"[^"$`\\!\x00-\x08\x0a-\x1f\x7f]*+"')
 
-# (b) Its names, as Claude Code gives them (``conversation_sync.encode``; a session's id is a uuid).
-FOLDER = r"[A-Za-z0-9-]+"
-NAME = r"[A-Za-z0-9_-][A-Za-z0-9._-]*"
+# (b) Where it lies under Claude's projects folder, its names as Claude Code gives them (``conversation_sync.encode``; a
+# session's id is a uuid): the project's folder, the session's, the file.
+PLACE = re.compile(r"/[A-Za-z0-9-]++/([A-Za-z0-9-]++)/tool-results/[A-Za-z0-9_-][A-Za-z0-9._-]*+")
 
 # (d) sed's script: an address is a line, the last one or a pattern; one or two of them, then p; more after a ;.
 _PATTERN = (r"/(?:[^/\\\[\]]"                                        # a character
             r"|\\[/.*\[\]^$\\(){}+?|nsSwWbB<>]"                       # one after a backslash
-            r"|\[\^?(?:[^/\\\[\]]|\[:[a-z]+:\])+\])+/")                # one of several, [:space:] and the like among them
-_ADDRESS = rf"(?:[0-9]+|\$|{_PATTERN})"
-_PRINT = rf"{_ADDRESS}(?:,{_ADDRESS})?p"
-SED = re.compile(rf"{_PRINT}(?: *; *{_PRINT})*")
+            r"|\[\^?+(?:[^/\\\[\]]|\[:[a-z]++:\])++\])++/")            # one of several, [:space:] and the like among them
+_ADDRESS = rf"(?:[0-9]++|\$|{_PATTERN})"
+_PRINT = rf"{_ADDRESS}(?:,{_ADDRESS})?+p"
+SED = re.compile(rf"{_PRINT}(?: *+; *+{_PRINT})*+")
 
-NUMBER, FROM, RANGES, ONE = (re.compile(p, re.S) for p in ("[0-9]+", r"\+?[0-9]+", "[0-9,-]+", "."))
+NUMBER, FROM, RANGES, ONE, ANY = (re.compile(p, re.S) for p in ("[0-9]++", r"\+?+[0-9]++", "[0-9,-]++", ".", ".*+"))
 # (d) Each program: its flags, its options with what their value may be, and what its one operand (beside the file) may be.
 PROGRAMS: dict[str, tuple[str, dict[str, re.Pattern], re.Pattern | None]] = {
     "cat": ("", {}, None),
     "head": ("", {"n": NUMBER, "c": NUMBER}, None),
     "tail": ("", {"n": FROM, "c": FROM}, None),
     "sed": ("nE", {}, SED),
-    "grep": ("nivcowxhEF", {"A": NUMBER, "B": NUMBER, "C": NUMBER, "m": NUMBER}, re.compile(".*", re.S)),
+    "grep": ("nivcowxhEF", {"A": NUMBER, "B": NUMBER, "C": NUMBER, "m": NUMBER}, ANY),
     "cut": ("s", {"c": RANGES, "f": RANGES, "d": ONE}, None),
     "wc": ("lwcm", {}, None),
 }
@@ -186,7 +194,7 @@ def read_file(line: str) -> str | None:
 def is_own(path: str, session: str) -> bool:
     """(b): whether ``path`` is a saved output of the conversation ``session``, as the disk is now."""
     root = os.fspath(claude_projects_dir())
-    at = re.fullmatch(rf"{re.escape(root)}/{FOLDER}/({FOLDER})/tool-results/{NAME}", path)
+    at = PLACE.fullmatch(path, len(root)) if path.startswith(root) else None
     if at is None or at[1] != session or os.path.realpath(path) != path:  # realpath: a link anywhere on the way
         return False
     try:
