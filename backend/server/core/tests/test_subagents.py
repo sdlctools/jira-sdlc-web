@@ -134,7 +134,7 @@ def test_a_fork_starts_after_its_callers_conversation():
     (lambda s: s.says(call=("c", "Bash", {"command": "make"})), False, False, "lost"),
     # Claude Code calls one the limit stopped finished in its meta file: what its transcript says comes first.
     (lambda s: s.limit(), True, True, "limit"),
-    (lambda s: s.says(cf.LIMIT, isApiErrorMessage=True), True, False, "limit"),  # a version that names no apiError
+    (lambda s: s.says(cf.LIMIT, isApiErrorMessage=True), True, False, "failed"),  # the words alone say nothing (JSW-177)
     (lambda s: s.says("API Error: Request rejected (429) · too many requests", isApiErrorMessage=True, apiErrorStatus=429), True, True, "failed"),
     (lambda s: s.says("API Error: 529 Overloaded", isApiErrorMessage=True), True, True, "failed"),
     (lambda s: s.says(cf.LIMIT), True, True, "finished"),  # its own words, not the CLI's

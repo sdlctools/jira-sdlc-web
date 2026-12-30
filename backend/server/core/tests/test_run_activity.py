@@ -137,9 +137,11 @@ def test_the_limit_reads_the_last_rate_limit_event_and_needs_the_429(tmp_path):
     assert limit_stop(_stream(stream, REJECTED, {"type": "result", "is_error": False, "result": "Done."})) is None
     assert limit_stop(_stream(stream, FOUR29)) is None  # no rejected event: not a limit stop
     assert limit_stop(_stream(stream, REJECTED, allowed, FOUR29)) is None  # it got past that rejection
-    # The CLI's own text counts as the refusal too; the window and the reset still come from the event.
+    # The words alone are no refusal (JSW-177), an error's own neither: Claude Code's fields say it.
     said = {"type": "result", "is_error": True, "result": "You've hit your 5-hour limit · resets 12:50am (UTC)"}
-    assert limit_stop(_stream(stream, REJECTED, said)) == {
+    assert limit_stop(_stream(stream, REJECTED, said)) is None
+    typed = {"type": "result", "is_error": True, "api_error_type": "rate_limit_error", "result": ""}
+    assert limit_stop(_stream(stream, REJECTED, typed)) == {
         "window": "seven_day", "resets_at": datetime.fromtimestamp(RESETS, tz=dt_timezone.utc)}
 
 
@@ -154,6 +156,44 @@ def test_a_429_hidden_behind_a_task_notice_is_still_a_limit_stop(tmp_path):
     assert limit_stop(_stream(stream, REJECTED, FOUR29, tool, note, NOTICE)) is not None
     asked = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Go on."}]}}
     assert limit_stop(_stream(stream, REJECTED, FOUR29, asked, NOTICE)) is None  # an earlier turn's refusal
+
+
+TOLD = {"type": "system", "subtype": "task_notification"}
+ALLOWED = {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour", "resetsAt": RESETS}}
+NOTICE_429 = {**FOUR29, "origin": {"kind": "task-notification"}}
+SAYS = "You've hit your 5-hour limit · resets 3:10pm (UTC)"
+# The forms of the streams this app has kept (December 2026), made up again from their fields alone: {what: (events, a stop)}.
+FORMS = {
+    "refused, the process alive (run 816)": ([REJECTED, FOUR29, {**TOLD, "status": "stopped"}], True),
+    "refused, then a background command's notice, refused too (538)": (
+        [REJECTED, FOUR29, {**TOLD, "status": "completed"}, REJECTED, NOTICE_429, {**TOLD, "status": "completed"}, REJECTED], True),
+    "refused, then a notice that ends well (322)": ([REJECTED, {**TOLD, "status": "failed"}, FOUR29, NOTICE], True),
+    "refused in the turn of a notice (835)": ([REJECTED, NOTICE_429], True),
+    "its subagents refused before it was itself (1043)": (
+        [REJECTED, *[{**TOLD, "status": "failed"}] * 3, REJECTED, {**TOLD, "status": "failed"}, FOUR29, NOTICE_429], True),
+    "a subagent refused, the session went on and finished (1046)": (
+        [REJECTED, {**TOLD, "status": "failed"}, *[ALLOWED] * 3, {"type": "result", "is_error": False, "result": "Done."}], False),
+    "a subagent refused, the session still at work": ([REJECTED, {**TOLD, "status": "failed"}], False),
+    "refused, past it, and then a subagent refused": ([REJECTED, FOUR29, ALLOWED, REJECTED], False),
+    "a report that quotes the words": ([REJECTED, {"type": "result", "is_error": False, "result": SAYS}], False),
+    "a tool's output that quotes them": (
+        [REJECTED, {"type": "user", "message": {"content": [{"type": "tool_result", "content": SAYS}]}}], False),
+    "a subagent's text that quotes them": (
+        [REJECTED, {"type": "assistant", "parent_tool_use_id": "t1", "message": {"content": [{"type": "text", "text": SAYS}]}}], False),
+}
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_the_kept_streams_forms_are_judged_right(tmp_path, form):
+    events, stop = FORMS[form]
+    assert (limit_stop(_stream(tmp_path / "stream.jsonl", *events)) is not None) is stop
+    # And by a heartbeat, which reads them a few at a time: the same, once it has read them all.
+    path, tail = tmp_path / "live.jsonl", Tail(tmp_path / "live.jsonl")
+    for event in events:
+        with open(path, "a") as f:
+            f.write(json.dumps(event) + "\n")
+        assert tail.read()
+    assert (tail.limit.stopped() is not None) is stop
 
 
 @pytest.mark.django_db

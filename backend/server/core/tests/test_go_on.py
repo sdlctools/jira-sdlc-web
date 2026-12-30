@@ -296,6 +296,18 @@ def test_the_subagents_cut_off_with_a_cancelled_run_are_named(project, instance)
 
 
 @pytest.mark.django_db
+def test_a_resume_after_the_limit_names_its_commands_and_the_subagents_cut_off(project, instance):  # noqa: F811
+    """Those the limit stopped, and those the end of the process cut off in the middle (JSW-177)."""
+    run = ran(queue_executor(instance, by="s"), started=timezone.now() - timedelta(minutes=60), **LIMIT)
+    cf.conversation(instance.worktree_path, run.session_id)
+    _agent(instance, "a1", _at(50).limit(), description="Read the parser", session=run.session_id)
+    _agent(instance, "a2", _at(50), description="Run the suite", session=run.session_id, finished=False)
+    note = queue_resume(run, by="s").note
+    assert note.startswith(f"You stopped on the usage limit at {at(run)}; continue where you stopped. {BACKGROUND}\n\n2 of your subagents")
+    assert '- "Read the parser", agent id a1' in note and '- "Run the suite", agent id a2' in note
+
+
+@pytest.mark.django_db
 def test_a_planner_and_a_conversion_are_told_never_to_start_from_the_top(project, playground):  # noqa: F811
     for how in (CANCELLED, LIMIT):
         planned = ran(queue_assigner(project, by="s", request="Plan it."), **how)

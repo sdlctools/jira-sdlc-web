@@ -40,7 +40,7 @@ from datetime import timezone as dt_timezone
 
 from django.conf import settings
 
-from . import context_limit, run_activity, run_costs, run_watch
+from . import context_limit, run_activity, run_again, run_costs, run_watch
 from .convert import MAKER_KINDS
 from .issue_work import assigner_runs_of
 from .landing import conflict_sensitive, machine_conflict
@@ -146,8 +146,7 @@ def _run_entry(run: Run, *, landing_reviews: set[int], landing_of: dict[int, int
     detail = {
         "run": run.pk, "kind": run.kind, "role": role, "status": run.status, "outcome": run.outcome,
         "marker": _first_line(run.marker), "error": _first_line(error), "interrupted": interrupted,
-        "cancelled_by": _first_line(error[len("cancelled by "):]) if run.status == "cancelled" and
-        error.startswith("cancelled by ") else "",
+        "cancelled_by": run_again.cancelled_by(run)[:TEXT_MAX],
         "revises": run.revises_id, "limit_resume": run.limit_resume, "not_before": run.not_before,
         "limit": run_activity.limit_payload(run),
         "created": run.created, "started": run.started, "finished": run.finished,

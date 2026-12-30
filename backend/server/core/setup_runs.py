@@ -1232,7 +1232,7 @@ def _run_claimed(run: Run, token: str) -> dict:
                 cwd=run.checkout_path or run.project.repo_path, env=_env(run, getattr(run, "job_token", "")),
                 stdin=stdin, stdout=out, stderr=err,
             )
-        exit_code, why, stopped = result.exit_code, ("cancelled" if result.stopped and watch.full is None else ""), result.stopped
+        exit_code, why, stopped = result.exit_code, ("cancelled" if result.stopped and not watch.ended_it else ""), result.stopped
     except OSError as exc:
         exit_code, why, stopped = None, f"could not start {settings.JSW_CLAUDE_BIN}: {exc}", False
     finally:
@@ -1264,7 +1264,7 @@ def end_unwatched(run_id: int) -> dict:
 def _end(run: Run, watch: run_watch.Watch, *, exit_code: int | None = None, why: str = "", stopped: bool = False,
          unwatched: bool = False) -> dict:
     """A run's end, once its process is gone: what its stream says, kept on its row, and what it moves on. ``stopped``: its
-    heartbeat stopped it; ``unwatched``: nobody was there when it ended, so there is no exit code: its last result says how."""
+    heartbeat stopped it (a cancel, or a limit: ``watch.ended_it``); ``unwatched``: nobody was there when it ended, so there is no exit code: its last result says how."""
     folder, tail, ended_at = watch.folder, watch.tail, run.finished
     stream, stderr = folder / "stream.jsonl", folder / "stderr.txt"
 
@@ -1371,8 +1371,8 @@ def _end(run: Run, watch: run_watch.Watch, *, exit_code: int | None = None, why:
     ending()
     uses = tool_rules.rule_uses(run, stream)  # each project or issue rule's matched calls, for the panel (JSW-38)
     ending()
-    # JSW-47; a refusal anywhere in the last turn, whatever its last result says (JSW-65)
-    limit = run_activity.limit_stop(stream) if unwatched or exit_code is not None else None
+    # JSW-47; a refusal anywhere in the last turn, whatever its last result says (JSW-65), and whoever ended its process
+    limit = run_activity.limit_stop(stream)
     ending()
     tail.read()  # what arrived since the last beat: the row's last activity is the run's last
     last = tail.activity()
@@ -1404,7 +1404,7 @@ def _end(run: Run, watch: run_watch.Watch, *, exit_code: int | None = None, why:
         run.structured_output = job_runs.answer_text(final) if run.kind == job_runs.KIND else ""
         run.report, run.prs = text, prs  # what it reported (JSW-42), and its PRs (GitHub's, JSW-128)
         run.activity, run.last_line_at = last, tail.at or run.last_line_at
-        if run.status == "cancelled" or (stopped and watch.full is None):
+        if run.status == "cancelled" or (stopped and not watch.ended_it):
             run.status = "cancelled"
         elif limit is not None:  # an interruption, not a verdict: failed, and its outcome says why (JSW-47)
             # Taken before the rest (JSW-65): a task's notice after the 429 can end the stream with a clean result.

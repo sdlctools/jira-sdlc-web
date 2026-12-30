@@ -16,7 +16,8 @@ worktree; a lost op disables every button of its instance. This module notices, 
 Silence counts only while the database was up (``database_since``): with Postgres down nobody could beat, and Dagster could
 hold nothing, so the clocks of every row start again when it does.
 
-**A run whose stream holds its end isn't lost** (``ended_unseen``): it finished, and only its worker wasn't there to record
+**A run whose stream holds its end isn't lost** (``ended_unseen``): it finished, or stopped on the usage limit, whatever its
+process still did, and only its worker wasn't there to record
 it (the database was down just then, Dagster was stopped). The sweep ends it from its stream, as its worker would have, with
 its report, outcome and cost (``setup_runs.end_unwatched``). The queue functions leave it to the sweep: that end reads GitHub.
 
@@ -222,10 +223,13 @@ def unfinished_cancel(run: Run, now=None) -> bool:
 
 def ended_unseen(run: Run) -> bool:
     """A run its worker no longer beats (``lost``'s rule) whose stream holds its end: it finished, unseen."""
-    from .run_activity import ended
+    from .run_activity import ended, limit_stop
     from .setup_runs import run_dir
 
-    return run.status == "running" and bool(lost(run)) and ended(run_dir(run) / "stream.jsonl")
+    if run.status != "running" or not lost(run):
+        return False
+    stream = run_dir(run) / "stream.jsonl"
+    return ended(stream) or limit_stop(stream) is not None
 
 
 def kill(run: Run) -> bool:

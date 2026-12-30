@@ -18,7 +18,7 @@ import pytest
 from django.db import connection
 from django.utils import timezone
 
-from core import instance_ops, jobs, landing, liveness, merge_screen, setup_runs, usage_limit, worker_proc
+from core import instance_ops, jobs, landing, liveness, merge_screen, run_watch, setup_runs, usage_limit, worker_proc
 from core.models import Event, InstanceOp, Landing, Resolution, Run
 from core.setup_runs import RunRefused, cancel_run, queue_assigner, queue_executor, queue_resume, run_setup
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
@@ -436,6 +436,117 @@ def test_a_cancel_while_the_process_starts_finds_it(project, instance, fake, mon
     run.refresh_from_db()
     assert seen["before"] == "running" and seen["pid"] is not None
     assert run.status == "cancelled" and worker_proc._is_gone(run.pid) and len(finishes(run)) == 1
+
+
+# --- the limit -----------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_process_that_outlives_the_limit_is_ended_and_resume_now_makes_one_run(project, instance, fake, monkeypatch):  # noqa: F811
+    """Backlog 602 (run 816): a command it had started in the background kept it alive, so the app showed it as running and
+    refused to resume it. Now it is free within three beats, its whole group gone."""
+    beats, real = [], run_watch.Watch.beat
+    monkeypatch.setattr(run_watch.Watch, "beat", lambda self: (beats.append(1), real(self))[1])
+    fake.mode("limit_alive")
+    run = queue_executor(instance, by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.outcome, run.limit_window, run.exit_code) == ("failed", "limit_stopped", "five_hour", None)
+    assert run.limit_resets_at.timestamp() == RESETS and run.error.startswith("stopped on the usage limit (five_hour)")
+    assert len(beats) <= 3
+    [process] = fake.started()
+    assert worker_proc._is_gone(process["pid"]) and worker_proc._is_gone(int(fake.child.read_text()))
+    fake.mode("ok")
+    on = queue_resume(run, by="s", resume_now=True)
+    assert "Commands you had running in the background ended with it: start again those you still need." in on.note
+    run_setup(on.pk)
+    on.refresh_from_db()
+    argv = fake.started()[-1]["argv"]
+    assert on.status == "done" and argv[argv.index("--resume") + 1] == run.session_id
+    assert len(fake.started()) == 2
+
+
+@pytest.mark.django_db
+def test_one_beat_alone_ends_nothing(project, instance, fake):  # noqa: F811
+    """The second leaves time for a process that is just ending by itself, and for a session that gets past it."""
+    folder = setup_runs.run_dir(run := queue_executor(instance, by="s"))
+    folder.mkdir(parents=True)
+    Run.objects.filter(pk=run.pk).update(status="running")
+    stream = folder / "stream.jsonl"
+    watch = run_watch.Watch(run, run_watch.run_activity.Tail(stream), folder)
+
+    def says(*events) -> bool:
+        with open(stream, "a") as f:
+            f.writelines(json.dumps(e) + "\n" for e in events)
+        return watch.beat()
+
+    rejected, allowed = ({"type": "rate_limit_event", "rate_limit_info": {"status": s}} for s in ("rejected", "allowed"))
+    refusal = {"type": "result", "is_error": True, "api_error_status": 429}
+    assert says(rejected, refusal) and not watch.limited
+    assert says(allowed) and not watch.limited  # it went on: counted from nothing again
+    assert says(rejected, refusal) and not says() and watch.limited
+
+
+@pytest.mark.django_db
+def test_a_limit_stop_nobody_was_there_to_see_ends_the_same_way(project, instance, fake, outlives, monkeypatch):  # noqa: F811
+    """Its worker died with the database down (JSW-174); its process lives on, and has said something since."""
+    fake.mode("limit")
+    run = queue_executor(instance, by="s")
+    with monkeypatch.context() as patch:
+        patch.setattr(setup_runs, "_end", lambda *a, **kw: {})
+        run_setup(run.pk)
+    with open(setup_runs.run_dir(run) / "stream.jsonl", "a") as f:
+        f.write(json.dumps({"type": "user", "message": {"content": "<task-notification>done</task-notification>"}}) + "\n")
+    process = outlives(liveness.run_marker(run))
+    Run.objects.filter(pk=run.pk).update(pid=process.pid, heartbeat_at=timezone.now() - timedelta(minutes=1))
+    assert liveness.sweep(project)["ended"] == [run.pk]
+    run.refresh_from_db()
+    assert (run.status, run.outcome) == ("failed", "limit_stopped") and process.wait(timeout=10) is not None
+    assert len(finishes(run)) == 1
+
+
+@pytest.mark.django_db
+def test_a_cancel_just_as_the_limit_is_seen_wins_once(project, instance, fake, monkeypatch):  # noqa: F811
+    real = run_watch.Watch.beat
+
+    def beat(self):
+        goes_on = real(self)
+        if not goes_on:
+            cancel_run(self.run, by="ada")
+        return goes_on
+
+    monkeypatch.setattr(run_watch.Watch, "beat", beat)
+    fake.mode("limit_alive")
+    run = queue_executor(instance, by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.outcome, run.error) == ("cancelled", "", "cancelled by ada")
+    assert [p["status"] for p in finishes(run)] == ["cancelled"]
+    assert not Event.objects.filter(type="run.limit_stopped").exists()
+    shown = setup_runs.payload(run)["go_on"]
+    assert shown == {"from": run.pk, "how": "continue", "refused": ""}
+
+
+@pytest.mark.django_db
+def test_a_process_that_ends_by_itself_as_the_app_ends_it_has_one_end(project, instance, fake, monkeypatch):  # noqa: F811
+    real = run_watch.Watch.beat
+
+    def beat(self):
+        goes_on = real(self)
+        if not goes_on:  # gone by itself before the app gets to it
+            pid = Run.objects.get(pk=self.run.pk).pid
+            os.killpg(pid, 9)
+            while not worker_proc._is_gone(pid):
+                time.sleep(0.01)
+        return goes_on
+
+    monkeypatch.setattr(run_watch.Watch, "beat", beat)
+    fake.mode("limit_alive")
+    run = queue_executor(instance, by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.outcome) == ("failed", "limit_stopped")
+    assert len(finishes(run)) == 1 and Event.objects.filter(type="run.limit_stopped").count() == 1
 
 
 # --- two starts of one run --------------------------------------------------------------------------------------------------

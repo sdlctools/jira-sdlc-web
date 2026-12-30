@@ -180,23 +180,48 @@ def test_an_executor_run_after_the_approval_needs_the_reviewer_again(project):
 
 
 @pytest.mark.django_db
-def test_a_limit_stop_is_resumed_and_a_failure_started_again(project):
+def test_a_stop_waits_to_go_on_and_only_a_failure_is_red(project):
     JiraIssue.objects.create(project=project, key=KEY, summary="A change", status="In Progress")
     _run(project, "assigner", at=0)
     _approve(project, 2)
-    _run(project, "executor", at=10, status="failed", outcome="limit_stopped", error="usage limit")
-    stages = _stages()
-    assert (stages["executor"]["state"], stages["executor"]["tone"], stages["executor"]["action"]) == ("now", "failed", "resume")
+    ran = {"session_id": "s1", "pid": 4_194_304}  # its process ran, and is gone
+    _run(project, "executor", at=10, status="failed", outcome="limit_stopped", error="usage limit", limit_window="five_hour",
+         limit_resets_at=_at(90), **ran)
+    stage = _stages()["executor"]
+    assert (stage["state"], stage["tone"], stage["action"], stage["note"]) == ("now", "", "resume", "")
+    assert stage["stopped"] == {"why": "limit", "by": "", "resets_at": _at(90)}  # JSW-177, backlog 1119
 
-    _run(project, "executor", at=15, status="failed", outcome="context_limit", error="reached its context limit")
+    _run(project, "executor", at=12, status="cancelled", error="cancelled by ada", **ran)
+    stage = _stages()["executor"]
+    assert (stage["state"], stage["tone"], stage["action"], stage["note"]) == ("now", "", "continue", "")
+    assert stage["stopped"] == {"why": "cancelled", "by": "ada", "resets_at": None}
+
+    _run(project, "executor", at=15, status="failed", outcome="context_limit", error="reached its context limit", **ran)
     stages = _stages()  # no failure: the next round is the user's to start
     assert (stages["executor"]["state"], stages["executor"]["tone"], stages["executor"]["action"]) == ("now", "", "start")
     assert stages["executor"]["note"] == "reached its context limit"
 
-    _run(project, "executor", at=20, status="failed", error="claude exited 1")
+    _run(project, "executor", at=20, status="failed", error="claude exited 1", **ran)
     stages = _stages()
     assert stages["executor"]["action"] == "start" and stages["executor"]["note"] == "claude exited 1"
-    assert stages["executor"]["count"] == 3
+    assert (stages["executor"]["tone"], stages["executor"]["stopped"], stages["executor"]["count"]) == ("failed", None, 4)
+
+
+@pytest.mark.django_db
+def test_a_continuation_that_never_started_leaves_its_stage_where_it_stood(project):
+    """JSW-177: cancelled in the queue, or its start failed. The run before it is what the stage shows."""
+    JiraIssue.objects.create(project=project, key=KEY, summary="A change", status="In Progress")
+    _run(project, "assigner", at=0)
+    _approve(project, 2)
+    built = _run(project, "executor", at=10, session_id="s1", pid=4_194_304)
+    for at, status in ((12, "cancelled"), (13, "failed")):
+        _run(project, "executor", at=at, status=status, error="cancelled by ada", revises=built)
+    stages = _stages()
+    assert (stages["executor"]["state"], stages["executor"]["run"]["id"], stages["executor"]["count"]) == ("done", built.pk, 1)
+    # The first of all has none before it: it is shown, and started again, never continued.
+    only = _run(project, "reviewer", at=20, status="cancelled", error="cancelled by ada")
+    stage = _stages()["reviewer"]
+    assert (stage["run"]["id"], stage["action"], stage["stopped"]["by"], stage["tone"]) == (only.pk, "start", "ada", "")
 
 
 @pytest.mark.django_db
