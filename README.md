@@ -70,6 +70,21 @@ yarn tsc -p ../backend/xstate              # from frontend/: the XState script a
 The venv is `venv/` at the root (Python 3.14, made with `uv venv`); its pins are
 `backend/requirements.txt` and `pipeline/requirements.txt`.
 
+**The backend's tests write in the temporary folder and nowhere else.** Each has a scratch `JSW_DATA_ROOT` of its own
+(`core/tests/conftest.py`), and a guard (`core/tests/write_guard.py`) refuses a write by the test process outside the
+temporary folder (`TMPDIR`, else `/tmp`) and fails the test that made it, from a thread too and also when the code under
+test catches the refusal. Through go only `/dev/null` and Python's `__pycache__`; what pytest writes for itself after the
+last test isn't watched. **It doesn't see** the programs a test starts (they only get the scratch folder through their
+environment), the files C code opens by itself (SQLite's), named pipes, device files and Unix sockets, nor a relative
+path given to `os.open` with `dir_fd`: a test that uses one keeps it in its `tmp_path` itself. The pipeline's tests run
+without the guard: they write nothing outside (checked with `PYTHONPATH=backend/server venv/bin/pytest -p
+core.tests.write_guard pipeline/tests`).
+
+What makes them fast is in the tests' settings alone: a fast password hasher (`core/tests/test_test_settings.py` fails
+when the app's own settings name one) and a database that doesn't wait for the disk.
+
+The page's tests always see UTC (`test.env` in `frontend/vite.config.ts`), whatever the PC's or the shell's time zone.
+
 Local runs use SQLite (`server/settings_pytest.py`). To run the backend suite on Postgres as CI does,
 point `server.settings_pytest_pg` at a server whose user may create databases:
 
