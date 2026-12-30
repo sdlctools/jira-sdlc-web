@@ -147,12 +147,14 @@ def _brief(text, session: AgentSession, how: str) -> str:
 
 def late_text(report: str | None) -> str:
     """A late handover run's final message as its brief would be: NUL characters dropped (no shell argument, and so no
-    start line, can carry one, and no reader sees one: never a reason to lose a brief the run was paid for), its mark's
-    line taken off (``END OF HANDOVER BRIEF``, JSW-128: contract run-marks), trimmed."""
+    start line, can carry one, and no reader sees one: never a reason to lose a brief the run was paid for), the mark
+    that ends it taken off (``END OF HANDOVER BRIEF``, JSW-128: contract run-marks), trimmed. Only a last line is that
+    mark: one with text after it is the lead's own words, kept as every other character is (backlog 1088)."""
     from .setup_runs import RUN_MARKS, bare
 
-    lines = (report or "").replace("\x00", "").splitlines()
-    return "\n".join(ln for ln in lines if bare(ln) != RUN_MARKS["handover"]).strip()
+    text = (report or "").replace("\x00", "").strip()
+    before, _, last = text.rpartition("\n")  # never splitlines(): a form feed or U+2028 ends no line here
+    return before.strip() if bare(last) == RUN_MARKS["handover"] else text
 
 
 def too_long(text: str, session: AgentSession | None, how: str) -> str:
