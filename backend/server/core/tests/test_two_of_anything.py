@@ -573,6 +573,43 @@ def _request(project, *titles):  # noqa: F811
 
 
 @pytest.mark.django_db(transaction=True)
+def test_a_plan_goes_on_while_its_end_is_failing_its_request(project, fake, monkeypatch):  # noqa: F811
+    """The cancelled run's own end has decided that the request failed, and nobody can read it yet: the run that goes on
+    waits for that, and brings the request back; it never goes on beside a request that has let go of its items."""
+    req, items = _request(project, "A", "B")
+    fake.mode("ok")
+    req = backlog.plan(req, by="s")
+    run_setup(req.run_id)
+    Run.objects.filter(pk=req.run_id).update(status="cancelled", error="cancelled by ada", issue_keys=[])
+    backlog.BacklogRequest.objects.filter(pk=req.pk).update(status="planning", error="")
+    BacklogItem.objects.filter(pk__in=[i.pk for i in items]).update(status="in_request", request=req)
+    decided, emit = threading.Event(), backlog.emit
+
+    def slowly(kind, *args, **more):
+        emit(kind, *args, **more)
+        if kind == "backlog_request.failed":
+            decided.set()
+            time.sleep(0.6)
+
+    monkeypatch.setattr(backlog, "emit", slowly)
+
+    def its_end():
+        try:
+            backlog.run_ended(Run.objects.get(pk=req.run_id))
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=its_end)
+    thread.start()
+    assert decided.wait(20)
+    on = queue_resume(Run.objects.get(pk=req.run_id), by="s")
+    thread.join(30)
+    req.refresh_from_db()
+    assert req.status == "planning" and backlog.go_on.plan(req.run)[-1] == on
+    assert {(i.status, i.request_id) for i in BacklogItem.objects.filter(pk__in=[i.pk for i in items])} == {("in_request", req.pk)}
+
+
+@pytest.mark.django_db(transaction=True)
 def test_a_request_goes_on_while_another_takes_its_item(project, fake, monkeypatch):  # noqa: F811
     """One of the two gets it, never both, and the other is told who has it."""
     for _ in range(4):  # whichever comes first

@@ -802,9 +802,10 @@ def kept_from(run: Run) -> str:
 
 def goes_on(run: Run, queue, *, by: str) -> Run:
     """The run that ``queue`` queues to go on with ``run``, a planning run; the backlog request it plans, when that had failed
-    with it, is planning again, its items taken back in the same transaction (JSW-177): all of it, or nothing."""
+    with it, is planning again, its items taken back in the same transaction (JSW-177): all of it, or nothing. The request is
+    read under its lock whatever it was a moment ago: ``run``'s own end may be failing it just now (``_move``)."""
     req = request_of(run)
-    if req is None or req.status != "failed":
+    if req is None:
         return queue()
     with transaction.atomic():
         req = _lock_request(req)
