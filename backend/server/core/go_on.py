@@ -26,7 +26,8 @@ over, as if it had not been asked for: cancelled or failed while it was queued, 
 | ``start`` | no run of the line has a conversation |
 
 **Refused** (``GoOn.refused``), in words that name only a way there is. Not here: that little room is left in the conversation
-(``context_limit.refusal``: the asker may go on), and what holds the worktree at the moment (``queue_run``).
+(``context_limit.refusal``: the asker may go on), and what holds the worktree or the code at the moment, which is asked of a new
+run and of one that goes on alike (``queue_run``; docs/architecture.md, *What lets a run in*).
 
 **When.** Asked as the run is shown, as it is queued (under the project's lock) and as it starts (``at_start``): a resume can
 wait for hours. Before a conversation goes on, a process of the run that the app had taken for lost is ended

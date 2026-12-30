@@ -224,6 +224,21 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   reach is left alone and said on the page and to the session: a command that was detached lives on (an instance that a
   run started is one), and so does any background command when Claude Code has no time to end it. A planning run that goes on
   brings its failed backlog request back with its items, unless another request has one by then.
+- **What lets a run in** is the same for a new one and for one that goes on (`setup_runs.queue_run`), decided under the
+  project's lock and then the worktree's, whose row is read again there (a wipe, a landing and the merge screen are asked for
+  under that one, so whichever comes second sees the other):
+
+  | what is asked | of which kinds |
+  | -- | -- |
+  | the worktree is there and still what it was (not wiped, not converted, `go_on.no_place`) | every kind that works in one |
+  | nothing holds it: a run, a wipe, the merge screen (a landing: one that goes on only) | every kind that works in one |
+  | no op of the playground under way; no linked subagent at work, unless the person goes on anyway | Convert; Convert and a chat's turn |
+  | the issue isn't paused by a merge conflict, but for that conflict's own review | reviewer; as it starts, again |
+  | under "QA required", QA cleared the code as it is now | reviewer, but for a conflict's review; as it starts, again |
+  | the code is still what that QA run had looked at: its verdict counts for the code at its end | a QA run that goes on; as it starts, again |
+  | no other run of the main checkout | assigner, the Stack tab's steps |
+
+  An approval is information, never a gate. Whether the base moved is the machine's to ask, at the merge.
 - **A start that failed is asked for again** (JSW-177, `pipeline/setup.py` `next_start`): when Dagster's own record says that a
   skill run's start ended before it took the run, the sensor asks under the next key (`setup-run-7-2`, `-3`); after the third
   the run fails at once with Dagster's words. A run is taken once, under its lock, so a late start does nothing.
