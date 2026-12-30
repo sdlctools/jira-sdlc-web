@@ -17,7 +17,7 @@ refuse another existing checkout's N too, and a verb without `--instance` is ref
 
 | File | What it holds |
 | -- | -- |
-| `../stack` | the verbs, each a list of named steps (`status`, `start`, `stop [--infra]`, `teardown`, `bootstrap`, `restart [--force]`, `logs`), the first step of `bootstrap` and `start` "Check the host"; `update`'s hooks; `restart dagster` (and `restart all`) is refused (exit 3 busy, 4 unknown) while `pipeline/busy.py` reads work a restart would kill, `--force` restarting anyway |
+| `../stack` | the verbs, each a list of named steps (`status`, `start`, `stop [--infra]`, `teardown`, `bootstrap`, `restart [--force]`, `logs`, `new-secret-key`), the first step of `bootstrap` and `start` "Check the host"; `update`'s hooks; `restart dagster` (and `restart all`) is refused (exit 3 busy, 4 unknown) while `pipeline/busy.py` reads work a restart would kill, `--force` restarting anyway |
 | `resources.conf` | the host resources: the name prefix, the main checkout's ports, `SHARED_PORTS`, the instance ranges (one per kind: issues, playgrounds, jobs, the trial), the subnet, the port block. Plain `KEY=value` lines, read by `./stack`, the stack plugin's `stack-resources.sh`, and the app's Resources page. In the jira-sdlc workspace the root has none of its own (stack contract 4): its callers read this one |
 | `stack.conf` | the survey's machine-read values: `MEMBERS=none` (read by `clone`, `discard`, `update` and the trial), the base and production branch (the release workflows, the workspace's Release all, jira-sdlc), the release's bump and members |
 | `STACK.md` | the survey's document for this repository on its own, for people: its decisions and why |
@@ -132,6 +132,20 @@ time (the backup's name says before which migration), and `./stack start`.
 
 `JSW_AUTOSTART_UNIT` names the unit otherwise, for a trial that must not touch the real one.
 
+## The app's secret key
+
+`DJANGO_SECRET_KEY`, in the main checkout's `backend/.env.local` or an instance's env file: what the app signs its
+sign-ins with. An env file `./stack` makes has a random one (backlog 1105). An app whose key is public (the example's, or
+none: the settings then fall back to one that is in the repository too) is told so in one line, at every `start` and in
+`status`, until it is changed:
+
+```bash
+./stack new-secret-key                    # the main checkout; an instance: --instance auto
+```
+
+It writes a random key on that one line (the file stays `0600`) and restarts the api, if it runs. Everybody signs in once
+more; agents' tokens go on (the app keeps a sha256 of each, no signature). No key is ever printed or logged.
+
 ## Trial notes
 
 The trial copies main's `jsw` database (about 20 MB), so main's Postgres must be running (`SHARED_PORTS`). While an
@@ -178,7 +192,7 @@ long-running service and a dependency. The port block was already reserved and c
 ## The env file's addresses
 
 An instance's env file (`$H/env`, mode 0600) is written at its first bootstrap. Its secrets
-(Postgres password, `DJANGO_SECRET_KEY`) are kept until `teardown`. Its address keys
+(Postgres password, `DJANGO_SECRET_KEY`) are kept until `teardown` (`new-secret-key` changes the second). Its address keys
 (`JSW_ALLOWED_HOSTS`, `JSW_CSRF_TRUSTED_ORIGINS`, `JSW_BIND_HOST`, `JSW_API_ORIGIN`,
 `JSW_API_URL`, `DAGSTER_GRAPHQL_URL`) are derived from N and rewritten at every bootstrap. The
 rest of the file is kept as it is. An instance made before JSW-30, at `10.231.N.1`, therefore

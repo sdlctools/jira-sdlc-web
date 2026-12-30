@@ -48,6 +48,11 @@
 #                                      (Postgres down) exits 4. Nothing is stopped then; --force goes
 #                                      ahead anyway
 #   ./stack logs <api|api-lan|dagster|frontend|postgres|autostart> [--instance N]
+#   ./stack new-secret-key [--instance N|auto]   a random DJANGO_SECRET_KEY in the env file (that one line, nothing
+#                                      else), then the api restarted when it runs: everybody signs in once more,
+#                                      agents' tokens go on. An env file ./stack makes has a random one already; start
+#                                      and status say it, in one line, while an app's is public (key_is_public).
+#                                      The key itself is never printed
 #   ./stack autostart <on|off|status>  the main checkout starts with the PC (off by default; stack.d/station.sh): a
 #                                      systemd user unit that runs ./stack update, then ./stack start, whatever the
 #                                      update said unless the database no longer fits the code. In the workspace,
@@ -124,7 +129,7 @@ PYTHON_VERSION=3.14
 HEALTH_PATH=/status/health/
 
 usage() {
-  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres|autostart>|autostart <on|off|status>> [--instance N|auto [--kind issue|job]]"
+  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres|autostart>|new-secret-key|autostart <on|off|status>> [--instance N|auto [--kind issue|job]]"
 }
 
 svc_port() { case $1 in api | api-lan) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
@@ -264,10 +269,63 @@ load_env() {
 
 # --- the steps --------------------------------------------------------------------------------------
 
+# The app's secret key, DJANGO_SECRET_KEY in the env file (backlog 1105): what the app signs its sign-ins with. **Public**
+# is what the repository shows: the example's value, the settings' own (django-insecure-…, Django's word for one nobody
+# may keep), which is what an app with no key falls back to; so a missing or an empty one is public too. A key is never
+# printed, logged or an argument: awk reads it from the file, and the only thing said of one is whether it is public.
+# KEY_AWK reads its line as the settings do (python-dotenv; an instance's file: the shell): the last one counts.
+KEY_AWK='
+  function holds(line) { return line ~ /^[ \t]*(export[ \t]+)?DJANGO_SECRET_KEY[ \t]*=/ }
+  function value(line,   quote, end) {
+    sub(/^[^=]*=[ \t]*/, "", line); sub(/\r$/, "", line)
+    quote = substr(line, 1, 1)
+    if (quote == "\"" || quote == "\047") {
+      line = substr(line, 2); end = index(line, quote)
+      return end ? substr(line, 1, end - 1) : line
+    }
+    sub(/[ \t]+#.*$/, "", line); sub(/[ \t]+$/, "", line)
+    return line
+  }'
+
+# key_is_public: 0 yes, 1 no (or there is no env file yet: the one start makes has a random key).
+key_is_public() {
+  [ -f "$ENV_FILE" ] || return 1
+  LC_ALL=C awk "$KEY_AWK"'
+    !holds($0) { next }
+    example { public[value($0)] = 1; next }
+    { key = value($0) }
+    END { exit !(key == "" || key in public || key ~ /^django-insecure-/) }
+  ' example=1 "$BACKEND/.env.local.example" example= "$ENV_FILE"
+}
+
+# The one line about a public key, at every start and in status until it is changed; nothing about a key of its own.
+# (No "up", "down" or "running" in it: the app reads the lines of status that say one as a service's, core/instances.py.)
+key_line() {
+  key_is_public || return 0
+  echo "  $(warn "secret key: this app's is public") (the example's, or none): ./stack new-secret-key$([ "$MODE" = main ] || echo " --instance $N") writes a random one and restarts the api; everybody signs in once more"
+}
+
+# write_key FROM TO: TO is FROM with a random key on its key's line (the last one; added at the end when it has none) and
+# every other line as it is. 0600, and whole or not at all. Runs in step's subshell, whose end removes the unfinished one.
+write_key() {
+  local from=$1 to
+  to=$(readlink -f "$2")   # a linked env file stays a link
+  tmp=$(mktemp "$(dirname "$to")/.env.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  { head -c 48 /dev/urandom | base64 | tr '+/' '-_'; } | LC_ALL=C awk "$KEY_AWK"'
+    pass == 0 { new = new $0; next }
+    pass == 1 { if (holds($0)) last = FNR; next }
+    FNR == last { print substr($0, 1, index($0, "=")) new (/\r$/ ? "\r" : ""); next }
+    { print }
+    END { if (length(new) != 64) exit 1; if (!last) print "DJANGO_SECRET_KEY=" new }
+  ' pass=0 - pass=1 "$from" pass=2 "$from" >"$tmp"
+  mv "$tmp" "$to"
+}
+
 write_main_env() {
   if [ ! -f "$ENV_FILE" ]; then
-    cp "$BACKEND/.env.local.example" "$ENV_FILE"
-    log "  created backend/.env.local from the example (review the secrets)"
+    write_key "$BACKEND/.env.local.example" "$ENV_FILE"
+    log "  created backend/.env.local from the example, with a random secret key (review the other values)"
   fi
   if ! grep -qE '^DAGSTER_POSTGRES_DB=' "$ENV_FILE"; then
     printf '\n# Dagster\nDAGSTER_POSTGRES_DB=jsw_dagster\n' >>"$ENV_FILE"
@@ -776,6 +834,7 @@ start() {
   [ "$MODE" = main ] || step "Create the UI-check staff user" ui_check_user
   step "Start the services" start_services
   step "Wait for the services" wait_services
+  key_line >&2
   if [ "$MODE" = main ]; then
     log "URLs: api http://$BIND:$API_PORT/api/docs/ · dagster http://$BIND:$DAGSTER_PORT · frontend http://$BIND:$FRONTEND_PORT"
   else
@@ -835,6 +894,23 @@ restart() {
   for s in $which; do stop_service "$s"; done
   for s in $which; do step "Start $s" start_svc "$s"; done
   for s in $which; do step "Wait for $s" wait_svc "$s"; done
+}
+
+# new_secret_key: its one line in the env file, then the api (and its LAN listener) started again on it. Dagster and the
+# frontend sign nothing.
+new_secret_key() {
+  [ "$MODE" = main ] || refuse_others new-secret-key
+  [ -f "$ENV_FILE" ] || refuse "there is no $ENV_FILE yet: ./stack start makes it, with a random secret key"
+  step "Write a random secret key" write_key "$ENV_FILE" "$ENV_FILE"
+  log "  written: $ENV_FILE (that line alone)"
+  if alive api || alive api-lan; then
+    restart api
+    log "everybody signs in once more; agents' tokens go on"
+  elif port_up "$BIND" "$API_PORT"; then
+    log "$(warn "the api runs outside ./stack"): it takes the new key when you restart it"
+  else
+    log "the api isn't running: it starts with the new key"
+  fi
 }
 
 logs() {
@@ -897,6 +973,7 @@ status() {
   infra_lines
   echo "$(b Services)"
   for s in $(services); do svc_line "$s" || rc=1; done
+  key_line
   if [ "$MODE" = main ]; then
     echo "$(b "LAN bind") (JSW_LAN_BIND, JSW-45)"
     if [ -n "$LAN" ]; then
@@ -1000,7 +1077,7 @@ main() {
     esac
   done
   case $verb in
-    status | start | stop | teardown | bootstrap | restart | logs | autostart) ;;
+    status | start | stop | teardown | bootstrap | restart | logs | new-secret-key | autostart) ;;
     clone | discard | update)
       INSTANCE=$instance   # stack.d/main.sh refuses these with --instance
       check_ranges         # a bad resources.conf is refused before anything is touched (stack contract 4)
@@ -1027,6 +1104,7 @@ main() {
             || refuse "this is the main checkout: an instance runs from another checkout"
           instance=$(auto_instance "$kind" "$ROOT") || exit $? ;;
         status) echo "instance: none"; exit 1 ;;
+        new-secret-key) refuse "this checkout holds no instance: the one ./stack start --instance auto makes has a random secret key" ;;
         *) log "this checkout holds no instance: nothing to $verb"; exit 0 ;;
       esac
     fi
@@ -1053,6 +1131,7 @@ main() {
     bootstrap) bootstrap ;;
     restart) restart "${args[0]:-}" "$force" ;;
     logs) logs "${args[0]:-}" ;;
+    new-secret-key) new_secret_key ;;
     autostart) autostart "${args[0]:-}" ;;
   esac
 }
