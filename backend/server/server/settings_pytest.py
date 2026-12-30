@@ -18,7 +18,9 @@ The file is per process (concurrent suites in two worktrees don't share it); Dja
 deletes it at the end of the run.
 """
 
+import atexit
 import os
+import shutil
 import tempfile
 
 from .settings import *
@@ -30,8 +32,22 @@ DATABASES = {"default": {
     "ENGINE": "django.db.backends.sqlite3",
     "NAME": f"{_DB}.sqlite3",  # never opened: the tests use TEST's
     "TEST": {"NAME": f"{_DB}-test.sqlite3"},
-    "OPTIONS": {"timeout": 30, "transaction_mode": "IMMEDIATE", "init_command": "PRAGMA journal_mode=WAL;"},
+    # synchronous=OFF: a save doesn't wait for the disk; the file is thrown away at the end (JSW-175).
+    "OPTIONS": {"timeout": 30, "transaction_mode": "IMMEDIATE",
+                "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;"},
 }}
+
+# A fast hasher, for the tests alone (JSW-175): Django's own is slow on purpose, and the suite signs in hundreds of
+# times. The app's settings name none, so it keeps Django's (core/tests/test_test_settings.py says so).
+PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+# The app's own files: a scratch folder of this run's, never the checkout's data/ (JSW-175). Each test has one of its own
+# over it (core/tests/conftest.py); this is what a thread finds that outlives its test or the whole run, and what a
+# program it starts is told. Removed when this process ends, which waits for its threads; a run that is killed leaves it
+# in the temporary folder, beside its database.
+JSW_DATA_ROOT = Path(f"{_DB}-data")
+os.environ["JSW_DATA_ROOT"] = str(JSW_DATA_ROOT)
+atexit.register(shutil.rmtree, JSW_DATA_ROOT, ignore_errors=True)
 
 # The fake claude of the run tests takes its instructions from these (core/tests/test_setup_runs.py).
 JSW_RUN_ENV_PASS = "FAKE_CLAUDE,FAKE_ARGS,FAKE_OUT,FAKE_QUESTION,FAKE_RESULT,FAKE_SLEEP,FAKE_NOTICE"

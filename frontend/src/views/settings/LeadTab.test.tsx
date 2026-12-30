@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -166,6 +166,24 @@ describe("Settings → Lead", () => {
     await waitFor(() => expect(screen.getByTestId("lead-away-status")).toHaveTextContent(/^On until .* Set by s,/));
     expect(screen.getByTestId("lead-away-box-merge")).toBeChecked();
     expect(screen.getByTestId("lead-away-save")).toBeDisabled();
+  });
+
+  // The tests run in UTC (vite.config.ts), where a time shown or saved as UTC looks right: this one is elsewhere.
+  it("shows away mode's end in the reader's own time zone, and saves what they write there, summer and winter", async () => {
+    vi.stubEnv("TZ", "Asia/Jerusalem");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    signIn(true);
+    vi.mocked(api.getLeadView).mockResolvedValue(view({ lead: lead({ away: away({ on: true, until: "2030-07-15T18:30:00Z", set_by: "s", set_at: "2026-11-29T08:00:00Z" }) }) }));
+    vi.mocked(api.setAway).mockResolvedValue(view());
+    const user = userEvent.setup();
+    renderApp("/settings/lead");
+    const until = await screen.findByTestId("lead-away-until");
+    expect(until).toHaveValue("2030-07-15T21:30");
+    expect(screen.getByTestId("lead-away-status")).toHaveTextContent("On until Jul 15, 2030, 9:30 PM");
+    await user.clear(until);
+    await user.type(until, "2030-12-15T21:30");
+    await user.click(screen.getByRole("button", { name: "Save away mode" }));
+    expect(api.setAway).toHaveBeenCalledWith({ on: true, boxes: [], until: "2030-12-15T19:30:00.000Z" });
   });
 
   it("shows an away mode that ended by itself, and a refusal as the app said it", async () => {

@@ -49,6 +49,9 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
+    // Every test sees UTC, whatever the PC or the shell says: a time on the page is shown in the reader's own zone, so
+    // a test that reads one passed only where the zone was UTC (src/test/timeZone.test.ts).
+    env: { TZ: 'UTC' },
     /*
       Vitest's default is 5 s per test; a screen rendered through the whole
       shell under full parallelism can come close on a loaded machine. A real
