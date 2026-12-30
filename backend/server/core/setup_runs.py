@@ -1876,6 +1876,7 @@ def payload(run: Run | None, line: go_on.Line | None = None) -> dict | None:
         # JSW-177, how it goes on (``core.go_on``): {from, how: resume | continue | changes | start, refused}; null while it is
         # under way. The two after it are worked out from it: its conversation takes a message; it resumes after the limit.
         "go_on": way.payload() if way is not None else None,
+        "ended_long_ago": go_on.long_ago(way),  # what to know first when that was more than a day ago; else null
         "revisable": goes and not way.refused,
         "resumable": goes and way.how == go_on.RESUME and (not way.refused or bool(run.job_id or run.attempt_id)),
         # Why its question can no longer be answered ("" = it can): a backlog request stopped waiting (JSW-35).

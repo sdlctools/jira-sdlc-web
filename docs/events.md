@@ -82,7 +82,9 @@ queued resume's: it doesn't start before then), `started` and `context_levels` (
 `core/go_on.py`): how an ended run goes on, null while it is queued or running: `{from, how, refused}`, the run whose
 conversation it is (null: none has one), `resume` (it stopped on the usage limit), `continue` (it stopped short), `changes` (it
 finished) or `start` (no conversation), and why it can't now ("" when it can); `revisable` and `resumable` are worked out from
-it. `continues`: it carries on the run it revises, which had stopped short; `cancelled_by`: who stopped it. Unmeasured
+it. `ended_long_ago`: null, or, when the conversation that goes on ended more than a day ago, `{ended, days, issue_done,
+request_failed}` (its issue's key when that is Done, its backlog request's id when that had failed): the page asks once before
+it goes on, `jsw run resume` says it. `continues`: it carries on the run it revises, which had stopped short; `cancelled_by`: who stopped it. Unmeasured
 is null, never 0: `context` before any request, `cost_usd` without the model's prices.
 
 **A run's numbers for its row** (JSW-58), on the same JSON: `summary`, an ended run's `{turns, context, window, window_source, share, totals}` (`totals` each model's `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`,

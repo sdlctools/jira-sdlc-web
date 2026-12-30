@@ -1350,7 +1350,9 @@ def test_jsw_api_run_cancel_and_run_resume(tmp_path):
     cancelled = _jsw(api, "run-cancel", project, run, {})["/api/v1/projects/<slug>/runs/<id>/cancel/"]
     assert (cancelled["status"], cancelled["finished"], cancelled["error"]) == ("cancelled", None, f"cancelled by {session.label} for s")
     assert Event.objects.get(type="run.cancelled").payload["by"] == f"{session.label} for s"
-    Run.objects.filter(pk=run.pk).update(finished=timezone.now())
+    Run.objects.filter(pk=run.pk).update(finished=timezone.now() - timedelta(days=2, hours=1))
+    old = _jsw(api, "run-show", project, run, {})["/api/v1/runs/<id>/"]["ended_long_ago"]  # what `run resume` says of it
+    assert (old["days"], old["issue_done"], old["request_failed"]) == (2, "", None) and old["ended"].endswith("Z")
     route = "/api/v1/projects/<slug>/runs/<id>/resume/"
     answers = _jsw(api, "run-resume", project, run, {route: {"now": False, "note": "The port is 5432.", "anyway": True}})
     assert answers["/api/v1/issues/<KEY>/work/"]["runs"]["executor"][0]["go_on"] == {"from": run.pk, "how": "continue", "refused": ""}

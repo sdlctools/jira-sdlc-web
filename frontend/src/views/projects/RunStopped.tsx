@@ -15,6 +15,7 @@ import { useNow } from "../shared/useNow";
 import { mayStillRun } from "./goOn";
 import { RoomNote } from "./RunContextLimit";
 import { QUIET_TICK_MS } from "./runActivityState";
+import { useLongAgo } from "./useLongAgo";
 
 type Props = {
   run: SetupRun;
@@ -45,13 +46,14 @@ type Props = {
 export default function RunStopped({ run, why, acts, off, blocked = "", message, onMessage, onContinue, onResume, over, testId }: Props) {
   const { t } = useTranslation();
   const now = useNow(QUIET_TICK_MS);
+  const [press, longAgo] = useLongAgo(run, testId);
   const way = run.go_on;
   const held = off || blocked !== "";
   const noRoom = run.room?.state === "none";  // at its context limit, no round starts in its session: the note below says so
   const goes = way !== null && way.how !== "start" && way.refused === "" && !noRoom;
   const cant = way === null || noRoom ? "" : way.refused !== "" ? way.refused : way.how === "start" ? t("setup.runs.goOn.noSession") : "";
   const send = () => {
-    if (!held) onContinue(message.trim());
+    if (!held) press(() => onContinue(message.trim()));
   };
   // As in a dialog's form: Ctrl / ⌘ + Enter sends from the field, where a plain Enter is a new line.
   const onKeyDown = (event: KeyboardEvent) => {
@@ -63,6 +65,7 @@ export default function RunStopped({ run, why, acts, off, blocked = "", message,
     : <StartOverButton label={over.label} off={off} blocked={blocked} onClick={over.onClick} testId={`${testId}-start-over`} />;
   return (
     <InlineAlert severity="warning" testId={testId}>
+      {longAgo}
       {why ?? <StoppedWhy run={run} testId={`${testId}-why`} />}
       {way !== null && way.from === run.id && run.status !== "done" && mayStillRun(run, now) && (
         <Box sx={{ mt: 0.5 }} data-testid={`${testId}-background`}>{t("setup.runs.goOn.background")}</Box>
@@ -71,12 +74,12 @@ export default function RunStopped({ run, why, acts, off, blocked = "", message,
       {acts && goes && way.how === "resume" && (
         <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", mt: 1.5 }}>
           <Box component="span" title={blocked || t("setup.runs.limit.resumeHelp")}>
-            <Button size="small" variant="contained" startIcon={<PlayArrowRoundedIcon />} onClick={() => onResume(false)} disabled={held} data-testid={`${testId}-resume`}>
+            <Button size="small" variant="contained" startIcon={<PlayArrowRoundedIcon />} onClick={() => press(() => onResume(false))} disabled={held} data-testid={`${testId}-resume`}>
               {t("setup.runs.limit.resume")}
             </Button>
           </Box>
           <Box component="span" title={blocked || t("setup.runs.limit.resumeNowHelp")}>
-            <Button size="small" color="inherit" startIcon={<FastForwardRoundedIcon />} onClick={() => onResume(true)} disabled={held} data-testid={`${testId}-resume-now`}>
+            <Button size="small" color="inherit" startIcon={<FastForwardRoundedIcon />} onClick={() => press(() => onResume(true))} disabled={held} data-testid={`${testId}-resume-now`}>
               {t("setup.runs.limit.resumeNow")}
             </Button>
           </Box>

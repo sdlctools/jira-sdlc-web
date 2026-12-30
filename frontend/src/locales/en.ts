@@ -2719,6 +2719,13 @@ const en = {
         limitRaised: "Its context limit was raised since, so it can go on.",
         passedOver: "It ended before it began, so it changed nothing: run {{id}} is what goes on.",
         background: "A command it had running in the background may still run, above all one it had detached, such as a server.",
+        longAgo: {
+          title: "Go on with it after all this time?",
+          ended: "It ended {{when}}, {{ago}}.",
+          issueDone: "Its issue {{key}} is Done.",
+          requestFailed: "Its backlog request {{id}} had failed: it comes back with its items.",
+          button: "Go on",
+        },
         continues: "Carries on run {{id}}",
         said: "Said with it: {{note}}",
       },

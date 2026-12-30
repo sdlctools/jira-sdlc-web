@@ -161,6 +161,39 @@ describe("a run that stopped, and its one way on (JSW-177)", () => {
     expect(screen.queryAllByTestId("run-limit-background")).toHaveLength(times);
   });
 
+  const LONG_AGO = { ended: ago(24 * 40), days: 40, issue_done: "", request_failed: null };
+
+  it("one that ended long ago is asked about once: when it ended, and that its issue is Done", async () => {
+    queues(10);
+    panel(cancelled({ finished: LONG_AGO.ended, ended_long_ago: { ...LONG_AGO, issue_done: "APP-7" } }));
+    const user = userEvent.setup();
+    const box = await screen.findByTestId("run-stopped");
+    await user.type(within(box).getByRole("textbox"), "Go on");
+    await user.click(within(box).getByRole("button", { name: "Continue" }));
+    const dialog = await screen.findByRole("dialog", { name: "Go on with it after all this time?" });
+    expect(dialog).toHaveTextContent(/It ended .+, 40 days ago\. Its issue APP-7 is Done\./);
+    await expectNoAxeViolations(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(setup.continueRun).not.toHaveBeenCalled();
+    expect(within(box).getByRole("textbox")).toHaveValue("Go on");  // nothing is lost by thinking it over
+    await user.click(within(box).getByRole("button", { name: "Continue" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Go on" }));
+    expect(setup.continueRun).toHaveBeenCalledExactlyOnceWith("app", 9, "Go on");
+  });
+
+  it("says that its request had failed, and asks before a Resume too", async () => {
+    vi.mocked(setup.resumeRun).mockResolvedValue(run({ id: 10, status: "queued", started: null, finished: null, revises: 9 }));
+    panel(run({ status: "failed", outcome: "limit_stopped", resumable: true, finished: LONG_AGO.ended, limit: { window: "seven_day", resets_at: null },
+      ended_long_ago: { ...LONG_AGO, request_failed: 12 } }));
+    await userEvent.click(within(await screen.findByTestId("run-limit")).getByRole("button", { name: "Resume now" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("40 days ago. Its backlog request 12 had failed: it comes back with its items.");
+    expect(setup.resumeRun).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Go on" }));
+    expect(setup.resumeRun).toHaveBeenCalledExactlyOnceWith("app", 9, false);
+  });
+
   it("offers nothing where the run is history, and still says what happened", async () => {
     panel(cancelled(), { readOnly: true });
     const box = await screen.findByTestId("run-stopped");

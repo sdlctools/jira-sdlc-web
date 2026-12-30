@@ -39,11 +39,14 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
+
+from django.utils import timezone
 
 from . import context_limit, liveness
 from .conversation_sync import claude_projects_dir, encode
-from .models import Run
+from .models import JiraIssue, Run
 
 RESUME, CONTINUE, CHANGES, START = "resume", "continue", "changes", "start"
 CHAT, HANDOVER, CONVERT, PLAN = "playground", "handover", "convert", "assigner"
@@ -286,6 +289,32 @@ def answer(run: Run, line: Line | None = None) -> GoOn | None:
         return GoOn(found.run, found.how, f"run {run.pk} is a playground's chat turn: send the next message in its chat "
                                           f"(jsw playground say {run.instance_id})")
     return found
+
+
+LONG_AGO = timedelta(days=1)
+
+
+def long_ago(way: GoOn | None) -> dict | None:
+    """What a person should know before a conversation goes on that ended more than a day ago: ``{ended, days, issue_done,
+    request_failed}``, its issue's key when that is Done and its backlog request's id when that had failed. None when it ended
+    since, or doesn't go on. Nothing is refused for it: the page asks once, ``jsw`` says it, and what the app resumes by itself
+    asks nobody."""
+    if way is None or way.run is None or way.refused or way.run.finished is None:
+        return None
+    run, since = way.run, timezone.now() - way.run.finished
+    if since <= LONG_AGO:
+        return None
+    from .serializers import done_status
+
+    issue = JiraIssue.objects.filter(project=run.project_id, key=run.issue_key).first() if run.issue_key else None
+    request = None
+    if run.kind == PLAN:
+        from .backlog import request_of
+
+        request = request_of(run)
+    return {"ended": run.finished, "days": since.days,
+            "issue_done": issue.key if issue is not None and issue.status == done_status(run.project, {}) else "",
+            "request_failed": request.pk if request is not None and request.status == "failed" else None}
 
 
 # --- as it starts ----------------------------------------------------------------------------------------------------------------

@@ -218,7 +218,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   its answer (`go_on`: `{from, how, refused}`, which `revisable` and `resumable` are worked out from). Its docstring holds
   the rule: what a run's line is, that runs which never had a conversation are passed over, and each refusal. **Continue**
   is the one way on after a cancel, a failure or a lost run: the same session, told when and by whom it was stopped, which
-  subagents were cut off with it and what the person adds, which may be nothing (`core/run_again.py`); after a usage limit
+  subagents were cut off with it and what the person adds, which may be nothing (`core/run_again.py`). One that ended more than
+  a day ago is asked about once on the page (`ended_long_ago`), never refused for it; after a usage limit
   it is Resume, below; a run that finished takes changes. A cancelled run counts as busy until its process has ended.
   Only the run's own process group is ended, known by its number and its start (`core/worker_proc.py`). What that doesn't
   reach is left alone and said on the page and to the session: a command that was detached lives on (an instance that a

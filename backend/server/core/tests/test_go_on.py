@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 from django.utils import timezone
 
-from core import go_on, playground_chat, setup_runs
+from core import backlog, go_on, playground_chat, setup_runs
 from core.convert import queue_convert
-from core.models import Event, Instance, Job, Run, WindowWord
+from core.models import BacklogItem, BacklogRequest, Event, Instance, JiraIssue, Job, Run, WindowWord
 from core.run_again import BACKGROUND, REQUEST_DO, SAID
 from core.setup_runs import RunRefused, cancel_run, prompt, queue_assigner, queue_executor, queue_resume, queue_revision, queue_run, run_setup
 from core.tests import claude_files as cf
@@ -383,6 +383,45 @@ def test_a_resolver_that_was_stopped_and_goes_on_is_still_one(project, instance)
     on = queue_resume(run, by="s", note="Take theirs.")
     assert is_resolver(on)
     assert not is_resolver(queue_revision(ran(on), by="s", note="Now rename it."))  # it finished: what is asked now is new
+
+
+# --- one that ended long ago ------------------------------------------------------------------------------------------------------
+
+
+def long_ago(run: Run) -> dict | None:
+    return setup_runs.payload(Run.objects.get(pk=run.pk))["ended_long_ago"]
+
+
+@pytest.mark.django_db
+def test_what_ended_more_than_a_day_ago_is_said_before_it_goes_on_and_refused_for_nothing(project, instance):  # noqa: F811
+    run, now = ran(queue_executor(instance, by="s"), **CANCELLED), timezone.now()
+    assert long_ago(run) is None  # just now
+    Run.objects.filter(pk=run.pk).update(finished=now - timedelta(hours=23, minutes=50))
+    assert long_ago(run) is None
+    ended = now - timedelta(days=40, hours=1)
+    Run.objects.filter(pk=run.pk).update(finished=ended)
+    assert long_ago(run) == {"ended": ended, "days": 40, "issue_done": "", "request_failed": None}
+    issue = JiraIssue.objects.create(project=project, key="APP-7", summary="A", status="In Progress")
+    assert long_ago(run)["issue_done"] == ""
+    JiraIssue.objects.filter(pk=issue.pk).update(status="Done")
+    assert long_ago(run)["issue_done"] == "APP-7"
+    never = queue_resume(run, by="s")  # and it goes on: nothing is refused for its age
+    assert long_ago(run) is None and never.revises_id == run.pk  # nor said while it does
+    cancel_run(never, by="s")
+    assert long_ago(never)["ended"] == ended  # one that never started: what goes on is the run from 40 days ago
+
+
+@pytest.mark.django_db
+def test_a_plan_from_long_ago_says_that_its_request_had_failed(project, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(setup_runs, "read_made", lambda run: ([], ""))
+    item = backlog.triage(backlog.add(project, {"title": "A"}, by="s"), by="s")
+    req = backlog.plan(backlog.make_request(project, [item.pk], title="R", by="s"), by="s")
+    run = ran(req.run, finished=timezone.now() - timedelta(days=3), **CANCELLED)
+    BacklogRequest.objects.filter(pk=req.pk).update(status="failed", error="cancelled by ada")
+    BacklogItem.objects.filter(pk=item.pk).update(status="triaged", request=None)
+    assert (long_ago(run)["days"], long_ago(run)["request_failed"]) == (3, req.pk)
+    BacklogRequest.objects.filter(pk=req.pk).update(status="planning")
+    assert long_ago(run)["request_failed"] is None
 
 
 # --- who may --------------------------------------------------------------------------------------------------------------------

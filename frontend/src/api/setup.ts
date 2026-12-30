@@ -225,6 +225,9 @@ export type SetupRun = {
   cancelled_by?: string;
   /** How it goes on; null while it is queued or running. */
   go_on: GoOn | null;
+  /** What to know before it goes on, when its conversation ended more than a day ago: how many `days`, its issue's key when
+   * that is Done, its backlog request when that had failed. Null when it ended since, or doesn't go on. */
+  ended_long_ago?: { ended: string; days: number; issue_done: string; request_failed: number | null } | null;
   /** Its conversation takes a message now (worked out from `go_on`). */
   revisable: boolean;
   /** Why its question can no longer be answered (a backlog request stopped waiting for the reply, JSW-35); "" = it can. */
