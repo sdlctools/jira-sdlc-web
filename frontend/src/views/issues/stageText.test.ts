@@ -32,6 +32,12 @@ describe("the stage strip's words (JSW-57)", () => {
     expect(actionText(stage({}), t)).toBe("");
   });
 
+  it("draws a stopped run with nothing to press as waiting once its process has ended, never as at work (JSW-177)", () => {
+    const stopped = { why: "cancelled" as const, by: "ada", resets_at: null };
+    const at = (finished: string | null) => visualState(stage({ state: "now", stopped, run: { ...RUN, status: "cancelled", finished } }));
+    expect([at("2026-11-29T10:20:00Z"), at(null)]).toEqual(["warning", "running"]);
+  });
+
   it("says why a stage was skipped, or that the app has no record of it", () => {
     expect(reasonText(stage({ id: "qa", reason: "qa_none" }), t)).toBe("The executor said QA: none");
     expect(reasonText(stage({ id: "qa", reason: "qa_off" }), t)).toBe("QA is off");

@@ -31,6 +31,8 @@ export function visualState(stage: IssueStage): StageStepperState {
   if (stage.state === "done") return stage.tone === "warning" ? "warning" : "done";
   if (stage.state === "now") {
     if (stage.tone === "failed") return "failed";
+    // A run that stopped, with nothing to press: its worktree is gone. While its process still ends, it is under way.
+    if (stage.action === "" && stage.stopped != null && stage.run?.finished != null) return "warning";
     if (stage.action === "" || (stage.doing !== "" && stage.action !== "answer" && stage.action !== "station")) return "running";
     return "warning";
   }
