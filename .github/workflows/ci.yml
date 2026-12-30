@@ -43,7 +43,7 @@ jobs:
   backend:
     name: backend (pytest on Postgres 17)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25  # a slow runner takes half as long again (JSW-175: at 15 it cut a good change's run)
     services:
       postgres:
         image: postgres:17  # ops/docker-compose.yml's and stack.d/compose.instance.yml's
