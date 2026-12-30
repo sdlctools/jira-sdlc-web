@@ -115,6 +115,8 @@ ASKS = [
     "cut -d'ab' -f 1 {f}", "cut -d' '' ' -f 1 {f}", "cut -d' 'x -f 1 {f}", "cut -s-d' ' -f 1 {f}", "grep -d' ' one {f}", "sed -nd' ' 1p {f}", "cat -d' ' {f}",
     # a letter whose last byte could take the backslash after it with it, in a locale of another alphabet
     "sed -n '/—\\/w x/p' {f}", "sed -n '/ש\\/w x/p' {f}", "sed -n '/[ש]—\\]/p' {f}",
+    # how many, said twice: toybox reads the first as a file's name
+    "tail -5 -n +2 {f}", "tail -n +2 -5 {f}", "tail -n 3 -n 4 {f}", "tail -n 3 -c 4 {f}", "head -5 -n 2 {f}", "head -n 5 -c 3 {f}", "head -3 -4 {f}",
     # two files, a file after the |, options after the file, none at all
     "cat {f} {f}", "cat {f} /etc/passwd", "head -n 3 /etc/passwd {f}", "cat {f} | cat {f}", "cat {f} | cat /etc/passwd", "cat {f} | head -n 1 /etc/passwd",
     "cat {f} | grep x /etc/passwd", "cat {f} | sed -n 1p /etc/passwd", "cat {f} | wc -l /etc/passwd", "cat {f} | cut -c 1 /etc/passwd", "cat {f} | cat -",

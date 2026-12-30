@@ -57,6 +57,7 @@ asks, and so does an error while checking. Where the list leaves room, the narro
   gone. None of those alphabets takes a quote, a blank or a ``/`` that way, so no word and no pattern ends elsewhere there:
   the command may print other lines of the same file, and does nothing else (the tests read it in fourteen of them).
 - A line is at most 1,000 characters (``LINE_MAX``), four times the longest read found in a PC's past conversations.
+- ``head`` and ``tail`` are told how many once: some read a second one (``tail -5 -n +2``) as a file's name.
 - A quoted text has no control character but a tab, and a word doesn't start with ``=`` (zsh would look a program up).
 
 **What this can't close**, and what using it takes:
@@ -153,10 +154,15 @@ def operands(words: list[str]) -> list[str] | None:
         return None
     name, rest, given = words[0], words[1:], set()
     flags, valued, _ = PROGRAMS[name]
+    counted = False
     while rest and rest[0].startswith("-"):
         option, rest = rest[0][1:], rest[1:]
-        if name in ("head", "tail") and NUMBER.fullmatch(option):  # -N
-            continue
+        if name in ("head", "tail"):  # each of their options says how many: one of them
+            if counted:
+                return None
+            counted = True
+            if NUMBER.fullmatch(option):  # -N
+                continue
         if option and all(letter in flags for letter in option):
             given |= set(option)
             continue
