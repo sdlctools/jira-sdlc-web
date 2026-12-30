@@ -16,6 +16,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
 }));
 vi.mock("../../api/profiles", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api/profiles")>()), getProfiles: vi.fn(() => new Promise(() => undefined)) }));
 import * as setup from "../../api/setup";
+import RunStopped from "./RunStopped";
 import SkillRunPanel, { type SkillReviseTexts, type SkillRunTexts } from "./SkillRunPanel";
 
 const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
@@ -192,6 +193,55 @@ describe("a run that stopped, and its one way on (JSW-177)", () => {
     expect(setup.resumeRun).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Go on" }));
     expect(setup.resumeRun).toHaveBeenCalledExactlyOnceWith("app", 9, false);
+  });
+
+  it("asks before Resume now at the usage limit, while the reset is still to come", async () => {
+    vi.mocked(setup.resumeRun).mockResolvedValue(run({ id: 10, status: "queued", started: null, finished: null, revises: 9 }));
+    panel(run({ status: "failed", outcome: "limit_stopped", resumable: true, finished: LONG_AGO.ended, ended_long_ago: LONG_AGO,
+      limit: { window: "seven_day", resets_at: ago(-24) } }));
+    await userEvent.click(within(await screen.findByTestId("run-limit")).getByRole("button", { name: "Resume now" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(setup.resumeRun).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Go on" }));
+    expect(setup.resumeRun).toHaveBeenCalledExactlyOnceWith("app", 9, true);
+  });
+
+  it.each([["Resume after the reset", false], ["Resume now", true]])("asks before an earlier run's %s", async (button, now) => {
+    vi.mocked(setup.resumeRun).mockResolvedValue(run({ id: 11, status: "queued", started: null, finished: null, revises: 9 }));
+    panel(cancelled({ id: 10, started: null, session_id: "", revises: 9, limit_resume: true, go_on: { from: 9, how: "resume", refused: "" }, ended_long_ago: LONG_AGO }));
+    await userEvent.click(within(await screen.findByTestId("run-stopped")).getByRole("button", { name: button }));
+    const dialog = await screen.findByRole("dialog");
+    expect(setup.resumeRun).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Go on" }));
+    expect(setup.resumeRun).toHaveBeenCalledExactlyOnceWith("app", 10, now);
+  });
+
+  it("a question that was open when somebody else went on with the run doesn't open again when that one stops", async () => {
+    const old = cancelled({ finished: LONG_AGO.ended, ended_long_ago: LONG_AGO });
+    const taken = { ...old, revisable: false, ended_long_ago: null, go_on: { from: 9, how: "continue" as const, refused: "run 10 goes on here already: it is queued" } };
+    const onContinue = vi.fn();
+    const box = (shown: SetupRun) => (
+      <AppThemeWithLang><RunStopped run={shown} acts off={false} message="" onMessage={vi.fn()} onContinue={onContinue} onResume={vi.fn()} testId="box" /></AppThemeWithLang>
+    );
+    const { rerender } = render(box(old));
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("dialog");
+    rerender(box(taken));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    rerender(box(old));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));  // and a new press asks as before
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Go on" }));
+    expect(onContinue).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["en", 1, "a day ago."], ["en", 2, "2 days ago."], ["he", 1, "לפני יום אחד."], ["he", 2, "לפני יומיים."], ["he", 40, "לפני 40 ימים."],
+  ])("says how long ago in its language's own words: %s, %i", async (language, days, words) => {
+    await i18n.changeLanguage(language);
+    panel(cancelled({ finished: ago(24 * days + 1), ended_long_ago: { ...LONG_AGO, ended: ago(24 * days + 1), days } }));
+    await userEvent.click(await screen.findByTestId("run-stopped-continue"));
+    expect((await screen.findByRole("dialog")).textContent).toContain(`, ${words}`);
   });
 
   it("offers nothing where the run is history, and still says what happened", async () => {

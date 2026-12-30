@@ -2693,6 +2693,9 @@ const he: typeof en = {
         longAgo: {
           title: "להמשיך אותה אחרי כל הזמן הזה?",
           ended: "היא הסתיימה ב-{{when}}, {{ago}}.",
+          ago_one: "לפני יום אחד",
+          ago_two: "לפני יומיים",
+          ago_other: "לפני {{count}} ימים",
           issueDone: "המשימה שלה, {{key}}, כבר הושלמה.",
           requestFailed: "בקשת הבקלוג שלה, {{id}}, נכשלה: היא חוזרת עם הפריטים שלה.",
           button: "להמשיך",

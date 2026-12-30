@@ -398,6 +398,8 @@ def test_what_ended_more_than_a_day_ago_is_said_before_it_goes_on_and_refused_fo
     assert long_ago(run) is None  # just now
     Run.objects.filter(pk=run.pk).update(finished=now - timedelta(hours=23, minutes=50))
     assert long_ago(run) is None
+    Run.objects.filter(pk=run.pk).update(finished=now - timedelta(days=1, minutes=1))  # the day is up
+    assert long_ago(run)["days"] == 1
     ended = now - timedelta(days=40, hours=1)
     Run.objects.filter(pk=run.pk).update(finished=ended)
     assert long_ago(run) == {"ended": ended, "days": 40, "issue_done": "", "request_failed": None}
