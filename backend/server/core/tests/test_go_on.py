@@ -368,3 +368,49 @@ def test_a_resolver_that_was_stopped_and_goes_on_is_still_one(project, instance)
     on = queue_resume(run, by="s", note="Take theirs.")
     assert is_resolver(on)
     assert not is_resolver(queue_revision(ran(on), by="s", note="Now rename it."))  # it finished: what is asked now is new
+
+
+# --- who may --------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("act", ["cancel", "resume"])
+def test_a_session_acts_on_the_runs_its_scopes_and_lane_give_it_and_no_others(project, instance, playground, act):  # noqa: F811
+    """What ``jsw run cancel`` and ``run resume`` ask for is the run's kind's, as it was before them: nothing gets wider."""
+    from core.setup_views import RUN_SCOPE
+    from core.tests.test_agents import client, lead_for, token_for
+
+    assert RUN_SCOPE == {"executor": "run", "reviewer": "run", "qa": "run", "assigner": "plan", "convert": "plan",
+                         "manager": "run", "agent": "run", "task": "plan", "playground": "run"}
+    status = "queued" if act == "cancel" else "failed"
+    row = {"project": project, "status": status, "session_id": "s", "pid": 4_194_304,
+           "finished": None if act == "cancel" else timezone.now()}
+    mine = Run.objects.create(kind="executor", issue_key="APP-7", instance=instance, checkout_path=instance.worktree_path, **row)
+    job = Job.objects.create(project=project, skill="x")
+    others = {
+        "another issue's": Run.objects.create(kind="executor", issue_key="APP-8", checkout_path="/w/8", **row),
+        "an assigner's": Run.objects.create(kind="assigner", **row),
+        "a conversion": Run.objects.create(kind="convert", instance=playground, checkout_path=playground.worktree_path, **row),
+        "a Stack step": Run.objects.create(kind="survey", **row),
+        "a handover": Run.objects.create(kind="handover", **row),
+        "a job's": Run.objects.create(kind="agent", job=job, **row),
+    }
+
+    def press(api, run):
+        return api.post(f"/api/v1/projects/app/runs/{run.pk}/{act}/", {}, format="json")
+
+    token, session = token_for(scopes=["read", "run"], lane=["APP-7"])
+    api = client(token)
+    for what, run in others.items():
+        refused = press(api, run)
+        assert refused.status_code == 403 and refused.json()["error"], what
+        assert Run.objects.get(pk=run.pk).status == status and not run.revisions.exists(), what
+    done = press(api, mine)
+    assert done.status_code in (200, 201), done.json()
+    event = Event.objects.filter(type="run.cancelled" if act == "cancel" else "run.queued").get()
+    assert event.payload["by"].startswith(f"{session.label} for ")
+    # The lead plans, so an assigner's is its own too; the Stack tab's steps and a handover stay the user's.
+    lead, _ = lead_for()
+    assert press(lead, others["an assigner's"]).status_code in (200, 201)
+    for what in ("a Stack step", "a handover"):
+        assert press(lead, others[what]).status_code == 403, what
