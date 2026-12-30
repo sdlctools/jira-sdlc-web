@@ -64,15 +64,17 @@ def run_of(tmp_path, monkeypatch):
     (real / "folder" / "in it").write_text("")
     (suite / "beside.py").write_text("")
     (suite / "pytest.ini").write_text("[pytest]\n")
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "JSW_DATA_ROOT")}
     env |= {"TMPDIR": str(tmp_path / "tmp"), "REAL": str(real), "PYTHONPATH": str(SERVER)}
 
-    def run(source: str) -> subprocess.CompletedProcess:
+    def run(source: str, *args: str, django: bool = False, **more: str) -> subprocess.CompletedProcess:
         (suite / "test_it.py").write_text(HEAD + source)
-        return subprocess.run([sys.executable, "-m", "pytest", "-p", "no:django", "-p", "core.tests.write_guard", "-rA"],
-                              cwd=suite, env=env, capture_output=True, text=True, timeout=120)
+        args = (*args, *(() if django else ("-p", "no:django")))
+        return subprocess.run([sys.executable, "-m", "pytest", "-p", "core.tests.write_guard", "-rA", *args],
+                              cwd=suite, env={**env, **more}, capture_output=True, text=True, timeout=120)
 
-    run.real, run.suite = real, suite
+    run.real, run.suite, run.tmp = real, suite, tmp_path / "tmp"
     return run
 
 
@@ -123,6 +125,42 @@ def pytest_runtestloop(session):  # as a thread that the last test left would
     assert f"open {run_of.real / 'new'}, by" in done.stdout
     assert done.returncode == pytest.ExitCode.TESTS_FAILED
     assert not (run_of.real / "new").exists()
+
+
+def test_a_thread_that_outlives_the_run_writes_the_apps_files_in_a_scratch_folder_too(run_of):
+    """JSW-175's review: with each test's folder taken back, ``JSW_DATA_ROOT`` was the checkout's ``data/`` again, and the
+    guard no longer looks. The thread writes only when the folder is a scratch one: if this ever fails, it harms nothing."""
+    (run_of.suite / "conftest.py").write_text("from core.tests.conftest import *  # noqa: F403\n")
+    done = run_of("""
+def late():
+    from django.conf import settings
+    threading.main_thread().join()  # the run is over, and Python waits for this thread
+    root = Path(settings.JSW_DATA_ROOT)
+    if root.is_relative_to(tempfile.gettempdir()):
+        (root / "jobs" / "1").mkdir(parents=True)
+        (root / "jobs" / "1" / "report.md").write_text("x")
+    (REAL / "told").write_text(f"{root}\\n{os.environ.get('JSW_DATA_ROOT')}\\n{(root / 'jobs/1/report.md').is_file()}")
+
+def test_leaves_a_thread():
+    threading.Thread(target=late).start()
+""", django=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    root, told_to_programs, written = (run_of.real / "told").read_text().splitlines()
+    assert Path(root).is_relative_to(run_of.tmp) and told_to_programs == root and written == "True"
+    assert list(run_of.tmp.glob("jsw-pytest-*")) == []  # removed when the process ended, after the thread
+
+
+def test_pytests_own_options_work_and_the_two_that_cannot_are_refused_in_words(run_of):
+    fine = "def test_fine(tmp_path):\n    (tmp_path / 'f').write_text('x')\n"
+    assert run_of(fine).returncode == 0 and (run_of.suite / ".pytest_cache").is_dir()
+    done = run_of(fine, "--cache-clear", f"--log-file={run_of.suite / 'log'}", f"--junitxml={run_of.suite / 'report.xml'}",
+                  f"--basetemp={run_of.tmp / 'base'}", PYTHONPYCACHEPREFIX=str(run_of.tmp / "compiled"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    base, compiled = str(run_of.real / "base"), str(run_of.real / "compiled")
+    for what, done in (("--basetemp", run_of(fine, f"--basetemp={base}")),
+                       ("PYTHONPYCACHEPREFIX", run_of(fine, PYTHONPYCACHEPREFIX=compiled))):
+        assert done.returncode == pytest.ExitCode.USAGE_ERROR, done.stdout + done.stderr
+        assert f"ERROR: {what} is {run_of.real}" in done.stderr and "INTERNALERROR" not in done.stdout + done.stderr
 
 
 def test_this_run_is_watched_and_each_test_has_a_data_folder_of_its_own(tmp_path, pytestconfig):

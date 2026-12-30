@@ -10,8 +10,10 @@ a read-only disk would, **and the test fails** even when the code under test cat
 write or make it, making, renaming, linking and deleting files and folders, and changing a file's length, times, mode,
 owner or attributes. A path is judged where its symbolic links lead. Reading is free.
 
-It watches from the collection of the tests to the end of the last one: what pytest writes for itself after that (its
-``.pytest_cache``, a ``--junitxml`` report) is its own. ``LET_THROUGH`` is the rest.
+It watches from the collection of the tests to the end of the last one: what pytest writes for itself before and after
+(its ``.pytest_cache``, a ``--log-file``, a ``--junitxml`` report) is its own. ``LET_THROUGH`` is the rest. Two things
+that would make pytest itself write outside while the tests run are refused at the start, in words: a ``--basetemp`` and
+a ``PYTHONPYCACHEPREFIX`` outside the temporary folder.
 
 **What it doesn't see**, so a test must take care of it itself:
 
@@ -20,8 +22,11 @@ It watches from the collection of the tests to the end of the last one: what pyt
 - **files that C code opens by itself**: SQLite's (a database, its ``-wal`` and ``-shm``);
 - a named pipe, a device file or a Unix socket (``os.mkfifo``, ``os.mknod``, ``socket.bind``), and a relative path given
   to ``os.open`` with ``dir_fd``, which is judged from the working folder: Python doesn't announce these, or not whole;
+- a Python subinterpreter (``InterpreterPoolExecutor``): it has audit hooks of its own, and none of these;
 - a file opened to write before the tests began, and a forked child's refusal: it is refused there, but only told to the
-  child.
+  child;
+- **a thread that a test leaves running, once the last test is over**. The app's files it writes go to this run's scratch
+  folder all the same (``JSW_DATA_ROOT`` in ``settings_pytest.py``); anything else it writes is neither refused nor told.
 """
 
 from __future__ import annotations
@@ -132,8 +137,18 @@ def _told() -> str:
         [f"Written outside the temporary folder ({TMP}), and refused (core/tests/write_guard.py):", *said])
 
 
-sys.addaudithook(_hook)  # for good: Python has no way to take one off, so ``watching`` turns it off
-watching = True
+sys.addaudithook(_hook)  # for good: Python has no way to take one off, so ``watching`` turns it on and off
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection(session):
+    """The tests begin. Not earlier: pytest has put its own files in order by now (``--cache-clear``)."""
+    global watching
+    for what, path in (("--basetemp", session.config.option.basetemp), ("PYTHONPYCACHEPREFIX", sys.pycache_prefix)):
+        if path and not _free(os.path.realpath(path)):
+            raise pytest.UsageError(f"{what} is {path}, outside the temporary folder ({TMP}), and the tests may write "
+                                    "only there (core/tests/write_guard.py): leave it out, or move both with TMPDIR")
+    watching = True
 
 
 @pytest.hookimpl(wrapper=True)
