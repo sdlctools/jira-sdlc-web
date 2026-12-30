@@ -1,10 +1,12 @@
 """The suite's header and its skip rule (JSW-28): the log says which database the run used, and a CI run
-fails on a skipped test rather than passing without it."""
+fails on a skipped test rather than passing without it. And its guard: a test writes in the temporary folder only."""
 
 import os
 import sqlite3
 
 import pytest
+
+pytest_plugins = ["core.tests.write_guard"]
 
 
 def pytest_report_header(config):

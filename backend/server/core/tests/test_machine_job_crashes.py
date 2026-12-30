@@ -63,9 +63,11 @@ def test_a_crash_in_any_turn_leaves_what_the_turn_leaves(name, monkeypatch):
             with pytest.raises(Crash), crash_at(place):
                 world.turn(project)
             machine_jobs.advance_project(project)  # started again: the sweep first
-            if seen(project, world) != wanted:  # it crashed before the turn was saved: it is done again
+            found = seen(project, world)
+            if found != wanted:  # it crashed before the turn was saved: it is done again
                 world.turn(project)
-            assert seen(project, world) == wanted, f"a crash at {place} of {len(places)}: {places[place - 1]}"
+                found = seen(project, world)
+            assert found == wanted, f"a crash at {place} of {len(places)}: {places[place - 1]}"
             crashes += 1
         back()
         world.turn(project)

@@ -28,6 +28,15 @@ def scratch_config_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def scratch_data_root(tmp_path, monkeypatch, settings):
+    """The app's own files (``JSW_DATA_ROOT``: reports, op logs, run streams, transcript copies): a scratch folder for
+    each test, in the settings and for the programs it starts, never the checkout's ``data/`` (JSW-175). What is written
+    outside the temporary folder all the same is refused: ``write_guard.py``."""
+    settings.JSW_DATA_ROOT = tmp_path / "app-data"
+    monkeypatch.setenv("JSW_DATA_ROOT", str(tmp_path / "app-data"))
+
+
+@pytest.fixture(autouse=True)
 def postgres_locking(monkeypatch):
     """Every locking query a test runs is held to Postgres's rule, which SQLite doesn't apply (JSW-24). On
     Postgres (CI, ``settings_pytest_pg``: JSW-28) the guard is off: Postgres applies its own rule."""

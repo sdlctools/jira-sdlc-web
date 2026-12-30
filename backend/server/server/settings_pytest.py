@@ -30,8 +30,14 @@ DATABASES = {"default": {
     "ENGINE": "django.db.backends.sqlite3",
     "NAME": f"{_DB}.sqlite3",  # never opened: the tests use TEST's
     "TEST": {"NAME": f"{_DB}-test.sqlite3"},
-    "OPTIONS": {"timeout": 30, "transaction_mode": "IMMEDIATE", "init_command": "PRAGMA journal_mode=WAL;"},
+    # synchronous=OFF: a save doesn't wait for the disk; the file is thrown away at the end (JSW-175).
+    "OPTIONS": {"timeout": 30, "transaction_mode": "IMMEDIATE",
+                "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;"},
 }}
+
+# A fast hasher, for the tests alone (JSW-175): Django's own is slow on purpose, and the suite signs in hundreds of
+# times. The app's settings name none, so it keeps Django's (core/tests/test_test_settings.py says so).
+PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 # The fake claude of the run tests takes its instructions from these (core/tests/test_setup_runs.py).
 JSW_RUN_ENV_PASS = "FAKE_CLAUDE,FAKE_ARGS,FAKE_OUT,FAKE_QUESTION,FAKE_RESULT,FAKE_SLEEP,FAKE_NOTICE"
