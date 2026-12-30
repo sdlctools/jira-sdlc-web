@@ -837,6 +837,7 @@ describe("the Active page", () => {
           activity: { at: null, tool: "Bash: Run the full web backend suite", turns: 4, context: 900, cost_usd: 0.1 } } }),
         active({ key: "JSW-31", latest_run: { id: 8, kind: "reviewer", status: "failed", outcome: "limit_stopped", created: "2026-11-28T19:00:00Z",
           limit: { window: "five_hour", resets_at: "2026-11-28T20:10:00Z" } } }),
+        active({ key: "JSW-34", latest_run: { id: 11, kind: "executor", status: "cancelled", created: "2026-11-28T19:00:00Z", cancelled_by: "ada" } }),
         // Queued two hours ago, started a minute ago: the backend says it isn't quiet, whatever its time in the queue.
         active({ key: "JSW-33", group: "running", live: "running", running: true, latest_run: { id: 10, kind: "executor", status: "running",
           created: new Date(Date.now() - 2 * 3600_000).toISOString(), last_line_at: null, quiet_min: null,
@@ -851,6 +852,7 @@ describe("the Active page", () => {
     expect(running).toHaveTextContent("Bash: Run the full web backend suite · quiet for 15 min");
     expect(screen.getByTestId("active-rest-run-JSW-31")).toHaveTextContent(/^Reviewer · stopped: usage limit, resets /);
     expect(screen.getByTestId("active-rest-run-JSW-31")).not.toHaveTextContent("Failed");
+    expect(screen.getByTestId("active-rest-run-JSW-34")).toHaveTextContent(/^Executor · Cancelled by ada/);
     expect(screen.getByTestId("active-running-run-JSW-32")).toHaveTextContent("resumes at");
     expect(screen.getByTestId("active-running-run-JSW-33")).toHaveTextContent("Executor · Running · ");
     expect(screen.getByTestId("active-running-run-JSW-33")).not.toHaveTextContent("quiet for");

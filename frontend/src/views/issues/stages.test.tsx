@@ -125,6 +125,20 @@ describe("IssueStages (JSW-57)", () => {
     expect(screen.getByTestId("issue-stages-executor-note")).toHaveTextContent("CHANGES REQUESTED — the gate's row");
   });
 
+  it.each([
+    [{ why: "limit" as const, by: "", resets_at: "2026-11-29T20:10:00Z" }, "resume" as const, "Stopped: usage limit, resets 2026-11-29T20:10", "Resume it after the reset"],
+    [{ why: "cancelled" as const, by: "ada", resets_at: null }, "continue" as const, "Cancelled by ada.", "Continue it"],
+  ])("says what stopped the now stage's run, which waits and didn't fail (%#, JSW-177)", (stopped, action, says, asks) => {
+    show(work([
+      stage({ id: "executor", state: "now", action, stopped, run: stageRun({ status: stopped.why === "limit" ? "failed" : "cancelled" }) }),
+      stage({ id: "reviewer", state: "next" }),
+    ]));
+    const now = screen.getByTestId("issue-stages-executor");
+    expect(now).toHaveAttribute("data-state", "warning");  // never "failed", the red one
+    expect(screen.getByTestId("issue-stages-executor-stopped")).toHaveTextContent(says);
+    expect(within(now).getByRole("link", { name: asks })).toHaveAttribute("href", "/issues/JSW-54/executor");
+  });
+
   it("links Done to Jira, and a merge outside the app says so", () => {
     show(work([
       stage({ id: "pr_merged", state: "done", reason: "outside", at: "2026-11-29T09:00:00Z" }),

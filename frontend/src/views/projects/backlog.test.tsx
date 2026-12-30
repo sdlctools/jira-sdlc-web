@@ -4,11 +4,13 @@ import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
 import type { BacklogItem, BacklogItemDetail, BacklogRequestDetail } from "../../api/backlog";
+import type { SetupRun } from "../../api/setup";
 import type { Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { renderApp } from "../../test/renderApp";
 import { TEAMS, TEAMS_NO_DEFAULT } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
+import { RUN_DEFAULTS, served } from "../../test/runs";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("../../api/backlog", async (importOriginal) => ({
@@ -30,6 +32,7 @@ vi.mock("../../api/backlog", async (importOriginal) => ({
   editBacklogRequest: vi.fn(),
   planBacklogRequest: vi.fn(),
   setBacklogRequestTeam: vi.fn(),
+  stopBacklogRequest: vi.fn(),
 }));
 vi.mock("../../api/teams", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/teams")>()),
@@ -286,6 +289,46 @@ describe("a project's backlog", () => {
     expect(within(panel).getByTestId("backlog-request-run")).toBeInTheDocument();
     expect(within(panel).getByTestId("backlog-request-run-revise")).toHaveTextContent("Reply");
     expect(within(panel).getByTestId("backlog-request-stop")).toBeEnabled();
+  });
+
+  it("a request whose planning stopped on the usage limit says so, and can be stopped behind a word of its own (JSW-177)", async () => {
+    setUp("staff");
+    vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue({ ...REQUEST, status: "planning", run: 30, current_run: 30, can_stop: true, issue_keys: ["CTA-4"],
+      issues: [{ key: "CTA-4", summary: "Made before the limit", status: "To Do", known: true, story: false }] as BacklogRequestDetail["issues"] });
+    vi.mocked(backlogApi.stopBacklogRequest).mockResolvedValue({ ...REQUEST, status: "failed" });
+    renderApp("/projects/cta/backlog?request=9");
+    const panel = await screen.findByTestId("backlog-request");
+    expect(await within(panel).findByTestId("backlog-request-limit")).toHaveTextContent("Planning stopped on the usage limit");
+    expect(within(panel).queryByTestId("backlog-request-waiting")).toBeNull();  // nobody asked anything
+    await userEvent.click(within(panel).getByRole("button", { name: "Stop the request" }));
+    const dialog = await screen.findByRole("dialog", { name: "Stop this request?" });
+    expect(dialog).toHaveTextContent("issues it made already stay");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(backlogApi.stopBacklogRequest).toHaveBeenCalledWith("cta", 9));
+  });
+
+  it("a request whose planning was cancelled comes back with the run that goes on, and says so (JSW-177)", async () => {
+    setUp("staff");
+    const run = (go_on: SetupRun["go_on"]) => served({ id: 30, kind: "assigner", status: "cancelled", cancelled_by: "s", error: "cancelled by s", note: REQUEST.text, issue_keys: [],
+      revisable: go_on?.refused === "", revises: null, marker: "", requested_by: "s", created: REQUEST.created, started: REQUEST.created, finished: REQUEST.created, session_id: "x",
+      exit_code: null, outcome: "", pr_url: "", cost_usd: null, waiting: 0, issue_key: "", checkout_path: "", instance: null, landing_review: null, profile: null, model: "", effort: "",
+      ...RUN_DEFAULTS, go_on } as SetupRun);
+    const asked = async (way: SetupRun["go_on"]) => {
+      vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue({ ...REQUEST, status: "failed", run: 30, current_run: 30, error: "cancelled by s", run_detail: run(way) });
+      vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "cancelled", run: run(way), asks: [] });
+      const shown = renderApp("/projects/cta/backlog?request=9");
+      return [await screen.findByTestId("backlog-request-run-stopped"), shown] as const;
+    };
+    const [box, first] = await asked({ from: 30, how: "continue", refused: "" });
+    expect(screen.getByTestId("backlog-request-comes-back")).toHaveTextContent("brings this request back with its items");
+    expect(within(box).getByRole("button", { name: "Continue" })).toBeEnabled();
+    first.unmount();
+    // One of its items is another request's by now: the server names both, and nothing says that it comes back.
+    const taken = "item 3 (Finding 3) of its backlog request 9 is in request 12 by now: take it out of that one first, or plan a new request";
+    const [held] = await asked({ from: 30, how: "continue", refused: taken });
+    expect(within(held).getByTestId("backlog-request-run-stopped-cant")).toHaveTextContent(taken);
+    expect(within(held).queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(screen.queryByTestId("backlog-request-comes-back")).toBeNull();
   });
 
   it("plans in a dialog: this station ticked, its team preset to the default; other stations shown, needing N3 (JSW-61)", async () => {
