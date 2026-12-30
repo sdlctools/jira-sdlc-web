@@ -75,7 +75,10 @@ def test_what_the_list_names_passes_and_only_reads(saved, tmp_path, command):
     here = tmp_path / "cwd"
     here.mkdir()
     before = sorted(tmp_path.rglob("*"))
-    done = subprocess.run(["bash", "-c", command], cwd=here, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    # In the C locale, whatever the computer's own: C.UTF-8 (CI's) takes no range of Hebrew letters, where sed and grep say so
+    # and do nothing.
+    done = subprocess.run(["bash", "-c", command], cwd=here, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                          env={**os.environ, "LC_ALL": "C"})
     assert done.stderr == "" and done.returncode in (0, 1)  # 1: grep found nothing
     assert sorted(tmp_path.rglob("*")) == before and (saved / "b1.txt").read_text() == TEXT
 

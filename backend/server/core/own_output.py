@@ -55,7 +55,8 @@ asks, and so does an error while checking. Where the list leaves room, the narro
 - A letter outside ASCII (Hebrew, a dash) may stand in a pattern, never right before a backslash: in a locale of another
   alphabet (GBK, Shift JIS, …) its last byte and the plain character after it can be one letter, and the backslash would be
   gone. None of those alphabets takes a quote, a blank or a ``/`` that way, so no word and no pattern ends elsewhere there:
-  the command may print other lines of the same file, and does nothing else (the tests read it in fourteen of them).
+  the command may print other lines of the same file, or none, and does nothing else (the tests read it in fourteen of
+  them).
 - A line is at most 1,000 characters (``LINE_MAX``), four times the longest read found in a PC's past conversations.
 - ``head`` and ``tail`` are told how many once: some read a second one (``tail -5 -n +2``) as a file's name.
 - A quoted text has no control character but a tab, and a word doesn't start with ``=`` (zsh would look a program up).
