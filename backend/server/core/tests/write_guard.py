@@ -38,7 +38,7 @@ TMP = os.path.realpath(tempfile.gettempdir())
 SERVER = Path(__file__).resolve().parents[2]  # backend/server
 CHECKOUT = str(SERVER.parents[1])
 
-# What is written outside the temporary folder all the same, and why.
+# What is written outside the temporary folder all the same, and why: a path, or a folder's name with what is in it.
 LET_THROUGH = {
     os.devnull: "it keeps nothing: every subprocess.DEVNULL opens it",
     "__pycache__": "Python's own compiled copies of what it imports, beside the source",
@@ -86,7 +86,8 @@ def _under(path: str, folder: str) -> bool:
 
 
 def _free(path: str) -> bool:
-    if path == os.devnull or "__pycache__" in (os.path.basename(path), os.path.basename(os.path.dirname(path))):
+    folder, name = os.path.split(path)
+    if not LET_THROUGH.keys().isdisjoint((path, name, os.path.basename(folder))):
         return True
     if _under(path, CHECKOUT) and not _under(TMP, CHECKOUT):  # a checkout made in /tmp has a data folder too
         return False
