@@ -114,6 +114,7 @@ CONVERTED = "this playground was converted to an issue: its chat is kept, read o
 
 
 # What an older chat is told before a message, when others worked in its worktree since its last turn.
+STOPPED_NOTE = "(From the app, not from the person: {stop})\n\n"
 OTHERS_NOTE = """(From the app, not from the person: since your last turn here ended, {at}, other chats worked in this \
 worktree. What you remember of its files may be out of date: before you act, read them again, and the commits made since \
 then in the root and in every member repo.)
@@ -361,7 +362,7 @@ def prompt(run: Run) -> str:
     """A turn's prompt: what the app must tell it first (that the last one was stopped, then ``notes``), its message as it
     was written, then where each picture sent with it is."""
     stop = run_again.turn_note(run.revises)
-    message, pictures, first = run.note.rstrip(), list(run.files.all()), (f"{stop}\n\n" if stop else "") + notes(run)
+    message, pictures, first = run.note.rstrip(), list(run.files.all()), (STOPPED_NOTE.format(stop=stop) if stop else "") + notes(run)
     if not pictures:
         return f"{first}{message}\n"
     sent = "a picture" if len(pictures) == 1 else f"{len(pictures)} pictures"

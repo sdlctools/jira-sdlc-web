@@ -35,7 +35,7 @@ LOST_NOTE = "Your run stopped when the app lost it (a restart, or its worker die
 CANCELLED_NOTE = "Your run was stopped at {at}: {by} cancelled it. Continue where you stopped."
 FAILED_NOTE = "Your run ended at {at} before its work was done: {why}. Continue where you stopped."
 FULL_NOTE = "Your run stopped at {at} at its context limit, which was raised since; continue where you stopped."
-TURN_NOTE = "Your last turn was stopped at {at}: {why}."
+TURN_NOTE = "your last turn was stopped at {at}: {why}."
 BACKGROUND = ("Commands you had running in the background may have ended with it or may still run, above all one you had detached: "
               "look before you start any of them again.")
 SAID = "The person who continues it says:"
@@ -149,7 +149,7 @@ def turn_note(before: Run | None) -> str:
            "it met the usage limit" if before.outcome == "limit_stopped" else
            "the app lost it (a restart, or its worker died)" if liveness.was_lost(before) else
            one_line(before.error, WHY_MAX).rstrip(".") or "no reason was recorded")
-    return _note(TURN_NOTE.format(at=_at(before, before.created), why=why), "")
+    return f"{TURN_NOTE.format(at=_at(before, before.created), why=why)} {BACKGROUND}"
 
 
 def again(run: Run, now: datetime) -> Again | str | None:

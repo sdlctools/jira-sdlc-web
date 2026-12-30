@@ -104,7 +104,7 @@ def test_the_message_after_a_turn_that_stopped_says_that_it_did(playground, staf
     assert run_setup(then.pk)["status"] == "done"
     said = json.loads(fake_claude.read_text())["stdin"]
     # A new message, not asked to go on with what was stopped: the stop alone, then its words as they were written.
-    assert said == (f"Your last turn was stopped at {finished:%Y-%m-%d} 09:30 UTC: {why}. {BACKGROUND}\n\n"
+    assert said == (f"(From the app, not from the person: your last turn was stopped at {finished:%Y-%m-%d} 09:30 UTC: {why}. {BACKGROUND})\n\n"
                     "Leave the tabs, look at the menu.\n")
     assert "Continue where" not in said and then.note == "Leave the tabs, look at the menu."
 
