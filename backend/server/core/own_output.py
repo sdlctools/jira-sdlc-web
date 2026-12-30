@@ -1,9 +1,13 @@
 """A run reads its own saved output without a card (backlog 1062): the whole list of what passes.
 
 When a command prints a lot, Claude Code saves the output in a file of that conversation. The run then reads the file piece
-by piece, and Claude Code asks before each read: it guards everything under ``~/.claude``, takes most forms of ``sed`` for an
-edit, and no setting lifts that; only the answer to its question does. So the app answers yes, on the server, where a rule
-is checked (``tool_rules.rule_for``), to a command that is such a read and nothing else.
+by piece, and Claude Code asks before the reads it takes for an edit under ``~/.claude``, which it guards: no setting lifts
+that, only the answer to its question does. So the app answers yes, on the server, where a rule is checked
+(``tool_rules.rule_for``), to a command that is such a read and nothing else.
+
+Which reads it asks for is Claude Code's, and changes with its version: 2.1.358 asks for a ``sed`` with a ``/pattern/`` (asks
+479 and 482) and lets a plain ``cat``, ``head`` or ``sed -n 1,5p`` through by itself, of another conversation's file too. What it
+lets through never reaches this check, which neither opens nor closes it.
 
 **The list** (the user's decision, 30 December 2026; nothing is added to it without them). A read passes by itself only
 when all of these are true:

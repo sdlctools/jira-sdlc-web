@@ -268,8 +268,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
     run's list says which rule allowed it, set by whom and when. `permit_mcp.py` is unchanged. A question is never
     matched, and refuses a run or project scope.
   - **A run reads its own saved output without a card** (backlog item 1062). When a command prints a lot, Claude Code saves
-    the output under `~/.claude/projects/…/<session>/tool-results/`, and asks before each command that reads it there, which
-    no setting lifts; so the app answers yes, on the server, to a command that is such a read and nothing else: one line
+    the output under `~/.claude/projects/…/<session>/tool-results/`, and asks before the reads of it that it takes for an
+    edit (a `sed` with a pattern; which ones changes with its version), which no setting lifts; so the app answers yes, on the server, to a command that is such a read and nothing else: one line
     that reads one file of the run's own conversation with `cat`, `head`, `tail`, `sed -n` (print only), `grep`, `cut` or
     `wc`, joined only by `|`. The whole list, how it is held and what it can't close are in `core/own_output.py`; it takes what
     is allowed, never what isn't forbidden, and a doubt or an error is a card. Each read is recorded `allowed` with
