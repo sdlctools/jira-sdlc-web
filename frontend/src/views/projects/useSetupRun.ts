@@ -6,6 +6,7 @@ import {
   answerAsk,
   askToResumeSubagents,
   cancelRun,
+  continueRun,
   getConvertRuns,
   getRun,
   getRunStream,
@@ -58,7 +59,12 @@ const applies = (order: Order, n: number) => {
   return true;
 };
 
-export const isLive = (run: SetupRun | null) => run !== null && (run.status === "queued" || run.status === "running");
+/** Cancelled, its process still ending: it holds what it works in until it has finished (JSW-177). */
+export const isStopping = (run: SetupRun | null) => run !== null && run.status === "cancelled" && run.finished === null;
+export const isLive = (run: SetupRun | null) => run !== null && (run.status === "queued" || run.status === "running" || isStopping(run));
+/** In a session with little room left (`SetupRun.room`), which the panel says before it is asked, the request says so too:
+ * the server refuses it otherwise. */
+const told = (run: SetupRun): ReviseOptions => (run.room?.state === "little" ? { little_room: true } : {});
 
 /** How a run starts: with the profile picked for it, or null for the project's default. */
 export type RunSource = {
@@ -116,8 +122,8 @@ export function useNewestConvert(slug: string, instanceId: number) {
 /**
  * **A run, followed** (any kind: a Setup step's, an executor's in an issue's worktree): its transcript read from the
  * server's stream file (so nothing is read twice and a reload loses nothing), what it asked (slice 4b),
- * `start(note, profile)`, `cancel()`, `answer(ask, …)` and `revise(note)` (ask for changes: a run that resumes this one's
- * session, slice 4c). First the transcript so far (the JSON follow, by byte offset); while the run is live, the rest
+ * `start(note, profile)`, `cancel()`, `answer(ask, …)`, `revise(note)` (ask for changes: a run that resumes this one's
+ * session, slice 4c) and `goOn(note)` (Continue, JSW-177). `live` lasts until a cancelled run's process has ended. First the transcript so far (the JSON follow, by byte offset); while the run is live, the rest
  * from the tab's one event stream, which carries the run's lines (`followRun`: the panel scrolls as the agent works),
  * and the run and its asks read again on its events (JSW-42). While the stream is down, all of it is asked again every
  * `RUN_POLL_MS`; while the tab is hidden, nothing (the stream resumes from the run's last line once it is visible);
@@ -268,12 +274,16 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
 
   const start = (note: string, profile: number | null = null) => act(() => source.start(note, profile));
 
-  /** In a session with little room left (`SetupRun.room`), which the panel says before it is asked, the request says so
-   * too: the server refuses it otherwise. Beside a linked subagent at work only the person's own word goes on (`source.anyway`). */
+  /** Ask for changes. Beside a linked subagent at work only the person's own word goes on (`source.anyway`). */
   const revise = async (note: string) => {
     if (run === null) return;
-    const options: ReviseOptions = { ...(source.anyway ? { anyway: true } : {}), ...(run.room?.state === "little" ? { little_room: true } : {}) };
-    await act(() => (Object.keys(options).length > 0 ? reviseRun(slug, run.id, note, options) : reviseRun(slug, run.id, note)));
+    await act(() => reviseRun(slug, run.id, note, { ...(source.anyway ? { anyway: true } : {}), ...told(run) }));
+  };
+
+  /** Continue a run that stopped, with a message or an empty one (JSW-177). */
+  const goOn = async (note: string) => {
+    if (run === null) return;
+    await act(() => continueRun(slug, run.id, note, { ...(source.anyway ? { anyway: true } : {}), ...told(run) }));
   };
 
   /**
@@ -281,12 +291,12 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
    * `now` (JSW-65): Resume now; `of` the stopped run (a held resume's `revises`: it is released, not queued twice).
    */
   const resume = async (now = false, of?: number) => {
-    if (run !== null) await act(() => resumeRun(slug, of ?? run.id, now));
+    if (run !== null) await act(() => resumeRun(slug, of ?? run.id, now, { ...(source.anyway ? { anyway: true } : {}), ...told(run) }));
   };
 
   /** Its session asked to resume its subagents that the usage limit stopped. */
   const resumeSubagents = async () => {
-    if (run !== null) await act(() => askToResumeSubagents(slug, run.id));
+    if (run !== null) await act(() => askToResumeSubagents(slug, run.id, run.room?.state === "little"));
   };
 
   const cancel = async () => {
@@ -308,5 +318,5 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
    * shown run's reads still in flight are dropped with it (`stopped`). */
   const show = (next: SetupRun) => setRun((before) => (before === null || next.id > before.id ? next : before));
 
-  return { slug, run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, resumeSubagents, show };
+  return { slug, run, entries, asks, live, error, busy, start, cancel, answer, revise, goOn, resume, resumeSubagents, show };
 }

@@ -53,10 +53,10 @@ import { baseRow, grant, grantsPayload, mergeConflicts, mergeGrant, NO_MERGE } f
 import { PROFILES } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream, openStreams } from "../../test/eventSource";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
-import { RUN_DEFAULTS } from "../../test/runs";
+import { RUN_DEFAULTS, served } from "../../test/runs";
 import { batch, leadCaller, playgroundAgents, subagent } from "../../test/subagents";
 
-const run = (over: Partial<SetupRun>): SetupRun => ({
+const run = (over: Partial<SetupRun>): SetupRun => served({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "JSW-18",

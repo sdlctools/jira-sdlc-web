@@ -24,10 +24,11 @@ import { freshNote, reportNote } from "./followup";
 import { RunActivityLine, RunLimitNotice, RunNotices, RunScheduled } from "./RunActivity";
 import { RoomNote, RunContextLimit } from "./RunContextLimit";
 import { runBadge } from "./runActivityState";
-import RunStopped, { StartOverButton, type GoOnDraft } from "./RunStopped";
+import { GO_ON, stoppedShort, useGoOnDraft, type GoOnDraft } from "./goOn";
+import RunStopped, { StartOverButton } from "./RunStopped";
 import RunProfileField, { RunAllowedTools, RunCostLine, RunProfileText } from "./RunProfileField";
 import UnfinishedSubagents from "./UnfinishedSubagents";
-import { useRun, type RunSource } from "./useSetupRun";
+import { isStopping, useRun, type RunSource } from "./useSetupRun";
 
 /** The words a skill's panel uses (the screen's translations), and what its start asks for. */
 export type SkillRunTexts = {
@@ -57,10 +58,10 @@ export type SkillReviseTexts = {
 };
 
 /**
- * **Continue** (backlog 935), for a skill that opts in: a run that stopped short of its end says why in one box, with
- * its ways on in it (`RunStopped`): Continue, the same session told what changed meanwhile, and Start over. They take
- * the place of the follow-up and of the start button, which is then the first run's alone. A run stopped on the usage
- * limit keeps its own resume, with Start over under it.
+ * **A skill whose finished runs can stop short too** (backlog 935: a conversion that ended without converting). Every
+ * skill's run that stopped says so in one box with its way on in it (`RunStopped`, JSW-177); this one adds its own words, and
+ * Start over beside Continue, which takes the place of the start button: that is then the first run's alone. A run stopped
+ * on the usage limit keeps its own resume, with Start over under it.
  */
 export type SkillGoOn = {
   /** Why the run stopped short, in the skill's words; null when it didn't. */
@@ -107,8 +108,8 @@ type Props = {
 /**
  * **One of the plugin's skills, run headless from a screen** (onboarding slices 6a, 6b): staff start it (with the
  * input `texts` asks for), follow its transcript, answer its questions and permissions as cards, stop it, or follow up
- * (a run that resumes its session: changes for the executor, a reply for the assigner; Continue, for a skill with
- * `goOn`). The skill does the work; when a run starts and when it ends, `onChanged` refreshes the screen (the server
+ * (a run that resumes its session: changes for the executor, a reply for the assigner; Continue, for a run that stopped).
+ * The skill does the work; when a run starts and when it ends, `onChanged` refreshes the screen (the server
  * has read back what it did by then).
  */
 export default function SkillRunPanel({
@@ -116,7 +117,7 @@ export default function SkillRunPanel({
 }: Props) {
   const { t, i18n } = useTranslation();
   const follow = useRun(slug, initial, source);
-  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, resumeSubagents } = follow;
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, goOn: carryOn, resume, resumeSubagents } = follow;
   const [asking, setAsking] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [revising, setRevising] = useState(false);
@@ -143,25 +144,29 @@ export default function SkillRunPanel({
   };
   const when = (v: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(v));
   const why = blocked;
-  // It stopped short (a skill with `goOn`): why; and whether its way on is the usage limit's own resume.
-  const stopped = goOn !== undefined && run !== null && !live && run.outcome !== "context_limit" ? goOn.why(run) : null;
   // At its context limit no round starts in its session: the next one is a fresh run, with its report as the note.
   const atLimit = run !== null && !live && run.outcome === "context_limit";
   const noRoom = run !== null && !live && run.room?.state === "none";
+  // How it goes on, as the server says it (JSW-177); why it stopped short in its skill's own words, when it has them.
+  const way = run !== null && !live ? run.go_on : null;
+  const unfinished = goOn !== undefined && run !== null && !live && !atLimit ? goOn.why(run) : null;
+  const stopped = run !== null && way !== null && !(atLimit && noRoom) && (stoppedShort(run) || (unfinished !== null && way.how === "changes"));
   // A run that failed, was stopped or met the usage limit says so itself; one that finished didn't get done.
   const badge = run === null ? null
-    : goOn !== undefined && stopped !== null && run.status === "done" ? { state: "waiting" as const, label: goOn.badge } : runBadge(run, t);
+    : goOn !== undefined && unfinished !== null && run.status === "done" ? { state: "waiting" as const, label: goOn.badge } : runBadge(run, t);
   const canResume = run !== null && !live && run.outcome === "limit_stopped" && run.resumable === true;
+  const twice = run?.kind === "executor" || run?.kind === "reviewer";  // it offers a fresh run beside the session's next round
+  const [message, setMessage] = useGoOnDraft(run, goOn);
   // Which actions this run offers; without staff they show disabled, the hint under them saying why.
   const offers = {
-    cancel: !readOnly && live,
-    revise: goOn === undefined && !readOnly && !live && run !== null && run.revisable && !noRoom,
-    start: !readOnly && !live && startable && (goOn === undefined || run === null),
-    goOn: !readOnly && stopped !== null,
+    cancel: !readOnly && live && !isStopping(run),
+    revise: goOn === undefined && !readOnly && run !== null && run.revisable && !noRoom && way?.how === "changes",
+    start: !readOnly && !live && startable && (goOn === undefined || run === null) && !(stopped && twice && run?.revisable === true && !noRoom),
+    goOn: !readOnly && stopped,
   };
-  // Resume or start fresh (JSW-38): an executor's or reviewer's finished run offers both, with what each costs.
-  const followup = offers.revise && run !== null && run.followup !== undefined ? run.followup : null;
-  const fresh = (followup !== null || (noRoom && !atLimit)) && offers.start && run !== null && (run.kind === "executor" || run.kind === "reviewer");
+  // Resume or start fresh (JSW-38): an executor's or reviewer's ended run offers both, with what each costs.
+  const followup = (offers.revise || (offers.goOn && run?.revisable === true && !noRoom)) && run !== null && run.followup !== undefined ? run.followup : null;
+  const fresh = (offers.revise || (noRoom && !atLimit)) && offers.start && run !== null && twice && (run.followup !== null || noRoom);
   const startFresh = (findings: string) => {
     if (run === null) return;
     // The assigner's note is its request, the whole of its task: it goes first again.
@@ -267,12 +272,12 @@ export default function SkillRunPanel({
             run={run}
             onAsk={!readOnly && !live && run.revisable ? () => resumeSubagents().then(onChanged) : undefined}
             disabled={off}
-            resumes={!readOnly && canResume}
+            resumes={!readOnly && (canResume || (stopped && run.revisable))}
             testId={`${testId}-unfinished`}
           />
           {run.revises !== null && !turn && (
             <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
-              <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
+              <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${testId}-revises`}>{t(run.continues === true ? "setup.runs.goOn.continues" : "setup.runs.revises", { id: run.revises })}</Typography>
               {run.cache_missed === true && (
                 <Box component="span" title={t("followup.cacheMissedHelp")}>
                   <StateBadge state="failed" label={t("followup.cacheMissed")} size="small" testId={`${testId}-cache-missed`} />
@@ -286,26 +291,31 @@ export default function SkillRunPanel({
           )}
           {run.note !== "" && ((run.revises !== null && !turn) || renderNote === undefined) && (
             <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }} data-testid={`${testId}-note`}>
-              {run.revises !== null ? t("setup.runs.changesShown", { note: run.note }) : texts.noteShown(run.note)}
+              {run.revises === null ? texts.noteShown(run.note) : t(run.continues === true ? "setup.runs.goOn.said" : "setup.runs.changesShown", { note: run.note })}
             </Typography>
           )}
           {result?.(run)}
-          {offers.goOn && canResume && (
+          {goOn !== undefined && !readOnly && canResume && (
             <Box><StartOverButton off={off} blocked={why} onClick={() => setAsking(true)} testId={`${testId}-start-over`} /></Box>
           )}
-          {stopped !== null && !canResume && (
+          {stopped && (
             <RunStopped
               run={run}
-              why={stopped}
+              why={unfinished ?? undefined}
               acts={offers.goOn}
               off={off}
               blocked={why}
-              message={goOn?.draft?.run === run.id ? goOn.draft.text : ""}
-              onMessage={(text) => goOn?.onDraft({ run: run.id, text })}
-              onContinue={(message) => void revise(message).then(onChanged)}
-              onStartOver={() => setAsking(true)}
+              message={message}
+              onMessage={setMessage}
+              onContinue={(said) => void (way?.how === "changes" ? revise(said || GO_ON) : carryOn(said)).then(onChanged)}
+              onResume={(now) => void resume(now).then(onChanged)}
+              over={goOn !== undefined ? { label: t("setup.runs.goOn.startOver"), onClick: () => setAsking(true) }
+                : twice && startable && run.revisable ? { label: t("followup.startFresh"), onClick: () => startFresh(run.kind === "reviewer" ? run.marker : "") } : undefined}
               testId={`${testId}-stopped`}
             />
+          )}
+          {!readOnly && !stopped && !noRoom && way !== null && way.how !== "start" && way.refused !== "" && (
+            <Typography variant="body2" dir="auto" sx={{ color: "text.secondary" }} data-testid={`${testId}-refusal`}>{way.refused}</Typography>
           )}
           {followup !== null && <FollowupChoice runId={run.id} followup={followup} testId={`${testId}-followup`} />}
           {run.pr_url !== "" && (
@@ -314,8 +324,8 @@ export default function SkillRunPanel({
               <Link href={run.pr_url} target="_blank" rel="noreferrer" dir="ltr">{run.pr_url}</Link>
             </Typography>
           )}
-          {run.error !== "" && stopped === null && run.status !== "cancelled" && run.outcome !== "limit_stopped" && !atLimit && (
-            <InlineAlert severity="error" title={t("setup.runs.failed")} testId={`${testId}-error`}>
+          {run.error !== "" && unfinished === null && run.status !== "cancelled" && run.outcome !== "limit_stopped" && !atLimit && (
+            <InlineAlert severity="error" title={t(run.started === null ? "setup.runs.neverStarted" : "setup.runs.failed")} testId={`${testId}-error`}>
               <span dir="auto">{run.error}</span>
             </InlineAlert>
           )}

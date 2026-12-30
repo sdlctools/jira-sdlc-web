@@ -175,6 +175,14 @@ export type QaOutcome = (typeof QA_OUTCOMES)[number];
 /** A subagent a run went on without (`core/run_subagents.py`); `parent`: the subagent that started it, "" for the session. */
 export type UnfinishedSubagent = { id: string; description: string; state: "limit" | "failed" | "stopped" | "lost"; parent: string };
 
+/**
+ * How a run that ended goes on, as the server judges it (`core/go_on.py`, JSW-177), the one place that does. `from`: the run
+ * whose conversation goes on, an earlier one when this run ended before it had any; null when none has. `how`: `resume`, it
+ * stopped on the usage limit; `continue`, it stopped short, or what was asked after it never started; `changes`, it finished;
+ * `start`, there is no conversation. `refused`: why it can't now, "" when it can.
+ */
+export type GoOn = { from: number | null; how: "resume" | "continue" | "changes" | "start"; refused: string };
+
 export type SetupRun = {
   id: number;
   kind: RunKind;
@@ -211,7 +219,13 @@ export type SetupRun = {
   waiting: number;
   /** The run whose session this one resumed with the human's changes (slice 4c); null for a new run. */
   revises: number | null;
-  /** It ended with a session: changes can be asked for (when it is its step's latest run). */
+  /** That one stopped short, and this one carries it on: no changes were asked for. */
+  continues?: boolean;
+  /** Who stopped it; "" when nobody did. */
+  cancelled_by?: string;
+  /** How it goes on; null while it is queued or running. */
+  go_on: GoOn | null;
+  /** Its conversation takes a message now (worked out from `go_on`). */
   revisable: boolean;
   /** Why its question can no longer be answered (a backlog request stopped waiting for the reply, JSW-35); "" = it can. */
   reply_closed?: string;
@@ -258,7 +272,7 @@ export type SetupRun = {
   quiet_after_min?: number;
   /** It stopped on the usage limit (`outcome` `limit_stopped`): the window and when it resets; null otherwise. */
   limit?: RunLimit | null;
-  /** It stopped on the usage limit and can be resumed after the reset. */
+  /** It stopped on the usage limit and can be resumed after the reset (worked out from `go_on`). */
   resumable?: boolean;
   /** A queued resume waits for the reset: not started before this time. */
   not_before?: string | null;
@@ -534,12 +548,17 @@ export const answerAsk = (slug: string, runId: number, askId: number, decision: 
  * now, the user's word that the usage window is open: at once, a resume already queued is released, and every run
  * waiting for the window goes too.
  */
-export const resumeRun = (slug: string, id: number, now = false) =>
-  apiRequest<SetupRun>(at(slug, `runs/${id}/resume/`), send("POST", { now }));
+export const resumeRun = (slug: string, id: number, now = false, options: ReviseOptions = {}) =>
+  apiRequest<SetupRun>(at(slug, `runs/${id}/resume/`), send("POST", { now, ...options }));
 
-/** Ask a run's session to resume its subagents that the usage limit stopped: a chat's next turn, another run's revision. */
-export const askToResumeSubagents = (slug: string, id: number) =>
-  apiRequest<SetupRun>(at(slug, `runs/${id}/subagents/resume/`), send("POST"));
+/** **Continue** (JSW-177): a run that stopped goes on in its session, told how it stopped and `note`, which may be empty. */
+export const continueRun = (slug: string, id: number, note: string, options: ReviseOptions = {}) =>
+  apiRequest<SetupRun>(at(slug, `runs/${id}/resume/`), send("POST", { note, ...options }));
+
+/** Ask a run's session to resume its subagents that the usage limit stopped: a chat's next turn, another run's revision.
+ * `littleRoom`: whoever presses was told that little room is left in it. */
+export const askToResumeSubagents = (slug: string, id: number, littleRoom = false) =>
+  apiRequest<SetupRun>(at(slug, `runs/${id}/subagents/resume/`), send("POST", littleRoom ? { little_room: true } : undefined));
 
 export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/cancel/`), send("POST"));
 

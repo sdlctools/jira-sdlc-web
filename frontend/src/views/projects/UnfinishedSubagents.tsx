@@ -7,6 +7,7 @@ import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import { refusalText } from "../../api/client";
 import type { SetupRun, UnfinishedSubagent } from "../../api/setup";
 import { InlineAlert } from "../../design-system/components/feedback";
+import { RoomNote } from "./RunContextLimit";
 import { useAgentName } from "./subagentText";
 
 /** How many are named of each state; the Subagents tab lists every one. */
@@ -14,7 +15,9 @@ const NAMED = 6;
 const STATES = ["limit", "failed", "lost", "stopped"] as const;
 
 type Props = {
-  run: Pick<SetupRun, "outcome" | "unfinished_subagents">;
+  run: Pick<SetupRun, "outcome" | "unfinished_subagents" | "room">;
+  /** It is a chat's: the note about its room says so. */
+  chat?: boolean;
   /** Its session can be sent a message from here: absent where the run is only read. A promise that fails is refused, and
    * the reason shown here. */
   onAsk?: () => Promise<unknown>;
@@ -31,7 +34,7 @@ type Props = {
  * (`core/run_subagents.py`), on a turn's card and at a run's end, so nobody has to open the Subagents tab to know. For those
  * the usage limit stopped, one press sends the session a message that asks it to resume them. Nothing when all finished.
  */
-export default function UnfinishedSubagents({ run, onAsk, disabled = false, why = "", resumes = false, testId }: Props) {
+export default function UnfinishedSubagents({ run, chat = false, onAsk, disabled = false, why = "", resumes = false, testId }: Props) {
   const { t } = useTranslation();
   const name = useAgentName();
   const [asking, setAsking] = useState(false);
@@ -52,7 +55,7 @@ export default function UnfinishedSubagents({ run, onAsk, disabled = false, why 
       testId={testId}
       action={onAsk !== undefined && limited > 0 && !resumes ? (
         <Box component="span" title={why || t("playgrounds.agents.unfinished.askHelp")} sx={{ display: "inline-flex" }}>
-          <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={ask} disabled={disabled || asking} sx={{ textAlign: "start" }} data-testid={`${testId}-ask`}>
+          <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={ask} disabled={disabled || asking || run.room?.state === "none"} sx={{ textAlign: "start" }} data-testid={`${testId}-ask`}>
             {t("playgrounds.agents.unfinished.ask", { count: limited })}
           </Button>
         </Box>
@@ -65,6 +68,8 @@ export default function UnfinishedSubagents({ run, onAsk, disabled = false, why 
         </Box>
       ))}
       {resumes && limited > 0 && <Box data-testid={`${testId}-resumes`}>{t("playgrounds.agents.unfinished.resumes", { count: limited })}</Box>}
+      {/* Little room is left: said beside the button, which then goes on all the same (backlog 1148). */}
+      {onAsk !== undefined && limited > 0 && !resumes && <Box sx={{ mt: 1, "&:empty": { display: "none" } }}><RoomNote room={run.room} chat={chat} testId={`${testId}-room`} /></Box>}
       {refused !== null && <Box role="status" sx={{ mt: 0.5, fontWeight: 600 }} data-testid={`${testId}-refused`}>{t("setup.runs.refused")}: <bdi>{refused}</bdi></Box>}
     </InlineAlert>
   );

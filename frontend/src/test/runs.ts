@@ -14,3 +14,14 @@ export const MAIN_ENVIRONMENT: JobEnvironment = {
 export const ASK_DEFAULTS: Pick<RunAsk, "scope" | "rule" | "proposed_rule" | "proposed_rule_runs_code" | "allowed_by"> = {
   scope: "", rule: "", proposed_rule: "", proposed_rule_runs_code: false, allowed_by: null,
 };
+
+/**
+ * A run as the server serves it: its `go_on` (`core/go_on.py`) as for a line of this run alone, unless the test gives one.
+ * A stopped run that a test makes not `revisable` is one that ended before it had a conversation.
+ */
+export function served<T extends SetupRun>(run: Omit<T, "go_on"> & Partial<Pick<T, "go_on">>): T {
+  if (run.go_on !== undefined) return run as T;
+  const live = run.status === "queued" || run.status === "running";
+  const how = run.status === "done" ? "changes" : !run.revisable ? "start" : run.outcome === "limit_stopped" ? "resume" : "continue";
+  return { ...run, go_on: live ? null : { from: how === "start" ? null : run.id, how, refused: "" } } as unknown as T;
+}

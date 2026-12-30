@@ -12,7 +12,7 @@ import { appEvent, installEventSource, openEventStream } from "../../test/eventS
 import { NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
-import { RUN_DEFAULTS } from "../../test/runs";
+import { RUN_DEFAULTS, served } from "../../test/runs";
 import { playgroundAgents } from "../../test/subagents";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -111,7 +111,7 @@ const chat = playgroundChat;
 /** A lead's linked subagent at work in it. */
 const HELD = playgroundAgents([], { holding: [{ id: "a1", description: "Sketch the job page", lead: "lead-56" }] });
 
-const convertRun = (over: Partial<SetupRun> = {}): SetupRun => ({
+const convertRun = (over: Partial<SetupRun> = {}): SetupRun => served({
   id: 40, kind: "convert", status: "done", requested_by: "s", note: "mode=playground-to-issue", created: CREATED,
   started: CREATED, finished: CREATED, session_id: "5e1d", exit_code: 0, outcome: "", marker: "", pr_url: "", cost_usd: 1.5,
   error: "", waiting: 0, revises: null, revisable: true, issue_key: "", checkout_path: "/w/worktree-playground-tab-layout",

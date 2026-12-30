@@ -87,7 +87,7 @@ afterEach(() => {
 const REQUEST: BacklogRequestDetail = {
   id: 9, epic: null, project: "cta", title: "Queue fixes", text: "## Lost runs block the queue", text_max: 8000, status: "draft",
   items: [{ id: 1, title: "Lost runs block the queue", status: "in_request", position: 0 }, { id: 3, title: "Finding 3", status: "in_request", position: 1 }],
-  run: null, current_run: null, waiting_for_reply: false, issue_keys: [], issues: [], error: "", by: "s", team: null, team_changes: [],
+  run: null, current_run: null, waiting_for_reply: false, can_stop: false, issue_keys: [], issues: [], error: "", by: "s", team: null, team_changes: [],
   created: "2026-11-28T11:00:00Z", updated: "2026-11-28T11:00:00Z", run_detail: null, history: [],
 };
 

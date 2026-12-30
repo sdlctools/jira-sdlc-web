@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 
 import type { IssueStage } from "../../api/types";
 import type { StageStepperState } from "../../design-system/components/navigation";
+import { limitLabel } from "../projects/runActivityState";
 
 /** The issue's stages (JSW-57) as the strip shows them: pure, so a unit test reads them without rendering. */
 
@@ -50,6 +51,12 @@ export function actionText(stage: IssueStage, t: TFunction): string {
         : t("issue.stages.action.merge", { prs: stage.prs.map((p) => `#${p.number}`).join(", ") });
     default: return t(`issue.stages.action.${stage.action}`);
   }
+}
+
+/** What stopped the now stage's run, which is no failure (JSW-177): the usage limit and when it resets, or who cancelled it. */
+export function stoppedText(stopped: NonNullable<IssueStage["stopped"]>, when: (at: string) => string, t: TFunction): string {
+  if (stopped.why === "limit") return limitLabel({ limit: { window: "", resets_at: stopped.resets_at } }, when, t);
+  return stopped.by !== "" ? t("setup.runs.goOn.stoppedBy", { name: stopped.by }) : t("setup.runs.goOn.stopped");
 }
 
 /** Why a stage is skipped or unknown, or how a done one was done ("" when nothing is to say). */

@@ -11,7 +11,7 @@ import { StateBadge } from "../../design-system/components/feedback";
 import { issuePath } from "../../lib/workspace/issuePath";
 import { useInstance } from "../auth/AuthProvider";
 import { askedOf, notConvertedWhy } from "./convertState";
-import type { GoOnDraft } from "./RunStopped";
+import type { GoOnDraft } from "./goOn";
 import SkillRunPanel from "./SkillRunPanel";
 
 type Props = {
@@ -129,7 +129,8 @@ function ConvertResult({ run, testId }: { run: SetupRun; testId: string }) {
 /** Why a run ended without converting: the skill's reason (it names what it had already made), or the run's error. */
 function NotConverted({ run, why, testId }: { run: SetupRun; why: "reason" | "error" | "noMarker"; testId: string }) {
   const { t } = useTranslation();
-  const detail = why === "reason" ? run.marker.replace(/^NOT CONVERTED:\s*/, "") : why === "error" ? run.error : "";
+  const byWhom = (run.cancelled_by ?? "") !== "" ? t("setup.runs.goOn.stoppedBy", { name: run.cancelled_by }) : t("setup.runs.goOn.stopped");
+  const detail = why === "reason" ? run.marker.replace(/^NOT CONVERTED:\s*/, "") : why !== "error" ? "" : run.status === "cancelled" ? byWhom : run.error;
   return (
     <Box data-testid={testId}>
       {t(`playgrounds.convert.why.${why}`)}

@@ -8,7 +8,7 @@ import type { RunAsk } from "../../api/setup";
 import { expectNoAxeViolations } from "../../test/axe";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
 import { renderApp } from "../../test/renderApp";
-import { ASK_DEFAULTS, MAIN_ENVIRONMENT, RUN_DEFAULTS } from "../../test/runs";
+import { ASK_DEFAULTS, MAIN_ENVIRONMENT, RUN_DEFAULTS, served } from "../../test/runs";
 import { TEAMS } from "../../test/profiles";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -38,7 +38,7 @@ const PROPOSED: PlanNode[] = [
   { id: "plugin", title: "Plugin", size: 300, brief: "Review jsw.", role: "reviewer" },
 ];
 
-const run = (id: number, over: Partial<JobRun>): JobRun => ({
+const run = (id: number, over: Partial<JobRun>): JobRun => served({
   ...RUN_DEFAULTS, id, kind: "agent", status: "done", requested_by: "job", note: "", created: "2026-11-30T10:00:00Z",
   started: "2026-11-30T10:00:00Z", finished: "2026-11-30T10:04:00Z", session_id: `s-${id}`, exit_code: 0, outcome: "",
   marker: "", pr_url: "", cost_usd: 0.4, error: "", waiting: 0, revises: null, revisable: false, issue_key: "",
