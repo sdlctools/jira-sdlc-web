@@ -78,7 +78,11 @@ before its first line), `last_line_at` (when its stream last grew), `quiet_min` 
 minutes, `JSW_RUN_QUIET_MIN`, default 10: how long; null otherwise, and while it waits on a card: waiting on you is not
 quiet), `limit` (`{window, resets_at}` when it stopped on the usage limit, else null), `resumable`, `not_before` (a
 queued resume's: it doesn't start before then), `started` and `context_levels` (Active's time and context columns; no
-`context_levels` on a station's copy) and `limit_resume` (it resumes a run stopped on the limit). Unmeasured
+`context_levels` on a station's copy) and `limit_resume` (it resumes a run stopped on the limit). `go_on` (JSW-177,
+`core/go_on.py`): how an ended run goes on, null while it is queued or running: `{from, how, refused}`, the run whose
+conversation it is (null: none has one), `resume` (it stopped on the usage limit), `continue` (it stopped short), `changes` (it
+finished) or `start` (no conversation), and why it can't now ("" when it can); `revisable` and `resumable` are worked out from
+it. `continues`: it carries on the run it revises, which had stopped short; `cancelled_by`: who stopped it. Unmeasured
 is null, never 0: `context` before any request, `cost_usd` without the model's prices.
 
 **A run's numbers for its row** (JSW-58), on the same JSON: `summary`, an ended run's `{turns, context, window, window_source, share, totals}` (`totals` each model's `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`,
@@ -116,7 +120,7 @@ A run of the executor, the reviewer, QA (JSW-51) or the assigner is `run.*`; a S
 | `run.finished` | Run | `status` (`done` / `failed` / `cancelled`), then either `outcome` and `pr_url` (it ended on its own; `outcome` `limit_stopped` with `failed` when it stopped on the usage limit, JSW-47; `context_limit` with `failed` when it reached its context limit: an interruption, its report says what is left), or `error` (it broke after its claim; `lost: true` and `killed` when `core.liveness` found it lost; `copied: true` when an instance's copied database held it live). An assigner run's `outcome` is final here (JSW-144: `planned`, `unmarked`, `no_issues` or `asked`): its end reads its issues from Jira before the row is saved, so the run read right after it (`jsw run show`) has its `issue_keys` and `keys_kept_at`, and its backlog request moves on before the read-back syncs. Jira unreadable then: `outcome` empty, `keys_kept_at` null and the run's `error` says its issues couldn't be read; they are kept later (`after_run`, the backlog's catch-up, `jsw run relink`), with no second `run.finished`. A run that ended with its worker gone (the database was down just then) has the same event, written by the liveness sweep from its stream, up to two minutes after the database is back: it isn't `lost` |
 | `run.limit_stopped` | Run | right after its `run.finished` (JSW-47): its result was the API's 429 after a `rejected` rate-limit event. `key`, `window` (`five_hour` / `seven_day`, the event's `rateLimitType`), `resets_at` (ISO 8601, from its `resetsAt`; null when it gave none). An interruption, not a crash: "Resume after the reset" carries it on |
 | `run.released` | Run | JSW-64: a queued run that waited for the usage window (its `not_before`: a limit resume's reset, or a job run queued under the hold) goes now, because a run that started after the limit stop made a request (its usage has turns, JSW-69) and ended without one (the window reopened). `key`, `job` (or null), `was` (the `not_before` it had, ISO 8601), `not_before` (now: the sensor requests it on its next tick), `resume` (it is a limit resume); JSW-65: `by` (`liveness`, or who pressed "Resume now") and `why` (the later run's evidence, or the user's word), `now: true` when the user's word released it |
-| `run.cancelled` | Run | `by`, `was` (its status before); `lost: true`, `killed` when it was dead already |
+| `run.cancelled` | Run | `by`, `was` (its status before); `lost: true`, `killed` when it was dead already. A running one's `run.finished` comes once its process has ended: until then it holds what it works in (JSW-177) |
 | `run.relinked` | Run | JSW-128: `jsw run relink RUN` read a finished run's record from the world again. `by`, `kind`, `was` and `now` (an assigner's issue keys, from Jira: the issues its account created in its window; an executor's or a reviewer's PR URLs, from GitHub by the issue's branch), `request` (`{id, status}` of the backlog request an assigner's run plans, after it moved on; else null) |
 | `run.queued` (a handover run) | Run | JSW-56: `kind` `handover`, `by` (who asked), `lead` (the lead whose brief it makes), `conversation` (the conversation it forks); `revises`, `key`, `profile` null or empty. Its `run.finished` `outcome` is `written` (a final message, stored as that lead's brief: an `agent.handover_written` with `how` `late`), `brief_too_long` (JSW-59: too long for a start line to carry, not stored) or `not_written` |
 | `run.qa_skipped` | Run | an executor run whose report named a QA plan, and no QA run was queued (JSW-51): `key`, `plan`, `reason` (`no_browser`: this station doesn't run QA, `station` its name; `refused`: the queue refused it), `detail` (the sentence). A QA run's own events are `run.*` (`kind` `qa`); its `run.finished` `outcome` is `qa_passed` / `qa_failed` / `qa_incomplete` / `qa_not_needed`, or empty when its last line was no marker |
@@ -278,9 +282,9 @@ machine's state.
 | `backlog_request.made` | BacklogRequest | `by`, `items`, `title` |
 | `backlog_request.edited` | BacklogRequest | `by`, `fields`; `items` when they changed |
 | `backlog_request.discarded` | BacklogRequest | `by` |
-| `backlog_request.planning` | BacklogRequest | `by`, `run` (its assigner run), `team` (JSW-61: its team's name, or null) |
+| `backlog_request.planning` | BacklogRequest | `by`, `run` (its assigner run), `team` (JSW-61: its team's name, or null). `again: true` when the planning run of a failed one goes on: it is planning again, with its items (JSW-177) |
 | `backlog_request.planned` | BacklogRequest | `by`, `run`, `keys` (the issues it created) |
-| `backlog_request.failed` | BacklogRequest | `by`, `run` and `error`, or `error` and `stopped: true` (staff stopped it) |
+| `backlog_request.failed` | BacklogRequest | `by`, `run` and `error`, or `error` and `stopped: true` (staff stopped it, while its run waited for a reply or for the usage limit) |
 | `backlog_request.team_changed` | BacklogRequest | JSW-61: its team switched (planning or planned): `by`, `from`, `to` (the teams' names; `from` null when it had none) |
 
 ### Ideas (JSW-52)

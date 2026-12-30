@@ -45,6 +45,13 @@ session id), so the skill keeps its context, worktree and branch; its prompt is 
 in ``REVISION_PROMPT``, a framing of the request, not process logic: what to do with it is the
 skill's. It asks and ends like any run.
 
+**A run that stopped goes on** (JSW-177, ``queue_resume``, Continue): cancelled, failed or lost, it is carried on by a run of the
+same session, told how it stopped and what the person adds (``run_again.continue_note``), never asked for changes. Whether a
+conversation goes on, from which run and how is ``core.go_on``'s alone to say: ``queue_run`` asks it under the project's lock,
+``run_setup`` again as the run starts, and every reader has it as the run's ``go_on`` (``payload``). A cancelled run holds what it
+works in until its process has ended (``core.liveness.BUSY``). A start that Dagster failed is asked for again, three in all
+(``pipeline.setup.next_start``, ``never_started``).
+
 **QA** (JSW-51, ``core.qa``): a ``qa`` run is ``/jira-sdlc:jira-task-qa`` in an issue's worktree, queued when an executor
 run ends with a QA plan (``qa.executor_ended``), one at a time per worktree with the executor and the reviewer, and one
 at a time on the station (its Dagster request's ``jsw/browser`` tag). It runs with ``--chrome``, Claude in Chrome's tools
@@ -90,7 +97,8 @@ and its cancel are these, as every run's. Its end keeps its answer as data (``st
 
 **Live activity and the usage limit** (JSW-47, ``core.run_activity``): each heartbeat keeps on the row what the
 stream last showed (its last line's time, its last tool call, turns, context, cost so far) and emits ``run.activity``.
-A run whose result is the API's 429 after a ``rejected`` rate-limit event ends ``failed`` with ``outcome``
+A run whose result is the API's 429 after a ``rejected`` rate-limit event, by Claude Code's own fields and never by words
+(``run_activity.limit_stop``), ends ``failed`` with ``outcome``
 ``limit_stopped``, its window and reset time kept (``limit_window``, ``limit_resets_at``), and ``run.limit_stopped``
 emitted: an interruption, not a crash. ``queue_resume`` resumes its session with ``run_again.resume_note`` (a revision,
 ``limit_resume``): at once when the reset has passed, else not before it (``not_before``: the sensor doesn't request
@@ -100,7 +108,8 @@ cancel cancels it like any queued run. **Resume now** (JSW-65, ``queue_resume(re
 the resume starts at once (one already queued for the reset is released, never a second queued), and the press is
 the user's word that the window is open (``core.usage_limit.window_open``, a ``WindowWord``): ``limit_hold`` takes it as newer
 evidence than every stop before it, so every run of the station waiting for the window goes too. If the window was in
-fact still closed, they stop on the limit again, and that stop brings the hold back. A limit stop is found wherever
+fact still closed, they stop on the limit again, and that stop brings the hold back. The heartbeat sees the stop as it
+happens and ends a process that lives on after it, for a command in the background (``core.run_watch``). A limit stop is found wherever
 the refusal is in the run's last turn (``run_activity.limit_stop``), so a background task's notice after it doesn't
 make it a failure.
 

@@ -165,7 +165,7 @@ Browser (React, :8790) ── /api ──► Django + DRF (:8590) ──► Post
 | `Grant` | `project`, `scope` (`resolve-conflicts`, `done`, `wipe`, `merge`, `qa`; A0's later scopes are more values), `level` (`project` / `issue`), `issue_key`, `allow` (false = a deny), `value` (`merge`'s policy, JSW-44; `qa`'s `reported` / `required`, JSW-51), `set_by`, `set_at`, `expires_at`, `cleared_by`, `cleared_at` | a standing answer to one of the app's own questions (JSW-33, §6 *Grants*); never edited or deleted: a cleared or expired one is kept, never read as granted |
 | `Resolution` | `project`, `instance`, `issue_key`, `status` (`resolving` → `reviewing` → `approved` / `failed`; `abandoned`, JSW-34), `by` (`agent` / `hand`), `started_by`, `grant`, `conflict`, `sensitive`, `resolver_run`, `review_run`, `error`, `screen` (the merge screen's session: heads before, each repo's base and files, when pushed; JSW-34) | one way out of a merge-conflict pause and its review (JSW-33, §6 *The merge-conflict pause*) |
 | `BacklogTag` | `project`, `name` (unique in it: lower case, hyphens for spaces), `by`, `created`; `BacklogItem.tags`, several per item | what a backlog item is about (backlog 1020, `core/backlog_tags.py`): one short list per project, staff's and the lead's to change (a rename, a merge and a removal reach every item), which whoever may add an item tags it from; a name the list hasn't is refused, with the closest one. The Backlog tab filters by them (all of the ones picked, `?tag=` in its address) and makes a request of the list shown. The items from before are tagged from a file the user looks through (`manage.py backlog tags suggest`, `apply`) |
-| `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `added_kind` / `added_session` / `added_run` (who added it, from the token, JSW-100), `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its assigner run's revision chain (a question keeps it `planning`) and moves once, from `after_run`, a cancel, a broken run, or the liveness sweep for a run that ended unseen (never a read, JSW-68); a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop waiting closes the run's question (`Run.reply_closed`): no reply is queued after it. A request from a prompt (JSW-145, the project page's **New issue** tab, `POST projects/<slug>/backlog/requests/prompt/`, `backlog.plan_prompt`) holds only the user's text, no items: made and planned in one transaction, so a refusal leaves none, then moved by its run like any other |
+| `BacklogItem`, `BacklogRequest` (+ `BacklogRequestItem`) | an item: `project`, `title`, `what`, `why`, `urgency`, `impact`, `source`, `by`, `user`, `run`, `added_kind` / `added_session` / `added_run` (who added it, from the token, JSW-100), `refs`, `status` (`new` → `triaged` → `in_request` → `planned`; `merged` / `rejected`), `merged_into`, `request`, `issue_keys`, `reject_reason`; a request: `project`, `title`, `text`, `status` (`draft` → `planning` → `planned` / `failed`; `discarded`), its items in order, `run`, `issue_keys`, `error`, `by` | the backlog (JSW-35, `core/backlog.py`): the app's own intake data, not a second Jira. An item ends at `planned` with its keys; those issues' status is read from `JiraIssue` on display, never stored. A request follows its whole plan, the first assigner run and each that went on from it (`go_on.plan`, JSW-177): its issues are those of all of them, a question or a usage limit keeps it `planning`, and one that failed is `planning` again, with its items, when its run goes on, and moves from `after_run`, a cancel, a broken run, or the liveness sweep for a run that ended unseen (never a read, JSW-68); a run that ended with its report moves it only once its keys are filtered to the issues it made (`Run.keys_kept_at`, `setup_runs.keep_made`), by `after_run` or, after a grace, by the sweep. Stop, on one that waits for a reply or for the usage limit (`can_stop`), closes the run (`Run.reply_closed`): nothing is queued after it. A request from a prompt (JSW-145, the project page's **New issue** tab, `POST projects/<slug>/backlog/requests/prompt/`, `backlog.plan_prompt`) holds only the user's text, no items: made and planned in one transaction, so a refusal leaves none, then moved by its run like any other |
 | `Conversation`, `TurnUsage` | as in ControlFreak | also holds the imported history |
 | `JiraIssue`, `StatusChange`, `Commit`, `Branch`, `Worktree`, `PullRequest` | read model | written only by the sync jobs |
 | `MachineAnswer` | one issue's `repos.sh next` answer as last read (`kind`, `story`, `state`, `answer`, `exit_code`, `error`, `read_at`; `known`, `known_reason`: the last state read completely, which an unknown read never replaces, what a pause reads) | the story machine (JSW-92, `core/machine.py`): the one place the app learns an issue's kind, state and next action; a cache, read by the sync, never on a GET |
@@ -213,6 +213,20 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
 - **Follow-up**: "Ask for changes" queues a run that `revises` the last one
   (`--resume`, the same session and checkout) with your note. An executor's or reviewer's run also offers
   **Start fresh**, a new run with the findings quoted as its note, beside a table of what each would cost (§6 *Costs*).
+- **A run that stopped goes on** (JSW-177). One rule, `core/go_on.py`, says for every run whether its conversation goes on,
+  from which run and how; the page, `jsw`, the queue and the start of a run that waited all ask it, and a run's JSON has
+  its answer (`go_on`: `{from, how, refused}`, which `revisable` and `resumable` are worked out from). Its docstring holds
+  the rule: what a run's line is, that runs which never had a conversation are passed over, and each refusal. **Continue**
+  is the one way on after a cancel, a failure or a lost run: the same session, told when and by whom it was stopped, which
+  subagents were cut off with it and what the person adds, which may be nothing (`core/run_again.py`); after a usage limit
+  it is Resume, below; a run that finished takes changes. A cancelled run counts as busy until its process has ended.
+  Only the run's own process group is ended, known by its number and its start (`core/worker_proc.py`). What that doesn't
+  reach is left alone and said on the page and to the session: a command that was detached lives on (an instance that a
+  run started is one), and so does any background command when Claude Code has no time to end it. A planning run that goes on
+  brings its failed backlog request back with its items, unless another request has one by then.
+- **A start that failed is asked for again** (JSW-177, `pipeline/setup.py` `next_start`): when Dagster's own record says that a
+  skill run's start ended before it took the run, the sensor asks under the next key (`setup-run-7-2`, `-3`); after the third
+  the run fails at once with Dagster's words. A run is taken once, under its lock, so a late start does nothing.
 - **Its two limits** (`core/run_limits.py`, per project and kind, Setup → Workers → Run limits; a change counts at once).
   **Time** is one notice, never a stop: past its kind's minutes the heartbeat (`core/run_watch.py`) emits `run.over_time`,
   and once more only if the run goes quiet after; no worker gets a timeout. **Context** (900,000 tokens by default) is dealt
@@ -228,13 +242,15 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   when it changed. That event is hidden unless asked for (`include=activity`), so `jsw wait`'s `run.*` doesn't wake
   on every beat; the run panels and Active ask for it and patch it in. A running run with no line for
   `JSW_RUN_QUIET_MIN` (10) minutes shows "quiet for N min" (a card pending says "waiting on you" instead); liveness's
-  "lost" stays the heartbeat's. A run whose result is the 429 after a `rejected` rate-limit event ends `failed` with
-  `outcome` `limit_stopped`, its window and reset kept, and `run.limit_stopped`: never shown as a crash. **Resume after
+  "lost" stays the heartbeat's. A run whose result is the 429 after a `rejected` rate-limit event (Claude Code's own fields,
+  never words) ends `failed` with `outcome` `limit_stopped`, its window and reset kept, and `run.limit_stopped`: never shown
+  as a crash. Two heartbeats that see it end a process that lives on after it, for a background command (JSW-177). **Resume after
   the reset** queues a revision of the same session (`limit_resume`, a standard note): at once once the window reset,
   else with `not_before` the reset, which the sensor doesn't request earlier and liveness counts its queued time from
   (the liveness sweep releases it sooner once a later run made a request and ended without a limit stop: the window
   reopened, JSW-64, JSW-69);
-  it holds the worktree while it waits, and Cancel cancels it. A limit stop is an interruption, not a verdict: a
+  it holds the worktree while it waits, and Cancel cancels it; while a limit holds, one that waits for a later reset moves
+  up to the reset that holds. A limit stop is an interruption, not a verdict: a
   resolution's resolver or review that stopped stays `resolving`/`reviewing` and its resume becomes its run; a backlog
   request's assigner that stopped keeps it `planning`; a landing whose reviewer stopped fails with "resume it after the
   reset, then merge again" (a landing doesn't wait hours).
@@ -1061,7 +1077,7 @@ URLs stay in view. Each message is a **turn**: a `Run` of kind `playground` in i
 message as its prompt. The first turn starts a Claude session; each later one resumes it (`revises` the last turn whose
 session claude made, its stream holding claude's own message, `--resume` its id), so the turns are one conversation; a
 turn that never got that far (it failed to spawn, or was stopped first) made none, and the next message resumes the one
-before it, or starts a new session. A turn holds the worktree as an executor run does (`setup_runs.HOLDS_WORKTREE`: one
+before it, or starts a new session; after one that was stopped it is told so first (`run_again.turn_note`). A turn holds the worktree as an executor run does (`setup_runs.HOLDS_WORKTREE`: one
 at a time, and a Discard waits for it; the chat takes no message while a Convert to issue holds it, its read naming that
 run, `held_by`), runs with the executor's profile, and gets its
 rules as `--append-system-prompt` on every turn (a resumed or compacted session keeps them): work in the worktree,
@@ -1147,7 +1163,7 @@ its id wakes it, and it is Resumed on its one row until it ends. A run's end and
 failed in it and haven't finished since (`unfinished_subagents`: `GET runs/<id>/`, a chat's turns, `jsw run show`, `jsw
 playground chat`), computed at each read, nothing kept. A resume after the limit lists every one of the session's that the
 limit stopped, by description and agent id, and asks for each to be resumed with SendMessage, or started again when that is
-refused (`run_again.resume_note`); a lost run's resume those cut off with it too. Where only the subagents stopped and the
+refused (`run_again.resume_note`), and those cut off with the run as its process ended. Where only the subagents stopped and the
 run went on, one press sends the session the same request as its next message (`POST projects/<slug>/runs/<id>/subagents/resume/`:
 a chat's next turn, another run's revision). Nothing wakes by itself. Whether another subagent did a stopped one's work under
 another id can't be known: it stays listed, and the session says in its report what it did about each.
