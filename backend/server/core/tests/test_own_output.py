@@ -2,7 +2,9 @@
 names passes, and each way past it that the issue and the builder thought of asks."""
 
 import ast
+import functools
 import os
+import random
 import re
 import re._constants as ops
 import re._parser as parser
@@ -59,6 +61,8 @@ LISTED = [
     "grep 'w;x | $(id) `id` > out && é—ש' {f}",  # quoted: the shell changes nothing in it
     "cut -c 1-5 {f}", "cut -c1-5,8 {f}", "cut -d ' ' -f 2 {f}", "cut -d' ' -f2- -s {f}", "cut -d '|' -f -2 {f}", "cut -d '\t' -f 1 {f}",
     "wc {f}", "wc -l {f}", "wc -w {f}", "wc -c {f}", "wc -m {f}", "wc -lw {f}",
+    # Hebrew and the like, in a pattern
+    "grep 'שלום' {f}", "sed -n '/שלום/p' {f}", "sed -n '/[א-ת]/,/—/p' {f}", "sed -n '/ש \\.$/p' {f}", "cut -d ' ' -f 1 {f} | grep -v 'é—ש'",
     "cat {f} | grep one | head -n 1 | tail -n +1 | sed -n 1p | cut -c 1- | wc -l", "cat {f}|wc -l",
 ]
 
@@ -105,6 +109,12 @@ ASKS = [
     "cat ~/x {f}", "cat ~{f}", "cat $HOME{f}", "cat {f}*", "cat {f}?", "cat {f}[1]", "cat {{f},/etc/passwd}", "cat $'{f}'", 'cat $"{f}"',
     "cat {f} | grep $x", 'cat {f} | grep "$x"', 'cat {f} | grep "a!b"', "cat {f} | grep a\\ b", "cat '{f}", 'cat "{f}', "cat {f} | grep [a]",
     "cat {f} | grep =id", "cat {f} | grep ^a",
+    # a word of joined pieces: one shell or another reads two quotes side by side as a quote mark
+    "sed -n '/a\\''/w y/p' {f}", "c'a't {f}", "'c''at' {f}", "cat ''{f}", "cat {f}''", "cat '{f}'''", 'cat "{f}"\'\'', "grep 'a''b' {f}", "grep 'a'\"b\" {f}",
+    "grep a'b' {f}", "grep 'a'b {f}", "sed -n 1'p' {f}", "sed -n '1''p' {f}", "sed -'n' 1p {f}", "head -n'3' {f}", "head -'3' {f}", "cut -c'1-5' {f}", "cut -d'' -f 1 {f}",
+    "cut -d'ab' -f 1 {f}", "cut -d' '' ' -f 1 {f}", "cut -d' 'x -f 1 {f}", "cut -s-d' ' -f 1 {f}", "grep -d' ' one {f}", "sed -nd' ' 1p {f}", "cat -d' ' {f}",
+    # a letter whose last byte could take the backslash after it with it, in a locale of another alphabet
+    "sed -n '/—\\/w x/p' {f}", "sed -n '/ש\\/w x/p' {f}", "sed -n '/[ש]—\\]/p' {f}",
     # two files, a file after the |, options after the file, none at all
     "cat {f} {f}", "cat {f} /etc/passwd", "head -n 3 /etc/passwd {f}", "cat {f} | cat {f}", "cat {f} | cat /etc/passwd", "cat {f} | head -n 1 /etc/passwd",
     "cat {f} | grep x /etc/passwd", "cat {f} | sed -n 1p /etc/passwd", "cat {f} | wc -l /etc/passwd", "cat {f} | cut -c 1 /etc/passwd", "cat {f} | cat -",
@@ -199,6 +209,98 @@ def test_a_link_put_in_its_place_is_seen_at_the_next_look(saved, tmp_path):
     own.unlink()
     own.symlink_to(secret)
     assert not passes(f"cat {own}")
+
+
+# --- a letter outside ASCII, in every locale ----------------------------------------------------------------------------
+# A computer may read a command's bytes in another alphabet than the one it was written in, where a byte of a letter and
+# the plain character after it are one letter: the character is gone. These are the alphabets in which that happens.
+ALPHABETS = ("gbk", "gb18030", "big5", "big5hkscs", "cp950", "shift_jis", "shift_jisx0213", "shift_jis_2004", "cp932", "cp949", "johab",
+             "euc_kr", "euc_jp", "gb2312")
+
+
+@functools.cache
+def letter(data: bytes, alphabet: str) -> int:
+    """How many bytes the letter at the start of ``data`` has there (what is no letter there counts as one byte)."""
+    if data[0] >= 0x80:
+        for size in range(2, len(data) + 1):
+            try:
+                if len(data[:size].decode(alphabet)) == 1:
+                    return size
+            except UnicodeDecodeError:
+                continue
+    return 1
+
+
+def sed_reads(script: str, alphabet: str, brackets: bool) -> str:
+    """The commands a sed makes of ``script`` in that alphabet, a letter each, or ``error`` (it then does nothing at all).
+    ``brackets``: whether a ``/`` between brackets doesn't end a pattern for it (GNU's newer ones, BSD's)."""
+    data, i, found = script.encode(), 0, ""
+
+    def one(at: int) -> tuple[str, int]:  # the plain character there ("" for a letter outside ASCII), and its length
+        return chr(data[at]) if data[at] < 0x80 else "", letter(data[at:at + 4], alphabet)
+
+    while i < len(data):
+        if data[i] in b" ;":
+            i += 1
+            continue
+        while i < len(data) and data[i] in b"0123456789$,/":
+            pattern, inside, i = data[i] == ord("/"), False, i + 1
+            while pattern:
+                if i >= len(data):
+                    return "error"
+                plain, size = one(i)
+                if inside:
+                    if data[i:i + 2] == b"[:" and (end := data.find(b":]", i + 2)) > 0:
+                        size = end + 2 - i
+                    inside = plain != "]"
+                elif plain == "\\" and i + 1 < len(data):
+                    size += one(i + 1)[1]
+                elif plain == "[" and brackets:
+                    inside, size = True, 2 if data[i + 1:i + 2] == b"^" else 1
+                elif plain == "/":
+                    pattern = False
+                i += size
+        if i >= len(data):
+            return "error"
+        found += chr(data[i])
+        if found[-1] != "p":
+            return found
+        i += 1
+    return found
+
+
+def test_no_alphabet_makes_another_command_of_a_script_that_passes():
+    """What passes with a letter outside ASCII in it prints lines and does nothing else, whatever alphabet it is read in: it
+    may there pick other lines of the run's own file."""
+    assert (sed_reads("/—\\/w x/p", "gbk", False), sed_reads("/—\\/w x/p", "euc_kr", False)) == ("w", "p")  # the review's: it is seen
+    chance, passed = random.Random(176), 0
+    pieces = [*"שת—😀éß€", *"שת—😀éß€", "[", "]", "[^", "[:space:]", "\\", "\\/", "\\]", "/", "/", "/p", ";", ",", "p", "w x", "e", "1", "$", " ", "a", "^", "|", "}", "`", "~"]
+    for _ in range(60_000):
+        script = "/" + "".join(chance.choice(pieces) for _ in range(chance.randint(2, 9))) + "/p" + chance.choice(["", ";/[b]/p", ";/w x/p", ",/]/p"])
+        if own_output.SED.fullmatch(script) and not script.isascii():
+            passed += 1
+            for alphabet in ALPHABETS:
+                for brackets in (False, True):
+                    assert sed_reads(script, alphabet, brackets).strip("p") in ("", "error"), (script, alphabet, brackets)
+    assert passed > 1000
+
+
+def test_no_alphabet_moves_a_words_end():
+    """A quoted text ends at the same mark in each, and so does a pattern: none of them takes a quote, a blank or a ``/``
+    together with the byte before."""
+    for alphabet in ALPHABETS:
+        assert not {chr(plain) for first in range(0x80, 0x100) for plain in b" \t'\"/" if letter(bytes([first, plain]), alphabet) > 1}, alphabet
+    assert letter("—\\".encode()[-2:], "gbk") == 2  # a backslash is taken: what is, is seen
+
+
+def test_a_path_that_isnt_plain_ascii_asks(tmp_path, monkeypatch):
+    for name, plain in (("home", True), ("דני", False), ("jos\u00e9", False)):
+        projects = Path(os.path.realpath(tmp_path)) / name / "projects"
+        monkeypatch.setenv("JSW_CLAUDE_PROJECTS_DIR", str(projects))
+        file = projects / "-home-u-app" / SESSION / "tool-results" / "b1.txt"
+        file.parent.mkdir(parents=True)
+        file.write_text(TEXT)
+        assert passes(f"cat '{file}'") is plain
 
 
 # --- how long the check takes: the whole app waits for a pattern (Python lets nothing else run meanwhile) -------------

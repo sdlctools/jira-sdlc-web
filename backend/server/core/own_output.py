@@ -45,11 +45,17 @@ asks, and so does an error while checking. Where the list leaves room, the narro
 - (a) is Bash among the tools the run uses without asking (``Run.allowed_tools``). A job's agent with the shell box alone,
   whose every other command is a card, asks for this too; so does a run from before its tools were recorded.
 - (b)'s names are the ones Claude Code gives (letters, digits, ``-``, ``_``, ``.``, no dot first), so no ``..``, ``.``, doubled
-  ``/`` or space can stand in the path.
+  ``/`` or space can stand in the path. The whole path is plain ASCII: a home folder of another alphabet asks.
+- (e) is one or the other: a word made of joined pieces (``'a''b'``, ``c'a't``) asks, since a shell can read two quotes side
+  by side as a quote mark (zsh with ``RC_QUOTES``). One joined form is left, cut's delimiter, one quoted character: ``-d' '``.
 - Options stand before the pattern and the file (GNU's programs also take them after, others read them as files there). A
   value may be joined to its option (``-c1-500``, ``-n60``) and flags to each other (``-nE``), never flags to a value (``-nA5``).
 - A sed pattern has no ``/`` inside brackets, where seds differ on whether it ends the pattern, no backslash there, and
   after a backslash only a mark or one of ``n s S w W b B < >``.
+- A letter outside ASCII (Hebrew, a dash) may stand in a pattern, never right before a backslash: in a locale of another
+  alphabet (GBK, Shift JIS, …) its last byte and the plain character after it can be one letter, and the backslash would be
+  gone. None of those alphabets takes a quote, a blank or a ``/`` that way, so no word and no pattern ends elsewhere there:
+  the command may print other lines of the same file, and does nothing else (the tests read it in fourteen of them).
 - A line is at most 1,000 characters (``LINE_MAX``), four times the longest read found in a PC's past conversations.
 - A quoted text has no control character but a tab, and a word doesn't start with ``=`` (zsh would look a program up).
 
@@ -86,17 +92,21 @@ LINE_MAX = 1000
 # never gives back what it took (``++``, ``*+``, ``?+``), which leaves one way to read a text, and every pattern stands here,
 # not in a function: the tests try each with a growing text.
 
-# (e) The pieces of a word: plain characters, a single-quoted text, a double-quoted one with nothing the shell expands.
-PIECE = re.compile(r"[A-Za-z0-9_./:=,@%+-]++"
-                   r"|'[^'\x00-\x08\x0a-\x1f\x7f]*+'"
-                   r'|"[^"$`\\!\x00-\x08\x0a-\x1f\x7f]*+"')
+# (e) A word: plain characters, or one quoted text with nothing in it the shell expands, never the two joined, but for
+# cut's delimiter (``-d' '``), one quoted character. It ends at a blank, a ``|`` or the line's end.
+_SINGLE = r"[^'\x00-\x08\x0a-\x1f\x7f]"
+_DOUBLE = r'[^"$`\\!\x00-\x08\x0a-\x1f\x7f]'
+WORD = re.compile(r"(?:(?!=)[A-Za-z0-9_./:=,@%+-]++"
+                  rf"|'{_SINGLE}*+'|\"{_DOUBLE}*+\""
+                  rf"|-d(?:'{_SINGLE}'|\"{_DOUBLE}\"))(?![^ \t|])")
 
 # (b) Where it lies under Claude's projects folder, its names as Claude Code gives them (``conversation_sync.encode``; a
 # session's id is a uuid): the project's folder, the session's, the file.
 PLACE = re.compile(r"/[A-Za-z0-9-]++/([A-Za-z0-9-]++)/tool-results/[A-Za-z0-9_-][A-Za-z0-9._-]*+")
 
 # (d) sed's script: an address is a line, the last one or a pattern; one or two of them, then p; more after a ;.
-_PATTERN = (r"/(?:[^/\\\[\]]"                                        # a character
+_PATTERN = (r"/(?:[^/\\\[\]\x80-\U0010ffff]"                         # a plain character
+            r"|[^\x00-\x7f](?!\\)"                                    # any other letter, but right before a backslash
             r"|\\[/.*\[\]^$\\(){}+?|nsSwWbB<>]"                       # one after a backslash
             r"|\[\^?+(?:[^/\\\[\]]|\[:[a-z]++:\])++\])++/")            # one of several, [:space:] and the like among them
 _ADDRESS = rf"(?:[0-9]++|\$|{_PATTERN})"
@@ -129,16 +139,12 @@ def pipeline(line: str) -> list[list[str]] | None:
                 return programs
             words, i = [], i + 1
             continue
-        if line[i] == "=":
+        word = WORD.match(line, i)
+        if word is None:
             return None
-        word = ""
-        while i < len(line) and line[i] not in " \t|":
-            piece = PIECE.match(line, i)
-            if piece is None:
-                return None
-            word += piece[0][1:-1] if piece[0][0] in "'\"" else piece[0]
-            i = piece.end()
-        words.append(word)
+        mark = word[0][-1]  # a quoted text holds none of its own marks, so taking them out leaves the text
+        words.append(word[0].replace(mark, "") if mark in "'\"" else word[0])
+        i = word.end()
 
 
 def operands(words: list[str]) -> list[str] | None:
@@ -194,7 +200,7 @@ def read_file(line: str) -> str | None:
 def is_own(path: str, session: str) -> bool:
     """(b): whether ``path`` is a saved output of the conversation ``session``, as the disk is now."""
     root = os.fspath(claude_projects_dir())
-    at = PLACE.fullmatch(path, len(root)) if path.startswith(root) else None
+    at = PLACE.fullmatch(path, len(root)) if path.isascii() and path.startswith(root) else None
     if at is None or at[1] != session or os.path.realpath(path) != path:  # realpath: a link anywhere on the way
         return False
     try:
