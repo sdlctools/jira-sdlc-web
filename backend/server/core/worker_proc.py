@@ -203,8 +203,9 @@ def run_in_group(
     ``starting``, when given, makes a context that is held while the process
     starts and ``on_start`` records it, and gives whether it may (JSW-177): a stop
     that came first starts none (``stopped=True``), one that comes meanwhile
-    waits for it and finds a process to end. When leaving it fails, nobody could
-    be sure of finding the process later: it is killed, and the error propagates.
+    waits for it and finds a process to end. When ``on_start`` raises within it, or
+    leaving it fails, nobody could find the process later: it is killed, and the
+    error propagates.
 
     ``paused``, when given, is called after each step in which the process
     still runs (before the timeout check); when truthy, the deadline moves later
@@ -219,13 +220,16 @@ def run_in_group(
     ``on_start`` had returned, ``paused()`` were falsy and ``heartbeat()`` truthy. A
     heartbeat that couldn't be written (the database restarting) is not a request
     to stop: whether the row is lost is ``core.liveness``'s decision, and only a
-    falsy ``heartbeat()`` (the row no longer runs) stops the group.
+    falsy ``heartbeat()`` (the row no longer runs) stops the group. Only ``on_start``
+    within ``starting`` is another matter: its process has just begun, and is known
+    to nobody else.
     """
     if timeout_s is not None and (not isinstance(timeout_s, (int, float)) or timeout_s <= 0):
         raise ValueError(f"timeout_s must be a positive number or None, not {timeout_s!r}")
     if heartbeat_s is None or not isinstance(heartbeat_s, (int, float)) or heartbeat_s <= 0:
         raise ValueError(f"heartbeat_s must be a positive number, not {heartbeat_s!r}")
-    on_start = _carrying_on(on_start, None)
+    if starting is None:  # else a pid nobody could keep is a start that failed: it raises within ``starting``, below
+        on_start = _carrying_on(on_start, None)
     paused = _carrying_on(paused, False)
     heartbeat = _carrying_on(heartbeat, True)
     moved = _carrying_on(moved, None)

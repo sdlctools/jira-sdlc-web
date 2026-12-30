@@ -691,6 +691,34 @@ def test_a_request_goes_on_while_another_takes_its_item(project, fake, monkeypat
             backlog.discard_request(other, by="s")
 
 
+# --- the database, between the process and its row ----------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_database_that_goes_as_the_process_starts_leaves_no_process(project, instance, fake, monkeypatch):  # noqa: F811
+    """Its pid can't be kept, so nobody could find the process before the conversation goes on: it is ended at once."""
+    fake.mode("hang")
+    run, made, popen = queue_executor(instance, by="s"), [], subprocess.Popen
+
+    def and_the_database_goes(command, *args, **more):
+        process = popen(command, *args, **more)
+        if "--session-id" in command:
+            made.append(process.pid)
+            connection.connection.close()
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", and_the_database_goes)
+    try:
+        run_setup(run.pk)
+    except setup_runs.DATABASE_GONE:
+        pass  # Postgres's word for it: its row waits for the sweep, which finds it lost
+    finally:
+        connection.close()  # the next query opens another
+    assert len(made) == 1 and worker_proc._is_gone(made[0])
+    row = Run.objects.get(pk=run.pk)
+    assert row.status in ("running", "failed") and row.pid is None
+
+
 # --- the rule is asked again at the start -------------------------------------------------------------------------------------
 
 

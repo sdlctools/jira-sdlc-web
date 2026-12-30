@@ -111,6 +111,20 @@ def test_a_start_that_may_not_be_starts_nothing(tmp_path):
     assert (made.stopped, made.exit_code, left) == (True, None, [True]) and not (tmp_path / "ran").exists()
 
 
+def test_a_pid_nobody_could_keep_leaves_no_process():
+    """The database went away just as the process started: its row says no pid, so nobody would find the process later."""
+    starting, _ = _held(True)
+    pids = []
+
+    def on_start(pid):
+        pids.append(pid)
+        raise RuntimeError("the database went away")
+
+    with pytest.raises(RuntimeError, match="the database went away"):
+        worker_proc.run_in_group(["sleep", "60"], timeout_s=None, starting=starting, on_start=on_start)
+    assert len(pids) == 1 and worker_proc._is_gone(pids[0])
+
+
 def test_a_start_nobody_could_record_leaves_no_process():
     starting, _ = _held(True, fails=True)
     pids = []
