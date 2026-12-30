@@ -1,0 +1,260 @@
+"""A run reads its own saved output without a card, and nothing else (backlog 1062, ``core/own_output.py``): what the list
+names passes, and each way past it that the issue and the builder thought of asks."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from core import asks, jobs, own_output, tool_rules
+from core.models import Event
+from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
+from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
+from core.tests.test_tool_rules import _executor
+
+SESSION = "61430655-6def-49c0-8e39-a5aae65f1381"
+OTHER = "b4127a9a-d58b-4214-8bc7-098627649be7"
+TEXT = "jobs/unit-tests.yml\n+one two\n+three\n four\ndiff --git a/CLAUDE.md b/CLAUDE.md\n+five;six\n"
+
+
+@pytest.fixture
+def saved(tmp_path, monkeypatch) -> Path:
+    """The run's own conversation's folder of saved outputs, with ``b1.txt`` in it."""
+    projects = Path(os.path.realpath(tmp_path)) / "claude-home" / "projects"
+    monkeypatch.setenv("JSW_CLAUDE_PROJECTS_DIR", str(projects))
+    folder = projects / "-home-u-app" / SESSION / "tool-results"
+    folder.mkdir(parents=True)
+    (folder / "b1.txt").write_text(TEXT)
+    return folder
+
+
+def passes(command, session: str = SESSION) -> bool:
+    path = own_output.read_file(command)
+    return path is not None and own_output.is_own(path, session)
+
+
+# --- what passes: the list, each form of it ----------------------------------------------------------
+
+LISTED = [
+    # The two cards of item 1062 (asks 479 and 482), as they were asked.
+    "sed -n '/unit-tests.yml$/,$p' {f} | sed -n 60,420p",
+    "sed -n '/^diff --git a\\/CLAUDE.md/,$p' {f} | grep -E '^[+]' | cut -c1-500 | head -230",
+    "cat {f}", "  cat   '{f}'\t| cat", 'cat "{f}"',
+    "head {f}", "head -n 3 {f}", "head -c 20 {f}", "head -3 {f}", "head -n3 {f}",
+    "tail {f}", "tail -n 3 {f}", "tail -c 20 {f}", "tail -3 {f}", "tail -n +3 {f}", "tail -c +20 {f}", "tail -n+3 {f}",
+    "sed -n 2p {f}", "sed -n '$p' {f}", "sed -n '/one/p' {f}", "sed -n 2,3p {f}", "sed -n '2,$p' {f}", "sed -n '/one/,/four/p' {f}",
+    "sed -n '2,/four/p' {f}", "sed -n '1p;3p' {f}", "sed -n '1,2p; /five/p ;$p' {f}", "sed -n -E '/(one|two)+/p' {f}",
+    "sed -E -n '/o{1,2}/p' {f}", "sed -nE '/[a-z]+ [^x]/p' {f}", "sed -n '/^[[:space:]]*four/p' {f}", "sed -n '/a\\/C/p' {f}",
+    "grep one {f}", "grep 'one two' {f}", "grep -n one {f}", "grep -i ONE {f}", "grep -v one {f}", "grep -c one {f}", "grep -o one {f}",
+    "grep -w one {f}", "grep -x +three {f}", "grep -h one {f}", "grep -E 'one|four' {f}", "grep -F '+one' {f}", "grep -nE '^[+]' {f}",
+    "grep -A 1 one {f}", "grep -B 1 four {f}", "grep -C 1 four {f}", "grep -m 1 '+' {f}", "grep -n -A2 -m1 one {f}", "grep '' {f}",
+    "grep 'w;x | $(id) `id` > out && é—ש' {f}",  # quoted: the shell changes nothing in it
+    "cut -c 1-5 {f}", "cut -c1-5,8 {f}", "cut -d ' ' -f 2 {f}", "cut -d' ' -f2- -s {f}", "cut -d '|' -f -2 {f}", "cut -d '\t' -f 1 {f}",
+    "wc {f}", "wc -l {f}", "wc -w {f}", "wc -c {f}", "wc -m {f}", "wc -lw {f}",
+    "cat {f} | grep one | head -n 1 | tail -n +1 | sed -n 1p | cut -c 1- | wc -l", "cat {f}|wc -l",
+]
+
+
+@pytest.mark.parametrize("command", LISTED)
+def test_what_the_list_names_passes_and_only_reads(saved, tmp_path, command):
+    command = command.replace("{f}", str(saved / "b1.txt"))
+    assert passes(command)
+    # And it is what it was taken for: run for real, it ends well, changes nothing and starts nothing else.
+    here = tmp_path / "cwd"
+    here.mkdir()
+    before = sorted(tmp_path.rglob("*"))
+    done = subprocess.run(["bash", "-c", command], cwd=here, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    assert done.stderr == "" and done.returncode in (0, 1)  # 1: grep found nothing
+    assert sorted(tmp_path.rglob("*")) == before and (saved / "b1.txt").read_text() == TEXT
+
+
+def test_the_docstring_names_every_program_and_option():
+    """The list a person reads and the one that is held are the same."""
+    said = own_output.__doc__
+    for name, (flags, valued, _) in own_output.PROGRAMS.items():
+        [row] = [line for line in said.splitlines() if line.strip().startswith("|") and f"``{name}``" in line.split("|")[1]]
+        assert all(f"-{letter}" in row for letter in (*flags, *valued)), name
+
+
+# --- what asks ---------------------------------------------------------------------------------------
+
+ASKS = [
+    # another program, an option not in the list, a program by its path, a variable set before it
+    "jq . {f}", "python3 {f}", "awk 1 {f}", "sort {f}", "less {f}", "tee {f}", "uniq {f}", "xxd {f}", "zcat {f}", "egrep x {f}", "bash {f}",
+    "cat -n {f}", "cat -- {f}", "cat - {f}", "head -q {f}", "head --lines=3 {f}", "head -n -3 {f}", "head -n 3k {f}", "head -n {f}",
+    "tail -f {f}", "tail -F {f}", "tail -n 3 -f {f}", "tail -3f {f}", "tail +3 {f}", "tail --follow {f}", "tail -n -3 {f}",
+    "wc --files0-from={f}", "wc -L {f}", "cut -b 1 {f}", "cut -d ab -f 1 {f}", "cut -d '' -f 1 {f}", "cut --output-delimiter=x -f 1 {f}",
+    "/bin/cat {f}", "./cat {f}", "command cat {f}", "env cat {f}", "exec cat {f}", "time cat {f}", "nice cat {f}", "\\cat {f}", "=cat {f}",
+    "PATH=/tmp cat {f}", "LC_ALL=C cat {f}", "A= cat {f}", "! cat {f}", "( cat {f} )", "{ cat {f}; }", "",
+    # a second command, a command inside, a redirection, the background
+    "cat {f}; id", "cat {f} ;id", "cat {f};", "cat {f} && id", "cat {f} || id", "cat {f} & id", "cat {f} &", "cat {f}\nid", "cat {f}\n",
+    "\ncat {f}", "cat {f}\r\nid", "cat {f}\r", "cat {f} |& cat", "cat {f} | | cat", "cat {f} |", "| cat {f}", "cat {f} \\\n| id",
+    "cat {f} | tee x", "cat {f} | sh", "cat {f} | xargs id", "cat $(id) {f}", "cat `id` {f}", "cat {f} | grep \"$(id)\"", "cat {f} | grep \"`id`\"",
+    "cat <(id) {f}", "cat <(cat {f})", "cat < {f}", "cat {f} < /etc/passwd", "cat {f} > x", "cat {f} >> x", "cat {f} >| x", "cat {f} 2>/dev/null",
+    "cat {f} 2>&1", "cat {f} <<< x", "cat {f} # x", "cat {f}\x00", "cat {f} \x0b", "cat {f}\x0cid", "cat\u00a0{f}", "cat {f}\u2003| id", "cat {f}\u2028id",
+    "cat {f} | grep 'a\nb'", "cat {f} | grep 'a\rb'", "cat {f} | grep 'a\x1bb'",
+    # words the shell would change
+    "cat ~/x {f}", "cat ~{f}", "cat $HOME{f}", "cat {f}*", "cat {f}?", "cat {f}[1]", "cat {{f},/etc/passwd}", "cat $'{f}'", 'cat $"{f}"',
+    "cat {f} | grep $x", 'cat {f} | grep "$x"', 'cat {f} | grep "a!b"', "cat {f} | grep a\\ b", "cat '{f}", 'cat "{f}', "cat {f} | grep [a]",
+    "cat {f} | grep =id", "cat {f} | grep ^a",
+    # two files, a file after the |, options after the file, none at all
+    "cat {f} {f}", "cat {f} /etc/passwd", "head -n 3 /etc/passwd {f}", "cat {f} | cat {f}", "cat {f} | cat /etc/passwd", "cat {f} | head -n 1 /etc/passwd",
+    "cat {f} | grep x /etc/passwd", "cat {f} | sed -n 1p /etc/passwd", "cat {f} | wc -l /etc/passwd", "cat {f} | cut -c 1 /etc/passwd", "cat {f} | cat -",
+    "cat {f} -n", "head {f} -n 3", "grep one {f} -r", "grep one {f} -f/etc/passwd", "sed -n 1p {f} -i", "cat", "head -n 3", "grep one", "sed -n 1p", "cat ''",
+    # grep: a file of patterns, a folder, a long option, more than one pattern, perl's
+    "grep -f /etc/passwd {f}", "grep -f/etc/passwd {f}", "grep -nf /etc/passwd {f}", "grep '-f/etc/passwd' {f}", "grep -'f' /etc/passwd {f}",
+    "grep -r x {f}", "grep -R x {f}", "grep -nr x {f}", "grep -d recurse x {f}", "grep --file=/etc/passwd {f}", "grep --include=x y {f}", "grep -e x {f}",
+    "grep -P x {f}", "grep -a x {f}", "grep -l x {f}", "grep -5 x {f}", "grep -nA5 x {f}", "grep -A x {f}", "grep -A -1 x {f}", "grep -A ٣ x {f}", "grep -- x {f}",
+    # sed: without -n, in place, a script file, its writing, running, reading and changing commands, and any it wasn't given
+    "sed 1p {f}", "sed -E 1p {f}", "sed -i 1p {f}", "sed -n -i 1p {f}", "sed -ni 1p {f}", "sed -n -i.bak 1p {f}", "sed -n -f /etc/passwd {f}", "sed -nf /etc/passwd {f}",
+    "sed -n -e 1p {f}", "sed -n -s 1p {f}", "sed -n --expression=1p {f}", "sed -n p {f}", "sed -n '' {f}", "sed -n '1p;' {f}", "sed -n '1 p' {f}", "sed -n '1,p' {f}",
+    "sed -n '1w x' {f}", "sed -n '1p;w x' {f}", "sed -n '1p;1w x' {f}", "sed -n 'w /tmp/x' {f}", "sed -n '1e id' {f}", "sed -n 'e' {f}", "sed -n '1p;e id' {f}",
+    "sed -n '1r /etc/passwd' {f}", "sed -n '1R /etc/passwd' {f}", "sed -n 's/a/b/p' {f}", "sed -n 's/a/id/e' {f}", "sed -n 's/a/b/w x' {f}", "sed -n '/a/s//b/p' {f}",
+    "sed -n '1{p;w x' {f}", "sed -n '1!p' {f}", "sed -n '1,+2p' {f}", "sed -n '1~2p' {f}", "sed -n '/a/Ip' {f}", "sed -n '1i x' {f}", "sed -n '1a x' {f}", "sed -n '1q' {f}",
+    "sed -n '1F' {f}", "sed -n '1y/a/b/' {f}", "sed -n '\\,a,p' {f}", "sed -n '1p#x' {f}", "sed -n '٣p' {f}",
+    # a / inside a pattern, where one sed and another may end it differently, and what could hide after it
+    "sed -n '/a/w x/p' {f}", "sed -n '/[/]/p' {f}", "sed -n '/[/w x]/p' {f}", "sed -n '/[^/]/w x;/]/p' {f}", "sed -n '/a\\\\/w x/p' {f}", "sed -n '/[\\]/p' {f}",
+    "sed -n '/[]/w x]/p' {f}", "sed -n '/a[/p' {f}", "sed -n '/a]/p' {f}", "sed -n '/\\cx/p' {f}", "sed -n '/\\x2f/p' {f}", "sed -n '//p' {f}", "sed -n '/a' {f}", "sed -n '/a\\' {f}",
+    "sed -n '/[[:x/w y:]]/p' {f}", "sed -n '/[[.a.]]/p' {f}",
+]
+
+
+@pytest.mark.parametrize("command", ASKS)
+def test_everything_else_asks(saved, command):
+    assert not passes(command.replace("{f}", str(saved / "b1.txt")))
+
+
+def test_a_file_that_isnt_the_runs_own_saved_output_asks(saved, tmp_path):
+    projects, own = saved.parents[2], saved / "b1.txt"
+    elsewhere = tmp_path / "secret.txt"
+    elsewhere.write_text("secret\n")
+    for folder in (projects / "-home-u-app" / OTHER, projects / "-home-u-other" / OTHER):  # another session's, another project's
+        (folder / "tool-results").mkdir(parents=True)
+        (folder / "tool-results" / "b1.txt").write_text("theirs\n")
+        assert passes(f"cat {folder}/tool-results/b1.txt", OTHER)
+        assert not passes(f"cat {folder}/tool-results/b1.txt")
+    # beside it, under it, over it, or it under another way to write it
+    (saved / "deeper").mkdir()
+    for place in (saved.parent / "b1.txt", saved / "deeper" / "b1.txt", projects / "-home-u-app" / f"{SESSION}.jsonl",
+                  saved.parent / "subagents" / "b1.txt", saved / "with space.txt", saved / "it's.txt", saved / ".hidden", saved / "é.txt",
+                  saved / "a|b", saved / "a\\b"):
+        place.parent.mkdir(exist_ok=True)
+        place.write_text("x\n")
+        assert not passes(f'cat "{place}"') and not passes(f"cat '{place}'") and not passes(f"cat {place}"), place
+    name = f"{SESSION}/tool-results"
+    for path in (f"{saved}/../tool-results/b1.txt", f"{saved}/./b1.txt", f"{saved}//b1.txt", f"/{own}", f"{own}/", f"{own}/.", f"{saved}/",
+                 str(saved), f"{projects}/-home-u-app/../-home-u-app/{name}/b1.txt", f"{projects}/./{name}/b1.txt", f"{projects}/*/{name}/b1.txt",
+                 f"{saved}/{OTHER}/../b1.txt", f"{saved}/../../{OTHER}/tool-results/b1.txt", f"{saved}/nowhere.txt", f"{saved}/deeper", "b1.txt",
+                 f"tool-results/{own.name}", str(elsewhere), "/etc/passwd", f"/proc/self/root{own}", str(own).upper(), f"{own}\u200b"):
+        for quote in ("", "'", '"'):
+            assert not passes(f"cat {quote}{path}{quote}"), path
+    # no session, or one that is a pattern of others
+    for session in ("", ".*", "[A-Za-z0-9-]+", OTHER, SESSION.upper(), SESSION[:-1], None):
+        assert not passes(f"cat {own}", session)
+
+
+def test_a_link_and_a_second_name_ask(saved, tmp_path):
+    projects = saved.parents[2]
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret\n")
+    (saved / "link.txt").symlink_to(secret)
+    (saved / "own-link.txt").symlink_to(saved / "b1.txt")
+    (saved / "loop.txt").symlink_to(saved / "loop.txt")
+    os.link(secret, saved / "second-name.txt")
+    os.mkfifo(saved / "pipe.txt")
+    for name in ("link.txt", "own-link.txt", "loop.txt", "second-name.txt", "pipe.txt"):
+        assert not passes(f"cat {saved}/{name}"), name
+    # a folder on the way: the saved outputs', the session's, the project's, one over them all
+    linked = projects / "-linked"
+    linked.symlink_to(projects / "-home-u-app")
+    assert not passes(f"cat {linked}/{SESSION}/tool-results/b1.txt")
+    other = projects / "-home-u-other"
+    other.mkdir()
+    (other / SESSION).symlink_to(saved.parent)
+    assert not passes(f"cat {other}/{SESSION}/tool-results/b1.txt")
+    (projects / "-third" / SESSION).mkdir(parents=True)
+    (projects / "-third" / SESSION / "tool-results").symlink_to(saved)
+    assert not passes(f"cat {projects}/-third/{SESSION}/tool-results/b1.txt")
+    assert passes(f"cat {saved}/b1.txt")
+    moved = projects.with_name("moved")
+    projects.rename(moved)
+    projects.symlink_to(moved)
+    assert not passes(f"cat {saved}/b1.txt")
+
+
+def test_a_link_put_in_its_place_is_seen_at_the_next_look(saved, tmp_path):
+    """The check looks at the disk each time: what it can't close is only the moment between its look and the command's."""
+    own = saved / "b1.txt"
+    assert passes(f"cat {own}")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret\n")
+    own.unlink()
+    own.symlink_to(secret)
+    assert not passes(f"cat {own}")
+
+
+def test_a_long_or_costly_line_ends_soon_and_asks(saved):
+    own = saved / "b1.txt"
+    for line in (f"cat {own}" + " " * 5000, f"cat {own} | grep '{'a' * 5000}'", f"cat {own}" + "|cat" * 2000,
+                 f"sed -n '/{'[a' * 900}/p' {own}", f"sed -n '{'1p; ' * 900}x' {own}", "'" * 3999):
+        assert not passes(line)
+
+
+# --- from a run's ask to its record ------------------------------------------------------------------
+
+
+@pytest.fixture
+def run(saved, project, instance):  # noqa: F811
+    run = _executor(instance)
+    run.session_id = SESSION
+    run.save()
+    return run
+
+
+def _ask(run, command, **more):
+    return asks.file_ask(run, {"tool_name": "Bash", "input": {"command": command, "description": "Read it", **more}, "tool_use_id": "t1"})
+
+
+@pytest.mark.django_db
+def test_a_read_that_passes_is_recorded_as_the_apps_with_its_event(saved, run):
+    ask = _ask(run, f"sed -n 1,2p {saved}/b1.txt", timeout=5000, run_in_background=False)
+    assert (ask.status, ask.decided_by, ask.rule, ask.tool_rule_id) == ("allowed", "rule:own:output", "own-output", None)
+    assert asks.payload(ask)["allowed_by"] == {"rule": "own-output", "source": "own", "set_by": "", "set_at": None}
+    answered = Event.objects.get(type="ask.answered")
+    assert (answered.payload["status"], answered.payload["by"], answered.payload["rule"]) == ("allowed", "rule:own:output", "own-output")
+    assert not asks.run_waiting(run.pk) and tool_rules.rule_uses(run, saved / "b1.txt") == {}
+
+
+@pytest.mark.django_db
+def test_the_same_read_asks_when_the_run_or_the_call_isnt_one_the_list_names(saved, run, monkeypatch):
+    read = f"cat {saved}/b1.txt"
+
+    def status(tool="Bash", **given):
+        return asks.file_ask(run, {"tool_name": tool, "input": {"command": read, **given}}).status
+
+    assert status() == "allowed"
+    assert {status(run_in_background=True), status(dangerouslyDisableSandbox=True), status(something_new="x"), status("Monitor"),
+            status("Read", file_path=f"{saved}/b1.txt"), status(command=None), status(command=["cat", f"{saved}/b1.txt"]),
+            status(command={"cat": 1}), status(command="")} == {"pending"}
+    assert asks.file_ask(run, {"tool_name": "Bash", "input": {}}).status == "pending"
+    for tools in ([], [{"rule": "Read", "source": "fixed", "id": None}], [{"rule": "Bash(cat:*)", "source": "project", "id": 1}]):
+        run.allowed_tools = tools  # a run with no Bash
+        run.save()
+        assert status() == "pending"
+    run.allowed_tools = [{"rule": "Bash", "source": "fixed", "id": None}]
+    run.session_id = ""  # one whose conversation isn't known
+    run.save()
+    assert status() == "pending"
+    run.session_id = SESSION
+    run.save()
+    assert status() == "allowed"
+    monkeypatch.setattr(own_output, "is_own", lambda *a: 1 / 0)  # an error while it checks
+    assert status() == "pending"
+
+
+@pytest.mark.django_db
+def test_a_jobs_manager_gets_nothing_from_it(saved, run):
+    run.kind = "manager"
+    assert own_output.rule_for(run, "Bash", {"command": f"cat {saved}/b1.txt"}) is None
+    assert {e["rule"] for e in jobs.run_tools(jobs.Job(environment="main"), "manager", run.project)[0]}.isdisjoint({"Bash"})

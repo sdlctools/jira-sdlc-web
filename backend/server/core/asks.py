@@ -195,8 +195,8 @@ def file_ask(run: Run, data) -> RunAsk:
         run = Run.objects.select_for_update(of=("self",)).select_related("project", "revises").get(pk=run.pk)
         if run.status != "running":
             raise RunNotRunning(RUN_ENDED_MESSAGE)
-        # A rule covers it (JSW-38; a job's manager's jsw, JSW-101): no card, recorded as allowed by that rule. Never a
-        # question.
+        # A rule covers it (JSW-38; a job's manager's jsw, JSW-101; a read of the run's own saved output, own_output): no
+        # card, recorded as allowed by that rule. Never a question.
         # A job's run asking for what its environment never gives it (JSW-101, D1): refused here, never a card, and before
         # any rule (a manager's jsw call isn't refused: the app's own rule allows it below).
         refused = (job_runs.refusal(tool_name) if run.attempt_id else
@@ -376,8 +376,11 @@ def paused(run_id: int) -> bool:
 
 def allowed_by(ask: RunAsk) -> dict | None:
     """The rule that allowed an ask without a card (``decided_by`` ``rule:<source>:<id>``), and who set it when:
-    ``{rule, source, set_by, set_at}``; None for any other ask."""
+    ``{rule, source, set_by, set_at}``; None for any other ask. The app's own (``source`` ``own``, ``rule`` ``own-output``,
+    ``core.own_output``, or ``jsw``, a job's manager's) were set by nobody."""
     parts = ask.decided_by.split(":") if ask.decided_by.startswith("rule:") else []
+    if parts[1:2] == ["own"]:
+        return {"rule": ask.rule, "source": "own", "set_by": "", "set_at": None}
     if len(parts) != 3 or not parts[2].isdigit():
         return None
     source, ident = parts[1], int(parts[2])

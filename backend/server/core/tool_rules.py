@@ -28,6 +28,9 @@ option before the verb, no ``--url``, and every file operand ``-`` (``_stdin_onl
 into the app, past Read's deny rules); optionally fed one quoted here-document (``<<'EOF'`` … ``EOF``: no expansion,
 its delimiter only on its last line), which is how the manager hands a plan, a brief or a report with no Write tool.
 
+**A run's own saved output** (backlog 1062): a Bash command that only reads a file Claude Code saved of the run's own
+conversation passes by the app's other fixed rule (``rule:own:output``). What passes is one list, ``core/own_output.py``'s.
+
 **Rows** (``models.ToolRule``) are kept like grants (``core.grants``): a project level, or an issue level for one key,
 allow or deny; for each rule the issue's row wins over the project's. Setting one clears the one it replaces; each set
 and clear emits an event (``tool_rule.set``, ``tool_rule.cleared``); staff only. A row the check refuses today (a Bash
@@ -56,6 +59,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from . import own_output
 from .events import emit
 from .models import Project, Run, RunAsk, ToolRule
 
@@ -473,9 +477,15 @@ def allowed_for(project: Project, issue_key: str = "", revises: Run | None = Non
 
 def rule_for(run: Run, tool_name: str, tool_input: dict) -> dict | None:
     """The rule that covers this permission ask of ``run``, ``{rule, source, id}``, or None (a card): a job's manager
-    run's call of ``jsw`` (the app's own, ``JSW_RULE``, JSW-101), else one a human set."""
+    run's call of ``jsw`` (the app's own, ``JSW_RULE``, JSW-101), else one a human set, else the app's own for a read of
+    the run's own saved output (``core.own_output``)."""
     if run.job_id and run.kind == "manager":  # fixed (JSW-101): the app's jsw rule, never a rule a human set
         return dict(JSW_RULE) if matches(JSW_RULE["rule"], tool_name, tool_input, source="own") else None
+    return _human_rule(run, tool_name, tool_input) or own_output.rule_for(run, tool_name, tool_input)
+
+
+def _human_rule(run: Run, tool_name: str, tool_input: dict) -> dict | None:
+    """The rule a human set that covers this ask (``rule_for``)."""
     if run.job_id:  # a job's agent: what it was queued with and its own "for this run" answers, never a newer rule
         entries = [*run_rules(run), *passable([e for e in (run.allowed_tools or []) if e.get("source") != "fixed"])]
         return next((e for e in entries if e.get("id") is not None and matches(

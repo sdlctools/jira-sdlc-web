@@ -394,8 +394,9 @@ export type RunAsk = {
   proposed_rule: string;
   /** That rule is for a build or test command or a script: it would run whatever code the run has written. */
   proposed_rule_runs_code: boolean;
-  /** The rule that allowed it with no card, and who set it when; null for a card. */
-  allowed_by: { rule: string; source: "run" | "project" | "issue"; set_by: string; set_at: string | null } | null;
+  /** The rule that allowed it with no card, and who set it when; null for a card. `own`: the app's own rule, set by nobody:
+   *  the run read its own saved output (`own-output`), or a job's manager called `jsw`. */
+  allowed_by: { rule: string; source: "run" | "project" | "issue" | "own"; set_by: string; set_at: string | null } | null;
 };
 
 export type AskScope = "run" | "project";

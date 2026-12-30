@@ -2423,6 +2423,10 @@ const en = {
         run: "{{tool}} allowed by the rule {{rule}}, set for this run at {{when}} by {{who}}",
         project: "{{tool}} allowed by the project's rule {{rule}}, set at {{when}} by {{who}}",
         issue: "{{tool}} allowed by the issue's rule {{rule}}, set at {{when}} by {{who}}",
+        own: {
+          "own-output": "{{tool}} allowed by the app: the run read its own saved output",
+          jsw: "{{tool}} allowed by the app: the job's manager called jsw",
+        },
       },
       scoped: { run: "and for the rest of the run: {{rule}}", project: "and for the project from now on: {{rule}}" },
     },

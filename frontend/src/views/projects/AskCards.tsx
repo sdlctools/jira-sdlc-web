@@ -245,9 +245,11 @@ export function Decided({ ask, testId }: { ask: RunAsk; testId: string }) {
   if (ask.status === "expired") {
     what = t(ask.kind === "question" ? "setup.asks.expiredQuestion" : "setup.asks.expiredPermission", { why: ask.decided_by });
   } else if (ask.kind === "permission" && ask.allowed_by !== null) {
-    // No card: a rule a human set allowed it (JSW-38). Say which, and who set it when, so the human sees what ran.
+    // No card: a rule a human set allowed it (JSW-38), or the app's own (`own`: core/own_output.py, a job's jsw). Say which,
+    // and who set it when, so the human sees what ran.
     const by = ask.allowed_by;
-    what = t(`setup.asks.allowedByRule.${by.source}`, { tool: ask.tool_name, rule: by.rule, who: by.set_by, when: when(by.set_at) });
+    what = t(by.source === "own" ? `setup.asks.allowedByRule.own.${by.rule}` : `setup.asks.allowedByRule.${by.source}`,
+      { tool: ask.tool_name, rule: by.rule, who: by.set_by, when: when(by.set_at) });
   } else if (ask.kind === "permission") {
     what = t(ask.status === "allowed" ? "setup.asks.allowedBy" : "setup.asks.deniedBy", { tool: ask.tool_name, who })
       + (ask.scope !== "" ? ` · ${t(`setup.asks.scoped.${ask.scope}`, { rule: ask.rule })}` : "")
