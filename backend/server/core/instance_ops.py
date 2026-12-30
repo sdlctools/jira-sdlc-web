@@ -241,7 +241,7 @@ def queue_op(instance: Instance, action: str, *, by: str, anyway: bool = False) 
 
         held = agents_refusal(instance)  # it reads files: before the transaction
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").get(pk=instance.pk)
         liveness.expire(instance.ops.all())  # a lost op (core.liveness) never blocks the next one
         if action in ACTIONS:  # 403 (JSW-126); refusal() says it too
             instance_guard.refuse(f"{action} an instance", key=instance.issue_key,
@@ -947,7 +947,7 @@ def wipe_unmade(op: InstanceOp) -> dict:
 def run_op(op_id: int) -> dict:
     """Run a queued op once (one no longer queued is left alone); its summary."""
     with transaction.atomic():
-        op = InstanceOp.objects.select_for_update().select_related("instance__project").filter(pk=op_id).first()
+        op = InstanceOp.objects.select_for_update(of=("self",)).select_related("instance__project").filter(pk=op_id).first()
         if op is None or op.status != "queued":
             return {"skipped": True}
         op.status, op.started = "running", timezone.now()

@@ -15,7 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.utils import timezone
 
 from core import backlog, instance_ops, jobs, landing, liveness, merge_screen, run_again, run_watch, setup_runs, usage_limit, worker_proc
@@ -234,16 +234,27 @@ def test_nothing_goes_on_beside_what_holds_its_worktree(project, instance, fake,
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("act", ["wipe", "landing"])
+@pytest.mark.parametrize("act", ["wipe", "landing", "screen"])
 @pytest.mark.parametrize("new", [False, True])
 def test_what_takes_the_worktree_in_the_same_second_sees_the_run(project, instance, fake, monkeypatch, act, new):  # noqa: F811
-    """The run has looked, and its row isn't there yet: a wipe or a landing asked for right then waits for it."""
+    """The run has looked, and its row isn't there yet: a wipe, a landing or the merge screen asked for right then waits for it."""
     run, said, owner = stopped(instance, fake), [], setup_runs._owner
+
+    def screen():  # as merge_screen.start does once it has read git
+        with transaction.atomic():
+            locked = Instance.objects.select_for_update().get(pk=instance.pk)
+            if why := merge_screen.refusal(locked):
+                raise merge_screen.MergeRefused(why)
+            return Resolution.objects.create(project=project, instance=locked, issue_key="APP-7", status="resolving", by="hand",
+                                             worktree_path=locked.worktree_path, started_by="ada")
+
+    monkeypatch.setattr(merge_screen, "machine_conflict", lambda instance: "conflict in a.py")
 
     def ask():
         try:
-            said.append(instance_ops.queue_op(instance, "wipe", by="ada") if act == "wipe" else landing.queue_landing(instance, by="ada"))
-        except (instance_ops.OpRefused, landing.LandingRefused) as exc:
+            said.append({"wipe": lambda: instance_ops.queue_op(instance, "wipe", by="ada"),
+                         "landing": lambda: landing.queue_landing(instance, by="ada"), "screen": screen}[act]())
+        except (instance_ops.OpRefused, landing.LandingRefused, merge_screen.MergeRefused) as exc:
             said.append(str(exc))
         finally:
             connection.close()

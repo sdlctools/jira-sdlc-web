@@ -163,7 +163,7 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
     with transaction.atomic():
         # The project's lock before the worktree's, as queue_run below takes the two (JSW-177).
         Project.objects.select_for_update(no_key=True).filter(pk=instance.project_id).first()
-        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").get(pk=instance.pk)
         if not _conflict(instance):  # the machine's state (JSW-92)
             raise ResolutionRefused("the issue isn't paused by a merge conflict (Refresh reads it again)")
         current = latest(instance)
@@ -232,7 +232,7 @@ def lifted(instance_id: int, conflict: str) -> None:
             and any(mid_merge(path) for path in repo_dirs(instance, on_screen)):
         return
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").filter(pk=instance_id).first()
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").filter(pk=instance_id).first()
         if instance is None or instance.retired:
             return
         current = latest(instance)
@@ -381,7 +381,7 @@ def review_again(instance: Instance, *, by: str) -> Resolution:
     if instance.retired:
         raise ResolutionRefused(instance.retired_refusal)
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").get(pk=instance.pk)
         last = latest(instance)
         if last is None or last.status != "failed":
             raise ResolutionRefused("there is no resolution that wasn't approved to review again")

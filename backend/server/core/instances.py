@@ -440,7 +440,7 @@ def sync_project_instances(project: Project) -> dict:
     now = timezone.now()
     events = []
     with transaction.atomic():
-        locked = Project.objects.select_for_update().filter(pk=project.pk).first()
+        locked = Project.objects.select_for_update(no_key=True).filter(pk=project.pk).first()
         # A refresh staff asked for (request_refresh) that this read answers: said once it is all read (JSW-42).
         answered = locked is not None and refreshing(locked)
         # The live rows only: a wiped or gone one is kept as it was, never read again (JSW-26). Locked, so a wipe
